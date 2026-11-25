@@ -428,6 +428,25 @@ class Surface:
         self.key_action("Close editor")
         progress("Ran two selected statements and all three tab statements, and inspected their real, exact results")
 
+    def exercise_builder(self):
+        self.key_action("public." + TABLE)
+        self.action("Query builder")
+        self.action("Open in SQL editor")
+        field = self.wait("generated SQL draft", lambda n: n.get_name().startswith("SQL editor query-2.sql")
+                          and n.get_state_set().contains(Atspi.StateType.EDITABLE))
+        self.label("No query results.")
+        if not field.grab_focus():
+            raise RuntimeError("Could not focus the generated SQL")
+        self.keyboard.keys("ctrl+End")
+        self.keyboard.enter(ctypes.create_string_buffer(b" "))
+        self.action("Run all")
+        grid = self.wait("read-only builder result", lambda n: n.get_name() == "Read-only result"
+                         and n.get_role_name() in ("table", "tree table"))
+        self.label("74041", grid)
+        self.key_action("Close query-2.sql")
+        self.key_action("Close editor")
+        progress("Opened a query builder from Table Data and ran its editable SQL on an independent session")
+
     def disconnect_profile(self):
         self.action("Open profile " + PROFILE)
         self.action("Disconnect")
@@ -462,6 +481,7 @@ class Surface:
             self.filter_data()
             self.export_json()
             self.exercise_sql()
+            self.exercise_builder()
         self.disconnect_profile()
         self.stop()
         self.launch()

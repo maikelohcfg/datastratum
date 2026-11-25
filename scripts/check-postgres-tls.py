@@ -143,6 +143,34 @@ def verify_desktop(executable, password, root, port, mac_sql_ui=False, screensho
         print("The macOS SQL workspace recorded exactly six completed statements in one editor session.")
 
 
+def verify_mac_builder(executable, password, root, port, database, screenshot):
+    run("docker", "exec", database, "createdb", "-U", "postgres", "ds_builder_fixture")
+    setup = """
+        CREATE TABLE public.customers (id bigint PRIMARY KEY, name text NOT NULL);
+        CREATE TABLE public.orders (id bigint PRIMARY KEY, customer_id bigint REFERENCES public.customers,
+                                    status text NOT NULL, total numeric(18,2) NOT NULL);
+        INSERT INTO public.customers VALUES (16,'Customer 16'),(27,'Customer 27');
+        INSERT INTO public.orders VALUES (1,16,'paid',14.01),(2,16,'paid',14.51),(3,16,'open',8.70),
+                                         (4,27,'paid',9.90),(5,NULL,'paid',42.42);
+        GRANT SELECT ON public.orders, public.customers TO ds_shell_reader;
+    """
+    run("docker", "exec", "-i", database, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "ds_builder_fixture",
+        input=setup, capture_output=True, text=True)
+    state = root / "mac-builder-state"
+    env = dict(os.environ, PGHOST=DATABASE_HOST, PGHOSTADDR="127.0.0.1", PGPORT=port,
+               PGUSER="ds_shell_reader", PGDATABASE="ds_builder_fixture", PGSSLROOTCERT=str(root / "ca.crt"),
+               PGPASSWORD=password, DATASTRATUM_STATE_DIR=str(state))
+    command = ["bash", "scripts/macos-sql-ui.sh", str(executable.resolve()), "--builder"]
+    if screenshot:
+        command.extend(["--screenshot", str(screenshot.resolve())])
+    run(*command, cwd=ROOT, env=env, timeout=240)
+    with sqlite3.connect(f"file:{state / 'activity.sqlite'}?mode=ro", uri=True) as journal:
+        runs = journal.execute("SELECT state FROM operation WHERE actor='desktop' AND action='sql'").fetchall()
+        if runs != [("completed",)]:
+            raise RuntimeError(f"Expected a single explicitly run SQL statement across both drafts, observed {runs}.")
+    print("Verified two independent SQL drafts, one explicit execution and exact paid totals in the packaged workbench.")
+
+
 def verify_mac_table(executable, root, port, database, screenshot):
     password = secrets.token_hex(32)
     setup = f"""
@@ -253,7 +281,7 @@ def verify_linux_deb(package, password, root, database, profile_ui=None):
 
             launch("launcher", "ds_shell_reader", password, 1)
             if profile_ui in ("session", "both"):
-                launch("session", "ds_shell_reader", password, 5)
+                launch("session", "ds_shell_reader", password, 6)
             if profile_ui in ("device", "both"):
                 device_secret = prepare_desktop_reader(database, device_keyring=True)
                 launch("device", "ds_keyring_reader", device_secret, 5)
@@ -391,6 +419,7 @@ def main():
     parser.add_argument("--mac-sql-ui", action="store_true",
                         help="drive the packaged macOS SQL workspace through Accessibility on the fixture connection")
     parser.add_argument("--mac-table-ui", action="store_true", help="exercise the packaged Data tab on disposable TLS tables")
+    parser.add_argument("--mac-builder-ui", action="store_true", help="compose and run a query through the packaged macOS builder")
     parser.add_argument("--mac-export-ui", action="store_true",
                         help="exercise packaged Save As, CSV/JSON/Parquet and cancellation (requires PyArrow)")
     parser.add_argument("--mac-screenshot", type=Path, help="capture the selected macOS workspace check")
@@ -399,7 +428,7 @@ def main():
     parser.add_argument("--linux-profile-ui", nargs="?", const="both", choices=("session", "device", "both"),
                         help="with --linux-deb, drive the packaged GTK profile for session-only and/or persistent keyring storage")
     args = parser.parse_args()
-    mac_checks = sum([args.mac_sql_ui, args.mac_table_ui, args.mac_export_ui])
+    mac_checks = sum([args.mac_sql_ui, args.mac_table_ui, args.mac_export_ui, args.mac_builder_ui])
     if mac_checks and (sys.platform != "darwin" or not args.desktop):
         parser.error("macOS UI checks require macOS and --desktop")
     if args.mac_screenshot and mac_checks != 1:
@@ -457,6 +486,9 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                                        args.mac_sql_ui, args.mac_screenshot)
                     if args.mac_table_ui:
                         verify_mac_table(args.desktop, root, env["DS_TLS_FIXTURE_PORT"], database, args.mac_screenshot)
+                    if args.mac_builder_ui:
+                        verify_mac_builder(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"], database,
+                                           args.mac_screenshot)
                     if args.mac_export_ui:
                         mac_export_acceptance.verify(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
                             database, args.mac_screenshot, run=run, output=output, repo=ROOT, host=DATABASE_HOST)

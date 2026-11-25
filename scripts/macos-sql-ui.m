@@ -530,6 +530,120 @@ static id enabledButton(NSString *label) {
     });
 }
 
+static id builderPopup(NSString *label) {
+    return matches(^BOOL(AXUIElementRef e) {
+        return [role(e) isEqualToString:@"AXPopUpButton"] &&
+            ([string(attribute(e, kAXTitleAttribute)) isEqualToString:label] ||
+             [string(attribute(e, kAXDescriptionAttribute)) isEqualToString:label]);
+    }, YES).firstObject;
+}
+
+static void builderChoice(NSString *label, NSUInteger index, NSString *expected) {
+    NSString *(^value)(void) = ^NSString *{
+        return string(attribute((__bridge AXUIElementRef)builderPopup(label), kAXValueAttribute));
+    };
+    if ([value() hasPrefix:expected]) return;
+    for (NSUInteger attempt = 0; attempt < 3; attempt++) {
+        id select = await(label, ^id { return builderPopup(label); });
+        focus(select);
+        press(select);
+        nap(.35);
+        // The open menu can belong directly to the app rather than its web window.
+        id option = within(@[select, (__bridge id)app], ^BOOL(AXUIElementRef e) {
+            return [role(e) isEqualToString:@"AXMenuItem"] && named(e, expected, YES);
+        }, YES).firstObject;
+        if (option) {
+            press(option);
+        } else {
+            key(115, 0);
+            nap(.15);
+            for (NSUInteger i = 0; i < index; i++) key(125, 0);
+            key(36, 0);
+        }
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:1.5];
+        do {
+            if ([value() hasPrefix:expected]) return;
+            nap(.12);
+        } while (until.timeIntervalSinceNow > 0);
+        // Dismiss any menu still tracking keys before reacquiring this same control.
+        if ([attribute((__bridge AXUIElementRef)select, kAXExpandedAttribute) boolValue])
+            key(53, 0);
+        fprintf(stderr, "Selecting %s: expected %s, observed %s\n", label.UTF8String, expected.UTF8String, value().UTF8String);
+    }
+    require(NO, [NSString stringWithFormat:@"Could not choose %@ in %@ (current %@).", expected, label, value()]);
+}
+
+static void builderAlias(NSString *name) {
+    focus(waitName(@"Output name", @"AXTextField", NO));
+    key(0, kCGEventFlagMaskCommand);
+    insertLine(name);
+    key(36, 0); // Submit this output form.
+}
+
+static void exerciseBuilder(NSString *screenshotPath) {
+    step(@"Opening the query builder from the orders Data tab");
+    press(enabledButton(@"orders"));
+    press(enabledButton(@"Query builder"));
+    press(enabledButton(@"Add join"));
+    press(enabledButton(@"Apply join"));
+    waitName(@"Edit join", @"AXButton", NO);
+
+    step(@"Projecting customers and aggregating exact paid totals");
+    press(enabledButton(@"Edit id"));
+    builderChoice(@"Field", 4, @"customers.id");
+    builderAlias(@"customer_id");
+    press(enabledButton(@"Add column"));
+    builderChoice(@"Field", 5, @"customers.name");
+    builderAlias(@"customer_name");
+    press(enabledButton(@"Add column"));
+    builderChoice(@"Expression", 1, @"COUNT(*)");
+    builderAlias(@"order_count");
+    press(enabledButton(@"Add column"));
+    builderChoice(@"Expression", 3, @"SUM");
+    builderChoice(@"Field", 2, @"orders.total");
+    builderAlias(@"paid_total");
+
+    press(enabledButton(@"Add filter"));
+    builderChoice(@"Column", 2, @"orders.status");
+    focus(waitName(@"Filter value", @"AXTextArea", NO));
+    insertLine(@"paid");
+    press(enabledButton(@"Add filter"));
+    press(enabledButton(@"Edit options"));
+    press(enabledButton(@"Add sort"));
+    builderChoice(@"Sort output 1", 3, @"paid_total");
+    builderChoice(@"Sort direction 1", 1, @"DESC");
+    press(enabledButton(@"Add sort"));
+    press(enabledButton(@"Apply options"));
+    id handoff = enabledButton(@"Open in SQL editor");
+    screenshot(screenshotPath);
+    press(handoff);
+
+    step(@"Editing the generated SQL and running it once in the SQL workspace");
+    id editor = waitName(@"SQL editor query-1.sql", @"AXTextArea", YES);
+    waitName(@"No query results.", nil, NO);
+    NSString *original = selectedSource(editor);
+    require([original containsString:@"pg_catalog.sum("] && [original containsString:@"INNER JOIN"] &&
+            [original containsString:@"WHERE"] && [original containsString:@"DESC NULLS LAST"],
+            @"The editor did not receive the composed query.");
+    key(126, kCGEventFlagMaskCommand);
+    insertLine(@"/* checked */ ");
+    press(enabledButton(@"Run all"));
+    completed(1);
+    waitName(@"28.52", @"AXStaticText", NO);
+    waitName(@"9.90", @"AXStaticText", NO);
+    waitName(@"Customer 16", @"AXStaticText", NO);
+
+    step(@"Opening a second independent draft from the same builder");
+    press(waitName(@"orders · builder", @"AXRadioButton", NO));
+    press(enabledButton(@"Open in SQL editor"));
+    id second = waitName(@"SQL editor query-2.sql", @"AXTextArea", YES);
+    waitName(@"No query results.", nil, NO);
+    require([original isEqualToString:selectedSource(second)], @"A SQL edit changed the original builder draft.");
+    press(waitName(@"query-1.sql", @"AXRadioButton", NO));
+    require([selectedSource(waitName(@"SQL editor query-1.sql", @"AXTextArea", YES)) containsString:@"/* checked */"],
+            @"The first SQL draft lost its independent edit.");
+}
+
 static void pressPickerButton(NSString *label, BOOL (^advanced)(void)) {
     __block BOOL attempted = NO;
     __block NSTimeInterval nextAttempt = 0;
@@ -745,7 +859,7 @@ static void dumpWindow(void) {
     }, NO);
 }
 
-static void launch(NSString *binary, BOOL inspect, BOOL table) {
+static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder) {
     require([binary.lastPathComponent isEqualToString:@"datastratum-desktop"] &&
             [binary containsString:@".app/Contents/MacOS/"] &&
             [NSFileManager.defaultManager isExecutableFileAtPath:binary], @"Expected a packaged DataStratum executable.");
@@ -754,7 +868,7 @@ static void launch(NSString *binary, BOOL inspect, BOOL table) {
         require([env[@"PGHOST"] isEqualToString:@"postgres.datastratum.test"] &&
                 [env[@"PGHOSTADDR"] isEqualToString:@"127.0.0.1"] &&
                 [env[@"PGUSER"] isEqualToString:table ? @"ds_table_writer" : @"ds_shell_reader"] &&
-                [env[@"PGDATABASE"] isEqualToString:@"postgres"] && [env[@"PGPORT"] integerValue] > 0 &&
+                [env[@"PGDATABASE"] isEqualToString:builder ? @"ds_builder_fixture" : @"postgres"] && [env[@"PGPORT"] integerValue] > 0 &&
                 [env[@"PGPASSWORD"] length] && [env[@"DATASTRATUM_STATE_DIR"] length] &&
                 [NSFileManager.defaultManager isReadableFileAtPath:env[@"PGSSLROOTCERT"]],
                 @"Run through the project-owned restricted TLS fixture.");
@@ -811,19 +925,21 @@ int main(int argc, const char *argv[]) {
         BOOL inspect = argc == 3 && [args[1] isEqualToString:@"--probe"];
         BOOL table = argc >= 3 && [args[2] isEqualToString:@"--table"];
         BOOL exporting = argc >= 3 && [args[2] isEqualToString:@"--export"];
-        NSUInteger option = (table || exporting) ? 3 : 2;
+        BOOL builder = argc >= 3 && [args[2] isEqualToString:@"--builder"];
+        NSUInteger option = (table || exporting || builder) ? 3 : 2;
         BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
         if (!inspect && args.count != option && !capture) {
-            fprintf(stderr, "Usage: %s packaged-executable [--table|--export] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
             step(inspect ? @"Opening disconnected test package" : @"Opening the verified-TLS test package");
-            launch(args[inspect ? 2 : 1], inspect, table);
+            launch(args[inspect ? 2 : 1], inspect, table, builder);
             waitName(@"Find a command", nil, NO);
             if (inspect) dumpWindow();
             else if (table) exerciseTable(capture ? args.lastObject : nil);
             else if (exporting) exerciseExports(capture ? args.lastObject : nil);
+            else if (builder) exerciseBuilder(capture ? args.lastObject : nil);
             else exercise(capture ? args.lastObject : nil);
         } @catch (NSException *error) {
             fprintf(stderr, "macOS workbench failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
