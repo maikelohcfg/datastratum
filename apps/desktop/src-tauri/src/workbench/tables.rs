@@ -1,9 +1,13 @@
-use super::{Workbench, editors::OpeningTab};
+use super::{
+    Workbench,
+    editors::{EditorSource, OpeningTab},
+};
+use crate::profile_network::LiveDatabase;
 use crate::tunnel::Tunnel;
 use datastratum_activity::Actor;
 use datastratum_application::table::{TableDataError, TableOwner, TableTab};
 use datastratum_core::{TableDataInfo, TableNavigation, TableQuery, TableVerification};
-use datastratum_postgres::table::ForeignTarget;
+use datastratum_postgres::table::{ForeignTarget, Table};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
@@ -18,6 +22,32 @@ struct OpenTable {
     service: Arc<TableTab>,
     _tunnel: Option<Tunnel>,
     _slot: OwnedSemaphorePermit,
+}
+
+/// A native export job retains its authorized target and original metadata
+/// independently of the interactive tab and its connection slot.
+#[derive(Clone)]
+pub(crate) struct TableExportSource {
+    pub table: Table,
+    pub connection: Uuid,
+    pub revision: u32,
+    source: EditorSource,
+}
+
+impl TableExportSource {
+    pub async fn check_revision(&self) -> Result<(), String> {
+        if let Some(check) = self.source.revision_guard() {
+            check().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn connect(&self) -> Result<LiveDatabase, String> {
+        self.check_revision().await?;
+        let connection = self.source.open().await?;
+        self.check_revision().await?;
+        Ok(connection)
+    }
 }
 
 type Key = (Uuid, Uuid);
@@ -367,6 +397,36 @@ async fn connect_table(
 }
 
 impl Workbench {
+    pub async fn capture_table_export(
+        &self,
+        catalog: Uuid,
+        id: Uuid,
+    ) -> Result<TableExportSource, String> {
+        let tab = self.table(catalog, id).await?;
+        let table = tab.export_source().await.map_err(|e| e.to_string())?;
+        let mut state = self.state.lock().await;
+        let source = self
+            .current_editors(&mut state, catalog)
+            .await?
+            .source
+            .clone();
+        let registry = self.tables.registry();
+        if registry
+            .tabs
+            .get(&(catalog, id))
+            .is_none_or(|entry| entry.closing || !Arc::ptr_eq(&entry.tab.service, &tab))
+        {
+            return Err(CLOSED.into());
+        }
+        let (connection, revision) = tab.export_connection();
+        Ok(TableExportSource {
+            table,
+            connection,
+            revision,
+            source,
+        })
+    }
+
     pub fn attached_table(&self, catalog: Uuid, id: Uuid) -> Result<Arc<TableTab>, String> {
         self.tables
             .registry()

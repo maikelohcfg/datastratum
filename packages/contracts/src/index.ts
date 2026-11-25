@@ -134,3 +134,13 @@ export type TableNavigation = { table: TableDataInfo, query: TableQuery, };
 export type TableObservation = { changeId: string, keyDescription: string, checked: boolean, current: Array<Value> | null, };
 
 export type TableVerification = { reviewId: string, sessionId: string, observations: Array<TableObservation>, };
+
+export type ExportFormat = "csv" | "json" | "parquet";
+
+export type ExportCapability = { format: ExportFormat, reason: string | null, };
+
+export type ExportDestination = { token: string, displayPath: string, };
+
+export type ExportPhase = "queued" | "streaming" | "cancelling" | "publishing" | "published" | "cancelled" | "failed" | "interrupted" | "partial_identified" | "cleaned" | "publication_unconfirmed";
+
+export type ExportJob = { id: string, format: ExportFormat, phase: ExportPhase, connectionId: string, connectionRevision: number, database: string, schema: string, table: string, role: string, sourceTabId: string, sessionId: string | null, scope: string, destination: string, rows: string, bytes: string | null, startedAtMs: number, elapsedMs: number, message: string | null, };

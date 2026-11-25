@@ -18,7 +18,8 @@ SELECT c.oid, n.nspname::text, c.relname::text, c.relkind::text,
        c.relhasrules, c.relrowsecurity, c.relforcerowsecurity,
        has_table_privilege(c.oid,'SELECT'), has_table_privilege(c.oid,'INSERT'),
        has_table_privilege(c.oid,'UPDATE'), has_table_privilege(c.oid,'DELETE'),d.datname::text,c.reltype,
-       current_setting('default_transaction_read_only')::bool OR pg_is_in_recovery()
+       current_setting('default_transaction_read_only')::bool OR pg_is_in_recovery(),
+       CASE WHEN c.relkind IN ('v','m') THEN encode(sha256(convert_to(pg_get_viewdef(c.oid),'UTF8')),'hex') ELSE '' END
 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 JOIN pg_roles r ON r.rolname=current_user
 JOIN pg_database d ON d.datname=current_database()
@@ -147,6 +148,7 @@ async fn descriptor(session: &mut Session, schema: &str, name: &str) -> Result<T
     let database_name = row.text()?;
     let row_type_oid = row.number()?;
     let read_only_connection = row.flag()?;
+    let view_definition_digest = row.text()?;
     let columns = catalog_rows(session, COLUMNS, &[&oid], 1600)
         .await?
         .into_iter()
@@ -211,6 +213,7 @@ async fn descriptor(session: &mut Session, schema: &str, name: &str) -> Result<T
             database_oid,
             database_name,
             row_type_oid,
+            view_definition_digest,
             read_only_connection,
             role_oid,
             file_node,

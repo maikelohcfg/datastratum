@@ -151,7 +151,7 @@ impl ForeignTarget {
 }
 
 impl Table {
-    fn check_fresh_descriptor(
+    pub(super) fn check_fresh_descriptor(
         &self,
         destination: &Table,
         session: &Session,
@@ -351,7 +351,7 @@ impl Table {
             limit: 1,
         };
         let (plan, mut read) = (
-            ReadPlan::build(self, &query, None, true)?,
+            ReadPlan::build(self, &query, None, ReadMode::Lookup)?,
             ReadTransaction::begin(session).await?,
         );
         let result = async {
@@ -367,11 +367,18 @@ impl Table {
     }
 }
 
-struct ReadPlan {
-    sql: String,
-    parameters: Vec<String>,
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum ReadMode {
+    Browse,
+    Lookup,
+    Export,
+}
+
+pub(super) struct ReadPlan {
+    pub(super) sql: String,
+    pub(super) parameters: Vec<String>,
     order: Vec<TableSort>,
-    marker: usize,
+    pub(super) marker: usize,
 }
 
 impl ReadPlan {
@@ -380,16 +387,20 @@ impl ReadPlan {
         query: &TableQuery,
         after: Option<&PageCursor>,
     ) -> Result<Self, TableError> {
-        Self::build(table, query, after, false)
+        Self::build(table, query, after, ReadMode::Browse)
+    }
+
+    pub(super) fn export(table: &Table, query: &TableQuery) -> Result<Self, TableError> {
+        Self::build(table, query, None, ReadMode::Export)
     }
 
     fn build(
         table: &Table,
         query: &TableQuery,
         after: Option<&PageCursor>,
-        native_lookup: bool,
+        mode: ReadMode,
     ) -> Result<Self, TableError> {
-        if !(1..=MAX_ROWS).contains(&query.limit)
+        if (mode != ReadMode::Export && !(1..=MAX_ROWS).contains(&query.limit))
             || query.filters.len() > 32
             || query.order.len() > 8
         {
@@ -423,12 +434,14 @@ impl ReadPlan {
                     });
                 }
             }
-            for sort in &order {
-                let c = table.column(sort.column).ok_or(TableError::Catalog)?;
-                projection.push(format!("ds.{}::pg_catalog.text", c.quoted_name()));
+            if mode != ReadMode::Export {
+                for sort in &order {
+                    let c = table.column(sort.column).ok_or(TableError::Catalog)?;
+                    projection.push(format!("ds.{}::pg_catalog.text", c.quoted_name()));
+                }
             }
         }
-        if table.mutable_relation() {
+        if mode != ReadMode::Export && table.mutable_relation() {
             projection.push("ds.tableoid".into());
             projection.push("ds.xmin::pg_catalog.text".into());
             projection.push(
@@ -484,7 +497,7 @@ impl ReadPlan {
                 return Err(TableError::Unsupported);
             }
             let value = filter.value.as_ref().ok_or(TableError::InvalidInput)?;
-            let max = if native_lookup {
+            let max = if mode == ReadMode::Lookup {
                 MAX_BYTES
             } else {
                 MAX_FILTER_BYTES
@@ -527,7 +540,9 @@ impl ReadPlan {
             sql.push_str(&clauses.join(", "));
         }
         // The interpolated count is a validated small integer, never input SQL.
-        write!(&mut sql, " LIMIT {}", u32::from(query.limit) + 1).expect("String write");
+        if mode != ReadMode::Export {
+            write!(&mut sql, " LIMIT {}", u32::from(query.limit) + 1).expect("String write");
+        }
         Ok(Self {
             sql,
             parameters,

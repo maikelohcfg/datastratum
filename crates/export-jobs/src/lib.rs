@@ -1,0 +1,44 @@
+//! Local run records for bounded streaming exports. Only the native file picker
+//! creates a Destination. The renderer addresses jobs by opaque identifiers.
+mod files;
+mod store;
+
+use datastratum_core::{ExportJob, ExportPhase};
+pub use files::Destination;
+use files::{Partial, Proof};
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+pub use store::{Admission, Prepared, Run, Store};
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    job: ExportJob,
+    destination: Destination,
+    partial: Option<Partial>,
+    proof: Option<Proof>,
+}
+
+fn active(phase: ExportPhase) -> bool {
+    matches!(
+        phase,
+        ExportPhase::Queued
+            | ExportPhase::Streaming
+            | ExportPhase::Cancelling
+            | ExportPhase::Publishing
+    )
+}
+
+impl Record {
+    fn phase(&mut self, phase: ExportPhase, message: Option<String>) {
+        self.job.elapsed_ms = now_ms().saturating_sub(self.job.started_at_ms);
+        self.job.phase = phase;
+        self.job.message = message;
+    }
+}

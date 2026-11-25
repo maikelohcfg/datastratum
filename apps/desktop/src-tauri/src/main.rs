@@ -1,6 +1,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod editor_commands;
+mod export_commands;
+mod export_picker;
+mod export_worker;
 mod native_entry;
 mod profile_commands;
 #[cfg(test)]
@@ -125,6 +128,7 @@ fn main() {
                 directory
             };
             app.manage(profiles::Profiles::new(directory.clone()));
+            app.manage(export_commands::Exports::open(&directory));
             app.manage(Workbench::new(connection.map(|mode| (mode, directory))));
             Ok(())
         })
@@ -132,6 +136,15 @@ fn main() {
             shell_ready,
             workbench_context,
             schema_objects,
+            export_commands::export_formats,
+            export_commands::export_pick_destination,
+            export_commands::export_release_destination,
+            export_commands::export_start,
+            export_commands::export_list,
+            export_commands::export_job,
+            export_commands::export_cancel,
+            export_commands::export_check,
+            export_commands::export_cleanup,
             table_commands::table_open,
             table_commands::table_page,
             table_commands::table_follow,

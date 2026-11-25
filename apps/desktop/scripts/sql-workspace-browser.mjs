@@ -36,6 +36,7 @@ function fixture() {
   }
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = { async invoke(command, args) {
+    if (command === "export_list") return [];
     window.sqlCalls.push({ command, args: structuredClone(args) });
     if (command === "workbench_context") {
       if (window.contextError) throw "Fixture IPC temporarily unavailable.";

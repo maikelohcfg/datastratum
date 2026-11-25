@@ -4,6 +4,7 @@ mod table_lifecycle_tests;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_tests;
 mod tables;
+pub(crate) use tables::TableExportSource;
 
 use self::editors::{EditorHandles, EditorRegistry, EditorSource};
 use crate::profile_network::LiveDatabase;

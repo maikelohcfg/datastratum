@@ -76,6 +76,7 @@ export async function verifyTableData(browser, origin, watch) {
         window.tableCalls.push({ command, args });
         if (command === "workbench_context") return { state: "connected", target };
         if (command === "profiles_list") return [];
+        if (command === "export_list") return [];
         if (command === "shell_ready" || command === "table_close") return;
         if (command === "schema_objects")
           return {

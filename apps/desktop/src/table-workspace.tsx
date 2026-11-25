@@ -8,6 +8,7 @@ import type {
 } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import { Icon } from "./icons";
+import type { ExportSource } from "./export-formats";
 import { useTableController } from "./table-controller";
 import { QueryForm, RowForm, TableDialog, type EditFormState } from "./table-forms";
 import { TableGrid, type CellIndex } from "./table-grid";
@@ -23,6 +24,7 @@ type Props = {
   onFollow: (rowId: string, fk: number) => Promise<void>;
   onBack?: () => void;
   onReopen?: () => void;
+  onExport: (source: ExportSource) => void;
   onRisk: (dirty: boolean) => void;
   onSessionState?: (state: string) => void;
 };
@@ -45,6 +47,7 @@ function TableDocument({
   onFollow,
   onBack,
   onReopen,
+  onExport,
   onRisk,
   onSessionState,
 }: Props) {
@@ -451,6 +454,8 @@ function TableDocument({
                 <Icon name="stop" />
                 Delete row
               </button>
+              <button id={"table-export-"+table.tabId} className="td-export" aria-label="Export…" disabled={!active || busy || locked || controller.pageProblem || !page}
+                onClick={() => onExport({ target, table, query:structuredClone(query) })}><Icon name="export"/>Export…</button>
             </div>
           </div>
           <TableGrid

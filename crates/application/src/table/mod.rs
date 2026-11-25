@@ -145,6 +145,20 @@ impl TableTab {
         self.lease.id()
     }
 
+    /// An export captures only native catalog metadata. Staged edits, cached
+    /// rows, cursors and the interactive PostgreSQL session stay with the tab.
+    pub async fn export_source(&self) -> Result<Table, TableDataError> {
+        self.owner.check().await?;
+        if !self.available().await {
+            return Err(TableDataError::Closed);
+        }
+        Ok(self.table.clone())
+    }
+
+    pub fn export_connection(&self) -> (Uuid, u32) {
+        (self.owner.connection, self.owner.revision)
+    }
+
     pub fn info(&self) -> TableDataInfo {
         let t = &self.table;
         let mutable = t.mutable_relation();

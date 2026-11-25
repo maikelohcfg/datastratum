@@ -551,7 +551,7 @@
   color: var(--muted);
   font: 10px var(--mono);
 }
-.td-dialog :is(select, input:not([type="checkbox"]), textarea) {
+.td-dialog :is(select, input:not([type="checkbox"], [type="radio"]), textarea) {
   min-width: 0;
   width: 100%;
   border: 1px solid #acbdd3;

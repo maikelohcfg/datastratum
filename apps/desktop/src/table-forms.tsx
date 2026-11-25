@@ -20,6 +20,7 @@ export function TableDialog({
   footer,
   close,
   compact = false,
+  className = "",
 }: {
   title: string;
   subtitle?: string;
@@ -27,6 +28,7 @@ export function TableDialog({
   footer: ReactNode;
   close: () => void;
   compact?: boolean;
+  className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -42,7 +44,7 @@ export function TableDialog({
     <dialog
       ref={ref}
       aria-label={title}
-      className={"td-dialog" + (compact ? " td-compact" : "")}
+      className={["td-dialog", compact ? "td-compact" : "", className].filter(Boolean).join(" ")}
       onCancel={e => {
         e.preventDefault();
         close();

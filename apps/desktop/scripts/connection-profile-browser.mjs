@@ -32,6 +32,7 @@ export async function verifyProfiles(browser, origin, watch) {
     const fingerprint = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     window.__TAURI_INTERNALS__ = {
       async invoke(command, args = {}) {
+        if (command === "export_list") return [];
         window.profileCalls.push({ command, args: structuredClone(args) });
         if (command === "shell_ready") return;
         if (command === "workbench_context") return window.currentTarget ? { state: "connected", target: window.currentTarget }

@@ -3,6 +3,7 @@
 mod browse;
 mod catalog;
 pub mod changes;
+mod export;
 
 pub use browse::{
     ForeignTarget, PageCursor, RowIdentity, RowVersion, TablePage, TableRow, VerificationKey,
@@ -43,6 +44,8 @@ pub enum TableError {
     InvalidInput,
     #[error("the page or row handle does not match this table and query")]
     StaleHandle,
+    #[error("the export writer did not accept the PostgreSQL result page")]
+    ExportSink,
 }
 
 impl TableError {
@@ -102,6 +105,7 @@ pub struct TableDefinition {
     database_name: String,
     role_oid: u32,
     row_type_oid: u32,
+    view_definition_digest: String,
     file_node: u32,
     inherited: bool,
     rules: bool,
@@ -189,6 +193,10 @@ pub struct ForeignKeyColumn {
 }
 
 impl TableColumn {
+    pub fn type_modifier(&self) -> i32 {
+        self.type_modifier
+    }
+
     pub fn quoted_name(&self) -> String {
         quote(&self.name)
     }
@@ -235,6 +243,10 @@ pub(super) fn quote(identifier: &str) -> String {
 }
 
 impl Table {
+    pub fn database_name(&self) -> &str {
+        &self.database_name
+    }
+
     pub fn qualified_name(&self) -> String {
         format!("{}.{}", quote(&self.schema), quote(&self.name))
     }
@@ -386,6 +398,14 @@ struct ReadTransaction<'a> {
 
 impl<'a> ReadTransaction<'a> {
     async fn begin(session: &'a mut Session) -> Result<Self, TableError> {
+        Self::start(session, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY").await
+    }
+
+    async fn snapshot(session: &'a mut Session) -> Result<Self, TableError> {
+        Self::start(session, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await
+    }
+
+    async fn start(session: &'a mut Session, begin: &'static str) -> Result<Self, TableError> {
         if session.transaction_status() != TransactionStatus::Idle {
             return Err(TableError::Busy);
         }
@@ -393,11 +413,7 @@ impl<'a> ReadTransaction<'a> {
             session,
             armed: true,
         };
-        command(
-            read.session,
-            "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY",
-        )
-        .await?;
+        command(read.session, begin).await?;
         let canonical = command(read.session, "SELECT pg_catalog.set_config('DateStyle','ISO,YMD',true), pg_catalog.set_config('TimeZone','UTC',true), pg_catalog.set_config('extra_float_digits','3',true), pg_catalog.set_config('bytea_output','hex',true)").await;
         if let Err(error) = canonical {
             let mut read = read;

@@ -5,11 +5,14 @@ import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
 import { ConnectionSheet } from "./connection-sheet";
 import { nativeMessage } from "./sql-native";
+import { useExportJobs } from "./use-export-jobs";
+import { ExportDetails } from "./export-jobs";
 import "./workbench.css";
 
 function Desktop() {
   const { context, refresh, checkCurrent, accept } = useWorkbenchContext();
   const profiles = useProfileList();
+  const jobs = useExportJobs();
   const [sheet, setSheet] = useState<{ id: string | null } | null>(null);
   const [sessionNotice, setSessionNotice] = useState("");
   const [disconnectReview, setDisconnectReview] = useState<{ resolve: (allow: boolean) => void } | null>(null);
@@ -46,9 +49,10 @@ function Desktop() {
   // A confirmed generation change unmounts the old workbench and its sessions.
   const key = currentKey ?? lastConfirmedKey.current ?? context.state;
   return <>
-    <Workbench key={key} context={context} refresh={refresh} checkCurrent={checkCurrent}
+    <Workbench key={key} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
       profiles={{ ...profiles, open: id => setSheet({ id }) }} disconnect={disconnect} editorRisk={editorRisk}
       sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />
+    {jobs.detailsId && <ExportDetails store={jobs}/>}
     {sheet && <ConnectionSheet profileId={sheet.id} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
       reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} />}
     {disconnectReview && <CloseReview title="Disconnect this session?" action="Disconnect"

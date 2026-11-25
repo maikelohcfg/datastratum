@@ -8,6 +8,14 @@ fn main() {
             .flag("-fblocks")
             .compile("datastratum_credential_sheet");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-arg=-weak_framework");
+        println!("cargo:rustc-link-arg=UniformTypeIdentifiers");
+        println!("cargo:rerun-if-changed=src/export_picker.m");
+        cc::Build::new()
+            .file("src/export_picker.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("datastratum_export_picker");
         let history = "src/sql_history.m";
         println!("cargo:rerun-if-changed={history}");
         cc::Build::new()
@@ -21,6 +29,15 @@ fn main() {
         "shell_ready",
         "workbench_context",
         "schema_objects",
+        "export_formats",
+        "export_pick_destination",
+        "export_release_destination",
+        "export_start",
+        "export_list",
+        "export_job",
+        "export_cancel",
+        "export_check",
+        "export_cleanup",
         "table_open",
         "table_page",
         "table_follow",

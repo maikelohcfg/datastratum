@@ -1,0 +1,597 @@
+.td-dialog.export-dialog {
+  width: min(668px, calc(100vw - 28px));
+}
+.td-toolbar > div:last-child button.td-export {
+  border: 1px solid var(--tint-line);
+  color: var(--emphasis);
+}
+.ex-formats,
+.ex-scope {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0 0 15px;
+}
+.ex-formats legend,
+.ex-scope legend,
+.export-dialog .ex-label {
+  padding: 0;
+  margin: 0 0 7px;
+  font: 650 13px var(--sans);
+}
+.ex-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.ex-tile {
+  position: relative;
+  min-width: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 49px;
+  padding: 7px 9px;
+  border: 1px solid #b9c6d8;
+  border-radius: 5px;
+  color: var(--sub);
+}
+.ex-tile:has(:checked) {
+  border-color: var(--rule);
+  background: var(--tint);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  color: var(--emphasis);
+}
+.ex-tile:has(:focus-visible) {
+  outline: 2px solid var(--rule);
+  outline-offset: 2px;
+}
+.ex-tile:has(:disabled) {
+  cursor: default;
+  color: var(--muted);
+}
+.ex-tile input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.ex-tile > .icon {
+  width: 22px;
+  height: 22px;
+}
+.ex-tile strong,
+.ex-tile small {
+  display: block;
+}
+.ex-tile small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.ex-radio {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid #8b9cb4;
+  margin-left: auto;
+  flex: none;
+}
+.ex-tile:has(:checked) .ex-radio {
+  border: 4px solid var(--rule);
+  background: white;
+}
+.ex-mapping {
+  padding: 9px 11px;
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  margin: 8px 0 0;
+}
+.ex-mapping > strong {
+  font-size: 11.8px;
+}
+.ex-mapping dl {
+  display: grid;
+  grid-template-columns: minmax(90px, auto) minmax(0, 1fr);
+  gap: 3px 11px;
+  margin: 5px 0 0;
+  font-size: 11px;
+}
+.ex-mapping dt,
+.ex-facts dt {
+  color: var(--muted);
+}
+.ex-mapping dd,
+.ex-facts dd {
+  overflow-wrap: anywhere;
+}
+.ex-scope-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.ex-scope label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.ex-scope label:has(:checked) {
+  border-color: var(--tint-line);
+  background: #f3f6ff;
+}
+.ex-scope input {
+  accent-color: var(--action);
+  margin: 2px 0 0;
+}
+.ex-scope label strong,
+.ex-scope label small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.ex-scope small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.ex-filter-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--sub);
+  font: 11px var(--mono);
+  overflow-wrap: anywhere;
+}
+.ex-destination {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 40px;
+  padding: 5px 7px 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.ex-destination > .icon,
+.ex-snapshot > .icon {
+  color: var(--emphasis);
+  width: 14px;
+  height: 14px;
+}
+.ex-destination > span {
+  font: 11.5px var(--mono);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ex-destination button {
+  margin-left: auto;
+  flex: none;
+}
+.ex-snapshot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 9px 0 0;
+  font-size: 11.5px;
+  color: var(--sub);
+}
+.ex-hint {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: var(--sub);
+}
+.ex-error {
+  font-size: 12px;
+  color: #7c3426;
+  margin: 7px 0 0;
+  overflow-wrap: anywhere;
+}
+.ex-dock {
+  display: flex;
+  flex-direction: column;
+  min-height: 34px;
+  max-height: 45%;
+  flex: 0 1 auto;
+  border-top: 1px solid #b7c6db;
+  background: var(--paper);
+}
+.ex-dock h2,
+.ex-dock h3 {
+  margin: 0;
+}
+.ex-dock-head {
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 16px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.ex-dock-head > .icon {
+  color: var(--emphasis);
+}
+.ex-dock-head h2 {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.15px;
+}
+.ex-count,
+.ex-format {
+  font-size: 10.5px;
+  color: var(--sub);
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 2px 7px;
+}
+.ex-collapse {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.ex-collapse .icon {
+  width: 11px;
+  height: 11px;
+  transform: rotate(90deg);
+}
+.ex-collapse[aria-expanded="false"] .icon {
+  transform: rotate(-90deg);
+}
+.ex-dock-content {
+  min-height: 0;
+  overflow: auto;
+}
+.ex-card {
+  padding: 12px 18px 10px;
+}
+.ex-card-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ex-file-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 39px;
+  background: var(--tint);
+  color: var(--emphasis);
+  border: 1px solid #c1cef2;
+  border-radius: 6px;
+}
+.ex-file-icon .icon {
+  width: 22px;
+  height: 22px;
+}
+.ex-title {
+  min-width: 0;
+}
+.ex-title h3 {
+  font-size: 16px;
+  letter-spacing: -0.35px;
+  overflow-wrap: anywhere;
+}
+.ex-title p,
+.ex-record-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  margin: 3px 0 0;
+  flex-wrap: wrap;
+}
+.ex-format {
+  font: 600 10px var(--sans);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.ex-title code {
+  font: 11px var(--mono);
+  overflow-wrap: anywhere;
+}
+.ex-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ex-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid #b9c8df;
+  border-radius: 5px;
+  padding: 5px 8px;
+  background: var(--paper);
+  color: var(--sub);
+  font: 600 11.5px var(--sans);
+}
+.ex-btn:hover:enabled {
+  background: var(--soft);
+}
+.ex-btn:disabled {
+  opacity: 0.55;
+}
+.ex-btn > .icon {
+  width: 12px;
+  height: 12px;
+}
+.ex-progress {
+  display: grid;
+  grid-template-columns: minmax(230px, 1fr) minmax(210px, 0.9fr);
+  align-items: center;
+  gap: 16px;
+  margin-top: 12px;
+}
+.ex-metrics {
+  display: grid;
+  grid-template-columns: 1.15fr 1.05fr 0.8fr;
+  gap: 8px;
+  margin: 0;
+}
+.ex-metrics dt {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.ex-metrics dd {
+  font: 600 15px/1.4 var(--mono);
+  letter-spacing: -0.4px;
+  overflow-wrap: anywhere;
+}
+.ex-phase {
+  min-width: 0;
+}
+.ex-progress .ex-phase {
+  padding-left: 15px;
+  border-left: 1px solid var(--line);
+}
+.ex-phase strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 630;
+  color: var(--sub);
+}
+.ex-phase strong .icon {
+  color: var(--emphasis);
+  width: 14px;
+  height: 14px;
+}
+.ex-phase p {
+  font-size: 10.8px;
+  color: var(--muted);
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}
+.ex-track {
+  height: 3px;
+  position: relative;
+  overflow: hidden;
+  border-radius: 2px;
+  background: #dbe4f5;
+  margin-top: 6px;
+}
+.ex-track::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 26%;
+  background: #365fc4;
+  animation: ex-travel 2.2s ease-in-out infinite alternate;
+}
+@keyframes ex-travel {
+  from {
+    left: 0;
+  }
+  to {
+    left: 74%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ex-track::after {
+    animation: none;
+    inset: 0;
+    width: 100%;
+    background: repeating-linear-gradient(90deg, #4568b2 0 6px, #dbe4f5 6px 12px);
+  }
+}
+.ex-record-footer {
+  margin-top: 9px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+}
+.ex-record-footer .icon {
+  width: 12px;
+  height: 12px;
+}
+.ex-path {
+  margin-left: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ex-side-list {
+  list-style: none;
+  margin: 2px 8px 10px;
+  padding: 0;
+}
+.ex-side-list button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+}
+.ex-side-list button[aria-pressed="true"] {
+  background: var(--active);
+  border-color: #c5d5f7;
+}
+.ex-side-list span {
+  min-width: 0;
+}
+.ex-side-list strong,
+.ex-side-list small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.ex-side-list strong {
+  font-size: 12px;
+}
+.ex-side-list small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.ex-facts {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.42fr) minmax(0, 1fr);
+  margin: 10px 0 4px;
+}
+.ex-facts dt,
+.ex-facts dd {
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.ex-facts dd {
+  font: 11.8px/1.4 var(--mono);
+}
+.ex-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  background: #fff6e9;
+  color: #694312;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.ex-notice button {
+  margin-left: auto;
+}
+@media (max-width: 900px) {
+  .ex-progress {
+    gap: 8px;
+    grid-template-columns: minmax(190px, 1fr) minmax(158px, 0.85fr);
+  }
+  .ex-metrics dd {
+    font-size: 13px;
+  }
+  .ex-path {
+    display: none;
+  }
+}
+@media (max-width: 680px) {
+  .ex-options,
+  .ex-scope-options {
+    gap: 4px;
+  }
+  .ex-tile {
+    min-height: 41px;
+    gap: 4px;
+    padding: 5px;
+  }
+  .ex-tile > .icon {
+    width: 15px;
+  }
+  .ex-tile small {
+    font-size: 9px;
+  }
+  .ex-radio {
+    width: 9px;
+    height: 9px;
+  }
+  .ex-tile:has(:checked) .ex-radio {
+    border-width: 3px;
+  }
+  .ex-mapping dl {
+    grid-template-columns: minmax(76px, auto) minmax(0, 1fr);
+    font-size: 10.5px;
+    gap: 3px 6px;
+  }
+  .ex-scope label {
+    padding: 5px;
+    gap: 4px;
+  }
+  .ex-scope small {
+    font-size: 10px;
+  }
+  .ex-destination button {
+    font-size: 10px;
+    padding: 4px;
+  }
+  .ex-destination > span {
+    font-size: 10.5px;
+  }
+  .ex-dock-head {
+    padding-inline: 7px;
+    min-height: 30px;
+  }
+  .ex-dock-head h2 {
+    font-size: 12px;
+  }
+  .ex-card {
+    padding: 6px 7px;
+  }
+  .ex-card-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ex-file-icon {
+    width: 26px;
+    height: 28px;
+  }
+  .ex-file-icon .icon {
+    width: 16px;
+  }
+  .ex-title h3 {
+    font-size: 13px;
+  }
+  .ex-actions {
+    gap: 4px;
+  }
+  .ex-btn {
+    font-size: 10px;
+    padding: 4px;
+  }
+  .ex-progress {
+    grid-template-columns: 1fr;
+    gap: 5px;
+    margin-top: 6px;
+  }
+  .ex-progress .ex-phase {
+    padding-left: 0;
+    border: 0;
+  }
+  .ex-dock {
+    max-height: 47%;
+  }
+  .ex-record-footer {
+    margin-top: 5px;
+    padding-top: 4px;
+  }
+  .ex-facts dt,
+  .ex-facts dd {
+    font-size: 10.8px;
+  }
+}
+@media (max-width: 410px) {
+  .ex-tile > .icon {
+    display: none;
+  }
+  .ex-tile small {
+    font-size: 8.5px;
+  }
+}

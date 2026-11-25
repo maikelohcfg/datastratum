@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
 import { verifyTableData } from "./table-data-browser.mjs";
+import { verifyExports } from "./export-browser.mjs";
 import { verifySqlWorkspace } from "./sql-workspace-browser.mjs";
 import { verifyProfiles } from "./connection-profile-browser.mjs";
 
@@ -108,6 +109,7 @@ try {
           window.calls.push({ command, args });
           if (command === "shell_ready") return;
           if (command === "profiles_list") return [];
+          if (command === "export_list") return [];
           if (command === "workbench_context") {
             if (window.closedByAction) return { state: "disconnected" };
             if (faults && contextReads++ === 0) throw "test-private-detail (SQLSTATE 08006)";
@@ -237,6 +239,7 @@ try {
   await verifyProfiles(browser, origin, watch);
   await verifySqlWorkspace(browser, origin, watch);
   await verifyTableData(browser, origin, watch);
+  await verifyExports(browser, origin, watch);
   assert.deepEqual(errors, []);
   console.log(`Workbench browser checks passed on ${process.platform}/${process.arch}, Chromium ${browser.version()}.`);
 } finally {
