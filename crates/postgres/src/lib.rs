@@ -1,0 +1,723 @@
+//! PostgreSQL adapter for trusted Rust application services.
+//!
+//! An operation exclusively borrows its editor session. It prepares one native
+//! statement, binds its parameters and streams bounded pages to an async sink.
+//! A dropped operation with an in-flight request retires the physical session.
+
+mod page;
+mod transport;
+mod value;
+
+pub use page::PageLimits;
+pub use tokio_postgres::Config;
+pub use tokio_postgres::types::ToSql;
+
+use std::fmt;
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
+
+use datastratum_core::{Column, OperationState, ResultPage};
+use futures_util::TryStreamExt;
+use native_tls::{Certificate, Protocol, TlsConnector};
+use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tokio_postgres::config::{Host, SslMode, SslNegotiation};
+use tokio_postgres::error::ErrorPosition;
+use tokio_postgres::{CancelToken, Client, Connection, Error as NativeError};
+
+#[derive(Error)]
+pub enum Error {
+    #[error("PostgreSQL {severity} (SQLSTATE {sqlstate})")]
+    Database {
+        sqlstate: String,
+        severity: String,
+        /// Native messages can contain database/user data. Only show on request.
+        message: String,
+        position: Option<u32>,
+    },
+    #[error("connection or TLS negotiation failed")]
+    Connection,
+    #[error("the verified PostgreSQL TLS handshake failed")]
+    Tls,
+    #[error("a TCP host is required for certificate verification")]
+    MissingTlsHost,
+    #[error("a single literal loopback address is required for a plaintext fixture")]
+    InvalidFixtureHost,
+    #[error("the PostgreSQL session is closed")]
+    SessionClosed,
+    #[error("the server outcome could not be established after dispatch")]
+    OutcomeUnknown,
+    #[error("the operation was cancelled before statement dispatch")]
+    CancelledBeforeDispatch,
+    #[error("page limits are outside the supported bounds")]
+    InvalidLimits,
+    #[error("the number of supplied parameters does not match the prepared statement")]
+    ParameterCount,
+    #[error("a bound parameter does not match its PostgreSQL type")]
+    ParameterType,
+    #[error("the deadline elapsed before PostgreSQL confirmed the statement outcome")]
+    Deadline,
+    #[error("a result row exceeds the page byte budget")]
+    RowTooLarge,
+    #[error("a PostgreSQL server frame exceeded the 8 MiB native input limit")]
+    FrameTooLarge,
+    #[error("invalid native PostgreSQL value of type {0}")]
+    InvalidValue(String),
+    #[error("the result consumer closed before completion")]
+    ConsumerClosed,
+    #[error("the result consumer closed before statement dispatch")]
+    ConsumerClosedBeforeDispatch,
+    #[error("PostgreSQL completed the statement, but delivery of the final page failed")]
+    Delivery {
+        completion: Completion,
+        acknowledged_rows: u64,
+    },
+    #[error("PostgreSQL rolled back the requested transaction commit")]
+    TransactionRolledBack { transaction: TransactionStatus },
+    #[error("the metadata page size must be between 1 and 1000")]
+    InvalidMetadataLimit,
+}
+
+// Debug and Display are safe for normal logs. Explicit access to the native
+// database message is separate from either formatting pathway.
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl Error {
+    fn native(error: NativeError, dispatched: bool) -> Self {
+        if let Some(db) = error.as_db_error() {
+            return Self::Database {
+                sqlstate: db.code().code().to_owned(),
+                severity: db.severity().to_owned(),
+                message: db.message().to_owned(),
+                position: match db.position() {
+                    Some(ErrorPosition::Original(pos)) => Some(*pos),
+                    _ => None,
+                },
+            };
+        }
+        if !dispatched {
+            let mut cause = std::error::Error::source(&error);
+            while let Some(source) = cause {
+                if source.is::<native_tls::Error>() {
+                    return Self::Tls;
+                }
+                cause = source.source();
+            }
+        }
+        if std::error::Error::source(&error)
+            .is_some_and(|cause| cause.is::<tokio_postgres::types::WrongType>())
+        {
+            return Self::ParameterType;
+        }
+        if dispatched {
+            Self::OutcomeUnknown
+        } else {
+            Self::Connection
+        }
+    }
+
+    pub fn operation_state(&self) -> OperationState {
+        match self {
+            Self::Database { sqlstate, .. } if sqlstate == "57014" => OperationState::Cancelled,
+            Self::Database { sqlstate, .. }
+                if sqlstate.starts_with("08")
+                    || matches!(sqlstate.as_str(), "40003" | "57P01" | "57P02" | "57P04") =>
+            {
+                OperationState::OutcomeUnknown
+            }
+            Self::CancelledBeforeDispatch => OperationState::Cancelled,
+            Self::Delivery { .. } => OperationState::Completed,
+            Self::OutcomeUnknown
+            | Self::Deadline
+            | Self::ConsumerClosed
+            | Self::RowTooLarge
+            | Self::FrameTooLarge
+            | Self::InvalidValue(_) => OperationState::OutcomeUnknown,
+            _ => OperationState::Failed,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Transport {
+    Verified(transport::VerifiedTls),
+    #[cfg(feature = "fixtures")]
+    Fixture(std::net::SocketAddr),
+}
+
+pub struct Session {
+    client: Option<Client>,
+    connection: JoinHandle<Result<(), NativeError>>,
+    transport: Transport,
+    wire: Arc<transport::WireState>,
+}
+
+// The upstream Connection future logs unsanitized asynchronous notices at
+// INFO. Drive the same I/O while discarding unsolicited notice/notify data.
+async fn drive_connection<S, T>(mut connection: Connection<S, T>) -> Result<(), NativeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    while let Some(message) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+        message?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransactionStatus {
+    Idle,
+    Active,
+    Failed,
+    Unknown,
+}
+
+impl Session {
+    pub fn transaction_status(&self) -> TransactionStatus {
+        if self.client.as_ref().is_none_or(Client::is_closed) {
+            return TransactionStatus::Unknown;
+        }
+        match self.wire.transaction.load(Ordering::Acquire) {
+            b'I' => TransactionStatus::Idle,
+            b'T' => TransactionStatus::Active,
+            b'E' => TransactionStatus::Failed,
+            _ => TransactionStatus::Unknown,
+        }
+    }
+    /// Validates the certificate chain and the target hostname using native
+    /// trust roots, optionally adding a caller-supplied PEM CA certificate.
+    pub async fn connect(mut config: Config, ca_pem: Option<&[u8]>) -> Result<Self, Error> {
+        if config.get_hosts().is_empty()
+            || !config
+                .get_hosts()
+                .iter()
+                .all(|host| matches!(host, Host::Tcp(name) if !name.is_empty()))
+        {
+            return Err(Error::MissingTlsHost);
+        }
+        let mut tls = TlsConnector::builder();
+        tls.min_protocol_version(Some(Protocol::Tlsv12));
+        if config.get_ssl_negotiation() == SslNegotiation::Direct {
+            postgres_native_tls::set_postgresql_alpn(&mut tls);
+        }
+        if let Some(pem) = ca_pem {
+            tls.add_root_certificate(Certificate::from_pem(pem).map_err(|_| Error::Connection)?);
+        }
+        let wire = Arc::new(transport::WireState::default());
+        let tls = transport::VerifiedTls {
+            connector: tls.build().map_err(|_| Error::Connection)?,
+            wire: wire.clone(),
+        };
+        config.ssl_mode(SslMode::Require);
+        let timeout = config
+            .get_connect_timeout()
+            .copied()
+            .unwrap_or(Duration::from_secs(10));
+        let (client, connection) = tokio::time::timeout(timeout, config.connect(tls.clone()))
+            .await
+            .map_err(|_| Error::Connection)?
+            .map_err(|e| Error::native(e, false))?;
+        Ok(Self {
+            client: Some(client),
+            connection: tokio::spawn(drive_connection(connection)),
+            transport: Transport::Verified(tls),
+            wire,
+        })
+    }
+
+    #[cfg(feature = "fixtures")]
+    pub async fn connect_loopback_fixture(mut config: Config) -> Result<Self, Error> {
+        use std::net::{IpAddr, SocketAddr};
+
+        let [Host::Tcp(name)] = config.get_hosts() else {
+            return Err(Error::InvalidFixtureHost);
+        };
+        let address: IpAddr = name.parse().map_err(|_| Error::InvalidFixtureHost)?;
+        if !address.is_loopback()
+            || !config.get_hostaddrs().is_empty()
+            || config.get_ports().len() > 1
+        {
+            return Err(Error::InvalidFixtureHost);
+        }
+        let address = SocketAddr::new(address, config.get_ports().first().copied().unwrap_or(5432));
+        let deadline = config
+            .get_connect_timeout()
+            .copied()
+            .unwrap_or(Duration::from_secs(10));
+        config.ssl_mode(SslMode::Disable);
+        let wire = Arc::new(transport::WireState::default());
+        let (client, connection) = tokio::time::timeout(deadline, async {
+            let socket = tokio::net::TcpStream::connect(address)
+                .await
+                .map_err(|_| Error::Connection)?;
+            config
+                .connect_raw(
+                    transport::LimitedStream::new(socket, wire.clone()),
+                    tokio_postgres::NoTls,
+                )
+                .await
+                .map_err(|e| Error::native(e, false))
+        })
+        .await
+        .map_err(|_| Error::Connection)??;
+        Ok(Self {
+            client: Some(client),
+            connection: tokio::spawn(drive_connection(connection)),
+            transport: Transport::Fixture(address),
+            wire,
+        })
+    }
+
+    pub fn operation(&mut self) -> Result<Operation<'_>, Error> {
+        let client = self
+            .client
+            .as_ref()
+            .filter(|client| !client.is_closed())
+            .ok_or(Error::SessionClosed)?;
+        let cancel = Cancellation {
+            token: client.cancel_token(),
+            transport: self.transport.clone(),
+            state: Arc::new(AtomicU8::new(QUEUED)),
+            wakeup: Arc::new(Notify::new()),
+        };
+        Ok(Operation {
+            session: self,
+            cancel,
+            retire_on_drop: false,
+        })
+    }
+
+    /// Lists visible tables/views in one schema, in deterministic keyset order.
+    pub async fn relations(
+        &mut self,
+        schema: &str,
+        after: Option<&str>,
+        limit: u16,
+    ) -> Result<Vec<Relation>, Error> {
+        if !(1..=1000).contains(&limit) {
+            return Err(Error::InvalidMetadataLimit);
+        }
+        let mut result = Vec::new();
+        self.operation()?.run(
+            "SELECT table_name::text, table_type::text FROM information_schema.tables
+             WHERE table_schema::text = $1 AND ($2::text IS NULL OR table_name::text COLLATE \"C\" > $2)
+             ORDER BY table_name::text COLLATE \"C\" LIMIT $3",
+            &[&schema, &after, &i64::from(limit)], PageLimits::default(),
+            |event| {
+                if let Event::Page(page) = event {
+                    for row in page.rows {
+                        if let [datastratum_core::Value::Text(name), datastratum_core::Value::Text(kind)] = row.as_slice() {
+                            result.push(Relation { name: name.clone(), kind: kind.clone() });
+                        } else {
+                            return std::future::ready(Err(Error::InvalidValue("metadata".into())));
+                        }
+                    }
+                }
+                std::future::ready(Ok(()))
+            },
+        ).await?;
+        Ok(result)
+    }
+
+    fn retire(&mut self) {
+        self.client.take();
+        self.connection.abort();
+    }
+
+    fn error(&self, error: NativeError, dispatched: bool) -> Error {
+        if self.wire.exceeded.load(Ordering::Acquire) {
+            Error::FrameTooLarge
+        } else {
+            Error::native(error, dispatched)
+        }
+    }
+
+    pub async fn close(mut self) -> Result<(), Error> {
+        if self.client.take().is_none() {
+            return Ok(());
+        }
+        let result = tokio::time::timeout(Duration::from_secs(5), &mut self.connection).await;
+        match result {
+            Ok(Ok(Ok(()))) => Ok(()),
+            _ => Err(Error::Connection),
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.connection.abort();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Relation {
+    pub name: String,
+    pub kind: String,
+}
+
+const QUEUED: u8 = 0;
+const RUNNING: u8 = 1;
+const PREVENTED: u8 = 2;
+const REQUESTED: u8 = 3;
+const TERMINAL: u8 = 4;
+const PREPARING: u8 = 5;
+const DELIVERING: u8 = 6;
+const DELIVERY_STOPPED: u8 = 7;
+
+#[derive(Clone)]
+pub struct Cancellation {
+    token: CancelToken,
+    transport: Transport,
+    state: Arc<AtomicU8>,
+    wakeup: Arc<Notify>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CancelDispatch {
+    Prevented,
+    Requested,
+    AlreadyRequested,
+    Inactive,
+    ServerCompleted,
+}
+
+impl Cancellation {
+    pub async fn request(&self) -> Result<CancelDispatch, Error> {
+        let result = self
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| match state {
+                QUEUED | PREPARING => Some(PREVENTED),
+                RUNNING => Some(REQUESTED),
+                DELIVERING => Some(DELIVERY_STOPPED),
+                _ => None,
+            });
+        match result {
+            Ok(QUEUED) => {
+                self.wakeup.notify_one();
+                return Ok(CancelDispatch::Prevented);
+            }
+            Err(PREVENTED) => return Ok(CancelDispatch::Prevented),
+            Ok(PREPARING) => self.wakeup.notify_one(),
+            Ok(DELIVERING) => {
+                self.wakeup.notify_one();
+                return Ok(CancelDispatch::ServerCompleted);
+            }
+            Err(DELIVERY_STOPPED) => return Ok(CancelDispatch::ServerCompleted),
+            Err(REQUESTED) => return Ok(CancelDispatch::AlreadyRequested),
+            Ok(RUNNING) => self.wakeup.notify_one(),
+            _ => return Ok(CancelDispatch::Inactive),
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            match &self.transport {
+                Transport::Verified(tls) => self
+                    .token
+                    .cancel_query(tls.clone())
+                    .await
+                    .map_err(|_| Error::OutcomeUnknown),
+                #[cfg(feature = "fixtures")]
+                Transport::Fixture(address) => {
+                    let socket = tokio::net::TcpStream::connect(address)
+                        .await
+                        .map_err(|_| Error::OutcomeUnknown)?;
+                    self.token
+                        .cancel_query_raw(socket, tokio_postgres::NoTls)
+                        .await
+                        .map_err(|_| Error::OutcomeUnknown)
+                }
+            }
+        })
+        .await
+        .map_err(|_| Error::OutcomeUnknown)??;
+        Ok(if result == Ok(PREPARING) {
+            CancelDispatch::Prevented
+        } else {
+            CancelDispatch::Requested
+        })
+    }
+}
+
+pub enum Event {
+    Columns(Vec<Column>),
+    Page(ResultPage),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Completion {
+    pub affected_rows: Option<u64>,
+    pub returned_rows: u64,
+    pub command_tag: Option<String>,
+    pub transaction: TransactionStatus,
+}
+
+pub struct Operation<'s> {
+    session: &'s mut Session,
+    cancel: Cancellation,
+    retire_on_drop: bool,
+}
+
+impl Operation<'_> {
+    pub fn cancellation(&self) -> Cancellation {
+        self.cancel.clone()
+    }
+
+    pub async fn run<F, Fut>(
+        self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+        limits: PageLimits,
+        sink: F,
+    ) -> Result<Completion, Error>
+    where
+        F: FnMut(Event) -> Fut,
+        Fut: Future<Output = Result<(), Error>>,
+    {
+        self.run_with_deadline(sql, params, limits, Duration::from_secs(120), sink)
+            .await
+    }
+
+    /// At expiry, request native cancellation and allow a short interval for
+    /// a definitive response. A dropped request never implies a rolled-back write.
+    pub async fn run_with_deadline<F, Fut>(
+        self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+        limits: PageLimits,
+        deadline: Duration,
+        sink: F,
+    ) -> Result<Completion, Error>
+    where
+        F: FnMut(Event) -> Fut,
+        Fut: Future<Output = Result<(), Error>>,
+    {
+        let cancel = self.cancellation();
+        let mut execution = std::pin::pin!(self.execute(sql, params, limits, sink));
+        if let Ok(result) = tokio::time::timeout(deadline, &mut execution).await {
+            return result;
+        }
+        if cancel.request().await? == CancelDispatch::Prevented {
+            return Err(Error::CancelledBeforeDispatch);
+        }
+        tokio::time::timeout(Duration::from_secs(2), &mut execution)
+            .await
+            .map_err(|_| Error::Deadline)?
+    }
+
+    async fn execute<F, Fut>(
+        mut self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+        limits: PageLimits,
+        mut sink: F,
+    ) -> Result<Completion, Error>
+    where
+        F: FnMut(Event) -> Fut,
+        Fut: Future<Output = Result<(), Error>>,
+    {
+        if self
+            .cancel
+            .state
+            .compare_exchange(QUEUED, PREPARING, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(Error::CancelledBeforeDispatch);
+        }
+        self.retire_on_drop = true;
+        let client = self.session.client.as_ref().ok_or(Error::SessionClosed)?;
+        // Parse/Describe can itself wait on a relation lock. Wake immediately
+        // and discard the physical connection if its protocol is still busy.
+        let statement = tokio::select! {
+            biased;
+            _ = self.cancel.wakeup.notified() => return Err(Error::CancelledBeforeDispatch),
+            result = client.prepare(sql) => result.map_err(|err| self.session.error(err, false)),
+        };
+        if self
+            .cancel
+            .state
+            .compare_exchange(PREPARING, QUEUED, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(Error::CancelledBeforeDispatch);
+        }
+        let statement = match statement {
+            Ok(statement) => statement,
+            Err(error) => {
+                self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown;
+                return Err(error);
+            }
+        };
+        self.retire_on_drop = false;
+        if statement.params().len() != params.len() {
+            return Err(Error::ParameterCount);
+        }
+        let columns = statement
+            .columns()
+            .iter()
+            .map(|col| Column {
+                name: col.name().to_owned(),
+                native_type: value::type_name(col.type_()),
+            })
+            .collect();
+        tokio::select! {
+            biased;
+            _ = self.cancel.wakeup.notified() => return Err(Error::CancelledBeforeDispatch),
+            result = sink(Event::Columns(columns)) => result.map_err(|_| Error::ConsumerClosedBeforeDispatch)?,
+        }
+        if self
+            .cancel
+            .state
+            .compare_exchange(QUEUED, RUNNING, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(Error::CancelledBeforeDispatch);
+        }
+        self.retire_on_drop = true;
+        self.session
+            .wire
+            .command
+            .lock()
+            .expect("command tag")
+            .take();
+        let prior_transaction = self.session.wire.transaction.swap(0, Ordering::AcqRel);
+        let result: Result<(Completion, Option<ResultPage>), Error> = async {
+            let stream = client
+                .query_raw(&statement, params.iter().copied())
+                .await
+                .map_err(|e| self.session.error(e, true))?;
+            futures_util::pin_mut!(stream);
+            let mut page = page::Builder::new(limits);
+            let mut returned_rows = 0;
+            while let Some(row) = stream
+                .as_mut()
+                .try_next()
+                .await
+                .map_err(|e| self.session.error(e, true))?
+            {
+                let (values, size) = value::decode_row(&row, limits.max_bytes())?;
+                if page.needs_flush(size)? || page.full() {
+                    tokio::select! {
+                        biased;
+                        _ = self.cancel.wakeup.notified() => return Err(Error::OutcomeUnknown),
+                        result = sink(Event::Page(page.take())) => result.map_err(|_| Error::ConsumerClosed)?,
+                    }
+                }
+                page.push(values, size);
+                returned_rows += 1;
+            }
+            let final_page = (!page.is_empty()).then(|| page.take());
+            let command_tag = self.session.wire.command.lock().expect("command tag").take();
+            let transaction = self.session.transaction_status();
+            Ok((Completion {
+                affected_rows: stream.rows_affected(),
+                returned_rows,
+                command_tag, transaction,
+            }, final_page))
+        }
+        .await;
+        let (completion, final_page) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                if matches!(error, Error::ParameterType) {
+                    let _ = self.session.wire.transaction.compare_exchange(
+                        0,
+                        prior_transaction,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+                self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown;
+                return Err(error);
+            }
+        };
+        // ReadyForQuery has been consumed. Local delivery has its own outcome
+        // and cannot revoke a committed write or implicitly end an open transaction.
+        if self.cancel.state.swap(DELIVERING, Ordering::AcqRel) == REQUESTED {
+            self.session.retire();
+        }
+        self.retire_on_drop = false;
+        if completion.command_tag.as_deref() == Some("ROLLBACK") && !explicit_rollback(sql) {
+            return Err(Error::TransactionRolledBack {
+                transaction: completion.transaction,
+            });
+        }
+        if let Some(page) = final_page {
+            let acknowledged_rows = completion.returned_rows - page.rows.len() as u64;
+            let delivered = tokio::select! {
+                biased;
+                _ = self.cancel.wakeup.notified() => false,
+                result = sink(Event::Page(page)) => result.is_ok(),
+            };
+            if !delivered {
+                return Err(Error::Delivery {
+                    completion,
+                    acknowledged_rows,
+                });
+            }
+        }
+        Ok(completion)
+    }
+}
+
+// The server's ROLLBACK tag is authoritative. Distinguish an intentional
+// ROLLBACK/ABORT from COMMIT or END on an already-failed transaction. This
+// lexical check is used exclusively after execution, never to authorize SQL.
+fn explicit_rollback(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b';' => pos += 1,
+            byte if byte.is_ascii_whitespace() => pos += 1,
+            b'-' if bytes[pos..].starts_with(b"--") => {
+                pos += bytes[pos..]
+                    .iter()
+                    .position(|b| matches!(b, b'\n' | b'\r'))
+                    .unwrap_or(bytes.len() - pos);
+            }
+            b'/' if bytes[pos..].starts_with(b"/*") => {
+                pos += 2;
+                let mut depth = 1_usize;
+                while depth > 0 && pos < bytes.len() {
+                    if bytes[pos..].starts_with(b"/*") {
+                        depth += 1;
+                        pos += 2;
+                    } else if bytes[pos..].starts_with(b"*/") {
+                        depth -= 1;
+                        pos += 2;
+                    } else {
+                        pos += 1;
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    let end = pos
+        + bytes[pos..]
+            .iter()
+            .take_while(|b| b.is_ascii_alphabetic())
+            .count();
+    bytes[pos..end].eq_ignore_ascii_case(b"ROLLBACK")
+        || bytes[pos..end].eq_ignore_ascii_case(b"ABORT")
+}
+
+impl Drop for Operation<'_> {
+    fn drop(&mut self) {
+        // PostgreSQL cancellation addresses a backend PID, not a statement.
+        // Retire this physical session if a cancel raced completion. A delayed
+        // cancel packet can then never hit a subsequent editor statement.
+        let previous = self.cancel.state.swap(TERMINAL, Ordering::AcqRel);
+        if self.retire_on_drop || previous == REQUESTED {
+            self.session.retire();
+        }
+    }
+}

@@ -1,0 +1,30 @@
+[package]
+name = "datastratum-postgres"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# Only development fixtures may opt into a plaintext literal loopback address.
+fixtures = []
+
+[dependencies]
+datastratum-core.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+native-tls = "0.2"
+postgres-native-tls = "0.5"
+serde_json.workspace = true
+thiserror.workspace = true
+time = { version = "0.3.55", default-features = false, features = ["large-dates"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio-postgres = "0.7.18"
+uuid = "1"
+
+[dev-dependencies]
+log = "0.4"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[[test]]
+name = "fixture"
+required-features = ["fixtures"]

@@ -1,0 +1,44 @@
+const paths = {
+  database: "M4 6C4 2 20 2 20 6S4 10 4 6ZM4 6v11c0 4 16 4 16 0V6M4 11.5c0 4 16 4 16 0",
+  table: "M4 4h16v16H4zM4 9h16M10 9v11",
+  schema: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
+  folder: "M3 6q0-2 2-2h5l2 3h7q2 0 2 2v8q0 2-2 2H5q-2 0-2-2z",
+  code: "M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16",
+  activity: "M2 12h4l3-7 4 14 3-9 2 2h4",
+  search: "M15.5 15.5L21 21M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0",
+  workspace: "M3 6q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2zM8 4v16",
+  chevron: "M8 4l8 8-8 8",
+  side: "M3 4h18v16H3zM9 4v16",
+  bottom: "M3 4h18v16H3zM3 14h18",
+  fold: "M7 9l5-5 5 5M7 15l5 5 5-5",
+  message: "M3 4h18v12H9l-4 4v-4H3zM7 8h10M7 12h7",
+  plug: "M8 3v5M16 3v5M6 8h12v3c0 4-3 6-6 6s-6-2-6-6zM12 17v4",
+  session: "M3 5h18v14H3zM7 10l2 2-2 2M12 14h4",
+  check: "M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M8.5 12l2.5 2.5 4.5-5",
+  close: "M6 6l12 12M18 6L6 18",
+  plus: "M12 4v16M4 12h16",
+  edit: "M4 20l5-1L20 8l-4-4L5 15zM14 6l4 4",
+  sliders: "M3 7h4m4 0h10M3 17h9m4 0h5M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0m5 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
+  shield: "M12 3l8 3v5c0 5-4 8-8 10-4-2-8-5-8-10V6zM8.5 12l2.5 2.5 4.5-5",
+  key: "M14 3a5.3 5.3 0 0 0-4 8.7L3 18.8V22h3.5l1-1v-2.1h2.2l2-2v-1.7l1.5-1.5A5.4 5.4 0 1 0 14 3Zm2 3.5h.01",
+  external: "M13 3h8v8m0-8L10 14m0-9H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5",
+  lock: "M6 10h12v11H6zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3",
+  route: "M6 3a3 3 0 1 0 .01 0ZM18 15a3 3 0 1 0 .01 0ZM6 9v5a4 4 0 0 0 4 4h5",
+  flag: "M5 21V4m0 0c4-4 8 4 14 0v9c-6 4-10-4-14 0",
+  laptop: "M4 5h16v12H4Zm-2 14h20l-1 2H3l-1-2Z",
+  server: "M4 3h16v7H4Zm0 11h16v7H4Zm3-7h.01M7 17.5h.01M16 7h1m-1 10.5h1",
+  fingerprint: "M4 10a8 8 0 0 1 16 1m-13 1c0-7 10-7 10 0 0 5 2 7 3 8M4 14c0 4-1 6-2 7m8-9c0-3 4-3 4 0 0 5 1 8 3 10m-6-7c.1 4 0 6-1 8m-4-7c0 3-.5 5-1.5 7",
+  info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v6m0-9h.01",
+  warning: "m12 3 10 17H2L12 3Zm0 6v5m0 3h.01",
+};
+
+export type IconName = keyof typeof paths;
+
+export function Icon({ name, className = "" }: { name: IconName; className?: string }) {
+  return (
+    <svg aria-hidden="true" focusable="false" className={`icon ${className}`} viewBox="0 0 24 24"
+      fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+      <path d={paths[name]} />
+    </svg>
+  );
+}

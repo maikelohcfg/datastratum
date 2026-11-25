@@ -1,0 +1,83 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { MetadataPage, WorkbenchContext } from "../../../packages/contracts/src/index";
+
+export type Target = Extract<WorkbenchContext, { state: "connected" }>["target"];
+export type SessionContext = WorkbenchContext | { state: "loading" } | { state: "unavailable"; sqlstate?: string };
+export const pageLimit = 100;
+
+export function closedProfileMessage(changed: boolean) {
+  return changed ? "Profile changed. Reopen it to reconnect." : "Session closed. Reopen the saved profile to reconnect.";
+}
+
+export function nativeSqlstate(error: unknown): string | undefined {
+  return typeof error === "string" ? /\bSQLSTATE ([0-9A-Z]{5})\b/.exec(error)?.[1] : undefined;
+}
+
+export function useWorkbenchContext() {
+  const native = isTauri();
+  const [context, setContext] = useState<SessionContext>({ state: native ? "loading" : "disconnected" });
+  const [attempt, setAttempt] = useState(0);
+  const request = useRef(0);
+  const refresh = useCallback(() => setAttempt(n => n + 1), []);
+
+  const read = useCallback((retry: boolean, showLoading: boolean) => {
+    if (!native) return;
+    const issued = ++request.current;
+    if (showLoading) setContext({ state: "loading" });
+    return invoke<WorkbenchContext>("workbench_context", { retry }).then(
+      next => {
+        if (issued !== request.current) return;
+        setContext(previous => {
+          if (previous.state === "connected" && next.state === "connected"
+            && (Object.keys(next.target) as (keyof Target)[]).every(key => previous.target[key] === next.target[key])) return previous;
+          return next;
+        });
+      },
+      (error: unknown) => {
+        if (issued === request.current) setContext({ state: "unavailable", sqlstate: nativeSqlstate(error) });
+      },
+    );
+  }, [native]);
+  useEffect(() => {
+    read(attempt > 0, true);
+    return () => { request.current++; };
+  }, [read, attempt]);
+
+  const checkCurrent = useCallback(() => read(false, false), [read]);
+  useEffect(() => {
+    if (context.state !== "connected") return;
+    function checkVisible() { if (document.visibilityState === "visible") checkCurrent(); }
+    window.addEventListener("focus", checkVisible);
+    document.addEventListener("visibilitychange", checkVisible);
+    // This reads native session state. The driver does not issue a SQL ping or reconnect.
+    const timer = window.setInterval(checkVisible, 30_000);
+    return () => {
+      window.removeEventListener("focus", checkVisible);
+      document.removeEventListener("visibilitychange", checkVisible);
+      window.clearInterval(timer);
+    };
+  }, [context.state, checkCurrent]);
+
+  const accept = useCallback((next: WorkbenchContext) => { request.current++; setContext(next); }, []);
+  return { context, refresh, checkCurrent, accept };
+}
+
+export function signalReady(sessionId?: string, firstObject?: string) {
+  if (isTauri()) {
+    const args = sessionId !== undefined && firstObject !== undefined ? { sessionId, firstObject } : {};
+    void invoke("shell_ready", args).catch(() => console.error("Could not signal native shell readiness"));
+  }
+}
+
+export async function schemaObjects(target: Target, after: string | null): Promise<MetadataPage> {
+  const page = await invoke<MetadataPage>("schema_objects", {
+    sessionId: target.sessionId, schema: target.schema, after, limit: pageLimit,
+  });
+  if (page.context.sessionId !== target.sessionId || page.context.connectionId !== target.connectionId
+    || page.context.connectionRevision !== target.connectionRevision || page.schema !== target.schema
+    || page.objects.length > pageLimit) {
+    throw new Error("The catalog response does not match the requested target.");
+  }
+  return page;
+}

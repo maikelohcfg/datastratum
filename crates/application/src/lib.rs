@@ -1,0 +1,189 @@
+//! Desktop and CLI use cases. The host supplies a native database session and
+//! a private local journal. The caller never supplies execution IDs from a row.
+
+pub mod connection;
+
+use datastratum_activity::{Action, Actor, Journal, SessionLease};
+use datastratum_core::{MetadataPage, ObjectSummary, OperationContext, OperationState};
+use datastratum_postgres::Session;
+use std::sync::{Arc, Mutex};
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("metadata pages must contain between 1 and 500 objects")]
+    InvalidLimit,
+    #[error("local operation journal is unavailable")]
+    Journal,
+    #[error("metadata inspection ended, but its terminal audit write failed")]
+    FinalAudit,
+    #[error("{0} (the local audit write also failed)")]
+    DatabaseAndAudit(#[source] datastratum_postgres::Error),
+    #[error(transparent)]
+    Database(#[from] datastratum_postgres::Error),
+}
+
+#[derive(Clone)]
+pub struct Activity(Arc<Mutex<Journal>>);
+
+impl Activity {
+    pub fn new(journal: Journal) -> Self {
+        Self(Arc::new(Mutex::new(journal)))
+    }
+
+    async fn record<T: Send + 'static>(
+        &self,
+        record: impl FnOnce(&mut Journal) -> Result<T, datastratum_activity::Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        let journal = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut journal = journal.lock().map_err(|_| Error::Journal)?;
+            record(&mut journal).map_err(|_| Error::Journal)
+        })
+        .await
+        .map_err(|_| Error::Journal)?
+    }
+}
+
+pub struct MetadataSession {
+    native: Session,
+    connection: Uuid,
+    revision: u32,
+    lease: Arc<SessionLease>,
+    activity: Activity,
+    pending: Option<ObservedTerminal>,
+}
+
+#[derive(Clone, Copy)]
+struct ObservedTerminal {
+    id: Uuid,
+    state: OperationState,
+}
+
+impl ObservedTerminal {
+    fn persist(self, journal: &mut Journal) -> Result<(), datastratum_activity::Error> {
+        // A cancelled caller can lose the blocking worker's acknowledgement
+        // after SQLite has committed. Replaying the same observation is safe.
+        if journal.current(self.id)? != Some(self.state) {
+            journal.transition(self.id, OperationState::Running, self.state, None)?;
+        }
+        Ok(())
+    }
+}
+
+impl MetadataSession {
+    pub async fn new(
+        native: Session,
+        connection: Uuid,
+        revision: u32,
+        activity: Activity,
+    ) -> Result<Self, Error> {
+        let lease = Arc::new(
+            activity
+                .record(|journal| journal.register_session())
+                .await?,
+        );
+        Ok(Self {
+            native,
+            connection,
+            revision,
+            lease,
+            activity,
+            pending: None,
+        })
+    }
+
+    pub fn session_id(&self) -> Uuid {
+        self.lease.id()
+    }
+
+    pub fn transaction_status(&self) -> datastratum_postgres::TransactionStatus {
+        self.native.transaction_status()
+    }
+
+    async fn flush_terminal(&mut self) -> Result<(), Error> {
+        if let Some(observed) = self.pending {
+            self.activity
+                .record(move |journal| observed.persist(journal))
+                .await
+                .map_err(|_| Error::FinalAudit)?;
+            self.pending = None;
+        }
+        Ok(())
+    }
+
+    pub async fn list(
+        &mut self,
+        actor: Actor,
+        schema: &str,
+        after: Option<&str>,
+        limit: u16,
+    ) -> Result<MetadataPage, Error> {
+        if !(1..=500).contains(&limit) {
+            return Err(Error::InvalidLimit);
+        }
+        self.flush_terminal().await?;
+        let context = OperationContext {
+            operation_id: Uuid::new_v4().to_string(),
+            connection_id: self.connection.to_string(),
+            connection_revision: self.revision,
+            session_id: self.session_id().to_string(),
+        };
+        let started = context.clone();
+        let lease = self.lease.clone();
+        let id = self
+            .activity
+            .record(move |log| log.begin_running(&lease, &started, actor, Action::Metadata))
+            .await?;
+        let result = self.native.relations(schema, after, limit + 1).await;
+        let state = result
+            .as_ref()
+            .map_or_else(|e| e.operation_state(), |_| OperationState::Completed);
+        self.pending = Some(ObservedTerminal { id, state });
+        if self.flush_terminal().await.is_err() {
+            return Err(match result {
+                Err(error) => Error::DatabaseAndAudit(error),
+                Ok(_) => Error::FinalAudit,
+            });
+        }
+        let mut relations = result?;
+        let more = relations.len() > usize::from(limit);
+        relations.truncate(limit.into());
+        let next_after = if more {
+            relations.last().map(|r| r.name.clone())
+        } else {
+            None
+        };
+        Ok(MetadataPage {
+            context,
+            schema: schema.into(),
+            next_after,
+            objects: relations
+                .into_iter()
+                .map(|r| ObjectSummary {
+                    name: r.name,
+                    kind: r.kind,
+                })
+                .collect(),
+        })
+    }
+
+    pub async fn close(self) -> Result<(), Error> {
+        let native = self.native.close().await;
+        let audit = self
+            .activity
+            .record(move |log| {
+                if let Some(observed) = self.pending {
+                    observed.persist(log)?;
+                }
+                log.end_session(&self.lease)
+            })
+            .await;
+        match (native, audit) {
+            (Err(error), Err(_)) => Err(Error::DatabaseAndAudit(error)),
+            (Err(error), Ok(())) => Err(Error::Database(error)),
+            (Ok(()), audit) => audit,
+        }
+    }
+}

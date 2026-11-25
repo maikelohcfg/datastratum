@@ -1,0 +1,268 @@
+//! Store serialized result rows under per-page and aggregate quotas. The
+//! synchronous store belongs on a bounded worker outside the WebView thread.
+
+use datastratum_core::{OperationContext, OperationState, ResultPage};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+#[derive(Debug, Copy, Clone)]
+pub struct Limits {
+    pub max_results: usize,
+    pub max_pages: usize,
+    pub max_page_rows: usize,
+    pub max_page_bytes: usize,
+    pub memory_bytes: usize,
+    pub memory_per_result: usize,
+    pub spill_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_results: 64,
+            max_pages: 65_536,
+            max_page_rows: 4096,
+            max_page_bytes: 8 << 20,
+            memory_bytes: 512 << 20,
+            memory_per_result: 128 << 20,
+            spill_bytes: 2_000_000_000,
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("result handle is unavailable for this connection and session")]
+    Unavailable,
+    #[error("result operation is already registered")]
+    Duplicate,
+    #[error("result storage quota reached")]
+    Quota,
+    #[error("page size disagrees with its serialized rows")]
+    InvalidPage,
+    #[error("page is outside the retained result")]
+    PageMissing,
+    #[error("result has reached a terminal state")]
+    Finished,
+    #[error("a terminal operation outcome is required")]
+    InvalidOutcome,
+    #[error("result spill file I/O failed")]
+    Storage(#[from] io::Error),
+}
+
+enum StoredPage {
+    Memory(Box<[u8]>),
+    Disk { offset: u64, length: usize },
+}
+
+struct ResultSet {
+    owner: OperationContext,
+    pages: Vec<StoredPage>,
+    file: Option<File>,
+    memory: usize,
+    disk: usize,
+    rows: u64,
+    state: OperationState,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub pages: usize,
+    pub rows: u64,
+    pub memory_bytes: usize,
+    pub spill_bytes: usize,
+    pub state: OperationState,
+}
+
+pub struct ResultStore {
+    directory: PathBuf,
+    limits: Limits,
+    results: HashMap<String, ResultSet>,
+    memory: usize,
+    disk: usize,
+    pages: usize,
+}
+
+struct LimitedBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for LimitedBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.limit - self.bytes.len() {
+            return Err(io::Error::other("page exceeds byte limit"));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl ResultStore {
+    /// The native caller provides a private application-owned directory. Each
+    /// spilled result uses one anonymous temporary file that closes on drop.
+    pub fn new(directory: &Path, limits: Limits) -> Self {
+        Self {
+            directory: directory.to_owned(),
+            limits,
+            results: HashMap::new(),
+            memory: 0,
+            disk: 0,
+            pages: 0,
+        }
+    }
+
+    pub fn open(&mut self, owner: OperationContext) -> Result<(), Error> {
+        if self.results.contains_key(&owner.operation_id) {
+            return Err(Error::Duplicate);
+        }
+        if self.results.len() >= self.limits.max_results {
+            return Err(Error::Quota);
+        }
+        self.results.insert(
+            owner.operation_id.clone(),
+            ResultSet {
+                owner,
+                pages: Vec::new(),
+                file: None,
+                memory: 0,
+                disk: 0,
+                rows: 0,
+                state: OperationState::Streaming,
+            },
+        );
+        Ok(())
+    }
+
+    fn owned(&mut self, owner: &OperationContext) -> Result<&mut ResultSet, Error> {
+        self.results
+            .get_mut(&owner.operation_id)
+            .filter(|s| s.owner == *owner)
+            .ok_or(Error::Unavailable)
+    }
+
+    pub fn append(&mut self, owner: &OperationContext, page: ResultPage) -> Result<(), Error> {
+        if self.owned(owner)?.state.is_terminal() {
+            return Err(Error::Finished);
+        }
+        if self.pages >= self.limits.max_pages
+            || page.rows.len() > self.limits.max_page_rows
+            || page.encoded_bytes > self.limits.max_page_bytes
+        {
+            return Err(Error::Quota);
+        }
+        let mut buffer = LimitedBuffer {
+            bytes: Vec::new(),
+            limit: self.limits.max_page_bytes,
+        };
+        serde_json::to_writer(&mut buffer, &page.rows).map_err(|_| Error::Quota)?;
+        let bytes = buffer.bytes;
+        let size = bytes.len();
+        if page.rows.is_empty() || size != page.encoded_bytes {
+            return Err(Error::InvalidPage);
+        }
+        let set = self
+            .results
+            .get_mut(&owner.operation_id)
+            .expect("ownership checked");
+        if size <= self.limits.memory_bytes.saturating_sub(self.memory)
+            && size <= self.limits.memory_per_result.saturating_sub(set.memory)
+        {
+            set.pages.push(StoredPage::Memory(bytes.into_boxed_slice()));
+            set.memory += size;
+            self.memory += size;
+        } else {
+            if size > self.limits.spill_bytes.saturating_sub(self.disk) {
+                return Err(Error::Quota);
+            }
+            if set.file.is_none() {
+                set.file = Some(tempfile::tempfile_in(&self.directory)?);
+            }
+            let file = set.file.as_mut().expect("spill file created");
+            let offset = set.disk as u64;
+            file.seek(SeekFrom::Start(offset))?;
+            if let Err(error) = file.write_all(&bytes) {
+                // A failed append never publishes a page. Release the whole
+                // result if the OS cannot reclaim a partially written suffix.
+                if file.set_len(offset).is_err() {
+                    self.release(owner)?;
+                }
+                return Err(Error::Storage(error));
+            }
+            set.pages.push(StoredPage::Disk {
+                offset,
+                length: size,
+            });
+            set.disk += size;
+            self.disk += size;
+        }
+        set.rows += page.rows.len() as u64;
+        self.pages += 1;
+        Ok(())
+    }
+
+    pub fn page(&mut self, owner: &OperationContext, index: usize) -> Result<ResultPage, Error> {
+        let set = self.owned(owner)?;
+        let disk_page;
+        let bytes: &[u8] = match set.pages.get(index).ok_or(Error::PageMissing)? {
+            StoredPage::Memory(bytes) => bytes,
+            StoredPage::Disk { offset, length } => {
+                let file = set.file.as_mut().expect("index refers to a spill file");
+                file.seek(SeekFrom::Start(*offset))?;
+                let mut data = vec![0; *length];
+                file.read_exact(&mut data)?;
+                disk_page = data;
+                &disk_page
+            }
+        };
+        Ok(ResultPage {
+            rows: serde_json::from_slice(bytes).map_err(|_| Error::InvalidPage)?,
+            encoded_bytes: bytes.len(),
+        })
+    }
+
+    pub fn finish(
+        &mut self,
+        owner: &OperationContext,
+        outcome: OperationState,
+    ) -> Result<(), Error> {
+        if !outcome.is_terminal() {
+            return Err(Error::InvalidOutcome);
+        }
+        let set = self.owned(owner)?;
+        if set.state.is_terminal() && set.state != outcome {
+            return Err(Error::Finished);
+        }
+        set.state = outcome;
+        Ok(())
+    }
+
+    pub fn summary(&mut self, owner: &OperationContext) -> Result<Summary, Error> {
+        let set = self.owned(owner)?;
+        Ok(Summary {
+            pages: set.pages.len(),
+            rows: set.rows,
+            memory_bytes: set.memory,
+            spill_bytes: set.disk,
+            state: set.state,
+        })
+    }
+
+    pub fn release(&mut self, owner: &OperationContext) -> Result<(), Error> {
+        self.owned(owner)?;
+        let set = self
+            .results
+            .remove(&owner.operation_id)
+            .expect("ownership checked");
+        self.memory -= set.memory;
+        self.disk -= set.disk;
+        self.pages -= set.pages.len();
+        Ok(())
+    }
+}

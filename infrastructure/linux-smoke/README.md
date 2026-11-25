@@ -1,0 +1,25 @@
+# Local Debian package verification
+
+Run `python3 infrastructure/linux-smoke/check.py --arch amd64` from a checkout with Docker, Buildx and Git. Use `--arch arm64` to exercise the Linux ARM64 payload. Docker Desktop on Apple Silicon runs the amd64 environment under emulation.
+
+The checker builds a cached Debian Bookworm toolchain image, snapshots the source files needed to package the desktop, then launches a detached, bounded build container. It verifies the JavaScript and Rust lockfiles, extracts the generated DEB and starts the application as an unprivileged user under Xvfb. The React mount must invoke its Rust readiness command and exit with the expected code.
+
+For amd64, `target/linux-x86_64/bundle/deb/` contains the verified DEB. For arm64, the output is under `target/linux-aarch64/`. Each run retains the source manifest, verification log and container ID under its `runs/` directory. A failed container is retained for inspection. Successful containers are removed. Architecture-specific dependency and Cargo build caches remain available for the next check.
+
+### Verify a PostgreSQL object in the packaged explorer
+
+After an amd64 package build, run this from the checkout. It reuses the cached Debian image and the specified DEB.
+
+```sh
+python3 scripts/check-postgres-tls.py --linux-deb target/linux-x86_64/bundle/deb/DataStratum_0.1.0_amd64.deb
+```
+
+The fixture creates a fresh CA and PostgreSQL instance and grants its reader SELECT on `public.desktop_tls_sample`. The packaged WebView runs as an unprivileged user on an internal Docker network. It connects to `postgres.datastratum.test` using the fixture CA. The check requires a rendered object confirmed by the native session, a completed metadata operation in the app's private journal and a TLS session recorded by PostgreSQL. It prints the SHA-256 of the exact DEB it launched. The fixture removes its containers, networks, keys and app state after the run.
+
+### Verify the saved profile and native credential
+
+Add `--linux-profile-ui` to run both credential choices through the executable extracted from the DEB, using AT-SPI. For a focused run, use `--linux-profile-ui session` or `--linux-profile-ui device`. The existing environment-launch check runs first.
+
+Each profile test gets a fresh Linux desktop, a private D-Bus session and a private app state directory. It enters a generated database password into the native GTK control, tests and saves the profile, connects, opens the fixture table and disconnects. The session-only case reopens the saved profile after restart and checks that its credential has expired. The device case initializes an empty, unlocked GNOME Secret Service collection and checks that Save adds one item. It restarts the app, reconnects without another password entry and opens the same table. PostgreSQL reports the number and TLS protocol of authenticated sessions, and the activity journal confirms which desktop sessions read metadata.
+
+On 2026-11-25, the local run passed on Debian 12 amd64 with WebKitGTK 2.50.6-1~deb12u2, GNOME Keyring 42.1-1+b2 and PostgreSQL 16.16. The DEB SHA-256 was `387bb1ea00c845d06e1a9ed8a408e9341dc9e01b672ca33d640b044305d0a670`. The session-only workflow finished in 17.6 seconds and made two TLS 1.3 connections. The device workflow finished in 18.3 seconds and made three TLS 1.3 connections. Its journal confirmed metadata reads in two distinct desktop sessions. The independent launcher check made one TLS 1.3 connection.

@@ -1,0 +1,240 @@
+// Run `pnpm desktop:build` before `pnpm desktop:test`. CHROME_BIN may select an existing browser.
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+import { preview } from "vite";
+import { verifyProfiles } from "./connection-profile-browser.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const server = await preview({ root, logLevel: "silent", preview: { host: "127.0.0.1", port: 0, strictPort: true } });
+const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+const modifier = process.platform === "darwin" ? "Meta" : "Control";
+let browser;
+const errors = [];
+
+function watch(page) {
+  page.setDefaultTimeout(5000);
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("request", request => {
+    if (!request.url().startsWith(origin + "/")) errors.push("Unexpected external request");
+  });
+}
+
+try {
+  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  watch(page);
+  await page.goto(origin);
+  await page.getByRole("region", { name: "Execution target" }).getByText("Disconnected").waitFor();
+  await page.getByText("No active session").waitFor();
+  assert.equal(await page.getByRole("button", { name: /^Run/ }).count(), 0);
+  assert.equal(await page.getByRole("radio").count(), 0);
+  const find = page.getByRole("button", { name: "Find a command" });
+  await find.focus();
+  await page.keyboard.press(modifier + "+k");
+  await page.getByRole("dialog", { name: "Command palette" }).getByRole("textbox").fill("no such command");
+  await page.getByText("No matching commands.").waitFor();
+  await page.keyboard.press("Escape");
+  assert.ok(await find.evaluate(element => element === document.activeElement));
+  await find.click();
+  await page.getByRole("textbox", { name: "Search commands" }).fill("saved queries");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Queries", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  await page.getByText("No session activity to display.").waitFor();
+  await page.getByRole("button", { name: "Explorer", exact: true }).click();
+  const side = page.getByRole("separator", { name: "Side panel width" });
+  const result = page.getByRole("separator", { name: "Results panel height" });
+  const startWidth = Number(await side.getAttribute("aria-valuenow"));
+  const startHeight = Number(await result.getAttribute("aria-valuenow"));
+  await side.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(Number(await side.getAttribute("aria-valuenow")), startWidth + 16);
+  const box = await side.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + 50);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 30, box.y + 50, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(Number(await side.getAttribute("aria-valuenow")), startWidth + 46);
+  await result.focus();
+  await page.keyboard.press("ArrowUp");
+  assert.equal(Number(await result.getAttribute("aria-valuenow")), startHeight + 16);
+  const lower = await result.boundingBox();
+  await page.mouse.move(lower.x + 60, lower.y + lower.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(lower.x + 60, lower.y + lower.height / 2 - 20, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(Number(await result.getAttribute("aria-valuenow")), startHeight + 36);
+  await page.getByRole("tab", { name: "Results", exact: true }).focus();
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("tabpanel", { name: "Messages", exact: true }).waitFor();
+  await page.keyboard.press("Control+j");
+  await result.waitFor({ state: "hidden" });
+  await page.keyboard.press("Control+b");
+  await side.waitFor({ state: "hidden" });
+  await page.reload();
+  await page.getByText("No active session").waitFor();
+  assert.equal(await side.count(), 0);
+  assert.equal(await result.count(), 0);
+  await page.getByRole("button", { name: "Explorer", exact: true }).click();
+  await page.keyboard.press("Control+j");
+  assert.equal(Number(await side.getAttribute("aria-valuenow")), startWidth + 46);
+  assert.equal(Number(await result.getAttribute("aria-valuenow")), startHeight + 36);
+  await page.setViewportSize({ width: 760, height: 500 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await page.close();
+
+  // The injected bridge exercises response/error/race states at the real React entry point.
+  // Packaged native fixture tests cover actual Tauri IPC and PostgreSQL separately.
+  const target = {
+    connectionId: "connection-A", connectionRevision: 7, sessionId: "session-A", connectionName: "Review connection",
+    environment: "QA", database: "catalog-example", schema: "test_schema", host: "127.0.0.1", port: 15432,
+    engine: "PostgreSQL", transaction: "Idle",
+  };
+  async function nativePage(faults) {
+    const local = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    watch(local);
+    await local.clock.install();
+    await local.addInitScript(({ target, faults }) => {
+      window.isTauri = true;
+      window.calls = [];
+      let contextReads = 0;
+      let catalogReads = 0;
+      window.__TAURI_INTERNALS__ = {
+        async invoke(command, args) {
+          window.calls.push({ command, args });
+          if (command === "shell_ready") return;
+          if (command === "profiles_list") return [];
+          if (command === "workbench_context") {
+            if (window.closedByAction) return { state: "disconnected" };
+            if (faults && contextReads++ === 0) throw "test-private-detail (SQLSTATE 08006)";
+            if (window.transportClosed && !args.retry) throw new Error("test transport closed");
+            if (window.transportClosed) {
+              window.transportClosed = false;
+              window.session = "new-session";
+            }
+            return { state: "connected", target: { ...target, sessionId: window.session || target.sessionId } };
+          }
+          if (command === "profile_disconnect") {
+            if (args.profileId !== target.connectionId || args.sessionId !== (window.session || target.sessionId)) throw "Wrong session";
+            window.closedByAction = true;
+            return;
+          }
+          if (command !== "schema_objects") throw new Error("unexpected command");
+          catalogReads++;
+          if ((faults && catalogReads === 2) || window.transportClosed) throw "test-private-detail (SQLSTATE 42501)";
+          const metadata = {
+            context: {
+              connectionId: target.connectionId, connectionRevision: target.connectionRevision,
+              sessionId: faults && catalogReads === 1 ? "wrong-session" : (window.session || target.sessionId),
+              operationId: "operation-" + catalogReads,
+            },
+            schema: target.schema,
+            objects: args.after ? [{ name: "z-last", kind: "VIEW" }]
+              : [{ name: "a-first", kind: "BASE TABLE" }, { name: "b-view", kind: "VIEW" }],
+            nextAfter: args.after ? null : "b-view",
+          };
+          if (window.holdNext && args.after) await new Promise(resolvePage => { window.releasePage = resolvePage; });
+          return metadata;
+        },
+      };
+    }, { target, faults });
+    await local.goto(origin);
+    return local;
+  }
+  const connected = await nativePage(false);
+  const first = connected.getByRole("button", { name: "a-first", exact: true });
+  await first.waitFor();
+  await connected.waitForFunction(() => window.calls.filter(call => call.command === "shell_ready").length === 2);
+  const calls = await connected.evaluate(() => window.calls);
+  assert.deepEqual(calls.filter(call => call.command === "shell_ready").map(call => call.args), [{}, { sessionId: target.sessionId, firstObject: "a-first" }]);
+  assert.deepEqual(calls.find(call => call.command === "workbench_context").args, { retry: false });
+  assert.deepEqual(calls.find(call => call.command === "schema_objects").args, {
+    sessionId: target.sessionId, schema: target.schema, after: null, limit: 100,
+  });
+  await first.click();
+  await connected.getByRole("heading", { name: "test_schema.a-first" }).waitFor();
+  await connected.getByText("BASE TABLE", { exact: true }).waitFor();
+  await connected.getByRole("button", { name: "b-view", exact: true }).click();
+  await connected.getByRole("heading", { name: "test_schema.b-view" }).waitFor();
+  await connected.getByRole("tab", { name: "test_schema.b-view" }).focus();
+  await connected.keyboard.press("ArrowLeft");
+  await connected.getByRole("heading", { name: "test_schema.a-first" }).waitFor();
+  await connected.getByRole("button", { name: "Close object tab" }).click();
+  await connected.getByRole("heading", { name: "test_schema.b-view" }).waitFor();
+  const filter = connected.getByRole("searchbox", { name: "Filter objects on this page" });
+  await filter.fill("missing text");
+  await connected.getByText("No matches on this page.").waitFor();
+  await filter.fill("");
+  await connected.getByRole("button", { name: "Collapse all branches" }).click();
+  await first.waitFor({ state: "hidden" });
+  await connected.getByRole("button", { name: "Expand all branches" }).click();
+  await first.waitFor();
+  await connected.getByRole("button", { name: "Next", exact: true }).click();
+  await connected.getByRole("button", { name: "z-last", exact: true }).waitFor();
+  await first.waitFor({ state: "hidden" });
+  await connected.getByRole("button", { name: "Previous", exact: true }).click();
+  await first.waitFor();
+  await connected.getByRole("button", { name: "Activity", exact: true }).click();
+  await connected.getByText("Read schema test_schema").waitFor();
+  await connected.keyboard.press("Control+b");
+  await connected.getByRole("contentinfo").getByText("session-A").waitFor();
+  await connected.getByRole("contentinfo").getByText("Transaction", { exact: true }).waitFor();
+  await connected.getByRole("contentinfo").getByText("Idle", { exact: true }).waitFor();
+  await connected.getByRole("region", { name: "Execution target" }).getByText("catalog-example").waitFor();
+  const requests = await connected.evaluate(() => window.calls.filter(call => call.command === "schema_objects").map(call => call.args));
+  assert.deepEqual(requests.map(request => request.after), [null, "b-view", null]);
+  assert.ok(requests.every(request => request.limit <= 500 && request.sessionId === target.sessionId));
+  const localState = await connected.evaluate(() => JSON.stringify(localStorage));
+  assert.ok(![target.host, target.sessionId, target.schema, "b-view"].some(value => localState.includes(value)));
+  await connected.getByRole("button", { name: "Explorer", exact: true }).click();
+  await connected.evaluate(() => { window.holdNext = true; });
+  await connected.getByRole("button", { name: "Next", exact: true }).click();
+  await connected.waitForFunction(() => typeof window.releasePage === "function");
+  await connected.evaluate(() => { window.session = "replaced-session"; });
+  await connected.clock.fastForward(30_000);
+  await connected.getByRole("contentinfo").getByText("replaced-session").waitFor();
+  await first.waitFor();
+  await connected.evaluate(() => { window.holdNext = false; window.releasePage(); });
+  assert.equal(await connected.getByRole("button", { name: "z-last", exact: true }).count(), 0);
+  await connected.evaluate(() => { window.transportClosed = true; });
+  await connected.getByRole("button", { name: "Next", exact: true }).click();
+  await connected.getByText("Couldn’t read the current session.").waitFor();
+  assert.equal(await connected.getByText("replaced-session", { exact: true }).count(), 0);
+  await connected.getByRole("button", { name: "Try again" }).click();
+  await connected.getByRole("contentinfo").getByText("new-session").waitFor();
+  await first.waitFor();
+  const readsBeforeFocus = await connected.evaluate(() => window.calls.filter(call => call.command === "workbench_context").length);
+  await connected.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await connected.waitForFunction(n => window.calls.filter(call => call.command === "workbench_context").length > n, readsBeforeFocus);
+  await connected.getByRole("button", { name: "Find a command" }).click();
+  await connected.getByRole("textbox", { name: "Search commands" }).fill("disconnect current");
+  await connected.keyboard.press("Enter");
+  await connected.getByText("No active session", { exact: true }).waitFor();
+  const disconnected = await connected.evaluate(() => window.calls.find(call => call.command === "profile_disconnect").args);
+  assert.deepEqual(disconnected, { profileId: target.connectionId, sessionId: "new-session" });
+  await connected.close();
+
+  const failure = await nativePage(true);
+  await failure.getByText("Couldn’t read the current session.").waitFor();
+  await failure.getByText("SQLSTATE 08006", { exact: true }).waitFor();
+  assert.equal(await failure.getByText("test-private-detail").count(), 0);
+  await failure.getByRole("button", { name: "Try again" }).click();
+  await failure.getByText("Couldn’t load schema objects.").waitFor();
+  assert.equal(await failure.getByRole("button", { name: "a-first" }).count(), 0);
+  await failure.getByRole("button", { name: "Try again" }).click();
+  await failure.waitForFunction(() => window.calls.filter(call => call.command === "schema_objects").length === 2);
+  await failure.getByText("SQLSTATE 42501", { exact: true }).waitFor();
+  await failure.getByRole("button", { name: "Try again" }).click();
+  await failure.getByRole("button", { name: "a-first" }).waitFor();
+  const retries = await failure.evaluate(() => window.calls.filter(call => call.command === "workbench_context").map(call => call.args.retry));
+  assert.deepEqual(retries.slice(0, 2), [false, true]);
+  assert.ok(retries.slice(2).every(retried => !retried));
+  await verifyProfiles(browser, origin, watch);
+  assert.deepEqual(errors, []);
+  console.log(`Workbench browser checks passed on ${process.platform}/${process.arch}, Chromium ${browser.version()}.`);
+} finally {
+  await browser?.close();
+  await server.close();
+}

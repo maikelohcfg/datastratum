@@ -1,0 +1,699 @@
+//! Real PostgreSQL checks. Run with the development fixture owner environment.
+
+use std::env;
+use std::future::ready;
+use std::time::Duration;
+
+use datastratum_core::{Column, OperationState, ResultPage, Row, Value};
+use datastratum_postgres::{
+    CancelDispatch, Completion, Config, Error, Event, PageLimits, Session, ToSql,
+};
+
+fn config() -> Config {
+    let mut config = Config::new();
+    config
+        .host(env::var("PGHOST").expect("fixture PGHOST"))
+        .port(env::var("PGPORT").unwrap().parse().unwrap())
+        .dbname(env::var("PGDATABASE").unwrap())
+        .user(env::var("PGUSER").unwrap())
+        .password(env::var("PGPASSWORD").unwrap())
+        .connect_timeout(Duration::from_secs(3));
+    config
+}
+
+async fn session() -> Session {
+    Session::connect_loopback_fixture(config()).await.unwrap()
+}
+
+async fn collect(
+    session: &mut Session,
+    sql: &str,
+    args: &[&(dyn ToSql + Sync)],
+    limits: PageLimits,
+) -> Result<(Vec<Column>, Vec<ResultPage>, Completion), Error> {
+    let mut columns = Vec::new();
+    let mut pages = Vec::new();
+    let completion = session
+        .operation()?
+        .run(sql, args, limits, |event| {
+            match event {
+                Event::Columns(value) => columns = value,
+                Event::Page(value) => pages.push(value),
+            }
+            ready(Ok(()))
+        })
+        .await?;
+    Ok((columns, pages, completion))
+}
+
+async fn rows(session: &mut Session, sql: &str, args: &[&(dyn ToSql + Sync)]) -> Vec<Row> {
+    collect(session, sql, args, PageLimits::default())
+        .await
+        .unwrap()
+        .1
+        .into_iter()
+        .flat_map(|page| page.rows)
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires a seeded DataStratum PostgreSQL fixture"]
+async fn exact_values_and_visible_metadata() {
+    let mut pg = session().await;
+    let tables = pg.relations("public", Some("products"), 10).await.unwrap();
+    assert!(
+        tables
+            .iter()
+            .any(|relation| relation.name == "type_cases" && relation.kind == "BASE TABLE")
+    );
+    let limits = PageLimits::new(1, 1024).unwrap();
+    let (cols, pages, summary) = collect(&mut pg,
+        "SELECT big_value, exact_value, nullable_text, binary_value, document, sample_array, local_time, instant
+         FROM public.type_cases WHERE id >= $1 ORDER BY id", &[&1_i64], limits).await.unwrap();
+    assert_eq!(
+        cols.iter()
+            .map(|c| c.native_type.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "int8",
+            "numeric",
+            "text",
+            "bytea",
+            "jsonb",
+            "_int4",
+            "timestamp",
+            "timestamptz"
+        ]
+    );
+    assert_eq!(summary.returned_rows, 2);
+    assert_eq!(pages.len(), 2);
+    for page in &pages {
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(
+            serde_json::to_vec(&page.rows).unwrap().len(),
+            page.encoded_bytes
+        );
+        assert!(page.encoded_bytes <= 1024);
+    }
+    let a = &pages[0].rows[0];
+    assert_eq!(a[0], Value::Int64("9007199254740993".into()));
+    assert_eq!(
+        a[1],
+        Value::Decimal("12345678901234567890.123456789012345678".into())
+    );
+    assert_eq!(a[2], Value::Null);
+    assert_eq!(a[3], Value::Bytes(vec![0, 255, 171]));
+    assert_eq!(a[4], Value::Json("{\"verified\": true}".into()));
+    assert!(matches!(&a[5], Value::NativeBinary(data) if !data.is_empty()));
+    assert_eq!(a[6], Value::Temporal("2024-11-03T01:30:00.000000".into()));
+    assert_eq!(a[7], Value::Temporal("2024-11-03T06:30:00.000000Z".into()));
+    let b = &pages[1].rows[0];
+    assert_eq!(b[0], Value::Int64("-9007199254740993".into()));
+    assert_eq!(b[1], Value::Decimal("-0.000000000000000001".into()));
+    assert_eq!(b[2], Value::Text(String::new()));
+    assert_eq!(b[7], Value::Temporal("2024-11-03T05:30:00.000000Z".into()));
+    // Compare our codec to the actual server's numeric output function.
+    let decimals = rows(
+        &mut pg,
+        "SELECT n, n::text FROM unnest(ARRAY[
+        'NaN'::numeric, 'Infinity', '-Infinity', -10000.1200, 99999999999999.00001000,
+        0.00000, 0.0100, -12345678901234567890123456789012345678901234567890.890000,
+        1e200, 1e-250]) AS n",
+        &[],
+    )
+    .await;
+    for row in decimals {
+        assert!(matches!(row.as_slice(), [Value::Decimal(a), Value::Text(b)] if a == b));
+    }
+    let times = rows(
+        &mut pg,
+        "SELECT time '24:00:00', date 'infinity', timestamptz '-infinity',
+        timestamp '1999-12-31 23:59:59.999999', timestamp '265000-01-02 01:02:03.000004',
+        date '3000000-01-01'",
+        &[],
+    )
+    .await;
+    let t = &times[0];
+    assert_eq!(t[0], Value::Temporal("24:00:00.000000".into()));
+    assert_eq!(t[1], Value::Temporal("infinity".into()));
+    assert_eq!(t[2], Value::Temporal("-infinity".into()));
+    assert_eq!(t[3], Value::Temporal("1999-12-31T23:59:59.999999".into()));
+    assert!(
+        matches!(&t[4], Value::Temporal(s) if s.trim_start_matches('+') == "265000-01-02T01:02:03.000004")
+    );
+    assert!(matches!(&t[5], Value::NativeBinary(bytes) if bytes.len() == 4));
+    pg.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn transaction_ownership_bound_parameters_and_native_errors() {
+    let mut pg = session().await;
+    rows(
+        &mut pg,
+        "CREATE TEMP TABLE ds_probe (id bigint, label text)",
+        &[],
+    )
+    .await;
+    rows(&mut pg, "BEGIN", &[]).await;
+    let (_, _, summary) = collect(
+        &mut pg,
+        "INSERT INTO ds_probe VALUES($1, $2)",
+        &[&99_i64, &"quote ' and ;"],
+        PageLimits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.affected_rows, Some(1));
+    assert_eq!(
+        rows(&mut pg, "SELECT label FROM ds_probe", &[]).await,
+        [vec![Value::Text("quote ' and ;".into())]]
+    );
+    rows(&mut pg, "ROLLBACK", &[]).await;
+    assert_eq!(
+        rows(&mut pg, "SELECT count(*) FROM ds_probe", &[]).await,
+        [vec![Value::Int64("0".into())]]
+    );
+    let failure = collect(&mut pg, "SELECT 1/0", &[], PageLimits::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&failure, Error::Database { sqlstate, message, .. } if sqlstate == "22012" && !message.is_empty())
+    );
+    assert_eq!(failure.operation_state(), OperationState::Failed);
+    assert_eq!(rows(&mut pg, "SELECT 42", &[]).await.len(), 1);
+    pg.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn cancel_active_query_is_confirmed_by_the_server() {
+    let mut pg = session().await;
+    let mut observer = session().await;
+    let first = rows(&mut pg, "SELECT pg_backend_pid()", &[]).await;
+    let [Value::Int64(pid)] = first[0].as_slice() else {
+        panic!("backend pid");
+    };
+    let pid: i32 = pid.parse().unwrap();
+    let op = pg.operation().unwrap();
+    let cancel = op.cancellation();
+    let wait = async {
+        loop {
+            let state = rows(
+                &mut observer,
+                "SELECT EXISTS(SELECT FROM pg_catalog.pg_stat_activity
+                WHERE pid=$1 AND state='active' AND wait_event='PgSleep')",
+                &[&pid],
+            )
+            .await;
+            if state == [vec![Value::Bool(true)]] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(cancel.request().await.unwrap(), CancelDispatch::Requested);
+    };
+    let execute = op.run("SELECT pg_sleep(15)", &[], PageLimits::default(), |_| {
+        ready(Ok(()))
+    });
+    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(execute, wait)
+    })
+    .await
+    .unwrap();
+    let error = outcome.unwrap_err();
+    assert!(matches!(&error, Error::Database { sqlstate, .. } if sqlstate == "57014"));
+    assert_eq!(error.operation_state(), OperationState::Cancelled);
+    assert_eq!(cancel.request().await.unwrap(), CancelDispatch::Inactive);
+    assert!(matches!(pg.operation(), Err(Error::SessionClosed)));
+    observer.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn disconnect_during_execution_reports_uncertain_outcome() {
+    let mut pg = session().await;
+    // Only this test session is targeted. PostgreSQL closes its own connection.
+    let err = collect(
+        &mut pg,
+        "SELECT pg_terminate_backend(pg_backend_pid())",
+        &[],
+        PageLimits::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.operation_state(), OperationState::OutcomeUnknown);
+    assert!(matches!(pg.operation(), Err(Error::SessionClosed)));
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable DataStratum PostgreSQL owner fixture"]
+async fn lost_write_acknowledgement_is_verified_once_from_another_session() {
+    let mut writer = session().await;
+    let mut observer = session().await;
+    let pid = rows(&mut writer, "SELECT pg_backend_pid()", &[]).await;
+    let [Value::Int64(pid)] = pid[0].as_slice() else {
+        panic!("expected the writer's native backend PID");
+    };
+    let table = format!("public.ds_ack_probe_{}", pid.parse::<u32>().unwrap());
+    rows(&mut observer, &format!("CREATE TABLE {table} (n int)"), &[]).await;
+
+    // The server commits a real row before ending this connection. The
+    // client cannot infer that commit from its missing command acknowledgement.
+    let write = format!(
+        "DO $$ BEGIN INSERT INTO {table} VALUES (1); COMMIT;
+         PERFORM pg_terminate_backend(pg_backend_pid()); END $$"
+    );
+    let outcome = collect(&mut writer, &write, &[], PageLimits::default()).await;
+    let stored = rows(&mut observer, &format!("SELECT count(*) FROM {table}"), &[]).await;
+    rows(&mut observer, &format!("DROP TABLE {table}"), &[]).await;
+    observer.close().await.unwrap();
+
+    assert_eq!(
+        outcome.unwrap_err().operation_state(),
+        OperationState::OutcomeUnknown
+    );
+    assert!(matches!(writer.operation(), Err(Error::SessionClosed)));
+    assert_eq!(stored, [vec![Value::Int64("1".into())]]);
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn million_rows_flow_through_bounded_pages() {
+    let mut pg = session().await;
+    let mut count = 0_u64;
+    let mut page_count = 0;
+    let mut peak_page = 0;
+    let limits = PageLimits::new(500, 8192).unwrap();
+    let summary = pg
+        .operation()
+        .unwrap()
+        .run(
+            "SELECT n FROM generate_series(1, 1000000) n",
+            &[],
+            limits,
+            |event| {
+                if let Event::Page(page) = event {
+                    assert!(page.rows.len() <= 500 && page.encoded_bytes <= 8192);
+                    peak_page = peak_page.max(page.encoded_bytes);
+                    page_count += 1;
+                    for row in page.rows {
+                        count += 1;
+                        assert_eq!(row, [Value::Int64(count.to_string())]);
+                    }
+                }
+                ready(Ok(()))
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(summary.returned_rows, 1_000_000);
+    assert_eq!(count, summary.returned_rows);
+    eprintln!("rows={count} pages={page_count} largest_rows_array_bytes={peak_page}");
+    let err = collect(&mut pg, "SELECT repeat('x', 20000)", &[], limits)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::RowTooLarge));
+    assert!(matches!(pg.operation(), Err(Error::SessionClosed)));
+}
+
+#[tokio::test]
+async fn plaintext_fixture_rejects_ambiguous_or_remote_targets() {
+    for host in ["localhost", "192.0.2.1"] {
+        let mut cfg = Config::new();
+        cfg.host(host);
+        assert!(matches!(
+            Session::connect_loopback_fixture(cfg).await,
+            Err(Error::InvalidFixtureHost)
+        ));
+    }
+    let mut cfg = Config::new();
+    cfg.host("127.0.0.1").hostaddr("192.0.2.1".parse().unwrap());
+    assert!(matches!(
+        Session::connect_loopback_fixture(cfg).await,
+        Err(Error::InvalidFixtureHost)
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn pre_dispatch_errors_and_expired_handles_preserve_session() {
+    let mut pg = session().await;
+    let op = pg.operation().unwrap();
+    let early = op.cancellation();
+    assert_eq!(early.request().await.unwrap(), CancelDispatch::Prevented);
+    let error = op
+        .run("SELECT pg_sleep(10)", &[], PageLimits::default(), |_| {
+            ready(Ok(()))
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::CancelledBeforeDispatch));
+    assert_eq!(early.request().await.unwrap(), CancelDispatch::Inactive);
+    let op = pg.operation().unwrap();
+    let stale = op.cancellation();
+    op.run("SELECT 1", &[], PageLimits::default(), |_| ready(Ok(())))
+        .await
+        .unwrap();
+    let op = pg.operation().unwrap();
+    let (completion, dispatch) = tokio::join!(
+        op.run("SELECT 2", &[], PageLimits::default(), |_| ready(Ok(()))),
+        stale.request()
+    );
+    assert_eq!(completion.unwrap().returned_rows, 1);
+    assert_eq!(dispatch.unwrap(), CancelDispatch::Inactive);
+    let err = collect(&mut pg, "SELECT $1::integer", &[], PageLimits::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::ParameterCount));
+    let err = collect(
+        &mut pg,
+        "SELECT $1::integer",
+        &[&"text"],
+        PageLimits::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, Error::ParameterType));
+    let err = collect(
+        &mut pg,
+        "SELECT ($1::text)::int4",
+        &[&"example-sensitive-value"],
+        PageLimits::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, Error::Database { message, .. } if message.contains("example-sensitive-value"))
+    );
+    assert!(!format!("{err:?} {err}").contains("example-sensitive-value"));
+    pg.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn native_frame_is_refused_before_oversized_payload_is_decoded() {
+    let mut pg = session().await;
+    let err = collect(
+        &mut pg,
+        "SELECT repeat('x', 9 * 1024 * 1024)",
+        &[],
+        PageLimits::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, Error::FrameTooLarge));
+    assert!(matches!(pg.operation(), Err(Error::SessionClosed)));
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn deadline_cancels_server_and_abandoned_stream_retires_session() {
+    let mut pg = session().await;
+    let err = pg
+        .operation()
+        .unwrap()
+        .run_with_deadline(
+            "SELECT pg_sleep(15)",
+            &[],
+            PageLimits::default(),
+            Duration::from_millis(200),
+            |_| ready(Ok(())),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.operation_state(), OperationState::Cancelled);
+    assert!(matches!(pg.operation(), Err(Error::SessionClosed)));
+
+    let mut pg = session().await;
+    let (entered, mut at_page) = tokio::sync::mpsc::channel(1);
+    let op = pg.operation().unwrap();
+    {
+        let mut running = std::pin::pin!(op.run(
+            "SELECT n FROM generate_series(1,10000) n",
+            &[],
+            PageLimits::new(1, 1024).unwrap(),
+            |event| {
+                let entered = entered.clone();
+                async move {
+                    if matches!(event, Event::Page(_)) {
+                        entered.send(()).await.unwrap();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                }
+            }
+        ));
+        tokio::select! {
+            _ = &mut running => panic!("paused consumer"),
+            received = at_page.recv() => assert_eq!(received, Some(())),
+        }
+    }
+    assert!(matches!(pg.operation(), Err(Error::SessionClosed)));
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn server_notice_content_does_not_enter_normal_logs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Probe(AtomicBool);
+    impl log::Log for Probe {
+        fn enabled(&self, meta: &log::Metadata<'_>) -> bool {
+            meta.level() <= log::Level::Info
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            if self.enabled(record.metadata())
+                && record.args().to_string().contains("ds-private-notice-test")
+            {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        fn flush(&self) {}
+    }
+    static PROBE: Probe = Probe(AtomicBool::new(false));
+    log::set_logger(&PROBE).unwrap();
+    log::set_max_level(log::LevelFilter::Info);
+    log::info!("ds-private-notice-test control");
+    assert!(PROBE.0.swap(false, Ordering::SeqCst));
+    let mut pg = session().await;
+    rows(
+        &mut pg,
+        "DO $$ BEGIN RAISE NOTICE 'ds-private-notice-test'; END $$",
+        &[],
+    )
+    .await;
+    pg.close().await.unwrap();
+    assert!(
+        !PROBE.0.load(Ordering::SeqCst),
+        "native NOTICE was written to logs"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn failed_commit_reports_the_native_rollback_and_rechecks_the_table() {
+    use datastratum_postgres::TransactionStatus;
+    let mut pg = session().await;
+    rows(&mut pg, "CREATE TEMP TABLE ds_commit_check (id int)", &[]).await;
+    for commit in [
+        "COMMIT",
+        "/* outer /* nested */ */ -- comment\n eNd TRANSACTION",
+    ] {
+        let (_, _, begin) = collect(&mut pg, "BEGIN", &[], PageLimits::default())
+            .await
+            .unwrap();
+        assert_eq!(begin.transaction, TransactionStatus::Active);
+        rows(&mut pg, "INSERT INTO ds_commit_check VALUES (1)", &[]).await;
+        collect(&mut pg, "SELECT 1/0", &[], PageLimits::default())
+            .await
+            .unwrap_err();
+        let err = collect(&mut pg, commit, &[], PageLimits::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::TransactionRolledBack {
+                transaction: TransactionStatus::Idle
+            }
+        ));
+        assert_eq!(
+            rows(&mut pg, "SELECT count(*) FROM ds_commit_check", &[]).await,
+            [vec![Value::Int64("0".into())]]
+        );
+    }
+    rows(&mut pg, "BEGIN", &[]).await;
+    rows(&mut pg, "INSERT INTO ds_commit_check VALUES (2)", &[]).await;
+    let (_, _, committed) = collect(&mut pg, "COMMIT", &[], PageLimits::default())
+        .await
+        .unwrap();
+    assert_eq!(committed.command_tag.as_deref(), Some("COMMIT"));
+    assert_eq!(committed.transaction, TransactionStatus::Idle);
+    rows(&mut pg, "BEGIN", &[]).await;
+    collect(&mut pg, "SELECT 1/0", &[], PageLimits::default())
+        .await
+        .unwrap_err();
+    let (_, _, rolled_back) = collect(
+        &mut pg,
+        "/* first */ ; -- intent\n AbOrT",
+        &[],
+        PageLimits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rolled_back.command_tag.as_deref(), Some("ROLLBACK"));
+    assert_eq!(rolled_back.transaction, TransactionStatus::Idle);
+    assert_eq!(
+        rows(&mut pg, "SELECT id FROM ds_commit_check", &[]).await,
+        [vec![Value::Int64("2".into())]]
+    );
+    pg.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn final_page_delivery_preserves_server_outcome_and_session() {
+    use datastratum_postgres::TransactionStatus;
+    let mut pg = session().await;
+    rows(&mut pg, "CREATE TEMP TABLE ds_delivery_check (id int)", &[]).await;
+    let err = pg
+        .operation()
+        .unwrap()
+        .run(
+            "INSERT INTO ds_delivery_check VALUES (1) RETURNING id",
+            &[],
+            PageLimits::new(1, 4096).unwrap(),
+            |event| {
+                ready(match event {
+                    Event::Columns(_) => Ok(()),
+                    Event::Page(_) => Err(Error::ConsumerClosed),
+                })
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.operation_state(), OperationState::Completed);
+    let Error::Delivery {
+        completion,
+        acknowledged_rows: 0,
+    } = err
+    else {
+        panic!("final page delivery");
+    };
+    assert_eq!(completion.command_tag.as_deref(), Some("INSERT 0 1"));
+    assert_eq!(completion.affected_rows, Some(1));
+    assert_eq!(completion.transaction, TransactionStatus::Idle);
+    rows(&mut pg, "BEGIN", &[]).await;
+    let op = pg.operation().unwrap();
+    let cancel = op.cancellation();
+    let (arrival, mut received) = tokio::sync::mpsc::channel(1);
+    let execute = op.run(
+        "INSERT INTO ds_delivery_check VALUES (2) RETURNING id",
+        &[],
+        PageLimits::default(),
+        |event| {
+            let arrival = arrival.clone();
+            async move {
+                if matches!(event, Event::Page(_)) {
+                    arrival.send(()).await.unwrap();
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            }
+        },
+    );
+    let stop_delivery = async {
+        received.recv().await.unwrap();
+        cancel.request().await.unwrap()
+    };
+    let (outcome, dispatch) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(execute, stop_delivery)
+    })
+    .await
+    .unwrap();
+    assert_eq!(dispatch, CancelDispatch::ServerCompleted);
+    assert!(matches!(
+        outcome,
+        Err(Error::Delivery {
+            completion: Completion {
+                transaction: TransactionStatus::Active,
+                ..
+            },
+            ..
+        })
+    ));
+    assert_eq!(pg.transaction_status(), TransactionStatus::Active);
+    rows(&mut pg, "ROLLBACK", &[]).await;
+    assert_eq!(
+        rows(&mut pg, "SELECT id FROM ds_delivery_check", &[]).await,
+        [vec![Value::Int64("1".into())]]
+    );
+    pg.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a seeded DataStratum PostgreSQL fixture"]
+async fn cancellation_wakes_blocked_prepare_and_pre_dispatch_sink() {
+    let mut pg = session().await;
+    let op = pg.operation().unwrap();
+    let cancel = op.cancellation();
+    let (arrival, mut received) = tokio::sync::mpsc::channel(1);
+    let execute = op.run("SELECT pg_sleep(10)", &[], PageLimits::default(), |_| {
+        let arrival = arrival.clone();
+        async move {
+            arrival.send(()).await.unwrap();
+            std::future::pending().await
+        }
+    });
+    let stop = async {
+        received.recv().await.unwrap();
+        cancel.request().await.unwrap()
+    };
+    let (outcome, dispatch) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(execute, stop)
+    })
+    .await
+    .unwrap();
+    assert_eq!(dispatch, CancelDispatch::Prevented);
+    assert!(matches!(outcome, Err(Error::CancelledBeforeDispatch)));
+    let pid = rows(&mut pg, "SELECT pg_backend_pid()", &[]).await;
+    let [Value::Int64(pid)] = pid[0].as_slice() else {
+        panic!("backend pid");
+    };
+    let pid: i32 = pid.parse().unwrap();
+    let mut locker = session().await;
+    rows(&mut locker, "BEGIN", &[]).await;
+    rows(
+        &mut locker,
+        "LOCK TABLE public.ambiguous_rows IN ACCESS EXCLUSIVE MODE",
+        &[],
+    )
+    .await;
+    let mut observer = session().await;
+    let op = pg.operation().unwrap();
+    let cancel = op.cancellation();
+    let execute = op.run(
+        "SELECT * FROM public.ambiguous_rows LIMIT 0",
+        &[],
+        PageLimits::default(),
+        |_| ready(Ok(())),
+    );
+    let stop = async {
+        loop {
+            if rows(&mut observer, "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')", &[&pid]).await
+                == [vec![Value::Bool(true)]] { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        cancel.request().await.unwrap()
+    };
+    let (outcome, dispatch) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(execute, stop)
+    })
+    .await
+    .unwrap();
+    assert_eq!(dispatch, CancelDispatch::Prevented);
+    assert!(matches!(outcome, Err(Error::CancelledBeforeDispatch)));
+    assert!(matches!(pg.operation(), Err(Error::SessionClosed)));
+    rows(&mut locker, "ROLLBACK", &[]).await;
+    locker.close().await.unwrap();
+    observer.close().await.unwrap();
+}

@@ -1,0 +1,78 @@
+# DataStratum
+
+DataStratum is an Apache-2.0, local-first database workbench in development. Its Tauri and React desktop supports saved PostgreSQL connection profiles, an object explorer, workspace tabs and session indicators. Rust owns database connections, credentials and result storage. The desktop and CLI can page through schema objects visible to the authenticated user.
+
+## Run the desktop
+
+Install Rust with rustup, Node 24.21.0, pnpm 9.15.0 and the native prerequisites for your OS. Run the following from the repository root.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm tauri dev
+```
+
+The desktop starts disconnected. Open **Explorer → New connection** to enter the profile name, environment, database endpoint and user. **Test connection** opens and closes a temporary session. **Save profile** stores the settings on this device. **Connect** opens the saved target in the workbench. Disconnect the active session before editing its profile or opening another target. [Desktop guide](apps/desktop/README.md) · [Local verification record](docs/verification/m0.md)
+
+**Open native entry** opens a protected password field for the displayed database target. The saved-profile workflow has been exercised in the Debian package with a session-only credential through connection, disconnect and restart. The native launcher also accepts PostgreSQL authentication settings through its process environment with `--connect-env`. [Desktop instructions](apps/desktop/README.md) · [Platform verification](docs/verification/m0.md)
+
+## Run the first database workflow
+
+Install Python 3 and Docker with Compose. These commands create development and staging PostgreSQL databases on loopback, seed them, then use a restricted reader to list five objects in the development database. Generated credentials and the private SQLite activity journal live under the ignored fixture directory.
+
+```sh
+python3 scripts/fixtures/manage.py init
+python3 scripts/fixtures/manage.py up --profile core
+python3 scripts/fixtures/manage.py seed --size small
+python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo run --locked -p datastratum-cli --features fixtures -- --fixture --state-dir fixtures/.local/cli-state schema objects --schema public --limit 5
+```
+
+The JSON response includes native object types and a `nextAfter` cursor. Pass the cursor to `--after` for the next page. To test a regular connection, supply `PGHOST`, `PGUSER` and `PGDATABASE` to the CLI, along with its native authentication settings. The normal connection verifies the server certificate and hostname. Use `PGSSLROOTCERT` for a private CA, and `--connection-id` with a stable UUID to correlate activity across invocations.
+
+```sh
+cargo run --locked -p datastratum-cli -- connections test
+```
+
+The fixture tests exercise metadata, typed results, transactions, cancellation, paged storage and the CLI's durable audit trail.
+
+```sh
+python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-postgres --features fixtures --test fixture -- --ignored --test-threads=1
+python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-results --test postgres_pages -- --ignored --nocapture
+python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-cli --features fixtures --test metadata_fixture -- --ignored
+```
+
+The TLS check starts a temporary database and SSH bastion. The profile checks exercise direct and tunneled connections, including a replaced bastion key.
+
+```sh
+python3 scripts/check-postgres-tls.py --ssh --profiles
+```
+
+To exercise native BSON, key structures and TTL, start the NoSQL fixtures and run the contract probe.
+
+```sh
+python3 scripts/fixtures/manage.py up --profile nosql
+cargo run --locked -p datastratum-engine-probes -- mongo redis valkey
+```
+
+The [fixture guide](fixtures/README.md) covers supported profiles, ports, seed sizes, SSH, local files, teardown and data retention.
+
+## Engineering checks
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --exclude datastratum-desktop --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --exclude datastratum-desktop
+cargo run --locked -p datastratum-core --example bindings -- --check
+pnpm desktop:build
+```
+
+Omit `--check` from the bindings command to regenerate the TypeScript contracts after a Rust schema change. CI builds and launches desktop packages and runs database checks against disposable project-owned fixtures. Database changes on a user-selected target belong to the desktop or CLI workflow. Keep database-driver debug/trace logging disabled in diagnostics so SQL and bound values stay private.
+
+## Project references
+
+- [Product and architecture foundation](docs/foundation.md)
+- [Engineering directive](docs/engineering-directive.md)
+- [Accepted implementation plan and sub-agent responsibilities](docs/implementation-plan.md)
+- [Architecture decisions](docs/adr/README.md) and [initial threat model](docs/security/threat-model.md)
+- [Current workbench shell palette review](docs/design/workbench-shell-v2/review.md)
+- [Approved PostgreSQL connection profile](docs/design/connection-setup-v1/review.md)
+- [Contributing](CONTRIBUTING.md), [security reporting](SECURITY.md) and [license](LICENSE)

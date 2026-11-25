@@ -1,0 +1,201 @@
+name: ${DS_PROJECT:-datastratum-fixtures}
+
+x-postgres: &postgres
+  image: postgres:16.16-bookworm@sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175
+  profiles: [core, relational, full]
+  healthcheck:
+    test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U ds_fixture -d datastratum_fixture"]
+    interval: 3s
+    timeout: 3s
+    retries: 40
+  labels:
+    org.datastratum.purpose: development-fixture
+
+x-postgres-env: &pg-env
+  POSTGRES_USER: ds_fixture
+  POSTGRES_DB: datastratum_fixture
+  POSTGRES_PASSWORD_FILE: /run/secrets/owner
+  POSTGRES_INITDB_ARGS: "--data-checksums --auth-host=scram-sha-256"
+
+services:
+  postgres-dev:
+    <<: *postgres
+    environment:
+      <<: *pg-env
+      DS_TARGET: development
+    ports: ["127.0.0.1:${DS_DEV_PORT:-15432}:5432"]
+    volumes:
+      - pg_dev:/var/lib/postgresql/data
+      - ./fixtures/postgres/bootstrap.sql:/docker-entrypoint-initdb.d/01-datastratum.sql:ro
+    secrets:
+      - {source: dev_owner, target: owner}
+      - {source: dev_reader, target: reader}
+      - {source: dev_writer, target: writer}
+  postgres-staging:
+    <<: *postgres
+    environment:
+      <<: *pg-env
+      DS_TARGET: staging
+    ports: ["127.0.0.1:${DS_STAGING_PORT:-15433}:5432"]
+    volumes:
+      - pg_staging:/var/lib/postgresql/data
+      - ./fixtures/postgres/bootstrap.sql:/docker-entrypoint-initdb.d/01-datastratum.sql:ro
+    secrets:
+      - {source: staging_owner, target: owner}
+      - {source: staging_reader, target: reader}
+      - {source: staging_writer, target: writer}
+
+  mysql:
+    image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+    profiles: [relational, full]
+    environment:
+      MYSQL_DATABASE: datastratum_fixture
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/password
+      MYSQL_ROOT_HOST: "%"
+    ports: ["127.0.0.1:${DS_MYSQL_PORT:-13306}:3306"]
+    volumes: [mysql_data:/var/lib/mysql]
+    secrets: [{source: mysql_owner, target: password}]
+    healthcheck:
+      test: [CMD-SHELL, "MYSQL_PWD=$$(cat /run/secrets/password) mysql --protocol=tcp -u root -Nse 'SELECT 1' datastratum_fixture | grep -qx 1"]
+      interval: 4s
+      timeout: 5s
+      retries: 40
+  mariadb:
+    image: mariadb:11.4.8@sha256:bc474f00629f0123c10f9e1bca193a45d18af15a274cf0656acda64f1086c3b6
+    profiles: [relational, full]
+    environment:
+      MARIADB_DATABASE: datastratum_fixture
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/password
+      MARIADB_ROOT_HOST: "%"
+    ports: ["127.0.0.1:${DS_MARIADB_PORT:-13307}:3306"]
+    volumes: [mariadb_data:/var/lib/mysql]
+    secrets: [{source: mariadb_owner, target: password}]
+    healthcheck:
+      test: [CMD-SHELL, "MYSQL_PWD=$$(cat /run/secrets/password) mariadb --protocol=tcp -u root -Nse 'SELECT 1' datastratum_fixture | grep -qx 1"]
+      interval: 4s
+      timeout: 5s
+      retries: 40
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-CU20-ubuntu-22.04@sha256:7c29dfbac885ad7519e219c7fe4aee0e67283e21a10e9c252d13b0fbde1866f8
+    profiles: [sqlserver-x64]
+    environment:
+      ACCEPT_EULA: ${DS_SQLSERVER_EULA:-N}
+      MSSQL_PID: Developer
+    command: [/bin/bash, -ec, 'export MSSQL_SA_PASSWORD="$$(cat /run/secrets/password)"; exec /opt/mssql/bin/sqlservr']
+    ports: ["127.0.0.1:${DS_MSSQL_PORT:-11433}:1433"]
+    volumes: [sqlserver_data:/var/opt/mssql]
+    secrets: [{source: mssql_owner, target: password}]
+    healthcheck:
+      test: [CMD-SHELL, "SQLCMDPASSWORD=$$(cat /run/secrets/password) /opt/mssql-tools18/bin/sqlcmd -b -C -S localhost -U sa -Q 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+
+  mongo:
+    image: mongo:8.0@sha256:098862b1339f031900ca66cf8fef799e616d6324fa41b9a263f2ec899552c1ef
+    profiles: [nosql, full]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ds_fixture
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/password
+    ports: ["127.0.0.1:${DS_MONGO_PORT:-27028}:27017"]
+    volumes: [mongo_data:/data/db, mongo_config:/data/configdb]
+    secrets: [{source: mongo_owner, target: password}]
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "quit(db.getSiblingDB('admin').auth('ds_fixture', require('fs').readFileSync('/run/secrets/password','utf8').trim()).ok === 1 ? 0 : 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  redis:
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    profiles: [nosql, full]
+    user: redis
+    command: [sh, -ec, "umask 077; printf 'requirepass %s\n' \"$$(cat /run/secrets/password)\" > /tmp/ds.conf; exec redis-server /tmp/ds.conf"]
+    ports: ["127.0.0.1:${DS_REDIS_PORT:-16379}:6379"]
+    volumes: [redis_data:/data]
+    secrets: [{source: redis_owner, target: password}]
+    healthcheck:
+      test: [CMD-SHELL, "REDISCLI_AUTH=$$(cat /run/secrets/password) redis-cli ping | grep -qx PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  valkey:
+    image: valkey/valkey:8.1.3-alpine@sha256:d827e7f7552cdee40cc7482dbae9da020f42bc47669af6f71182a4ef76a22773
+    profiles: [nosql, full]
+    user: valkey
+    command: [sh, -ec, "umask 077; printf 'requirepass %s\n' \"$$(cat /run/secrets/password)\" > /tmp/ds.conf; exec valkey-server /tmp/ds.conf"]
+    ports: ["127.0.0.1:${DS_VALKEY_PORT:-16380}:6379"]
+    volumes: [valkey_data:/data]
+    secrets: [{source: valkey_owner, target: password}]
+    healthcheck:
+      test: [CMD-SHELL, "REDISCLI_AUTH=$$(cat /run/secrets/password) valkey-cli ping | grep -qx PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  ollama:
+    image: ollama/ollama:0.12.3@sha256:c622a7adec67cf5bd7fe1802b7e26aa583a955a54e91d132889301f50c3e0bd0
+    profiles: [ai]
+    ports: ["127.0.0.1:${DS_OLLAMA_PORT:-11435}:11434"]
+    volumes: [ollama_data:/root/.ollama]
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  bastion:
+    image: lscr.io/linuxserver/openssh-server@sha256:c8431b8982e7eb3935ebf9c46607d19c6417e39c12ce884cc66945df2e9334e8
+    profiles: [network]
+    environment:
+      USER_NAME: dsfixture
+      PUBLIC_KEY_FILE: /run/secrets/client_pub
+      PASSWORD_ACCESS: "false"
+      SUDO_ACCESS: "false"
+    ports: ["127.0.0.1:${DS_BASTION_PORT:-12222}:2222"]
+    volumes:
+      - ssh_config:/config
+      - ./fixtures/network/forwarding.conf:/config/sshd/sshd_config.d/10-fixture.conf:ro
+    secrets: [{source: ssh_client_public, target: client_pub}]
+    healthcheck:
+      test: [CMD, nc, -z, localhost, "2222"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e
+    profiles: [network]
+    command: [-host, 0.0.0.0, -config, /fixtures/proxies.json]
+    ports: ["127.0.0.1:${DS_TOXIPROXY_PORT:-18474}:8474", "127.0.0.1:${DS_PROXYPG_PORT:-15434}:15434"]
+    volumes: [./fixtures/network/proxies.json:/fixtures/proxies.json:ro]
+    healthcheck:
+      test: [CMD, /toxiproxy-cli, list]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+volumes:
+  pg_dev: {}
+  pg_staging: {}
+  mongo_data: {}
+  mongo_config: {}
+  redis_data: {}
+  valkey_data: {}
+  mysql_data: {}
+  mariadb_data: {}
+  sqlserver_data: {}
+  ssh_config: {}
+  ollama_data: {}
+
+secrets:
+  dev_owner: {file: ./fixtures/.local/dev-owner}
+  dev_reader: {file: ./fixtures/.local/dev-reader}
+  dev_writer: {file: ./fixtures/.local/dev-writer}
+  staging_owner: {file: ./fixtures/.local/staging-owner}
+  staging_reader: {file: ./fixtures/.local/staging-reader}
+  staging_writer: {file: ./fixtures/.local/staging-writer}
+  mongo_owner: {file: ./fixtures/.local/mongo-owner}
+  redis_owner: {file: ./fixtures/.local/redis-owner}
+  valkey_owner: {file: ./fixtures/.local/valkey-owner}
+  mysql_owner: {file: ./fixtures/.local/mysql-owner}
+  mariadb_owner: {file: ./fixtures/.local/mariadb-owner}
+  mssql_owner: {file: ./fixtures/.local/mssql-owner}
+  ssh_client_public: {file: ./fixtures/.local/ssh/id_ed25519.pub}

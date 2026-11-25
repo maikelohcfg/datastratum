@@ -1,0 +1,155 @@
+import type { ProfileCheck, ProfileDraft, ProfileFields } from "../../../packages/contracts/src/index";
+import { Icon } from "./icons";
+import { environmentLabels } from "./profiles";
+
+export type SettingsTab = "profile" | "trust";
+export type FieldIssue = { id: string; tab: SettingsTab; message: string };
+
+export function validateFields(fields: ProfileFields): FieldIssue | undefined {
+  const port = (value: number) => Number.isInteger(value) && value >= 1 && value <= 65535;
+  const host = (value: string) => !!value.trim() && value === value.trim() && !/[\s/@\\?#]/.test(value);
+  if (!fields.name.trim()) return { tab: "profile", id: "profile-name", message: "Enter a profile name." };
+  if (!host(fields.host)) return { tab: "profile", id: "db-host", message: "Enter one database hostname or IP address." };
+  if (!port(fields.port)) return { tab: "profile", id: "db-port", message: "Enter a database port from 1 to 65535." };
+  if (!fields.database.trim()) return { tab: "profile", id: "db-name", message: "Enter a database name." };
+  if (!fields.username.trim()) return { tab: "profile", id: "db-user", message: "Enter the database user." };
+  if (fields.ssh) {
+    if (!host(fields.ssh.host)) return { tab: "trust", id: "ssh-host", message: "Enter one bastion hostname or IP address." };
+    if (!port(fields.ssh.port)) return { tab: "trust", id: "ssh-port", message: "Enter an SSH port from 1 to 65535." };
+    if (!fields.ssh.username.trim()) return { tab: "trust", id: "ssh-user", message: "Enter the SSH user." };
+  }
+}
+
+function Field({ label, id, value, change, disabled, placeholder, maxLength, reject, host, mono = true }: {
+  label: string; id: string; value: string | number; change: (value: string) => void; disabled: boolean;
+  placeholder?: string; maxLength?: number; reject: () => void; host?: boolean; mono?: boolean;
+}) {
+  const numeric = typeof value === "number";
+  function unsupported(text: string) {
+    return /[a-z][a-z0-9+.-]*:\/\/|[^\s:/]+:[^\s/@]+@/i.test(text) || !!host && /[\s/@\\?#]/.test(text);
+  }
+  return <label htmlFor={id}>{label}<input id={id} className={mono ? "mono" : undefined} disabled={disabled}
+    type={numeric ? "number" : "text"} value={numeric && value === 0 ? "" : value} min={numeric ? 1 : undefined}
+    max={numeric ? 65535 : undefined} step={numeric ? 1 : undefined} maxLength={maxLength} required autoComplete="off"
+    spellCheck={false} placeholder={placeholder} onPaste={event => {
+      if (unsupported(event.clipboardData.getData("text/plain"))) { event.preventDefault(); reject(); }
+    }} onChange={event => { if (unsupported(event.target.value)) reject(); else change(event.target.value); }} /></label>;
+}
+
+type SharedFields = {
+  fields: ProfileFields; change: (next: ProfileFields) => void; locked: boolean; reject: () => void;
+};
+
+export function ProfilePanel({ fields, change, locked, reject, vaultAvailable, attached, credentialPending, sessionOverride,
+  unconfirmed, storageOpen, toggleStorage, credential }: SharedFields & {
+  vaultAvailable: boolean; attached: boolean; credentialPending: boolean; sessionOverride: boolean; unconfirmed: boolean;
+  storageOpen: boolean; toggleStorage: () => void; credential: () => void;
+}) {
+  const entry = { disabled: locked, reject };
+  const session = fields.storage === "session";
+  const missing = !session && !vaultAvailable;
+  return <>
+    <div className="section-title"><h2>Profile details</h2></div>
+    <div className="fields identity-fields">
+      <Field {...entry} label="Profile name" id="profile-name" value={fields.name} change={name => change({ ...fields, name })}
+        maxLength={70} placeholder="e.g. Commerce staging" mono={false} />
+      <label>Environment<select value={fields.environment} disabled={locked}
+        onChange={event => change({ ...fields, environment: event.target.value as ProfileFields["environment"] })}>
+        {Object.entries(environmentLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
+    </div>
+    <div className="section-title ruled"><h2>Database endpoint</h2></div>
+    <div className="fields endpoint-fields">
+      <Field {...entry} label="Database host" id="db-host" value={fields.host} change={host => change({ ...fields, host })}
+        host maxLength={253} placeholder="db.example.test" />
+      <Field {...entry} label="Port" id="db-port" value={fields.port} change={value => change({ ...fields, port: Number(value) })} />
+    </div>
+    <div className="fields">
+      <Field {...entry} label="Database" id="db-name" value={fields.database} change={database => change({ ...fields, database })} placeholder="Database name" />
+      <Field {...entry} label="Database user" id="db-user" value={fields.username} change={username => change({ ...fields, username })} placeholder="Role name" />
+    </div>
+    <div className="section-title ruled"><h2>Database credential</h2></div>
+    <div className="credential-card"><span className="credential-icon"><Icon name="key" /></span>
+      <div><strong>{sessionOverride ? "Session-only override" : missing ? "System keychain unavailable" : session ? "Session only" : "System keychain"}</strong>
+        <p className="caption">{unconfirmed ? "Credential update awaiting confirmation." : sessionOverride ? "The temporary credential expires at app exit."
+          : missing ? "Choose a storage option in native entry." : !attached ? "No credential attached to this target."
+          : credentialPending ? "Credential ready for this target." : session ? "Credential available until app exit." : "Credential stored on this device."}</p></div>
+      <button className="btn small" disabled={locked || unconfirmed} onClick={credential}>Open native entry<Icon name="external" /></button>
+    </div>
+    <button className="text-button storage-options" aria-expanded={storageOpen} aria-controls="storage-box" onClick={toggleStorage}>
+      Storage options<Icon name="chevron" /></button>
+    {storageOpen && <div id="storage-box"><label htmlFor="storage-choice">Credential storage</label>
+      <select id="storage-choice" value={fields.storage} disabled={locked}
+        onChange={event => change({ ...fields, storage: event.target.value as ProfileFields["storage"] })}>
+        <option value="native" disabled={!vaultAvailable}>System keychain · This device</option>
+        <option value="session">Session only · Until app exit</option>
+      </select><p className="caption">{session ? "The credential is cleared when DataStratum exits. Profile settings stay on this device."
+        : missing ? "The system keychain is unavailable. You can explicitly choose session-only storage."
+          : "The operating system stores the credential on this device."}</p></div>}
+  </>;
+}
+
+export function TransportPanel({ fields, change, locked, reject, pinned, check, expected, setExpected, pin }: SharedFields & {
+  pinned: string | null; check: ProfileCheck | null; expected: string; setExpected: (value: string) => void; pin: () => void;
+}) {
+  const ssh = fields.ssh;
+  const changed = check?.status === "changed_host_key";
+  const first = check?.status === "needs_host_key" && !!check.presentedFingerprint;
+  const entry = { disabled: locked, reject };
+  return <>
+    <div className="section-title"><h2>Database TLS</h2><span className="plain-status"><Icon name="lock" />Full verification</span></div>
+    <p className="section-copy">Verify the server certificate chain and the logical database hostname on every connection.</p>
+    <div className="info-list"><div><span>Certificate hostname</span><strong className="mono">{fields.host || "Enter database host"}</strong></div>
+      <div><span>Trusted authorities</span><strong>System trust store</strong></div></div>
+    <p className="helper">An SSH tunnel changes the route. The certificate must still match the database host.</p>
+    <div className="section-title ruled"><h2>SSH tunnel</h2>
+      <label className="route-switch"><input type="checkbox" checked={!!ssh} disabled={locked}
+        onChange={event => change({ ...fields, ssh: event.target.checked ? { host: "", port: 22, username: "" } : null })} />
+        <span className="switch-track" aria-hidden="true" />Use bastion</label></div>
+    {ssh ? <>
+      <div className="fields endpoint-fields"><Field {...entry} label="Bastion host" id="ssh-host" value={ssh.host}
+        change={host => change({ ...fields, ssh: { ...ssh, host } })} host maxLength={253} />
+        <Field {...entry} label="SSH port" id="ssh-port" value={ssh.port}
+          change={value => change({ ...fields, ssh: { ...ssh, port: Number(value) } })} /></div>
+      <div className="fields"><Field {...entry} label="SSH user" id="ssh-user" value={ssh.username}
+        change={username => change({ ...fields, ssh: { ...ssh, username } })} />
+        <div className="field-readonly"><span>SSH authentication</span><span className="static-value"><Icon name="key" />Local SSH agent</span></div></div>
+      <div className="key-box" data-tone={changed ? "error" : first ? "warn" : "info"}>
+        <div className="key-head"><Icon name={changed || first ? "warning" : "fingerprint"} /><strong id="key-heading" tabIndex={-1}>
+          {changed ? "SSH host key changed" : first ? "Unknown SSH host key" : pinned ? "Pinned SSH host key" : "No pinned SSH host key"}</strong></div>
+        <p className="caption">{changed ? "Connection blocked. Ask the bastion administrator to verify the change independently."
+          : first ? "Compare the full public fingerprint with an independent source. A match pins this bastion on this device."
+            : pinned ? "This fingerprint is pinned to the bastion." : "Test the connection to inspect the key presented by this bastion."}</p>
+        <dl className="fingerprints">{pinned && <><dt>Pinned</dt><dd><code>{pinned}</code></dd></>}
+          {check?.presentedFingerprint && <><dt>Presented</dt><dd><code>{check.presentedFingerprint}</code></dd></>}</dl>
+        {first && <div className="first-trust"><label htmlFor="expected-fingerprint">Expected SHA256 fingerprint from your administrator</label>
+          <input id="expected-fingerprint" className="mono" autoComplete="off" spellCheck={false} value={expected} disabled={locked}
+            maxLength={120} placeholder="SHA256:…" onChange={event => setExpected(event.target.value)} />
+          <button className="btn small" disabled={locked || !expected.trim()} onClick={pin}>Compare and trust this host</button></div>}
+      </div>
+    </> : <p className="helper direct-note">Traffic goes directly to the database endpoint using verified TLS.</p>}
+  </>;
+}
+
+export function ConnectionPath({ fields, active, unknown, tested, pinned, check }: {
+  fields: ProfileDraft["fields"]; active: boolean; unknown: boolean; tested: boolean; pinned: string | null; check: ProfileCheck | null;
+}) {
+  const address = fields.host.includes(":") && !fields.host.startsWith("[") ? `[${fields.host}]` : fields.host;
+  return <aside className="summary" aria-label="Connection path">
+    <div className="summary-heading"><Icon name="route" /><h2>Connection path</h2></div>
+    <div className="profile-target-name">{fields.name.trim() || "Untitled profile"}</div>
+    <div className="profile-target-tag" data-environment={fields.environment}>
+      <Icon name={fields.environment === "production" ? "shield" : "flag"} />{environmentLabels[fields.environment]}</div>
+    <ol className="route-list">
+      <li><span className="route-point"><Icon name="laptop" /></span><div><strong>This device</strong><small>DataStratum Desktop</small></div></li>
+      {fields.ssh && <li><span className="route-point"><Icon name="server" /></span><div><strong>SSH bastion</strong>
+        <code>{fields.ssh.host || "Enter bastion host"}</code><small>{check?.status === "changed_host_key" ? "Host key mismatch"
+          : pinned ? "Pinned SSH host key" : "Host key trust required"}</small></div></li>}
+      <li><span className="route-point end"><Icon name="database" /></span><div><strong>PostgreSQL</strong>
+        <code>{fields.host ? address + ":" + (fields.port || "…") : "Enter database host"}</code><small>Verify certificate &amp; hostname</small></div></li>
+    </ol>
+    <div className="session-card"><span className="session-icon"><Icon name="plug" /></span><div>
+      <strong>{active ? "Connected" : unknown ? "Session unavailable" : "Disconnected"}</strong><p className="caption">
+        {active ? "Disconnect to edit this profile." : unknown ? "The current session could not be confirmed."
+          : tested ? "Last test passed. Test session closed." : "No active session for this profile."}</p></div></div>
+  </aside>;
+}

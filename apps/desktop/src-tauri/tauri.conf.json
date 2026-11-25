@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "DataStratum",
+  "version": "0.1.0",
+  "identifier": "org.datastratum.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "DataStratum", "width": 1280, "height": 800, "minWidth": 760, "minHeight": 500 }],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; connect-src 'self' ws://127.0.0.1:1420 ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      "capabilities": [
+        {
+          "identifier": "main-shell",
+          "description": "The bundled workbench manages local profiles and requests native entry, authenticated sessions and bounded schema pages.",
+          "windows": ["main"],
+          "permissions": ["allow-shell-ready", "allow-workbench-context", "allow-schema-objects",
+            "allow-profiles-list", "allow-profile-open", "allow-profile-save", "allow-profile-discard",
+            "allow-profile-test", "allow-profile-pin", "allow-profile-connect", "allow-profile-disconnect",
+            "allow-profile-credential", "allow-profile-reconcile"]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "dmg", "nsis"],
+    "category": "DeveloperTool",
+    "shortDescription": "Local-first database workbench",
+    "linux": { "deb": { "depends": ["libssl3 | libssl3t64"] } },
+    "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"]
+  }
+}

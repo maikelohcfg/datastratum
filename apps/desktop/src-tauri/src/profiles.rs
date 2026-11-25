@@ -1,0 +1,649 @@
+use crate::native_entry::{EntryChoice, EntryContext};
+use crate::profile_network::Material;
+use datastratum_core::{
+    ProfileDraft, ProfileEnvironment, ProfileFields, ProfileStorage, ProfileSummary,
+};
+use datastratum_credentials::{CredentialRef, CredentialVault, SecretValue, VaultError};
+use datastratum_profiles::{
+    NativeReservation, ProfileStore, SavedProfile, StoredProfile, fingerprint,
+    same_credential_target, validate,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+#[cfg(test)]
+mod credential_tests;
+
+#[derive(Clone)]
+pub struct Profiles {
+    directory: PathBuf,
+    state: Arc<Mutex<Option<Registry>>>,
+    pub actions: Arc<tokio::sync::Mutex<()>>,
+}
+
+pub struct Registry {
+    store: ProfileStore,
+    native: Option<CredentialVault>,
+    session: CredentialVault,
+    drafts: HashMap<Uuid, Draft>,
+    overrides: HashMap<Uuid, (u32, SecretValue)>,
+}
+
+struct Draft {
+    base: Option<StoredProfile>,
+    pending: Option<(ProfileFields, SecretValue)>,
+    pending_override: bool,
+    unconfirmed: Option<Unconfirmed>,
+}
+
+struct Unconfirmed {
+    reservation: NativeReservation,
+    fields: ProfileFields,
+}
+
+impl Draft {
+    fn staged(&self, fields: &ProfileFields) -> Option<&SecretValue> {
+        self.pending
+            .as_ref()
+            .filter(|(bound, _)| same_credential_target(bound, fields))
+            .map(|(_, secret)| secret)
+    }
+    fn reference(&self, fields: &ProfileFields) -> Option<CredentialRef> {
+        self.base
+            .as_ref()
+            .filter(|p| same_credential_target(&p.fields, fields))
+            .and_then(|p| p.credential)
+    }
+}
+
+impl Profiles {
+    pub fn new(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            state: Arc::new(Mutex::new(None)),
+            actions: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+    pub fn directory(&self) -> PathBuf {
+        self.directory.clone()
+    }
+    pub async fn run<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&mut Registry) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let state = self.state.clone();
+        let directory = self.directory.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut state = state
+                .lock()
+                .map_err(|_| "The native profile service stopped.")?;
+            if state.is_none() {
+                let mut create = std::fs::DirBuilder::new();
+                create.recursive(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    create.mode(0o700);
+                }
+                create
+                    .create(&directory)
+                    .map_err(|_| "Could not open the private profile directory.")?;
+                let mut registry = Registry {
+                    store: ProfileStore::open(&directory.join("profiles.sqlite"))
+                        .map_err(|e| e.to_string())?,
+                    native: CredentialVault::open_accessible_native(),
+                    session: CredentialVault::session_only(),
+                    drafts: HashMap::new(),
+                    overrides: HashMap::new(),
+                };
+                registry.cleanup();
+                *state = Some(registry);
+            }
+            action(state.as_mut().expect("profile service initialized"))
+        })
+        .await
+        .map_err(|_| "The native profile worker stopped.")?
+    }
+}
+
+pub fn id(value: &str) -> Result<Uuid, String> {
+    Uuid::parse_str(value).map_err(|_| "Invalid local profile or draft identifier.".into())
+}
+
+fn initial_fields() -> ProfileFields {
+    ProfileFields {
+        name: String::new(),
+        environment: ProfileEnvironment::Development,
+        host: String::new(),
+        port: 5432,
+        database: String::new(),
+        username: String::new(),
+        storage: ProfileStorage::Native,
+        ssh: None,
+    }
+}
+
+impl Registry {
+    pub fn refresh_storage(&mut self) {
+        self.native = CredentialVault::open_accessible_native();
+    }
+    fn cleanup(&mut self) {
+        if let Some(vault) = &self.native
+            && let Ok(pending) = self.store.pending_native_cleanup(32)
+        {
+            for reference in pending {
+                if vault.remove(reference).is_ok() {
+                    let _ = self.store.mark_native_removed(reference);
+                }
+            }
+        }
+    }
+    fn draft(&self, id: Uuid) -> Result<&Draft, String> {
+        self.drafts
+            .get(&id)
+            .ok_or_else(|| "The profile draft has closed.".into())
+    }
+    fn vault(&self, storage: ProfileStorage) -> Result<&CredentialVault, String> {
+        match storage {
+            ProfileStorage::Native => self.native.as_ref().ok_or_else(|| {
+                "The system credential store is unavailable. Choose session-only storage explicitly.".into()
+            }),
+            ProfileStorage::Session => Ok(&self.session),
+        }
+    }
+    pub fn summary(&self, after: Option<Uuid>) -> Result<Vec<ProfileSummary>, String> {
+        Ok(self
+            .store
+            .list(after, 100)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|p| ProfileSummary {
+                id: p.id.to_string(),
+                revision: p.revision,
+                fields: p.fields,
+                credential_attached: p.credential.is_some()
+                    || self
+                        .overrides
+                        .get(&p.id)
+                        .is_some_and(|(r, _)| *r == p.revision),
+            })
+            .collect())
+    }
+    pub fn open(&mut self, profile: Option<Uuid>) -> Result<ProfileDraft, String> {
+        if self.drafts.len() >= 8 {
+            return Err("Close an existing profile draft first.".into());
+        }
+        let base = profile
+            .map(|id| self.store.get(id))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if let Some(p) = &base
+            && self
+                .overrides
+                .get(&p.id)
+                .is_some_and(|(r, _)| *r != p.revision)
+        {
+            self.overrides.remove(&p.id);
+        }
+        let fields = base
+            .as_ref()
+            .map(|p| p.fields.clone())
+            .unwrap_or_else(initial_fields);
+        let id = Uuid::new_v4();
+        self.drafts.insert(
+            id,
+            Draft {
+                base,
+                pending: None,
+                pending_override: false,
+                unconfirmed: None,
+            },
+        );
+        self.view(id, fields)
+    }
+    fn session_override(&self, draft: &Draft, fields: &ProfileFields) -> Option<&SecretValue> {
+        let base = draft
+            .base
+            .as_ref()
+            .filter(|p| same_credential_target(&p.fields, fields))?;
+        self.overrides
+            .get(&base.id)
+            .filter(|(r, _)| *r == base.revision)
+            .map(|(_, s)| s)
+    }
+    pub fn view(&self, id: Uuid, fields: ProfileFields) -> Result<ProfileDraft, String> {
+        let draft = self.draft(id)?;
+        let credential_pending = draft.staged(&fields).is_some();
+        let credential_session_override = if credential_pending {
+            draft.pending_override
+        } else {
+            self.session_override(draft, &fields).is_some()
+        };
+        let pinned = self
+            .pinned(&fields)?
+            .map(|key| fingerprint(&key))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        Ok(ProfileDraft {
+            draft_id: id.to_string(),
+            profile_id: draft.base.as_ref().map(|p| p.id.to_string()),
+            revision: draft.base.as_ref().map_or(0, |p| p.revision),
+            credential_attached: credential_pending
+                || credential_session_override
+                || draft.reference(&fields).is_some(),
+            vault_available: self.native.is_some(),
+            credential_pending,
+            credential_session_override,
+            credential_outcome_unconfirmed: draft.unconfirmed.is_some(),
+            pinned_fingerprint: pinned,
+            fields,
+        })
+    }
+    pub fn current_profile_id(&self, draft: Uuid) -> Result<Option<Uuid>, String> {
+        let base = self.draft(draft)?.base.as_ref();
+        if let Some(profile) = base {
+            self.check_revision((profile.id, profile.revision))?;
+        }
+        Ok(base.map(|profile| profile.id))
+    }
+    pub fn current_revision(&self, owner: (Uuid, u32)) -> Result<bool, String> {
+        match self.store.get(owner.0) {
+            Ok(p) => Ok(p.revision == owner.1),
+            Err(datastratum_profiles::Error::NotFound) => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    pub fn check_revision(&self, owner: (Uuid, u32)) -> Result<(), String> {
+        if !self.current_revision(owner)? {
+            return Err("This profile changed. Reopen it before continuing.".into());
+        }
+        Ok(())
+    }
+    pub fn discard(&mut self, id: Uuid) -> Result<(), String> {
+        if let Some(draft) = self.drafts.get(&id)
+            && let Some(write) = &draft.unconfirmed
+        {
+            let reference = write.reservation.reference();
+            if self
+                .store
+                .adopted_native(reference)
+                .map_err(|e| e.to_string())?
+                .is_none()
+            {
+                let expected = draft
+                    .staged(&write.fields)
+                    .ok_or("The credential draft has closed.")?;
+                match self.vault(ProfileStorage::Native)?.resolve(reference) {
+                    Ok(actual) if actual.expose() == expected.expose() => {}
+                    Ok(_) | Err(VaultError::Missing) => {
+                        match self.store.discard_unwritten(&write.reservation) {
+                            Ok(()) | Err(datastratum_profiles::Error::NotFound) => {}
+                            Err(e) => return Err(e.to_string()),
+                        }
+                    }
+                    Err(_) => return Err("The credential outcome is still unconfirmed. Check its status when storage is available.".into()),
+                }
+            }
+        }
+        let uncertain = self
+            .drafts
+            .remove(&id)
+            .is_some_and(|d| d.unconfirmed.is_some());
+        if uncertain {
+            self.cleanup();
+        }
+        Ok(())
+    }
+    pub fn pinned(&self, fields: &ProfileFields) -> Result<Option<String>, String> {
+        match &fields.ssh {
+            None => Ok(None),
+            Some(s) => self
+                .store
+                .pinned_key(&s.host, s.port)
+                .map_err(|e| e.to_string()),
+        }
+    }
+    pub fn install_pin(
+        &mut self,
+        draft: Uuid,
+        fields: &ProfileFields,
+        key: &str,
+        expected: &str,
+    ) -> Result<(), String> {
+        self.current_profile_id(draft)?;
+        validate(fields).map_err(|e| e.to_string())?;
+        let ssh = fields.ssh.as_ref().ok_or("Select a bastion first.")?;
+        self.store
+            .compare_install_key(&ssh.host, ssh.port, key, expected)
+            .map_err(|e| e.to_string())
+    }
+    pub fn credential_target(
+        &self,
+        draft: Uuid,
+        fields: &ProfileFields,
+    ) -> Result<EntryContext, String> {
+        validate(fields).map_err(|e| e.to_string())?;
+        let draft = self.draft(draft)?;
+        if draft.unconfirmed.is_some() {
+            return Err("Check the previous credential operation before continuing.".into());
+        }
+        if let Some(base) = &draft.base {
+            self.check_revision((base.id, base.revision))?;
+        }
+        Ok(EntryContext {
+            replacing: draft.staged(fields).is_some()
+                || draft.reference(fields).is_some()
+                || self.session_override(draft, fields).is_some(),
+            saved: draft.base.as_ref().is_some_and(|p| p.fields == *fields)
+                && draft.pending.is_none(),
+            native_available: self.native.is_some(),
+        })
+    }
+    pub fn accept_entry(
+        &mut self,
+        id: Uuid,
+        mut fields: ProfileFields,
+        choice: Option<EntryChoice>,
+    ) -> Result<ProfileDraft, String> {
+        let context = self.credential_target(id, &fields)?;
+        let Some(choice) = choice else {
+            return self.view(id, fields);
+        };
+        if choice.secret.expose().is_empty() {
+            return Err("Enter a database credential.".into());
+        }
+        if choice.storage == ProfileStorage::Native && self.native.is_none() {
+            self.refresh_storage();
+            self.vault(ProfileStorage::Native)?;
+        }
+        let temporary_override = choice.storage == ProfileStorage::Session
+            && fields.storage == ProfileStorage::Native
+            && self
+                .draft(id)?
+                .base
+                .as_ref()
+                .is_some_and(|p| same_credential_target(&p.fields, &fields));
+        if context.saved && temporary_override {
+            let base = self.draft(id)?.base.as_ref().expect("saved profile");
+            self.overrides
+                .insert(base.id, (base.revision, choice.secret));
+            return self.view(id, fields);
+        }
+        if !temporary_override {
+            fields.storage = choice.storage;
+        }
+        let draft = self.drafts.get_mut(&id).expect("validated draft");
+        draft.pending = Some((fields.clone(), choice.secret));
+        draft.pending_override = temporary_override;
+        if context.saved {
+            self.save(id, fields)
+        } else {
+            self.view(id, fields)
+        }
+    }
+    pub fn material(
+        &self,
+        draft: Uuid,
+        fields: &ProfileFields,
+        saved_only: bool,
+    ) -> Result<(Material, Option<(Uuid, u32)>), String> {
+        validate(fields).map_err(|e| e.to_string())?;
+        let draft = self.draft(draft)?;
+        if draft.unconfirmed.is_some() {
+            return Err("Check the previous credential operation before connecting.".into());
+        }
+        let owner = draft.base.as_ref().map(|p| (p.id, p.revision));
+        if let Some((id, revision)) = owner {
+            self.check_revision((id, revision))?;
+        }
+        if saved_only
+            && (draft.base.as_ref().is_none_or(|p| p.fields != *fields) || draft.pending.is_some())
+        {
+            return Err("Save this profile before connecting.".into());
+        }
+        let secret = if let Some(s) = draft
+            .staged(fields)
+            .or_else(|| self.session_override(draft, fields))
+        {
+            Some(SecretValue::new(s.expose().to_vec()))
+        } else if let Some(reference) = draft.reference(fields) {
+            Some(
+                self.vault(fields.storage)?
+                    .resolve(reference)
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        Ok((
+            Material {
+                fields: fields.clone(),
+                secret,
+                pinned: self.pinned(fields)?,
+            },
+            owner,
+        ))
+    }
+    pub fn save(&mut self, id: Uuid, fields: ProfileFields) -> Result<ProfileDraft, String> {
+        validate(&fields).map_err(|e| e.to_string())?;
+        let draft = self.draft(id)?;
+        if draft.unconfirmed.is_some() {
+            return Err("Check the previous credential operation before saving.".into());
+        }
+        let expected = draft.base.as_ref().map(|p| (p.id, p.revision));
+        if let Some(owner) = expected {
+            self.check_revision(owner)?;
+        }
+        let staged = draft
+            .staged(&fields)
+            .filter(|_| !draft.pending_override)
+            .map(|s| SecretValue::new(s.expose().to_vec()));
+        let saved = match (fields.storage, staged) {
+            (ProfileStorage::Native, Some(secret)) => {
+                self.vault(ProfileStorage::Native)?;
+                let reservation = self.store.reserve_native().map_err(|e| e.to_string())?;
+                if let Err(error) = self
+                    .vault(ProfileStorage::Native)?
+                    .create_at(reservation.reference(), &secret)
+                {
+                    if matches!(error, VaultError::UnconfirmedChange(_)) {
+                        self.drafts
+                            .get_mut(&id)
+                            .expect("validated draft")
+                            .unconfirmed = Some(Unconfirmed {
+                            reservation,
+                            fields: fields.clone(),
+                        });
+                        return self.view(id, fields);
+                    }
+                    self.store
+                        .discard_unwritten(&reservation)
+                        .map_err(|e| e.to_string())?;
+                    if error == VaultError::Unavailable {
+                        self.native = None;
+                    }
+                    return Err(error.to_string());
+                }
+                match self
+                    .store
+                    .save_reserved(expected, fields.clone(), &reservation)
+                {
+                    Ok(saved) => saved,
+                    Err(datastratum_profiles::Error::Storage) => {
+                        self.drafts
+                            .get_mut(&id)
+                            .expect("validated draft")
+                            .unconfirmed = Some(Unconfirmed {
+                            reservation,
+                            fields: fields.clone(),
+                        });
+                        return self.view(id, fields);
+                    }
+                    Err(e) => {
+                        drop(reservation);
+                        self.cleanup();
+                        return Err(e.to_string());
+                    }
+                }
+            }
+            (ProfileStorage::Session, Some(secret)) => {
+                let reference = self.session.create(&secret).map_err(|e| e.to_string())?;
+                match self.store.save(expected, fields.clone(), Some(reference)) {
+                    Ok(value) => value,
+                    Err(e) => {
+                        let _ = self.session.remove(reference);
+                        return Err(e.to_string());
+                    }
+                }
+            }
+            (_, None) => self
+                .store
+                .save(expected, fields.clone(), None)
+                .map_err(|e| e.to_string())?,
+        };
+        self.finish_save(id, fields, saved)
+    }
+
+    pub fn reconcile(&mut self, id: Uuid, fields: ProfileFields) -> Result<ProfileDraft, String> {
+        let draft = self.draft(id)?;
+        let write = draft
+            .unconfirmed
+            .as_ref()
+            .ok_or("There is no credential write to check.")?;
+        if write.fields != fields {
+            return Err("Return to the original credential target to check its status.".into());
+        }
+        let secret = draft
+            .staged(&fields)
+            .ok_or("The credential draft has closed.")?;
+        let expected = draft.base.as_ref().map(|p| (p.id, p.revision));
+        let reference = write.reservation.reference();
+        if let Some(profile) = self
+            .store
+            .adopted_native(reference)
+            .map_err(|e| e.to_string())?
+        {
+            let same_revision = expected.map_or(profile.revision == 1, |(id, rev)| {
+                id == profile.id && rev.checked_add(1) == Some(profile.revision)
+            });
+            if !same_revision || profile.fields != fields {
+                return Err("This profile changed. Reopen it before continuing.".into());
+            }
+            let retired_credential = draft
+                .base
+                .as_ref()
+                .and_then(|p| p.credential)
+                .filter(|old| *old != reference);
+            return self.finish_save(
+                id,
+                fields,
+                SavedProfile {
+                    profile,
+                    retired_credential,
+                },
+            );
+        }
+        if let Some(owner) = expected {
+            self.check_revision(owner)?;
+        }
+        let read = self.vault(ProfileStorage::Native)?.resolve(reference);
+        match read {
+            Ok(actual) if actual.expose() == secret.expose() => {
+                let write = self
+                    .drafts
+                    .get_mut(&id)
+                    .expect("validated draft")
+                    .unconfirmed
+                    .take()
+                    .expect("pending reservation");
+                match self
+                    .store
+                    .save_reserved(expected, fields.clone(), &write.reservation)
+                {
+                    Ok(saved) => self.finish_save(id, fields, saved),
+                    Err(error) => {
+                        self.drafts
+                            .get_mut(&id)
+                            .expect("validated draft")
+                            .unconfirmed = Some(write);
+                        Err(error.to_string())
+                    }
+                }
+            }
+            confirmed @ (Ok(_) | Err(VaultError::Missing)) => {
+                // The item is absent or belongs to another writer. Never touch an
+                // item whose bytes differ from the value approved for this draft.
+                let draft = self.drafts.get_mut(&id).expect("validated draft");
+                self.store
+                    .discard_unwritten(
+                        &draft
+                            .unconfirmed
+                            .as_ref()
+                            .expect("pending reservation")
+                            .reservation,
+                    )
+                    .map_err(|e| e.to_string())?;
+                draft.unconfirmed = None;
+                if confirmed.is_ok() {
+                    draft.pending = None;
+                }
+                self.view(id, fields)
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn finish_save(
+        &mut self,
+        id: Uuid,
+        fields: ProfileFields,
+        saved: SavedProfile,
+    ) -> Result<ProfileDraft, String> {
+        let draft = self.drafts.get_mut(&id).expect("validated draft");
+        let carry_override = draft
+            .base
+            .as_ref()
+            .is_some_and(|old| same_credential_target(&old.fields, &fields))
+            && draft.staged(&fields).is_none();
+        if draft.pending_override && draft.staged(&fields).is_some() {
+            let (_, secret) = draft.pending.take().expect("staged override");
+            self.overrides
+                .insert(saved.profile.id, (saved.profile.revision, secret));
+        } else if carry_override
+            && let Some((revision, _)) = self.overrides.get_mut(&saved.profile.id)
+            && draft
+                .base
+                .as_ref()
+                .is_some_and(|base| base.revision == *revision)
+        {
+            *revision = saved.profile.revision;
+        } else {
+            self.overrides.remove(&saved.profile.id);
+        }
+        if let Some(reference) = saved.retired_credential {
+            let storage = match reference.storage() {
+                datastratum_credentials::CredentialStorage::Native => ProfileStorage::Native,
+                datastratum_credentials::CredentialStorage::SessionOnly => ProfileStorage::Session,
+            };
+            if self
+                .vault(storage)
+                .is_ok_and(|v| v.remove(reference).is_ok())
+                && storage == ProfileStorage::Native
+            {
+                let _ = self.store.mark_native_removed(reference);
+            }
+        }
+        self.drafts.insert(
+            id,
+            Draft {
+                base: Some(saved.profile),
+                pending: None,
+                pending_override: false,
+                unconfirmed: None,
+            },
+        );
+        self.view(id, fields)
+    }
+}

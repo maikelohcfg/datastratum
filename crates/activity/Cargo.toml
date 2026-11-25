@@ -1,0 +1,16 @@
+[package]
+name = "datastratum-activity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Local redacted operation history for DataStratum application services"
+
+[dependencies]
+datastratum-core.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] }
+thiserror.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"

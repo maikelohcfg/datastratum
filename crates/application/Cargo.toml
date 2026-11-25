@@ -1,0 +1,17 @@
+[package]
+name = "datastratum-application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+fixtures = ["datastratum-postgres/fixtures"]
+
+[dependencies]
+datastratum-activity = { path = "../activity" }
+datastratum-core.workspace = true
+datastratum-postgres = { path = "../postgres" }
+thiserror.workspace = true
+tokio = { version = "1", features = ["rt"] }
+uuid = { version = "1", features = ["v4"] }

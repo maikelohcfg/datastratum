@@ -1,0 +1,214 @@
+//! The native driver decodes a complete server frame before yielding a row.
+//! Enforce the native frame limit on decrypted input before the driver's buffer
+//! can grow to the advertised size. Retain PostgreSQL's command tag and
+//! transaction status, which the driver's row stream otherwise discards.
+
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, ready};
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio_postgres::Socket;
+use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
+
+pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Default)]
+pub(crate) struct WireState {
+    pub exceeded: AtomicBool,
+    pub transaction: AtomicU8,
+    pub command: Mutex<Option<String>>,
+}
+
+#[derive(Default)]
+struct FrameHeader {
+    header: [u8; 5],
+    header_bytes: usize,
+    remaining_body: usize,
+    control_body: Vec<u8>,
+}
+
+impl FrameHeader {
+    fn check(&mut self, mut input: &[u8], wire: &WireState) -> io::Result<()> {
+        while !input.is_empty() {
+            if self.remaining_body > 0 {
+                let consumed = self.remaining_body.min(input.len());
+                self.remaining_body -= consumed;
+                if matches!(self.header[0], b'C' | b'Z') {
+                    self.control_body.extend_from_slice(&input[..consumed]);
+                    if self.remaining_body == 0 {
+                        self.record_control(wire)?;
+                    }
+                }
+                input = &input[consumed..];
+                continue;
+            }
+            let used = (self.header.len() - self.header_bytes).min(input.len());
+            self.header[self.header_bytes..self.header_bytes + used]
+                .copy_from_slice(&input[..used]);
+            self.header_bytes += used;
+            input = &input[used..];
+            if self.header_bytes == 5 {
+                let [tag, a, b, c, d] = self.header;
+                let length = u32::from_be_bytes([a, b, c, d]) as usize;
+                if length >= MAX_FRAME_BYTES {
+                    wire.exceeded.store(true, Ordering::Release);
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "PostgreSQL frame exceeded budget",
+                    ));
+                }
+                self.remaining_body = length.checked_sub(4).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "PostgreSQL frame length")
+                })?;
+                if (tag == b'C' && !(2..=128).contains(&self.remaining_body))
+                    || (tag == b'Z' && self.remaining_body != 1)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "PostgreSQL control frame length",
+                    ));
+                }
+                self.header_bytes = 0;
+            }
+        }
+        Ok(())
+    }
+
+    fn record_control(&mut self, wire: &WireState) -> io::Result<()> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "PostgreSQL control frame");
+        if self.header[0] == b'Z' {
+            let byte = self.control_body[0];
+            if !matches!(byte, b'I' | b'T' | b'E') {
+                return Err(invalid());
+            }
+            wire.transaction.store(byte, Ordering::Release);
+        } else {
+            let tag = self.control_body.strip_suffix(&[0]).ok_or_else(invalid)?;
+            let text = std::str::from_utf8(tag).map_err(|_| invalid())?;
+            *wire.command.lock().expect("command tag") = Some(text.to_owned());
+        }
+        self.control_body.clear();
+        Ok(())
+    }
+}
+
+pub(crate) struct LimitedStream<S> {
+    stream: S,
+    header: FrameHeader,
+    wire: Arc<WireState>,
+}
+
+impl<S> LimitedStream<S> {
+    pub fn new(stream: S, wire: Arc<WireState>) -> Self {
+        Self {
+            stream,
+            wire,
+            header: FrameHeader::default(),
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for LimitedStream<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let start = buf.filled().len();
+        ready!(Pin::new(&mut this.stream).poll_read(cx, buf))?;
+        if let Err(error) = this.header.check(&buf.filled()[start..], &this.wire) {
+            buf.set_filled(start);
+            return Poll::Ready(Err(error));
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for LimitedStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, bytes)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+impl<S: TlsStream + Unpin> TlsStream for LimitedStream<S> {
+    fn channel_binding(&self) -> ChannelBinding {
+        self.stream.channel_binding()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct VerifiedTls {
+    pub connector: native_tls::TlsConnector,
+    pub wire: Arc<WireState>,
+}
+
+pub(crate) struct Handshake {
+    verifier: postgres_native_tls::TlsConnector,
+    wire: Arc<WireState>,
+}
+
+impl MakeTlsConnect<Socket> for VerifiedTls {
+    type Stream = LimitedStream<postgres_native_tls::TlsStream<Socket>>;
+    type TlsConnect = Handshake;
+    type Error = native_tls::Error;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Handshake, Self::Error> {
+        Ok(Handshake {
+            verifier: postgres_native_tls::TlsConnector::new(self.connector.clone(), domain),
+            wire: self.wire.clone(),
+        })
+    }
+}
+
+impl TlsConnect<Socket> for Handshake {
+    type Stream = LimitedStream<postgres_native_tls::TlsStream<Socket>>;
+    type Error = native_tls::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Stream, Self::Error>> + Send>>;
+
+    fn connect(self, stream: Socket) -> Self::Future {
+        Box::pin(async move {
+            Ok(LimitedStream::new(
+                self.verifier.connect(stream).await?,
+                self.wire,
+            ))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_fragmented_headers_before_reading_the_body() {
+        let wire = WireState::default();
+        let mut guard = FrameHeader::default();
+        // Adjacent empty and nonempty messages, with header/body boundaries
+        // fragmented differently from the application messages.
+        for chunk in b"1\0\0\0\x04D\0\0\0\x08dataC\0\0\0\x0dROLLBACK\0Z\0\0\0\x05I".chunks(3) {
+            guard.check(chunk, &wire).unwrap();
+        }
+        assert_eq!(wire.command.lock().unwrap().as_deref(), Some("ROLLBACK"));
+        assert_eq!(wire.transaction.load(Ordering::Acquire), b'I');
+        let length = (MAX_FRAME_BYTES as u32).to_be_bytes();
+        guard.check(&[b'D', length[0], length[1]], &wire).unwrap();
+        assert!(!wire.exceeded.load(Ordering::Acquire));
+        assert!(guard.check(&length[2..], &wire).is_err());
+        assert!(wire.exceeded.load(Ordering::Acquire));
+    }
+}

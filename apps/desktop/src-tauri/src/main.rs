@@ -1,0 +1,150 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod native_entry;
+mod profile_commands;
+#[cfg(test)]
+mod profile_fixture;
+mod profile_network;
+mod profiles;
+mod tunnel;
+mod workbench;
+
+use datastratum_application::connection::ConnectionMode;
+use datastratum_core::{MetadataPage, WorkbenchContext};
+use tauri::Manager;
+use workbench::Workbench;
+
+const SMOKE_READY_EXIT_CODE: i32 = 42;
+
+struct LaunchMode {
+    smoke_test: bool,
+    connected_smoke: bool,
+}
+
+#[tauri::command]
+async fn shell_ready(
+    app: tauri::AppHandle,
+    mode: tauri::State<'_, LaunchMode>,
+    workbench: tauri::State<'_, Workbench>,
+    session_id: Option<String>,
+    first_object: Option<String>,
+) -> Result<(), ()> {
+    if !mode.smoke_test {
+        return Ok(());
+    }
+    if !mode.connected_smoke
+        || workbench
+            .confirms_rendered_object(
+                session_id.as_deref().unwrap_or_default(),
+                first_object.as_deref().unwrap_or_default(),
+            )
+            .await
+    {
+        app.exit(SMOKE_READY_EXIT_CODE);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn workbench_context(
+    workbench: tauri::State<'_, Workbench>,
+    retry: Option<bool>,
+) -> Result<WorkbenchContext, String> {
+    workbench.context(retry.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn schema_objects(
+    workbench: tauri::State<'_, Workbench>,
+    mode: tauri::State<'_, LaunchMode>,
+    session_id: String,
+    schema: String,
+    after: Option<String>,
+    limit: u16,
+) -> Result<MetadataPage, String> {
+    workbench
+        .objects(
+            &session_id,
+            &schema,
+            after.as_deref(),
+            limit,
+            mode.connected_smoke,
+        )
+        .await
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let has = |flag: &str| args.iter().any(|arg| arg == flag);
+    let smoke_test = has("--smoke-test");
+    let connection = if has("--fixture") {
+        #[cfg(feature = "fixtures")]
+        {
+            Some(ConnectionMode::LoopbackFixture)
+        }
+        #[cfg(not(feature = "fixtures"))]
+        {
+            eprintln!("--fixture requires a development build with the fixtures feature.");
+            std::process::exit(2)
+        }
+    } else if has("--connect-env") {
+        Some(ConnectionMode::VerifiedTls)
+    } else {
+        None
+    };
+    let mut context = tauri::generate_context!();
+    if smoke_test {
+        for window in &mut context.config_mut().app.windows {
+            window.visible = false;
+            window.incognito = true;
+        }
+    }
+
+    tauri::Builder::default()
+        .manage(LaunchMode {
+            smoke_test,
+            connected_smoke: smoke_test && connection.is_some(),
+        })
+        .setup(move |app| {
+            let directory = std::env::var_os("DATASTRATUM_STATE_DIR")
+                .map(std::path::PathBuf::from)
+                .map_or_else(|| app.path().app_local_data_dir(), Ok)?;
+            #[cfg(feature = "fixtures")]
+            let directory = if matches!(connection, Some(ConnectionMode::LoopbackFixture)) {
+                std::env::var_os("DATASTRATUM_FIXTURE_STATE_DIR")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or(directory)
+            } else {
+                directory
+            };
+            app.manage(profiles::Profiles::new(directory.clone()));
+            app.manage(Workbench::new(connection.map(|mode| (mode, directory))));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            shell_ready,
+            workbench_context,
+            schema_objects,
+            profile_commands::profiles_list,
+            profile_commands::profile_open,
+            profile_commands::profile_save,
+            profile_commands::profile_discard,
+            profile_commands::profile_test,
+            profile_commands::profile_pin,
+            profile_commands::profile_connect,
+            profile_commands::profile_disconnect,
+            profile_commands::profile_credential,
+            profile_commands::profile_reconcile
+        ])
+        .build(context)
+        .expect("DataStratum could not start its native shell")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                tauri::async_runtime::block_on(async {
+                    let state = app.state::<Workbench>();
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), state.close())
+                        .await;
+                });
+            }
+        });
+}

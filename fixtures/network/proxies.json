@@ -1,0 +1,3 @@
+[
+  {"name":"postgres-dev","listen":"0.0.0.0:15434","upstream":"postgres-dev:5432","enabled":true}
+]

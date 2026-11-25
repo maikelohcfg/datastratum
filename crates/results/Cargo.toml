@@ -1,0 +1,17 @@
+[package]
+name = "datastratum-results"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Bounded, session-owned result pages for desktop query execution"
+
+[dependencies]
+datastratum-core.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+thiserror.workspace = true
+
+[dev-dependencies]
+datastratum-postgres = { path = "../postgres", features = ["fixtures"] }
+tokio = { version = "1", features = ["macros", "rt"] }

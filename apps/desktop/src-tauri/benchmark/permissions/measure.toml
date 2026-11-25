@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "run-ipc-measurement"
+description = "Read bounded synthetic pages and report checksums and timings from the dedicated benchmark WebView."
+commands.allow = ["bench_settings", "bench_page", "bench_finish", "bench_fail"]

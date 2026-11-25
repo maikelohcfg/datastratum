@@ -1,0 +1,119 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+pub const WIRE_VERSION: u16 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "state", content = "reason", rename_all = "snake_case")]
+pub enum CapabilityStatus {
+    Supported,
+    Unsupported(String),
+    PermissionDenied(String),
+    ConfigurationRequired(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationContext {
+    pub operation_id: String,
+    pub connection_id: String,
+    pub connection_revision: u32,
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectSummary {
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataPage {
+    pub context: OperationContext,
+    pub schema: String,
+    pub objects: Vec<ObjectSummary>,
+    pub next_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchTarget {
+    pub connection_id: String,
+    pub connection_revision: u32,
+    pub session_id: String,
+    pub connection_name: String,
+    pub environment: String,
+    pub database: String,
+    pub schema: String,
+    pub host: String,
+    pub port: u16,
+    pub engine: String,
+    pub transaction: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum WorkbenchContext {
+    Disconnected,
+    ProfileClosed { changed: bool },
+    Connected { target: Box<WorkbenchTarget> },
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationState {
+    Queued,
+    Running,
+    Streaming,
+    Cancelling,
+    Completed,
+    Failed,
+    Cancelled,
+    OutcomeUnknown,
+}
+
+impl OperationState {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::OutcomeUnknown
+        )
+    }
+
+    /// The caller supplies observed outcomes. A cancellation request alone
+    /// leaves the operation in Cancelling until the driver reports the result.
+    pub fn permits(self, next: Self) -> bool {
+        use OperationState::*;
+        match self {
+            Queued => matches!(next, Running | Cancelled | Failed),
+            Running => matches!(
+                next,
+                Streaming | Cancelling | Completed | Cancelled | Failed | OutcomeUnknown
+            ),
+            Streaming => matches!(
+                next,
+                Cancelling | Completed | Cancelled | Failed | OutcomeUnknown
+            ),
+            Cancelling => matches!(next, Completed | Cancelled | Failed | OutcomeUnknown),
+            Completed | Failed | Cancelled | OutcomeUnknown => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OperationState::*;
+
+    #[test]
+    fn cancellation_keeps_racing_outcomes_observable() {
+        assert!(!Cancelling.is_terminal());
+        assert!(Cancelling.permits(Completed));
+        assert!(Cancelling.permits(Cancelled));
+        assert!(Cancelling.permits(OutcomeUnknown));
+        assert!(!OutcomeUnknown.permits(Running));
+        assert!(!Completed.permits(Completed));
+        assert!(!Queued.permits(Completed));
+    }
+}
