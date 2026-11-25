@@ -1,5 +1,6 @@
 //! A dedicated session owns the table descriptor, row originals, and the exact reviewed batch.
 mod apply;
+mod builder;
 mod draft;
 mod progress;
 #[cfg(all(test, feature = "fixtures"))]
@@ -16,7 +17,7 @@ use datastratum_core::{
 use datastratum_postgres::{
     Session, TransactionStatus,
     table::{
-        ForeignTarget, PageCursor, Table, TableError, TableRow,
+        BuilderCatalog, ForeignTarget, PageCursor, Table, TableError, TableRow,
         changes::{self, PreparedChanges},
     },
 };
@@ -39,6 +40,8 @@ pub enum TableDataError {
     Busy,
     #[error("This page, row, draft or review has changed. Refresh it before continuing.")]
     Stale,
+    #[error("The query builder catalog has expired. Reload its fields and relationships.")]
+    BuilderExpired,
     #[error("This field or change is unavailable for the current table.")]
     Invalid,
     #[error("The staged changes exceed the table editor's limits.")]
@@ -90,6 +93,7 @@ struct Inner {
     native: Option<Session>,
     rows: HashMap<Uuid, Arc<TableRow>>,
     cursors: VecDeque<(Uuid, PageCursor)>,
+    builder_catalogs: VecDeque<(Uuid, Arc<BuilderCatalog>)>,
     version: u32,
     entries: Vec<Entry>,
     review: Option<Review>,
@@ -129,6 +133,7 @@ impl TableTab {
                 native: Some(native),
                 rows: HashMap::new(),
                 cursors: VecDeque::new(),
+                builder_catalogs: VecDeque::new(),
                 version: 0,
                 entries: vec![],
                 review: None,
@@ -467,6 +472,7 @@ impl TableTab {
         if let Some(native) = inner.native.take() {
             inner.disconnect_failed = native.close().await.is_err();
         }
+        inner.builder_catalogs.clear();
         self.flush(&mut inner).await?;
         if !inner.ended {
             let lease = self.lease.clone();

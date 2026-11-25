@@ -1,13 +1,85 @@
 use crate::{profiles::id, workbench::Workbench};
 use datastratum_core::{
-    TableApplyReceipt, TableChangeReview, TableDataInfo, TableDataPage, TableDraft,
-    TableEditRequest, TableNavigation, TableQuery, TableVerification,
+    BuilderEditor, BuilderMetadata, BuilderPreview, BuilderQuery, TableApplyReceipt,
+    TableChangeReview, TableDataInfo, TableDataPage, TableDraft, TableEditRequest, TableNavigation,
+    TableQuery, TableVerification,
 };
 use tauri::State;
 use uuid::Uuid;
 
 fn reference(session: &str, tab: &str) -> Result<(Uuid, Uuid), String> {
     Ok((id(session)?, id(tab)?))
+}
+
+#[tauri::command]
+pub async fn builder_metadata(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    foreign_key: Option<u32>,
+) -> Result<BuilderMetadata, String> {
+    let (session, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .table(session, tab)
+        .await?
+        .builder_metadata(foreign_key)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn builder_preview(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    catalog_id: String,
+    query: BuilderQuery,
+) -> Result<BuilderPreview, String> {
+    let (session, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .table(session, tab)
+        .await?
+        .builder_preview(id(&catalog_id)?, query)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn builder_open_editor(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    request_id: String,
+    tab_id: String,
+    catalog_id: String,
+    query: BuilderQuery,
+) -> Result<BuilderEditor, String> {
+    let (session, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .open_builder_editor(session, id(&request_id)?, tab, id(&catalog_id)?, query)
+        .await
+}
+
+#[tauri::command]
+pub async fn builder_adopt_editor(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    request_id: String,
+    editor_id: String,
+) -> Result<(), String> {
+    workbench
+        .adopt_builder_editor(id(&session_id)?, id(&request_id)?, id(&editor_id)?)
+        .await
+}
+
+#[tauri::command]
+pub async fn builder_release_editor(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    request_id: String,
+) -> Result<(), String> {
+    workbench
+        .release_builder_editor(id(&session_id)?, id(&request_id)?)
+        .await
 }
 
 #[tauri::command]

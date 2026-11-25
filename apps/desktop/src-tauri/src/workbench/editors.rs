@@ -4,11 +4,14 @@ use datastratum_application::{
     Activity,
     connection::LauncherConnection,
     editor::{Editor, EditorGuard, EditorResults},
+    table::TableTab,
 };
-use datastratum_core::{EditorCloseError, EditorSnapshot};
+use datastratum_core::{BuilderEditor, BuilderQuery, EditorCloseError, EditorSnapshot};
+use datastratum_postgres::table::BuilderCatalog;
 use std::{
     collections::HashMap,
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     sync::{Arc, Mutex},
 };
 use tokio::{
@@ -59,6 +62,8 @@ impl EditorSource {
 
 struct OpenEditor {
     service: Editor,
+    builder_catalog: Option<Arc<BuilderCatalog>>,
+    adopted: AtomicBool,
     // These outlive the native session and every operation on it.
     _tunnel: Option<Tunnel>,
     _slot: OwnedSemaphorePermit,
@@ -182,6 +187,18 @@ impl Workbench {
     }
 
     pub async fn open_editor(&self, catalog: Uuid) -> Result<EditorSnapshot, String> {
+        let opening = self.reserve_tab(catalog).await?;
+        let live = opening.source.open().await?;
+        self.register_editor(catalog, opening, live, None).await
+    }
+
+    pub(super) async fn register_editor(
+        &self,
+        catalog: Uuid,
+        opening: OpeningTab,
+        live: LiveDatabase,
+        builder: Option<(&TableTab, Arc<BuilderCatalog>)>,
+    ) -> Result<EditorSnapshot, String> {
         let OpeningTab {
             source,
             connection,
@@ -189,8 +206,7 @@ impl Workbench {
             activity,
             results,
             slot,
-        } = self.reserve_tab(catalog).await?;
-        let live = source.open().await?;
+        } = opening;
         let editor = match source.revision_guard() {
             Some(guard) => {
                 Editor::new_guarded(live.session, connection, revision, activity, results, guard)
@@ -200,7 +216,17 @@ impl Workbench {
         }
         .map_err(|e| e.to_string())?;
         let mut state = self.state.lock().await;
-        if let Err(error) = self.current_editors(&mut state, catalog).await {
+        let current = self
+            .current_editors(&mut state, catalog)
+            .await
+            .and_then(|_| {
+                if builder.as_ref().is_some_and(|(source, _)| source.closing()) {
+                    Err("The source Data tab closed before the SQL draft opened.".into())
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(error) = current {
             drop(state);
             let _ = editor.close().await;
             return Err(error);
@@ -210,6 +236,8 @@ impl Workbench {
             (catalog, editor.editor_id()),
             Arc::new(OpenEditor {
                 service: editor,
+                adopted: AtomicBool::new(builder.is_none()),
+                builder_catalog: builder.map(|(_, captured)| captured),
                 _tunnel: live.tunnel,
                 _slot: slot,
             }),
@@ -217,10 +245,57 @@ impl Workbench {
         Ok(snapshot)
     }
 
+    pub(super) async fn recover_builder_editor(
+        &self,
+        catalog: Uuid,
+        id: Uuid,
+        query: &BuilderQuery,
+    ) -> Result<BuilderEditor, String> {
+        let mut state = self.state.lock().await;
+        self.current_editors(&mut state, catalog).await?;
+        let entry = self
+            .handles
+            .get(catalog, id)
+            .ok_or("The SQL editor is closed.")?;
+        let captured = entry
+            .builder_catalog
+            .as_ref()
+            .ok_or("This editor has no query builder draft.")?;
+        let sql = captured.compile(query).map_err(|error| error.to_string())?;
+        Ok(BuilderEditor {
+            editor: entry.service.peek(),
+            sql,
+        })
+    }
+
     pub async fn editor(&self, catalog: Uuid, id: Uuid) -> Result<Editor, String> {
         let mut state = self.state.lock().await;
         self.current_editors(&mut state, catalog).await?;
-        self.attached_editor(catalog, id)
+        let entry = self
+            .handles
+            .get(catalog, id)
+            .ok_or("The SQL editor is closed.")?;
+        if !entry.adopted.load(Ordering::Acquire) {
+            return Err("The SQL draft is still opening.".into());
+        }
+        Ok(entry.service.clone())
+    }
+
+    pub(super) fn editor_adopted(&self, catalog: Uuid, id: Uuid) -> Option<bool> {
+        self.handles
+            .get(catalog, id)
+            .map(|entry| entry.adopted.load(Ordering::Acquire))
+    }
+
+    pub(super) async fn adopt_editor(&self, catalog: Uuid, id: Uuid) -> Result<(), String> {
+        let mut state = self.state.lock().await;
+        self.current_editors(&mut state, catalog).await?;
+        let entry = self
+            .handles
+            .get(catalog, id)
+            .ok_or("The SQL editor is closed.")?;
+        entry.adopted.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub fn attached_editor(&self, catalog: Uuid, id: Uuid) -> Result<Editor, String> {

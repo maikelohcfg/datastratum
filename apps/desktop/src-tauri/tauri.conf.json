@@ -22,6 +22,7 @@
           "permissions": ["allow-shell-ready", "allow-workbench-context", "allow-schema-objects",
             "allow-export-formats", "allow-export-pick-destination", "allow-export-release-destination",
             "allow-export-start", "allow-export-list", "allow-export-job", "allow-export-cancel", "allow-export-check", "allow-export-cleanup",
+            "allow-builder-metadata", "allow-builder-preview", "allow-builder-open-editor", "allow-builder-adopt-editor", "allow-builder-release-editor",
             "allow-table-open", "allow-table-page", "allow-table-follow", "allow-table-draft",
             "allow-table-stage", "allow-table-discard", "allow-table-rebase", "allow-table-review",
             "allow-table-apply", "allow-table-receipt", "allow-table-verify", "allow-table-cancel",

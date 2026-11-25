@@ -1,3 +1,6 @@
+mod builder;
+#[cfg(all(test, feature = "fixtures"))]
+mod builder_tests;
 mod editors;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;
@@ -26,6 +29,7 @@ pub struct Workbench {
     state: Mutex<State>,
     handles: EditorHandles,
     tables: tables::TableHandles,
+    builder_handoffs: builder::Handoffs,
 }
 
 enum State {
@@ -65,6 +69,7 @@ impl Workbench {
             launch: pending,
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
+            builder_handoffs: builder::Handoffs::default(),
             state: Mutex::new(state),
         }
     }

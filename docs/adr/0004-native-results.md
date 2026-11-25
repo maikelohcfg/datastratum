@@ -25,3 +25,13 @@ Each accepted run has an immutable request ID and records each statement outcome
 A Data tab opens a dedicated session on the selected connection revision. Native catalog metadata determines the selectable projection, permissions, keys and supported field types. The renderer holds opaque page and row handles. Rust retains original key values and row versions, orders pages with key tie-breakers and verifies the prepared result provenance. A keyless relation offers a bounded sample.
 
 The native review binds the target, physical session, versioned draft, parameterized statements and their values. Apply consumes that review once. The worker checks the saved profile revision before dispatch and before commit. A guarded row count other than one rolls back the group. Loss of the commit acknowledgement retires the writer. A fresh read can report current values for known keys and the journal retains the original unknown outcome. [Table Data verification](../verification/table-data.md)
+
+## PostgreSQL query builder
+
+The renderer describes fields by their source or joined relation and PostgreSQL column number. Rust resolves those references, functions, types and foreign-key pairs against the role's live catalog. The native compiler quotes the identifiers and emits a single editable SELECT. Using renderer-supplied SQL fragments here would leave catalog permissions, literal encoding and type inference up to each UI control. [Query model](../../crates/core/src/builder.rs) · [PostgreSQL compiler](../../crates/postgres/src/table/builder.rs)
+
+A Data tab retains its four latest catalog captures under opaque IDs. Preview checks that the source, selected target and their effective privileges still match. Handoff repeats the check on the physical connection that will own the new SQL tab. A successful handoff leaves that editor idle. Its first execution follows the user's regular Run action, and the draft can outlive the Data tab.
+
+A handoff request ID lets the renderer recover the same live editor after a lost reply. The editor holds the verified catalog until it closes, so recovery still works after the source Data tab closes. The request registry keeps identifiers and a digest of the structured input. SQL and filter values stay out of the activity journal.
+
+The renderer acknowledges delivery before making the draft editable. Until then, releasing the request reclaims the provisional session. After acknowledgement, the SQL tab owns its session and transaction, and ordinary editor close controls their lifetime. A retained release receipt fences a delayed open for the same request. [Desktop handoff and verification](../verification/query-builder.md)
