@@ -51,10 +51,10 @@ export function usePaneSize(ref: RefObject<HTMLDivElement | null>) {
 }
 
 type SplitterProps = {
-  side: boolean; min: number; max: number; value: number; onResize: (value: number) => void;
+  side: boolean; min: number; max: number; value: number; controls?: string; onResize: (value: number) => void;
 };
 
-export function Splitter({ side, min, max, value, onResize }: SplitterProps) {
+export function Splitter({ side, min, max, value, onResize, controls }: SplitterProps) {
   const drag = useRef<{ id: number; start: number; size: number } | null>(null);
   const apply = (next: number) => onResize(clamp(next, min, max));
   function onMove(event: PointerEvent<HTMLDivElement>) {
@@ -74,7 +74,7 @@ export function Splitter({ side, min, max, value, onResize }: SplitterProps) {
   const name = side ? "Side panel width" : "Results panel height";
   return (
     <div className={`splitter ${side ? "side-splitter" : "results-splitter"}`} role="separator" tabIndex={0}
-      aria-label={name} aria-controls={side ? "side-panel" : "results-panel"}
+      aria-label={name} aria-controls={controls ?? (side ? "side-panel" : "results-panel")}
       aria-orientation={side ? "vertical" : "horizontal"} aria-valuemin={min} aria-valuemax={max}
       aria-valuenow={value} aria-valuetext={`${value} pixels`} title={`${name} · drag or use the arrow keys`}
       onKeyDown={onKey} onPointerMove={onMove}

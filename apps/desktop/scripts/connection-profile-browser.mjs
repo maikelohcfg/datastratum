@@ -55,7 +55,9 @@ export async function verifyProfiles(browser, origin, watch) {
         if (command === "profile_discard") { drafts.delete(args.draftId); return; }
         if (command === "profile_disconnect") {
           if (window.currentTarget?.connectionId !== args.profileId || window.currentTarget?.sessionId !== args.sessionId) throw "Different session";
-          window.currentTarget = null; return;
+          window.currentTarget = null;
+          if (window.reportUnconfirmedDisconnect) throw "Fixture audit retirement could not be confirmed.";
+          return;
         }
         if (!d) throw "Missing test draft";
         if (command === "profile_credential") {
@@ -180,7 +182,11 @@ export async function verifyProfiles(browser, origin, watch) {
   await profile.click();
   assert.ok(await sheet.getByLabel("Profile name").isDisabled());
   assert.ok(await test.isDisabled());
-  await action("Disconnect").click(); await sheet.getByText("Session disconnected", { exact: true }).waitFor();
+  await page.evaluate(() => { window.reportUnconfirmedDisconnect = true; });
+  await action("Disconnect").click();
+  await sheet.getByText("Disconnect confirmation unavailable", { exact: true }).waitFor();
+  await action("Connect").waitFor();
+  await page.evaluate(() => { window.reportUnconfirmedDisconnect = false; });
   assert.ok(await sheet.getByLabel("Profile name").isEnabled());
   await action("Close connection setup").click();
   await sheet.waitFor({ state: "hidden" });

@@ -29,6 +29,11 @@ const paths = {
   server: "M4 3h16v7H4Zm0 11h16v7H4Zm3-7h.01M7 17.5h.01M16 7h1m-1 10.5h1",
   fingerprint: "M4 10a8 8 0 0 1 16 1m-13 1c0-7 10-7 10 0 0 5 2 7 3 8M4 14c0 4-1 6-2 7m8-9c0-3 4-3 4 0 0 5 1 8 3 10m-6-7c.1 4 0 6-1 8m-4-7c0 3-.5 5-1.5 7",
   info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v6m0-9h.01",
+  format: "M3 5h18M3 10h12M3 15h16M3 20h9",
+  transaction: "M3 7h15m-4-4 4 4-4 4M21 17H6m4-4-4 4 4 4",
+  run: "M7 3l13 9-13 9z",
+  runAll: "M3 4l9 8-9 8zM12 4l9 8-9 8z",
+  stop: "M5 5h14v14H5z",
   warning: "m12 3 10 17H2L12 3Zm0 6v5m0 3h.01",
 };
 

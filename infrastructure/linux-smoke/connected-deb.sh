@@ -38,6 +38,15 @@ const db = new DatabaseSync(join(process.env.DATASTRATUM_STATE_DIR, "activity.sq
 const { count } = db.prepare(
   "SELECT count(DISTINCT session_id) AS count FROM operation WHERE actor='desktop' AND action='metadata' AND state='completed'"
 ).get();
+if (process.argv[2] === "session") {
+  const sql = db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE state = 'completed') AS completed,
+                             count(DISTINCT session_id) AS sessions
+                          FROM operation WHERE actor='desktop' AND action='sql'`).get();
+  if (sql.total !== 6 || sql.completed !== 6 || sql.sessions !== 1) {
+    throw new Error(`Expected six SQL operations, all completed on one pinned editor session. Saw ${sql.total} total, ${sql.completed} completed and ${sql.sessions} sessions.`);
+  }
+  console.log("Verified six completed statements on one pinned editor session from the current, selected and whole-tab runs.");
+}
 db.close();
 const expected = process.argv[2] === "device" ? 2 : 1;
 if (count !== expected) throw new Error(`Expected metadata reads in ${expected} distinct desktop sessions, saw ${count}.`);

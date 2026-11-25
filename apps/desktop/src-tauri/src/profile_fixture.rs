@@ -136,6 +136,42 @@ async fn live_profile(path: &Path, ssh: bool) {
         .await
         .unwrap();
     assert!(page.objects.iter().any(|o| o.name == "desktop_tls_sample"));
+    // Use the same saved-revision material as a new SQL tab. The isolated
+    // fixture supplies its private CA without installing it in the OS trust store.
+    let mut editor = profiles
+        .run(move |registry| registry.saved_material(owner))
+        .await
+        .unwrap()
+        .connect(Some(&ca))
+        .await
+        .unwrap();
+    let mut identity = Vec::new();
+    editor
+        .session
+        .operation()
+        .unwrap()
+        .run(
+            "SELECT current_user::text, ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+            &[],
+            datastratum_postgres::PageLimits::default(),
+            |event| {
+                if let datastratum_postgres::Event::Page(page) = event {
+                    identity.extend(page.rows);
+                }
+                std::future::ready(Ok(()))
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        identity,
+        [vec![
+            datastratum_core::Value::Text("ds_shell_reader".into()),
+            datastratum_core::Value::Bool(true)
+        ]]
+    );
+    editor.session.close().await.unwrap();
+    drop(editor.tunnel);
     host.disconnect(owner.0, id(&target.session_id).unwrap())
         .await
         .unwrap();

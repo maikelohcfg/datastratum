@@ -148,6 +148,8 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .editor-tab .icon { width: 14px; height: 14px; }
 .editor-tab[aria-selected=true] { background: var(--paper); color: var(--ink); border-color: var(--line); font-weight: 650; }
 .editor-tab[aria-selected=true]::before { position: absolute; content: ""; inset: 0 0 auto; height: 2px; background: var(--rule); }
+.new-sql-tab { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; font-size: 12px; color: var(--sub); padding: 0 9px; }
+.new-sql-tab:hover { background: var(--soft); color: var(--action); }
 .target-bar { min-height: 54px; flex: none; display: flex; align-items: center; gap: 9px; padding: 0 22px; border-bottom: 1px solid var(--line); min-width: 0; font-size: 12.5px; }
 .target-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; line-height: 16px; font-weight: 650; color: var(--emphasis); background: var(--tint); border: 1px solid var(--tint-line); padding: 2px 7px; border-radius: 4px; overflow-wrap: anywhere; }
 .target-tag .connection-dot { width: 6px; height: 6px; }
@@ -230,3 +232,5 @@ input::placeholder { color: var(--muted); opacity: 1; }
 @media (max-height: 520px) {
   .empty-icon { display: none; }
 }
+
+.session-notice { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; color: #654919; background: #fff7e5; }

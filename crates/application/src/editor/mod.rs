@@ -1,0 +1,510 @@
+//! One physical PostgreSQL session and one serial executor per SQL editor.
+//! Results and cancellation remain accessible without acquiring the driver.
+
+mod worker;
+
+use crate::Activity;
+use datastratum_activity::SessionLease;
+use datastratum_core::{
+    Column, EditorBatch, EditorPage, EditorRange, EditorScope, EditorSnapshot, EditorState,
+    EditorStatement, EditorTransaction, OperationContext, ResultPage,
+};
+use datastratum_postgres::{Cancellation, Session, TransactionStatus};
+use datastratum_results::{Limits, ResultStore};
+use datastratum_sql_text::{Scope, Statement};
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use thiserror::Error;
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, Error)]
+pub enum EditorError {
+    #[error("The editor session is closed. Open a new editor to reconnect.")]
+    Closed,
+    #[error("An execution is already active in this editor.")]
+    Busy,
+    #[error("The execution reference is stale or has already been used.")]
+    Stale,
+    #[error(
+        "The editor's PostgreSQL transaction or session settings could not be verified. Open a fresh editor."
+    )]
+    Dialect,
+    #[error("{0}")]
+    Source(#[from] datastratum_sql_text::Error),
+    #[error("The saved target revision could not be verified. Reopen the profile to reconnect.")]
+    Target,
+    #[error("Execution stopped before this statement was dispatched.")]
+    Stopped,
+    #[error("The operation journal is unavailable. SQL was not submitted again.")]
+    Audit,
+    #[error("This stored result page is unavailable for this execution.")]
+    Page,
+    #[error("The result store could not retain this output within its limits.")]
+    Storage,
+    #[error("The PostgreSQL session ended without a clean disconnect acknowledgement.")]
+    Disconnect,
+    #[error("The PostgreSQL disconnect and local audit retirement could not both be confirmed.")]
+    DisconnectAndAudit,
+    #[error("The native editor worker is unavailable.")]
+    Worker,
+}
+
+#[derive(Clone)]
+pub struct EditorResults(Arc<AsyncMutex<ResultStore>>);
+
+impl EditorResults {
+    /// Share this instance across editors so disk and memory quotas cover the whole application.
+    pub fn new(directory: &Path) -> Self {
+        let limits = Limits {
+            max_results: 2048,
+            ..Limits::default()
+        };
+        Self(Arc::new(AsyncMutex::new(ResultStore::new(
+            directory, limits,
+        ))))
+    }
+
+    async fn access<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut ResultStore) -> Result<T, datastratum_results::Error>
+        + Send
+        + 'static,
+    ) -> Result<T, EditorError> {
+        // A waiter does not occupy a blocking-pool thread while the single store is busy.
+        let mut store = self.0.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || operation(&mut store))
+            .await
+            .map_err(|_| EditorError::Worker)?
+            .map_err(|_| EditorError::Storage)
+    }
+}
+
+#[derive(Clone)]
+pub struct Editor(Arc<Handle>);
+
+pub type EditorGuard =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
+
+struct Handle {
+    shared: Arc<Shared>,
+    commands: mpsc::Sender<Request>,
+    shutdown: watch::Sender<bool>,
+    finished: watch::Receiver<Option<Result<(), EditorError>>>,
+}
+
+struct Shared {
+    runtime: tokio::runtime::Handle,
+    connection: Uuid,
+    revision: u32,
+    lease: Arc<SessionLease>,
+    activity: Activity,
+    results: EditorResults,
+    guard: Option<EditorGuard>,
+    state: Mutex<State>,
+}
+
+struct State {
+    transaction: EditorTransaction,
+    batch: Option<Batch>,
+    native_cancel: Option<(Uuid, Cancellation)>,
+    closed: bool,
+    audit_blocked: bool,
+}
+
+struct Batch {
+    id: Uuid,
+    view: EditorBatch,
+    outputs: Vec<Output>,
+}
+
+struct Output {
+    context: OperationContext,
+    columns: Vec<Column>,
+    described: bool,
+    first_rows: Vec<u64>,
+    retained_rows: u64,
+}
+
+struct Request {
+    previous: Option<Uuid>,
+    id: Uuid,
+    source: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+    response: oneshot::Sender<Result<EditorSnapshot, EditorError>>,
+}
+
+fn transaction(status: TransactionStatus) -> EditorTransaction {
+    match status {
+        TransactionStatus::Idle => EditorTransaction::Idle,
+        TransactionStatus::Active => EditorTransaction::Active,
+        TransactionStatus::Failed => EditorTransaction::Failed,
+        TransactionStatus::Unknown => EditorTransaction::Unknown,
+    }
+}
+
+fn fixed_rollback(sql: &str) -> bool {
+    let text = sql.trim_ascii();
+    text.strip_suffix(';')
+        .unwrap_or(text)
+        .trim_ascii_end()
+        .eq_ignore_ascii_case("ROLLBACK")
+}
+
+fn validate_session(session: &Session, recovery: bool) -> Result<(), EditorError> {
+    let (major, strings, encoding) = session.editor_dialect().map_err(|_| EditorError::Dialect)?;
+    let status = session.transaction_status();
+    if status == TransactionStatus::Unknown {
+        return Err(EditorError::Closed);
+    }
+    // ROLLBACK consists entirely of invariant ASCII and has no quoted tokens.
+    // It must remain available to unwind SET LOCAL inside a pinned transaction.
+    if recovery
+        && major == 16
+        && matches!(
+            status,
+            TransactionStatus::Active | TransactionStatus::Failed
+        )
+    {
+        return Ok(());
+    }
+    datastratum_sql_text::validate_dialect(major, strings, &encoding)
+        .map_err(|_| EditorError::Dialect)
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("editor state")
+    }
+
+    fn snapshot(&self, state: &State) -> EditorSnapshot {
+        EditorSnapshot {
+            editor_id: self.lease.id().to_string(),
+            connection_id: self.connection.to_string(),
+            connection_revision: self.revision,
+            transaction: state.transaction,
+            batch: state.batch.as_ref().map(|batch| batch.view.clone()),
+        }
+    }
+
+    fn check(&self, state: &State, previous: Option<Uuid>, id: Uuid) -> Result<bool, EditorError> {
+        if state.closed {
+            return Err(EditorError::Closed);
+        }
+        let current = state.batch.as_ref();
+        if current.is_some_and(|b| b.id == id) {
+            return Ok(true);
+        }
+        if current.map(|b| b.id) != previous {
+            return Err(EditorError::Stale);
+        }
+        if current.is_some_and(|b| b.view.active) {
+            return Err(EditorError::Busy);
+        }
+        if state.audit_blocked {
+            return Err(EditorError::Audit);
+        }
+        if state.transaction == EditorTransaction::Unknown {
+            return Err(EditorError::Closed);
+        }
+        Ok(false)
+    }
+
+    fn context(&self, id: Uuid) -> OperationContext {
+        OperationContext {
+            operation_id: id.to_string(),
+            connection_id: self.connection.to_string(),
+            connection_revision: self.revision,
+            session_id: self.lease.id().to_string(),
+        }
+    }
+
+    fn batch(&self, id: Uuid, scope: EditorScope, statements: &[Statement]) -> Batch {
+        let mut views = Vec::with_capacity(statements.len());
+        let mut outputs = Vec::with_capacity(statements.len());
+        for (index, s) in statements.iter().enumerate() {
+            views.push(EditorStatement {
+                range: EditorRange {
+                    from: s.from,
+                    to: s.to,
+                    start_line: s.start_line,
+                    end_line: s.end_line,
+                },
+                state: EditorState::Queued,
+                pages: 0,
+                rows: "0".into(),
+                affected_rows: None,
+                command_tag: None,
+                sqlstate: None,
+                message: None,
+            });
+            outputs.push(Output {
+                context: self.context(if index == 0 { id } else { Uuid::new_v4() }),
+                columns: Vec::new(),
+                described: false,
+                first_rows: Vec::new(),
+                retained_rows: 0,
+            });
+        }
+        Batch {
+            id,
+            view: EditorBatch {
+                id: id.to_string(),
+                scope,
+                active: true,
+                cancel_requested: false,
+                statements: views,
+            },
+            outputs,
+        }
+    }
+
+    /// Capture the exact active native handle while fencing off subsequent dispatch.
+    fn stop(&self, expected: Option<Uuid>, closing: bool) -> Result<EditorSnapshot, EditorError> {
+        let (cancel, snapshot) = {
+            let mut state = self.lock();
+            if let Some(id) = expected
+                && state.batch.as_ref().is_none_or(|b| b.id != id)
+            {
+                return Err(EditorError::Stale);
+            }
+            state.closed |= closing;
+            let cancel = state.native_cancel.clone();
+            let mut first_request = false;
+            if let Some(batch) = state.batch.as_mut()
+                && batch.view.active
+            {
+                first_request = !batch.view.cancel_requested;
+                batch.view.cancel_requested = true;
+                if first_request && let Some((id, _)) = &cancel {
+                    for (view, output) in batch.view.statements.iter_mut().zip(&batch.outputs) {
+                        if output.context.operation_id == id.to_string() {
+                            view.state = EditorState::Cancelling;
+                            break;
+                        }
+                    }
+                }
+            }
+            (cancel.filter(|_| first_request), self.snapshot(&state))
+        };
+        if let Some((id, cancel)) = cancel {
+            let activity = self.activity.clone();
+            // Neither database cancellation nor its observation waits on the busy session.
+            self.runtime.spawn(async move {
+                let _ = tokio::join!(cancel.request(), worker::audit_cancelling(&activity, id));
+            });
+        }
+        Ok(snapshot)
+    }
+}
+
+impl Handle {
+    fn stop(&self) {
+        let _ = self.shared.stop(None, true);
+        self.shutdown.send_replace(true);
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Editor {
+    pub async fn new(
+        native: Session,
+        connection: Uuid,
+        revision: u32,
+        activity: Activity,
+        results: EditorResults,
+    ) -> Result<Self, EditorError> {
+        Self::create(native, connection, revision, activity, results, None).await
+    }
+
+    pub async fn new_guarded(
+        native: Session,
+        connection: Uuid,
+        revision: u32,
+        activity: Activity,
+        results: EditorResults,
+        guard: EditorGuard,
+    ) -> Result<Self, EditorError> {
+        Self::create(native, connection, revision, activity, results, Some(guard)).await
+    }
+
+    async fn create(
+        native: Session,
+        connection: Uuid,
+        revision: u32,
+        activity: Activity,
+        results: EditorResults,
+        guard: Option<EditorGuard>,
+    ) -> Result<Self, EditorError> {
+        validate_session(&native, false)?;
+        let lease = Arc::new(
+            activity
+                .record(|j| j.register_session())
+                .await
+                .map_err(|_| EditorError::Audit)?,
+        );
+        let state = State {
+            transaction: transaction(native.transaction_status()),
+            batch: None,
+            native_cancel: None,
+            closed: false,
+            audit_blocked: false,
+        };
+        let shared = Arc::new(Shared {
+            runtime: tokio::runtime::Handle::current(),
+            connection,
+            revision,
+            lease,
+            activity,
+            results,
+            guard,
+            state: Mutex::new(state),
+        });
+        let (commands, receiver) = mpsc::channel(1);
+        let (shutdown, closing) = watch::channel(false);
+        let (done, finished) = watch::channel(None);
+        tokio::spawn(worker::serve(
+            native,
+            shared.clone(),
+            receiver,
+            closing,
+            done,
+        ));
+        Ok(Self(Arc::new(Handle {
+            shared,
+            commands,
+            shutdown,
+            finished,
+        })))
+    }
+
+    pub fn editor_id(&self) -> Uuid {
+        self.0.shared.lease.id()
+    }
+
+    pub fn session_id(&self) -> Uuid {
+        self.0.shared.lease.id()
+    }
+
+    pub fn peek(&self) -> EditorSnapshot {
+        self.0.shared.snapshot(&self.0.shared.lock())
+    }
+
+    pub async fn start(
+        &self,
+        previous: Option<Uuid>,
+        id: Uuid,
+        source: String,
+        start: u32,
+        end: u32,
+        scope: EditorScope,
+    ) -> Result<EditorSnapshot, EditorError> {
+        {
+            let state = self.0.shared.lock();
+            if self.0.shared.check(&state, previous, id)? {
+                return Ok(self.0.shared.snapshot(&state));
+            }
+        }
+        if source.len() > datastratum_sql_text::MAX_SQL_BYTES {
+            return Err(EditorError::Source(datastratum_sql_text::Error::TooLarge));
+        }
+        let (response, ticket) = oneshot::channel();
+        self.0
+            .commands
+            .try_send(Request {
+                previous,
+                id,
+                source,
+                start,
+                end,
+                scope,
+                response,
+            })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => EditorError::Busy,
+                mpsc::error::TrySendError::Closed(_) => EditorError::Closed,
+            })?;
+        ticket.await.map_err(|_| EditorError::Closed)?
+    }
+
+    pub async fn cancel(&self, run: Uuid) -> Result<EditorSnapshot, EditorError> {
+        self.0.shared.stop(Some(run), false)
+    }
+
+    pub async fn page(
+        &self,
+        run: Uuid,
+        statement: u32,
+        index: u32,
+    ) -> Result<EditorPage, EditorError> {
+        let (context, columns, first) = {
+            let state = self.0.shared.lock();
+            if state.closed {
+                return Err(EditorError::Closed);
+            }
+            let batch = state
+                .batch
+                .as_ref()
+                .filter(|batch| batch.id == run)
+                .ok_or(EditorError::Stale)?;
+            let pos = statement as usize;
+            let output = batch.outputs.get(pos).ok_or(EditorError::Page)?;
+            let view = &batch.view.statements[pos];
+            if index == 0 && output.described && view.rows == "0" && output.first_rows.is_empty() {
+                return Ok(EditorPage {
+                    columns: output.columns.clone(),
+                    page: ResultPage {
+                        rows: vec![],
+                        encoded_bytes: 2,
+                    },
+                    first_row: "1".into(),
+                });
+            }
+            let first = *output
+                .first_rows
+                .get(index as usize)
+                .ok_or(EditorError::Page)?;
+            (output.context.clone(), output.columns.clone(), first)
+        };
+        let page = self
+            .0
+            .shared
+            .results
+            .access(move |store| store.page(&context, index as usize))
+            .await
+            .map_err(|_| EditorError::Page)?;
+        {
+            let state = self.0.shared.lock();
+            if state.closed || state.batch.as_ref().is_none_or(|b| b.id != run) {
+                return Err(EditorError::Stale);
+            }
+        }
+        Ok(EditorPage {
+            columns,
+            page,
+            first_row: first.to_string(),
+        })
+    }
+
+    pub async fn close(&self) -> Result<(), EditorError> {
+        self.0.stop();
+        let mut finished = self.0.finished.clone();
+        let observed = *finished
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| EditorError::Worker)?;
+        observed.ok_or(EditorError::Worker)?
+    }
+}
+
+#[cfg(all(test, feature = "fixtures"))]
+mod tests;

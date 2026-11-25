@@ -12,7 +12,9 @@ import time
 import gi
 
 gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi, Gio, GLib
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Atspi, Gdk, Gio, GLib, Gtk
 
 
 PROFILE = "Debian TLS profile"
@@ -89,7 +91,8 @@ def visible_text(node, expected):
     if node.get_name() == expected:
         return True
     if node.get_role_name() not in ("paragraph", "static", "text", "label", "heading", "unknown", "status bar",
-                                   "section", "panel", "landmark", "scroll pane"):
+                                   "section", "panel", "landmark", "scroll pane", "table cell",
+                                   "table column header", "table row header"):
         return False
     if node.get_state_set().contains(Atspi.StateType.EDITABLE):
         return False
@@ -116,8 +119,11 @@ class Keyboard:
             raise RuntimeError("X11 could not enter the field")
 
     def select_all(self):
-        if self.lib.xdo_send_keysequence_window(self.handle, 0, b"ctrl+a", 3000):
-            raise RuntimeError("X11 could not select the current field")
+        self.keys("ctrl+a")
+
+    def keys(self, sequence):
+        if self.lib.xdo_send_keysequence_window(self.handle, 0, sequence.encode("ascii"), 3000):
+            raise RuntimeError("X11 could not send the keyboard action")
 
     def close(self):
         self.lib.xdo_free(self.handle)
@@ -178,11 +184,17 @@ class Surface:
     def action(self, name, root=None):
         control = self.wait(name, lambda n: n.get_name() == name and n.get_n_actions() > 0
                             and n.get_state_set().contains(Atspi.StateType.ENABLED), root)
-        for i in range(control.get_n_actions()):
-            if control.get_action_name(i).lower() in ("click", "press", "activate", "toggle"):
+        actions = [control.get_action_name(i).lower() for i in range(control.get_n_actions())]
+        for i, action in enumerate(actions):
+            if action in ("click", "press", "activate", "toggle", "switch"):
                 if control.do_action(i):
                     return
-        raise RuntimeError(f"Could not activate {name}")
+        if control.get_role_name() == "page tab" and control.grab_focus():
+            self.keyboard.keys("space")
+            self.wait("selected " + name, lambda n: n.get_name() == name
+                      and n.get_state_set().contains(Atspi.StateType.SELECTED), root)
+            return
+        raise RuntimeError(f"Could not activate {name} through {control.get_role_name()} actions {actions}")
 
     def field(self, name, identifier, value):
         # WebKitGTK appends the placeholder or current value to a labelled entry's
@@ -197,6 +209,13 @@ class Surface:
         self.keyboard.select_all()
         self.keyboard.enter(ctypes.create_string_buffer(value.encode("utf-8")))
         self.wait("entered " + name, lambda n: matches(n) and n.get_text(0, 512) == value)
+
+    def key_action(self, name):
+        control = self.wait(name, lambda n: n.get_name() == name and n.get_role_name() in ("push button", "page tab")
+                            and n.get_state_set().contains(Atspi.StateType.ENABLED))
+        if not control.grab_focus():
+            raise RuntimeError(f"Could not focus {name}")
+        self.keyboard.keys("space")
 
     def enter_secret(self, secret, device):
         dialog = self.wait("native GTK credential dialog", lambda n: n.get_role_name() == "dialog"
@@ -229,6 +248,92 @@ class Surface:
         self.label("public." + TABLE)
         progress("Opened the fixture table rendered by the real connected explorer")
 
+    def exercise_sql(self):
+        self.action("New SQL editor")
+        def focus():
+            field = self.wait("editable SQL document", lambda n: n.get_name().startswith("SQL editor query-1.sql")
+                              and n.get_state_set().contains(Atspi.StateType.EDITABLE))
+            if not field.grab_focus():
+                raise RuntimeError("Could not focus the SQL editor")
+
+        def cell(value):
+            grid = self.wait("read-only SQL result", lambda n: n.get_name() == "Read-only result"
+                             and n.get_role_name() in ("table", "tree table"))
+            self.label(value, grid)
+
+        draft = ("select 'scope-one' as marker;\n"
+                 "with x(n) as (select 9007199254740993::bigint) select n, null::text as missing, "
+                 "''::text as empty_text, decode('00ff','hex') as raw from x;\n"
+                 "select 'scope-three' as marker;")
+        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+
+        def copy_document():
+            focus()
+            self.keyboard.select_all()
+            sentinel = "desktop SQL clipboard check"
+            clipboard.set_text(sentinel, -1)
+            self.keyboard.keys("ctrl+c")
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                while GLib.MainContext.default().iteration(False):
+                    pass
+                text = clipboard.wait_for_text()
+                if text and text != sentinel:
+                    return text
+                time.sleep(.08)
+            raise RuntimeError("The SQL editor did not copy its current draft")
+
+        focus()
+        progress("Focused the packaged Monaco SQL document through AT-SPI")
+        clipboard.set_text(draft, -1)
+        self.keyboard.keys("ctrl+v")
+        self.action("Format SQL")
+        self.label("Undo formatting")
+        formatted = copy_document()
+        if formatted.count("\n") <= draft.count("\n") or "'scope-three'" not in formatted:
+            raise RuntimeError("Format SQL did not reflow the pasted queries")
+        self.action("Undo formatting")
+        if copy_document() != draft:
+            raise RuntimeError("Undo did not restore the exact original SQL")
+        progress("Verified that Format reflowed the pasted SQL and Undo restored the exact draft")
+        self.keyboard.keys("ctrl+End")
+        self.label("Current statement · line 3")
+        self.keyboard.keys("ctrl+Return")
+        self.label("Completed · 1 statement")
+        cell("scope-three")
+        progress("Formatted a pasted CTE, restored it with one Undo, and ran only the query at the caret")
+
+        def select_two():
+            focus()
+            self.keyboard.keys("ctrl+Home")
+            self.keyboard.keys("shift+Down")
+            self.keyboard.keys("shift+Down")
+            self.label("Selection · lines 1–2")
+
+        select_two()
+        self.keyboard.keys("ctrl+Return")
+        self.label("Completed · 2 statements")
+        self.key_action("Statement 2, Completed")
+        for value in ("9007199254740993", "NULL", "Empty text", "00 FF"):
+            cell(value)
+        progress("The selected second statement rendered the bigint, NULL, empty text and bytea cells")
+        self.key_action("Inspect value")
+        inspector = self.wait("value inspector", lambda n: n.get_role_name() == "dialog" and n.get_name() == "Inspect value")
+        self.label("n · int8 · row 1", inspector)
+        self.label("9007199254740993", inspector)
+        self.keyboard.keys("Escape")
+        progress("Inspected the bigint 9007199254740993 and distinguished SQL NULL, empty text and bytes 00 FF")
+        select_two()
+        self.key_action("Run all")
+        self.label("Completed · 3 statements")
+        self.key_action("Statement 1, Completed")
+        cell("scope-one")
+        self.key_action("Statement 3, Completed")
+        cell("scope-three")
+        self.key_action("Close query-1.sql")
+        self.key_action("Close editor")
+        progress("Ran two selected statements and all three tab statements, and inspected their real, exact results")
+
     def disconnect_profile(self):
         self.action("Open profile " + PROFILE)
         self.action("Disconnect")
@@ -259,6 +364,8 @@ class Surface:
             raise RuntimeError("Save did not create exactly one item in the fixture keyring")
         progress("Verified TLS test passed and the profile was saved separately")
         self.connect_and_open_table()
+        if collection is None:
+            self.exercise_sql()
         self.disconnect_profile()
         self.stop()
         self.launch()

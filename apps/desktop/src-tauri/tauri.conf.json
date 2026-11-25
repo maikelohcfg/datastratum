@@ -17,9 +17,11 @@
       "capabilities": [
         {
           "identifier": "main-shell",
-          "description": "The bundled workbench manages local profiles and requests native entry, authenticated sessions and bounded schema pages.",
+          "description": "The bundled workbench manages local profiles, native credential entry, authenticated metadata and SQL editor sessions, and bounded results.",
           "windows": ["main"],
           "permissions": ["allow-shell-ready", "allow-workbench-context", "allow-schema-objects",
+            "allow-editor-open", "allow-editor-preview", "allow-editor-validate-format", "allow-editor-start",
+            "allow-editor-peek", "allow-editor-cancel", "allow-editor-page", "allow-editor-close", "allow-editor-attached",
             "allow-profiles-list", "allow-profile-open", "allow-profile-save", "allow-profile-discard",
             "allow-profile-test", "allow-profile-pin", "allow-profile-connect", "allow-profile-disconnect",
             "allow-profile-credential", "allow-profile-reconcile"]

@@ -1,20 +1,24 @@
+mod editors;
+
+use self::editors::{EditorHandles, EditorRegistry, EditorSource};
 use crate::profile_network::LiveDatabase;
 use crate::profiles::Profiles;
 use crate::tunnel::Tunnel;
 use datastratum_activity::{Actor, Journal};
-use datastratum_application::connection::{ConnectionMode, connect_from_environment};
+use datastratum_application::connection::{ConnectionMode, LauncherConnection};
 use datastratum_application::{Activity, MetadataSession};
 use datastratum_core::{
     MetadataPage, ProfileEnvironment, ProfileFields, Value, WorkbenchContext, WorkbenchTarget,
 };
 use datastratum_postgres::{Event, PageLimits, Session, TransactionStatus};
-use std::{fs, future::ready, path::PathBuf};
+use std::{fs, future::ready, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 pub struct Workbench {
     launch: Option<(ConnectionMode, PathBuf)>,
     state: Mutex<State>,
+    handles: EditorHandles,
 }
 
 enum State {
@@ -30,7 +34,7 @@ struct Connected {
     metadata: MetadataSession,
     smoke_objects: Vec<String>,
     _tunnel: Option<Tunnel>,
-    saved: Option<(Profiles, Uuid, u32)>,
+    editors: EditorRegistry,
 }
 
 struct Origin {
@@ -40,7 +44,7 @@ struct Origin {
     environment: String,
     host: String,
     port: u16,
-    profiles: Option<Profiles>,
+    source: EditorSource,
 }
 
 impl Workbench {
@@ -52,17 +56,18 @@ impl Workbench {
         };
         Self {
             launch: pending,
+            handles: EditorHandles::default(),
             state: Mutex::new(state),
         }
     }
 
     pub async fn context(&self, retry: bool) -> Result<WorkbenchContext, String> {
         let mut state = self.state.lock().await;
-        Self::check_saved_source(&mut state).await?;
+        self.check_saved_source(&mut state).await?;
         if let State::Connected(connection) = &*state
             && connection.metadata.transaction_status() == TransactionStatus::Unknown
         {
-            Self::end_closed_session(&mut state, false).await;
+            self.end_closed_session(&mut state, false).await;
         }
         if let Some((mode, directory)) = &self.launch
             && (matches!(*state, State::Pending) || retry && matches!(*state, State::Failed(_)))
@@ -93,7 +98,7 @@ impl Workbench {
         smoke: bool,
     ) -> Result<MetadataPage, String> {
         let mut state = self.state.lock().await;
-        Self::check_saved_source(&mut state).await?;
+        self.check_saved_source(&mut state).await?;
         let State::Connected(connection) = &mut *state else {
             return Err("No active database session.".into());
         };
@@ -114,9 +119,9 @@ impl Workbench {
             connection.smoke_objects = page.objects.iter().map(|item| item.name.clone()).collect();
         }
         if connection.metadata.transaction_status() == TransactionStatus::Unknown {
-            Self::end_closed_session(&mut state, false).await;
+            self.end_closed_session(&mut state, false).await;
         } else {
-            Self::check_saved_source(&mut state).await?;
+            self.check_saved_source(&mut state).await?;
             if matches!(*state, State::ProfileClosed { .. }) {
                 return Err(
                     "This profile changed during the read. Reopen it before continuing.".into(),
@@ -135,7 +140,7 @@ impl Workbench {
     pub async fn close(&self) {
         let mut state = self.state.lock().await;
         if let State::Connected(connection) = std::mem::replace(&mut *state, State::Disconnected) {
-            let _ = connection.metadata.close().await;
+            let _ = connection.close(&self.handles).await;
         }
     }
 
@@ -158,7 +163,7 @@ impl Workbench {
             return Err("This session is no longer active.".into());
         }
         if let State::Connected(c) = std::mem::replace(&mut *state, State::Disconnected) {
-            c.metadata.close().await.map_err(|e| e.to_string())?;
+            c.close(&self.handles).await?;
         }
         Ok(())
     }
@@ -187,7 +192,7 @@ impl Workbench {
             host: datastratum_profiles::canonical_host(&fields.host)
                 .ok_or("Invalid database host.")?,
             port: fields.port,
-            profiles: Some(profiles.clone()),
+            source: EditorSource::Saved(profiles.clone(), owner),
         };
         let connected = Connected::adopt(live, origin, profiles.directory()).await?;
         profiles.run(move |r| r.check_revision(owner)).await?;
@@ -198,34 +203,43 @@ impl Workbench {
         Ok(context)
     }
 
-    async fn check_saved_source(state: &mut State) -> Result<(), String> {
+    async fn check_saved_source(&self, state: &mut State) -> Result<(), String> {
         if let State::Connected(connected) = state
-            && let Some((profiles, id, revision)) = &connected.saved
+            && let EditorSource::Saved(profiles, owner) = &connected.editors.source
         {
-            let owner = (*id, *revision);
+            let owner = *owner;
             if !profiles.run(move |r| r.current_revision(owner)).await? {
-                Self::end_closed_session(state, true).await;
+                self.end_closed_session(state, true).await;
             }
         }
         Ok(())
     }
-    async fn end_closed_session(state: &mut State, changed: bool) {
+    async fn end_closed_session(&self, state: &mut State, changed: bool) {
         if let State::Connected(connection) = std::mem::replace(state, State::Disconnected) {
-            *state = if connection.saved.is_some() {
+            *state = if matches!(connection.editors.source, EditorSource::Saved(..)) {
                 State::ProfileClosed { changed }
             } else {
                 State::Failed("The database session closed.".into())
             };
-            let _ = connection.metadata.close().await;
+            let _ = connection.close(&self.handles).await;
         }
     }
 }
 
 impl Connected {
+    async fn close(self, handles: &EditorHandles) -> Result<(), String> {
+        let editors = handles.close_all(self.metadata.session_id()).await;
+        let metadata = self.metadata.close().await.map_err(|e| e.to_string());
+        match (editors, metadata) {
+            (Err(editors), Err(metadata)) => Err(format!("{editors} {metadata}")),
+            (editors, metadata) => editors.and(metadata),
+        }
+    }
+
     async fn open(mode: ConnectionMode, directory: PathBuf) -> Result<Self, String> {
-        let (native, endpoint) = connect_from_environment(mode)
-            .await
-            .map_err(|e| e.to_string())?;
+        let source =
+            Arc::new(LauncherConnection::from_environment(mode).map_err(|e| e.to_string())?);
+        let native = source.connect().await.map_err(|e| e.to_string())?;
         let (name, environment) = match mode {
             ConnectionMode::VerifiedTls => (None, "Unclassified".into()),
             #[cfg(feature = "fixtures")]
@@ -243,9 +257,9 @@ impl Connected {
             revision: 1,
             name,
             environment,
-            host: endpoint.host,
-            port: endpoint.port,
-            profiles: None,
+            host: source.endpoint.host.clone(),
+            port: source.endpoint.port,
+            source: EditorSource::Launcher(source),
         };
         Self::adopt(
             LiveDatabase {
@@ -267,6 +281,7 @@ impl Connected {
             TransactionStatus::Failed => "Failed",
             TransactionStatus::Unknown => "Unknown",
         };
+        let results_directory = directory.clone();
         let activity = tokio::task::spawn_blocking(move || {
             let mut create = fs::DirBuilder::new();
             create.recursive(true);
@@ -284,7 +299,7 @@ impl Connected {
         })
         .await
         .map_err(|_| "The desktop activity worker stopped.")??;
-        let metadata = MetadataSession::new(native, origin.id, origin.revision, activity)
+        let metadata = MetadataSession::new(native, origin.id, origin.revision, activity.clone())
             .await
             .map_err(|e| e.to_string())?;
         let target = WorkbenchTarget {
@@ -305,9 +320,13 @@ impl Connected {
             metadata,
             smoke_objects: Vec::new(),
             _tunnel: live.tunnel,
-            saved: origin
-                .profiles
-                .map(|registry| (registry, origin.id, origin.revision)),
+            editors: EditorRegistry::new(
+                origin.source,
+                origin.id,
+                origin.revision,
+                activity,
+                &results_directory,
+            ),
         })
     }
 }
@@ -340,6 +359,146 @@ async fn server_identity(native: &mut Session) -> Result<(String, String, String
 #[cfg(all(test, feature = "fixtures"))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires a restricted DataStratum PostgreSQL fixture reader"]
+    async fn editor_tabs_are_bound_to_the_current_catalog_and_native_session() {
+        use datastratum_core::{EditorScope, EditorState};
+        let temp = tempfile::tempdir().unwrap();
+        let host = Workbench::new(Some((ConnectionMode::LoopbackFixture, temp.path().into())));
+        let WorkbenchContext::Connected { target } = host.context(false).await.unwrap() else {
+            panic!("fixture catalog")
+        };
+        let catalog = Uuid::parse_str(&target.session_id).unwrap();
+        let mut sessions = Vec::new();
+        let mut pids = Vec::new();
+        for _ in 0..2 {
+            let opened = host.open_editor(catalog).await.unwrap();
+            let id = Uuid::parse_str(&opened.editor_id).unwrap();
+            assert_ne!(id, catalog);
+            assert_eq!(opened.connection_id, target.connection_id);
+            assert!(host.editor(Uuid::new_v4(), id).await.is_err());
+            let editor = host.editor(catalog, id).await.unwrap();
+            let request = Uuid::new_v4();
+            editor
+                .start(
+                    None,
+                    request,
+                    "SELECT pg_backend_pid(); SELECT 9007199254740993::bigint;".into(),
+                    0,
+                    0,
+                    EditorScope::All,
+                )
+                .await
+                .unwrap();
+            let batch = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+                loop {
+                    if let Some(b) = editor.peek().batch
+                        && !b.active
+                    {
+                        break b;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(batch.statements.len(), 2);
+            assert!(
+                batch
+                    .statements
+                    .iter()
+                    .all(|s| s.state == EditorState::Completed)
+            );
+            let first = editor.page(request, 0, 0).await.unwrap();
+            pids.push(first.page.rows[0][0].clone());
+            let second = editor.page(request, 1, 0).await.unwrap();
+            assert_eq!(
+                second.page.rows[0],
+                [Value::Int64("9007199254740993".into())]
+            );
+            sessions.push(id);
+        }
+        assert_ne!(pids[0], pids[1]);
+        assert!(host.close_editor(catalog, Uuid::new_v4()).await.is_err());
+        host.close_editor(catalog, sessions[0]).await.unwrap();
+        assert!(host.editor(catalog, sessions[0]).await.is_err());
+        host.disconnect(Uuid::parse_str(&target.connection_id).unwrap(), catalog)
+            .await
+            .unwrap();
+        assert!(host.editor(catalog, sessions[1]).await.is_err());
+        assert!(host.open_editor(catalog).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a restricted DataStratum PostgreSQL fixture reader"]
+    async fn editor_can_cancel_and_close_while_the_catalog_is_busy() {
+        use datastratum_core::EditorScope;
+        use std::time::Duration;
+        let temp = tempfile::tempdir().unwrap();
+        let host = Workbench::new(Some((ConnectionMode::LoopbackFixture, temp.path().into())));
+        let WorkbenchContext::Connected { target } = host.context(false).await.unwrap() else {
+            panic!("fixture catalog")
+        };
+        let catalog = Uuid::parse_str(&target.session_id).unwrap();
+        let id = Uuid::parse_str(&host.open_editor(catalog).await.unwrap().editor_id).unwrap();
+        let request = Uuid::new_v4();
+        host.editor(catalog, id)
+            .await
+            .unwrap()
+            .start(
+                None,
+                request,
+                "SELECT pg_sleep(15); SELECT 2".into(),
+                0,
+                0,
+                EditorScope::All,
+            )
+            .await
+            .unwrap();
+        let catalog_guard = host.state.lock().await;
+        assert!(host.attached_editor(Uuid::new_v4(), id).is_err());
+        let editor = host.attached_editor(catalog, id).unwrap();
+        assert!(
+            editor
+                .cancel(request)
+                .await
+                .unwrap()
+                .batch
+                .unwrap()
+                .cancel_requested
+        );
+        tokio::time::timeout(Duration::from_secs(5), host.close_editor(catalog, id))
+            .await
+            .expect("independent editor close")
+            .unwrap();
+        assert!(host.attached_editor(catalog, id).is_err());
+        drop(catalog_guard);
+        host.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires a restricted DataStratum PostgreSQL fixture reader"]
+    async fn disconnect_reports_an_editor_retirement_failure_and_releases_the_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Workbench::new(Some((ConnectionMode::LoopbackFixture, temp.path().into())));
+        let WorkbenchContext::Connected { target } = host.context(false).await.unwrap() else {
+            panic!("fixture catalog")
+        };
+        let catalog = Uuid::parse_str(&target.session_id).unwrap();
+        let editor = host.open_editor(catalog).await.unwrap();
+        let leases = temp.path().join("activity.sqlite.sessions");
+        // Remove only this test's temporary editor record to inject a retirement failure.
+        fs::remove_file(leases.join(&editor.editor_id)).unwrap();
+        let error = host
+            .disconnect(Uuid::parse_str(&target.connection_id).unwrap(), catalog)
+            .await
+            .unwrap_err();
+        assert!(error.contains("1 SQL tab"));
+        assert!(!leases.join(catalog.to_string()).exists());
+        assert!(!host.has_active(None).await);
+    }
 
     #[tokio::test]
     #[ignore = "requires a restricted DataStratum PostgreSQL fixture reader"]

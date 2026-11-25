@@ -19,6 +19,7 @@ import socket
 import sqlite3
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -113,7 +114,7 @@ def prepare_desktop_reader(database, *, device_keyring=False):
     return password
 
 
-def verify_desktop(executable, password, root, port):
+def verify_desktop(executable, password, root, port, mac_sql_ui=False, screenshot=None):
     state = root / "desktop-state"
     env = dict(os.environ, PGHOST=DATABASE_HOST, PGHOSTADDR="127.0.0.1", PGPORT=port,
                PGUSER="ds_shell_reader", PGDATABASE="postgres", PGSSLROOTCERT=str(root / "ca.crt"),
@@ -126,6 +127,19 @@ def verify_desktop(executable, password, root, port):
         if not count:
             raise RuntimeError("The packaged desktop did not record completed metadata inspection")
     print("Verified the packaged explorer over TLS with a restricted native login.")
+    if mac_sql_ui:
+        sql_state = root / "mac-sql-state"
+        command = ["bash", "scripts/macos-sql-ui.sh", str(executable.resolve())]
+        if screenshot:
+            command.extend(["--screenshot", str(screenshot.resolve())])
+        run(*command, cwd=ROOT, env=dict(env, DATASTRATUM_STATE_DIR=str(sql_state)), timeout=240)
+        with sqlite3.connect(f"file:{sql_state / 'activity.sqlite'}?mode=ro", uri=True) as journal:
+            events = journal.execute("SELECT count(*), count(DISTINCT session_id), "
+                                     "count(*) FILTER (WHERE state='completed') FROM operation "
+                                     "WHERE actor='desktop' AND action='sql'").fetchone()
+            if events != (6, 1, 6):
+                raise RuntimeError(f"Expected six completed SQL statements in one editor session, observed {events}.")
+        print("The macOS SQL workspace recorded exactly six completed statements in one editor session.")
 
 
 def verify_linux_deb(package, password, root, database, profile_ui=None):
@@ -170,7 +184,7 @@ def verify_linux_deb(package, password, root, database, profile_ui=None):
 
             launch("launcher", "ds_shell_reader", password, 1)
             if profile_ui in ("session", "both"):
-                launch("session", "ds_shell_reader", password, 2)
+                launch("session", "ds_shell_reader", password, 3)
             if profile_ui in ("device", "both"):
                 device_secret = prepare_desktop_reader(database, device_keyring=True)
                 launch("device", "ds_keyring_reader", device_secret, 3)
@@ -305,11 +319,18 @@ def main():
     parser.add_argument("--ssh", action="store_true", help="also test TLS through a pinned, disposable SSH bastion")
     parser.add_argument("--profiles", action="store_true", help="also exercise durable native profiles and verified session lifecycle")
     parser.add_argument("--desktop", type=Path, help="also launch this product executable with a verified TLS reader")
+    parser.add_argument("--mac-sql-ui", action="store_true",
+                        help="drive the packaged macOS SQL workspace through Accessibility on the fixture connection")
+    parser.add_argument("--mac-screenshot", type=Path, help="save the --mac-sql-ui product window at this path")
     parser.add_argument("--linux-deb", type=Path,
                         help="also launch this amd64 DEB in the cached Debian desktop smoke image")
     parser.add_argument("--linux-profile-ui", nargs="?", const="both", choices=("session", "device", "both"),
                         help="with --linux-deb, drive the packaged GTK profile for session-only and/or persistent keyring storage")
     args = parser.parse_args()
+    if args.mac_sql_ui and (sys.platform != "darwin" or not args.desktop):
+        parser.error("--mac-sql-ui requires macOS and --desktop")
+    if args.mac_screenshot and not args.mac_sql_ui:
+        parser.error("--mac-screenshot requires --mac-sql-ui")
     if args.linux_profile_ui and not args.linux_deb:
         parser.error("--linux-profile-ui requires --linux-deb")
     image = pinned_image("core", "postgres-dev", "postgres")
@@ -353,7 +374,8 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                         env["DS_PROFILE_READER_PASSWORD"] = reader_password
                         profile_test("profile_fixture::saved_direct_profile_connects_and_disconnects", env)
                     if args.desktop:
-                        verify_desktop(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"])
+                        verify_desktop(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
+                                       args.mac_sql_ui, args.mac_screenshot)
                     if args.linux_deb:
                         verify_linux_deb(args.linux_deb, reader_password, root, database, args.linux_profile_ui)
                 if args.ssh:

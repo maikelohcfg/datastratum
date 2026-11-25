@@ -1,6 +1,6 @@
 # DataStratum
 
-DataStratum is an Apache-2.0, local-first database workbench in development. Its Tauri and React desktop supports saved PostgreSQL connection profiles, an object explorer, workspace tabs and session indicators. Rust owns database connections, credentials and result storage. The desktop and CLI can page through schema objects visible to the authenticated user.
+DataStratum is an Apache-2.0, local-first database workbench in development. The desktop supports saved PostgreSQL profiles, schema exploration and a PostgreSQL 16 SQL workspace. Each query tab has its own session, transaction controls and read-only results. Rust owns database connections, credentials and result storage.
 
 ## Run the desktop
 
@@ -12,6 +12,8 @@ pnpm tauri dev
 ```
 
 The desktop starts disconnected. Open **Explorer → New connection** to enter the profile name, environment, database endpoint and user. **Test connection** opens and closes a temporary session. **Save profile** stores the settings on this device. **Connect** opens the saved target in the workbench. Disconnect the active session before editing its profile or opening another target. [Desktop guide](apps/desktop/README.md) · [Local verification record](docs/verification/m0.md)
+
+After connecting, choose **New SQL**. **Run statement** executes the query under the cursor, **Run selection** executes highlighted complete statements, and **Run all** executes the current tab in source order. Select a statement in the output pane to inspect its results. **Format SQL** formats pasted SQL locally and supports one-step Undo. [Using the SQL workspace](apps/desktop/README.md#use-the-sql-workspace) · [SQL workspace verification](docs/verification/sql-workspace.md)
 
 **Open native entry** opens a protected password field for the displayed database target. The saved-profile workflow has been exercised in the Debian package with a session-only credential through connection, disconnect and restart. The native launcher also accepts PostgreSQL authentication settings through its process environment with `--connect-env`. [Desktop instructions](apps/desktop/README.md) · [Platform verification](docs/verification/m0.md)
 

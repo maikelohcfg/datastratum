@@ -3,13 +3,13 @@ import type { ProfileCheck, ProfileDraft, ProfileFields, WorkbenchContext } from
 import { ConnectionPath, ProfilePanel, TransportPanel, validateFields, type SettingsTab } from "./connection-fields";
 import { Icon } from "./icons";
 import { navigateTabs } from "./layout";
-import { closedProfileMessage, type SessionContext } from "./native";
+import { closedProfileMessage, type SessionContext, type Target } from "./native";
 import { profileApi } from "./profiles";
 import "./connection-sheet.css";
 
 type SheetProps = {
   profileId: string | null; context: SessionContext; close: () => void; reload: () => Promise<void>;
-  accept: (context: WorkbenchContext) => void;
+  accept: (context: WorkbenchContext) => void; disconnect: (target: Target) => Promise<boolean>;
 };
 type Note = { title: string; message: string; tone: "info" | "pass" | "warn" | "error"; code?: string | null; action?: SettingsTab };
 const safeMessage = (error: unknown) => typeof error === "string" ? error : "The native operation could not be completed.";
@@ -90,9 +90,9 @@ export function ConnectionSheet({ profileId, close, ...props }: SheetProps) {
   </dialog>;
 }
 
-function SheetContents({ initial, context, close, reload, accept }: {
+function SheetContents({ initial, context, close, reload, accept, disconnect }: {
   initial: ProfileDraft; context: SessionContext; close: () => Promise<void>;
-  reload: () => Promise<void>; accept: (context: WorkbenchContext) => void;
+  reload: () => Promise<void>; accept: (context: WorkbenchContext) => void; disconnect: (target: Target) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState(initial);
   const [fields, setFields] = useState(initial.fields);
@@ -234,11 +234,14 @@ function SheetContents({ initial, context, close, reload, accept }: {
   function primary() {
     if (working.current) return;
     if (active && activeTarget && draft.profileId) {
-      const id = draft.profileId;
       void perform("Disconnect", async () => {
-        await profileApi.disconnect(id, activeTarget.sessionId);
-        await reload(); setCheck(null);
-        setNote({ title: "Session disconnected", message: "The local connection profile is available to edit.", tone: "info" });
+        try {
+          if (!await disconnect(activeTarget)) return;
+          setCheck(null);
+          setNote({ title: "Session disconnected", message: "The local connection profile is available to edit.", tone: "info" });
+        } catch (reason) {
+          setNote({ title: "Disconnect confirmation unavailable", message: safeMessage(reason), tone: "warn" });
+        }
       });
       return;
     }

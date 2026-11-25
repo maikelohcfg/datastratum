@@ -57,6 +57,83 @@ async fn rows(session: &mut Session, sql: &str, args: &[&(dyn ToSql + Sync)]) ->
 }
 
 #[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn command_tags_report_only_changed_rows_as_affected() {
+    let mut pg = session().await;
+    for (sql, tag, returned, affected) in [
+        ("BEGIN", "BEGIN", 0, None),
+        (
+            "CREATE TEMP TABLE ds_command_tags(id int PRIMARY KEY)",
+            "CREATE TABLE",
+            0,
+            None,
+        ),
+        (
+            "INSERT INTO ds_command_tags VALUES (1), (2)",
+            "INSERT 0 2",
+            0,
+            Some(2),
+        ),
+        (
+            "SELECT id FROM ds_command_tags ORDER BY id",
+            "SELECT 2",
+            2,
+            None,
+        ),
+        (
+            "CREATE TEMP TABLE ds_command_copy AS SELECT id FROM ds_command_tags",
+            "SELECT 2",
+            0,
+            None,
+        ),
+        (
+            "WITH wanted(id) AS (VALUES (1)) UPDATE ds_command_tags SET id=3 FROM wanted WHERE ds_command_tags.id=wanted.id RETURNING ds_command_tags.id",
+            "UPDATE 1",
+            1,
+            Some(1),
+        ),
+        (
+            "UPDATE ds_command_tags SET id=4 WHERE id=9",
+            "UPDATE 0",
+            0,
+            Some(0),
+        ),
+        (
+            "DELETE FROM ds_command_tags WHERE id=3 RETURNING id",
+            "DELETE 1",
+            1,
+            Some(1),
+        ),
+        (
+            "MERGE INTO ds_command_tags t USING (VALUES (5)) s(id) ON t.id=s.id WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)",
+            "MERGE 1",
+            0,
+            Some(1),
+        ),
+        (
+            "DECLARE ds_cursor CURSOR FOR SELECT id FROM ds_command_tags ORDER BY id",
+            "DECLARE CURSOR",
+            0,
+            None,
+        ),
+        ("MOVE FORWARD 1 FROM ds_cursor", "MOVE 1", 0, None),
+        ("FETCH FORWARD 1 FROM ds_cursor", "FETCH 1", 1, None),
+        ("ROLLBACK", "ROLLBACK", 0, None),
+    ] {
+        let (_, _, result) = collect(&mut pg, sql, &[], PageLimits::default())
+            .await
+            .unwrap();
+        assert_eq!(result.command_tag.as_deref(), Some(tag));
+        assert_eq!(
+            (result.returned_rows, result.affected_rows),
+            (returned, affected),
+            "{tag}"
+        );
+    }
+    pg.close().await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires a seeded DataStratum PostgreSQL fixture"]
 async fn exact_values_and_visible_metadata() {
     let mut pg = session().await;

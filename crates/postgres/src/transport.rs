@@ -21,6 +21,56 @@ pub(crate) struct WireState {
     pub exceeded: AtomicBool,
     pub transaction: AtomicU8,
     pub command: Mutex<Option<String>>,
+    dialect: Mutex<Dialect>,
+}
+
+#[derive(Default)]
+struct Dialect {
+    major: Option<u32>,
+    standard_strings: Option<bool>,
+    encoding: Option<String>,
+}
+
+impl WireState {
+    pub(crate) fn editor_dialect(&self) -> Option<(u32, bool, String)> {
+        let dialect = self.dialect.lock().ok()?;
+        Some((
+            dialect.major?,
+            dialect.standard_strings?,
+            dialect.encoding.clone()?,
+        ))
+    }
+
+    fn parameter(&self, bytes: &[u8]) {
+        let Some(separator) = bytes.iter().position(|b| *b == 0) else {
+            return;
+        };
+        let (name, value) = bytes.split_at(separator);
+        let mut dialect = self.dialect.lock().expect("session dialect");
+        let value = value
+            .strip_prefix(&[0])
+            .and_then(|v| v.strip_suffix(&[0]))
+            .and_then(|v| std::str::from_utf8(v).ok());
+        match name {
+            b"server_version" => {
+                dialect.major =
+                    value.and_then(|v| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+            }
+            b"standard_conforming_strings" => {
+                dialect.standard_strings = match value {
+                    Some("on") => Some(true),
+                    Some("off") => Some(false),
+                    _ => None,
+                }
+            }
+            b"client_encoding" => {
+                dialect.encoding = value
+                    .filter(|v| v.len() <= 32 && v.is_ascii())
+                    .map(str::to_owned)
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Default)]
@@ -41,6 +91,15 @@ impl FrameHeader {
                     self.control_body.extend_from_slice(&input[..consumed]);
                     if self.remaining_body == 0 {
                         self.record_control(wire)?;
+                    }
+                } else if self.header[0] == b'S' {
+                    // Arbitrary settings can be large. Only three short ParameterStatus
+                    // values affect native SQL parsing, including mid-session changes.
+                    let copy = consumed.min(256_usize.saturating_sub(self.control_body.len()));
+                    self.control_body.extend_from_slice(&input[..copy]);
+                    if self.remaining_body == 0 {
+                        wire.parameter(&self.control_body);
+                        self.control_body.clear();
                     }
                 }
                 input = &input[consumed..];
@@ -193,6 +252,32 @@ impl TlsConnect<Socket> for Handshake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_settings_follow_fragmented_parameter_status_updates() {
+        let wire = WireState::default();
+        let mut frames = FrameHeader::default();
+        let mut report = |name: &str, value: &str| {
+            let mut bytes = vec![b'S'];
+            let length = 6 + name.len() + value.len();
+            bytes.extend_from_slice(&(length as u32).to_be_bytes());
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(value.as_bytes());
+            bytes.push(0);
+            for part in bytes.chunks(3) {
+                frames.check(part, &wire).unwrap();
+            }
+        };
+        report("server_version", "16.16 (Debian 16.16)");
+        report("client_encoding", "UTF8");
+        assert!(wire.editor_dialect().is_none());
+        report("standard_conforming_strings", "on");
+        report("application_name", &"x".repeat(4096));
+        assert_eq!(wire.editor_dialect(), Some((16, true, "UTF8".into())));
+        report("standard_conforming_strings", "off");
+        assert_eq!(wire.editor_dialect(), Some((16, false, "UTF8".into())));
+    }
 
     #[test]
     fn checks_fragmented_headers_before_reading_the_body() {

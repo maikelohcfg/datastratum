@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod editor_commands;
 mod native_entry;
 mod profile_commands;
 #[cfg(test)]
@@ -15,6 +16,11 @@ use tauri::Manager;
 use workbench::Workbench;
 
 const SMOKE_READY_EXIT_CODE: i32 = 42;
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn ds_install_editor_history(webview: *mut std::ffi::c_void);
+}
 
 struct LaunchMode {
     smoke_test: bool,
@@ -125,6 +131,15 @@ fn main() {
             shell_ready,
             workbench_context,
             schema_objects,
+            editor_commands::editor_open,
+            editor_commands::editor_preview,
+            editor_commands::editor_validate_format,
+            editor_commands::editor_start,
+            editor_commands::editor_peek,
+            editor_commands::editor_cancel,
+            editor_commands::editor_page,
+            editor_commands::editor_close,
+            editor_commands::editor_attached,
             profile_commands::profiles_list,
             profile_commands::profile_open,
             profile_commands::profile_save,
@@ -139,6 +154,14 @@ fn main() {
         .build(context)
         .expect("DataStratum could not start its native shell")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Ready = event
+                && let Some(window) = app.get_webview_window("main")
+            {
+                // with_webview supplies the live WKWebView on AppKit's main thread.
+                let _ =
+                    window.with_webview(|view| unsafe { ds_install_editor_history(view.inner()) });
+            }
             if let tauri::RunEvent::Exit = event {
                 tauri::async_runtime::block_on(async {
                     let state = app.state::<Workbench>();

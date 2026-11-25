@@ -1,0 +1,505 @@
+#import <Cocoa/Cocoa.h>
+#import <ApplicationServices/ApplicationServices.h>
+
+// Black-box acceptance. Accessibility and keyboard events address only the app we launch.
+static AXUIElementRef app;
+static NSRunningApplication *product;
+static NSString *stage;
+
+static void step(NSString *message) {
+    stage = message;
+    fprintf(stderr, "macOS SQL UI: %s\n", message.UTF8String);
+}
+
+static void require(BOOL okay, NSString *message) {
+    if (!okay) [NSException raise:@"AcceptanceFailure" format:@"%@", message];
+}
+
+static id attribute(AXUIElementRef element, CFStringRef name) {
+    CFTypeRef value = NULL;
+    if (!element || AXUIElementCopyAttributeValue(element, name, &value) != kAXErrorSuccess) return nil;
+    return CFBridgingRelease(value);
+}
+
+static NSString *string(id value) {
+    if ([value isKindOfClass:NSString.class]) return value;
+    if ([value isKindOfClass:NSAttributedString.class]) return [value string];
+    return @"";
+}
+
+static NSString *role(AXUIElementRef e) { return string(attribute(e, kAXRoleAttribute)); }
+
+static NSArray<NSString *> *names(AXUIElementRef e) {
+    return @[string(attribute(e, kAXTitleAttribute)), string(attribute(e, kAXDescriptionAttribute)),
+             string(attribute(e, kAXValueAttribute)), string(attribute(e, kAXHelpAttribute))];
+}
+
+typedef BOOL (^Predicate)(AXUIElementRef);
+
+static NSArray *within(NSArray *roots, Predicate predicate, BOOL stopAtFirst) {
+    NSMutableArray *queue = roots ? [roots mutableCopy] : [NSMutableArray array];
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSUInteger index = 0; index < queue.count && index < 1200; index++) {
+        AXUIElementRef current = (__bridge AXUIElementRef)queue[index];
+        if (predicate(current)) {
+            [found addObject:queue[index]];
+            if (stopAtFirst) break;
+        }
+        NSArray *children = attribute(current, kAXChildrenAttribute);
+        if (children) [queue addObjectsFromArray:children];
+    }
+    return found;
+}
+
+static NSArray *matches(Predicate predicate, BOOL stopAtFirst) {
+    return within(attribute(app, kAXWindowsAttribute), predicate, stopAtFirst);
+}
+
+static BOOL named(AXUIElementRef e, NSString *expected, BOOL prefix) {
+    for (NSString *label in names(e)) {
+        if (prefix ? [label hasPrefix:expected] : [label isEqualToString:expected]) return YES;
+    }
+    return NO;
+}
+
+static id lookup(NSString *expected, NSString *kind, BOOL prefix) {
+    return matches(^BOOL(AXUIElementRef e) {
+        return (!kind || [role(e) isEqualToString:kind]) && named(e, expected, prefix);
+    }, YES).firstObject;
+}
+
+static void nap(NSTimeInterval seconds) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+static id await(NSString *description, id (^probe)(void)) {
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:18];
+    do {
+        @autoreleasepool {
+            require(!product.terminated, @"Packaged process exited before the check finished.");
+            id value = probe();
+            if (value) return value;
+        }
+        nap(0.12);
+    } while (end.timeIntervalSinceNow > 0);
+    require(NO, [NSString stringWithFormat:@"Timed out waiting for %@.", description]);
+    return nil;
+}
+
+static id waitName(NSString *expected, NSString *kind, BOOL prefix) {
+    return await(expected, ^id { return lookup(expected, kind, prefix); });
+}
+
+static void press(id object) {
+    AXUIElementRef e = (__bridge AXUIElementRef)object;
+    require(AXUIElementPerformAction(e, kAXPressAction) == kAXErrorSuccess, @"The accessibility control could not be pressed.");
+    nap(0.10);
+}
+
+static void editMenuCommand(NSString *command) {
+    id bar = attribute(app, kAXMenuBarAttribute);
+    require(bar != nil, @"The packaged application has no accessible menu bar.");
+    id edit = within(@[bar], ^BOOL(AXUIElementRef e) {
+        return [role(e) isEqualToString:@"AXMenuBarItem"] && named(e, @"Edit", NO);
+    }, YES).firstObject;
+    require(edit != nil, @"The packaged application has no Edit menu.");
+    press(edit);
+    NSString *description = [NSString stringWithFormat:@"the application’s enabled Edit → %@ menu item", command];
+    id control = await(description, ^id {
+        return within(@[edit], ^BOOL(AXUIElementRef e) {
+            return [role(e) isEqualToString:@"AXMenuItem"] && named(e, command, YES) && [attribute(e, kAXEnabledAttribute) boolValue];
+        }, YES).firstObject;
+    });
+    AXUIElementRef item = (__bridge AXUIElementRef)control;
+    fprintf(stderr, "Native Edit menu item: %s (shortcut %s, enabled %d)\n",
+            string(attribute(item, kAXTitleAttribute)).UTF8String,
+            string(attribute(item, kAXMenuItemCmdCharAttribute)).UTF8String,
+            [attribute(item, kAXEnabledAttribute) boolValue]);
+    press(control);
+}
+
+static void key(CGKeyCode code, CGEventFlags flags) {
+    for (int down = 1; down >= 0; down--) {
+        CGEventRef event = CGEventCreateKeyboardEvent(NULL, code, down);
+        CGEventSetFlags(event, flags);
+        CGEventPostToPid(product.processIdentifier, event);
+        CFRelease(event);
+    }
+    nap(.10);
+}
+
+static void raiseWorkbench(void) {
+    [product activateWithOptions:0];
+    AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
+    for (id window in attribute(app, kAXWindowsAttribute)) {
+        AXUIElementRef e = (__bridge AXUIElementRef)window;
+        if (named(e, @"DataStratum", NO)) {
+            AXUIElementPerformAction(e, kAXRaiseAction);
+            break;
+        }
+    }
+}
+
+static id focus(id object) {
+    AXUIElementRef original = (__bridge AXUIElementRef)object;
+    NSString *kind = role(original);
+    NSString *label = string(attribute(original, kAXDescriptionAttribute));
+    if (!label.length) label = string(attribute(original, kAXTitleAttribute));
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:8];
+    id current = object;
+    AXError status = kAXErrorCannotComplete;
+    do {
+        require(!product.terminated, @"The spawned workbench closed before receiving focus.");
+        if (!product.active || status != kAXErrorSuccess) raiseWorkbench();
+        AXUIElementRef e = (__bridge AXUIElementRef)current;
+        if (e) {
+            status = AXUIElementSetAttributeValue(e, kAXFocusedAttribute, kCFBooleanTrue);
+            nap(.12);
+            id focused = attribute(app, kAXFocusedUIElementAttribute);
+            if ([attribute(e, kAXFocusedAttribute) boolValue] ||
+                (focused && CFEqual(e, (__bridge CFTypeRef)focused))) return current;
+        }
+        nap(.14);
+        if (kind.length && label.length) current = lookup(label, kind, NO);
+    } while (end.timeIntervalSinceNow > 0);
+    require(NO, [NSString stringWithFormat:@"The owned %@ control did not receive focus (AX %d).", label, status]);
+    return nil;
+}
+
+// Unicode keyboard events insert into this exact PID. They do not use the user's clipboard.
+static void insertLine(NSString *line) {
+    for (NSUInteger offset = 0; offset < line.length;) {
+        NSUInteger length = MIN(line.length - offset, 18);
+        UniChar chars[18];
+        [line getCharacters:chars range:NSMakeRange(offset, length)];
+        for (int down = 1; down >= 0; down--) {
+            CGEventRef event = CGEventCreateKeyboardEvent(NULL, 0, down);
+            CGEventKeyboardSetUnicodeString(event, length, chars);
+            CGEventPostToPid(product.processIdentifier, event);
+            CFRelease(event);
+        }
+        offset += length;
+        nap(.022);
+    }
+}
+
+static NSString *selectedSource(id editor) {
+    editor = focus(editor);
+    key(0, kCGEventFlagMaskCommand);  // Select all inside Monaco.
+    AXUIElementRef e = (__bridge AXUIElementRef)editor;
+    NSString *selection = string(attribute(e, kAXSelectedTextAttribute));
+    // WebKit may expose the full short fixture in AXValue and an empty AXSelectedText.
+    return selection.length ? selection : string(attribute(e, kAXValueAttribute));
+}
+
+static void fill(id editor, NSString *source) {
+    editor = focus(editor);
+    key(0, kCGEventFlagMaskCommand);
+    NSArray *lines = [source componentsSeparatedByString:@"\n"];
+    for (NSUInteger index = 0; index < lines.count; index++) {
+        NSString *next = lines[index];
+        if (index) {
+            key(36, 0);
+            // Read the actual prefix inserted by Monaco. Its textarea may expose
+            // a window on the document, so use its own range and text together.
+            AXUIElementRef e = (__bridge AXUIElementRef)editor;
+            NSString *visible = string(attribute(e, kAXValueAttribute));
+            id axRange = attribute(e, kAXSelectedTextRangeAttribute);
+            CFRange caret;
+            if (axRange && AXValueGetValue((__bridge AXValueRef)axRange, kAXValueCFRangeType, &caret) &&
+                !caret.length && caret.location >= 0 && (NSUInteger)caret.location <= visible.length) {
+                NSString *before = [visible substringToIndex:(NSUInteger)caret.location];
+                NSString *prefix = [before componentsSeparatedByString:@"\n"].lastObject;
+                if (prefix.length && ![prefix stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length) {
+                    if ([next hasPrefix:prefix]) next = [next substringFromIndex:prefix.length];
+                    else for (NSUInteger i = 0; i < prefix.length; i++) key(123, kCGEventFlagMaskShift);
+                }
+            }
+        }
+        insertLine(next);
+    }
+    NSString *readback = selectedSource(editor);
+    require([readback isEqualToString:source],
+            [NSString stringWithFormat:@"Native editor text readback differed (expected %lu UTF-16 units, read %lu).",
+             (unsigned long)source.length, (unsigned long)readback.length]);
+    key(126, kCGEventFlagMaskCommand); // Beginning of document, clear selection.
+}
+
+static void selectFirstStatements(id editor, NSUInteger lines) {
+    focus(editor);
+    key(126, kCGEventFlagMaskCommand);
+    for (NSUInteger i = 0; i < lines; i++) key(125, kCGEventFlagMaskShift);
+    waitName([NSString stringWithFormat:@"Selection · lines 1–%lu", (unsigned long)lines], nil, NO);
+}
+
+static void completed(NSUInteger expected) {
+    for (NSUInteger i = 1; i <= expected; i++) {
+        waitName([NSString stringWithFormat:@"Statement %lu, Completed", (unsigned long)i], @"AXRadioButton", NO);
+    }
+    require(!lookup([NSString stringWithFormat:@"Statement %lu,", (unsigned long)expected + 1], nil, YES),
+            @"The result list contained more than the requested statements.");
+}
+
+static void screenshot(NSString *path) {
+    if (!path) return;
+    require(path.absolutePath && [path.pathExtension.lowercaseString isEqualToString:@"png"], @"Pass an absolute PNG screenshot path.");
+    if (!CGPreflightScreenCaptureAccess()) {
+        fprintf(stderr, "Window capture unavailable. No system settings changed.\n"); return;
+    }
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    NSNumber *windowID = nil;
+    for (NSDictionary *window in windows) {
+        if ([window[(id)kCGWindowOwnerPID] intValue] == product.processIdentifier &&
+            [window[(id)kCGWindowLayer] intValue] == 0) {
+            NSDictionary *bounds = window[(id)kCGWindowBounds];
+            if ([bounds[@"Width"] doubleValue] >= 760 && [bounds[@"Height"] doubleValue] >= 480) {
+                windowID = window[(id)kCGWindowNumber]; break;
+            }
+        }
+    }
+    require(windowID != nil, @"The spawned application has no capturable workbench window.");
+    NSTask *capture = [NSTask new];
+    capture.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
+    capture.arguments = @[@"-x", @"-o", [@"-l" stringByAppendingString:windowID.stringValue], path];
+    NSError *error = nil;
+    require([capture launchAndReturnError:&error], error.localizedDescription ?: @"Could not start window capture.");
+    [capture waitUntilExit];
+    require(capture.terminationStatus == 0 &&
+            [[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil][NSFileSize] unsignedLongLongValue] > 5000,
+            @"The test window could not be saved.");
+    fprintf(stderr, "Window screenshot: %s\n", path.fileSystemRepresentation);
+}
+
+static void exercise(NSString *screenshotPath) {
+    NSString *exactID = @"9007199254740993";
+    NSString *exactAmount = @"12345678901234567890.123456789012345678";
+    NSArray *firstTwo = @[@"SELECT 101 AS first_probe;",
+        @"SELECT 9007199254740992::bigint + sample AS exact_id,",
+        @"       12345678901234567890.123456789012345678::numeric AS amount,",
+        @"       CASE WHEN sample % 2 = 1 THEN NULL ELSE 'settled' END AS note,",
+        @"       decode('00ffab', 'hex') AS payload",
+        @"FROM generate_series(1, 8) AS s(sample);"];
+    NSString *script = [[firstTwo arrayByAddingObject:@"SELECT 303 AS last_probe;"] componentsJoinedByString:@"\n"];
+    step(@"Opening New SQL and entering a three-statement script");
+    press(waitName(@"New SQL editor", @"AXButton", NO));
+    id editor = waitName(@"SQL editor query-1.sql", @"AXTextArea", YES);
+    waitName(@"No query results.", nil, NO);
+    fill(editor, script);
+
+    step(@"Running the current statement with Command-Return");
+    waitName(@"Current statement · line 1", nil, NO);
+    key(36, kCGEventFlagMaskCommand);
+    completed(1);
+    waitName(@"101", @"AXStaticText", NO);
+
+    step(@"Running two complete selected statements");
+    selectFirstStatements(editor, firstTwo.count);
+    key(36, kCGEventFlagMaskCommand);
+    completed(2);
+    press(waitName(@"Statement 2, Completed", nil, NO));
+    waitName(exactID, @"AXStaticText", NO);
+    waitName(exactAmount, @"AXStaticText", NO);
+    waitName(@"NULL", @"AXStaticText", NO);
+    waitName(@"00 FF AB", @"AXStaticText", NO);
+    press(waitName(@"Inspect value", @"AXButton", NO));
+    waitName(@"Close inspector", @"AXButton", NO);
+    waitName(exactID, @"AXStaticText", NO);
+    key(53, 0); // Escape dismisses only the spawned app's dialog.
+
+    step(@"Running the whole tab with the two-statement selection still present");
+    selectFirstStatements(editor, firstTwo.count);
+    key(36, kCGEventFlagMaskCommand | kCGEventFlagMaskShift);
+    completed(3);
+    press(waitName(@"Statement 3, Completed", nil, NO));
+    waitName(@"303", @"AXStaticText", NO);
+    press(waitName(@"Statement 2, Completed", nil, NO));
+    press(waitName(@"Messages", @"AXRadioButton", NO));
+    waitName(@"Execution scope", nil, NO);
+    waitName(@"Command tag", nil, NO);
+    press(waitName(@"Results", @"AXRadioButton", NO));
+    waitName(exactAmount, @"AXStaticText", NO);
+    focus(editor);
+    key(126, kCGEventFlagMaskCommand);
+    key(125, 0);
+    waitName(@"Current statement · lines 2–6", nil, NO);
+    screenshot(screenshotPath);
+
+    step(@"Formatting and undoing a long joined query in an unexecuted editor");
+    press(waitName(@"New SQL editor", @"AXButton", NO));
+    id fresh = waitName(@"SQL editor query-2.sql", @"AXTextArea", YES);
+    NSString *pasted = @"with picked as(select 1 as id,'paid;  verified' as note) select p.id,p.note from picked as p join (values (1)) as v(id) on v.id=p.id where p.note is not null; /* keep this comment */";
+    fill(fresh, pasted);
+    press(waitName(@"Format SQL", @"AXButton", NO));
+    waitName(@"Formatted document.", nil, NO);
+    NSString *formatted = selectedSource(fresh);
+    require([formatted componentsSeparatedByString:@"\n"].count >= 4 && [formatted containsString:@"'paid;  verified'"] &&
+            [formatted containsString:@"/* keep this comment */"], @"Formatting did not reflow the query and preserve its SQL text.");
+    waitName(@"No query results.", nil, NO);
+    key(6, kCGEventFlagMaskCommand); // A single normal Undo.
+    require([selectedSource(fresh) isEqualToString:pasted], @"One Undo did not restore the exact original text.");
+    waitName(@"Formatting undone.", nil, NO);
+    waitName(@"No query results.", nil, NO);
+    require(!lookup(@"Statement 1, Completed", nil, NO), @"Format or Undo dispatched a statement.");
+    step(@"Applying the physical Shift–Option–F formatter shortcut");
+    key(126, kCGEventFlagMaskCommand);
+    key(3, kCGEventFlagMaskShift | kCGEventFlagMaskAlternate);
+    waitName(@"Undo formatting", @"AXButton", NO);
+    waitName(@"Formatted document.", nil, NO);
+    require([selectedSource(fresh) isEqualToString:formatted], @"The formatting shortcut did not reproduce the same formatted draft.");
+    step(@"Undoing through the native Edit menu and checking its status");
+    key(126, kCGEventFlagMaskCommand);
+    waitName(@"Current statement · lines ", nil, YES);
+    editMenuCommand(@"Undo");
+    id focused = attribute(app, kAXFocusedUIElementAttribute);
+    AXUIElementRef focusedElement = (__bridge AXUIElementRef)focused;
+    fprintf(stderr, "Focus after menu: %s %s\n", role(focusedElement).UTF8String,
+            string(attribute(focusedElement, kAXDescriptionAttribute)).UTF8String);
+    // The AppKit dispatch is asynchronous. Monaco updates its native text
+    // mirror on selection. Wait for the editor's independently parsed scope
+    // to shrink before selecting and comparing the entire source.
+    waitName(@"Current statement · line 1", nil, NO);
+    NSString *afterMenu = selectedSource(fresh);
+    fprintf(stderr, "Editor after menu: %s (%lu characters, %lu lines)\n",
+            [afterMenu isEqualToString:pasted] ? "original" : [afterMenu isEqualToString:formatted] ? "formatted" : "different",
+            (unsigned long)afterMenu.length, (unsigned long)[afterMenu componentsSeparatedByString:@"\n"].count);
+    require([afterMenu isEqualToString:pasted], @"Native Edit → Undo did not restore the original draft.");
+    waitName(@"Formatting undone.", nil, NO);
+    key(126, kCGEventFlagMaskCommand);
+    editMenuCommand(@"Redo");
+    waitName(@"Formatted document.", nil, NO);
+    require([selectedSource(fresh) isEqualToString:formatted], @"Native Edit → Redo did not restore the exact formatted draft.");
+    key(126, kCGEventFlagMaskCommand);
+    editMenuCommand(@"Undo");
+    waitName(@"Formatting undone.", nil, NO);
+    require([selectedSource(fresh) isEqualToString:pasted], @"Native Edit → Undo after Redo did not restore the original draft.");
+    key(126, kCGEventFlagMaskCommand);
+    press(waitName(@"Format SQL", @"AXButton", NO));
+    press(waitName(@"Undo formatting", @"AXButton", NO));
+    waitName(@"Formatting undone.", nil, NO);
+    require([selectedSource(fresh) isEqualToString:pasted], @"The visible Undo formatting action did not restore the original draft.");
+    waitName(@"No query results.", nil, NO);
+    step(@"Checking standard Edit → Undo in the Explorer filter");
+    id filter = waitName(@"Filter objects on this page", @"AXTextField", NO);
+    AXUIElementRef field = (__bridge AXUIElementRef)filter;
+    NSString *originalFilter = string(attribute(field, kAXValueAttribute));
+    require(!originalFilter.length, @"Expected an empty Explorer filter in the new fixture state.");
+    filter = focus(filter);
+    field = (__bridge AXUIElementRef)filter;
+    insertLine(@"desktop");
+    await(@"text typed into the ordinary Explorer filter", ^id {
+        return [string(attribute(field, kAXValueAttribute)) isEqualToString:@"desktop"] ? @YES : nil;
+    });
+    editMenuCommand(@"Undo");
+    await(@"the original Explorer filter", ^id {
+        return [string(attribute(field, kAXValueAttribute)) isEqualToString:originalFilter] ? @YES : nil;
+    });
+    require([selectedSource(fresh) isEqualToString:pasted], @"Undo in the Explorer filter changed the SQL draft.");
+    step(@"Packaged screen, exact values, execution scopes and reversible formatting passed");
+}
+
+static void dumpWindow(void) {
+    if (!app) return;
+    CFArrayRef attrs = NULL;
+    AXError status = AXUIElementCopyAttributeNames(app, &attrs);
+    NSUInteger windows = [(NSArray *)attribute(app, kAXWindowsAttribute) count];
+    NSRunningApplication *running = [NSRunningApplication runningApplicationWithProcessIdentifier:product.processIdentifier];
+    fprintf(stderr, "  owned target AX status %d, windows %lu, launched %d, active %d\n",
+            status, (unsigned long)windows, running.finishedLaunching, running.active);
+    if (attrs) CFRelease(attrs);
+    __block NSInteger count = 0;
+    matches(^BOOL(AXUIElementRef e) {
+        if (count++ < 125) {
+            NSMutableArray *labels = [NSMutableArray array];
+            for (NSString *label in names(e)) {
+                if (label.length && ![labels containsObject:label]) {
+                    [labels addObject:[label substringToIndex:MIN(label.length, 105)]];
+                }
+            }
+            fprintf(stderr, "  %s %s\n", role(e).UTF8String, [labels componentsJoinedByString:@" | "].UTF8String);
+        }
+        return NO;
+    }, NO);
+}
+
+static void launch(NSString *binary, BOOL inspect) {
+    require([binary.lastPathComponent isEqualToString:@"datastratum-desktop"] &&
+            [binary containsString:@".app/Contents/MacOS/"] &&
+            [NSFileManager.defaultManager isExecutableFileAtPath:binary], @"Expected a packaged DataStratum executable.");
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    if (!inspect) {
+        require([env[@"PGHOST"] isEqualToString:@"postgres.datastratum.test"] &&
+                [env[@"PGHOSTADDR"] isEqualToString:@"127.0.0.1"] &&
+                [env[@"PGUSER"] isEqualToString:@"ds_shell_reader"] &&
+                [env[@"PGDATABASE"] isEqualToString:@"postgres"] && [env[@"PGPORT"] integerValue] > 0 &&
+                [env[@"PGPASSWORD"] length] && [env[@"DATASTRATUM_STATE_DIR"] length] &&
+                [NSFileManager.defaultManager isReadableFileAtPath:env[@"PGSSLROOTCERT"]],
+                @"Run through the project-owned restricted TLS fixture.");
+    } else {
+        require([env[@"DATASTRATUM_STATE_DIR"] length], @"The disconnected probe requires a fresh DATASTRATUM_STATE_DIR.");
+    }
+    NSURL *url = [NSURL fileURLWithPath:binary];
+    NSURL *bundle = url.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+    NSWorkspaceOpenConfiguration *config = NSWorkspaceOpenConfiguration.configuration;
+    config.createsNewApplicationInstance = YES;
+    config.activates = YES;
+    config.addsToRecentItems = NO;
+    config.arguments = inspect ? @[] : @[@"--connect-env"];
+    NSMutableDictionary *fixtureEnvironment = [NSMutableDictionary dictionary];
+    NSArray *keys = inspect ? @[@"DATASTRATUM_STATE_DIR"] :
+        @[@"DATASTRATUM_STATE_DIR", @"PGHOST", @"PGHOSTADDR", @"PGPORT", @"PGUSER", @"PGDATABASE", @"PGSSLROOTCERT", @"PGPASSWORD"];
+    for (NSString *name in keys) fixtureEnvironment[name] = env[name];
+    config.environment = fixtureEnvironment;
+    __block BOOL finished = NO;
+    __block NSError *error = nil;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:bundle configuration:config completionHandler:^(NSRunningApplication *instance, NSError *reason) {
+        dispatch_async(dispatch_get_main_queue(), ^{ product = instance; error = reason; finished = YES; });
+    }];
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:18];
+    while (!finished && end.timeIntervalSinceNow > 0) nap(.08);
+    require(finished && product != nil, error.localizedDescription ?: @"Launch Services did not open the package.");
+    require([product.executableURL.URLByResolvingSymlinksInPath.path isEqualToString:url.URLByResolvingSymlinksInPath.path],
+            @"Launch Services did not open the requested packaged executable.");
+    app = AXUIElementCreateApplication(product.processIdentifier);
+    AXUIElementSetMessagingTimeout(app, 1.2);
+    raiseWorkbench();
+    AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+}
+
+static void closeProduct(void) {
+    if (product && !product.terminated) {
+        [product terminate];
+        NSDate *end = [NSDate dateWithTimeIntervalSinceNow:3];
+        while (!product.terminated && end.timeIntervalSinceNow > 0) nap(.04);
+        if (!product.terminated) [product forceTerminate];
+    }
+    if (app) CFRelease(app);
+}
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) { fprintf(stderr, "Accessibility is unavailable to this process. No settings changed.\n"); return 2; }
+        NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+        if (argc == 2 && [args[1] isEqualToString:@"--check-ax"]) {
+            printf("Accessibility available. Window capture %s.\n", CGPreflightScreenCaptureAccess() ? "available" : "unavailable");
+            return 0;
+        }
+        BOOL inspect = argc == 3 && [args[1] isEqualToString:@"--probe"];
+        if (!inspect && argc != 2 && !(argc == 4 && [args[2] isEqualToString:@"--screenshot"])) {
+            fprintf(stderr, "Usage: %s packaged-executable [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+        }
+        int code = 0;
+        @try {
+            step(inspect ? @"Opening disconnected test package" : @"Opening the verified-TLS test package");
+            launch(args[inspect ? 2 : 1], inspect);
+            waitName(@"Find a command", nil, NO);
+            if (inspect) dumpWindow();
+            else exercise(argc == 4 ? args[3] : nil);
+        } @catch (NSException *error) {
+            fprintf(stderr, "macOS SQL UI failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
+            dumpWindow();
+            code = 1;
+        } @finally { closeProduct(); }
+        return code;
+    }
+}

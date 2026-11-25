@@ -8,11 +8,28 @@ fn main() {
             .flag("-fblocks")
             .compile("datastratum_credential_sheet");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        let history = "src/sql_history.m";
+        println!("cargo:rerun-if-changed={history}");
+        cc::Build::new()
+            .file(history)
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("datastratum_editor_history");
+        println!("cargo:rustc-link-lib=framework=WebKit");
     }
     let manifest = tauri_build::AppManifest::new().commands(&[
         "shell_ready",
         "workbench_context",
         "schema_objects",
+        "editor_open",
+        "editor_preview",
+        "editor_validate_format",
+        "editor_start",
+        "editor_peek",
+        "editor_cancel",
+        "editor_page",
+        "editor_close",
+        "editor_attached",
         "profiles_list",
         "profile_open",
         "profile_save",

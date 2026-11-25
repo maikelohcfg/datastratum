@@ -1,0 +1,153 @@
+/// <reference types="vite/client" />
+import * as monaco from "monaco-editor/editor/editor.api.js";
+import "monaco-editor/languages/definitions/sql/register.js";
+import "monaco-editor/features/tokenization/register.js";
+import "monaco-editor/editor/contrib/suggest/browser/suggestController.js";
+import "monaco-editor/features/bracketMatching/register.js";
+import MonacoWorker from "monaco-editor/editor/editor.worker.js?worker";
+import FormatWorker from "./sql-format.worker?worker";
+import type { CatalogRead } from "./catalog";
+import type { EditorScope } from "../../../packages/contracts/src/index";
+import type { SourceRange } from "./sql-native";
+
+self.MonacoEnvironment = { getWorker: () => new MonacoWorker() };
+monaco.editor.defineTheme("datastratum", {
+  base: "vs", inherit: true,
+  rules: [
+    { token: "keyword", foreground: "5144A8", fontStyle: "bold" }, { token: "comment", foreground: "52637D", fontStyle: "italic" },
+    { token: "number", foreground: "9B4716" }, { token: "string", foreground: "21664A" },
+  ],
+  colors: { "editor.foreground": "#17223A", "editor.background": "#FFFFFF", "editor.lineHighlightBackground": "#EEF3FF",
+    "editor.selectionBackground": "#CDDCFF", "editorLineNumber.foreground": "#56677F", "editorLineNumber.activeForeground": "#244AAB" },
+});
+export type SqlEditor = monaco.editor.IStandaloneCodeEditor;
+export type Draft = { source: string; from: number; to: number; caret: number; line: number; column: number; version: number };
+export const blankDraft: Draft = { source: "", from: 0, to: 0, caret: 0, line: 1, column: 1, version: 0 };
+export function readDraft(view: SqlEditor): Draft {
+  const model = view.getModel()!;
+  const selection = view.getSelection()!;
+  const pos = selection.getPosition();
+  return { source: model.getValue(), from: model.getOffsetAt(selection.getStartPosition()), to: model.getOffsetAt(selection.getEndPosition()),
+    caret: model.getOffsetAt(pos), line: pos.lineNumber, column: pos.column, version: model.getVersionId() };
+}
+export function scopeInput(draft: Draft, scope: EditorScope): SourceRange {
+  return { source: draft.source, scope, start: scope === "statement" ? draft.caret : draft.from, end: scope === "statement" ? draft.caret : draft.to };
+}
+export function isSameDraft(a: Draft, b: Draft) {
+  return a.version === b.version && a.from === b.from && a.to === b.to && a.caret === b.caret;
+}
+
+export function createEditor(host: HTMLElement, name: string, id: string, catalog: () => CatalogRead | null, inform: (note: string) => void, changed: () => void) {
+  const model = monaco.editor.createModel("", "sql", monaco.Uri.from({ scheme: "inmemory", path: `/${id}/${name}` }));
+  const view = monaco.editor.create(host, {
+    model, theme: "datastratum", ariaLabel: `SQL editor ${name}`, automaticLayout: true, minimap: { enabled: false },
+    fontFamily: '"IBM Plex Mono", SFMono-Regular, Menlo, Consolas, monospace', fontSize: 14, lineHeight: 24,
+    lineNumbersMinChars: 3, lineDecorationsWidth: 12, padding: { top: 14, bottom: 12 }, scrollBeyondLastLine: false,
+    tabSize: 2, tabFocusMode: true, wordWrap: "off", renderLineHighlight: "all", folding: false,
+    glyphMargin: false, overviewRulerLanes: 0, fixedOverflowWidgets: true, contextmenu: false,
+    editContext: false, wordBasedSuggestions: "off", links: false, stickyScroll: { enabled: false },
+  });
+  const complete = monaco.languages.registerCompletionItemProvider("sql", {
+    triggerCharacters: ["."],
+    provideCompletionItems(candidate, position) {
+      const page = catalog();
+      if (candidate !== model || !page) return { suggestions: [] };
+      const word = model.getWordUntilPosition(position);
+      const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
+      const quote = (value: string) => '"' + value.replaceAll('"', '""') + '"';
+      const prefix = model.getLineContent(position.lineNumber).slice(0, word.startColumn - 1);
+      const qualified = prefix.endsWith(".");
+      if (qualified && !prefix.endsWith(quote(page.schema) + ".") && !prefix.endsWith(page.schema + ".")) return { suggestions: [] };
+      return { suggestions: page.objects.map(object => ({ label: object.name, detail: `${page.schema} · ${object.kind}`,
+        kind: monaco.languages.CompletionItemKind.Struct, range,
+        insertText: qualified ? quote(object.name) : quote(page.schema) + "." + quote(object.name) })) };
+    },
+  });
+  function paste(event: ClipboardEvent) {
+    const text = event.clipboardData?.getData("text/plain");
+    if (!text || !/[\r\n]/.test(text)) return;
+    const range = view.getSelection();
+    const replacing = range && range.equalsRange(model.getFullModelRange());
+    const containsCrlf = text.includes("\r\n");
+    const crlf = containsCrlf && !/[\r\n]/.test(text.replaceAll("\r\n", ""));
+    const lf = !text.includes("\r");
+    if (replacing && (crlf || lf)) {
+      const eol = crlf ? "\r\n" : "\n";
+      if (model.getEOL() !== eol) model.pushEOL(crlf ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF);
+    } else if ((!lf && !crlf) || (containsCrlf !== (model.getEOL() === "\r\n"))) {
+      inform(`Pasted text uses the document’s ${model.getEOL() === "\r\n" ? "CRLF" : "LF"} line endings.`);
+    }
+  }
+  const owner = host.ownerDocument;
+  function applyMenuHistory(event: Event, command: "undo" | "redo") {
+    const focused = owner.activeElement;
+    if (!event.cancelable || event.defaultPrevented || !(focused instanceof HTMLTextAreaElement)
+      || !host.contains(focused) || !view.hasTextFocus() || host.closest("[hidden]") || owner.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    view.trigger("native-edit-menu", command, null);
+  }
+  const menuUndo = (event: Event) => applyMenuHistory(event, "undo");
+  const menuRedo = (event: Event) => applyMenuHistory(event, "redo");
+  function nativeHistory(event: InputEvent) {
+    if (!event.isTrusted || event.target !== owner.activeElement) return;
+    if (event.inputType === "historyUndo") menuUndo(event);
+    if (event.inputType === "historyRedo") menuRedo(event);
+  }
+  // Chromium forwards native editing commands as beforeinput. AppKit's
+  // Edit menu asks the focused WebView whether Monaco consumed its command.
+  host.addEventListener("beforeinput", nativeHistory, true);
+  owner.addEventListener("datastratum:editor-undo", menuUndo);
+  owner.addEventListener("datastratum:editor-redo", menuRedo);
+  host.addEventListener("paste", paste, true);
+  const selection = view.onDidChangeCursorSelection(changed);
+  const content = model.onDidChangeContent(changed);
+  const decorations = view.createDecorationsCollection();
+  function dispose() {
+    host.removeEventListener("beforeinput", nativeHistory, true);
+    host.removeEventListener("paste", paste, true);
+    owner.removeEventListener("datastratum:editor-undo", menuUndo);
+    owner.removeEventListener("datastratum:editor-redo", menuRedo);
+    complete.dispose(); selection.dispose(); content.dispose(); view.dispose(); model.dispose();
+  }
+  return { view, decorations, dispose };
+}
+
+export function formatLocally(text: string, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) return Promise.reject(new Error("Formatting stopped."));
+  return new Promise((resolve, reject) => {
+    const worker = new FormatWorker();
+    const finish = () => { clearTimeout(timer); signal.removeEventListener("abort", abort); worker.terminate(); };
+    const abort = () => { finish(); reject(new Error("Formatting stopped.")); };
+    const timer = window.setTimeout(abort, 10000);
+    signal.addEventListener("abort", abort, { once: true });
+    worker.onerror = () => { finish(); reject(new Error("Formatting unavailable.")); };
+    worker.onmessage = (event: MessageEvent<{ candidate?: string }>) => {
+      finish();
+      if (typeof event.data.candidate === "string") resolve(event.data.candidate);
+      else reject(new Error("This SQL could not be formatted."));
+    };
+    worker.postMessage(text);
+  });
+}
+
+export function replaceWithFormat(view: SqlEditor, text: string) {
+  const model = view.getModel()!;
+  const before = view.getSelection()!;
+  const beforeVersion = model.getAlternativeVersionId();
+  const range = before.isEmpty() ? model.getFullModelRange() : before;
+  const start = model.getOffsetAt(range.getStartPosition());
+  const cursorOffset = model.getOffsetAt(before.getPosition());
+  view.pushUndoStop();
+  view.executeEdits("format-sql", [{ range, text }], () => {
+    if (before.isEmpty()) {
+      const p = model.getPositionAt(Math.min(cursorOffset, model.getValueLength()));
+      return [monaco.Selection.fromPositions(p, p)];
+    }
+    const first = model.getPositionAt(start);
+    const last = model.getPositionAt(start + text.length);
+    return [before.getDirection() === monaco.SelectionDirection.LTR ? monaco.Selection.fromPositions(first, last) : monaco.Selection.fromPositions(last, first)];
+  });
+  view.pushUndoStop();
+  return { version: model.getAlternativeVersionId(), beforeVersion, before };
+}
+export { Range } from "monaco-editor/editor/editor.api.js";

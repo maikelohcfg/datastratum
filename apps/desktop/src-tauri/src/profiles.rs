@@ -403,12 +403,37 @@ impl Registry {
         {
             return Err("Save this profile before connecting.".into());
         }
-        let secret = if let Some(s) = draft
+        let staged = draft
             .staged(fields)
-            .or_else(|| self.session_override(draft, fields))
-        {
+            .or_else(|| self.session_override(draft, fields));
+        Ok((
+            self.resolve_material(fields, staged, draft.reference(fields))?,
+            owner,
+        ))
+    }
+
+    pub fn saved_material(&self, owner: (Uuid, u32)) -> Result<Material, String> {
+        let saved = self.store.get(owner.0).map_err(|e| e.to_string())?;
+        if saved.revision != owner.1 {
+            return Err("This profile changed. Reopen it before continuing.".into());
+        }
+        let temporary = self
+            .overrides
+            .get(&saved.id)
+            .filter(|(rev, _)| *rev == saved.revision)
+            .map(|(_, value)| value);
+        self.resolve_material(&saved.fields, temporary, saved.credential)
+    }
+
+    fn resolve_material(
+        &self,
+        fields: &ProfileFields,
+        staged: Option<&SecretValue>,
+        reference: Option<CredentialRef>,
+    ) -> Result<Material, String> {
+        let secret = if let Some(s) = staged {
             Some(SecretValue::new(s.expose().to_vec()))
-        } else if let Some(reference) = draft.reference(fields) {
+        } else if let Some(reference) = reference {
             Some(
                 self.vault(fields.storage)?
                     .resolve(reference)
@@ -417,14 +442,11 @@ impl Registry {
         } else {
             None
         };
-        Ok((
-            Material {
-                fields: fields.clone(),
-                secret,
-                pinned: self.pinned(fields)?,
-            },
-            owner,
-        ))
+        Ok(Material {
+            fields: fields.clone(),
+            secret,
+            pinned: self.pinned(fields)?,
+        })
     }
     pub fn save(&mut self, id: Uuid, fields: ProfileFields) -> Result<ProfileDraft, String> {
         validate(&fields).map_err(|e| e.to_string())?;

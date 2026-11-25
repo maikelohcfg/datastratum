@@ -1,0 +1,573 @@
+//! Only this worker may use its editor's PostgreSQL Session.
+use super::*;
+use datastratum_activity::{Action, Actor, Journal};
+use datastratum_core::OperationState;
+use datastratum_postgres::{Completion, Error as PgError, Event, PageLimits};
+use std::time::Duration;
+
+#[derive(Clone, Copy)]
+struct Terminal {
+    id: Uuid,
+    state: OperationState,
+    affected: Option<u64>,
+    cancelling: bool,
+    streamed: bool,
+}
+
+impl Terminal {
+    fn record(self, journal: &mut Journal) -> Result<(), datastratum_activity::Error> {
+        let mut current = journal
+            .current(self.id)?
+            .ok_or(datastratum_activity::Error::Conflict)?;
+        if current == self.state {
+            return Ok(());
+        }
+        if self.streamed && current == OperationState::Running {
+            journal.transition(self.id, current, OperationState::Streaming, None)?;
+            current = OperationState::Streaming;
+        }
+        if self.cancelling && matches!(current, OperationState::Running | OperationState::Streaming)
+        {
+            journal.transition(self.id, current, OperationState::Cancelling, None)?;
+            current = OperationState::Cancelling;
+        }
+        journal.transition(self.id, current, self.state, self.affected)
+    }
+}
+
+pub(super) async fn audit_cancelling(activity: &Activity, id: Uuid) -> Result<(), crate::Error> {
+    activity
+        .record(move |log| {
+            if let Some(current @ (OperationState::Running | OperationState::Streaming)) =
+                log.current(id)?
+            {
+                log.transition(id, current, OperationState::Cancelling, None)?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+async fn journal_started(activity: &Activity, id: Uuid) -> Result<(), EditorError> {
+    activity
+        .record(move |log| {
+            log.transition(id, OperationState::Queued, OperationState::Running, None)
+        })
+        .await
+        .map_err(|_| EditorError::Audit)
+}
+
+async fn release_outputs(shared: &Shared, previous: Option<Batch>) {
+    let Some(batch) = previous else { return };
+    let _ = shared
+        .results
+        .access(move |store| {
+            for output in batch.outputs {
+                let _ = store.release(&output.context);
+            }
+            Ok(())
+        })
+        .await;
+}
+
+pub(super) async fn serve(
+    mut session: Session,
+    shared: Arc<Shared>,
+    mut requests: mpsc::Receiver<Request>,
+    mut closed: watch::Receiver<bool>,
+    done: watch::Sender<Option<Result<(), EditorError>>>,
+) {
+    let mut pending = Vec::new();
+    loop {
+        let request = tokio::select! {
+            biased;
+            _ = closed.changed() => break,
+            request = requests.recv() => match request { Some(r) => r, None => break },
+        };
+        let Request {
+            previous,
+            id,
+            source,
+            start,
+            end,
+            scope,
+            response,
+        } = request;
+        let accepted = accept(&session, &shared, previous, id, source, start, end, scope).await;
+        match accepted {
+            Ok(Some(statements)) => {
+                let _ = response.send(Ok(shared.snapshot(&shared.lock())));
+                execute_batch(&mut session, &shared, &statements, &mut pending).await;
+            }
+            Ok(None) => {
+                let _ = response.send(Ok(shared.snapshot(&shared.lock())));
+            }
+            Err(error) => {
+                let _ = response.send(Err(error));
+            }
+        }
+    }
+    let network = session.close().await;
+    let previous = {
+        let mut state = shared.lock();
+        state.closed = true;
+        state.transaction = EditorTransaction::Unknown;
+        state.batch.take()
+    };
+    release_outputs(&shared, previous).await;
+    let lease = shared.lease.clone();
+    let audit = shared
+        .activity
+        .record(move |j| {
+            for observed in pending {
+                observed.record(j)?;
+            }
+            j.end_session(&lease)
+        })
+        .await;
+    done.send_replace(Some(match (network, audit) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(_), Ok(())) => Err(EditorError::Disconnect),
+        (Ok(()), Err(_)) => Err(EditorError::Audit),
+        (Err(_), Err(_)) => Err(EditorError::DisconnectAndAudit),
+    }));
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn accept(
+    session: &Session,
+    shared: &Shared,
+    previous: Option<Uuid>,
+    id: Uuid,
+    source: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+) -> Result<Option<Vec<Statement>>, EditorError> {
+    if shared.check(&shared.lock(), previous, id)? {
+        return Ok(None);
+    }
+    if let Err(error) = validate_session(session, fixed_rollback(&source)) {
+        shared.lock().transaction = transaction(session.transaction_status());
+        return Err(error);
+    }
+    let mode = match scope {
+        EditorScope::Statement => Scope::Statement,
+        EditorScope::Selection => Scope::Selection,
+        EditorScope::All => Scope::All,
+    };
+    let statements =
+        tokio::task::spawn_blocking(move || datastratum_sql_text::plan(&source, start, end, mode))
+            .await
+            .map_err(|_| EditorError::Worker)??;
+    let batch = shared.batch(id, scope, &statements);
+    let planned: Vec<_> = batch
+        .outputs
+        .iter()
+        .map(|output| output.context.clone())
+        .collect();
+    // Reserve all operation IDs before acknowledging the run. The first ID is
+    // the idempotency key, even if this process dies before issuing any SQL.
+    let reserved = shared
+        .activity
+        .record(move |j| {
+            if j.current(id)?.is_some() {
+                return Ok(false);
+            }
+            let mut added = Vec::new();
+            for context in planned {
+                match j.begin(&context, Actor::Desktop, Action::Sql) {
+                    Ok(new) => added.push(new),
+                    Err(error) => {
+                        for queued in added {
+                            j.transition(
+                                queued,
+                                OperationState::Queued,
+                                OperationState::Cancelled,
+                                None,
+                            )?;
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(true)
+        })
+        .await;
+    match reserved {
+        Ok(true) => {}
+        Ok(false) => return Err(EditorError::Stale),
+        Err(_) => {
+            shared.lock().audit_blocked = true;
+            return Err(EditorError::Audit);
+        }
+    }
+    let old = {
+        let mut state = shared.lock();
+        let mut batch = batch;
+        if state.closed {
+            batch.view.cancel_requested = true;
+        }
+        state.batch.replace(batch)
+    };
+    release_outputs(shared, old).await;
+    Ok(Some(statements))
+}
+
+fn stopped(shared: &Shared) -> bool {
+    let state = shared.lock();
+    state.closed
+        || state.audit_blocked
+        || state.batch.as_ref().is_none_or(|b| b.view.cancel_requested)
+}
+
+async fn flush(shared: &Shared, observations: &mut Vec<Terminal>) -> bool {
+    if observations.is_empty() {
+        return true;
+    }
+    let copy = observations.clone();
+    let result = shared
+        .activity
+        .record(move |j| {
+            for observed in copy {
+                observed.record(j)?;
+            }
+            Ok(())
+        })
+        .await;
+    if result.is_ok() {
+        observations.clear();
+        true
+    } else {
+        shared.lock().audit_blocked = true;
+        false
+    }
+}
+
+async fn verify_guard(shared: &Shared) -> Result<(), EditorError> {
+    if let Some(guard) = &shared.guard
+        && !matches!(
+            tokio::time::timeout(Duration::from_secs(5), guard()).await,
+            Ok(Ok(()))
+        )
+    {
+        return Err(EditorError::Target);
+    }
+    Ok(())
+}
+
+async fn execute_batch(
+    session: &mut Session,
+    shared: &Arc<Shared>,
+    input: &[Statement],
+    pending: &mut Vec<Terminal>,
+) {
+    let mut next = 0;
+    for (index, statement) in input.iter().enumerate() {
+        if stopped(shared) {
+            break;
+        }
+        let context = shared.lock().batch.as_ref().expect("owned batch").outputs[index]
+            .context
+            .clone();
+        let id = Uuid::parse_str(&context.operation_id).expect("native operation id");
+        if validate_session(session, input.len() == 1 && fixed_rollback(statement.sql())).is_err() {
+            shared.lock().batch.as_mut().expect("owned batch").view.statements[index].message =
+                Some("PostgreSQL session or lexical settings changed. Open a fresh editor before running more SQL.".into());
+            break;
+        }
+        // Do not send even Parse/Describe text to a saved target whose revision has changed.
+        if let Err(error) = verify_guard(shared).await {
+            shared
+                .lock()
+                .batch
+                .as_mut()
+                .expect("owned batch")
+                .view
+                .statements[index]
+                .message = Some(error.to_string());
+            break;
+        }
+        if stopped(shared) {
+            break;
+        }
+        let owner = context.clone();
+        if shared
+            .results
+            .access(move |store| store.open(owner))
+            .await
+            .is_err()
+        {
+            shared
+                .lock()
+                .batch
+                .as_mut()
+                .expect("owned batch")
+                .view
+                .statements[index]
+                .message =
+                Some("Result storage is unavailable. The statement was not dispatched.".into());
+            break;
+        }
+        if stopped(shared) {
+            break;
+        }
+        if journal_started(&shared.activity, id).await.is_err() {
+            let mut state = shared.lock();
+            state.audit_blocked = true;
+            state.batch.as_mut().expect("owned batch").view.statements[index].message = Some(
+                "The operation journal is unavailable. The statement was not dispatched.".into(),
+            );
+            break;
+        }
+
+        let (result, delivery_failure) = match session.operation() {
+            Err(error) => (Err(error), None),
+            Ok(operation) => {
+                let cancelled = {
+                    let mut state = shared.lock();
+                    let cancelled = state.closed
+                        || state
+                            .batch
+                            .as_ref()
+                            .expect("owned batch")
+                            .view
+                            .cancel_requested;
+                    if !cancelled {
+                        state.native_cancel = Some((id, operation.cancellation()));
+                        state.batch.as_mut().expect("owned batch").view.statements[index].state =
+                            EditorState::Running;
+                    }
+                    cancelled
+                };
+                if cancelled {
+                    (Err(PgError::CancelledBeforeDispatch), None)
+                } else {
+                    let failure = Arc::new(Mutex::new(None));
+                    let owner = context.clone();
+                    let result = operation
+                        .run(statement.sql(), &[], PageLimits::default(), |event| {
+                            let shared = shared.clone();
+                            let owner = owner.clone();
+                            let failure = failure.clone();
+                            async move {
+                                receive(&shared, index, id, owner, event)
+                                    .await
+                                    .map_err(|error| {
+                                        *failure.lock().expect("delivery observation") =
+                                            Some(error);
+                                        PgError::ConsumerClosed
+                                    })
+                            }
+                        })
+                        .await;
+                    let observed = failure.lock().expect("delivery observation").take();
+                    let result = if matches!(observed, Some(EditorError::Stopped))
+                        && matches!(result, Err(PgError::ConsumerClosedBeforeDispatch))
+                    {
+                        Err(PgError::CancelledBeforeDispatch)
+                    } else {
+                        result
+                    };
+                    (result, observed)
+                }
+            }
+        };
+        let state = result
+            .as_ref()
+            .map_or_else(|e| e.operation_state(), |_| OperationState::Completed);
+        let should_stop = result.is_err();
+        let (affected, cancelling, streamed) = {
+            let mut live = shared.lock();
+            live.native_cancel = None;
+            live.transaction = transaction(session.transaction_status());
+            let batch = live.batch.as_mut().expect("owned batch");
+            let view = &mut batch.view.statements[index];
+            let affected = render(view, result, statement, delivery_failure);
+            (affected, batch.view.cancel_requested, view.pages > 0)
+        };
+        pending.push(Terminal {
+            id,
+            state,
+            affected,
+            cancelling,
+            streamed,
+        });
+        let owner = context;
+        let _ = shared
+            .results
+            .access(move |store| store.finish(&owner, state))
+            .await;
+        let audited = flush(shared, pending).await;
+        next = index + 1;
+        if !audited {
+            let mut s = shared.lock();
+            let statement = &mut s.batch.as_mut().expect("owned batch").view.statements[index];
+            let message = statement.message.get_or_insert_with(String::new);
+            message
+                .push_str(" The terminal audit write is pending. No further statements will run.");
+        }
+        if !audited || should_stop {
+            break;
+        }
+    }
+    {
+        let mut state = shared.lock();
+        state.transaction = transaction(session.transaction_status());
+        let batch = state.batch.as_mut().expect("owned batch");
+        for (view, output) in batch
+            .view
+            .statements
+            .iter_mut()
+            .zip(&batch.outputs)
+            .skip(next)
+        {
+            view.state = EditorState::NotRun;
+            pending.push(Terminal {
+                id: Uuid::parse_str(&output.context.operation_id).expect("native operation id"),
+                state: OperationState::Cancelled,
+                affected: None,
+                cancelling: false,
+                streamed: false,
+            });
+        }
+    }
+    let _ = flush(shared, pending).await;
+    shared
+        .lock()
+        .batch
+        .as_mut()
+        .expect("owned batch")
+        .view
+        .active = false;
+}
+
+async fn receive(
+    shared: &Shared,
+    index: usize,
+    id: Uuid,
+    context: OperationContext,
+    event: Event,
+) -> Result<(), EditorError> {
+    match event {
+        Event::Columns(columns) => {
+            // Parse/Describe can wait on a table lock. Authorize the captured
+            // target after that wait, directly before the driver's Bind/Execute.
+            verify_guard(shared).await?;
+            if stopped(shared) {
+                return Err(EditorError::Stopped);
+            }
+            let mut state = shared.lock();
+            let output = &mut state.batch.as_mut().expect("owned batch").outputs[index];
+            output.columns = columns;
+            output.described = true;
+        }
+        Event::Page(page) => {
+            let count = page.rows.len() as u64;
+            shared
+                .results
+                .access(move |store| store.append(&context, page))
+                .await?;
+            let first = {
+                let mut state = shared.lock();
+                let batch = state.batch.as_mut().expect("owned batch");
+                let view = &mut batch.view.statements[index];
+                let output = &mut batch.outputs[index];
+                let first = output.first_rows.is_empty();
+                output.first_rows.push(output.retained_rows + 1);
+                output.retained_rows += count;
+                view.pages = output.first_rows.len() as u32;
+                view.rows = output.retained_rows.to_string();
+                if view.state == EditorState::Running {
+                    view.state = EditorState::Streaming;
+                }
+                first
+            };
+            if first {
+                shared
+                    .activity
+                    .record(move |j| {
+                        if j.current(id)? == Some(OperationState::Running) {
+                            j.transition(
+                                id,
+                                OperationState::Running,
+                                OperationState::Streaming,
+                                None,
+                            )?;
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .map_err(|_| EditorError::Audit)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn completed(view: &mut EditorStatement, result: Completion) -> Option<u64> {
+    view.state = EditorState::Completed;
+    view.rows = result.returned_rows.to_string();
+    view.command_tag = result.command_tag;
+    view.affected_rows = result.affected_rows.map(|n| n.to_string());
+    result.affected_rows
+}
+
+fn render(
+    view: &mut EditorStatement,
+    result: Result<Completion, PgError>,
+    stmt: &Statement,
+    delivery_failure: Option<EditorError>,
+) -> Option<u64> {
+    let error = match result {
+        Ok(result) => return completed(view, result),
+        Err(error) => error,
+    };
+    if matches!(delivery_failure, Some(EditorError::Target))
+        && matches!(error, PgError::ConsumerClosedBeforeDispatch)
+    {
+        view.state = EditorState::NotRun;
+        view.message = Some(EditorError::Target.to_string());
+        return None;
+    }
+    match error {
+        PgError::Delivery { completion, .. } => {
+            let affected = completed(view, completion);
+            view.message = Some("PostgreSQL confirmed completion. Delivery of the final result page failed. Earlier stored pages remain available.".into());
+            return affected;
+        }
+        PgError::TransactionRolledBack { .. } => {
+            view.state = EditorState::Failed;
+            view.command_tag = Some("ROLLBACK".into());
+            view.message = Some("PostgreSQL rolled back the requested commit.".into());
+        }
+        other => {
+            view.state = match other.operation_state() {
+                OperationState::Cancelled => EditorState::Cancelled,
+                OperationState::OutcomeUnknown => EditorState::OutcomeUnknown,
+                _ => EditorState::Failed,
+            };
+            let message = match other {
+                PgError::Database {
+                    sqlstate, position, ..
+                } => {
+                    let message = match position.and_then(|p| stmt.error_offset(p)) {
+                        Some(offset) => format!(
+                            "PostgreSQL reported SQLSTATE {sqlstate} at UTF-16 offset {offset} in the captured document."
+                        ),
+                        None => format!("PostgreSQL reported SQLSTATE {sqlstate}."),
+                    };
+                    view.sqlstate = Some(sqlstate);
+                    message
+                }
+                _ if delivery_failure.is_some() => {
+                    "Result delivery failed. Verify the database outcome before retrying the SQL."
+                        .into()
+                }
+                _ => other.to_string(),
+            };
+            view.message = Some(message);
+        }
+    }
+    None
+}

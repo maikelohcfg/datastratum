@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
+import { verifySqlWorkspace } from "./sql-workspace-browser.mjs";
 import { verifyProfiles } from "./connection-profile-browser.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -232,6 +233,7 @@ try {
   assert.deepEqual(retries.slice(0, 2), [false, true]);
   assert.ok(retries.slice(2).every(retried => !retried));
   await verifyProfiles(browser, origin, watch);
+  await verifySqlWorkspace(browser, origin, watch);
   assert.deepEqual(errors, []);
   console.log(`Workbench browser checks passed on ${process.platform}/${process.arch}, Chromium ${browser.version()}.`);
 } finally {

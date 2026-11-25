@@ -47,3 +47,31 @@ export type ProfileCheckStatus = "ok" | "unavailable" | "needs_host_key" | "chan
 export type ProfileCheck = { status: ProfileCheckStatus, message: string, sqlstate: string | null, presentedFingerprint: string | null, pinnedFingerprint: string | null, };
 
 export type OperationState = "queued" | "running" | "streaming" | "cancelling" | "completed" | "failed" | "cancelled" | "outcome_unknown";
+
+export type EditorScope = "statement" | "selection" | "all";
+
+export type EditorRange = {
+/**
+ * End-exclusive offsets in the UTF-16 source snapshot held by the editor.
+ */
+from: number, to: number, startLine: number, endLine: number, };
+
+export type EditorTransaction = "idle" | "active" | "failed" | "unknown";
+
+export type EditorState = "queued" | "running" | "streaming" | "cancelling" | "completed" | "failed" | "cancelled" | "outcome_unknown" | "not_run";
+
+export type EditorStatement = { range: EditorRange, state: EditorState, pages: number, rows: string, affectedRows: string | null, commandTag: string | null, sqlstate: string | null, message: string | null, };
+
+export type EditorBatch = { id: string, scope: EditorScope, active: boolean, cancelRequested: boolean, statements: Array<EditorStatement>, };
+
+export type EditorSnapshot = { editorId: string, connectionId: string, connectionRevision: number, transaction: EditorTransaction, batch: EditorBatch | null, };
+
+export type EditorStartError = { "kind": "rejected", message: string, } | { "kind": "unconfirmed", message: string, };
+
+export type EditorCloseError = { "kind": "released", message: string, } | { "kind": "unconfirmed", message: string, };
+
+export type EditorPage = { columns: Array<Column>, page: ResultPage,
+/**
+ * One-based row number at the beginning of this byte-bounded page.
+ */
+firstRow: string, };

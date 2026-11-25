@@ -2,6 +2,7 @@
 //! a private local journal. The caller never supplies execution IDs from a row.
 
 pub mod connection;
+pub mod editor;
 
 use datastratum_activity::{Action, Actor, Journal, SessionLease};
 use datastratum_core::{MetadataPage, ObjectSummary, OperationContext, OperationState};

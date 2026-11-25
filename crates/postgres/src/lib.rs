@@ -49,6 +49,8 @@ pub enum Error {
     InvalidFixtureHost,
     #[error("the PostgreSQL session is closed")]
     SessionClosed,
+    #[error("PostgreSQL did not report the settings needed to parse editor SQL")]
+    MissingEditorDialect,
     #[error("the server outcome could not be established after dispatch")]
     OutcomeUnknown,
     #[error("the operation was cancelled before statement dispatch")]
@@ -182,6 +184,15 @@ pub enum TransactionStatus {
 }
 
 impl Session {
+    pub fn editor_dialect(&self) -> Result<(u32, bool, String), Error> {
+        if self.client.as_ref().is_none_or(Client::is_closed) {
+            return Err(Error::SessionClosed);
+        }
+        self.wire
+            .editor_dialect()
+            .ok_or(Error::MissingEditorDialect)
+    }
+
     pub fn transaction_status(&self) -> TransactionStatus {
         if self.client.as_ref().is_none_or(Client::is_closed) {
             return TransactionStatus::Unknown;
@@ -333,6 +344,21 @@ impl Session {
         self.connection.abort();
     }
 
+    // ErrorResponse can arrive in a separate packet before ReadyForQuery.
+    // A protocol Sync observes the finished transaction without executing SQL.
+    async fn settle_error(&self, error: &Error) -> bool {
+        if !matches!(error, Error::Database { .. }) {
+            return true;
+        }
+        let Some(client) = &self.client else {
+            return false;
+        };
+        matches!(
+            tokio::time::timeout(Duration::from_secs(2), client.check_connection()).await,
+            Ok(Ok(()))
+        )
+    }
+
     fn error(&self, error: NativeError, dispatched: bool) -> Error {
         if self.wire.exceeded.load(Ordering::Acquire) {
             Error::FrameTooLarge
@@ -453,6 +479,8 @@ pub enum Event {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Completion {
+    /// The server-reported number of inserted, updated, deleted, or merged rows.
+    /// Other command-specific counts remain available in `command_tag`.
     pub affected_rows: Option<u64>,
     pub returned_rows: u64,
     pub command_tag: Option<String>,
@@ -551,7 +579,8 @@ impl Operation<'_> {
         let statement = match statement {
             Ok(statement) => statement,
             Err(error) => {
-                self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown;
+                self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown
+                    || !self.session.settle_error(&error).await;
                 return Err(error);
             }
         };
@@ -617,7 +646,7 @@ impl Operation<'_> {
             let command_tag = self.session.wire.command.lock().expect("command tag").take();
             let transaction = self.session.transaction_status();
             Ok((Completion {
-                affected_rows: stream.rows_affected(),
+                affected_rows: command_tag.as_deref().and_then(affected_rows),
                 returned_rows,
                 command_tag, transaction,
             }, final_page))
@@ -634,7 +663,8 @@ impl Operation<'_> {
                         Ordering::Acquire,
                     );
                 }
-                self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown;
+                self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown
+                    || !self.session.settle_error(&error).await;
                 return Err(error);
             }
         };
@@ -665,6 +695,22 @@ impl Operation<'_> {
         }
         Ok(completion)
     }
+}
+
+// PostgreSQL also reports counts for selection, copying, and cursor movement.
+// Only these four CommandComplete tags describe changed rows.
+fn affected_rows(tag: &str) -> Option<u64> {
+    let (command, fields) = tag.split_once(' ')?;
+    let count = match command {
+        "INSERT" => {
+            let (oid, count) = fields.split_once(' ')?;
+            oid.parse::<u32>().ok()?;
+            count
+        }
+        "UPDATE" | "DELETE" | "MERGE" => fields,
+        _ => return None,
+    };
+    count.parse().ok()
 }
 
 // The server's ROLLBACK tag is authoritative. Distinguish an intentional
@@ -718,6 +764,31 @@ impl Drop for Operation<'_> {
         let previous = self.cancel.state.swap(TERMINAL, Ordering::AcqRel);
         if self.retire_on_drop || previous == REQUESTED {
             self.session.retire();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::affected_rows;
+
+    #[test]
+    fn command_tags_distinguish_changed_rows_from_other_counts() {
+        for (tag, expected) in [
+            ("INSERT 0 2", Some(2)),
+            ("UPDATE 0", Some(0)),
+            ("DELETE 1", Some(1)),
+            ("MERGE 4294967296", Some(4_294_967_296)),
+            ("SELECT 4", None),
+            ("MOVE 7", None),
+            ("FETCH 3", None),
+            ("COPY 8", None),
+            ("BEGIN", None),
+            ("CREATE TABLE", None),
+            ("INSERT 0", None),
+            ("UPDATE invalid", None),
+        ] {
+            assert_eq!(affected_rows(tag), expected, "{tag}");
         }
     }
 }
