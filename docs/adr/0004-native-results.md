@@ -12,10 +12,16 @@ The live conformance probes and the million-row random-access check exercise the
 
 ## PostgreSQL desktop editor sessions
 
-Each query tab owns a native PostgreSQL connection, its transaction and its cancellation handle. The catalog has its own session. Sharing one connection across tabs would also share transaction state and serialize cancellation with catalog traffic. The additional connections are bounded to 20 open SQL tabs per workbench. A saved profile resolves its credential, TLS identity and SSH pin natively for each tab. Execution checks the saved revision before preparation and again before dispatch.
+Each query tab owns a native PostgreSQL connection, its transaction and its cancellation handle. The catalog has its own session. Sharing one connection across tabs would also share transaction state and serialize cancellation with catalog traffic. The additional connections are bounded to 20 SQL and Data sessions combined per workbench. A saved profile resolves its credential, TLS identity and SSH pin natively for each tab. Execution checks the saved revision before preparation and again before dispatch.
 
 The editor passes the complete draft, explicit scope and UTF-16 selection to Rust. The PostgreSQL 16 grammar identifies the original byte ranges, including statements with internal semicolons. Splitting on delimiters in the WebView could truncate a literal or a function body. Comparing a selected fragment with its containing statement prevents a clipped WHERE clause from becoming a different executable command. Run all dispatches the captured statements in order, preserving PostgreSQL's transaction boundaries.
 
 Monaco edits the draft in memory. A local worker proposes formatted text. Rust checks significant tokens, comments and statement framing in context before the editor applies that text as one undoable edit. Matching the grammar to the session limits this version to PostgreSQL 16, UTF-8 and standard-conforming strings. Extending the supported versions requires corresponding dialect coverage.
 
 Each accepted run has an immutable request ID and records each statement outcome independently. Navigation fetches stored pages by editor, run and statement. A lost acknowledgement leaves an explicit verification path through a fresh editor. Inspecting status and reading results can proceed while the catalog is busy. [SQL workspace verification](../verification/sql-workspace.md)
+
+## PostgreSQL table sessions and reviewed edits
+
+A Data tab opens a dedicated session on the selected connection revision. Native catalog metadata determines the selectable projection, permissions, keys and supported field types. The renderer holds opaque page and row handles. Rust retains original key values and row versions, orders pages with key tie-breakers and verifies the prepared result provenance. A keyless relation offers a bounded sample.
+
+The native review binds the target, physical session, versioned draft, parameterized statements and their values. Apply consumes that review once. The worker checks the saved profile revision before dispatch and before commit. A guarded row count other than one rolls back the group. Loss of the commit acknowledgement retires the writer. A fresh read can report current values for known keys and the journal retains the original unknown outcome. [Table Data verification](../verification/table-data.md)

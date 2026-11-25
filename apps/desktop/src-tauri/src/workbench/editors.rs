@@ -24,7 +24,7 @@ pub(super) enum EditorSource {
 }
 
 impl EditorSource {
-    async fn open(&self) -> Result<LiveDatabase, String> {
+    pub(super) async fn open(&self) -> Result<LiveDatabase, String> {
         match self {
             Self::Launcher(source) => Ok(LiveDatabase {
                 session: source.connect().await.map_err(|e| e.to_string())?,
@@ -44,7 +44,7 @@ impl EditorSource {
         }
     }
 
-    fn revision_guard(&self) -> Option<EditorGuard> {
+    pub(super) fn revision_guard(&self) -> Option<EditorGuard> {
         let Self::Saved(profiles, owner) = self else {
             return None;
         };
@@ -77,6 +77,15 @@ pub(super) struct EditorRegistry {
     activity: Activity,
     results: EditorResults,
     slots: Arc<Semaphore>,
+}
+
+pub(super) struct OpeningTab {
+    pub source: EditorSource,
+    pub connection: Uuid,
+    pub revision: u32,
+    pub activity: Activity,
+    pub results: EditorResults,
+    pub slot: OwnedSemaphorePermit,
 }
 
 impl EditorRegistry {
@@ -136,7 +145,7 @@ impl EditorHandles {
 }
 
 impl Workbench {
-    async fn current_editors<'a>(
+    pub(super) async fn current_editors<'a>(
         &self,
         state: &'a mut State,
         catalog: Uuid,
@@ -150,28 +159,37 @@ impl Workbench {
         }
         match state {
             State::Connected(connected) if connected.metadata.session_id() == catalog => Ok(&mut connected.editors),
-            _ => Err("The SQL editor belongs to a closed connection. Reopen the connection to start a new editor.".into()),
+            _ => Err("This tab belongs to a closed connection. Reopen the connection to start a new tab.".into()),
         }
     }
 
+    pub(super) async fn reserve_tab(&self, catalog: Uuid) -> Result<OpeningTab, String> {
+        let mut state = self.state.lock().await;
+        let registry = self.current_editors(&mut state, catalog).await?;
+        let slot = registry
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "Close an existing SQL or Data tab before opening another.")?;
+        Ok(OpeningTab {
+            source: registry.source.clone(),
+            connection: registry.connection,
+            revision: registry.revision,
+            activity: registry.activity.clone(),
+            results: registry.results.clone(),
+            slot,
+        })
+    }
+
     pub async fn open_editor(&self, catalog: Uuid) -> Result<EditorSnapshot, String> {
-        let (source, connection, revision, activity, results, slot) = {
-            let mut state = self.state.lock().await;
-            let registry = self.current_editors(&mut state, catalog).await?;
-            let slot = registry
-                .slots
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| "Close an existing SQL tab before opening another.")?;
-            (
-                registry.source.clone(),
-                registry.connection,
-                registry.revision,
-                registry.activity.clone(),
-                registry.results.clone(),
-                slot,
-            )
-        };
+        let OpeningTab {
+            source,
+            connection,
+            revision,
+            activity,
+            results,
+            slot,
+        } = self.reserve_tab(catalog).await?;
         let live = source.open().await?;
         let editor = match source.revision_guard() {
             Some(guard) => {

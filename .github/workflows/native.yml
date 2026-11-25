@@ -68,6 +68,14 @@ jobs:
           xvfb-run -a pnpm desktop:smoke "$executable"
           xvfb-run -a python3 scripts/check-postgres-tls.py --ssh --profiles --desktop "$executable"
           xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement
+      - name: Verify PostgreSQL Data tab ownership on disposable local fixtures
+        if: runner.os == 'Linux'
+        run: |
+          python3 scripts/fixtures/manage.py init
+          python3 scripts/fixtures/manage.py up --profile core
+          python3 scripts/fixtures/manage.py seed --size small
+          python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::table_tests -- --ignored
+          python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::table_lifecycle_tests -- --ignored --test-threads=1
       - name: Launch the application from the disk image
         if: runner.os == 'macOS'
         run: |

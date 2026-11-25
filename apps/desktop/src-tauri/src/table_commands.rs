@@ -1,0 +1,243 @@
+use crate::{profiles::id, workbench::Workbench};
+use datastratum_core::{
+    TableApplyReceipt, TableChangeReview, TableDataInfo, TableDataPage, TableDraft,
+    TableEditRequest, TableNavigation, TableQuery, TableVerification,
+};
+use tauri::State;
+use uuid::Uuid;
+
+fn reference(session: &str, tab: &str) -> Result<(Uuid, Uuid), String> {
+    Ok((id(session)?, id(tab)?))
+}
+
+#[tauri::command]
+pub async fn table_open(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    request_id: String,
+    schema: String,
+    name: String,
+) -> Result<TableDataInfo, String> {
+    workbench
+        .open_table(id(&session_id)?, id(&request_id)?, &schema, &name)
+        .await
+}
+#[tauri::command]
+pub async fn table_page(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    request_id: String,
+    query: TableQuery,
+    after: Option<String>,
+) -> Result<TableDataPage, datastratum_core::TableReadError> {
+    use datastratum_core::TableReadError::{ReadFailed, SessionClosed};
+    let invalid = |message| ReadFailed { message };
+    let (catalog, tab) = reference(&session_id, &tab_id).map_err(invalid)?;
+    let service = workbench
+        .table(catalog, tab)
+        .await
+        .map_err(|message| SessionClosed { message })?;
+    match service
+        .page(
+            id(&request_id).map_err(invalid)?,
+            query,
+            after.as_deref().map(id).transpose().map_err(invalid)?,
+        )
+        .await
+    {
+        Ok(page) => Ok(page),
+        Err(e) if !service.available().await => Err(SessionClosed {
+            message: e.to_string(),
+        }),
+        Err(e) => Err(ReadFailed {
+            message: e.to_string(),
+        }),
+    }
+}
+#[tauri::command]
+pub async fn table_follow(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    request_id: String,
+    tab_id: String,
+    row_id: String,
+    foreign_key: u32,
+    limit: u16,
+) -> Result<Option<TableNavigation>, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .follow(
+            catalog,
+            id(&request_id)?,
+            tab,
+            id(&row_id)?,
+            foreign_key,
+            limit,
+        )
+        .await
+}
+#[tauri::command]
+pub async fn table_available(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+) -> Result<bool, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    Ok(workbench.table(catalog, tab).await?.available().await)
+}
+#[tauri::command]
+pub async fn table_audit(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    review_id: String,
+) -> Result<TableApplyReceipt, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .attached_table(catalog, tab)?
+        .audit(id(&review_id)?)
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn table_draft(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+) -> Result<TableDraft, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    Ok(workbench.table(catalog, tab).await?.draft().await)
+}
+#[tauri::command]
+pub async fn table_stage(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    version: u32,
+    edit: TableEditRequest,
+) -> Result<TableDraft, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .table(catalog, tab)
+        .await?
+        .stage(version, edit)
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn table_discard(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    version: u32,
+    change_id: Option<String>,
+) -> Result<TableDraft, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .table(catalog, tab)
+        .await?
+        .discard(version, change_id.as_deref().map(id).transpose()?)
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn table_rebase(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    version: u32,
+    review_id: String,
+) -> Result<TableDraft, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .table(catalog, tab)
+        .await?
+        .rebase(version, id(&review_id)?)
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn table_review(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    version: u32,
+) -> Result<TableChangeReview, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .table(catalog, tab)
+        .await?
+        .review(version)
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn table_apply(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    review_id: String,
+) -> Result<TableApplyReceipt, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .table(catalog, tab)
+        .await?
+        .apply(id(&review_id)?)
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub fn table_receipt(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    review_id: String,
+) -> Result<Option<TableApplyReceipt>, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    Ok(workbench
+        .attached_table(catalog, tab)?
+        .receipt(id(&review_id)?))
+}
+#[tauri::command]
+pub async fn table_verify(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    review_id: String,
+) -> Result<TableVerification, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench.verify_table(catalog, tab, id(&review_id)?).await
+}
+#[tauri::command]
+pub fn table_cancel(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    request_id: String,
+) -> Result<(), String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .attached_table(catalog, tab)?
+        .cancel(id(&request_id)?)
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn table_close_request(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    request_id: String,
+) -> Result<Option<String>, String> {
+    workbench
+        .close_table_request(id(&session_id)?, id(&request_id)?)
+        .await
+}
+#[tauri::command]
+pub async fn table_close(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+) -> Result<Option<String>, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench.close_table(catalog, tab).await
+}

@@ -234,3 +234,10 @@ input::placeholder { color: var(--muted); opacity: 1; }
 }
 
 .session-notice { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; color: #654919; background: #fff7e5; }
+
+.table-doc-tab { display: inline-flex; align-items: stretch; flex: none; position: relative; }
+.table-doc-tab .editor-tab { padding-right: 26px; }
+.table-close-tab { position: absolute; right: 2px; top: 9px; width: 20px; height: 23px; color: var(--muted); }
+.table-close-tab .icon { width: 12px; height: 12px; }
+.table-close-tab:hover { background: var(--soft); color: var(--action); }
+.table-open-status { padding: 12px 24px; color: var(--muted); }

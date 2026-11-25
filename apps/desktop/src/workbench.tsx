@@ -7,9 +7,11 @@ import { clamp, CommandPalette, navigateTabs, Splitter, useLayout, usePaneSize, 
 import { closedProfileMessage, type SessionContext, type Target } from "./native";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 
+import { useTableDocuments, type TableDocument } from "./use-table-documents";
 import { checkEditor, editorApi, nativeMessage, transactionNames } from "./sql-native";
 import type { DocStatus } from "./sql-workspace";
 const SqlWorkspace = lazy(() => import("./sql-workspace"));
+const TableWorkspace = lazy(() => import("./table-workspace").then(module => ({ default: module.TableWorkspace })));
 type QueryTab = { id: string; name: string; target: Target; initial: EditorSnapshot; status: DocStatus; closing?: "pending" | "unconfirmed" };
 
 export function CloseReview({ title, body, action, dismiss, apply }: {
@@ -59,23 +61,23 @@ function TargetBar({ context }: { context: SessionContext }) {
   );
 }
 
-function SessionStatus({ context, editor }: { context: SessionContext; editor?: EditorSnapshot }) {
+function SessionStatus({ context, editor, data }: { context: SessionContext; editor?: EditorSnapshot; data?: TableDocument }) {
   const target = context.state === "connected" ? context.target : null;
-  const sessionId = editor?.editorId ?? target?.sessionId;
-  const transaction = editor ? transactionNames[editor.transaction] : target?.transaction;
+  const sessionId = data?.table?.tabId ?? editor?.editorId ?? target?.sessionId;
+  const transaction = data?.table ? data.status : editor ? transactionNames[editor.transaction] : target?.transaction;
   return (
     <footer className="status-bar" aria-label="Session status">
-      <span className="status-field" aria-live="polite"><Icon name="plug" /><strong>{connectionState(context)}</strong></span>
+      <span className="status-field" aria-live="polite"><Icon name="plug" /><strong>{data?.status === "Outcome unknown" || data?.status === "Session lost" ? "Session lost" : connectionState(context)}</strong></span>
       {target && <>
         <span className="status-host" title="Server address">{target.host.includes(":") ? `[${target.host}]` : target.host}:{target.port}</span>
         <span className="status-engine" title="Database engine">{target.engine}</span>
       </>}
       <span className="status-field session-status"><Icon name="session" />
-        {target ? <><span>{editor ? "Editor session" : "Session"}</span><span className="session-id" title={sessionId}>{sessionId}</span></>
+        {target ? <><span>{data?.table ? "Data session" : editor ? "Editor session" : "Session"}</span><span className="session-id" title={sessionId}>{sessionId}</span></>
           : <span>{context.state === "disconnected" || context.state === "profile_closed" ? "No active session" : "Session unknown"}</span>}
       </span>
       {target && <span className="status-field status-transaction" title="Transaction state">
-        <Icon name={transaction === "Idle" ? "check" : "activity"} /><span>Transaction</span><span>{transaction}</span>
+        <Icon name={transaction === "Idle" ? "check" : "activity"} /><span>{data?.table && transaction !== "Idle" ? "Data session" : "Transaction"}</span><span>{transaction}</span>
       </span>}
     </footer>
   );
@@ -114,10 +116,12 @@ export function Workbench({ context, refresh, checkCurrent, profiles, disconnect
   const target = context.state === "connected" ? context.target : null;
   const [layout, setLayout] = useLayout();
   const [area, setArea] = useState<Area>("Explorer");
-  const [objectTabs, setObjectTabs] = useState<ObjectSummary[]>([]);
   const [activeName, setActiveName] = useState<string | null>(null);
   const [queryTabs, setQueryTabs] = useState<QueryTab[]>([]);
   const [activeQuery, setActiveQuery] = useState<string | null>(null);
+  const showObject = useCallback((key: string | null) => { setActiveQuery(null); setActiveName(key); }, []);
+  const data = useTableDocuments(target, activeQuery ? null : activeName, showObject);
+  const objectTabs = data.documents;
   const [sqlError, setSqlError] = useState("");
   const [opening, setOpening] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
@@ -132,7 +136,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, disconnect
   const [output, setOutput] = useState<"Results" | "Messages">("Results");
   const [latest, setLatest] = useState<CatalogRead | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const risk = queryTabs.some(t => !!t.closing || t.status.dirty || t.status.busy || t.status.snapshot.transaction !== "idle");
+  const risk = objectTabs.some(t => t.dirty) || queryTabs.some(t => !!t.closing || t.status.dirty || t.status.busy || t.status.snapshot.transaction !== "idle");
   useLayoutEffect(() => { editorRisk.current = risk; return () => { editorRisk.current = false; }; }, [risk, editorRisk]);
   const dock = useRef<HTMLDivElement>(null);
   const { width, height } = usePaneSize(dock);
@@ -143,9 +147,8 @@ export function Workbench({ context, refresh, checkCurrent, profiles, disconnect
   const resultsMax = Math.max(0, height - 110);
   const resultsMin = Math.min(198, resultsMax);
   const resultsHeight = clamp(layout.resultsHeight ?? height * 0.49, resultsMin, resultsMax);
-  const activeIndex = objectTabs.findIndex(object => object.name === activeName);
-  const activeObject = activeQuery ? undefined : objectTabs[activeIndex];
-  const activeTabId = activeObject ? `object-tab-${activeIndex}` : "workspace-tab";
+  const activeObject = activeQuery ? undefined : objectTabs.find(object => object.key === activeName);
+  const activeTabId = activeObject ? `object-tab-${activeObject.key}` : "workspace-tab";
   const resultsVisible = !activeObject && layout.resultsOpen;
   const explorerVisible = area === "Explorer" && layout.sideOpen;
 
@@ -200,7 +203,6 @@ export function Workbench({ context, refresh, checkCurrent, profiles, disconnect
     } catch (error) { if (live.current) setSqlError(nativeMessage(error, "Couldn’t open an SQL editor on this target.")); }
     finally { openingNow.current = false; if (live.current) setOpening(false); }
   }
-  function showObject(name: string | null) { setActiveQuery(null); setActiveName(name); }
   function markClosing(id: string, state: QueryTab["closing"]) {
     setQueryTabs(tabs => tabs.map(tab => tab.id === id ? { ...tab, closing: state } : tab));
   }
@@ -251,21 +253,6 @@ export function Workbench({ context, refresh, checkCurrent, profiles, disconnect
       }
     } finally { closing.current.delete(id); }
   }
-  function inspect(object: ObjectSummary) {
-    setActiveQuery(null);
-    setObjectTabs(previous => previous.some(tab => tab.name === object.name) ? previous : [...previous, object]);
-    setActiveName(object.name);
-  }
-  function closeObject(name: string) {
-    const index = objectTabs.findIndex(object => object.name === name);
-    const next = objectTabs.filter(object => object.name !== name);
-    const nextIndex = Math.min(index, next.length - 1);
-    setObjectTabs(next);
-    if (activeName === name) {
-      setActiveName(next[nextIndex]?.name ?? null);
-      requestAnimationFrame(() => document.getElementById(nextIndex < 0 ? "workspace-tab" : `object-tab-${nextIndex}`)?.focus());
-    }
-  }
   async function disconnectCurrent() {
     if (!target) return;
     try { await disconnect(target); } catch { /* Desktop retains the native confirmation message across the context change. */ }
@@ -279,7 +266,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, disconnect
     ...(target ? [{ label: "New SQL editor", run: () => void newQuery() }, { label: "Disconnect current session", run: () => void disconnectCurrent() }] : []),
     { label: "Toggle side panel", shortcut: modifier + " B", run: toggleSide },
     ...(!activeObject ? [{ label: "Toggle results panel", shortcut: modifier + " J", run: toggleResults }] : []),
-    ...objectTabs.map(object => ({ label: `Inspect ${target?.schema}.${object.name}`, run: () => showObject(object.name) })),
+    ...objectTabs.map(object => ({ label: `Inspect ${object.schema}.${object.name}`, run: () => showObject(object.key) })),
   ];
 
   return (
@@ -306,7 +293,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, disconnect
         </div>
       </header>
       <aside id="side-panel" className="side-panel" aria-label="Workspace navigation" hidden={!layout.sideOpen}>
-        {target && <CatalogExplorer target={target} visible={explorerVisible} selected={activeQuery ? null : activeName} inspect={inspect}
+        {target && <CatalogExplorer target={target} visible={explorerVisible} selected={activeObject?.schema === target.schema ? activeObject.name : null} inspect={data.inspect}
           onRead={setLatest} checkCurrent={checkCurrent} profiles={profiles} />}
         {!target && area === "Explorer" && <>
           <SideHeading name="Explorer"><NewConnection profiles={profiles} /></SideHeading><h2 className="side-section">Connections</h2>
@@ -333,11 +320,14 @@ export function Workbench({ context, refresh, checkCurrent, profiles, disconnect
           <button role="tab" className="editor-tab" id="workspace-tab" aria-selected={!activeObject && !activeQuery}
             tabIndex={activeObject || activeQuery ? -1 : 0} aria-controls="workspace-panel" onClick={() => showObject(null)}>
             <Icon name="workspace" />Workspace</button>
-          {objectTabs.map((object, index) => <button key={object.name} role="tab" className="editor-tab" id={`object-tab-${index}`}
-            aria-selected={!activeQuery && activeName === object.name} tabIndex={!activeQuery && activeName === object.name ? 0 : -1}
-            title={`${target?.schema}.${object.name}`} aria-controls="workspace-panel" onClick={() => showObject(object.name)}
-            onKeyDown={event => { if (event.key === "Delete") { event.preventDefault(); closeObject(object.name); } }}>
-            <Icon name="table" /><span>{target?.schema}.{object.name}</span></button>)}
+          {objectTabs.map(object => <div className="table-doc-tab" key={object.key}>
+            <button role="tab" className="editor-tab" id={`object-tab-${object.key}`} aria-selected={activeObject?.key === object.key}
+              tabIndex={activeObject?.key === object.key ? 0 : -1} title={`${object.schema}.${object.name}`}
+              aria-controls={object.table ? `data-panel-${object.key}` : "workspace-panel"} onClick={() => showObject(object.key)}
+              onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); void data.close(object.key); } }}>
+              <Icon name="table" /><span>{object.schema}.{object.name}</span></button>
+            <button className="table-close-tab" tabIndex={activeObject?.key === object.key ? 0 : -1} aria-label={`Close ${object.schema}.${object.name}`}
+              onClick={() => void data.close(object.key)}><Icon name="close" /></button></div>)}
           {queryTabs.map(tab => <div className="sql-doc-tab" key={tab.id}>
             <button role="tab" className="editor-tab" id={`sql-tab-${tab.id}`} aria-selected={activeQuery === tab.id}
               tabIndex={activeQuery === tab.id ? 0 : -1} aria-controls={`sql-panel-${tab.id}`} title={tab.name}
@@ -351,10 +341,12 @@ export function Workbench({ context, refresh, checkCurrent, profiles, disconnect
         {sessionNotice && <div className="session-notice" role="status">{sessionNotice}
           <button className="text-action" aria-label="Dismiss session notice" onClick={() => setSessionNotice("")}>Dismiss</button></div>}
         {sqlError && <div className="sql-warning" role="status">{sqlError}<button className="text-action" onClick={() => setSqlError("")}>Dismiss</button></div>}
-        {!activeQuery && <TargetBar context={context} />}
+        {data.message && <div className="sql-warning" role="status">{data.message}<button className="text-action" onClick={() => data.setMessage("")}>Dismiss</button></div>}
+        {!activeQuery && !activeObject?.table && <TargetBar context={context} />}
         <div className="workspace-dock" ref={dock}>
-        <div className="workspace-dock" id="workspace-panel" role="tabpanel" aria-labelledby={activeTabId} tabIndex={0} hidden={!!activeQuery}>
-          {activeObject && target ? <ObjectDetails object={activeObject} target={target} close={() => closeObject(activeObject.name)} />
+        <div className="workspace-dock" id="workspace-panel" role="tabpanel" aria-labelledby={activeTabId} tabIndex={0} hidden={!!activeQuery || !!activeObject?.table}>
+          {activeObject && target ? <><ObjectDetails object={activeObject} target={target} close={() => void data.close(activeObject.key)} />
+            <div className="table-open-status" role="status">{activeObject.error ? <>{activeObject.error} <button className="text-action" onClick={() => void data.load(activeObject)}>Try again</button></> : "Opening Data session…"}</div></>
             : <EmptyWorkspace context={context} />}
           <section id="results-panel" className="results-panel" aria-label="Output" hidden={!resultsVisible}
             style={{ height: resultsHeight + "px" }}>
@@ -370,13 +362,25 @@ export function Workbench({ context, refresh, checkCurrent, profiles, disconnect
             </div>
           </section>
         </div>
+        {objectTabs.map(doc => doc.table && <div className="workspace-dock" key={doc.key} id={`data-panel-${doc.key}`} role="tabpanel"
+          aria-labelledby={`object-tab-${doc.key}`} hidden={!target || activeObject?.key !== doc.key}>
+          <Suspense fallback={<p className="side-note" role="status">Opening Data tab…</p>}>
+            <TableWorkspace target={doc.target} table={doc.table} initialQuery={doc.query} active={!!target && activeObject?.key === doc.key}
+              onReopen={() => data.inspect(doc, true, doc.schema)}
+              onFollow={(row, fk) => data.follow(doc, row, fk)} onBack={doc.source && objectTabs.some(t => t.key === doc.source) ? () => showObject(doc.source!) : undefined}
+              onRisk={dirty => data.report(doc.key, "dirty", dirty)} onSessionState={state => data.report(doc.key, "status", state)} />
+          </Suspense></div>)}
+        {activeObject?.table && !target && <p role="status" className="side-note">Checking this Data tab’s connection…</p>}
         {queryTabs.map(tab => <Suspense key={tab.id} fallback={activeQuery === tab.id ? <p className="side-note" role="status">Opening SQL editor…</p> : null}>
           <SqlWorkspace initial={tab.initial} name={tab.name} target={tab.target} closing={tab.closing} checkClosure={() => void checkClosure(tab)} available={!!target} checkConnection={refresh} visible={activeQuery === tab.id} catalog={target ? latest : null}
             layout={{ visible: layout.resultsOpen, height: resultsHeight, min: resultsMin, max: resultsMax,
               resize: resultsHeight => setLayout(prev => ({ ...prev, resultsHeight })) }} update={updateQuery} verify={() => void newQuery()} />
         </Suspense>)}</div>
       </main>
-      <SessionStatus context={context} editor={selectedQuery?.status.snapshot} />
+      <SessionStatus context={context} editor={selectedQuery?.status.snapshot} data={activeObject} />
+      {data.confirm && <CloseReview title="Close Data tab?" action="Close Data tab"
+        body="Closing releases this Data session and discards its staged changes. An unconfirmed commit may already have reached PostgreSQL."
+        dismiss={() => data.setConfirm(null)} apply={() => { if (data.confirm) void data.close(data.confirm, true); }} />}
       {confirm && <CloseReview title="Close SQL editor?" action="Close editor"
         body="Closing discards this editor’s draft and stored results. PostgreSQL rolls back any open transaction when its session ends. A previously uncertain outcome still needs independent verification."
         dismiss={() => setConfirm(null)} apply={() => { setConfirm(null); void closeQuery(confirm, true); }} />}

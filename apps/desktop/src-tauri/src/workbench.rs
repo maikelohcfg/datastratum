@@ -1,4 +1,9 @@
 mod editors;
+#[cfg(all(test, feature = "fixtures"))]
+mod table_lifecycle_tests;
+#[cfg(all(test, feature = "fixtures"))]
+mod table_tests;
+mod tables;
 
 use self::editors::{EditorHandles, EditorRegistry, EditorSource};
 use crate::profile_network::LiveDatabase;
@@ -19,6 +24,7 @@ pub struct Workbench {
     launch: Option<(ConnectionMode, PathBuf)>,
     state: Mutex<State>,
     handles: EditorHandles,
+    tables: tables::TableHandles,
 }
 
 enum State {
@@ -57,6 +63,7 @@ impl Workbench {
         Self {
             launch: pending,
             handles: EditorHandles::default(),
+            tables: tables::TableHandles::default(),
             state: Mutex::new(state),
         }
     }
@@ -140,8 +147,9 @@ impl Workbench {
     pub async fn close(&self) {
         let mut state = self.state.lock().await;
         if let State::Connected(connection) = std::mem::replace(&mut *state, State::Disconnected) {
-            let _ = connection.close(&self.handles).await;
+            let _ = connection.close(&self.handles, &self.tables).await;
         }
+        let _ = self.tables.close_all(None).await;
     }
 
     pub async fn has_active(&self, profile: Option<Uuid>) -> bool {
@@ -163,7 +171,7 @@ impl Workbench {
             return Err("This session is no longer active.".into());
         }
         if let State::Connected(c) = std::mem::replace(&mut *state, State::Disconnected) {
-            c.close(&self.handles).await?;
+            c.close(&self.handles, &self.tables).await?;
         }
         Ok(())
     }
@@ -221,18 +229,28 @@ impl Workbench {
             } else {
                 State::Failed("The database session closed.".into())
             };
-            let _ = connection.close(&self.handles).await;
+            let _ = connection.close(&self.handles, &self.tables).await;
         }
     }
 }
 
 impl Connected {
-    async fn close(self, handles: &EditorHandles) -> Result<(), String> {
-        let editors = handles.close_all(self.metadata.session_id()).await;
+    async fn close(
+        self,
+        handles: &EditorHandles,
+        tables: &tables::TableHandles,
+    ) -> Result<(), String> {
+        let id = self.metadata.session_id();
+        let (editors, tables) = tokio::join!(handles.close_all(id), tables.close_all(Some(id)));
         let metadata = self.metadata.close().await.map_err(|e| e.to_string());
-        match (editors, metadata) {
-            (Err(editors), Err(metadata)) => Err(format!("{editors} {metadata}")),
-            (editors, metadata) => editors.and(metadata),
+        let errors: Vec<_> = [editors, tables, metadata]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(" "))
         }
     }
 

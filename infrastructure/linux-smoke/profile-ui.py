@@ -200,7 +200,7 @@ class Surface:
         # WebKitGTK appends the placeholder or current value to a labelled entry's
         # accessible name. Its stable AT-SPI id also distinguishes Database and Database host.
         def matches(node):
-            return (node.get_role_name() == "entry" and node.get_attributes().get("id") == identifier
+            return (node.get_role_name() == "entry" and (identifier is None or node.get_attributes().get("id") == identifier)
                     and node.get_name().startswith(name))
 
         control = self.wait(name, matches)
@@ -246,7 +246,27 @@ class Surface:
         self.action("Close connection setup")
         self.action(TABLE)
         self.label("public." + TABLE)
-        progress("Opened the fixture table rendered by the real connected explorer")
+        grid = self.wait("Table Data grid", lambda node: node.get_name() == "Table data"
+                         and node.get_role_name() in ("table", "tree table"))
+        self.label("sample_id", grid)
+        self.label("74041", grid)
+        self.label("1 row shown")
+        progress("Read fixture value 74041 through the packaged Table Data grid")
+
+    def filter_data(self):
+        self.action("Filter")
+        self.action("Add filter")
+        self.field("Filter value 1", None, "74042")
+        self.action("Apply filter")
+        self.wait("empty Table Data grid", lambda node: node.get_name() == "Table data, no matching rows"
+                  and node.get_role_name() in ("table", "tree table"))
+        self.label("0 rows shown")
+        self.action("Filter")
+        self.action("Remove filter 1")
+        self.action("Apply filter")
+        self.label("74041")
+        self.label("1 row shown")
+        progress("Filtered to an empty result and restored the original database row")
 
     def exercise_sql(self):
         self.action("New SQL editor")
@@ -365,6 +385,7 @@ class Surface:
         progress("Verified TLS test passed and the profile was saved separately")
         self.connect_and_open_table()
         if collection is None:
+            self.filter_data()
             self.exercise_sql()
         self.disconnect_profile()
         self.stop()

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
+import { verifyTableData } from "./table-data-browser.mjs";
 import { verifySqlWorkspace } from "./sql-workspace-browser.mjs";
 import { verifyProfiles } from "./connection-profile-browser.mjs";
 
@@ -122,6 +123,7 @@ try {
             window.closedByAction = true;
             return;
           }
+          if (command === "table_close_request") return null;
           if (command !== "schema_objects") throw new Error("unexpected command");
           catalogReads++;
           if ((faults && catalogReads === 2) || window.transportClosed) throw "test-private-detail (SQLSTATE 42501)";
@@ -234,6 +236,7 @@ try {
   assert.ok(retries.slice(2).every(retried => !retried));
   await verifyProfiles(browser, origin, watch);
   await verifySqlWorkspace(browser, origin, watch);
+  await verifyTableData(browser, origin, watch);
   assert.deepEqual(errors, []);
   console.log(`Workbench browser checks passed on ${process.platform}/${process.arch}, Chromium ${browser.version()}.`);
 } finally {

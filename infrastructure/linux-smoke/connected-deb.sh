@@ -47,8 +47,18 @@ if (process.argv[2] === "session") {
   }
   console.log("Verified six completed statements on one pinned editor session from the current, selected and whole-tab runs.");
 }
-db.close();
 const expected = process.argv[2] === "device" ? 2 : 1;
+if (process.argv[2] !== "launcher") {
+  const data = db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE state='completed') AS completed,
+                                  count(DISTINCT session_id) AS sessions
+                           FROM operation WHERE actor='desktop' AND action='table_browse'`).get();
+  const reads = process.argv[2] === "session" ? 3 : 2;
+  if (data.total !== reads || data.completed !== reads || data.sessions !== expected) {
+    throw new Error(`Expected ${reads} completed Data reads on ${expected} sessions. Saw ${JSON.stringify(data)}.`);
+  }
+  console.log(`Verified ${data.completed} completed Data reads across ${data.sessions} Data session(s).`);
+}
+db.close();
 if (count !== expected) throw new Error(`Expected metadata reads in ${expected} distinct desktop sessions, saw ${count}.`);
 console.log(`Verified completed metadata reads in ${count} distinct desktop session(s) under the fixture reader.`);
 JS

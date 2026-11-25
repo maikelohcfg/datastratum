@@ -1,0 +1,604 @@
+//! Project-owned PostgreSQL 16 fixture. All test-created relations are temporary.
+#![cfg(feature = "fixtures")]
+
+use std::{env, future::ready, time::Duration};
+
+use datastratum_core::{FilterOperator, Row, TableFilter, TableQuery, TableSort, Value};
+use datastratum_postgres::table::{Table, TableError};
+use datastratum_postgres::{Config, Event, PageLimits, Session, TransactionStatus};
+
+async fn session() -> Session {
+    let mut config = Config::new();
+    config
+        .host(env::var("PGHOST").expect("fixture PGHOST"))
+        .port(env::var("PGPORT").unwrap().parse().unwrap())
+        .dbname(env::var("PGDATABASE").unwrap())
+        .user(env::var("PGUSER").unwrap())
+        .password(env::var("PGPASSWORD").unwrap());
+    Session::connect_loopback_fixture(config).await.unwrap()
+}
+
+async fn sql(s: &mut Session, query: &str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    s.operation()
+        .unwrap()
+        .run(query, &[], PageLimits::default(), |event| {
+            if let Event::Page(page) = event {
+                rows.extend(page.rows);
+            }
+            ready(Ok(()))
+        })
+        .await
+        .unwrap();
+    rows
+}
+
+async fn schema(s: &mut Session) -> String {
+    match &sql(
+        s,
+        "SELECT pg_catalog.pg_my_temp_schema()::pg_catalog.regnamespace::pg_catalog.text",
+    )
+    .await[0][0]
+    {
+        Value::Text(name) => name.clone(),
+        _ => panic!("system namespace type"),
+    }
+}
+
+fn query(limit: u16) -> TableQuery {
+    TableQuery {
+        limit,
+        ..TableQuery::default()
+    }
+}
+fn integer(value: i64) -> Value {
+    Value::Int64(value.to_string())
+}
+fn criterion(column: i16, operator: FilterOperator, value: Option<Value>) -> TableFilter {
+    TableFilter {
+        column,
+        operator,
+        value,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn composite_keys_quoted_names_null_sort_pagination_typed_values_and_fk() {
+    let mut s = session().await;
+    sql(&mut s,r#"CREATE TEMP TABLE "Parent "" key" ("part A" int, "part B" bigint, PRIMARY KEY ("part B","part A"))"#).await;
+    sql(
+        &mut s,
+        r#"INSERT INTO "Parent "" key" VALUES (1,9007199254740993),(2,9007199254740993)"#,
+    )
+    .await;
+    sql(&mut s,r#"CREATE TEMP TABLE "Data "";--" ("primary A" int NOT NULL, "primary B" int NOT NULL, "sort key" text, amount numeric(28,12), bytes bytea, pa int, pb bigint, "generated id" int GENERATED ALWAYS AS IDENTITY, computed int GENERATED ALWAYS AS ("primary A"+1) STORED, with_default int DEFAULT 9, PRIMARY KEY ("primary B","primary A"), CONSTRAINT "browse parent" FOREIGN KEY (pb,pa) REFERENCES "Parent "" key" ("part B","part A"))"#).await;
+    sql(&mut s,r#"INSERT INTO "Data "";--" ("primary A","primary B","sort key",amount,bytes,pa,pb) VALUES (2,1,NULL,1.000000000001,'\x00ff',2,9007199254740993),(1,1,'same',1000000000000000.123456789012,'\x00ff',1,9007199254740993),(1,2,'same',0,'\x',NULL,NULL),(2,2,NULL,2,NULL,NULL,NULL),(3,2,'last',3,'\xdead',NULL,NULL)"#).await;
+    let ns = schema(&mut s).await;
+    let table = Table::describe(&mut s, &ns, "Data \";--").await.unwrap();
+    assert_eq!(table.kind, "table");
+    assert!(table.mutable_relation() && table.privileges.update);
+    assert_eq!(table.key.as_ref().unwrap().columns, vec![2, 1]);
+    assert!(table.column(8).unwrap().identity_always);
+    assert!(table.column(9).unwrap().generated);
+    assert!(table.column(10).unwrap().has_default);
+    assert_eq!(table.column(4).unwrap().native_type, "numeric(28,12)");
+    let q = TableQuery {
+        order: vec![TableSort {
+            column: 3,
+            descending: true,
+            nulls_first: true,
+        }],
+        ..query(2)
+    };
+    let first = table.page(&mut s, &q, None).await.unwrap();
+    assert_eq!(
+        first
+            .rows
+            .iter()
+            .map(|r| r.identity.as_ref().unwrap().key.clone())
+            .collect::<Vec<_>>(),
+        [["1", "2"], ["2", "2"]]
+    );
+    assert!(first.rows.iter().all(|r| r.values[2] == Value::Null));
+    let cursor = first.next.unwrap();
+    let repeated = table.page(&mut s, &q, None).await.unwrap().next.unwrap();
+    assert!(repeated == cursor);
+    let second = table.page(&mut s, &q, Some(&cursor)).await.unwrap();
+    assert_eq!(
+        second
+            .rows
+            .iter()
+            .map(|r| r.identity.as_ref().unwrap().key.clone())
+            .collect::<Vec<_>>(),
+        [["1", "1"], ["2", "1"]]
+    );
+    assert_eq!(
+        second.rows[0].values[3],
+        Value::Decimal("1000000000000000.123456789012".into())
+    );
+    assert_eq!(second.rows[0].values[4], Value::Bytes(vec![0, 255]));
+    assert_eq!(second.rows[1].values[4], Value::Bytes(vec![]));
+    let last = table.page(&mut s, &q, second.next.as_ref()).await.unwrap();
+    assert_eq!(last.rows.len(), 1);
+    assert!(!last.has_more);
+    let fk = &table.foreign_keys[0];
+    assert_eq!(
+        fk.columns
+            .iter()
+            .map(|c| (c.source, c.target))
+            .collect::<Vec<_>>(),
+        [(7, 2), (6, 1)]
+    );
+    let destination = Table::describe(&mut s, &ns, "Parent \" key").await.unwrap();
+    let target = table
+        .foreign_target(&second.rows[0], fk.oid)
+        .unwrap()
+        .unwrap();
+    let jump = destination
+        .page(&mut s, &target.query(&destination, 2).unwrap(), None)
+        .await
+        .unwrap();
+    assert_eq!(jump.rows[0].values, [integer(1), integer(9007199254740993)]);
+    assert!(
+        table
+            .foreign_target(&second.rows[1], fk.oid)
+            .unwrap()
+            .is_none()
+    );
+    let mut other_order = q.clone();
+    other_order.order[0].nulls_first = false;
+    assert!(matches!(
+        table.page(&mut s, &other_order, Some(&cursor)).await,
+        Err(TableError::StaleHandle)
+    ));
+    let end_nulls = table.page(&mut s, &other_order, None).await.unwrap();
+    assert_eq!(end_nulls.rows[0].values[2], Value::Text("same".into()));
+    assert!(matches!(
+        table.page(&mut session().await, &q, None).await,
+        Err(TableError::WrongSession)
+    ));
+    assert_eq!(s.transaction_status(), TransactionStatus::Idle);
+    table.verify_current(&mut s).await.unwrap();
+    sql(
+        &mut s,
+        r#"ALTER TABLE "Data "";--" DROP CONSTRAINT "browse parent""#,
+    )
+    .await;
+    assert!(matches!(
+        table.verify_current(&mut s).await,
+        Err(TableError::Changed)
+    ));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn unique_key_eligibility_and_honest_read_only_duplicates() {
+    let mut s = session().await;
+    sql(
+        &mut s,
+        "CREATE TEMP TABLE alternate(code text NOT NULL, label text, extra text)",
+    )
+    .await;
+    sql(
+        &mut s,
+        "CREATE UNIQUE INDEX good_alternate ON alternate (code) INCLUDE (extra)",
+    )
+    .await;
+    sql(&mut s,"INSERT INTO alternate VALUES ('a','duplicate',NULL),('b','duplicate',NULL),('c','duplicate','x')").await;
+    let ns = schema(&mut s).await;
+    let keyed = Table::describe(&mut s, &ns, "alternate").await.unwrap();
+    assert!(!keyed.key.as_ref().unwrap().primary);
+    assert_eq!(keyed.key.as_ref().unwrap().columns, [1]);
+    let mut cursor = None;
+    for code in ["a", "b", "c"] {
+        let page = keyed
+            .page(&mut s, &query(1), cursor.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(page.rows[0].values[0], Value::Text(code.into()));
+        cursor = page.next;
+    }
+    assert!(cursor.is_none());
+    sql(
+        &mut s,
+        "CREATE TEMP TABLE ambiguous(code text, extra text NOT NULL)",
+    )
+    .await;
+    for index in [
+        "CREATE UNIQUE INDEX null_key ON ambiguous(code)",
+        "CREATE UNIQUE INDEX partial_key ON ambiguous(extra) WHERE code IS NOT NULL",
+        "CREATE UNIQUE INDEX expression_key ON ambiguous(lower(extra)) WHERE code IS NOT NULL",
+        "CREATE UNIQUE INDEX alternate_opclass ON ambiguous(extra text_pattern_ops) WHERE code IS NOT NULL",
+    ] {
+        sql(&mut s, index).await;
+    }
+    sql(
+        &mut s,
+        "INSERT INTO ambiguous VALUES (NULL,'dup'),(NULL,'dup'),(NULL,'dup')",
+    )
+    .await;
+    sql(
+        &mut s,
+        "CREATE TEMP VIEW duplicate_view AS SELECT extra FROM ambiguous",
+    )
+    .await;
+    for name in ["ambiguous", "duplicate_view"] {
+        let t = Table::describe(&mut s, &ns, name).await.unwrap();
+        assert!(!t.mutable_relation() && t.key.is_none());
+        let page = t.page(&mut s, &query(2), None).await.unwrap();
+        assert!(page.has_more && page.next.is_none());
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0].values, page.rows[1].values);
+        assert!(page.rows.iter().all(|r| r.identity.is_none()));
+    }
+    for definition in [
+        "CREATE TEMP TABLE deferred(i int UNIQUE DEFERRABLE INITIALLY IMMEDIATE NOT NULL)",
+        "CREATE TEMP TABLE class_only(i text NOT NULL)",
+        "CREATE UNIQUE INDEX pattern_only ON class_only(i text_pattern_ops)",
+        "CREATE TEMP TABLE parent(i int PRIMARY KEY)",
+        "CREATE TEMP TABLE child() INHERITS(parent)",
+    ] {
+        sql(&mut s, definition).await;
+    }
+    for name in ["deferred", "class_only", "parent", "child"] {
+        assert!(
+            Table::describe(&mut s, &ns, name)
+                .await
+                .unwrap()
+                .key
+                .is_none()
+        );
+    }
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn filters_limits_conflict_lookup_ddl_drift_and_column_privileges() {
+    let mut s = session().await;
+    sql(&mut s,"CREATE TEMP TABLE lookup(id bigint PRIMARY KEY, label text, secret text, payload json, version int DEFAULT 0)").await;
+    sql(&mut s,"INSERT INTO lookup(id,label,secret,payload) VALUES (1,'same','secret','{}'),(2,'same','secret',NULL),(3,NULL,'secret','[]')").await;
+    let ns = schema(&mut s).await;
+    let t = Table::describe(&mut s, &ns, "lookup").await.unwrap();
+    let criteria = |filters| TableQuery {
+        filters,
+        ..query(5)
+    };
+    let mut filtered = t
+        .page(
+            &mut s,
+            &criteria(vec![
+                criterion(1, FilterOperator::Ge, Some(integer(1))),
+                criterion(1, FilterOperator::Lt, Some(integer(3))),
+                criterion(2, FilterOperator::Eq, Some(Value::Text("same".into()))),
+                criterion(4, FilterOperator::IsNotNull, None),
+            ]),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(filtered.rows.len(), 1);
+    assert_eq!(filtered.rows[0].values[0], integer(1));
+    let original = filtered.rows.pop().unwrap().identity.unwrap();
+    sql(&mut s, "UPDATE lookup SET version=version+1 WHERE id=1").await;
+    let refreshed = t.current_row(&mut s, &original).await.unwrap().unwrap();
+    assert_ne!(refreshed.identity.as_ref().unwrap().xmin, original.xmin);
+    assert_eq!(refreshed.values[4], integer(1));
+    sql(&mut s, "DELETE FROM lookup WHERE id=1").await;
+    assert!(t.current_row(&mut s, &original).await.unwrap().is_none());
+    let injection = criteria(vec![criterion(
+        2,
+        FilterOperator::Eq,
+        Some(Value::Text("x' OR true --".into())),
+    )]);
+    assert!(
+        t.page(&mut s, &injection, None)
+            .await
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    for invalid in [
+        criteria(vec![criterion(32767, FilterOperator::IsNull, None)]),
+        criteria(vec![criterion(
+            4,
+            FilterOperator::Eq,
+            Some(Value::Json("{}".into())),
+        )]),
+        criteria(vec![criterion(
+            1,
+            FilterOperator::IsNull,
+            Some(Value::Null),
+        )]),
+        criteria(vec![criterion(
+            1,
+            FilterOperator::Eq,
+            Some(Value::Bool(true)),
+        )]),
+        query(0),
+        query(501),
+    ] {
+        assert!(t.page(&mut s, &invalid, None).await.is_err());
+    }
+    let error = t
+        .page(
+            &mut s,
+            &criteria(vec![criterion(
+                1,
+                FilterOperator::Eq,
+                Some(Value::Text("not an integer".into())),
+            )]),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.sqlstate(), Some("22P02"));
+    assert_eq!(s.transaction_status(), TransactionStatus::Idle);
+    sql(
+        &mut s,
+        "ALTER TABLE lookup RENAME COLUMN label TO label_new",
+    )
+    .await;
+    assert!(matches!(
+        t.page(&mut s, &query(1), None).await,
+        Err(TableError::Changed)
+    ));
+    sql(&mut s, "GRANT SELECT(id,label_new) ON lookup TO ds_reader").await;
+    sql(
+        &mut s,
+        "CREATE TEMP VIEW restricted_empty AS SELECT id,label_new,secret FROM lookup WHERE FALSE",
+    )
+    .await;
+    sql(&mut s, "GRANT SELECT(id) ON restricted_empty TO ds_reader").await;
+    sql(
+        &mut s,
+        "CREATE TEMP TABLE restricted_blank (id bigint PRIMARY KEY, secret text)",
+    )
+    .await;
+    sql(&mut s, "GRANT SELECT(id) ON restricted_blank TO ds_reader").await;
+    sql(&mut s, "SET ROLE ds_reader").await;
+    let restricted = Table::describe(&mut s, &ns, "lookup").await.unwrap();
+    assert!(
+        !restricted.privileges.select
+            && !restricted.privileges.update
+            && !restricted.mutable_relation()
+    );
+    let visible = restricted
+        .visible_columns()
+        .map(|c| c.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(visible, ["id", "label_new"]);
+    let page = restricted.page(&mut s, &query(1), None).await.unwrap();
+    assert!(page.next.is_some() && page.rows[0].identity.is_none());
+    assert_eq!(page.rows[0].values.len(), 2);
+    assert!(
+        restricted
+            .page(
+                &mut s,
+                &criteria(vec![criterion(3, FilterOperator::IsNull, None)]),
+                None
+            )
+            .await
+            .is_err()
+    );
+    let seed = Table::describe(&mut s, "public", "customers")
+        .await
+        .unwrap();
+    for name in ["restricted_blank", "restricted_empty"] {
+        let empty = Table::describe(&mut s, &ns, name).await.unwrap();
+        assert!(!empty.privileges.select);
+        assert_eq!(empty.visible_columns().count(), 1);
+        let page = empty.page(&mut s, &query(3), None).await.unwrap();
+        assert!(page.rows.is_empty() && !page.has_more && page.next.is_none());
+    }
+    assert!(seed.privileges.select && !seed.privileges.update && !seed.privileges.delete);
+    assert_eq!(
+        seed.page(&mut s, &query(1), None).await.unwrap().rows.len(),
+        1
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn byte_bounded_continuation_and_dropped_read_retires_its_session() {
+    let mut s = session().await;
+    sql(
+        &mut s,
+        "CREATE TEMP TABLE wide(i int PRIMARY KEY, data text NOT NULL)",
+    )
+    .await;
+    sql(
+        &mut s,
+        "INSERT INTO wide SELECT i,repeat('x',80000) FROM generate_series(1,36) i",
+    )
+    .await;
+    let ns = schema(&mut s).await;
+    let table = Table::describe(&mut s, &ns, "wide").await.unwrap();
+    let q = query(100);
+    let mut cursor = None;
+    let mut next_id = 1;
+    loop {
+        let page = table.page(&mut s, &q, cursor.as_ref()).await.unwrap();
+        assert!(!page.rows.is_empty() && page.rows.len() < 15);
+        for r in page.rows {
+            assert_eq!(r.values[0], integer(next_id));
+            next_id += 1;
+        }
+        cursor = page.next;
+        if cursor.is_none() {
+            assert!(!page.has_more);
+            break;
+        }
+    }
+    assert_eq!(next_id, 37);
+    sql(
+        &mut s,
+        "CREATE TEMP VIEW slow_table_browse AS SELECT 1 AS visible FROM pg_sleep(10)",
+    )
+    .await;
+    let slow = Table::describe(&mut s, &ns, "slow_table_browse")
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            slow.page(&mut s, &query(1), None)
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(s.transaction_status(), TransactionStatus::Unknown);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn fresh_session_verification_rechecks_database_role_and_exact_key() {
+    let mut s = session().await;
+    let t = Table::describe(&mut s, "public", "customers")
+        .await
+        .unwrap();
+    let first = t.page(&mut s, &query(1), None).await.unwrap();
+    let id = first.rows[0].identity.as_ref().unwrap();
+    let original = t.verification_key(id).unwrap();
+    let explicit = t
+        .insert_verification_key(&[(1, Some(id.key[0].clone()))])
+        .unwrap()
+        .unwrap();
+    assert!(t.insert_verification_key(&[]).unwrap().is_none());
+    assert!(t.insert_verification_key(&[(1, None)]).unwrap().is_none());
+    let mut fresh = session().await;
+    let other = Table::describe(&mut fresh, "public", "customers")
+        .await
+        .unwrap();
+    t.verify_fresh_relation(&other, &mut fresh).await.unwrap();
+    assert!(matches!(
+        t.verify_fresh_relation(&t, &mut s).await,
+        Err(TableError::WrongSession)
+    ));
+    for native in [original, explicit] {
+        assert_eq!(
+            native
+                .current(&other, &mut fresh)
+                .await
+                .unwrap()
+                .unwrap()
+                .values,
+            first.rows[0].values
+        );
+    }
+    let impossible = t
+        .insert_verification_key(&[(1, Some("-9223372036854775808".into()))])
+        .unwrap()
+        .unwrap();
+    assert!(
+        impossible
+            .current(&other, &mut fresh)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        impossible.current(&other, &mut s).await,
+        Err(TableError::WrongSession)
+    ));
+    sql(&mut fresh, "SET ROLE ds_reader").await;
+    let mismatched = Table::describe(&mut fresh, "public", "customers")
+        .await
+        .unwrap();
+    assert!(matches!(
+        impossible.current(&mismatched, &mut fresh).await,
+        Err(TableError::Changed)
+    ));
+    s.close().await.unwrap();
+    fresh.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "creates a session-owned million-row temporary table on the PostgreSQL fixture"]
+async fn keyed_browse_filters_and_pages_the_tail_of_a_million_real_rows() {
+    let mut s = session().await;
+    sql(
+        &mut s,
+        "CREATE TEMP TABLE million(id bigint NOT NULL PRIMARY KEY, group_id integer NOT NULL)",
+    )
+    .await;
+    sql(
+        &mut s,
+        "INSERT INTO million SELECT i,i%5 FROM generate_series(1,1000000) AS i",
+    )
+    .await;
+    sql(&mut s, "ANALYZE million").await;
+    let ns = schema(&mut s).await;
+    let started = std::time::Instant::now();
+    let t = Table::describe(&mut s, &ns, "million").await.unwrap();
+    let q = TableQuery {
+        filters: vec![criterion(1, FilterOperator::Ge, Some(integer(999950)))],
+        ..query(32)
+    };
+    let one = t.page(&mut s, &q, None).await.unwrap();
+    assert_eq!(one.rows.len(), 32);
+    assert_eq!(one.rows[0].values[0], integer(999950));
+    let two = t.page(&mut s, &q, one.next.as_ref()).await.unwrap();
+    assert_eq!(two.rows.len(), 19);
+    assert!(!two.has_more);
+    assert_eq!(two.rows[0].values[0], integer(999982));
+    assert_eq!(two.rows[18].values[0], integer(1000000));
+    eprintln!(
+        "million-row catalog + two tail pages: {} ms",
+        started.elapsed().as_millis()
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn read_only_connection_preserves_role_search_path_and_reports_oversized_values() {
+    let mut s = session().await;
+    sql(
+        &mut s,
+        "CREATE TEMP TABLE settings_probe(id int PRIMARY KEY)",
+    )
+    .await;
+    sql(&mut s, "INSERT INTO settings_probe VALUES (1)").await;
+    sql(
+        &mut s,
+        "CREATE TEMP VIEW inspect_path AS SELECT current_setting('search_path') AS visible_path",
+    )
+    .await;
+    sql(
+        &mut s,
+        "CREATE TEMP VIEW oversized_probe AS SELECT repeat('x',1100000) AS large_value",
+    )
+    .await;
+    let ns = schema(&mut s).await;
+    sql(&mut s, "SET search_path TO public,pg_catalog").await;
+    sql(&mut s, "SET default_transaction_read_only TO on").await;
+    let readonly = Table::describe(&mut s, &ns, "settings_probe")
+        .await
+        .unwrap();
+    assert!(
+        readonly.privileges.update && readonly.read_only_connection && !readonly.mutable_relation()
+    );
+    let page = readonly.page(&mut s, &query(1), None).await.unwrap();
+    assert_eq!(page.rows[0].values[0], integer(1));
+    assert!(page.rows[0].identity.is_none());
+    let expected = sql(&mut s, "SELECT pg_catalog.current_setting('search_path')").await;
+    let path = Table::describe(&mut s, &ns, "inspect_path").await.unwrap();
+    assert_eq!(
+        path.page(&mut s, &query(1), None).await.unwrap().rows[0].values,
+        expected[0]
+    );
+    let wide = Table::describe(&mut s, &ns, "oversized_probe")
+        .await
+        .unwrap();
+    assert!(matches!(
+        wide.page(&mut s, &query(1), None).await,
+        Err(TableError::Native(datastratum_postgres::Error::RowTooLarge))
+    ));
+    assert_eq!(s.transaction_status(), TransactionStatus::Unknown);
+    s.close().await.unwrap();
+}

@@ -103,6 +103,7 @@ def prepare_desktop_reader(database, *, device_keyring=False):
         "REVOKE TEMPORARY ON DATABASE postgres FROM PUBLIC;\n"
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC;\n"
         "CREATE TABLE public.desktop_tls_sample (sample_id integer);\n"
+        "INSERT INTO public.desktop_tls_sample VALUES (74041);\n"
     )
     query = (
         f"{setup}CREATE ROLE {role} LOGIN PASSWORD '{password}';\n"
@@ -140,6 +141,74 @@ def verify_desktop(executable, password, root, port, mac_sql_ui=False, screensho
             if events != (6, 1, 6):
                 raise RuntimeError(f"Expected six completed SQL statements in one editor session, observed {events}.")
         print("The macOS SQL workspace recorded exactly six completed statements in one editor session.")
+
+
+def verify_mac_table(executable, root, port, database, screenshot):
+    password = secrets.token_hex(32)
+    setup = f"""
+        CREATE ROLE ds_table_writer LOGIN PASSWORD '{password}';
+        CREATE TABLE public.customers (id bigint PRIMARY KEY, name text NOT NULL);
+        CREATE TABLE public.orders (id bigint PRIMARY KEY, customer_id bigint REFERENCES public.customers,
+            status text NOT NULL, total numeric(18,2), placed_at timestamptz);
+        INSERT INTO public.customers VALUES (1044, 'Fixture customer');
+        INSERT INTO public.orders SELECT n,1044,'open',68.81,'2024-01-01'::timestamptz + n * interval '1 second'
+            FROM generate_series(1041,1240) n;
+        CREATE SCHEMA ds_table_evidence;
+        CREATE TABLE ds_table_evidence.row_event (
+            seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, verb text NOT NULL,
+            order_id bigint NOT NULL, before_status text NOT NULL, after_status text);
+        CREATE FUNCTION ds_table_evidence.record_order() RETURNS trigger
+            LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $fixture$
+        BEGIN
+            INSERT INTO ds_table_evidence.row_event(verb,order_id,before_status,after_status)
+                VALUES (TG_OP,OLD.id,OLD.status,CASE WHEN TG_OP='UPDATE' THEN NEW.status END);
+            RETURN NULL;
+        END;
+        $fixture$;
+        REVOKE EXECUTE ON FUNCTION ds_table_evidence.record_order() FROM PUBLIC;
+        CREATE TRIGGER record_committed_order AFTER UPDATE OR DELETE ON public.orders
+            FOR EACH ROW EXECUTE FUNCTION ds_table_evidence.record_order();
+        GRANT SELECT ON public.orders, public.customers TO ds_table_writer;
+        GRANT INSERT, UPDATE, DELETE ON public.orders TO ds_table_writer;
+    """
+    run("docker", "exec", "-i", database, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
+        input=setup, capture_output=True, text=True)
+    def observe(sql):
+        return output("docker", "exec", database, "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
+                      "-U", "postgres", "-c", sql)
+
+    if observe("SELECT count(*), count(*) FILTER (WHERE id=1041 AND status='open') FROM public.orders") != "200|1":
+        raise RuntimeError("Expected 200 original orders, including the open order 1041.")
+    state = root / "mac-table-state"
+    env = dict(os.environ, PGHOST=DATABASE_HOST, PGHOSTADDR="127.0.0.1", PGPORT=port,
+               PGUSER="ds_table_writer", PGDATABASE="postgres", PGSSLROOTCERT=str(root / "ca.crt"),
+               PGPASSWORD=password, DATASTRATUM_STATE_DIR=str(state))
+    command = ["bash", "scripts/macos-sql-ui.sh", str(executable.resolve()), "--table"]
+    if screenshot:
+        command += ["--screenshot", str(screenshot.resolve())]
+    run(*command, cwd=ROOT, env=env, timeout=180)
+    found = observe("SELECT count(*), count(*) FILTER (WHERE id=1041), "
+                    "count(*) FILTER (WHERE status='open') FROM public.orders")
+    if found != "199|0|199":
+        raise RuntimeError("The packaged table editor did not apply exactly the reviewed fixture deletion.")
+    changes = observe("SELECT verb,order_id,before_status,coalesce(after_status,'<deleted>') "
+                      "FROM ds_table_evidence.row_event ORDER BY seq").splitlines()
+    if changes != ["UPDATE|1041|open|paid", "DELETE|1041|paid|<deleted>"]:
+        raise RuntimeError(f"PostgreSQL observed unexpected committed order changes: {changes!r}")
+    with sqlite3.connect(f"file:{state / 'activity.sqlite'}?mode=ro", uri=True) as journal:
+        terminals = journal.execute(
+            "SELECT o.action,o.state,e.affected_rows,o.session_id,o.connection_id,o.revision FROM operation o "
+            "JOIN event e ON o.id=e.operation_id AND e.state=o.state "
+            "WHERE o.actor='desktop' AND o.action IN ('sql','table_apply') ORDER BY e.seq"
+        ).fetchall()
+        expected = [("sql", "completed", "1"), ("table_apply", "failed", None), ("table_apply", "completed", "1")]
+        if [row[:3] for row in terminals] != expected:
+            raise RuntimeError(f"The desktop journal recorded unexpected editing outcomes: {[row[:3] for row in terminals]!r}")
+        writer, conflict, rebased = terminals
+        if writer[3] == conflict[3] or conflict[3] != rebased[3] or len({row[4:] for row in terminals}) != 1:
+            raise RuntimeError("Expected a separate SQL writer and two reviews in one Data session on the same target.")
+    print("Packaged macOS Table Data detected a real concurrent update, rolled back the stale deletion, "
+          "and committed the explicitly rebased deletion. PostgreSQL and the local journal confirmed both attempts.")
 
 
 def verify_linux_deb(package, password, root, database, profile_ui=None):
@@ -184,10 +253,10 @@ def verify_linux_deb(package, password, root, database, profile_ui=None):
 
             launch("launcher", "ds_shell_reader", password, 1)
             if profile_ui in ("session", "both"):
-                launch("session", "ds_shell_reader", password, 3)
+                launch("session", "ds_shell_reader", password, 4)
             if profile_ui in ("device", "both"):
                 device_secret = prepare_desktop_reader(database, device_keyring=True)
-                launch("device", "ds_keyring_reader", device_secret, 3)
+                launch("device", "ds_keyring_reader", device_secret, 5)
         finally:
             run("docker", "network", "disconnect", network, database)
     finally:
@@ -321,16 +390,17 @@ def main():
     parser.add_argument("--desktop", type=Path, help="also launch this product executable with a verified TLS reader")
     parser.add_argument("--mac-sql-ui", action="store_true",
                         help="drive the packaged macOS SQL workspace through Accessibility on the fixture connection")
-    parser.add_argument("--mac-screenshot", type=Path, help="save the --mac-sql-ui product window at this path")
+    parser.add_argument("--mac-table-ui", action="store_true", help="exercise the packaged Data tab on disposable TLS tables")
+    parser.add_argument("--mac-screenshot", type=Path, help="capture the selected macOS workspace check")
     parser.add_argument("--linux-deb", type=Path,
                         help="also launch this amd64 DEB in the cached Debian desktop smoke image")
     parser.add_argument("--linux-profile-ui", nargs="?", const="both", choices=("session", "device", "both"),
                         help="with --linux-deb, drive the packaged GTK profile for session-only and/or persistent keyring storage")
     args = parser.parse_args()
-    if args.mac_sql_ui and (sys.platform != "darwin" or not args.desktop):
-        parser.error("--mac-sql-ui requires macOS and --desktop")
-    if args.mac_screenshot and not args.mac_sql_ui:
-        parser.error("--mac-screenshot requires --mac-sql-ui")
+    if (args.mac_sql_ui or args.mac_table_ui) and (sys.platform != "darwin" or not args.desktop):
+        parser.error("macOS UI checks require macOS and --desktop")
+    if args.mac_screenshot and args.mac_sql_ui == args.mac_table_ui:
+        parser.error("--mac-screenshot requires exactly one macOS UI check")
     if args.linux_profile_ui and not args.linux_deb:
         parser.error("--linux-profile-ui requires --linux-deb")
     image = pinned_image("core", "postgres-dev", "postgres")
@@ -376,6 +446,8 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                     if args.desktop:
                         verify_desktop(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
                                        args.mac_sql_ui, args.mac_screenshot)
+                    if args.mac_table_ui:
+                        verify_mac_table(args.desktop, root, env["DS_TLS_FIXTURE_PORT"], database, args.mac_screenshot)
                     if args.linux_deb:
                         verify_linux_deb(args.linux_deb, reader_password, root, database, args.linux_profile_ui)
                 if args.ssh:

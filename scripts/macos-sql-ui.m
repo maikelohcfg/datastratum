@@ -8,7 +8,7 @@ static NSString *stage;
 
 static void step(NSString *message) {
     stage = message;
-    fprintf(stderr, "macOS SQL UI: %s\n", message.UTF8String);
+    fprintf(stderr, "macOS workbench: %s\n", message.UTF8String);
 }
 
 static void require(BOOL okay, NSString *message) {
@@ -397,6 +397,73 @@ static void exercise(NSString *screenshotPath) {
     step(@"Packaged screen, exact values, execution scopes and reversible formatting passed");
 }
 
+static void exerciseTable(NSString *screenshotPath) {
+    step(@"Opening the orders Data tab on the fixture writer");
+    press(waitName(@"orders", @"AXButton", NO));
+    waitName(@"Table data", nil, NO);
+    id next = waitName(@"Next page", @"AXButton", NO);
+    await(@"the first bounded page", ^id { return [attribute((__bridge AXUIElementRef)next, kAXEnabledAttribute) boolValue] ? @YES : nil; });
+    press(next);
+    id prev = waitName(@"Previous page", @"AXButton", NO);
+    await(@"a previous cursor", ^id { return [attribute((__bridge AXUIElementRef)prev, kAXEnabledAttribute) boolValue] ? @YES : nil; });
+    press(prev);
+    step(@"Staging one fixture row for deletion");
+    id remove = waitName(@"Delete row", @"AXButton", NO);
+    await(@"the selected original row", ^id { return [attribute((__bridge AXUIElementRef)remove, kAXEnabledAttribute) boolValue] ? @YES : nil; });
+    press(remove);
+    press(waitName(@"Stage deletion", @"AXButton", NO));
+    id review = waitName(@"Review changes", @"AXButton", NO);
+    await(@"the staged deletion", ^id { return [attribute((__bridge AXUIElementRef)review, kAXEnabledAttribute) boolValue] ? @YES : nil; });
+    screenshot(screenshotPath);
+    step(@"Changing the staged row through a separate SQL editor");
+    press(waitName(@"New SQL editor", @"AXButton", NO));
+    id editor = waitName(@"SQL editor query-1.sql", @"AXTextArea", YES);
+    waitName(@"No query results.", nil, NO);
+    fill(editor, @"UPDATE public.orders SET status = 'paid' WHERE id = 1041 AND status = 'open' RETURNING status;");
+    waitName(@"Current statement · line 1", nil, NO);
+    key(36, kCGEventFlagMaskCommand);
+    completed(1);
+    waitName(@"paid", @"AXStaticText", NO);
+
+    step(@"Returning to the captured deletion and applying its original review");
+    press(waitName(@"public.orders", @"AXRadioButton", NO));
+    press(waitName(@"Review changes", @"AXButton", NO));
+    waitName(@"Review staged changes", nil, NO);
+    waitName(@"DELETE FROM ONLY", nil, YES);
+    waitName(@"original xmin", nil, NO);
+    press(waitName(@"Apply 1 change", @"AXButton", NO));
+    press(waitName(@"Resolve conflict", @"AXButton", NO));
+    waitName(@"Resolve changed row", nil, NO);
+    waitName(@"Expected one affected row, PostgreSQL reported 0. The group rolled back.", nil, NO);
+    waitName(@"Original", nil, NO);
+    waitName(@"Current database", nil, NO);
+    waitName(@"Staged", nil, NO);
+    await(@"the conflict comparison row: status, open, paid, Delete row", ^id {
+        return matches(^BOOL(AXUIElementRef element) {
+            if (![role(element) isEqualToString:@"AXRow"]) return NO;
+            for (NSString *label in @[@"status", @"open", @"paid", @"Delete row"]) {
+                if (!within(@[(__bridge id)element], ^BOOL(AXUIElementRef child) {
+                    return named(child, label, NO);
+                }, YES).count) return NO;
+            }
+            return YES;
+        }, YES).firstObject;
+    });
+    waitName(@"Current PostgreSQL row version · ", nil, YES);
+
+    step(@"Rebasing on the current row and reviewing the deletion again");
+    press(waitName(@"Rebase draft", @"AXButton", NO));
+    waitName(@"Draft rebased. Review again before applying.", nil, NO);
+    require(!lookup(@"Apply 1 change", @"AXButton", NO), @"Rebasing exposed Apply before a new review.");
+    press(waitName(@"Review changes", @"AXButton", NO));
+    waitName(@"Review staged changes", nil, NO);
+    waitName(@"DELETE FROM ONLY", nil, YES);
+    waitName(@"original xmin", nil, NO);
+    press(waitName(@"Apply 1 change", @"AXButton", NO));
+    waitName(@"Committed", nil, YES);
+    waitName(@"No staged changes.", nil, NO);
+}
+
 static void dumpWindow(void) {
     if (!app) return;
     CFArrayRef attrs = NULL;
@@ -421,7 +488,7 @@ static void dumpWindow(void) {
     }, NO);
 }
 
-static void launch(NSString *binary, BOOL inspect) {
+static void launch(NSString *binary, BOOL inspect, BOOL table) {
     require([binary.lastPathComponent isEqualToString:@"datastratum-desktop"] &&
             [binary containsString:@".app/Contents/MacOS/"] &&
             [NSFileManager.defaultManager isExecutableFileAtPath:binary], @"Expected a packaged DataStratum executable.");
@@ -429,7 +496,7 @@ static void launch(NSString *binary, BOOL inspect) {
     if (!inspect) {
         require([env[@"PGHOST"] isEqualToString:@"postgres.datastratum.test"] &&
                 [env[@"PGHOSTADDR"] isEqualToString:@"127.0.0.1"] &&
-                [env[@"PGUSER"] isEqualToString:@"ds_shell_reader"] &&
+                [env[@"PGUSER"] isEqualToString:table ? @"ds_table_writer" : @"ds_shell_reader"] &&
                 [env[@"PGDATABASE"] isEqualToString:@"postgres"] && [env[@"PGPORT"] integerValue] > 0 &&
                 [env[@"PGPASSWORD"] length] && [env[@"DATASTRATUM_STATE_DIR"] length] &&
                 [NSFileManager.defaultManager isReadableFileAtPath:env[@"PGSSLROOTCERT"]],
@@ -485,18 +552,22 @@ int main(int argc, const char *argv[]) {
             return 0;
         }
         BOOL inspect = argc == 3 && [args[1] isEqualToString:@"--probe"];
-        if (!inspect && argc != 2 && !(argc == 4 && [args[2] isEqualToString:@"--screenshot"])) {
-            fprintf(stderr, "Usage: %s packaged-executable [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+        BOOL table = argc >= 3 && [args[2] isEqualToString:@"--table"];
+        NSUInteger option = table ? 3 : 2;
+        BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
+        if (!inspect && args.count != option && !capture) {
+            fprintf(stderr, "Usage: %s packaged-executable [--table] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
             step(inspect ? @"Opening disconnected test package" : @"Opening the verified-TLS test package");
-            launch(args[inspect ? 2 : 1], inspect);
+            launch(args[inspect ? 2 : 1], inspect, table);
             waitName(@"Find a command", nil, NO);
             if (inspect) dumpWindow();
-            else exercise(argc == 4 ? args[3] : nil);
+            else if (table) exerciseTable(capture ? args.lastObject : nil);
+            else exercise(capture ? args.lastObject : nil);
         } @catch (NSException *error) {
-            fprintf(stderr, "macOS SQL UI failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
+            fprintf(stderr, "macOS workbench failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
             dumpWindow();
             code = 1;
         } @finally { closeProduct(); }

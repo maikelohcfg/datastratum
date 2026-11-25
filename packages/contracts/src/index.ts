@@ -75,3 +75,62 @@ export type EditorPage = { columns: Array<Column>, page: ResultPage,
  * One-based row number at the beginning of this byte-bounded page.
  */
 firstRow: string, };
+
+export type FilterOperator = "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "is_null" | "is_not_null";
+
+export type TableFilter = { column: number, operator: FilterOperator, value: Value | null, };
+
+export type TableSort = { column: number, descending: boolean, nullsFirst: boolean, };
+
+export type TableQuery = { filters: Array<TableFilter>, order: Array<TableSort>, limit: number, };
+
+export type TableColumnInfo = { number: number, name: string, nativeType: string, comparable: boolean, nullable: boolean, hasDefault: boolean, generated: boolean, identity: boolean, insertable: boolean, updatable: boolean, };
+
+export type TableForeignKeyInfo = { id: number, name: string, columns: Array<number>, targetSchema: string, targetTable: string, };
+
+export type TableDataInfo = { tabId: string, connectionId: string, connectionRevision: number, schema: string, name: string, kind: string, role: string, columns: Array<TableColumnInfo>, keyColumns: Array<number>, foreignKeys: Array<TableForeignKeyInfo>, canInsert: boolean, canUpdate: boolean, canDelete: boolean, readOnlyReason: string | null, };
+
+export type TableDataRow = {
+/**
+ * This handle refers to the captured native row on this tab.
+ */
+rowId: string, values: Array<Value>, hasEditIdentity: boolean, };
+
+export type TableDataPage = { rows: Array<TableDataRow>, hasMore: boolean, nextCursor: string | null, };
+
+export type TableReadError = { "kind": "session_closed", message: string, } | { "kind": "read_failed", message: string, };
+
+export type TableFieldEdit = { column: number,
+/**
+ * PostgreSQL text input. None is SQL NULL. An empty string is a text value.
+ */
+value: string | null, };
+
+export type TableEditRequest = { "kind": "insert", changeId: string, fields: Array<TableFieldEdit>, defaultValues: boolean, } | { "kind": "update", rowId: string, fields: Array<TableFieldEdit>, } | { "kind": "delete", rowId: string, };
+
+export type TableEditAction = "insert" | "update" | "delete";
+
+export type TableStagedChange = { id: string, action: TableEditAction, fields: Array<TableFieldEdit>, original: Array<Value> | null, defaultValues: boolean, };
+
+export type TableDraft = { version: number, changes: Array<TableStagedChange>, };
+
+export type TableReviewParameter = { label: string, nativeType: string, value: string | null, };
+
+export type TableReviewStatement = { changeId: string, sql: string, parameters: Array<TableReviewParameter>, };
+
+export type TableChangeReview = { id: string, version: number, tabId: string, statements: Array<TableReviewStatement>, };
+
+export type TableApplyState = "applying" | "committed" | "conflict" | "rejected" | "rolled_back" | "aborted" | "commit_unknown";
+
+export type TableApplyReceipt = { reviewId: string, state: TableApplyState, affectedRows: Array<string>, changeId: string | null, sqlstate: string | null, message: string | null,
+/**
+ * None means an independent current-row read was unavailable. A missing
+ * or invisible row has current_read=true and current_row=None.
+ */
+currentRow: Array<Value> | null, currentRead: boolean, currentVersion: string | null, originalVersion: string | null, matchedRows: string | null, auditRecorded: boolean, };
+
+export type TableNavigation = { table: TableDataInfo, query: TableQuery, };
+
+export type TableObservation = { changeId: string, keyDescription: string, checked: boolean, current: Array<Value> | null, };
+
+export type TableVerification = { reviewId: string, sessionId: string, observations: Array<TableObservation>, };

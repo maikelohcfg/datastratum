@@ -3,6 +3,7 @@
 
 pub mod connection;
 pub mod editor;
+pub mod table;
 
 use datastratum_activity::{Action, Actor, Journal, SessionLease};
 use datastratum_core::{MetadataPage, ObjectSummary, OperationContext, OperationState};
@@ -60,6 +61,7 @@ pub struct MetadataSession {
 struct ObservedTerminal {
     id: Uuid,
     state: OperationState,
+    affected: Option<u64>,
 }
 
 impl ObservedTerminal {
@@ -67,7 +69,7 @@ impl ObservedTerminal {
         // A cancelled caller can lose the blocking worker's acknowledgement
         // after SQLite has committed. Replaying the same observation is safe.
         if journal.current(self.id)? != Some(self.state) {
-            journal.transition(self.id, OperationState::Running, self.state, None)?;
+            journal.transition(self.id, OperationState::Running, self.state, self.affected)?;
         }
         Ok(())
     }
@@ -141,7 +143,11 @@ impl MetadataSession {
         let state = result
             .as_ref()
             .map_or_else(|e| e.operation_state(), |_| OperationState::Completed);
-        self.pending = Some(ObservedTerminal { id, state });
+        self.pending = Some(ObservedTerminal {
+            id,
+            state,
+            affected: None,
+        });
         if self.flush_terminal().await.is_err() {
             return Err(match result {
                 Err(error) => Error::DatabaseAndAudit(error),

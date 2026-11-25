@@ -7,6 +7,7 @@ mod profile_commands;
 mod profile_fixture;
 mod profile_network;
 mod profiles;
+mod table_commands;
 mod tunnel;
 mod workbench;
 
@@ -131,6 +132,22 @@ fn main() {
             shell_ready,
             workbench_context,
             schema_objects,
+            table_commands::table_open,
+            table_commands::table_page,
+            table_commands::table_follow,
+            table_commands::table_draft,
+            table_commands::table_stage,
+            table_commands::table_discard,
+            table_commands::table_rebase,
+            table_commands::table_review,
+            table_commands::table_apply,
+            table_commands::table_receipt,
+            table_commands::table_verify,
+            table_commands::table_cancel,
+            table_commands::table_available,
+            table_commands::table_audit,
+            table_commands::table_close,
+            table_commands::table_close_request,
             editor_commands::editor_open,
             editor_commands::editor_preview,
             editor_commands::editor_validate_format,

@@ -1078,6 +1078,7 @@ dependencies = [
  "datastratum-profiles",
  "datastratum-sql-text",
  "gtk",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",
@@ -1105,6 +1106,7 @@ dependencies = [
 name = "datastratum-postgres"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "datastratum-core",
  "futures-util",
  "log",

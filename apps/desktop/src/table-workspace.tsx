@@ -1,0 +1,681 @@
+import { useEffect, useRef, useState } from "react";
+import type {
+  TableDataInfo,
+  TableEditRequest,
+  TableForeignKeyInfo,
+  TableQuery,
+  TableStagedChange,
+} from "../../../packages/contracts/src/index";
+import type { Target } from "./native";
+import { Icon } from "./icons";
+import { useTableController } from "./table-controller";
+import { QueryForm, RowForm, TableDialog, type EditFormState } from "./table-forms";
+import { TableGrid, type CellIndex } from "./table-grid";
+import { ConflictDialog, ReviewDialog, VerificationDialog } from "./table-review";
+import { actionNames, changeSummary, identityLabel, tableError, valueLabel } from "./table-values";
+import "./table-workspace.css";
+
+type Props = {
+  target: Target;
+  table: TableDataInfo;
+  initialQuery?: TableQuery;
+  active: boolean;
+  onFollow: (rowId: string, fk: number) => Promise<void>;
+  onBack?: () => void;
+  onReopen?: () => void;
+  onRisk: (dirty: boolean) => void;
+  onSessionState?: (state: string) => void;
+};
+type Panel = "filter" | "sort" | "row" | "delete" | "review" | "conflict" | "verify" | "inspect" | "foreign" | null;
+
+export function TableWorkspace(props: Props) {
+  return (
+    <TableDocument
+      key={props.target.sessionId + ":" + props.target.connectionRevision + ":" + props.table.tabId}
+      {...props}
+    />
+  );
+}
+
+function TableDocument({
+  target,
+  table,
+  initialQuery,
+  active,
+  onFollow,
+  onBack,
+  onReopen,
+  onRisk,
+  onSessionState,
+}: Props) {
+  const controller = useTableController(table, target, initialQuery);
+  const { draft, page, watch, review, problem, reading, working, pending, lost, conflict, locked } = controller;
+  const changes = draft?.changes ?? [];
+  const rowCount = page?.rows.length;
+  const pageSummary = reading
+    ? "Reading…"
+    : rowCount === undefined
+      ? "No page loaded"
+      : `${rowCount} ${rowCount === 1 ? "row" : "rows"} shown`;
+  const [panel, setPanel] = useState<Panel>(null),
+    [view, setView] = useState<"Data" | "Structure">("Data");
+  const [cell, setCell] = useState<CellIndex>({ row: 0, col: 0 }),
+    [form, setForm] = useState<EditFormState | null>(null);
+  const [foreign, setForeign] = useState<{ row: string; keys: TableForeignKeyInfo[] } | null>(null),
+    [following, setFollowing] = useState(false);
+  const [localNote, setLocalNote] = useState("");
+  const followGate = useRef(false),
+    restoreGrid = useRef(false),
+    root = useRef<HTMLElement>(null);
+  const gridPageFocus = useRef(false);
+  useEffect(() => {
+    setCell(old => (old.row === 0 ? old : { row: 0, col: old.col }));
+    if (gridPageFocus.current) {
+      gridPageFocus.current = false;
+      const frame = requestAnimationFrame(() =>
+        root.current?.querySelector<HTMLElement>('[role=gridcell][tabindex="0"]')?.focus({ preventScroll: true })
+      );
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [page]);
+  const selection = {
+    row: Math.min(cell.row, Math.max(0, (page?.rows.length ?? 1) - 1)),
+    col: Math.min(cell.col, Math.max(0, table.columns.length - 1)),
+  };
+  const row = page?.rows[selection.row],
+    column = table.columns[selection.col],
+    value = row?.values[selection.col];
+  const staged = changes.find(c => c.id === row?.rowId);
+  const receipt = watch?.receipt;
+  const busy = working || reading || following;
+  const readOnly = !!table.readOnlyReason || !table.keyColumns.length;
+  const canStage =
+    !!draft && !controller.draftRisk && !readOnly && !locked && !conflict && !busy && !controller.pageProblem;
+  const risk =
+    !controller.archived &&
+    (!!changes.length ||
+      controller.draftRisk ||
+      pending ||
+      lost ||
+      working ||
+      panel === "row" ||
+      panel === "delete" ||
+      panel === "review");
+  const sessionState = pending
+    ? watch?.missing
+      ? "Outcome unknown"
+      : "Applying"
+    : receipt?.state === "commit_unknown"
+      ? "Outcome unknown"
+      : lost || controller.availability === "closed"
+        ? "Session lost"
+        : controller.availability === "unconfirmed"
+          ? "Session status unknown"
+          : controller.availability === "checking"
+            ? "Checking session"
+            : reading
+              ? "Reading"
+              : "Idle";
+  const callbacks = useRef({ onRisk, onSessionState });
+  callbacks.current = { onRisk, onSessionState };
+  useEffect(() => {
+    callbacks.current.onRisk(risk);
+  }, [risk, table.tabId]);
+  useEffect(() => {
+    callbacks.current.onSessionState?.(sessionState);
+  }, [sessionState, table.tabId]);
+  useEffect(() => {
+    if (active && restoreGrid.current) {
+      restoreGrid.current = false;
+      const frame = requestAnimationFrame(() =>
+        root.current?.querySelector<HTMLElement>('[role=gridcell][tabindex="0"]')?.focus({ preventScroll: true })
+      );
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [active]);
+  function close() {
+    if (working) return;
+    if (panel === "review") controller.clearReview();
+    setPanel(null);
+    setForm(null);
+  }
+  function edit(existing?: TableStagedChange) {
+    if (!canStage || (!existing && !row?.hasEditIdentity)) return;
+    const d = existing ?? staged;
+    if (
+      d?.action === "delete" ||
+      ((d?.action ?? "update") === "update" && !table.canUpdate) ||
+      (d?.action === "insert" && !table.canInsert)
+    )
+      return;
+    setForm({
+      kind: d?.action === "insert" ? "insert" : "update",
+      id: d?.id ?? row!.rowId,
+      original: d ? d.original : (row?.values ?? null),
+      staged: d,
+    });
+    setPanel("row");
+  }
+  function insert() {
+    if (canStage && table.canInsert) {
+      setForm({ kind: "insert", id: crypto.randomUUID(), original: null });
+      setPanel("row");
+    }
+  }
+  function remove() {
+    if (canStage && table.canDelete && row?.hasEditIdentity && staged?.action !== "delete") setPanel("delete");
+  }
+  async function save(request: TableEditRequest) {
+    if (await controller.stage(request)) {
+      setPanel(null);
+      setForm(null);
+      setLocalNote("");
+    }
+  }
+  async function openReview() {
+    if (active && !busy && !locked && !conflict && !controller.pageProblem && (await controller.prepare()))
+      setPanel("review");
+  }
+  async function follow(rowId: string, id: number) {
+    if (followGate.current || locked || reading || controller.pageProblem) return;
+    followGate.current = true;
+    setFollowing(true);
+    setPanel(null);
+    setLocalNote("");
+    restoreGrid.current = true;
+    try {
+      await onFollow(rowId, id);
+    } catch (error) {
+      setLocalNote(tableError(error));
+      restoreGrid.current = false;
+    } finally {
+      followGate.current = false;
+      setFollowing(false);
+    }
+  }
+  function chooseForeign(rowId: string, keys: TableForeignKeyInfo[]) {
+    if (keys.length === 1) {
+      void follow(rowId, keys[0].id);
+      return;
+    }
+    setForeign({ row: rowId, keys });
+    setPanel("foreign");
+  }
+  const guarded = changes.find(d => d.id === receipt?.changeId);
+  const banner =
+    receipt?.state === "commit_unknown"
+      ? controller.archived
+        ? "Checked batch archived · Original commit outcome unknown"
+        : "Commit outcome unknown. Verify on a fresh session before considering any new change."
+      : pending
+        ? watch?.missing
+          ? "Apply acknowledgement unavailable. Check the original review’s receipt."
+          : "Applying the reviewed transaction…"
+        : conflict
+          ? "A change did not affect the expected row. PostgreSQL rolled back the group. Your edits remain staged."
+          : receipt?.state === "committed"
+            ? "Committed · " + receipt.affectedRows.join(" + ") + " affected rows"
+            : receipt?.state === "aborted"
+              ? "Transaction aborted. The Data session was retired."
+              : receipt?.state === "rolled_back"
+                ? "Changes rolled back. The drafts remain staged."
+                : receipt?.state === "rejected"
+                  ? "Changes rejected before completion."
+                  : null;
+  const query = controller.navigation.query,
+    sort = query.order[0],
+    sortCol = table.columns.find(c => c.number === (sort?.column ?? table.keyColumns[0]));
+  const orderText = sortCol
+    ? sortCol.name +
+      (sort?.descending ? " ↓" : " ↑") +
+      (query.order.length > 1 ? " +" + (query.order.length - 1) : "")
+    : "";
+  const notice = localNote || problem;
+  return (
+    <section
+      ref={root}
+      className="td-workspace"
+      aria-label={table.schema + "." + table.name + " Data workspace"}
+      onKeyDown={e => {
+        if (!panel && e.altKey && (e.code === "KeyR" || e.key.toLowerCase() === "r")) {
+          e.preventDefault();
+          void openReview();
+        }
+      }}
+    >
+      <div className="td-target">
+        <span className="td-env">{target.environment}</span>
+        <Icon name="database" />
+        <strong>{target.database}</strong>
+        <span>/</span>
+        <span>{table.schema}</span>
+        <span className="td-role">
+          <Icon name="session" />
+          {table.role}
+        </span>
+      </div>
+      <div className="td-heading">
+        <Icon name="table" />
+        <h2>{table.name}</h2>
+        <div
+          role="tablist"
+          aria-label="Table view"
+          onKeyDown={e => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+            e.preventDefault();
+            const next =
+              e.key === "Home" ? "Data" : e.key === "End" ? "Structure" : view === "Data" ? "Structure" : "Data";
+            setView(next);
+            e.currentTarget.querySelector<HTMLButtonElement>('[data-view="' + next + '"]')?.focus();
+          }}
+        >
+          {(["Data", "Structure"] as const).map(v => (
+            <button
+              role="tab"
+              aria-selected={view === v}
+              key={v}
+              data-view={v}
+              tabIndex={view === v ? 0 : -1}
+              onClick={() => setView(v)}
+            >
+              {v}
+            </button>
+          ))}
+        </div>
+        {onBack && (
+          <button className="td-back" onClick={onBack}>
+            Back to source table
+          </button>
+        )}
+      </div>
+      {view === "Structure" ? (
+        <div className="td-structure" role="tabpanel" aria-label="Structure">
+          <table>
+            <thead>
+              <tr>
+                <th>Column</th>
+                <th>PostgreSQL type</th>
+                <th>Properties</th>
+              </tr>
+            </thead>
+            <tbody>
+              {table.columns.map(c => (
+                <tr key={c.number}>
+                  <td>{c.name}</td>
+                  <td>{c.nativeType}</td>
+                  <td>
+                    {[
+                      table.keyColumns.includes(c.number) ? "Reliable key" : "",
+                      c.nullable ? "Nullable" : "Required",
+                      c.hasDefault ? "Database default" : "",
+                      c.generated ? "Generated" : "",
+                      c.identity ? "Identity" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <>
+          {readOnly && (
+            <div className="td-notice" role="status">
+              <Icon name="lock" />
+              <span>
+                <strong>Read-only</strong> · {table.readOnlyReason || "No reliable row identity."}
+              </span>
+            </div>
+          )}
+          {banner && (
+            <div className={"td-notice " + (receipt?.state === "committed" ? "td-info" : "td-warning")} role="status">
+              <Icon name={receipt?.state === "committed" ? "check" : "warning"} />
+              <div>
+                <strong>{banner}</strong>
+                {receipt?.message && <small>{receipt.message}</small>}
+                {receipt?.sqlstate && <small>SQLSTATE {receipt.sqlstate}</small>}
+              </div>
+              {pending && (
+                <button disabled={working} onClick={() => void controller.reconcile()}>
+                  Check apply status
+                </button>
+              )}
+              {conflict && guarded && !locked && (
+                <button onClick={() => setPanel("conflict")}>Resolve conflict</button>
+              )}
+              {receipt?.state === "commit_unknown" && !controller.archived && (
+                <button
+                  disabled={working}
+                  onClick={async () => {
+                    if (await controller.verify()) setPanel("verify");
+                  }}
+                >
+                  Verify on fresh session
+                </button>
+              )}
+            </div>
+          )}
+          {controller.journal.map(entry => (
+            <div className="td-notice" key={entry.id} role="status">
+              <Icon name="info" />
+              <div>
+                <strong>Activity recording pending</strong>
+                <small>
+                  {entry.state.replaceAll("_", " ")} · Review {entry.id}
+                </small>
+                {entry.message && <small>{entry.message}</small>}
+              </div>
+              <button disabled={entry.checking} onClick={() => void controller.checkJournal(entry.id)}>
+                {entry.checking ? "Checking activity…" : "Check activity status"}
+              </button>
+            </div>
+          ))}
+          {(controller.availability !== "available" || receipt?.state === "aborted" || controller.archived) && (
+            <div className="td-notice td-warning" role="status">
+              <Icon name="session" />
+              <div>
+                <strong>
+                  {controller.availability === "unconfirmed"
+                    ? "Data session status unconfirmed"
+                    : controller.availability === "checking"
+                      ? "Checking Data session…"
+                      : "Data session closed"}
+                </strong>
+                {!!changes.length && !controller.archived && <small>Staged changes remain in this tab.</small>}
+                {page && <small>Showing the last page received.</small>}
+              </div>
+              {controller.availability === "unconfirmed" && (
+                <button onClick={() => void controller.checkAvailability()}>Check session status</button>
+              )}
+              {onReopen && controller.availability !== "checking" && (
+                <button onClick={onReopen}>Reopen Data tab</button>
+              )}
+            </div>
+          )}
+          {notice && (
+            <div className="td-notice td-warning" role="status">
+              <Icon name="info" />
+              <span>{notice}</span>
+              {(!draft || controller.draftRisk) && (!locked || controller.localDiscard) && (
+                <button onClick={() => void controller.syncDraft()}>Reload draft</button>
+              )}
+              {controller.pageProblem && !locked && (
+                <button onClick={() => controller.first()}>Reload first page</button>
+              )}
+            </div>
+          )}
+          {controller.cancelNote && (
+            <p className="td-status" role="status">
+              {controller.cancelNote}
+            </p>
+          )}
+          <div className="td-toolbar">
+            <div>
+              <button aria-label="Filter" disabled={busy || locked} onClick={() => setPanel("filter")}>
+                <Icon name="sliders" />
+                Filter{query.filters.length ? " · " + query.filters.length : ""}
+              </button>
+              <button
+                aria-label="Sort"
+                disabled={busy || locked || !table.columns.some(c => c.comparable)}
+                onClick={() => setPanel("sort")}
+              >
+                <Icon name="format" />
+                Sort{orderText ? " · " + orderText : ""}
+              </button>
+              {(reading || pending) && (
+                <button disabled={controller.cancelling} onClick={() => void controller.cancel()}>
+                  <Icon name="stop" />
+                  Cancel
+                </button>
+              )}
+            </div>
+            <div>
+              <button disabled={!canStage || !table.canInsert} onClick={insert}>
+                <Icon name="plus" />
+                Insert row
+              </button>
+              <button
+                disabled={!canStage || !table.canUpdate || !row?.hasEditIdentity || staged?.action === "delete"}
+                onClick={() => edit()}
+              >
+                <Icon name="edit" />
+                Edit row
+              </button>
+              <button
+                disabled={!canStage || !table.canDelete || !row?.hasEditIdentity || staged?.action === "delete"}
+                onClick={remove}
+              >
+                <Icon name="stop" />
+                Delete row
+              </button>
+            </div>
+          </div>
+          <TableGrid
+            table={table}
+            page={page}
+            drafts={changes}
+            cell={selection}
+            onCell={setCell}
+            active={active}
+            editable={canStage}
+            follows={!locked && !busy && !controller.pageProblem}
+            onEdit={() => edit()}
+            onInspect={() => setPanel("inspect")}
+            onDelete={remove}
+            onInsert={insert}
+            onForeign={chooseForeign}
+            onPage={forward => {
+              if (busy || locked || (forward ? !page?.nextCursor : !controller.navigation.previous.length)) return;
+              gridPageFocus.current = true;
+              if (forward) controller.next();
+              else controller.previous();
+            }}
+          />
+          <div className="td-pager">
+            <span>
+              <Icon name={table.keyColumns.length ? "key" : "lock"} />
+              {table.keyColumns.length
+                ? "Reliable key · " +
+                  table.keyColumns.map(n => table.columns.find(c => c.number === n)?.name).join(", ")
+                : "Unordered sample"}
+            </span>
+            <span className="td-cursor">
+              {table.keyColumns.length
+                ? "Keyset pagination"
+                : page?.hasMore
+                  ? "Additional rows have no stable cursor"
+                  : "No stable cursor"}
+            </span>
+            <div>
+              <button disabled={!value} onClick={() => setPanel("inspect")}>
+                Inspect value
+              </button>
+              <span role="status" aria-label={pageSummary}>
+                {pageSummary}
+              </span>
+              <button
+                disabled={busy || locked || !controller.navigation.previous.length}
+                aria-label="Previous page"
+                onClick={controller.previous}
+              >
+                ‹
+              </button>
+              <button disabled={busy || locked || !page?.nextCursor} aria-label="Next page" onClick={controller.next}>
+                ›
+              </button>
+            </div>
+          </div>
+          {(!readOnly || !!changes.length) && (
+            <section className="td-staged" aria-label="Staged changes">
+              <header>
+                <h3>Staged changes</h3>
+                <span className="td-count">{controller.archived ? 0 : changes.length}</span>
+                <button
+                  className="td-primary"
+                  disabled={!canStage || !changes.length}
+                  aria-keyshortcuts="Alt+R"
+                  onClick={() => void openReview()}
+                >
+                  Review changes <Icon name="chevron" />
+                </button>
+              </header>
+              {controller.archived || !changes.length ? (
+                <p className="td-empty">No staged changes.</p>
+              ) : (
+                changes.map(d => (
+                  <div className="td-draft" key={d.id}>
+                    <strong>{actionNames[d.action]}</strong>
+                    <span>{identityLabel(table, d.original, d.fields)}</span>
+                    <span>{changeSummary(table, d)}</span>
+                    <div>
+                      {d.action !== "delete" && (
+                        <button
+                          disabled={!canStage}
+                          aria-label={"Edit staged " + d.action + " " + identityLabel(table, d.original, d.fields)}
+                          onClick={() => edit(d)}
+                        >
+                          Edit
+                        </button>
+                      )}
+                      <button
+                        disabled={
+                          busy || controller.draftRisk || (controller.localDiscard ? false : locked || !!conflict)
+                        }
+                        aria-label={"Discard staged " + d.action + " " + identityLabel(table, d.original, d.fields)}
+                        onClick={() => void controller.discard(d.id)}
+                      >
+                        Discard
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </section>
+          )}
+        </>
+      )}
+      {active && (panel === "filter" || panel === "sort") && (
+        <QueryForm
+          mode={panel}
+          table={table}
+          query={query}
+          close={close}
+          submit={q => {
+            setPanel(null);
+            controller.first(q);
+          }}
+        />
+      )}
+      {active && panel === "row" && form && (
+        <RowForm table={table} form={form} busy={working} problem={problem} save={save} close={close} />
+      )}
+      {active && panel === "delete" && row && (
+        <TableDialog
+          compact
+          title="Stage row deletion?"
+          subtitle={table.schema + "." + table.name + " · " + identityLabel(table, row.values)}
+          close={close}
+          footer={
+            <>
+              <button disabled={working} onClick={close}>
+                Cancel
+              </button>
+              <button
+                disabled={working}
+                onClick={() => void save({ kind: "delete", rowId: staged?.id ?? row.rowId })}
+              >
+                Stage deletion
+              </button>
+            </>
+          }
+        >
+          <p>The row stays in PostgreSQL until you review and apply the staged group.</p>
+          {problem && <p role="alert">{problem}</p>}
+        </TableDialog>
+      )}
+      {active && panel === "review" && review && draft && !locked && !controller.draftRisk && (
+        <ReviewDialog
+          target={target}
+          table={table}
+          draft={draft}
+          review={review}
+          close={close}
+          apply={() => {
+            setPanel(null);
+            void controller.apply();
+          }}
+        />
+      )}
+      {active && panel === "conflict" && receipt && guarded && (
+        <ConflictDialog
+          target={target}
+          table={table}
+          change={guarded}
+          receipt={receipt}
+          busy={working}
+          problem={problem}
+          close={close}
+          rebase={async () => {
+            if (await controller.rebase()) {
+              setPanel(null);
+              setLocalNote("Draft rebased. Review again before applying.");
+            }
+          }}
+          discard={async () => {
+            if (await controller.discard(guarded.id)) {
+              setPanel(null);
+              setLocalNote("Conflicting draft discarded.");
+            }
+          }}
+        />
+      )}
+      {active && panel === "verify" && controller.verification && (
+        <VerificationDialog
+          table={table}
+          target={target}
+          verification={controller.verification}
+          changes={changes}
+          close={close}
+          archive={() => {
+            controller.archive();
+            setPanel(null);
+          }}
+        />
+      )}
+      {active && panel === "inspect" && value && column && (
+        <TableDialog
+          compact
+          title="Inspect value"
+          subtitle={column.name + " · " + column.nativeType}
+          close={close}
+          footer={<button onClick={close}>Close</button>}
+        >
+          <pre tabIndex={0} aria-label="Exact value" className="td-code">
+            {valueLabel(value, true)}
+          </pre>
+          {(value.kind === "bytes" || value.kind === "native_binary") && (
+            <p>{value.value.length} bytes · hexadecimal</p>
+          )}
+        </TableDialog>
+      )}
+      {active && panel === "foreign" && foreign && (
+        <TableDialog
+          compact
+          title="Choose relationship"
+          subtitle={table.schema + "." + table.name}
+          close={close}
+          footer={<button onClick={close}>Cancel</button>}
+        >
+          {foreign.keys.map(f => (
+            <button className="td-fk-option" key={f.id} onClick={() => void follow(foreign.row, f.id)}>
+              {f.name} → {f.targetSchema}.{f.targetTable}
+            </button>
+          ))}
+        </TableDialog>
+      )}
+    </section>
+  );
+}

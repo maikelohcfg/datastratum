@@ -5,6 +5,7 @@
 //! A dropped operation with an in-flight request retires the physical session.
 
 mod page;
+pub mod table;
 mod transport;
 mod value;
 
@@ -59,6 +60,8 @@ pub enum Error {
     InvalidLimits,
     #[error("the number of supplied parameters does not match the prepared statement")]
     ParameterCount,
+    #[error("the prepared PostgreSQL result no longer describes the reviewed relation")]
+    ResultShapeChanged,
     #[error("a bound parameter does not match its PostgreSQL type")]
     ParameterType,
     #[error("the deadline elapsed before PostgreSQL confirmed the statement outcome")]
@@ -304,6 +307,7 @@ impl Session {
             session: self,
             cancel,
             retire_on_drop: false,
+            expected_relation: None,
         })
     }
 
@@ -491,9 +495,17 @@ pub struct Operation<'s> {
     session: &'s mut Session,
     cancel: Cancellation,
     retire_on_drop: bool,
+    expected_relation: Option<(u32, usize, u32)>,
 }
 
 impl Operation<'_> {
+    /// A direct range-table column authenticates the prepared origin. A
+    /// constant NULL of its composite type makes a substituted relation an
+    /// incompatible result type if PostgreSQL reparses the prepared statement.
+    pub(crate) fn expect_relation(mut self, oid: u32, marker: usize, row_type: u32) -> Self {
+        self.expected_relation = Some((oid, marker, row_type));
+        self
+    }
     pub fn cancellation(&self) -> Cancellation {
         self.cancel.clone()
     }
@@ -585,6 +597,12 @@ impl Operation<'_> {
             }
         };
         self.retire_on_drop = false;
+        if let Some((oid, marker, row_type)) = self.expected_relation
+            && (statement.columns().first().and_then(|c| c.table_oid()) != Some(oid)
+                || statement.columns().get(marker).map(|c| c.type_().oid()) != Some(row_type))
+        {
+            return Err(Error::ResultShapeChanged);
+        }
         if statement.params().len() != params.len() {
             return Err(Error::ParameterCount);
         }

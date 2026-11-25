@@ -12,7 +12,12 @@ use uuid::Uuid;
 pub struct SessionLease {
     id: Uuid,
     directory: PathBuf,
-    file: Mutex<Option<File>>,
+    state: Mutex<LeaseState>,
+}
+
+pub(super) struct LeaseState {
+    file: Option<File>,
+    closing: bool,
 }
 
 impl SessionLease {
@@ -20,15 +25,15 @@ impl SessionLease {
         self.id
     }
 
-    pub(super) fn live(&self, directory: &Path) -> Result<MutexGuard<'_, Option<File>>, Error> {
+    pub(super) fn live(&self, directory: &Path) -> Result<MutexGuard<'_, LeaseState>, Error> {
         if self.directory != directory {
             return Err(Error::Conflict);
         }
-        let file = self.file.lock().map_err(|_| Error::Conflict)?;
-        if file.is_none() {
+        let state = self.state.lock().map_err(|_| Error::Conflict)?;
+        if state.closing {
             return Err(Error::Conflict);
         }
-        Ok(file)
+        Ok(state)
     }
 }
 
@@ -105,7 +110,10 @@ impl Journal {
         Ok(SessionLease {
             id,
             directory: self.sessions.clone(),
-            file: Mutex::new(Some(file)),
+            state: Mutex::new(LeaseState {
+                file: Some(file),
+                closing: false,
+            }),
         })
     }
 
@@ -113,11 +121,23 @@ impl Journal {
     /// start a new operation under this lease after it is retired.
     pub fn end_session(&mut self, lease: &SessionLease) -> Result<(), Error> {
         let _guard = directory_lock(&self.sessions)?;
-        let connection_lock = lease.live(&self.sessions)?.take();
-        self.reconcile_closed_session(lease.id)?;
-        drop(connection_lock);
-        fs::remove_file(self.sessions.join(lease.id.to_string()))?;
-        Ok(())
+        if lease.directory != self.sessions {
+            return Err(Error::Conflict);
+        }
+        let mut state = lease.state.lock().map_err(|_| Error::Conflict)?;
+        state.closing = true;
+        let had_lock = state.file.is_some();
+        if had_lock {
+            // Keep the lease locked when SQLite fails so the owner can retry the
+            // observed outcome before another journal recovers abandoned operations.
+            self.reconcile_closed_session(lease.id)?;
+            state.file.take();
+        }
+        match fs::remove_file(self.sessions.join(lease.id.to_string())) {
+            Ok(()) => Ok(()),
+            Err(error) if !had_lock && error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub(super) fn recover_abandoned(&mut self) -> Result<(), Error> {
