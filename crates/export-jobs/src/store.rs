@@ -112,13 +112,14 @@ impl Store {
         }
         tx.commit().map_err(|_| STORE)?;
         let leases = root.join("export-workers");
-        let mut directories = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let created = {
             use std::os::unix::fs::DirBuilderExt;
-            directories.mode(0o700);
-        }
-        if let Err(e) = directories.create(&leases)
+            fs::DirBuilder::new().mode(0o700).create(&leases)
+        };
+        #[cfg(windows)]
+        let created = fs::create_dir(&leases);
+        if let Err(e) = created
             && e.kind() != io::ErrorKind::AlreadyExists
         {
             return Err(STORE.into());
