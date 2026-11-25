@@ -49,6 +49,93 @@ async fn run(editor: &Editor, sql: String) -> Vec<Row> {
 
 #[tokio::test]
 #[ignore = "requires the restricted DataStratum PostgreSQL fixture reader"]
+async fn provisional_editor_release_replays_a_confirmed_close_with_its_cleanup_warning() {
+    let directory = tempfile::tempdir().unwrap();
+    let host = Workbench::new(Some((
+        ConnectionMode::LoopbackFixture,
+        directory.path().into(),
+    )));
+    let WorkbenchContext::Connected { target } = host.context(false).await.unwrap() else {
+        panic!("expected the PostgreSQL fixture");
+    };
+    let catalog = Uuid::parse_str(&target.session_id).unwrap();
+    let table = host
+        .open_table(catalog, Uuid::new_v4(), "public", "orders")
+        .await
+        .unwrap();
+    let tab = Uuid::parse_str(&table.tab_id).unwrap();
+    let metadata = host
+        .table(catalog, tab)
+        .await
+        .unwrap()
+        .builder_metadata(None, false)
+        .await
+        .unwrap();
+    let descriptor = Uuid::parse_str(&metadata.catalog_id).unwrap();
+    let query = BuilderQuery {
+        join: None,
+        projections: vec![BuilderProjection {
+            field: Some(field(&metadata.source, BuilderSide::Source, "id")),
+            aggregate: BuilderAggregate::Field,
+            alias: None,
+        }],
+        filters: vec![],
+        order: vec![],
+        grouped: false,
+        limit: 1,
+    };
+    let request = Uuid::new_v4();
+    let opened = host
+        .open_builder_editor(catalog, request, tab, descriptor, query.clone())
+        .await
+        .unwrap();
+    let editor = Uuid::parse_str(&opened.editor.editor_id).unwrap();
+    assert_eq!(host.editor_adopted(catalog, editor), Some(false));
+
+    // Fail only the local fixture journal's end-session checkpoint. Closing
+    // the physical editor still removes its handle and releases its native slot.
+    let gate = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(
+            directory
+                .path()
+                .join("activity.sqlite.sessions")
+                .join("registry.lock"),
+        )
+        .unwrap();
+    gate.try_lock().unwrap();
+    let warning = host
+        .release_builder_editor(catalog, request)
+        .await
+        .unwrap()
+        .expect("a confirmed close must retain the audit warning");
+    drop(gate);
+
+    assert!(!warning.is_empty());
+    assert!(host.attached_editor(catalog, editor).is_err());
+    assert_eq!(
+        host.release_builder_editor(catalog, request).await.unwrap(),
+        Some(warning)
+    );
+    assert!(
+        host.adopt_builder_editor(catalog, request, editor)
+            .await
+            .is_err()
+    );
+    assert!(
+        host.open_builder_editor(catalog, request, tab, descriptor, query)
+            .await
+            .is_err()
+    );
+    host.close_table(catalog, tab).await.unwrap();
+    host.disconnect(Uuid::parse_str(&target.connection_id).unwrap(), catalog)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the restricted DataStratum PostgreSQL fixture reader"]
 async fn handoff_verifies_the_destination_and_only_explicit_editor_run_executes_sql() {
     let state = tempfile::tempdir().unwrap();
     let host = Workbench::new(Some((ConnectionMode::LoopbackFixture, state.path().into())));
@@ -62,7 +149,7 @@ async fn handoff_verifies_the_destination_and_only_explicit_editor_run_executes_
         .unwrap();
     let tab_id = Uuid::parse_str(&source.tab_id).unwrap();
     let tab = host.table(catalog, tab_id).await.unwrap();
-    let initial = tab.builder_metadata(None).await.unwrap();
+    let initial = tab.builder_metadata(None, false).await.unwrap();
     assert!(initial.target.is_none());
     let fk = initial
         .relationships
@@ -72,7 +159,7 @@ async fn handoff_verifies_the_destination_and_only_explicit_editor_run_executes_
     assert_eq!(fk.columns.len(), 1);
     assert_eq!(fk.columns[0].source_name, "customer_id");
     assert_eq!(fk.columns[0].target_name, "id");
-    let joined = tab.builder_metadata(Some(fk.id)).await.unwrap();
+    let joined = tab.builder_metadata(Some(fk.id), false).await.unwrap();
     assert_eq!(joined.connection_id, target.connection_id);
     assert_eq!(joined.connection_revision, target.connection_revision);
     assert_eq!(joined.database, "datastratum_fixture");
@@ -260,7 +347,7 @@ async fn handoff_verifies_the_destination_and_only_explicit_editor_run_executes_
     assert_eq!(sql_ops(), 0);
 
     for _ in 0..4 {
-        tab.builder_metadata(None).await.unwrap();
+        tab.builder_metadata(None, true).await.unwrap();
     }
     assert!(tab.builder_preview(joined_id, query.clone()).await.is_err());
     host.close_table(catalog, tab_id).await.unwrap();

@@ -18,7 +18,23 @@ struct Record {
 
 enum State {
     Open { stamp: Stamp, editor: Uuid },
+    Releasing { editor: Uuid },
     Released(Option<String>),
+}
+
+impl Record {
+    fn finish_release(
+        &mut self,
+        observed: Result<(), EditorCloseError>,
+    ) -> Result<Option<String>, String> {
+        let notice = match observed {
+            Ok(()) => None,
+            Err(EditorCloseError::Released { message }) => Some(message),
+            Err(EditorCloseError::Unconfirmed { message }) => return Err(message),
+        };
+        self.state = State::Released(notice.clone());
+        Ok(notice)
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -49,12 +65,14 @@ impl Workbench {
             .iter()
             .find(|r| r.catalog == catalog && r.request == request)
         {
-            let State::Open {
-                stamp: original,
-                editor,
-            } = &record.state
-            else {
-                return Err("This SQL draft request was released. Open a new draft.".into());
+            let (original, editor) = match &record.state {
+                State::Open { stamp, editor } => (stamp, editor),
+                State::Releasing { .. } => {
+                    return Err("This SQL draft request is being released.".into());
+                }
+                State::Released(_) => {
+                    return Err("This SQL draft request was released. Open a new draft.".into());
+                }
             };
             if original != &stamp {
                 return Err(
@@ -105,7 +123,11 @@ impl Workbench {
         self.adopt_editor(catalog, editor).await
     }
 
-    pub async fn release_builder_editor(&self, catalog: Uuid, request: Uuid) -> Result<(), String> {
+    pub async fn release_builder_editor(
+        &self,
+        catalog: Uuid,
+        request: Uuid,
+    ) -> Result<Option<String>, String> {
         let mut records = self.builder_handoffs.0.lock().await;
         let Some(record) = records
             .iter_mut()
@@ -120,36 +142,56 @@ impl Workbench {
                     state: State::Released(None),
                 },
             );
-            return Ok(());
+            return Ok(None);
         };
         let editor = match &record.state {
-            State::Released(notice) => return notice.clone().map_or(Ok(()), Err),
-            State::Open { editor, .. } => *editor,
+            State::Released(notice) => return Ok(notice.clone()),
+            State::Open { editor, .. } | State::Releasing { editor } => *editor,
         };
-        let result = match self.editor_adopted(catalog, editor) {
-            Some(true) => return Ok(()),
-            None => Ok(()),
-            Some(false) => self
-                .close_editor(catalog, editor)
-                .await
-                .map_err(|e| match e {
-                    EditorCloseError::Released { message }
-                    | EditorCloseError::Unconfirmed { message } => message,
-                }),
-        };
-        record.state = State::Released(result.as_ref().err().cloned());
-        result
+        match self.editor_adopted(catalog, editor) {
+            Some(true) => Ok(None),
+            None => record.finish_release(Ok(())),
+            Some(false) => {
+                // Preserve release intent if the caller disappears or native
+                // close cannot confirm its outcome. A late open cannot adopt it.
+                record.state = State::Releasing { editor };
+                record.finish_release(self.close_editor(catalog, editor).await)
+            }
+        }
     }
 
     fn remember_builder(&self, records: &mut VecDeque<Record>, record: Record) {
         if records.len() >= 256
             && let Some(index) = records.iter().position(|r| match r.state {
                 State::Released(_) => true,
+                State::Releasing { .. } => false,
                 State::Open { editor, .. } => self.attached_editor(r.catalog, editor).is_err(),
             })
         {
             records.remove(index);
         }
         records.push_back(record);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unconfirmed_close_retains_the_exact_editor_until_release_is_observed() {
+        let editor = Uuid::new_v4();
+        let mut record = Record {
+            catalog: Uuid::new_v4(),
+            request: Uuid::new_v4(),
+            state: State::Releasing { editor },
+        };
+        let error = EditorCloseError::Unconfirmed {
+            message: "No close acknowledgement.".into(),
+        };
+        assert!(record.finish_release(Err(error)).is_err());
+        assert!(matches!(record.state, State::Releasing { editor: id } if id == editor));
+        assert_eq!(record.finish_release(Ok(())).unwrap(), None);
+        assert!(matches!(record.state, State::Released(None)));
     }
 }

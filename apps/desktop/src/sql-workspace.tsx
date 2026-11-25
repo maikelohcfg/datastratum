@@ -14,15 +14,15 @@ type Review = { draft: Draft; ranges: EditorRange[]; error: string };
 const mod = /Mac|iPhone|iPad/i.test(navigator.platform) ? "⌘" : "Ctrl";
 const maxSourceBytes = 512 * 1024;
 
-export default function SqlWorkspace({ initial, target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, update, verify }: {
-  initial: EditorSnapshot; target: Target; available: boolean; checkConnection: () => void; name: string; visible: boolean; catalog: CatalogRead | null; layout: OutputLayout;
+export default function SqlWorkspace({ initial, initialSql = "", target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, update, verify }: {
+  initial: EditorSnapshot; initialSql?: string; target: Target; available: boolean; checkConnection: () => void; name: string; visible: boolean; catalog: CatalogRead | null; layout: OutputLayout;
   update: (id: string, status: DocStatus) => void; verify: () => void; closing?: "pending" | "unconfirmed"; checkClosure: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const control = useRef<ReturnType<typeof createEditor> | null>(null);
   const latestCatalog = useRef(catalog);
   latestCatalog.current = catalog;
-  const [draft, setDraft] = useState(blankDraft);
+  const [draft, setDraft] = useState(() => ({ ...blankDraft, source: initialSql }));
   const [review, setReview] = useState<Review | null>(null);
   const [menu, setMenu] = useState<"run" | "transaction" | null>(null);
   const actions = useRef<HTMLDivElement>(null);
@@ -46,7 +46,7 @@ export default function SqlWorkspace({ initial, target, available, checkConnecti
 
   useLayoutEffect(() => {
     if (!host.current) return;
-    const editor = createEditor(host.current, name, id, () => latestCatalog.current, setFormatNote, () => {
+    const editor = createEditor(host.current, name, id, initialSql, () => latestCatalog.current, setFormatNote, () => {
       if (control.current) setDraft(readDraft(control.current.view));
     });
     control.current = editor;
@@ -60,7 +60,7 @@ export default function SqlWorkspace({ initial, target, available, checkConnecti
     });
     setDraft(readDraft(editor.view));
     return () => { control.current = null; formatJob.current?.abort(); history.dispose(); editor.dispose(); };
-  }, [id, name]);
+  }, [id, name, initialSql]);
   useEffect(() => {
     if (!visible) { setMenu(null); return; }
     const frame = requestAnimationFrame(() => { control.current?.view.layout(); control.current?.view.focus(); });

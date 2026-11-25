@@ -17,6 +17,8 @@ After connecting, choose **New SQL**. **Run statement** executes the query under
 
 Select a table in **Explorer** to open its Data tab. You can filter, sort, follow foreign keys and inspect exact values. On a writable table with a reliable key, stage changes and choose **Review changes** to inspect the SQL and parameters before applying the transaction. [Using Table Data](apps/desktop/README.md#use-table-data) · [Table Data verification](docs/verification/table-data.md)
 
+Choose **Query builder** in a PostgreSQL Data tab to compose a SELECT from the fields and relationships your login can see. **Open in SQL editor** makes an editable copy. Choose **Run statement** or **Run all** when you are ready to execute it. [Using the query builder](apps/desktop/README.md#build-a-postgresql-query)
+
 Choose **Data → Export…** to write PostgreSQL rows to **CSV**, **JSON**, or **Parquet**. Select the entire table or its current filters, choose a local file in Save As, and continue browsing while the job runs. **Activity** shows progress, cancellations and interrupted exports. [Exporting a table](apps/desktop/README.md#export-a-table) · [Export verification](docs/verification/export-jobs.md)
 
 **Open native entry** opens a protected password field for the displayed database target. The saved-profile workflow has been exercised in the Debian package with a session-only credential through connection, disconnect and restart. The native launcher also accepts PostgreSQL authentication settings through its process environment with `--connect-env`. [Desktop instructions](apps/desktop/README.md) · [Platform verification](docs/verification/m0.md)

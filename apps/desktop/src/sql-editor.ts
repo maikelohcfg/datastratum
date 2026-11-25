@@ -37,8 +37,8 @@ export function isSameDraft(a: Draft, b: Draft) {
   return a.version === b.version && a.from === b.from && a.to === b.to && a.caret === b.caret;
 }
 
-export function createEditor(host: HTMLElement, name: string, id: string, catalog: () => CatalogRead | null, inform: (note: string) => void, changed: () => void) {
-  const model = monaco.editor.createModel("", "sql", monaco.Uri.from({ scheme: "inmemory", path: `/${id}/${name}` }));
+export function createEditor(host: HTMLElement, name: string, id: string, initialSql: string, catalog: () => CatalogRead | null, inform: (note: string) => void, changed: () => void) {
+  const model = monaco.editor.createModel(initialSql, "sql", monaco.Uri.from({ scheme: "inmemory", path: `/${id}/${name}` }));
   const view = monaco.editor.create(host, {
     model, theme: "datastratum", ariaLabel: `SQL editor ${name}`, automaticLayout: true, minimap: { enabled: false },
     fontFamily: '"IBM Plex Mono", SFMono-Regular, Menlo, Consolas, monospace', fontSize: 14, lineHeight: 24,

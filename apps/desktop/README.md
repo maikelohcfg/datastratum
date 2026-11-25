@@ -56,6 +56,16 @@ Select a table or view in **Explorer**. **Data** shows the columns visible to th
 
 [Approved Table Data concept](../../docs/design/table-data-v1/review.md) · [Local verification](../../docs/verification/table-data.md)
 
+## Build a PostgreSQL query
+
+1. Open a table or view in **Explorer** and choose **Query builder** on its Data tab. The draft starts with the first visible field and a limit of 100 rows.
+2. Choose **Add join** to follow an outgoing foreign key. An **INNER** join keeps matching rows. A **LEFT** join also keeps source rows with no related match. Composite keys use all the column pairs shown.
+3. Use **Add column** to select fields or aggregates and give them output names. The arrows change their order. **Add filter** combines typed conditions with AND. Choose **IS NULL** to match a database null or enter an empty value to match empty text.
+4. **Edit options** controls grouping, sort direction, NULL placement and the row limit (1–1,000). An aggregate groups by the other selected plain fields. The preview shows the generated SQL and the PostgreSQL type of each output. If access changes, choose **Reload available fields** to refresh the catalog for the current login.
+5. Choose **Open in SQL editor** to make an editable copy on its own connection to the same target. Use the ordinary SQL workspace to format the query and run a statement, a selection or the whole tab. You can return to the builder and make another copy. Each SQL tab keeps its own edits, results and transaction when you close the builder.
+
+[Approved visual concept](../../docs/design/query-builder-v1/review.md) · [Query builder verification](../../docs/verification/query-builder.md)
+
 ## Export a table
 
 Open a PostgreSQL table or view and choose **Export…** on its Data toolbar. Select a format and choose **Entire table** or **Rows matching current filters**. **Choose destination…** opens the system Save As dialog. Changing the format requires choosing its destination again. **Start export** reads all matching committed rows visible to the connected role. The export keeps the selected filters and order while you edit, page, or close the Data tab.

@@ -43,6 +43,29 @@ pub struct BuilderCatalog {
 }
 
 impl Table {
+    /// Explicit Reload may pick up current column grants and field metadata
+    /// on the original Data session. It cannot bind the draft to a replacement
+    /// relation, another role, or a rewritten view with the same name.
+    pub async fn reload_builder_source(&self, session: &mut Session) -> Result<Table, TableError> {
+        if !self.belongs_to(session) {
+            return Err(TableError::WrongSession);
+        }
+        let current = Table::describe(session, &self.schema, &self.name).await?;
+        if current.database_oid != self.database_oid
+            || current.database_name != self.database_name
+            || current.role_oid != self.role_oid
+            || current.role != self.role
+            || current.oid != self.oid
+            || current.row_type_oid != self.row_type_oid
+            || current.kind != self.kind
+            || current.file_node != self.file_node
+            || current.view_definition_digest != self.view_definition_digest
+        {
+            return Err(TableError::Changed);
+        }
+        Ok(current)
+    }
+
     /// A fresh session must come from the same application connection and
     /// revision. PostgreSQL then proves its role, database and relation shape.
     pub async fn builder_catalog(

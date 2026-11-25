@@ -106,7 +106,7 @@ Start these experiments at M0 and finish each before the dependent design is set
 
 The PostgreSQL Data tab supports browsing, staged edits, conflict review, fresh-session verification and background export to CSV, JSON and Parquet. The export uses a dedicated read-only snapshot with backpressure. M4 still owns import and cross-engine transfer. [Approved export concept](design/export-jobs-v2/review.md) · [Table Data verification](verification/table-data.md) · [Export verification](verification/export-jobs.md)
 
-The basic PostgreSQL query builder has native catalog, preview and SQL-editor handoff services. Its desktop visual concept is in maintainer review. [Interactive revision 1](design/query-builder-v1/index.html) · [Native verification](verification/query-builder.md)
+The approved PostgreSQL query builder opens from Table Data. It supports a declared relationship, typed filters, grouped aggregates, output-based sorting and a row limit. Each handoff opens an independent, editable SQL tab. The user controls execution through the ordinary SQL workspace. [Approved revision 1](design/query-builder-v1/review.md) · [Desktop guide](../apps/desktop/README.md#build-a-postgresql-query) · [Verification](verification/query-builder.md)
 
 ### M3 · Database families and conformance
 

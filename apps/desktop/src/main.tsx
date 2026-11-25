@@ -56,7 +56,7 @@ function Desktop() {
     {sheet && <ConnectionSheet profileId={sheet.id} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
       reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} />}
     {disconnectReview && <CloseReview title="Disconnect this session?" action="Disconnect"
-      body="Disconnecting closes this target’s SQL and Data tabs and discards their drafts, staged changes and results. PostgreSQL rolls back open transactions when those sessions end."
+      body="Disconnecting closes this target’s SQL tabs, Data tabs and query builders, and discards their drafts, staged changes and results. PostgreSQL rolls back open transactions when those sessions end."
       dismiss={() => finishDisconnect(false)} apply={() => finishDisconnect(true)} />}
   </>;
 }

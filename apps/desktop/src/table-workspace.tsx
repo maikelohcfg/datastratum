@@ -25,6 +25,7 @@ type Props = {
   onBack?: () => void;
   onReopen?: () => void;
   onExport: (source: ExportSource) => void;
+  onBuilder: () => void;
   onRisk: (dirty: boolean) => void;
   onSessionState?: (state: string) => void;
 };
@@ -48,6 +49,7 @@ function TableDocument({
   onBack,
   onReopen,
   onExport,
+  onBuilder,
   onRisk,
   onSessionState,
 }: Props) {
@@ -453,6 +455,9 @@ function TableDocument({
               >
                 <Icon name="stop" />
                 Delete row
+              </button>
+              <button id={"table-builder-"+table.tabId} disabled={!active || busy || locked} onClick={onBuilder}>
+                <Icon name="schema" />Query builder
               </button>
               <button id={"table-export-"+table.tabId} className="td-export" aria-label="Export…" disabled={!active || busy || locked || controller.pageProblem || !page}
                 onClick={() => onExport({ target, table, query:structuredClone(query) })}><Icon name="export"/>Export…</button>

@@ -11,14 +11,25 @@ impl TableTab {
     pub async fn builder_metadata(
         self: &Arc<Self>,
         foreign_key: Option<u32>,
+        refresh: bool,
     ) -> Result<BuilderMetadata, TableDataError> {
         let active = Active::begin(&self.progress, Uuid::new_v4())?;
         let tab = self.clone();
         tokio::spawn(async move {
             let mut inner = tab.inner.lock().await;
+            let source = inner
+                .builder_catalogs
+                .back()
+                .map_or(&tab.table, |(_, catalog)| catalog.source())
+                .clone();
             let catalog = tab
                 .read_builder_catalog(&mut inner, active, None, async |session| {
-                    tab.table.builder_catalog(session, foreign_key).await
+                    let source = if refresh {
+                        tab.table.reload_builder_source(session).await?
+                    } else {
+                        source
+                    };
+                    source.builder_catalog(session, foreign_key).await
                 })
                 .await?;
             let id = Uuid::new_v4();

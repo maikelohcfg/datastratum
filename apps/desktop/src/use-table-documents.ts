@@ -14,7 +14,12 @@ export type TableDocument = ObjectSummary & {
   error?: string;
   dirty: boolean;
   status: string;
+  builderOpen?: boolean;
+  builderDirty?: boolean;
+  closing?: boolean;
 };
+
+export const builderKey = (documentKey: string) => "builder-" + documentKey;
 
 export function useTableDocuments(
   target: Target | null,
@@ -137,12 +142,13 @@ export function useTableDocuments(
     const docs = current.current,
       doc = docs.find(d => d.key === key);
     if (!doc || closing.current.has(key)) return;
-    if (doc.dirty && !approved) {
+    if ((doc.dirty || doc.builderDirty) && !approved) {
       setConfirm(key);
       return;
     }
     setConfirm(null);
     closing.current.add(key);
+    update(tabs => tabs.map(tab => tab.key === key ? { ...tab, closing: true } : tab));
     try {
       for (const [intent, pending] of following.current) {
         if (pending.key === doc.key) {
@@ -159,7 +165,7 @@ export function useTableDocuments(
         index = latest.findIndex(d => d.key === key);
       const rest = latest.filter(d => d.key !== key);
       update(() => rest);
-      if (active.current === key) {
+      if (active.current === key || active.current === builderKey(key)) {
         const next = rest.find(d => d.key === doc.source) ?? rest[Math.min(index, rest.length - 1)];
         select(next?.key ?? null);
         requestAnimationFrame(() =>
@@ -167,18 +173,32 @@ export function useTableDocuments(
         );
       }
     } catch (e) {
-      if (mounted.current)
+      if (mounted.current) {
+        update(tabs => tabs.map(tab => tab.key === key ? { ...tab, closing: false } : tab));
         setMessage(nativeMessage(e, "Close was not confirmed. Close the same Data tab again to check its release."));
+      }
     } finally {
       closing.current.delete(key);
     }
   }
   const report = useCallback(
-    (key: string, field: "dirty" | "status", value: boolean | string) => {
+    (key: string, field: "dirty" | "builderDirty" | "status", value: boolean | string) => {
       if (current.current.some(d => d.key === key && d[field] !== value))
         update(docs => docs.map(d => (d.key === key ? { ...d, [field]: value } : d)));
     },
     [update]
   );
-  return { documents, inspect, follow, close, confirm, setConfirm, message, setMessage, report, load };
+  function setBuilder(key: string, open: boolean) {
+    const doc = current.current.find(d => d.key === key);
+    if (!doc?.table || doc.closing) return;
+    if (doc.builderOpen !== open) {
+      update(tabs => tabs.map(tab => tab.key === key ? { ...tab, builderOpen: open, builderDirty: false } : tab));
+    }
+  }
+  function ownsBuilder(doc: TableDocument) {
+    return mounted.current && generation.current === doc.target.sessionId && current.current.some(
+      tab => tab.key === doc.key && tab.table?.tabId === doc.table?.tabId && tab.builderOpen && !tab.closing
+    );
+  }
+  return { documents, inspect, follow, close, confirm, setConfirm, message, setMessage, report, load, setBuilder, ownsBuilder };
 }

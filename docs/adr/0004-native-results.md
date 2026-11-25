@@ -32,6 +32,8 @@ The renderer describes fields by their source or joined relation and PostgreSQL 
 
 A Data tab retains its four latest catalog captures under opaque IDs. Preview checks that the source, selected target and their effective privileges still match. Handoff repeats the check on the physical connection that will own the new SQL tab. A successful handoff leaves that editor idle. Its first execution follows the user's regular Run action, and the draft can outlive the Data tab.
 
+An explicit metadata reload describes the source again on the original Data connection. It checks the database, login and relation identity, including the definition of a view, before accepting the current column grants. The builder then removes fields and dependent operations that are no longer available. An existing SQL copy retains its original text.
+
 A handoff request ID lets the renderer recover the same live editor after a lost reply. The editor holds the verified catalog until it closes, so recovery still works after the source Data tab closes. The request registry keeps identifiers and a digest of the structured input. SQL and filter values stay out of the activity journal.
 
 The renderer acknowledges delivery before making the draft editable. Until then, releasing the request reclaims the provisional session. After acknowledgement, the SQL tab owns its session and transaction, and ordinary editor close controls their lifetime. A retained release receipt fences a delayed open for the same request. [Desktop handoff and verification](../verification/query-builder.md)

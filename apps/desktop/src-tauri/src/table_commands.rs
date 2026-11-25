@@ -17,12 +17,13 @@ pub async fn builder_metadata(
     session_id: String,
     tab_id: String,
     foreign_key: Option<u32>,
+    refresh: Option<bool>,
 ) -> Result<BuilderMetadata, String> {
     let (session, tab) = reference(&session_id, &tab_id)?;
     workbench
         .table(session, tab)
         .await?
-        .builder_metadata(foreign_key)
+        .builder_metadata(foreign_key, refresh.unwrap_or(false))
         .await
         .map_err(|e| e.to_string())
 }
@@ -76,7 +77,7 @@ pub async fn builder_release_editor(
     workbench: State<'_, Workbench>,
     session_id: String,
     request_id: String,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     workbench
         .release_builder_editor(id(&session_id)?, id(&request_id)?)
         .await

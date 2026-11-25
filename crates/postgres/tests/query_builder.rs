@@ -687,7 +687,9 @@ async fn hidden_columns_and_changes_to_the_joined_target_invalidate_the_right_sn
         )
         .await;
         assert!(renamed.verify(&mut editor).await.is_err());
-        let no_fk = Table::describe(&mut source_session, &schema, ORDERS)
+        assert!(source.reload_builder_source(&mut editor).await.is_err());
+        let no_fk = source
+            .reload_builder_source(&mut source_session)
             .await
             .unwrap();
         assert!(
@@ -706,6 +708,37 @@ async fn hidden_columns_and_changes_to_the_joined_target_invalidate_the_right_sn
                 .await
                 .is_ok()
         );
+        execute(
+            &mut owner,
+            &format!(r#"REVOKE SELECT (amount) ON {schema}."Orders; archive" FROM ds_reader"#),
+        )
+        .await;
+        assert!(
+            no_fk
+                .builder_catalog(&mut source_session, None)
+                .await
+                .is_err()
+        );
+        let refreshed = source
+            .reload_builder_source(&mut source_session)
+            .await
+            .unwrap();
+        let refreshed = refreshed
+            .builder_catalog(&mut source_session, None)
+            .await
+            .unwrap();
+        assert!(
+            refreshed
+                .source()
+                .visible_columns()
+                .all(|c| c.name != "amount")
+        );
+        assert!(
+            refreshed
+                .compile(&select(vec![pick(Side::Source, 4, "total")]))
+                .is_err()
+        );
+        refreshed.verify(&mut editor).await.unwrap();
         assert_eq!(editor.transaction_status(), TransactionStatus::Idle);
     }
     with_schema(check).await;
@@ -761,6 +794,7 @@ async fn source_identity_and_same_shape_view_definition_are_rechecked() {
             "a new object occupies the same qualified name"
         );
         assert!(revised.builder_catalog(&mut native, None).await.is_err());
+        assert!(revised.reload_builder_source(&mut native).await.is_err());
         let reopened = present.builder_catalog(&mut native, None).await.unwrap();
         reopened.verify(&mut editor).await.unwrap();
         assert_eq!(editor.transaction_status(), TransactionStatus::Idle);
