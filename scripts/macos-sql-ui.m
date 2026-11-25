@@ -1,10 +1,44 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <libproc.h>
+#import <unistd.h>
 
 // Black-box acceptance. Accessibility and keyboard events address only the app we launch.
 static AXUIElementRef app;
 static NSRunningApplication *product;
 static NSString *stage;
+static BOOL samplingRSS;
+static uint64_t nativePeak, groupPeak;
+static NSUInteger mostOwnedProcesses, rssSamples;
+
+static void sampleRSS(void) {
+    if (!samplingRSS) return;
+    pid_t root = product.processIdentifier;
+    NSMutableOrderedSet<NSNumber *> *owned = [NSMutableOrderedSet orderedSetWithObject:@(root)];
+    pid_t pids[128];
+    // Launch Services may give this instance its own process group. Always include descendants,
+    // and do not count unrelated processes from an inherited group.
+    if (getpgid(root) == root) {
+        int bytes = proc_listpids(PROC_PGRP_ONLY, (uint32_t)root, pids, sizeof(pids));
+        for (int i=0; i < bytes / (int)sizeof(pid_t); i++) if (pids[i]>1) [owned addObject:@(pids[i])];
+    }
+    uint64_t total = 0;
+    NSUInteger measured = 0;
+    for (NSUInteger i=0; i<owned.count && i<128; i++) {
+        pid_t pid = owned[i].intValue;
+        int bytes = proc_listpids(PROC_PPID_ONLY, (uint32_t)pid, pids, sizeof(pids));
+        for (int j=0; j < bytes / (int)sizeof(pid_t); j++) if (pids[j]>1) [owned addObject:@(pids[j])];
+        struct proc_taskinfo info;
+        if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, sizeof(info)) == sizeof(info)) {
+            total += info.pti_resident_size;
+            if (pid == root) nativePeak = MAX(nativePeak, info.pti_resident_size);
+            measured++;
+        }
+    }
+    mostOwnedProcesses = MAX(mostOwnedProcesses, measured);
+    groupPeak = MAX(groupPeak, total);
+    rssSamples++;
+}
 
 static void step(NSString *message) {
     stage = message;
@@ -70,6 +104,7 @@ static id lookup(NSString *expected, NSString *kind, BOOL prefix) {
 
 static void nap(NSTimeInterval seconds) {
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+    sampleRSS();
 }
 
 static id await(NSString *description, id (^probe)(void)) {
@@ -464,6 +499,228 @@ static void exerciseTable(NSString *screenshotPath) {
     waitName(@"No staged changes.", nil, NO);
 }
 
+static BOOL inSystemPicker = NO;
+
+static void nativePanelNavigation(CGKeyCode keyCode, CGEventFlags modifiers) {
+    // AppKit handles these two panel key equivalents through WindowServer. Text is set
+    // directly on the owned Go to Folder field. Check frontmost ownership before delivery.
+    require((keyCode == 5 && modifiers==(kCGEventFlagMaskCommand | kCGEventFlagMaskShift)) ||
+            (keyCode == 36 && !modifiers), @"Unexpected system-panel navigation key.");
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (front.processIdentifier != product.processIdentifier) {
+        [product activateWithOptions:0];
+        nap(.2);
+        front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    }
+    require(front.processIdentifier==product.processIdentifier,
+            [NSString stringWithFormat:@"The fixture Save sheet is not frontmost (%@).",front.bundleIdentifier]);
+    for (int down=1; down>=0; down--) {
+        CGEventRef event = CGEventCreateKeyboardEvent(NULL, keyCode, down);
+        CGEventSetFlags(event,modifiers);
+        CGEventPost(kCGSessionEventTap,event);
+        CFRelease(event);
+    }
+    nap(.3);
+}
+
+static id enabledButton(NSString *label) {
+    return await(label, ^id {
+        id button = lookup(label, @"AXButton", NO);
+        return button && [attribute((__bridge AXUIElementRef)button, kAXEnabledAttribute) boolValue] ? button : nil;
+    });
+}
+
+static void pressPickerButton(NSString *label, BOOL (^advanced)(void)) {
+    __block BOOL attempted = NO;
+    __block NSTimeInterval nextAttempt = 0;
+    NSString *description = [NSString stringWithFormat:@"the native %@ action", label];
+    await(description, ^id {
+        // AppKit can invalidate the accessibility object while it is dismissing a sheet.
+        // Observe the expected next state before retrying the same named, enabled control.
+        if (attempted && advanced()) return @YES;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (now < nextAttempt) return nil;
+        id button = lookup(label, @"AXButton", NO);
+        if (!button || ![attribute((__bridge AXUIElementRef)button, kAXEnabledAttribute) boolValue]) return nil;
+        attempted = YES;
+        AXError status = AXUIElementPerformAction((__bridge AXUIElementRef)button, kAXPressAction);
+        if (status == kAXErrorSuccess) return @YES;
+        // macOS also returns AttributeUnsupported while transferring Save to the native
+        // overwrite confirmation. Verify that next sheet even when AX reports this result.
+        require(status == kAXErrorInvalidUIElement || status == kAXErrorCannotComplete ||
+                status == kAXErrorAttributeUnsupported,
+                [NSString stringWithFormat:@"The native %@ action returned AX %d.", label, status]);
+        nextAttempt = NSProcessInfo.processInfo.systemUptime + 1;
+        return nil;
+    });
+    nap(.12);
+}
+
+static void pickExport(NSString *directory, NSString *basename, BOOL replace, BOOL cancelFirst) {
+    require([basename isEqualToString:basename.lastPathComponent], @"Expected a fixture filename.");
+    NSString *display = [NSProcessInfo.processInfo.environment[@"DATASTRATUM_EXPORT_TEST_DIRECTORY"]
+        stringByAppendingPathComponent:basename];
+    BOOL (^showingSave)(void) = ^BOOL{ return lookup(@"Save", @"AXButton", NO) != nil; };
+    BOOL (^showingDestination)(void) = ^BOOL{ return lookup(display, nil, NO) != nil; };
+    inSystemPicker = YES;
+    pressPickerButton(@"Choose destination…", showingSave);
+    waitName(@"Save", @"AXButton", NO);
+    if (cancelFirst) {
+        pressPickerButton(@"Cancel", ^BOOL{ return !showingSave(); });
+        await(@"picker dismissal", ^id { return !showingSave() ? @YES : nil; });
+        require(![attribute((__bridge AXUIElementRef)waitName(@"Start export", @"AXButton", NO), kAXEnabledAttribute) boolValue],
+                @"Dismissing the native picker authorized a destination.");
+        pressPickerButton(@"Choose destination…", showingSave);
+        waitName(@"Save", @"AXButton", NO);
+    }
+    // Confirm the attached sheet, the private fixture folder and the offered filename before Save.
+    AXUIElementRef saveControl = (__bridge AXUIElementRef)waitName(@"Save", @"AXButton", NO);
+    pid_t panelPID = 0;
+    require(AXUIElementGetPid(saveControl, &panelPID) == kAXErrorSuccess && panelPID > 1,
+            @"The owned Save sheet did not provide its accessibility process.");
+    id disclosure = matches(^BOOL(AXUIElementRef e) {
+        return [role(e) isEqualToString:@"AXDisclosureTriangle"] &&
+            [string(attribute(e,kAXIdentifierAttribute)) isEqualToString:@"NS_OPEN_SAVE_DISCLOSURE_TRIANGLE"];
+    },YES).firstObject;
+    if (disclosure && ![attribute((__bridge AXUIElementRef)disclosure,kAXValueAttribute) boolValue]) {
+        press(disclosure);
+        await(@"expanded native file browser", ^id {
+            return [attribute((__bridge AXUIElementRef)disclosure,kAXValueAttribute) boolValue] ? @YES : nil;
+        });
+    }
+    BOOL (^directoryShown)(void) = ^BOOL{
+        NSString *proof = [@"folder-proof-" stringByAppendingString:directory.lastPathComponent];
+        if (lookup(proof, nil, NO)) return YES;
+        return matches(^BOOL(AXUIElementRef element) {
+            NSString *r = role(element);
+            return ([r isEqualToString:@"AXPopUpButton"] || [r isEqualToString:@"AXButton"] ||
+                    [r isEqualToString:@"AXMenuButton"] || [r isEqualToString:@"AXPathComponent"]) &&
+                    named(element, directory.lastPathComponent, NO);
+        }, YES).count != 0;
+    };
+    id filename = waitName(basename, @"AXTextField", NO);
+    if (!directoryShown()) {
+        focus(filename);
+        nativePanelNavigation(5, kCGEventFlagMaskCommand | kCGEventFlagMaskShift);
+        id sheet = await(@"the native Go to Folder sheet", ^id {
+            return matches(^BOOL(AXUIElementRef e) {
+                return [string(attribute(e, kAXIdentifierAttribute)) isEqualToString:@"GoToWindow"];
+            }, YES).firstObject;
+        });
+        id locator = await(@"the path input in Go to Folder", ^id {
+            return within(@[sheet], ^BOOL(AXUIElementRef e) {
+                return [role(e) isEqualToString:@"AXTextField"] || [role(e) isEqualToString:@"AXComboBox"];
+            }, YES).firstObject;
+        });
+        AXUIElementRef field = (__bridge AXUIElementRef)locator;
+        require(AXUIElementSetAttributeValue(field, kAXValueAttribute, (__bridge CFStringRef)directory) == kAXErrorSuccess,
+                @"The private folder could not be set in the owned locator.");
+        await(@"the exact fixture path in Go to Folder", ^id {
+            return [string(attribute(field, kAXValueAttribute)).stringByStandardizingPath
+                isEqualToString:directory.stringByStandardizingPath] ? @YES : nil;
+        });
+        nap(1); // Allow AppKit to resolve the typed folder before accepting its completion.
+        id go = lookup(@"Go", @"AXButton", NO);
+        if (go && [attribute((__bridge AXUIElementRef)go, kAXEnabledAttribute) boolValue]) pressPickerButton(@"Go", directoryShown);
+        else nativePanelNavigation(36, 0);
+        await(@"the private fixture folder in the native Save panel", ^id { return directoryShown() ? @YES : nil; });
+    }
+    require(lookup(basename, @"AXTextField", NO) != nil, @"The native Save As name does not match this export.");
+    pressPickerButton(@"Save", ^BOOL{ return replace ? lookup(@"Replace", @"AXButton", NO) != nil : showingDestination(); });
+    if (replace) pressPickerButton(@"Replace", showingDestination);
+    waitName(display, nil, NO);
+    inSystemPicker = NO;
+}
+
+static void exportRows(NSString *directory, NSString *format, NSString *basename, NSUInteger rows,
+                       BOOL wholeWithFilter, BOOL cancelJob) {
+    press(enabledButton(@"Export…"));
+    waitName(@"Export table", nil, NO);
+    id option = await(format, ^id {
+        id radio = lookup(format, @"AXRadioButton", NO);
+        return radio && [attribute((__bridge AXUIElementRef)radio, kAXEnabledAttribute) boolValue] ? radio : nil;
+    });
+    press(option);
+    if (wholeWithFilter) press(waitName(@"Entire table", @"AXRadioButton", YES));
+    pickExport(directory, basename, cancelJob, [basename isEqualToString:@"export_records.csv"]);
+    id startButton = enabledButton(@"Start export");
+    samplingRSS = rows == 1000000;
+    sampleRSS();
+    press(startButton);
+    waitName(basename, nil, NO);
+    if (cancelJob) {
+        waitName(@"Writing temporary file", nil, NO);
+        double cancelAt = NSProcessInfo.processInfo.systemUptime;
+        press(enabledButton(@"Cancel export"));
+        waitName(@"Cancellation confirmed.", nil, NO);
+        fprintf(stderr, "Packaged cancellation: %.0f ms from Cancel press to confirmed state.\n",
+                (NSProcessInfo.processInfo.systemUptime-cancelAt)*1000);
+        return;
+    }
+    if (rows == 1000000) {
+        waitName(@"Writing temporary file", nil, NO);
+        double requested = NSProcessInfo.processInfo.systemUptime;
+        press(enabledButton(@"Next page"));
+        waitName(@"2024-01-01T00:01:41", nil, YES);
+        double acknowledged = NSProcessInfo.processInfo.systemUptime;
+        require(lookup(@"Cancel export", @"AXButton", NO) != nil, @"The export had already stopped when the next grid page rendered.");
+        fprintf(stderr, "Packaged million-row browse: second 100-row page visible %.0f ms after Next, while export remained active.\n",
+                (acknowledged-requested)*1000);
+    }
+    waitName(@"File published", nil, NO);
+    if (rows == 1000000) {
+        sampleRSS(); samplingRSS = NO;
+        require(nativePeak && groupPeak && rssSamples, @"No resource samples were available from the owned application.");
+        fprintf(stderr, "Packaged million-row sampled peak RSS: native %llu bytes; owned process group/descendants %llu bytes "
+            "(maximum %lu processes, %lu accessibility-loop samples; excludes independently hosted XPC services).\n",
+            nativePeak, groupPeak, (unsigned long)mostOwnedProcesses, (unsigned long)rssSamples);
+    }
+    press(enabledButton(@"Job details"));
+    waitName(@"Export job details", nil, NO);
+    waitName([NSProcessInfo.processInfo.environment[@"DATASTRATUM_EXPORT_TEST_DIRECTORY"] stringByAppendingPathComponent:basename], nil, NO);
+    waitName(@"Rows written", nil, NO);
+    waitName(rows==1000000 ? @"1,000,000" : [NSString stringWithFormat:@"%lu", (unsigned long)rows], nil, NO);
+    press(enabledButton(@"Done"));
+}
+
+static void exerciseExports(NSString *screenshotPath) {
+    NSString *directory = [NSProcessInfo.processInfo.environment[@"DATASTRATUM_EXPORT_TEST_DIRECTORY"]
+                              stringByResolvingSymlinksInPath];
+    NSString *parent = directory.stringByDeletingLastPathComponent;
+    BOOL isDir = NO;
+    require([directory.lastPathComponent hasPrefix:@"exports-"] && [parent.lastPathComponent hasPrefix:@"datastratum-tls-"] &&
+            [parent.stringByDeletingLastPathComponent isEqualToString:NSTemporaryDirectory().stringByStandardizingPath.stringByResolvingSymlinksInPath] &&
+            [NSFileManager.defaultManager fileExistsAtPath:directory isDirectory:&isDir] && isDir,
+            @"Expected the private export directory created by the disposable TLS runner.");
+    step(@"Exporting the complete fixture table through native Save As to CSV");
+    press(enabledButton(@"export_records"));
+    waitName(@"Table data", nil, NO);
+    exportRows(directory, @"CSV", @"export_records.csv", 513, NO, NO);
+    step(@"Applying the visible table filter and exporting JSON");
+    press(enabledButton(@"Filter"));
+    press(enabledButton(@"Add filter"));
+    id input = focus(waitName(@"Filter value 1", @"AXTextField", NO));
+    insertLine(@"selected");
+    require([string(attribute((__bridge AXUIElementRef)input,kAXValueAttribute)) isEqualToString:@"selected"],
+            @"The native WebView did not receive the exact filter value.");
+    press(enabledButton(@"Apply filter"));
+    exportRows(directory, @"JSON", @"export_records-filtered.json", 171, NO, NO);
+    step(@"Choosing the entire table while the filter is active and exporting typed Parquet");
+    exportRows(directory, @"Parquet", @"export_records.parquet", 513, YES, NO);
+    screenshot(screenshotPath);
+    step(@"Browsing one million rows during a whole-table CSV export");
+    double openedAt = NSProcessInfo.processInfo.systemUptime;
+    press(enabledButton(@"export_million"));
+    waitName(@"2024-01-01T00:00:01", nil, YES);
+    fprintf(stderr, "Packaged million-row browse: first 100-row page visible %.0f ms after opening the table.\n",
+            (NSProcessInfo.processInfo.systemUptime-openedAt)*1000);
+    exportRows(directory, @"CSV", @"export_million.csv", 1000000, NO, NO);
+    step(@"Cancelling a streaming export after confirming replacement of an existing fixture file");
+    press(enabledButton(@"export_wait"));
+    waitName(@"Table data", nil, NO);
+    exportRows(directory, @"CSV", @"export_wait.csv", 0, NO, YES);
+}
+
 static void dumpWindow(void) {
     if (!app) return;
     CFArrayRef attrs = NULL;
@@ -553,10 +810,11 @@ int main(int argc, const char *argv[]) {
         }
         BOOL inspect = argc == 3 && [args[1] isEqualToString:@"--probe"];
         BOOL table = argc >= 3 && [args[2] isEqualToString:@"--table"];
-        NSUInteger option = table ? 3 : 2;
+        BOOL exporting = argc >= 3 && [args[2] isEqualToString:@"--export"];
+        NSUInteger option = (table || exporting) ? 3 : 2;
         BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
         if (!inspect && args.count != option && !capture) {
-            fprintf(stderr, "Usage: %s packaged-executable [--table] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+            fprintf(stderr, "Usage: %s packaged-executable [--table|--export] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
@@ -565,10 +823,11 @@ int main(int argc, const char *argv[]) {
             waitName(@"Find a command", nil, NO);
             if (inspect) dumpWindow();
             else if (table) exerciseTable(capture ? args.lastObject : nil);
+            else if (exporting) exerciseExports(capture ? args.lastObject : nil);
             else exercise(capture ? args.lastObject : nil);
         } @catch (NSException *error) {
             fprintf(stderr, "macOS workbench failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
-            dumpWindow();
+            if (!inSystemPicker) dumpWindow();
             code = 1;
         } @finally { closeProduct(); }
         return code;

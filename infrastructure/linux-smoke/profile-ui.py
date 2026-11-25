@@ -2,11 +2,14 @@
 
 import ctypes
 from ctypes.util import find_library
+import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 
 import gi
@@ -186,7 +189,8 @@ class Surface:
                             and n.get_state_set().contains(Atspi.StateType.ENABLED), root)
         actions = [control.get_action_name(i).lower() for i in range(control.get_n_actions())]
         for i, action in enumerate(actions):
-            if action in ("click", "press", "activate", "toggle", "switch"):
+            if action in ("click", "press", "activate", "toggle", "switch") or (
+                    action == "select" and control.get_role_name() == "radio button"):
                 if control.do_action(i):
                     return
         if control.get_role_name() == "page tab" and control.grab_focus():
@@ -267,6 +271,76 @@ class Surface:
         self.label("74041")
         self.label("1 row shown")
         progress("Filtered to an empty result and restored the original database row")
+
+    def export_json(self):
+        self.action("Export…")
+        setup = self.wait("export setup", lambda n: n.get_role_name() == "dialog" and n.get_name() == "Export table")
+        self.action("JSON", setup)
+        self.wait("selected JSON format", lambda n: n.get_name() == "JSON"
+                  and n.get_state_set().contains(Atspi.StateType.CHECKED), setup)
+        self.action("Choose destination…", setup)
+
+        def native_picker(node):
+            if node.get_role_name() not in ("dialog", "file chooser") or node.get_name() != "Export table":
+                return False
+            owner = node.get_parent()
+            while owner is not None:
+                if owner.get_role_name() == "document web":
+                    return False
+                owner = owner.get_parent()
+            return True
+
+        chooser = self.wait("native GTK Save As dialog", native_picker)
+        suggested = TABLE + ".json"
+        name = self.wait("native suggested JSON filename",
+                         lambda n: n.get_state_set().contains(Atspi.StateType.EDITABLE)
+                         and n.get_text_iface() is not None and n.get_text(0, 512) == suggested, chooser)
+        progress("The packaged app opened a native GTK Save As dialog with the JSON extension")
+        with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as folder:
+            destination = Path(folder) / "verified-row.json"
+            if not name.grab_focus():
+                raise RuntimeError("Could not focus the GTK Save As filename")
+            self.keyboard.select_all()
+            self.keyboard.enter(ctypes.create_string_buffer(os.fsencode(destination)))
+            self.wait("entered native JSON destination", lambda n: n.get_text_iface() is not None
+                      and n.get_state_set().contains(Atspi.StateType.EDITABLE)
+                      and n.get_text(0, 1024) == str(destination), chooser)
+            self.action("Save", chooser)
+            # GTK may recreate WebKit accessibility objects when it returns focus.
+            # Reacquire the action. A confirmed grant is required to enable it.
+            ready = self.wait("Start export after native destination confirmation",
+                              lambda n: (n.get_name() == "Start export" and n.get_n_actions() > 0
+                                         and n.get_state_set().contains(Atspi.StateType.ENABLED))
+                              or n.get_role_name() == "alert")
+            if ready.get_role_name() == "alert":
+                raise RuntimeError("The export setup rejected the destination: " + ready.get_text(0, 512))
+            self.action("Start export")
+            dock = self.wait("background job dock", lambda n: n.get_name() == "Background jobs")
+            self.label("File published", dock)
+
+            if set(Path(folder).iterdir()) != {destination} or destination.is_symlink():
+                raise RuntimeError("Expected a single published JSON file in the private destination directory")
+            payload = destination.read_bytes()
+            rows = json.loads(payload)
+            if rows != [{"sample_id": 74041}] or type(rows[0]["sample_id"]) is not int:
+                raise RuntimeError("The published JSON does not contain the exact fixture row")
+            state = Path(os.environ["DATASTRATUM_STATE_DIR"])
+            with sqlite3.connect((state / "exports.sqlite").as_uri() + "?mode=ro", uri=True) as journal:
+                [(record,)] = journal.execute("SELECT record FROM job WHERE active=0").fetchall()
+            job = json.loads(record)["job"]
+            if (job["phase"], job["format"], job["database"], job["schema"], job["table"], job["role"], job["scope"],
+                job["rows"], job["bytes"], job["destination"]) != (
+                    "published", "json", os.environ["PGDATABASE"], "public", TABLE, os.environ["PGUSER"], "Entire table",
+                    "1", str(len(payload)), str(destination)):
+                raise RuntimeError("The published file does not match its native job record")
+            with sqlite3.connect((state / "activity.sqlite").as_uri() + "?mode=ro", uri=True) as activity:
+                sessions = activity.execute("SELECT DISTINCT session_id FROM operation "
+                                            "WHERE actor='desktop' AND action='table_browse' AND state='completed'").fetchall()
+            if sessions != [(job["sourceTabId"],)] or not job["sessionId"] or job["sessionId"] == job["sourceTabId"]:
+                raise RuntimeError("Expected a separate export session pinned to the active Data tab")
+            progress(f"GTK Save As published a {len(payload)}-byte JSON file with sample_id 74041. "
+                     "The native job recorded one row in a separate read-only session.")
+        self.action("Collapse", dock)
 
     def exercise_sql(self):
         self.action("New SQL editor")
@@ -386,6 +460,7 @@ class Surface:
         self.connect_and_open_table()
         if collection is None:
             self.filter_data()
+            self.export_json()
             self.exercise_sql()
         self.disconnect_profile()
         self.stop()

@@ -253,7 +253,7 @@ def verify_linux_deb(package, password, root, database, profile_ui=None):
 
             launch("launcher", "ds_shell_reader", password, 1)
             if profile_ui in ("session", "both"):
-                launch("session", "ds_shell_reader", password, 4)
+                launch("session", "ds_shell_reader", password, 5)
             if profile_ui in ("device", "both"):
                 device_secret = prepare_desktop_reader(database, device_keyring=True)
                 launch("device", "ds_keyring_reader", device_secret, 5)
@@ -391,16 +391,25 @@ def main():
     parser.add_argument("--mac-sql-ui", action="store_true",
                         help="drive the packaged macOS SQL workspace through Accessibility on the fixture connection")
     parser.add_argument("--mac-table-ui", action="store_true", help="exercise the packaged Data tab on disposable TLS tables")
+    parser.add_argument("--mac-export-ui", action="store_true",
+                        help="exercise packaged Save As, CSV/JSON/Parquet and cancellation (requires PyArrow)")
     parser.add_argument("--mac-screenshot", type=Path, help="capture the selected macOS workspace check")
     parser.add_argument("--linux-deb", type=Path,
                         help="also launch this amd64 DEB in the cached Debian desktop smoke image")
     parser.add_argument("--linux-profile-ui", nargs="?", const="both", choices=("session", "device", "both"),
                         help="with --linux-deb, drive the packaged GTK profile for session-only and/or persistent keyring storage")
     args = parser.parse_args()
-    if (args.mac_sql_ui or args.mac_table_ui) and (sys.platform != "darwin" or not args.desktop):
+    mac_checks = sum([args.mac_sql_ui, args.mac_table_ui, args.mac_export_ui])
+    if mac_checks and (sys.platform != "darwin" or not args.desktop):
         parser.error("macOS UI checks require macOS and --desktop")
-    if args.mac_screenshot and args.mac_sql_ui == args.mac_table_ui:
+    if args.mac_screenshot and mac_checks != 1:
         parser.error("--mac-screenshot requires exactly one macOS UI check")
+    if args.mac_export_ui:
+        try:
+            import pyarrow.parquet  # verify the independent reader before launching the packaged app
+        except ImportError:
+            parser.error("--mac-export-ui requires a Python interpreter with PyArrow and Parquet available")
+        import mac_export_acceptance
     if args.linux_profile_ui and not args.linux_deb:
         parser.error("--linux-profile-ui requires --linux-deb")
     image = pinned_image("core", "postgres-dev", "postgres")
@@ -448,6 +457,9 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                                        args.mac_sql_ui, args.mac_screenshot)
                     if args.mac_table_ui:
                         verify_mac_table(args.desktop, root, env["DS_TLS_FIXTURE_PORT"], database, args.mac_screenshot)
+                    if args.mac_export_ui:
+                        mac_export_acceptance.verify(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
+                            database, args.mac_screenshot, run=run, output=output, repo=ROOT, host=DATABASE_HOST)
                     if args.linux_deb:
                         verify_linux_deb(args.linux_deb, reader_password, root, database, args.linux_profile_ui)
                 if args.ssh:

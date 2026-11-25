@@ -56,6 +56,18 @@ Select a table or view in **Explorer**. **Data** shows the columns visible to th
 
 [Approved Table Data concept](../../docs/design/table-data-v1/review.md) · [Local verification](../../docs/verification/table-data.md)
 
+## Export a table
+
+Open a PostgreSQL table or view and choose **Export…** on its Data toolbar. Select a format and choose **Entire table** or **Rows matching current filters**. **Choose destination…** opens the system Save As dialog. Changing the format requires choosing its destination again. **Start export** reads all matching committed rows visible to the connected role. The export keeps the selected filters and order while you edit, page, or close the Data tab.
+
+| Format | File representation |
+| --- | --- |
+| CSV | UTF-8 column headers and CRLF records. SQL NULL is an unquoted empty field. Empty text is a quoted empty field. |
+| JSON | A UTF-8 array of row objects. PostgreSQL bigint and exact numeric values use strings. SQL NULL is JSON null. |
+| Parquet | Typed columnar row groups. Fixed-scale PostgreSQL numeric values with a representable precision up to 38 use DECIMAL. Timestamps with a time zone use UTC-adjusted microseconds. |
+
+Each format shows its availability for the table’s visible columns. A value that cannot be represented ends the job with an explanation. Exact row counts and file bytes appear in **Background jobs**. **Cancel export** stops a running read and removes its private temporary file. Once publication starts, the job reports the file outcome. Open **Activity** after a restart and use **Check local files** to verify a destination or identify a partial file for cleanup. Local history keeps filter columns and operators. Filter values are visible during the originating desktop session. [Verification and supported mappings](../../docs/verification/export-jobs.md)
+
 ## Open PostgreSQL from the native launcher
 
 Set `PGHOST`, `PGUSER` and `PGDATABASE` in the native process environment, with `PGPORT` and `PGPASSWORD` as needed. Launch the executable with `--connect-env`. This launch path also accepts a PEM CA file through `PGSSLROOTCERT`. Saved profiles use the system trust store. With a separately managed tunnel, `PGHOSTADDR` can select its TCP address while `PGHOST` retains the certificate identity. Credential values stay outside the WebView. Set `DATASTRATUM_STATE_DIR` to use a separate private state directory for an isolated run.

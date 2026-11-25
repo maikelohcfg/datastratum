@@ -104,7 +104,7 @@ Start these experiments at M0 and finish each before the dependent design is set
 - **Long-running jobs.** The core engineer extends M1 execution handles with an owned job-run ID, bounded progress events, cancellation, checkpoint/terminal state and durable run status. The first streaming export exercises the service. Transfer and backup use it in M4, AI queries authorized job status in M5, and M6 adds schedules and multi-step definitions.
 - **Acceptance.** On the 1M-order fixture, browse and scroll during a streaming export, preserve exact values, reproduce a conflicting edit from a second session, then demonstrate both commit and rollback. Capture UI latency, process memory and cancellation outcome. M2 can use a first streaming exporter. M4 completes the exchange-format and transfer suite.
 
-The PostgreSQL Data tab now supports browsing, staged edits, conflict review and fresh-session verification. The million-row check covers filtered paging. Measuring browsing during a running export remains open. [Approved Data tab](design/table-data-v1/review.md) · [Table Data verification](verification/table-data.md)
+The PostgreSQL Data tab supports browsing, staged edits, conflict review, fresh-session verification and background export to CSV, JSON and Parquet. The export uses a dedicated read-only snapshot with backpressure. M4 still owns import and cross-engine transfer. [Approved export concept](design/export-jobs-v2/review.md) · [Table Data verification](verification/table-data.md) · [Export verification](verification/export-jobs.md)
 
 ### M3 · Database families and conformance
 
