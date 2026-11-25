@@ -1,6 +1,7 @@
 //! Native table descriptors and bounded reads on one dedicated PostgreSQL session.
 
 mod browse;
+mod builder;
 mod catalog;
 pub mod changes;
 mod export;
@@ -8,6 +9,7 @@ mod export;
 pub use browse::{
     ForeignTarget, PageCursor, RowIdentity, RowVersion, TablePage, TableRow, VerificationKey,
 };
+pub use builder::{BuilderCatalog, BuilderError};
 
 use std::fmt;
 use std::future::ready;
@@ -46,6 +48,8 @@ pub enum TableError {
     StaleHandle,
     #[error("the export writer did not accept the PostgreSQL result page")]
     ExportSink,
+    #[error(transparent)]
+    Builder(#[from] BuilderError),
 }
 
 impl TableError {
@@ -154,6 +158,7 @@ pub struct TableColumn {
     type_schema: String,
     type_name: String,
     type_modifier: i32,
+    unmodified_type: String,
     collation: u32,
     default_oid: u32,
 }
@@ -181,6 +186,7 @@ pub struct ForeignKey {
     pub target_schema: String,
     pub target_name: String,
     pub columns: Vec<ForeignKeyColumn>,
+    builder_enforced: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,6 +196,9 @@ pub struct ForeignKeyColumn {
     pub target_name: String,
     pub target_type_oid: u32,
     native_equality: bool,
+    // Exact catalog operator operand types; varchar compares through builtin
+    // text. Both fields must also supply the same comparison collation.
+    builder_equality: bool,
 }
 
 impl TableColumn {

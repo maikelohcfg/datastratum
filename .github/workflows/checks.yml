@@ -32,7 +32,7 @@ jobs:
         run: |
           python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-postgres --features fixtures --test fixture -- --ignored --test-threads=1
           python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-postgres --features fixtures --test table_browse --test table_changes -- --ignored --test-threads=1
-          python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-postgres --features fixtures --test table_export -- --ignored --test-threads=1
+          python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-postgres --features fixtures --test table_export --test query_builder -- --ignored --test-threads=1
           python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-postgres --features fixtures --lib table:: -- --ignored
           python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-sql-text --test fixture -- --ignored
           python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-application --features fixtures --lib editor::tests -- --ignored --test-threads=1

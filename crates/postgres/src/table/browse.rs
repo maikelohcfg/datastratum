@@ -765,19 +765,19 @@ fn seek(
     }
 }
 
-fn parameter_text(
+pub(super) fn parameter_text(
     column: &TableColumn,
     value: &Value,
     remaining: usize,
 ) -> Result<String, TableError> {
-    let text = match (column.type_oid, value) {
+    let text: &str = match (column.type_oid, value) {
         (_, Value::Text(s)) => s,
         (16, Value::Bool(b)) => {
-            return if remaining >= 5 {
-                Ok(b.to_string())
+            if *b {
+                "true"
             } else {
-                Err(TableError::QueryLimit)
-            };
+                "false"
+            }
         }
         (20 | 21 | 23, Value::Int64(s))
         | (26, Value::UInt64(s))
@@ -803,7 +803,7 @@ fn parameter_text(
     if text.contains('\0') || (column.type_oid == 19 && text.len() > 63) {
         return Err(TableError::InvalidInput);
     }
-    Ok(text.clone())
+    Ok(text.to_owned())
 }
 
 #[cfg(test)]

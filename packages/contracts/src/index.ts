@@ -78,6 +78,42 @@ firstRow: string, };
 
 export type FilterOperator = "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "is_null" | "is_not_null";
 
+export type BuilderSide = "source" | "target";
+
+export type BuilderField = { side: BuilderSide, column: number, };
+
+export type BuilderJoinKind = "inner" | "left";
+
+export type BuilderJoin = { foreignKey: number, kind: BuilderJoinKind, };
+
+export type BuilderAggregate = "field" | "count_rows" | "count" | "sum" | "avg" | "min" | "max";
+
+export type BuilderProjection = { aggregate: BuilderAggregate, field: BuilderField | null, alias: string | null, };
+
+export type BuilderFilter = { field: BuilderField, operator: FilterOperator, value: Value | null, };
+
+export type BuilderSort = {
+/**
+ * One-based output ordinal in the projection list.
+ */
+projection: number, descending: boolean, nullsFirst: boolean, };
+
+export type BuilderQuery = { join: BuilderJoin | null, projections: Array<BuilderProjection>, filters: Array<BuilderFilter>, order: Array<BuilderSort>, grouped: boolean, limit: number, };
+
+export type BuilderColumnInfo = { number: number, name: string, nativeType: string, nullable: boolean, comparable: boolean, aggregates: Array<BuilderAggregate>, };
+
+export type BuilderRelationInfo = { schema: string, name: string, columns: Array<BuilderColumnInfo>, };
+
+export type BuilderJoinPair = { source: number, target: number, sourceName: string, targetName: string, };
+
+export type BuilderRelationship = { id: number, name: string, targetSchema: string, targetTable: string, columns: Array<BuilderJoinPair>, };
+
+export type BuilderMetadata = { catalogId: string, sourceTabId: string, connectionId: string, connectionRevision: number, database: string, role: string, source: BuilderRelationInfo, target: BuilderRelationInfo | null, relationships: Array<BuilderRelationship>, foreignKey: number | null, };
+
+export type BuilderEditor = { editor: EditorSnapshot, sql: string, };
+
+export type BuilderPreview = { sql: string, columns: Array<Column>, };
+
 export type TableFilter = { column: number, operator: FilterOperator, value: Value | null, };
 
 export type TableSort = { column: number, descending: boolean, nullsFirst: boolean, };

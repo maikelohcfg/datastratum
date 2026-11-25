@@ -35,7 +35,7 @@ SELECT a.attnum, a.attname::text, t.oid, n.nspname::text, t.typname::text,
        a.attidentity::text, COALESCE(d.oid,0::oid),
        has_column_privilege(a.attrelid,a.attnum,'SELECT'),
        has_column_privilege(a.attrelid,a.attnum,'INSERT'),
-       has_column_privilege(a.attrelid,a.attnum,'UPDATE')
+       has_column_privilege(a.attrelid,a.attnum,'UPDATE'), format_type(t.oid,-1)
 FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
 JOIN pg_namespace n ON n.oid=t.typnamespace
 LEFT JOIN pg_attrdef d ON (d.adrelid,d.adnum)=(a.attrelid,a.attnum)
@@ -67,7 +67,14 @@ CROSS JOIN LATERAL generate_series(0,c.indnkeyatts-1) AS g(pos) ORDER BY g.pos";
 const FOREIGN_KEYS: &str = "
 SELECT k.oid,k.conname::text,c.oid,n.nspname::text,c.relname::text,
        src.attnum,dst.attnum,dst.attname::text,dst.atttypid,
-       o.oprnamespace='pg_catalog'::regnamespace AND o.oprname='='
+       o.oprnamespace='pg_catalog'::regnamespace AND o.oprname='=',
+       src.attcollation=dst.attcollation
+          AND (o.oprleft=dst.atttypid OR (dst.atttypid=1043 AND o.oprleft=25))
+          AND (o.oprright=src.atttypid OR (src.atttypid=1043 AND o.oprright=25)),
+       k.convalidated AND COALESCE((to_jsonb(k)->>'conenforced')::boolean,true)
+          AND NOT COALESCE((to_jsonb(k)->>'conperiod')::boolean,false)
+          AND NOT EXISTS (SELECT FROM pg_trigger tr WHERE tr.tgconstraint=k.oid
+                          AND tr.tgisinternal AND tr.tgenabled NOT IN ('O','A'))
 FROM pg_constraint k JOIN pg_class c ON c.oid=k.confrelid
 JOIN pg_namespace n ON n.oid=c.relnamespace
 CROSS JOIN LATERAL generate_subscripts(k.conkey,1) AS g(pos)
@@ -185,7 +192,9 @@ async fn descriptor(session: &mut Session, schema: &str, name: &str) -> Result<T
             target_name: r.text()?,
             target_type_oid: r.number()?,
             native_equality: r.flag()?,
+            builder_equality: r.flag()?,
         };
+        let builder_enforced = r.flag()?;
         match foreign_keys.last_mut() {
             Some(fk) if fk.oid == constraint_oid => fk.columns.push(pair),
             _ => foreign_keys.push(ForeignKey {
@@ -195,6 +204,7 @@ async fn descriptor(session: &mut Session, schema: &str, name: &str) -> Result<T
                 target_schema,
                 target_name,
                 columns: vec![pair],
+                builder_enforced,
             }),
         }
     }
@@ -262,6 +272,7 @@ fn column(raw: Row) -> Result<TableColumn, TableError> {
         selectable: r.flag()?,
         insertable: r.flag()?,
         updatable: r.flag()?,
+        unmodified_type: r.text()?,
     })
 }
 
