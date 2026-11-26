@@ -149,7 +149,7 @@ The desktop implements saved standalone Redis and Valkey profiles revision 1, ap
 
 The desktop implements Redis and Valkey string editing revision 1, approved on November 26, 2026. Users can stage exact bytes, compare the captured and proposed values, and apply a guarded replacement that preserves expiry. A lost acknowledgement retains an unknown outcome, with independent verification on a fresh connection. The native matrix passed 34 cases per version on Redis 7.4.12 and 8.2.11 and Valkey 8.1.3 and 9.2.1. [Approved string editor](design/redis-string-edit-v1/review.md) · [Desktop verification](verification/redis-valkey-string-edit.md)
 
-The next design awaiting maintainer approval is the Redis and Valkey hash field browser. Revision 1 proposes scanning field names on demand and reading a selected field’s binary value independently. [Interactive review](design/redis-hash-browser-v1/index.html) · [Review notes and fixture evidence](design/redis-hash-browser-v1/review.md)
+The maintainer approved Redis and Valkey hash field browser revision 1 on November 26, 2026. The design covers scanning field names on demand and reading a selected field’s binary value independently. [Interactive review](design/redis-hash-browser-v1/index.html) · [Review notes and fixture evidence](design/redis-hash-browser-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 
