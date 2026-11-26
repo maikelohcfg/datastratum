@@ -1,11 +1,15 @@
 use crate::{profiles::id, workbench::Workbench};
 use datastratum_application::editor::EditorError;
 use datastratum_core::{
-    EditorCloseError, EditorPage, EditorRange, EditorScope, EditorSnapshot, EditorStartError,
+    EditorBinding, EditorCloseError, EditorPage, EditorParameterOccurrence,
+    EditorParameterStatement, EditorRange, EditorScope, EditorSnapshot, EditorStartError,
 };
-use datastratum_sql_text::{MAX_SQL_BYTES, Scope};
+use datastratum_sql_text::{MAX_SQL_BYTES, Scope, Statement};
 use tauri::State;
 use tokio::sync::Semaphore;
+
+#[cfg(test)]
+mod parameter_tests;
 
 static TEXT_WORKERS: Semaphore = Semaphore::const_new(4);
 
@@ -23,13 +27,12 @@ async fn local_text<T: Send + 'static>(
     .map_err(|_| "The local SQL parser stopped.")?
 }
 
-#[tauri::command]
-pub async fn editor_preview(
+async fn scoped_statements(
     source: String,
     start: u32,
     end: u32,
     scope: EditorScope,
-) -> Result<Vec<EditorRange>, String> {
+) -> Result<Vec<Statement>, String> {
     if source.len() > MAX_SQL_BYTES {
         return Err("This SQL draft exceeds the 512 KiB limit.".into());
     }
@@ -39,18 +42,60 @@ pub async fn editor_preview(
             EditorScope::Selection => Scope::Selection,
             EditorScope::Statement => Scope::Statement,
         };
-        Ok(datastratum_sql_text::plan(&source, start, end, scope)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|s| EditorRange {
-                from: s.from,
-                to: s.to,
-                start_line: s.start_line,
-                end_line: s.end_line,
-            })
-            .collect())
+        datastratum_sql_text::plan(&source, start, end, scope).map_err(|e| e.to_string())
     })
     .await
+}
+
+fn editor_range(statement: &Statement) -> EditorRange {
+    EditorRange {
+        from: statement.from,
+        to: statement.to,
+        start_line: statement.start_line,
+        end_line: statement.end_line,
+    }
+}
+
+#[tauri::command]
+pub async fn editor_preview(
+    source: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+) -> Result<Vec<EditorRange>, String> {
+    Ok(scoped_statements(source, start, end, scope)
+        .await?
+        .iter()
+        .map(editor_range)
+        .collect())
+}
+
+/// Describe only the requested scope. This command is local and never opens a database session.
+#[tauri::command]
+pub async fn editor_describe_parameters(
+    source: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+) -> Result<Vec<EditorParameterStatement>, String> {
+    Ok(scoped_statements(source, start, end, scope)
+        .await?
+        .iter()
+        .map(|statement| EditorParameterStatement {
+            range: editor_range(statement),
+            keys: statement.parameters().to_vec(),
+            occurrences: statement
+                .parameter_occurrences()
+                .iter()
+                .map(|site| EditorParameterOccurrence {
+                    key_index: site.index as u32,
+                    from: site.from,
+                    to: site.to,
+                    cast: site.cast.clone(),
+                })
+                .collect(),
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -101,6 +146,7 @@ pub async fn editor_start(
     start: u32,
     end: u32,
     scope: EditorScope,
+    bindings: Option<Vec<EditorBinding>>,
 ) -> Result<EditorSnapshot, EditorStartError> {
     let rejected = |message| EditorStartError::Rejected { message };
     if source.len() > MAX_SQL_BYTES {
@@ -119,7 +165,15 @@ pub async fn editor_start(
         )
         .await
         .map_err(rejected)?
-        .start(previous, request, source, start, end, scope)
+        .start_bound(
+            previous,
+            request,
+            source,
+            start,
+            end,
+            scope,
+            bindings.unwrap_or_default(),
+        )
         .await
         .map_err(|error| match error {
             EditorError::Closed | EditorError::Worker | EditorError::Stale | EditorError::Busy => {

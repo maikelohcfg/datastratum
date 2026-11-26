@@ -61,6 +61,7 @@ fn main() {
         "table_close_request",
         "editor_open",
         "editor_preview",
+        "editor_describe_parameters",
         "editor_validate_format",
         "editor_start",
         "editor_peek",

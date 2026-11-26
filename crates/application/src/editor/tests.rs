@@ -225,16 +225,13 @@ async fn autocommit_replay_fencing_and_authoritative_failed_transaction() {
             .as_deref(),
         Some("1")
     );
-    // Lost acknowledgements, including one carrying a different body, cannot reissue an operation.
-    assert!(
-        !editor
+    // A reused receipt cannot authorize a different document.
+    assert!(matches!(
+        editor
             .start(None, first, "SELECT 100".into(), 0, 0, EditorScope::All)
-            .await
-            .unwrap()
-            .batch
-            .unwrap()
-            .active
-    );
+            .await,
+        Err(EditorError::RequestChanged)
+    ));
     let (second, second_view) = run(
         &editor,
         "BEGIN; INSERT INTO ds_editor_writes VALUES (3); SELECT 1/0; COMMIT;",
@@ -794,6 +791,435 @@ async fn changed_revision_after_prepare_cannot_execute_the_write() {
     assert_eq!(
         editor.page(id, 0, 0).await.unwrap().page.rows[0],
         [Value::Int64("0".into())]
+    );
+    editor.close().await.unwrap();
+}
+
+fn binding(key: &str, text: Option<&str>) -> EditorBinding {
+    EditorBinding {
+        key: key.to_owned(),
+        value: text.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn bound_values_preserve_exact_types_and_stay_out_of_failures_and_journal() {
+    let fixture = Fixture::new();
+    let editor = fixture.editor(None).await;
+    let note = "  QA ticket 7309: Ada's café; :amount, $8, $$ and a backslash \\  ";
+    let decimal = "-12345678901234567890.000010";
+    let sql = "SELECT :amount::numeric(30,6), $8::bigint, :empty::text, :nothing::text, \
+               :binary::bytea, :note::text, :note::text, 'literal :unbound / $3'; \
+               SELECT $8::bigint, :amount::text, :nothing::bigint;";
+    let id = Uuid::new_v4();
+    editor
+        .start_bound(
+            None,
+            id,
+            sql.into(),
+            0,
+            0,
+            EditorScope::All,
+            vec![
+                binding(":nothing", None),
+                binding(":binary", Some(r"\x00afff")),
+                binding(":note", Some(note)),
+                binding("$8", Some("9223372036854775807")),
+                binding(":amount", Some(decimal)),
+                binding(":empty", Some("")),
+            ],
+        )
+        .await
+        .unwrap();
+    let view = finish(&editor).await;
+    assert!(
+        view.batch
+            .as_ref()
+            .unwrap()
+            .statements
+            .iter()
+            .all(|s| s.state == EditorState::Completed)
+    );
+    assert!(!format!("{view:?}").contains(note));
+    assert_eq!(
+        editor.page(id, 0, 0).await.unwrap().page.rows[0],
+        [
+            Value::Decimal(decimal.into()),
+            Value::Int64(i64::MAX.to_string()),
+            Value::Text(String::new()),
+            Value::Null,
+            Value::Bytes(vec![0, 175, 255]),
+            Value::Text(note.into()),
+            Value::Text(note.into()),
+            Value::Text("literal :unbound / $3".into()),
+        ]
+    );
+    assert_eq!(
+        editor.page(id, 1, 0).await.unwrap().page.rows[0],
+        [
+            Value::Int64(i64::MAX.to_string()),
+            Value::Text(decimal.into()),
+            Value::Null,
+        ]
+    );
+
+    let invalid = "private-test-bind-value-517b";
+    let failed = Uuid::new_v4();
+    editor
+        .start_bound(
+            Some(id),
+            failed,
+            "SELECT :n::bigint;".into(),
+            0,
+            0,
+            EditorScope::All,
+            vec![binding(":n", Some(invalid))],
+        )
+        .await
+        .unwrap();
+    let view = finish(&editor).await;
+    let statement = &view.batch.as_ref().unwrap().statements[0];
+    assert_eq!(statement.state, EditorState::Failed);
+    assert_eq!(statement.sqlstate.as_deref(), Some("22P02"));
+    assert!(!format!("{view:?}").contains(invalid));
+    assert_eq!(fixture.events(failed).last(), Some(&OperationState::Failed));
+    let offset_run = Uuid::new_v4();
+    let original = "SELECT '🌊', :long_parameter_name::text, ds_bound_fixture_missing_column;";
+    editor
+        .start_bound(
+            Some(failed),
+            offset_run,
+            original.into(),
+            0,
+            0,
+            EditorScope::All,
+            vec![binding(":long_parameter_name", Some(note))],
+        )
+        .await
+        .unwrap();
+    let reported = &finish(&editor).await.batch.unwrap().statements[0];
+    let offset = original[..original.find("ds_bound_fixture_missing_column").unwrap()]
+        .encode_utf16()
+        .count();
+    assert_eq!(reported.sqlstate.as_deref(), Some("42703"));
+    assert!(
+        reported
+            .message
+            .as_ref()
+            .unwrap()
+            .contains(&format!("offset {offset} in the captured document"))
+    );
+    editor.close().await.unwrap();
+    for entry in std::fs::read_dir(fixture.directory.path()).unwrap() {
+        let entry = entry.unwrap();
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("activity.sqlite")
+            && entry.path().is_file()
+        {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            for private in [note, decimal, invalid, "literal :unbound / $3"] {
+                assert!(
+                    !bytes
+                        .windows(private.len())
+                        .any(|s| s == private.as_bytes())
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn bound_preflight_rejects_an_entire_batch_before_the_first_write() {
+    let fixture = Fixture::new();
+    let editor = fixture.editor(None).await;
+    let (previous, _) = run(
+        &editor,
+        "CREATE TEMP TABLE ds_editor_bound_preflight (n integer);",
+    )
+    .await;
+    let sql = "INSERT INTO ds_editor_bound_preflight VALUES (:early); SELECT :later::text;";
+    let id = Uuid::new_v4();
+    let first = binding(":early", Some("1"));
+    let later = binding(":later", None);
+    let at_limit = "🌊".repeat(MAX_EDITOR_BINDING_BYTES / '🌊'.len_utf8());
+    let over_limit = format!("{at_limit}x");
+    let many = (0..=MAX_EDITOR_BINDINGS)
+        .map(|k| binding(&format!(":p{k}"), None))
+        .collect();
+    let too_many_bytes = (0..4)
+        .map(|k| binding(&format!(":p{k}"), Some(&at_limit)))
+        .collect();
+    for (bindings, expected) in [
+        (vec![first.clone()], EditorError::MissingBinding),
+        (
+            vec![first.clone(), later.clone(), binding(":other", None)],
+            EditorError::ExtraBinding,
+        ),
+        (
+            vec![first.clone(), later.clone(), later],
+            EditorError::DuplicateBinding,
+        ),
+        (
+            vec![first.clone(), binding(":later", Some("a\0b"))],
+            EditorError::BindingText,
+        ),
+        (
+            vec![first.clone(), binding(":later", Some(&over_limit))],
+            EditorError::BindingLimit,
+        ),
+        (many, EditorError::BindingLimit),
+        (too_many_bytes, EditorError::BindingLimit),
+    ] {
+        let error = editor
+            .start_bound(
+                Some(previous),
+                id,
+                sql.into(),
+                0,
+                0,
+                EditorScope::All,
+                bindings,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            std::mem::discriminant(&error),
+            std::mem::discriminant(&expected)
+        );
+        assert_eq!(current(&editor), Some(previous));
+        assert!(fixture.events(id).is_empty());
+    }
+    let (read, _) = run(&editor, "SELECT count(*) FROM ds_editor_bound_preflight;").await;
+    assert_eq!(
+        editor.page(read, 0, 0).await.unwrap().page.rows[0],
+        [Value::Int64("0".into())]
+    );
+    editor
+        .start_bound(
+            Some(read),
+            id,
+            "SELECT octet_length(:arg::text);".into(),
+            0,
+            0,
+            EditorScope::All,
+            vec![binding(":arg", Some(&at_limit))],
+        )
+        .await
+        .unwrap();
+    finish(&editor).await;
+    assert_eq!(
+        editor.page(id, 0, 0).await.unwrap().page.rows[0],
+        [Value::Int64(MAX_EDITOR_BINDING_BYTES.to_string())]
+    );
+    editor.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn bound_retries_keep_the_original_values_scope_and_editor_session() {
+    let fixture = Fixture::new();
+    let editor = fixture.editor(None).await;
+    let second_editor = fixture.editor(None).await;
+    let (previous, _) = run(
+        &editor,
+        "CREATE TEMP TABLE ds_editor_bound_replay (n int, note text);",
+    )
+    .await;
+    let id = Uuid::new_v4();
+    let sql = "INSERT INTO ds_editor_bound_replay VALUES (:n, $1); SELECT pg_sleep(0.25);";
+    let values = vec![binding(":n", Some("34")), binding("$1", None)];
+    editor
+        .start_bound(
+            Some(previous),
+            id,
+            sql.into(),
+            0,
+            0,
+            EditorScope::All,
+            values.clone(),
+        )
+        .await
+        .unwrap();
+    wait(&editor, |s| {
+        s.batch
+            .as_ref()
+            .is_some_and(|b| b.statements[1].state == EditorState::Running)
+    })
+    .await;
+    let mut reordered = values.clone();
+    reordered.reverse();
+    let receipt = editor
+        .start_bound(
+            Some(previous),
+            id,
+            sql.into(),
+            0,
+            0,
+            EditorScope::All,
+            reordered,
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.batch.unwrap().id, id.to_string());
+    for (prior, text, start, scope, parameters) in [
+        (
+            Some(previous),
+            sql,
+            0,
+            EditorScope::All,
+            vec![binding(":n", Some("35")), binding("$1", None)],
+        ),
+        (
+            Some(previous),
+            sql,
+            0,
+            EditorScope::All,
+            vec![binding(":n", Some("34")), binding("$1", Some(""))],
+        ),
+        (
+            Some(previous),
+            sql,
+            0,
+            EditorScope::Statement,
+            values.clone(),
+        ),
+        (Some(previous), sql, 1, EditorScope::All, values.clone()),
+        (
+            Some(previous),
+            "SELECT :n::int, $1::text;",
+            0,
+            EditorScope::All,
+            values.clone(),
+        ),
+        (Some(id), sql, 0, EditorScope::All, values.clone()),
+    ] {
+        assert!(matches!(
+            editor
+                .start_bound(prior, id, text.into(), start, start, scope, parameters)
+                .await,
+            Err(EditorError::RequestChanged)
+        ));
+    }
+    assert!(matches!(
+        second_editor
+            .start_bound(None, id, sql.into(), 0, 0, EditorScope::All, values.clone())
+            .await,
+        Err(EditorError::Stale)
+    ));
+    assert!(second_editor.peek().batch.is_none());
+    finish(&editor).await;
+    let repeat = editor
+        .start_bound(
+            Some(previous),
+            id,
+            sql.into(),
+            0,
+            0,
+            EditorScope::All,
+            values.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(!repeat.batch.unwrap().active);
+    let (read, _) = run(&editor, "SELECT n,note FROM ds_editor_bound_replay;").await;
+    assert_eq!(
+        editor.page(read, 0, 0).await.unwrap().page.rows,
+        [vec![Value::Int64("34".into()), Value::Null]]
+    );
+    assert!(matches!(
+        editor
+            .start_bound(Some(read), id, sql.into(), 0, 0, EditorScope::All, values)
+            .await,
+        Err(EditorError::Stale)
+    ));
+    second_editor.close().await.unwrap();
+    editor.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn bound_selection_and_current_require_only_keys_in_the_chosen_utf16_range() {
+    let fixture = Fixture::new();
+    let editor = fixture.editor(None).await;
+    let sql = "SELECT '🌊', :outside::int;\nSELECT :here::text, $7::text;\nSELECT $7::text, :more::int;\nSELECT :tail::text;";
+    let offset = |prefix: &str| sql[..sql.find(prefix).unwrap()].encode_utf16().count() as u32;
+    let start = offset("SELECT :here");
+    let end = offset("\nSELECT :tail");
+    let id = Uuid::new_v4();
+    let args = vec![binding("$7", Some("seven")), binding(":here", Some("here"))];
+    let mut extra = args.clone();
+    extra.push(binding(":outside", Some("91")));
+    assert!(matches!(
+        editor
+            .start_bound(
+                None,
+                id,
+                sql.into(),
+                start,
+                start,
+                EditorScope::Statement,
+                extra
+            )
+            .await,
+        Err(EditorError::ExtraBinding)
+    ));
+    editor
+        .start_bound(
+            None,
+            id,
+            sql.into(),
+            start,
+            start,
+            EditorScope::Statement,
+            args.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(finish(&editor).await.batch.unwrap().statements.len(), 1);
+    assert_eq!(
+        editor.page(id, 0, 0).await.unwrap().page.rows[0],
+        [Value::Text("here".into()), Value::Text("seven".into())]
+    );
+    let selected = Uuid::new_v4();
+    assert!(matches!(
+        editor
+            .start_bound(
+                Some(id),
+                selected,
+                sql.into(),
+                start,
+                end,
+                EditorScope::Selection,
+                args.clone()
+            )
+            .await,
+        Err(EditorError::MissingBinding)
+    ));
+    let mut both = args;
+    both.push(binding(":more", Some("73")));
+    editor
+        .start_bound(
+            Some(id),
+            selected,
+            sql.into(),
+            start,
+            end,
+            EditorScope::Selection,
+            both,
+        )
+        .await
+        .unwrap();
+    let batch = finish(&editor).await.batch.unwrap();
+    assert_eq!(batch.statements.len(), 2);
+    assert_eq!(batch.statements[0].range.from, start);
+    assert_eq!(batch.statements[1].range.to, end);
+    assert_eq!(
+        editor.page(selected, 1, 0).await.unwrap().page.rows[0],
+        [Value::Text("seven".into()), Value::Int64("73".into())]
     );
     editor.close().await.unwrap();
 }

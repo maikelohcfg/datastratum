@@ -2,6 +2,11 @@ use crate::{Column, ResultPage};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+pub const MAX_EDITOR_BINDINGS: usize = 128;
+pub const MAX_EDITOR_BINDING_BYTES: usize = 64 * 1024;
+/// Sum of UTF-8 bytes across unique keys and their values in one execution scope.
+pub const MAX_EDITOR_BINDINGS_BYTES: usize = 256 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum EditorScope {
@@ -18,6 +23,44 @@ pub struct EditorRange {
     pub to: u32,
     pub start_line: u32,
     pub end_line: u32,
+}
+
+/// A local description of one original statement, in execution order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorParameterStatement {
+    pub range: EditorRange,
+    /// Distinct original keys in the order in which this statement binds them.
+    pub keys: Vec<String>,
+    pub occurrences: Vec<EditorParameterOccurrence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorParameterOccurrence {
+    /// Zero-based index in this statement's keys.
+    pub key_index: u32,
+    /// Half-open absolute UTF-16 offsets of the placeholder in the original editor.
+    pub from: u32,
+    pub to: u32,
+    /// Type spelling from an explicit, recognized PostgreSQL cast in the draft.
+    pub cast: Option<String>,
+}
+
+/// An explicit value supplied for a key in a particular editor run.
+#[derive(Clone, Deserialize, Serialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct EditorBinding {
+    pub key: String,
+    // A missing field is a malformed request. Only an explicit null binds SQL NULL.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub value: Option<String>,
+}
+
+impl std::fmt::Debug for EditorBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EditorBinding([redacted])")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -98,4 +141,32 @@ pub struct EditorPage {
     pub page: ResultPage,
     /// One-based row number at the beginning of this byte-bounded page.
     pub first_row: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EditorBinding;
+    use serde_json::{from_value, json};
+
+    #[test]
+    fn binding_values_are_required_nullable_strings_and_redacted_in_diagnostics() {
+        for input in [
+            json!({"key":":k"}),
+            json!({"key":":k","value":18}),
+            json!({"key":":k","values":[]}),
+        ] {
+            assert!(from_value::<EditorBinding>(input).is_err());
+        }
+        for value in [
+            None,
+            Some(""),
+            Some(" 9007199254740993 "),
+            Some("confidential"),
+        ] {
+            let binding: EditorBinding =
+                from_value(json!({"key":":private","value":value})).unwrap();
+            assert_eq!(binding.value.as_deref(), value);
+            assert_eq!(format!("{binding:?}"), "EditorBinding([redacted])");
+        }
+    }
 }

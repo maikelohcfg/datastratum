@@ -31,6 +31,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 rusqlite = { version = "0.41", features = ["bundled"] }
+tauri = { version = "=2.12.7", default-features = false, features = ["test"] }
 tokio = { version = "1", features = ["macros"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

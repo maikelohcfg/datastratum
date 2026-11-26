@@ -7,6 +7,7 @@ license.workspace = true
 description = "PostgreSQL 16 editor statement boundaries and SQL format validation"
 
 [dependencies]
+datastratum-core.workspace = true
 pgtk-sql = { version = "=0.1.1", default-features = false, features = ["pg16", "spans"] }
 thiserror.workspace = true
 

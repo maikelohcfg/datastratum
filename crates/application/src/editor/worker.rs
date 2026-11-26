@@ -2,7 +2,9 @@
 use super::*;
 use datastratum_activity::{Action, Actor, Journal};
 use datastratum_core::OperationState;
-use datastratum_postgres::{Completion, Error as PgError, Event, PageLimits};
+use datastratum_postgres::{
+    Completion, EditorParameter, Error as PgError, Event, PageLimits, ToSql,
+};
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
@@ -85,19 +87,15 @@ pub(super) async fn serve(
             request = requests.recv() => match request { Some(r) => r, None => break },
         };
         let Request {
-            previous,
-            id,
-            source,
-            start,
-            end,
-            scope,
+            submission,
+            fingerprint,
             response,
         } = request;
-        let accepted = accept(&session, &shared, previous, id, source, start, end, scope).await;
+        let accepted = accept(&session, &shared, submission, fingerprint).await;
         match accepted {
-            Ok(Some(statements)) => {
+            Ok(Some((statements, bindings))) => {
                 let _ = response.send(Ok(shared.snapshot(&shared.lock())));
-                execute_batch(&mut session, &shared, &statements, &mut pending).await;
+                execute_batch(&mut session, &shared, &statements, &bindings, &mut pending).await;
             }
             Ok(None) => {
                 let _ = response.send(Ok(shared.snapshot(&shared.lock())));
@@ -133,18 +131,22 @@ pub(super) async fn serve(
     }));
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn accept(
     session: &Session,
     shared: &Shared,
-    previous: Option<Uuid>,
-    id: Uuid,
-    source: String,
-    start: u32,
-    end: u32,
-    scope: EditorScope,
-) -> Result<Option<Vec<Statement>>, EditorError> {
-    if shared.check(&shared.lock(), previous, id)? {
+    submission: Submission,
+    fingerprint: [u8; 32],
+) -> Result<Option<(Vec<Statement>, Bindings)>, EditorError> {
+    let Submission {
+        previous,
+        id,
+        source,
+        start,
+        end,
+        scope,
+        bindings,
+    } = submission;
+    if shared.check(&shared.lock(), previous, id, &fingerprint)? {
         return Ok(None);
     }
     if let Err(error) = validate_session(session, fixed_rollback(&source)) {
@@ -160,7 +162,10 @@ async fn accept(
         tokio::task::spawn_blocking(move || datastratum_sql_text::plan(&source, start, end, mode))
             .await
             .map_err(|_| EditorError::Worker)??;
-    let batch = shared.batch(id, scope, &statements);
+    // Check the complete selected scope before reserving a receipt or dispatching
+    // an earlier statement that could independently commit.
+    bindings.check_scope(&statements)?;
+    let batch = shared.batch(id, fingerprint, scope, &statements);
     let planned: Vec<_> = batch
         .outputs
         .iter()
@@ -211,7 +216,7 @@ async fn accept(
         state.batch.replace(batch)
     };
     release_outputs(shared, old).await;
-    Ok(Some(statements))
+    Ok(Some((statements, bindings)))
 }
 
 fn stopped(shared: &Shared) -> bool {
@@ -260,6 +265,7 @@ async fn execute_batch(
     session: &mut Session,
     shared: &Arc<Shared>,
     input: &[Statement],
+    bindings: &Bindings,
     pending: &mut Vec<Terminal>,
 ) {
     let mut next = 0;
@@ -345,8 +351,15 @@ async fn execute_batch(
                 } else {
                     let failure = Arc::new(Mutex::new(None));
                     let owner = context.clone();
+                    let values: Vec<_> = statement
+                        .parameters()
+                        .iter()
+                        .map(|key| EditorParameter::new(bindings.0[key].as_deref()))
+                        .collect();
+                    let params: Vec<&(dyn ToSql + Sync)> =
+                        values.iter().map(|value| value as _).collect();
                     let result = operation
-                        .run(statement.sql(), &[], PageLimits::default(), |event| {
+                        .run(statement.sql(), &params, PageLimits::default(), |event| {
                             let shared = shared.clone();
                             let owner = owner.clone();
                             let failure = failure.clone();

@@ -6,12 +6,15 @@ mod worker;
 use crate::Activity;
 use datastratum_activity::SessionLease;
 use datastratum_core::{
-    Column, EditorBatch, EditorPage, EditorRange, EditorScope, EditorSnapshot, EditorState,
-    EditorStatement, EditorTransaction, OperationContext, ResultPage,
+    Column, EditorBatch, EditorBinding, EditorPage, EditorRange, EditorScope, EditorSnapshot,
+    EditorState, EditorStatement, EditorTransaction, MAX_EDITOR_BINDING_BYTES, MAX_EDITOR_BINDINGS,
+    MAX_EDITOR_BINDINGS_BYTES, OperationContext, ResultPage,
 };
 use datastratum_postgres::{Cancellation, Session, TransactionStatus};
 use datastratum_results::{Limits, ResultStore};
 use datastratum_sql_text::{Scope, Statement};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -28,6 +31,20 @@ pub enum EditorError {
     Busy,
     #[error("The execution reference is stale or has already been used.")]
     Stale,
+    #[error(
+        "This execution request already belongs to a different SQL document, selection or parameter set."
+    )]
+    RequestChanged,
+    #[error("Supply a value or an explicit NULL for each parameter in this SQL scope.")]
+    MissingBinding,
+    #[error("A supplied parameter does not belong to this SQL scope.")]
+    ExtraBinding,
+    #[error("Supply each SQL parameter only once.")]
+    DuplicateBinding,
+    #[error("The SQL parameters exceed the supported count or UTF-8 byte limits.")]
+    BindingLimit,
+    #[error("A PostgreSQL text parameter cannot contain a zero byte.")]
+    BindingText,
     #[error(
         "The editor's PostgreSQL transaction or session settings could not be verified. Open a fresh editor."
     )]
@@ -99,6 +116,7 @@ struct Shared {
     runtime: tokio::runtime::Handle,
     connection: Uuid,
     revision: u32,
+    replay_salt: Uuid,
     lease: Arc<SessionLease>,
     activity: Activity,
     results: EditorResults,
@@ -116,6 +134,7 @@ struct State {
 
 struct Batch {
     id: Uuid,
+    fingerprint: [u8; 32],
     view: EditorBatch,
     outputs: Vec<Output>,
 }
@@ -128,13 +147,93 @@ struct Output {
     retained_rows: u64,
 }
 
-struct Request {
+struct Bindings(BTreeMap<String, Option<String>>);
+
+impl Bindings {
+    fn new(bindings: Vec<EditorBinding>) -> Result<Self, EditorError> {
+        if bindings.len() > MAX_EDITOR_BINDINGS {
+            return Err(EditorError::BindingLimit);
+        }
+        let mut values = BTreeMap::new();
+        let mut bytes: usize = 0;
+        for EditorBinding { key, value } in bindings {
+            let text = value.as_deref().unwrap_or("");
+            bytes = bytes.saturating_add(key.len()).saturating_add(text.len());
+            if text.len() > MAX_EDITOR_BINDING_BYTES || bytes > MAX_EDITOR_BINDINGS_BYTES {
+                return Err(EditorError::BindingLimit);
+            }
+            if text.as_bytes().contains(&0) || key.as_bytes().contains(&0) {
+                return Err(EditorError::BindingText);
+            }
+            if values.insert(key, value).is_some() {
+                return Err(EditorError::DuplicateBinding);
+            }
+        }
+        Ok(Self(values))
+    }
+
+    fn check_scope(&self, statements: &[Statement]) -> Result<(), EditorError> {
+        let mut required = BTreeSet::new();
+        for key in statements.iter().flat_map(Statement::parameters) {
+            if !self.0.contains_key(key) {
+                return Err(EditorError::MissingBinding);
+            }
+            required.insert(key);
+        }
+        if required.len() != self.0.len() {
+            return Err(EditorError::ExtraBinding);
+        }
+        Ok(())
+    }
+}
+
+struct Submission {
     previous: Option<Uuid>,
     id: Uuid,
     source: String,
     start: u32,
     end: u32,
     scope: EditorScope,
+    bindings: Bindings,
+}
+
+impl Submission {
+    // Only this digest survives execution. Length framing distinguishes arbitrary text,
+    // field boundaries, and NULL from an empty string. Key order has no execution meaning.
+    fn fingerprint(&self, salt: Uuid) -> [u8; 32] {
+        fn text(hash: &mut Sha256, input: &str) {
+            hash.update((input.len() as u64).to_be_bytes());
+            hash.update(input.as_bytes());
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"DataStratum editor request v1");
+        hash.update(salt.as_bytes());
+        hash.update([u8::from(self.previous.is_some())]);
+        if let Some(previous) = self.previous {
+            hash.update(previous.as_bytes());
+        }
+        hash.update(self.start.to_be_bytes());
+        hash.update(self.end.to_be_bytes());
+        hash.update([match self.scope {
+            EditorScope::Statement => 0,
+            EditorScope::Selection => 1,
+            EditorScope::All => 2,
+        }]);
+        text(&mut hash, &self.source);
+        for (key, value) in &self.bindings.0 {
+            text(&mut hash, key);
+            hash.update([u8::from(value.is_some())]);
+            if let Some(value) = value {
+                text(&mut hash, value);
+            }
+        }
+        hash.finalize().into()
+    }
+}
+
+struct Request {
+    submission: Submission,
+    fingerprint: [u8; 32],
     response: oneshot::Sender<Result<EditorSnapshot, EditorError>>,
 }
 
@@ -191,12 +290,21 @@ impl Shared {
         }
     }
 
-    fn check(&self, state: &State, previous: Option<Uuid>, id: Uuid) -> Result<bool, EditorError> {
+    fn check(
+        &self,
+        state: &State,
+        previous: Option<Uuid>,
+        id: Uuid,
+        fingerprint: &[u8; 32],
+    ) -> Result<bool, EditorError> {
         if state.closed {
             return Err(EditorError::Closed);
         }
         let current = state.batch.as_ref();
-        if current.is_some_and(|b| b.id == id) {
+        if let Some(batch) = current.filter(|b| b.id == id) {
+            if &batch.fingerprint != fingerprint {
+                return Err(EditorError::RequestChanged);
+            }
             return Ok(true);
         }
         if current.map(|b| b.id) != previous {
@@ -223,7 +331,13 @@ impl Shared {
         }
     }
 
-    fn batch(&self, id: Uuid, scope: EditorScope, statements: &[Statement]) -> Batch {
+    fn batch(
+        &self,
+        id: Uuid,
+        fingerprint: [u8; 32],
+        scope: EditorScope,
+        statements: &[Statement],
+    ) -> Batch {
         let mut views = Vec::with_capacity(statements.len());
         let mut outputs = Vec::with_capacity(statements.len());
         for (index, s) in statements.iter().enumerate() {
@@ -252,6 +366,7 @@ impl Shared {
         }
         Batch {
             id,
+            fingerprint,
             view: EditorBatch {
                 id: id.to_string(),
                 scope,
@@ -363,6 +478,7 @@ impl Editor {
             runtime: tokio::runtime::Handle::current(),
             connection,
             revision,
+            replay_salt: Uuid::new_v4(),
             lease,
             activity,
             results,
@@ -408,25 +524,47 @@ impl Editor {
         end: u32,
         scope: EditorScope,
     ) -> Result<EditorSnapshot, EditorError> {
-        {
-            let state = self.0.shared.lock();
-            if self.0.shared.check(&state, previous, id)? {
-                return Ok(self.0.shared.snapshot(&state));
-            }
-        }
+        self.start_bound(previous, id, source, start, end, scope, Vec::new())
+            .await
+    }
+
+    /// Accept an immutable document, range and set of exact PostgreSQL text parameters.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_bound(
+        &self,
+        previous: Option<Uuid>,
+        id: Uuid,
+        source: String,
+        start: u32,
+        end: u32,
+        scope: EditorScope,
+        bindings: Vec<EditorBinding>,
+    ) -> Result<EditorSnapshot, EditorError> {
         if source.len() > datastratum_sql_text::MAX_SQL_BYTES {
             return Err(EditorError::Source(datastratum_sql_text::Error::TooLarge));
+        }
+        let submission = Submission {
+            previous,
+            id,
+            source,
+            start,
+            end,
+            scope,
+            bindings: Bindings::new(bindings)?,
+        };
+        let fingerprint = submission.fingerprint(self.0.shared.replay_salt);
+        {
+            let state = self.0.shared.lock();
+            if self.0.shared.check(&state, previous, id, &fingerprint)? {
+                return Ok(self.0.shared.snapshot(&state));
+            }
         }
         let (response, ticket) = oneshot::channel();
         self.0
             .commands
             .try_send(Request {
-                previous,
-                id,
-                source,
-                start,
-                end,
-                scope,
+                submission,
+                fingerprint,
                 response,
             })
             .map_err(|error| match error {

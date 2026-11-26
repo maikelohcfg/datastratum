@@ -83,6 +83,10 @@ async fn schema_objects(
         .await
 }
 
+fn desktop_context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
@@ -102,7 +106,7 @@ fn main() {
     } else {
         None
     };
-    let mut context = tauri::generate_context!();
+    let mut context = desktop_context();
     if smoke_test {
         for window in &mut context.config_mut().app.windows {
             window.visible = false;
@@ -168,6 +172,7 @@ fn main() {
             table_commands::table_close_request,
             editor_commands::editor_open,
             editor_commands::editor_preview,
+            editor_commands::editor_describe_parameters,
             editor_commands::editor_validate_format,
             editor_commands::editor_start,
             editor_commands::editor_peek,

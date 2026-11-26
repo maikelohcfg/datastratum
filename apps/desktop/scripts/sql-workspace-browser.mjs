@@ -240,6 +240,19 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   await page.waitForFunction(() => document.querySelector('input[aria-label="Filter objects on this page"]').value === "");
   await protocol.detach();
 
+  const withBindings = "select :amount::numeric,$3::text from public.orders where status=:status;";
+  const beforeParameterFormat = (await starts()).length;
+  await setText(1, withBindings);
+  await button("Format SQL").click();
+  await note("Formatted document.").waitFor();
+  const formattedParameters = (await calls("editor_validate_format")).at(-1);
+  assert.match(formattedParameters.candidate, /:amount::numeric/);
+  assert.ok(formattedParameters.candidate.includes("$3::text"));
+  assert.match(formattedParameters.candidate, /status = :status/);
+  await button("Undo formatting").click();
+  await note("Formatting undone.").waitFor();
+  assert.equal((await starts()).length, beforeParameterFormat);
+
   // Select a complete first line, with the caret at its right end.
   await setText(1, query + "\nselect 3;");
   await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");

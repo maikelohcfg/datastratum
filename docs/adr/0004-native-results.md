@@ -20,6 +20,12 @@ Monaco edits the draft in memory. A local worker proposes formatted text. Rust c
 
 Each accepted run has an immutable request ID and records each statement outcome independently. Navigation fetches stored pages by editor, run and statement. A lost acknowledgement leaves an explicit verification path through a fresh editor. Inspecting status and reading results can proceed while the catalog is busy. [SQL workspace verification](../verification/sql-workspace.md)
 
+### Editor parameters
+
+The PostgreSQL 16 planner recognizes `:name` and `$n` on queries and data-changing statements. It preserves the original document and its UTF-16 offsets. Each statement gets a prepared SQL string with dense positional slots. Repeated uses of the same written key take the same supplied value across the selected scope. Native PostgreSQL syntax takes precedence for constructs such as array slices, SQL/JSON separators and routine definitions. [Source planner](../../crates/sql-text/src/parameters.rs)
+
+The editor checks that every required key has exactly one supplied value before it starts the batch. Values are nullable UTF-8 text and travel separately in PostgreSQL Bind messages. PostgreSQL resolves the type from the statement and its casts. An explicit SQL NULL and a zero-length string use distinct wire encodings. Retries on the same editor compare a salted fingerprint of the source, scope, selection and complete bindings before returning the existing receipt. The activity journal records the operation and outcome. [Editor submission](../../crates/application/src/editor/mod.rs) · [PostgreSQL Bind protocol](https://www.postgresql.org/docs/16/protocol-message-formats.html#PROTOCOL-MESSAGE-FORMATS-BIND)
+
 ## PostgreSQL table sessions and reviewed edits
 
 A Data tab opens a dedicated session on the selected connection revision. Native catalog metadata determines the selectable projection, permissions, keys and supported field types. The renderer holds opaque page and row handles. Rust retains original key values and row versions, orders pages with key tie-breakers and verifies the prepared result provenance. A keyless relation offers a bounded sample.

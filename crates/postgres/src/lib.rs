@@ -5,11 +5,13 @@
 //! A dropped operation with an in-flight request retires the physical session.
 
 mod page;
+mod parameter;
 pub mod table;
 mod transport;
 mod value;
 
 pub use page::PageLimits;
+pub use parameter::EditorParameter;
 pub use tokio_postgres::Config;
 pub use tokio_postgres::types::ToSql;
 

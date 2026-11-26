@@ -4,12 +4,15 @@
 //! connects to a database. Every returned statement holds the same immutable draft.
 
 mod format;
+mod parameters;
 mod source;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
+use parameters::Bindings;
 use pgtk_sql::TokenKind;
 use pgtk_sql::ast::Statement as Ast;
 use pgtk_sql::ast::utility::copy::{CopyBody, CopyFileName, CopyTarget};
@@ -36,6 +39,12 @@ pub enum Error {
     TooComplex,
     #[error("The SQL draft exceeds 128 statements.")]
     TooManyStatements,
+    #[error("The selected SQL exceeds the limit of 128 distinct parameter keys.")]
+    TooManyParameters,
+    #[error(
+        "Use a 1–63 byte ASCII parameter name or a positional key from $1 to $65535 without leading zeroes."
+    )]
+    ParameterKey,
     #[error("The editor range is outside the draft or splits a Unicode character.")]
     InvalidRange,
     #[error("There is no SQL statement at this location.")]
@@ -65,6 +74,19 @@ pub struct Statement {
     pub end_line: u32,
     source: Arc<str>,
     dispatch: Range<usize>,
+    bindings: Option<Arc<Bindings>>,
+}
+
+/// A written bind key in the immutable draft. The optional cast is an authored
+/// spelling without the leading double colon, independent of the server's type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParameterOccurrence {
+    /// Zero-based position in the statement's ordered parameter list.
+    pub index: usize,
+    /// Half-open, document-relative UTF-16 range of the key, including its prefix.
+    pub from: u32,
+    pub to: u32,
+    pub cast: Option<String>,
 }
 
 impl fmt::Debug for Statement {
@@ -80,19 +102,50 @@ impl fmt::Debug for Statement {
 }
 
 impl Statement {
+    /// Dispatchable SQL with native parameter numbers dense within this statement.
     pub fn sql(&self) -> &str {
+        self.bindings.as_ref().map_or_else(
+            || self.source_sql(),
+            |bindings| bindings.rewritten.text.as_str(),
+        )
+    }
+
+    /// Unmodified source of this statement, including the selected trivia.
+    pub fn source_sql(&self) -> &str {
         &self.source[self.dispatch.clone()]
+    }
+
+    /// Case-sensitive keys including their ':' or '$' prefix, in native bind order.
+    pub fn parameters(&self) -> &[String] {
+        self.bindings
+            .as_ref()
+            .map_or(&[], |bindings| bindings.keys.as_slice())
+    }
+
+    pub fn parameter_occurrences(&self) -> &[ParameterOccurrence] {
+        self.bindings
+            .as_ref()
+            .map_or(&[], |bindings| bindings.occurrences.as_slice())
     }
 
     /// PostgreSQL's one-based character position, including one-past-end, to a
     /// document-relative editor offset. The server counts Unicode scalar values.
     pub fn error_offset(&self, position: u32) -> Option<u32> {
-        let mut chars = self.sql().chars();
-        let mut units = self.source[..self.dispatch.start].encode_utf16().count() as u32;
-        for _ in 0..position.checked_sub(1)? {
-            units += chars.next()?.len_utf16() as u32;
-        }
-        Some(units)
+        let sql = self.sql();
+        let byte = sql
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain(std::iter::once(sql.len()))
+            .nth(position.checked_sub(1)? as usize)?;
+        let original = self
+            .bindings
+            .as_ref()
+            .map_or(byte, |bindings| bindings.rewritten.original_offset(byte));
+        Some(
+            self.source[..self.dispatch.start + original]
+                .encode_utf16()
+                .count() as u32,
+        )
     }
 }
 
@@ -113,7 +166,7 @@ pub fn validate_dialect(
     }
 }
 
-/// Plan exact SQL slices. A semicolon belongs to its preceding statement. Trivia
+/// Plan source ranges and their native bind slots. A semicolon belongs to its preceding statement. Trivia
 /// between statements belongs to the next, and trailing trivia to the last.
 pub fn plan(sql: &str, start: u32, end: u32, scope: Scope) -> Result<Vec<Statement>, Error> {
     let source = Source::new(sql)?;
@@ -153,6 +206,7 @@ pub fn plan(sql: &str, start: u32, end: u32, scope: Scope) -> Result<Vec<Stateme
     let snapshot: Arc<str> = Arc::from(sql);
     let mut next = range.start;
     let mut statements = Vec::with_capacity(real.len());
+    let mut scope_keys = HashSet::new();
     for (index, island) in real.iter().enumerate() {
         if island.lexical_change {
             return Err(Error::LexicalSetting);
@@ -163,6 +217,14 @@ pub fn plan(sql: &str, start: u32, end: u32, scope: Scope) -> Result<Vec<Stateme
         } else {
             island.span.end
         };
+        let dispatch = next..end;
+        let bindings = Bindings::new(&source, &dispatch, &island.parameters)?;
+        for site in &island.parameters {
+            scope_keys.insert(&sql[site.clone()]);
+            if scope_keys.len() > datastratum_core::MAX_EDITOR_BINDINGS {
+                return Err(Error::TooManyParameters);
+            }
+        }
         statements.push(Statement {
             bytes: next..end,
             from: source.units_at(next),
@@ -170,7 +232,8 @@ pub fn plan(sql: &str, start: u32, end: u32, scope: Scope) -> Result<Vec<Stateme
             start_line: source.line_at(core.start),
             end_line: source.line_at(core.end - 1),
             source: Arc::clone(&snapshot),
-            dispatch: next..end,
+            dispatch,
+            bindings: bindings.map(Arc::new),
         });
         next = end;
     }
@@ -182,10 +245,22 @@ struct Island {
     core: Option<Range<usize>>,
     rejected: bool,
     lexical_change: bool,
+    parameters: Vec<Range<usize>>,
 }
 
 fn strict(source: &Source<'_>) -> Result<Vec<Island>, Error> {
-    let doc = parse_sql(source.text).map_err(|_| Error::Syntax)?;
+    let doc = match parse_sql(source.text) {
+        Ok(doc) => doc,
+        Err(_) if source.tokens.iter().any(|t| t.kind == TokenKind::COLON) => {
+            let islands = recover(source)?;
+            return if islands.iter().any(|i| i.rejected) {
+                Err(Error::Syntax)
+            } else {
+                Ok(islands)
+            };
+        }
+        Err(_) => return Err(Error::Syntax),
+    };
     let islands = doc
         .items()
         .filter(|i| i.ast().statement.is_some())
@@ -247,26 +322,43 @@ fn island(
             return Err(Error::ClientScript);
         }
     }
-    // A malformed COPY header cannot establish where its data ends. psql variable
-    // expansion in rejected SQL can likewise change a later statement boundary.
-    // A colon in a valid SQL array slice is ordinary PostgreSQL grammar.
+    let named = if rejected {
+        parameters::named_in_rejection(source, &span, tokens)
+    } else {
+        None
+    };
+    let rejected = rejected && named.is_none();
+    // A malformed COPY header or unsupported psql interpolation can make a later
+    // boundary unsafe. An invalid statement containing ordinary bind names is
+    // simply a rejected sibling: its bound values could never change boundaries.
     if rejected
         && (tokens.first().is_some_and(|t| t.kind == TokenKind::COPY)
-            || tokens
-                .windows(2)
-                .any(|w| w[0].kind == TokenKind::COLON && w[0].span.end == w[1].span.start))
+            || tokens.windows(2).any(|w| {
+                w[0].kind == TokenKind::COLON
+                    && w[0].span.end == w[1].span.start
+                    && !source.text.as_bytes()[w[1].span.start].is_ascii_alphabetic()
+                    && source.text.as_bytes()[w[1].span.start] != b'_'
+            }))
     {
         return Err(Error::ClientScript);
     }
     if tokens.last().is_some_and(|t| t.kind == TokenKind::SEMI) {
         tokens = &tokens[..tokens.len() - 1];
     }
-    let core = match ast {
-        Some(_) => Some(
+    let core = if ast.is_some() || named.is_some() {
+        Some(
             tokens.first().ok_or(Error::Syntax)?.span.start
                 ..tokens.last().ok_or(Error::Syntax)?.span.end,
-        ),
-        None => None,
+        )
+    } else {
+        None
+    };
+    let parameters = match named {
+        Some(sites) => sites,
+        None if ast.is_some_and(parameters::allows_bindings) => {
+            parameters::positional(tokens).collect()
+        }
+        None => Vec::new(),
     };
     let lexical_change = changes_dialect(source, tokens);
     Ok(Island {
@@ -274,6 +366,7 @@ fn island(
         core,
         rejected,
         lexical_change,
+        parameters,
     })
 }
 
@@ -363,6 +456,9 @@ fn selection(
         i.span = range.start + i.span.start..range.start + i.span.end;
         if let Some(core) = &mut i.core {
             *core = range.start + core.start..range.start + core.end;
+        }
+        for site in &mut i.parameters {
+            *site = range.start + site.start..range.start + site.end;
         }
     }
     if !actual.iter().filter_map(|i| i.core.as_ref()).eq(&expected) {

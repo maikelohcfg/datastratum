@@ -51,7 +51,14 @@ fn check_cut(source: &Source<'_>, range: &Range<usize>) -> Result<(), Error> {
     Ok(())
 }
 
-fn shape(source: &Source<'_>, range: Range<usize>) -> Result<Vec<(bool, usize, usize)>, Error> {
+#[derive(PartialEq, Eq)]
+struct StatementShape<'a> {
+    rejected: bool,
+    tokens: Range<usize>,
+    parameters: Vec<(usize, &'a str)>,
+}
+
+fn shape<'a>(source: &Source<'a>, range: Range<usize>) -> Result<Vec<StatementShape<'a>>, Error> {
     let islands = match strict(source) {
         Ok(islands) => islands,
         Err(Error::Syntax) if range != (0..source.text.len()) => {
@@ -75,14 +82,22 @@ fn shape(source: &Source<'_>, range: Range<usize>) -> Result<Vec<(bool, usize, u
     // Ordinal token ranges remain stable when whitespace and keyword case change.
     Ok(islands
         .iter()
-        .map(|i: &Island| {
-            (
-                i.rejected,
-                source
-                    .tokens
-                    .partition_point(|t| t.span.start < i.span.start),
-                source.tokens.partition_point(|t| t.span.end <= i.span.end),
-            )
+        .map(|i: &Island| StatementShape {
+            rejected: i.rejected,
+            tokens: source
+                .tokens
+                .partition_point(|t| t.span.start < i.span.start)
+                ..source.tokens.partition_point(|t| t.span.end <= i.span.end),
+            parameters: i
+                .parameters
+                .iter()
+                .map(|site| {
+                    (
+                        source.tokens.partition_point(|t| t.span.start < site.start),
+                        &source.text[site.clone()],
+                    )
+                })
+                .collect(),
         })
         .collect())
 }
