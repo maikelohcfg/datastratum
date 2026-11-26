@@ -147,7 +147,7 @@ The desktop implements Redis/Valkey key browser revision 1, approved on November
 
 The desktop implements saved standalone Redis and Valkey profiles revision 1, approved on November 26, 2026. Users can connect from Explorer, select a logical database, import a private CA and use device or session credentials. Test closes its temporary connection. Connect opens the selected database and waits for an explicit scan. [Approved design](design/redis-key-connection-v1/review.md) · [Verification](verification/redis-valkey-profiles.md)
 
-The maintainer approved Redis and Valkey string editing revision 1 on November 26, 2026. The revision covers staging exact bytes, comparing the captured and proposed values, preserving the key’s expiry on Apply, and reading the key in a fresh session if acknowledgement is lost. [Interactive string editor](design/redis-string-edit-v1/index.html) · [Review and fixture evidence](design/redis-string-edit-v1/review.md)
+The desktop implements Redis and Valkey string editing revision 1, approved on November 26, 2026. Users can stage exact bytes, compare the captured and proposed values, and apply a guarded replacement that preserves expiry. A lost acknowledgement retains an unknown outcome, with independent verification on a fresh connection. The native matrix passed 34 cases per version on Redis 7.4.12 and 8.2.11 and Valkey 8.1.3 and 9.2.1. [Approved string editor](design/redis-string-edit-v1/review.md) · [Desktop verification](verification/redis-valkey-string-edit.md)
 
 ### M4 · Database engineering, transfer and analytics
 

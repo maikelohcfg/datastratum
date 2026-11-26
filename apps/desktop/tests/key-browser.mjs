@@ -100,7 +100,8 @@ export async function verifyKeyBrowser(browser, origin, watch) {
       await list.getByRole("option").first().focus(); await page.keyboard.press("End");
       assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "  \\\\, 3 bytes");
       await page.keyboard.press("Home"); await page.keyboard.press("Enter"); await check("type-label", "list"); await check("ttl-label", "59,420 ms");
-      await page.keyboard.press("Escape"); await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter"); await check("key-name", prefix);
+      await page.keyboard.press("Escape"); assert.ok(await list.getByRole("option").first().evaluate(e => e === document.activeElement));
+      await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter"); await check("key-name", prefix);
       await check("ttl-reply", "PTTL → -1"); await check("value-caption", "8 bytes returned");
       const tableCell = valueTable.getByRole("row").nth(1).getByRole("cell").nth(1); assert.equal(await tableCell.innerText(), "00 FF 41 0D 0A 80 00 7F");
       await page.locator("#raw-key summary").click(); assert.equal(await text("raw-hex"), "64 73 3A 66 69 78 74 75 72 65 3A 62 69 6E 3A 00 FF");

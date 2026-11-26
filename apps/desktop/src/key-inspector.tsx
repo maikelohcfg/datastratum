@@ -2,14 +2,8 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, t
 import { Icon, type IconName } from "./icons";
 import type { KeyInspection } from "../../../packages/contracts/src/index";
 import type { KeyRead } from "./key-read";
-
-export const byteCount = (count: number) => count + (count === 1 ? " byte" : " bytes");
-const byteHex = (n: number) => n.toString(16).padStart(2, "0").toUpperCase();
-const hex = (bytes: number[]) => bytes.map(byteHex).join(" ");
-const base64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
-export function escapedKey(bytes: number[]) {
-  return bytes.length ? bytes.map(b => b === 92 ? "\\\\" : b >= 32 && b <= 126 ? String.fromCharCode(b) : "\\x" + byteHex(b)).join("") : "Empty key";
-}
+import type { KeyEditing } from "./key-edit";
+import { base64, byteCount, escapedKey, hex } from "./key-bytes";
 export const KeyName = memo(function KeyName({ label, empty }: { label: string; empty: boolean }) {
   if (empty) return <em className="kb-empty-key">Empty key</em>;
   // A full 128 KiB batch can contain alternating printable and escaped bytes. Keep the list DOM bounded.
@@ -45,7 +39,7 @@ const HexTable = memo(function HexTable({ bytes }: { bytes: number[] }) {
 });
 const modes = ["Hex", "Base64", "UTF-8"] as const;
 type Mode = typeof modes[number];
-function ByteViews({ bytes, more }: { bytes: number[]; more: boolean }) {
+function ByteViews({ bytes, more, snapshot }: { bytes: number[]; more: boolean; snapshot?: boolean }) {
   const [mode, setMode] = useState<Mode>("Hex"), panel = useRef<HTMLDivElement>(null);
   const text = useMemo(() => textValue(bytes), [bytes]);
   useLayoutEffect(() => { panel.current?.scrollTo(0, 0); }, [mode]);
@@ -56,7 +50,7 @@ function ByteViews({ bytes, more }: { bytes: number[]; more: boolean }) {
     if (next === null) return;
     event.preventDefault(); setMode(valid[next]); document.getElementById("kb-byte-" + valid[next])?.focus();
   }
-  const note = !bytes.length ? "An empty string and a key that disappeared after TYPE can both return zero bytes."
+  const note = !bytes.length ? snapshot ? "The snapshot contained an empty string." : "An empty string and a key that disappeared after TYPE can both return zero bytes."
     : (mode === "Base64" ? "Base64 encodes the displayed bytes." : mode === "UTF-8" ? "Control characters and backslashes are escaped." : "Dots in the ASCII column represent nonprintable bytes.")
       + (more ? " More bytes were observed beyond this prefix." : text === null && mode === "Hex" ? " UTF-8 is unavailable for this sequence." : "");
   return <><div className="kb-byte-tabs" role="tablist" aria-label="String byte representation" onKeyDown={key}>
@@ -70,7 +64,7 @@ function ByteViews({ bytes, more }: { bytes: number[]; more: boolean }) {
 function ValueState({ title, body, warning = false }: { title: string; body: string; warning?: boolean }) {
   return <div id="value-state" className="kb-value-state" data-warning={warning}><strong>{title}</strong>{body}</div>;
 }
-function Observation({ r, bytes }: { r: KeyInspection; bytes: number[] }) {
+export function Observation({ r, bytes, snapshot = false }: { r: Pick<KeyInspection,"keyType"|"ttl"|"value">; bytes: number[]; snapshot?: boolean }) {
   const label = useMemo(() => escapedKey(bytes), [bytes]), [rawKey, setRawKey] = useState(false);
   const observedType = r.keyType.kind === "value" ? r.keyType.value : null;
   const typeReply = r.keyType.kind === "value" ? r.keyType.value : r.keyType.code;
@@ -100,7 +94,7 @@ function Observation({ r, bytes }: { r: KeyInspection; bytes: number[] }) {
     {notices && <div id="detail-alert" className="kb-detail-alert" role="status" aria-label={notices.join(". ")}><strong>{notices[0]}</strong>{notices[1]}</div>}
     <section className="kb-value" aria-labelledby="value-title"><header><div><h3 id="value-title">String value</h3><p id="value-caption">{caption}</p></div>
       {value.kind !== "skipped" && <span className="kb-range">GETRANGE</span>}</header>
-      {value.kind === "bytes" ? <ByteViews bytes={value.bytes} more={value.more}/> : changed ?
+      {value.kind === "bytes" ? <ByteViews bytes={value.bytes} more={value.more} snapshot={snapshot}/> : changed ?
         <ValueState title="Value unavailable" body="Inspect again to read the current native type."/> : value.kind === "error" ?
         <ValueState title={(value.code === "NOPERM" ? "GETRANGE permission denied" : "GETRANGE failed") + " · " + value.code} warning
           body={value.code === "NOPERM" ? "The server denied access to the value bytes." : "Inspect again to make a fresh observation."}/> : missing ?
@@ -108,13 +102,14 @@ function Observation({ r, bytes }: { r: KeyInspection; bytes: number[] }) {
         <ValueState title="Native type unavailable" warning body={(typeReply === "NOPERM" ? "The server denied TYPE." : "TYPE returned " + typeReply + ".") + " A string read requires an observed string type."}/> :
         observedType !== "string" ? <ValueState title={"Native " + observedType + " key"} body="This browser previews string values. The native type and expiry appear above."/> :
         <ValueState title="Value unavailable" body="The native session did not return value bytes."/>}
-    </section><p className="kb-observation"><Icon name="info"/>Type, expiry and value are observed separately.</p>
+    </section><p className="kb-observation"><Icon name="info"/>{snapshot ? "Native type and value were read together. Expiry was observed separately." : "Type, expiry and value are observed separately."}</p>
   </div>;
 }
 
-export function KeyInspector({ read, back, again, region }: { read: KeyRead; back: () => void; again: () => void; region: RefObject<HTMLElement | null> }) {
+export function KeyInspector({ read, edit, back, again, region }: { read: KeyRead; edit: KeyEditing; back: () => void; again: () => void; region: RefObject<HTMLElement | null> }) {
   const { detail, ended, scan } = read, selected = detail && scan.page?.keys[detail.index];
   const scroll = useRef<HTMLDivElement>(null);
+  const evidence = detail?.evidence, reason = evidence && selected ? edit.blockReason(evidence,selected) : "";
   useLayoutEffect(() => { if (detail?.reading) scroll.current?.scrollTo(0, 0); }, [detail]);
   return <section className="kb-inspector" ref={region} tabIndex={-1} aria-labelledby="inspect-title" onKeyDown={e => {
     if (e.key === "Escape") { e.preventDefault(); back(); }
@@ -123,7 +118,10 @@ export function KeyInspector({ read, back, again, region }: { read: KeyRead; bac
       <h2 id="inspect-title">Key inspector</h2><button className="kb-button" id="kb-inspect-again" disabled={!detail || detail.reading || ended} onClick={again}><Icon name="refresh"/>Inspect again</button></header>
       {detail?.reading ? <KeyState title="Inspecting key" body="Reading the selected key on this session." icon="key"/>
         : detail?.error ? <KeyState title="Key inspection failed" body={detail.error.message + (detail.error.code ? " · " + detail.error.code : "")} icon="warning" warning/>
-        : detail?.evidence && selected ? <Observation r={detail.evidence} bytes={selected}/> : <KeyState title={ended ? "Inspector unavailable" : "Select a key"}
+        : evidence && selected ? <><Observation r={evidence} bytes={selected}/>
+          {reason && <div className="ks-status" data-tone="neutral" role="status" aria-label={"Editing unavailable. " + reason}><h3>Editing unavailable</h3><p>{reason}</p></div>}
+          {read.owner.engine.endsWith(" (configured)") && <div className="ks-status" data-tone="neutral"><h3>Configured engine only</h3>
+            <p>INFO was denied. Apply uses this authenticated socket. A fresh connection cannot independently confirm the original server.</p></div>}</> : <KeyState title={ended ? "Inspector unavailable" : "Select a key"}
           body={ended ? "A new session starts with a fresh scan." : "Choose a returned key to inspect its bytes, native type and expiry."} icon="key"/>}
-    </div></section>;
+    </div>{evidence && selected && <footer className="ks-actions"><button id="kb-edit-string" className="kb-button kb-primary" disabled={!!reason} onClick={() => edit.start(evidence,selected)}>Edit string…</button></footer>}</section>;
 }

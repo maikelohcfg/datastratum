@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The Redis and Valkey key inspector can stage, review and apply changes to existing strings up to 4 KiB. A guarded replacement preserves the key’s expiry and reports concurrent changes. An unconfirmed write can be checked with an independent read. [Desktop guide](apps/desktop/README.md#edit-a-redis-or-valkey-string)
+
 Explorer now saves standalone Redis and Valkey connection profiles. Choose a logical database, attach a credential through the native prompt, and verify TLS with public or imported private certificate authorities. [Desktop guide](apps/desktop/README.md#use-a-saved-redis-or-valkey-profile)
 
 The desktop can open Redis and Valkey over verified TLS. The read-only key browser uses cursor-based discovery and lets you inspect binary keys, string bytes, native types, and expiry with per-command permission feedback. [Browse Redis and Valkey keys](apps/desktop/README.md#browse-redis-and-valkey-keys)

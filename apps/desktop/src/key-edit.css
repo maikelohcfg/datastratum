@@ -1,0 +1,104 @@
+.ks-pane { min-width: 0; }
+.ks-title, .ks-key-caption, .ks-target, .ks-target-facts, .ks-bytes header, .ks-expiry, .ks-actions, .ks-format, .ks-choices, .ks-empty { display: flex; align-items: center; }
+.ks-title { min-height: 33px; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.ks-title h2 { font: 660 19px/1.2 var(--sans); letter-spacing: -.52px; }
+.ks-title h2:focus, #key-fresh-heading:focus { outline: none; }
+.ks-title .kb-button { min-height: 28px; }
+.ks-key { padding: 13px 15px; background: var(--kb-surface); border: 1px solid var(--line); border-left: 3px solid #6487d1; border-radius: 5px; }
+.ks-key-caption { gap: 6px; color: var(--sub); font-size: 11.3px; }
+.ks-key-caption .icon { width: 14px; height: 14px; color: var(--emphasis); }
+.ks-key-caption span { margin-left: auto; font: 10.8px var(--mono); color: var(--muted); }
+.ks-key #key-edit-name { margin: 5px 0 8px; font: 600 clamp(15px, 1.35vw, 20px)/1.4 var(--mono); letter-spacing: -.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ks-key details, .ks-guard { font-size: 11.5px; color: var(--sub); }
+.ks-key summary, .ks-guard summary { display: flex; gap: 4px; align-items: center; width: fit-content; min-height: 23px; color: var(--emphasis); font-weight: 600; cursor: pointer; }
+.ks-key summary::-webkit-details-marker, .ks-guard summary::-webkit-details-marker { display: none; }
+.ks-key summary::after, .ks-guard summary::after { content: "›"; font-size: 13px; }
+.ks-key details[open] summary::after, .ks-guard[open] summary::after { transform: rotate(90deg); }
+.ks-key dl { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 5px 9px; margin: 4px 0 0; }
+.ks-key dd { margin: 0; overflow-wrap: anywhere; font: 11px var(--mono); }
+.ks-target { gap: 7px; flex-wrap: wrap; margin-top: 8px; color: var(--sub); font-size: 12px; overflow-wrap: anywhere; }
+.ks-target strong { color: var(--ink); font-weight: 625; }
+.ks-target .target-tag { font-size: 10px; padding: 1px 5px; text-transform: capitalize; }
+.ks-target-facts { gap: 5px 13px; flex-wrap: wrap; margin: 6px 0 4px; color: var(--muted); font-size: 11.2px; overflow-wrap: anywhere; }
+.kb-shell .ks-section-title { font-size: 15.5px; letter-spacing: -.3px; margin: 19px 0 9px; }
+.ks-comparison { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.ks-bytes { min-width: 0; padding: 12px 13px; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); }
+.ks-bytes[data-after=true] { background: #f0f5ff; border-color: #a8bfed; }
+.ks-bytes header { flex-wrap: wrap; justify-content: space-between; gap: 5px; color: var(--sub); font-size: 11.5px; }
+.ks-bytes header strong { font-weight: 600; }
+.ks-bytes header span { color: var(--muted); font: 10.7px var(--mono); }
+.ks-bytes code { display: block; margin-top: 7px; max-height: 135px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-spacing: 1px; font: 600 14px/1.55 var(--mono); }
+.ks-bytes[data-after=true] code { color: var(--emphasis); }
+.ks-expiry { align-items: flex-start; gap: 10px; margin: 15px 0 9px; padding: 13px 0; border-block: 1px solid var(--line); }
+.ks-expiry > .icon { margin-top: 1px; color: var(--sub); }
+.ks-expiry strong, .ks-staged strong { font-size: 12.5px; }
+.kb-shell :is(.ks-expiry,.ks-guard,.ks-staged) p { margin-top: 3px; color: var(--muted); font-size: 11.7px; line-height: 1.45; }
+.kb-shell .ks-guard p { max-width: 590px; margin: 4px 0 8px; }
+.ks-actions { flex: none; min-width: 0; justify-content: flex-end; gap: 7px; flex-wrap: wrap; padding: 11px clamp(14px,2.2vw,32px); border-top: 1px solid var(--line); background: var(--kb-surface); }
+.ks-spacer { margin-left: auto; }
+.ks-quiet { min-height: 31px; padding-inline: 5px; font: 500 12px var(--sans); color: var(--sub); }
+.ks-staged { padding: 12px; margin: 14px 0; border: 1px solid var(--tint-line); border-radius: 4px; background: var(--tint); }
+.ks-status { margin: 12px 0; padding: 11px 13px; border: 1px solid var(--kb-warning-line); background: var(--kb-warning-bg); color: var(--kb-warning); border-radius: 5px; }
+.ks-status h3 { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.ks-status .icon { width: 15px; height: 15px; }
+.kb-shell .ks-status p { margin-top: 4px; font-size: 12px; line-height: 1.45; }
+.ks-status[data-tone=success] { border-color: #accfc0; background: #eef7f3; color: #22604f; }
+.ks-status[data-tone=neutral] { border-color: var(--line); background: var(--kb-surface); color: var(--sub); }
+.ks-format { justify-content: space-between; gap: 8px; margin: 15px 0 7px; }
+.ks-format label { font-size: 13px; font-weight: 630; }
+.ks-format h3 { font-size: 15.5px; letter-spacing: -.3px; }
+.ks-choices { gap: 2px; padding: 2px; border: 1px solid #aebbd0; border-radius: 4px; background: var(--soft); }
+.ks-choices button { min-height: 24px; padding: 3px 8px; border: 1px solid transparent; border-radius: 3px; color: var(--sub); font: 500 11.3px/1.25 var(--sans); }
+.ks-choices button[aria-pressed=true] { background: white; border-color: #b0bdd2; color: var(--emphasis); font-weight: 650; }
+#replacement { display: block; width: 100%; min-height: 64px; max-height: 180px; resize: vertical; padding: 9px 10px; font: 13px/1.55 var(--mono); overflow-wrap: anywhere; color: var(--ink); border: 1px solid #8596b1; border-radius: 4px; }
+#replacement[aria-invalid=true] { border-color: var(--kb-warning); }
+#replacement:disabled { background: var(--soft); }
+.kb-shell .ks-help { margin-top: 4px; color: var(--muted); font-size: 11.3px; }
+.kb-shell .ks-help[data-error=true] { color: #873838; }
+.ks-empty { gap: 7px; width: fit-content; margin-top: 10px; font-size: 12px; }
+.ks-empty input { margin: 0; accent-color: var(--action); width: 15px; height: 15px; }
+.ks-fresh { margin-top: 12px; }
+.ks-fresh h3 { overflow-wrap: anywhere; font-size: 13px; }
+.ks-fresh .ks-bytes { margin-top: 7px; }
+.ks-fresh #key-edit-disposition { margin: 4px 0; color: var(--ink); font: 600 12px var(--sans); }
+.ks-badge { min-height: 25px; padding: 3px 8px; border: 1px solid var(--tint-line); border-radius: 4px; background: var(--tint); color: var(--emphasis); font: 600 11.5px var(--sans); }
+.ks-badge[data-warning=true] { border-color: var(--kb-warning-line); color: var(--kb-warning); background: var(--kb-warning-bg); }
+.ks-confirm { width: min(410px,92vw); max-height: 85dvh; overflow: auto; padding: 20px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); box-shadow: 0 12px 45px #1221493d; }
+.ks-confirm::backdrop { background: #17223a57; }
+.ks-confirm h2 { font-size: 19px; letter-spacing: -.4px; }
+.kb-shell .ks-confirm p { margin: 8px 0 14px; color: var(--sub); font-size: 13px; }
+.ks-confirm footer { display: flex; justify-content: flex-end; gap: 7px; }
+@media (max-width: 1050px) {
+  .ks-key { padding: 10px 12px; }
+  .ks-comparison { gap: 7px; }
+  .ks-bytes { padding: 9px 10px; }
+  .ks-target-facts { gap: 4px 10px; }
+}
+@media (max-width: 740px) {
+  .ks-title { min-height: 28px; margin-bottom: 7px; }
+  .ks-title h2 { font-size: 17px; }
+  .ks-key { padding: 8px 10px; }
+  .ks-key #key-edit-name { font-size: 15.2px; margin: 4px 0; }
+  .ks-key-caption { font-size: 10.7px; }
+  .ks-target { gap: 4px 6px; font-size: 11px; }
+  .ks-target-facts { gap: 3px 8px; font-size: 10.6px; }
+  .kb-shell .ks-section-title { font-size: 14px; margin: 12px 0 6px; }
+  .ks-comparison { grid-template-columns: minmax(0,1fr); gap: 6px; }
+  .ks-bytes { padding: 7px 9px; }
+  .ks-bytes code { margin-top: 3px; font-size: 12px; }
+  .ks-expiry { gap: 7px; padding: 8px 0; margin: 9px 0 5px; }
+  .kb-shell :is(.ks-expiry,.ks-guard) p { font-size: 10.8px; }
+  .ks-expiry strong { font-size: 11.8px; }
+  .ks-actions { gap: 5px; padding: 7px 9px; }
+  .ks-actions .kb-button { min-height: 30px; padding: 4px 7px; font-size: 11.2px; }
+  .ks-actions .ks-quiet { font-size: 10.8px; }
+  .ks-staged,.ks-status { padding: 8px 10px; margin: 7px 0; }
+  .kb-shell .ks-status p { font-size: 11.5px; }
+  .ks-format { margin: 10px 0 6px; }
+  .kb-shell .ks-help { font-size: 10.7px; }
+  #replacement { min-height: 54px; }
+  .ks-badge { min-height: 20px; padding: 2px 5px; font-size: 9.8px; }
+}
+@media (forced-colors: active) {
+  .ks-bytes[data-after=true], .ks-choices [aria-pressed=true] { outline: 1px solid Highlight; }
+}

@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { SideHeading } from "./catalog";
 import { Icon, type IconName } from "./icons";
-import { byteCount, escapedKey, KeyInspector, KeyName, KeyState } from "./key-inspector";
+import { KeyInspector, KeyName, KeyState } from "./key-inspector";
+import { byteCount, escapedKey } from "./key-bytes";
+import { useKeyEdit } from "./key-edit";
+import { EditConfirmation, KeyEditPane, receiptLabels } from "./key-edit-pane";
 import { useKeyRead, type KeyRead } from "./key-read";
 import { keyFamily, type Target } from "./native";
 import { connectedKeyIdentity } from "./key-profile";
@@ -34,16 +37,19 @@ function listState(read: KeyRead) {
       ? "The server returned a continuation. Scan next to continue this iteration." : "The server returned cursor 0 for this batch. The iteration is complete.", warning: stopped };
 }
 
-export default function KeyWorkbench({ target, adopt, profiles, checkCurrent }: {
+export default function KeyWorkbench({ target, adopt, profiles: list, checkCurrent }: {
   target: Target; adopt: (next: Target) => void; profiles?: ExplorerProfiles; checkCurrent?: () => void;
 }) {
   const read = useKeyRead(target, adopt), { owner, ended, scan, detail } = read;
+  const editing = useKeyEdit(target,read), change = editing.view;
+  const profiles = list && {...list,open:(id:string | null) => editing.beforeLeave(() => list.open(id),true)};
   const [side, setSide] = useState(() => !matchMedia("(max-width: 980px)").matches), [commands, setCommands] = useState(false);
   const [serverExpanded, setServerExpanded] = useState(true), [dbExpanded, setDbExpanded] = useState(true);
-  const [focused, setFocused] = useState(0), [showDetail, setShowDetail] = useState(false);
+  const [focused, setFocused] = useState(0), [showDetail, setShowDetail] = useState(!!change);
   const options = useRef<HTMLDivElement>(null), region = useRef<HTMLElement>(null), masterFocus = useRef(false), detailFocus = useRef(false);
-  const againFocus = useRef(false), afterReopen = useRef(false);
+  const againFocus = useRef(false), afterReopen = useRef(false), returningToList = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const previousEdit = useRef(change?.phase);
   const state = listState(read), page = scan.page;
   const labels = useMemo(() => page?.keys.map(escapedKey) ?? [], [page]);
   const ready = !ended && scan.phase === "ready", advance = !!page && page.end === "more" && !ended;
@@ -55,17 +61,25 @@ export default function KeyWorkbench({ target, adopt, profiles, checkCurrent }: 
     (row ?? document.querySelector<HTMLElement>("#kb-next:enabled, #kb-restart:enabled, #kb-reopen:enabled"))?.focus();
   }
   useLayoutEffect(() => {
-    if (ended) { setFocused(0); setShowDetail(false); }
+    if (ended) { setFocused(0); if (!change) setShowDetail(false); }
     if (scan.phase === "page" && masterFocus.current) {
       masterFocus.current = false;
       if (["kb-next", "kb-restart", "open-commands", ""].includes(document.activeElement?.id ?? "")) focusRow(0);
     }
     if (afterReopen.current && ready) { afterReopen.current = false; document.getElementById("kb-next")?.focus(); }
-  }, [scan.phase, page, ended, ready]);
+  }, [scan.phase, page, ended, ready, !!change]);
+  useLayoutEffect(() => {
+    if (change) setShowDetail(true);
+    else if (previousEdit.current && showDetail) document.querySelector<HTMLButtonElement>("#kb-edit-string:enabled, #kb-inspect-again:enabled")?.focus({preventScroll:true});
+    previousEdit.current = change?.phase;
+  }, [change?.phase]);
   useLayoutEffect(() => {
     if (detailFocus.current && showDetail) { detailFocus.current = false; region.current?.focus({ preventScroll: true }); }
     if (againFocus.current && detail && !detail.reading) { againFocus.current = false; document.getElementById("kb-inspect-again")?.focus({ preventScroll: true }); }
   }, [detail, showDetail]);
+  useLayoutEffect(() => {
+    if (returningToList.current && !showDetail) { returningToList.current=false; focusRow(focused); }
+  }, [showDetail,focused,side]);
   useEffect(() => {
     const m = matchMedia("(max-width: 980px)"), resize = () => setSide(!m.matches);
     m.addEventListener("change", resize);
@@ -79,19 +93,25 @@ export default function KeyWorkbench({ target, adopt, profiles, checkCurrent }: 
     return () => { m.removeEventListener("change", resize); document.removeEventListener("keydown", keyboard); };
   }, []);
   function back() {
+    returningToList.current = true;
     setShowDetail(false);
     if (matchMedia("(max-width: 980px)").matches) setSide(false);
-    requestAnimationFrame(() => focusRow(focused));
+    if (!showDetail) { returningToList.current=false; focusRow(focused); }
   }
   function askScan(next: boolean) {
-    masterFocus.current = true; detailFocus.current = false; againFocus.current = false;
-    setFocused(0); setShowDetail(false); void read.request(next);
+    editing.beforeLeave(() => {
+      masterFocus.current = true; detailFocus.current = false; againFocus.current = false;
+      setFocused(0); setShowDetail(false); void read.request(next);
+    });
   }
   function inspect(i: number, again = false) {
     if (!page?.keys[i] || ended) return;
-    setFocused(i); setShowDetail(true);
-    detailFocus.current = !again || matchMedia("(max-width: 820px)").matches; againFocus.current = again && !detailFocus.current;
-    void read.inspect(i);
+    if (!again && change?.source.pageId === page.pageId && change.source.index === i) { setShowDetail(true); return; }
+    editing.beforeLeave(() => {
+      setFocused(i); setShowDetail(true);
+      detailFocus.current = !again || matchMedia("(max-width: 820px)").matches; againFocus.current = again && !detailFocus.current;
+      void read.inspect(i);
+    });
   }
   function arrows(event: KeyboardEvent<HTMLDivElement>) {
     if (!labels.length) return;
@@ -102,12 +122,18 @@ export default function KeyWorkbench({ target, adopt, profiles, checkCurrent }: 
   const actions = [
     ...(ready || advance ? [{ label: ready ? "Start scan" : "Scan next", run: () => askScan(advance) }] : []),
     ...(restart ? [{ label: "Restart scan", run: () => askScan(false) }] : []),
-    ...(inspectable && detail ? [{ label: "Inspect again", run: () => inspect(detail.index, true) }] : []),
+    ...(inspectable && detail && !change ? [{ label: "Inspect again", run: () => inspect(detail.index, true) }] : []),
+    ...(change ? [{label:"View current change",run:() => setShowDetail(true)}] : []),
+    ...editing.archives.map((a,i) => ({label:"View unknown outcome " + (i + 1) + " · " + escapedKey(a.source.key),
+      run:() => { editing.recall(a.review!.reviewId); setShowDetail(true); }})),
     ...(profiles?.available ? [{ label: "New connection", run: () => profiles.open(null) },
       { label: "Open connection profile", run: () => profiles.open(owner.connectionId) }] : []),
   ];
   const environment = owner.environment.charAt(0).toUpperCase() + owner.environment.slice(1);
-  const announcement = detail?.reading ? "Inspecting key." : detail?.evidence ? "Key inspected. Type and expiry are available." : [state.status, state.count].join(". ");
+  const badge = change?.busy === "apply" ? "Applying change" : change?.receipt ? receiptLabels[change.receipt.status] : change?.phase === "lost"
+    ? "Session ended" : change?.review ? "1 staged edit" : change ? "Editing string" : null;
+  const previousUnknown = editing.archives.at(-1);
+  const announcement = badge ?? (detail?.reading ? "Inspecting key." : detail?.evidence ? "Key inspected. Type and expiry are available." : [state.status, state.count].join(". "));
   return <div className="workbench kb-shell" data-side={side}>
     <nav className="rail" aria-label="Workbench areas"><div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
       <button className="rail-button" aria-pressed={side} onClick={() => setSide(v => !v)}><Icon name="database"/>Explorer</button>
@@ -131,30 +157,34 @@ export default function KeyWorkbench({ target, adopt, profiles, checkCurrent }: 
         <span className="kb-engine">{owner.engine}</span></div>
       <section id="kb-work" role="tabpanel" aria-labelledby="key-tab"><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
         <div><h1 id="key-workbench-title" ref={heading} tabIndex={-1}>Key browser</h1><p>Cursor scan <span>·</span> <code>COUNT 50</code> hint</p></div></div><div className="kb-heading-actions">
-          <span className="kb-read-only"><Icon name="shield"/>Read only</span>{profiles?.available && <button className="kb-button" onClick={() => profiles.open(owner.connectionId)}>Connection profile</button>}</div></header>
-        <div className="kb-body" data-view={showDetail && !ended && !!detail ? "detail" : "keys"}><section className="kb-master" aria-labelledby="master-title">
+          {badge && <button className="ks-badge" data-warning={change?.phase === "lost" || !!change?.receipt && change.receipt.status !== "applied"} onClick={() => setShowDetail(true)}>{badge}</button>}
+          {!badge && previousUnknown?.review && <button className="ks-badge" data-warning="true"
+            onClick={() => { editing.recall(previousUnknown.review!.reviewId); setShowDetail(true); }}>Outcome unknown</button>}
+          {!change && detail?.evidence?.editDenied && <span className="kb-read-only"><Icon name="shield"/>Read only</span>}{profiles?.available && <button className="kb-button" onClick={() => profiles.open(owner.connectionId)}>Connection profile</button>}</div></header>
+        <div className="kb-body" data-view={showDetail && (change || !ended && detail) ? "detail" : "keys"}><section className="kb-master" aria-labelledby="master-title">
           <header className="kb-pane-heading"><div><h2 id="master-title">Returned keys</h2><p id="batch-label">{state.description}</p></div>
             <button id="kb-restart" className="kb-button" disabled={!restart} onClick={() => askScan(false)}><Icon name="refresh"/>Restart scan</button></header>
           {!!labels.length && <div className="kb-captions" aria-hidden="true"><span>Key <small>· escaped bytes</small></span><span>Bytes</span></div>}
           <div className="kb-list-scroll"><div id="key-list" ref={options} role="listbox" aria-label="Returned keys" aria-describedby="kb-keys-help" onKeyDown={arrows}>
-            {page && labels.map((label, index) => <button role="option" className="kb-row" key={index} tabIndex={focused === index ? 0 : -1} aria-selected={detail?.index === index}
+            {page && labels.map((label, index) => <button role="option" className="kb-row" key={index} tabIndex={focused === index ? 0 : -1} aria-selected={change ? change.source.pageId === page.pageId && change.source.index === index : detail?.index === index}
               aria-label={label + ", " + byteCount(page.keys[index].length)} onFocus={() => setFocused(index)} onClick={() => inspect(index)}>
               <span><Icon name="key"/><code><KeyName label={label} empty={!page.keys[index].length}/></code></span><small>{page.keys[index].length}</small></button>)}</div>
             {state.title && <KeyState title={state.title} body={state.body} icon={state.icon} warning={state.warning}>{ready && !owner.environmentLaunched &&
               <dl className="kb-profile-facts"><dt>Server identity</dt><dd id="key-server-identity">{connectedKeyIdentity(owner.engine).text}</dd>
                 <dt>ACL user</dt><dd id="key-acl-user"><bdi>{owner.keyUsername ?? "Unavailable"}</bdi></dd>
                 <dt>Profile revision</dt><dd id="key-profile-revision">{owner.connectionRevision}</dd></dl>}{ended && <>
-              <button className="kb-button" id="kb-reopen" disabled={read.opening} onClick={() => { afterReopen.current = true; void read.reopen(); }}>{read.opening ? "Opening session…" : "Open new session"}</button>
+              <button className="kb-button" id="kb-reopen" disabled={read.opening || !!change?.busy} onClick={() => { afterReopen.current = true; void read.reopen(); }}>{read.opening ? "Opening session…" : "Open new session"}</button>
               {read.openError && <p role="status">{read.openError}</p>}</>}</KeyState>}</div>
           <footer className="kb-page"><div><strong><Icon name={state.icon}/><span id="cursor-label">{state.status}</span></strong><span id="page-count">{state.count}</span></div>
             <button id="kb-next" className="kb-button kb-primary" disabled={!ready && !advance} onClick={() => askScan(advance)}>{ready ? "Start scan" : "Scan next"}<Icon name="arrowRight"/></button></footer></section>
-          <KeyInspector read={read} back={back} region={region} again={() => { if (detail) inspect(detail.index, true); }}/></div></section></main>
+          {change ? <KeyEditPane edit={editing} back={back}/> : <KeyInspector read={read} edit={editing} back={back} region={region} again={() => { if (detail) inspect(detail.index, true); }}/>}</div></section></main>
     <footer className="status-bar"><span className="status-field"><Icon name="plug"/><strong>{ended ? "Session ended" : "Connected"}</strong></span>
       <span className="status-host" title={owner.host + ":" + owner.port}>{owner.host}:{owner.port}</span><span className="status-engine">{owner.engine}</span>
       <span className="status-field session-status" title={owner.sessionId}><Icon name="session"/><span>{ended ? "Ended session" : "Key session"}</span><span className="session-id" title={owner.sessionId}>{owner.sessionId}</span></span></footer>
     <span id="kb-keys-help" className="kb-sr">Use Up, Down, Home or End to choose a key. Press Enter to inspect the selected bytes. Escape returns to this list.</span>
     <span className="kb-sr" role="status" aria-live="polite">{announcement}</span>
-    {commands && <KeyCommands actions={actions} close={() => setCommands(false)}/>}</div>;
+    {commands && <KeyCommands actions={actions} close={() => setCommands(false)}/>}
+    {editing.confirmation && <EditConfirmation edit={editing}/>}</div>;
 }
 
 function KeyCommands({ actions, close }: { actions: { label: string; run: () => void }[]; close: () => void }) {

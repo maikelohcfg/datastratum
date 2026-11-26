@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { KeyBrowserError, KeyInspection, KeyScanPage } from "../../../packages/contracts/src/index";
 import { keyFamily, signalReady, type Target } from "./native";
-function sameSource(a: Target, b: Target) {
+import { boundedBytes } from "./key-bytes";
+export function sameKeySource(a: Target, b: Target) {
   return a.connectionId === b.connectionId && a.connectionRevision === b.connectionRevision && a.host === b.host
     && a.port === b.port && a.database === b.database && a.keyUsername === b.keyUsername
     && a.environmentLaunched === b.environmentLaunched && keyFamily(a.engine) === keyFamily(b.engine);
@@ -25,22 +26,23 @@ function fault(value: unknown): KeyBrowserError {
   }
   return { kind: "read", code: null, message: "The native response could not be confirmed." };
 }
-const bytes = (v: unknown): v is number[] => Array.isArray(v) && v.length <= 4096 && v.every(n => Number.isInteger(n) && n >= 0 && n <= 255);
 function validPage(p: KeyScanPage, session: string, gen: number, batch: number, previous?: KeyScanPage | null) {
   if (!p || p.sessionId !== session || p.generation !== gen || p.batch !== batch || !p.pageId || p.pageId === previous?.pageId
     || !["more", "complete", "entry_limit", "key_limit", "byte_limit"].includes(p.end) || !Array.isArray(p.keys) || p.keys.length > 256) return false;
   let total = 0;
-  return p.keys.every(k => bytes(k) && (total += k.length) <= 131072);
+  return p.keys.every(k => boundedBytes(k) && (total += k.length) <= 131072);
 }
-function validInspection(r: KeyInspection, page: KeyScanPage, index: number) {
-  if (!r || r.sessionId !== page.sessionId || r.generation !== page.generation || r.pageId !== page.pageId || r.index !== index) return false;
+export function validKeyEvidence(r: Pick<KeyInspection, "keyType" | "ttl" | "value">) {
   const type = r.keyType, ttl = r.ttl, value = r.value;
   const validType = type?.kind === "value" ? typeof type.value === "string" && type.value.length > 0 : type?.kind === "error" && !!type.code;
   const validTtl = ttl?.kind === "value" ? typeof ttl.value === "string" && /^(?:-1|-2|0|[1-9]\d{0,18})$/.test(ttl.value)
     && BigInt(ttl.value) <= 9223372036854775807n : ttl?.kind === "error" && !!ttl.code;
   const range = value?.kind === "skipped" || type?.kind === "value" && type.value === "string" &&
-    (value?.kind === "error" && !!value.code || value?.kind === "bytes" && bytes(value.bytes) && typeof value.more === "boolean" && (!value.more || value.bytes.length === 4096));
+    (value?.kind === "error" && !!value.code || value?.kind === "bytes" && boundedBytes(value.bytes) && typeof value.more === "boolean" && (!value.more || value.bytes.length === 4096));
   return validType && validTtl && range;
+}
+function validInspection(r: KeyInspection, page: KeyScanPage, index: number) {
+  return r && r.sessionId === page.sessionId && r.generation === page.generation && r.pageId === page.pageId && r.index === index && validKeyEvidence(r);
 }
 
 type Scan = { phase: "ready" | "loading" | "page" | "error"; batch: number; page?: KeyScanPage; error?: KeyBrowserError };
@@ -52,7 +54,7 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
   const [endedCode, setEndedCode] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const scanOp = useRef<object | null>(null), readOp = useRef<object | null>(null), openOp = useRef<object | null>(null);
-  const ended = closed || owner.sessionId !== target.sessionId || !sameSource(owner, target);
+  const ended = closed || owner.sessionId !== target.sessionId || !sameKeySource(owner, target);
   // The owning workbench can be replaced while the WebView is waiting for a native reply.
   useLayoutEffect(() => {
     if (ended) { setScan(initial); setDetail(null); setClosed(true); }
@@ -104,16 +106,18 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
     if (!ended || openOp.current) return;
     const op = {}; openOp.current = op; setOpening(true); setOpenError("");
     try {
-      const next = target.sessionId !== owner.sessionId && sameSource(target, owner) ? target :
+      const next = target.sessionId !== owner.sessionId && sameKeySource(target, owner) ? target :
         await invoke<Target>("key_reopen", { sessionId: owner.sessionId });
       if (openOp.current !== op) return;
-      if (!next?.sessionId || next.sessionId === owner.sessionId || !sameSource(next, owner)) {
+      if (!next?.sessionId || next.sessionId === owner.sessionId || !sameKeySource(next, owner)) {
         throw { kind: "read", code: null, message: "The new session does not match the original key browser target." };
       }
       setOwner(next); setClosed(false); setEndedCode(null); setScan(initial); setDetail(null); adopt(next);
+      return next;
     } catch (e) { if (openOp.current === op) setOpenError(fault(e).message); }
     finally { if (openOp.current === op) { setOpening(false); openOp.current = null; } }
   }
-  return { owner, ended, endedCode, opening, openError, reopen, scan: ended ? initial : scan, detail: ended ? null : detail, inspect, request };
+  function endSession() { stop({ kind:"session_ended", code:null, message:"The key session ended." }); }
+  return { owner, ended, endedCode, opening, openError, reopen, endSession, scan: ended ? initial : scan, detail: ended ? null : detail, inspect, request };
 }
 export type KeyRead = ReturnType<typeof useKeyRead>;

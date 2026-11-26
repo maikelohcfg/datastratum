@@ -22,7 +22,7 @@ function Desktop() {
   if (key) { lastKey.current = key; lastMongo.current = null; }
   else if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed") lastKey.current = null;
   if (key) return <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
-    <KeyWorkbench key={JSON.stringify([key.connectionId, key.connectionRevision, key.host, key.port, key.database, keyFamily(key.engine)])}
+    <KeyWorkbench key={JSON.stringify([key.connectionId, key.connectionRevision, key.host, key.port, key.database, key.keyUsername, keyFamily(key.engine)])}
       target={key} adopt={target => workbench.accept({ state: "connected", target })}/>
   </Suspense>;
   if (context.state === "unavailable" && (context.engine === "redis" || context.engine === "valkey" || !context.engine && lastKey.current)) {
@@ -92,7 +92,7 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
   const keys = context.state === "connected" && keyFamily(context.target.engine) ? context.target : null;
   return <>
     {keys ? <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
-      <KeyWorkbench key={JSON.stringify([keys.connectionId, keys.connectionRevision, keys.database])}
+      <KeyWorkbench key={JSON.stringify([keys.connectionId, keys.connectionRevision, keys.host, keys.port, keys.database, keys.keyUsername, keyFamily(keys.engine)])}
         target={keys} adopt={target => accept({ state: "connected", target })} profiles={explorerProfiles}
         checkCurrent={checkCurrent} />
     </Suspense> : mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
