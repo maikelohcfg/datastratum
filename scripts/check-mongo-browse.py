@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from uuid import UUID, uuid4
 
-from fixtures.mongo_browse import DATABASE, HIDDEN, MARKER, READER, REPO, VISIBLE, start
+from fixtures.mongo_browse import AUTH_DATABASE, DATABASE, HIDDEN, MARKER, READER, REPO, VISIBLE, start
 
 
 WRONG_PASSWORD = "fixture-password-negative-sentinel"
@@ -48,7 +48,7 @@ class Client:
                        str(self.fixture.root / "reader").encode()):
             check(secret not in result.stdout + result.stderr, "CLI exposed credential material")
         diagnostics = result.stderr.decode("utf-8")
-        for private in (DATABASE, READER, HIDDEN, MARKER, "private-document-sentinel", "absent_namespace_sentinel"):
+        for private in (DATABASE, self.fixture.auth_database, READER, HIDDEN, MARKER, "private-document-sentinel", "absent_namespace_sentinel"):
             check(private not in diagnostics, "CLI diagnostics disclosed a target or document value")
         check((result.returncode == 0) == success,
               f"Unexpected exit status on {arguments[0]} ({result.returncode}): {diagnostics[:240]}")
@@ -85,7 +85,7 @@ class Client:
         check(all(row[1] == self.identity and row[3] == "cli" and row[4] in ("completed", "failed")
                   for row in operations), "Activity retained an invalid actor, target or unfinished operation")
         check(any(row[4] == "failed" for row in operations), "Failed database permission check had no receipt")
-        blocked = (self.fixture.password.strip(), WRONG_PASSWORD, str(self.fixture.root), DATABASE, READER, HIDDEN, MARKER,
+        blocked = (self.fixture.password.strip(), WRONG_PASSWORD, str(self.fixture.root), DATABASE, self.fixture.auth_database, READER, HIDDEN, MARKER,
                    "private-document-sentinel", "9007199254740993", "literal.path", "127.0.0.1")
         for file in self.state.rglob("*"):
             if file.is_file():
@@ -221,13 +221,13 @@ def main():
     parser.add_argument("--cli", type=Path, default=REPO / "target/debug/datastratum")
     parser.add_argument("--server", choices=("7.0", "8.0"), default="8.0")
     parser.add_argument("--desktop-ipc", action="store_true",
-                        help="also exercise the desktop cursor commands against this live fixture")
+                        help="also exercise desktop cursor ownership and saved-profile revisions with a separate authentication database")
     args = parser.parse_args()
     executable = args.cli.resolve()
     if not executable.is_file():
         parser.error("Build datastratum-cli with --features fixtures or specify --cli")
     with tempfile.TemporaryDirectory(prefix="datastratum-mongo-browse-") as directory:
-        with start(Path(directory).resolve(), args.server) as fixture:
+        with start(Path(directory).resolve(), args.server, auth_database=AUTH_DATABASE if args.desktop_ipc else DATABASE) as fixture:
             client = Client(executable, fixture)
             verify_transport(client)
             verify_collections(client)
@@ -242,13 +242,17 @@ def main():
                   f"2 preserved partial-page boundaries, native permission code 13, {receipts} redacted receipts.",
                   flush=True)
             if args.desktop_ipc:
-                ipc = subprocess.run(["cargo", "test", "--locked", "--offline", "-p", "datastratum-desktop",
-                                      "mongo_ipc_tests::live_cursor_ownership", "--", "--ignored", "--test-threads=1"],
-                                     cwd=REPO, env={**os.environ, **fixture.cli_env()}, stdout=subprocess.PIPE, text=True)
-                print(ipc.stdout, end="", flush=True)
-                ipc.check_returncode()
-                check(re.search(r"(?m)^test [^\n]*mongo_ipc_tests::live_cursor_ownership \.\.\. ok$", ipc.stdout),
-                      "The native desktop cursor ownership test was not executed")
+                groups = {"mongo_ipc_tests": ("live_cursor_ownership", "live_saved_profile_revision"),
+                          "mongo_profile_race_tests": ("live_changed_during_denied_read",)}
+                for module, cases in groups.items():
+                    ipc = subprocess.run(["cargo", "test", "--locked", "--offline", "-p", "datastratum-desktop",
+                                          module + "::live_", "--", "--ignored", "--test-threads=1"], cwd=REPO,
+                                         env={**os.environ, **fixture.cli_env()}, stdout=subprocess.PIPE, text=True)
+                    print(ipc.stdout, end="", flush=True)
+                    ipc.check_returncode()
+                    for case in cases:
+                        check(re.search(rf"(?m)^test [^\n]*{module}::{case} \.\.\. ok$", ipc.stdout),
+                              f"The native desktop {case} test was not executed")
 
 
 if __name__ == "__main__":

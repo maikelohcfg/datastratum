@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The desktop can save MongoDB connections with a separate authentication database, a verified TLS endpoint, and an optional private CA selected from disk. A saved profile can use the device credential store or a session-only password. Test, Save and Connect are independent actions. [Desktop guide](apps/desktop/README.md#use-a-saved-mongodb-profile)
+
 The desktop can browse authorized MongoDB collections and inspect documents in ascending `_id` order. The BSON inspector shows native types and canonical Extended JSON. The desktop and CLI share typed equality filters and bounded reads. [Desktop instructions](apps/desktop/README.md#browse-a-mongodb-collection) · [CLI usage](README.md#browse-mongodb-collections)
 
 Cancelling a PostgreSQL export now stops its dedicated database read, including while it waits for a lock. The workbench keeps the last written row and byte counts. It reports **Interrupted** if PostgreSQL cannot confirm the stop, and checking the local file preserves that detail. [Desktop guide](apps/desktop/README.md#export-a-table)

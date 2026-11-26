@@ -801,6 +801,8 @@ static void pickExport(NSString *directory, NSString *basename, BOOL replace, BO
     inSystemPicker = NO;
 }
 
+#include "macos-mongo-profile-ui.m"
+
 static void exportRows(NSString *directory, NSString *format, NSString *basename, NSUInteger rows,
                        BOOL wholeWithFilter, BOOL cancelJob) {
     press(enabledButton(@"Export…"));
@@ -1003,15 +1005,17 @@ int main(int argc, const char *argv[]) {
         BOOL draftsRestart = argc >= 3 && [args[2] isEqualToString:@"--drafts-restart"];
         BOOL drafts = draftsRestart || (argc >= 3 && [args[2] isEqualToString:@"--drafts"]);
         BOOL mongo = argc >= 3 && [args[2] isEqualToString:@"--mongo"];
-        NSUInteger option = (table || exporting || builder || parameters || estimate || history || drafts || mongo) ? 3 : 2;
+        BOOL profileRestart = argc >= 3 && [args[2] isEqualToString:@"--mongo-profile-reopen"];
+        BOOL mongoProfile = profileRestart || (argc >= 3 && [args[2] isEqualToString:@"--mongo-profile-create"]);
+        NSUInteger option = (table || exporting || builder || parameters || estimate || history || drafts || mongo || mongoProfile) ? 3 : 2;
         BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
         if (!inspect && args.count != option && !capture) {
-            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart|--mongo] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart|--mongo|--mongo-profile-create|--mongo-profile-reopen] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
-            step(inspect ? @"Opening disconnected test package" : @"Opening the verified-TLS test package");
-            launch(args[inspect ? 2 : 1], inspect, table, builder, mongo);
+            step(inspect || mongoProfile ? @"Opening disconnected test package" : @"Opening the verified-TLS test package");
+            launch(args[inspect ? 2 : 1], inspect || mongoProfile, table, builder, mongo);
             if (!mongo) waitName(@"Find a command", nil, NO);
             if (inspect) dumpWindow();
             else if (table) exerciseTable(capture ? args.lastObject : nil);
@@ -1022,10 +1026,11 @@ int main(int argc, const char *argv[]) {
             else if (history) exerciseHistory(capture ? args.lastObject : nil);
             else if (drafts) exerciseTemporaryDraft(draftsRestart, capture ? args.lastObject : nil);
             else if (mongo) exerciseMongo(capture ? args.lastObject : nil);
+            else if (mongoProfile) exerciseMongoProfile(profileRestart, capture ? args.lastObject : nil);
             else exercise(capture ? args.lastObject : nil);
         } @catch (NSException *error) {
             fprintf(stderr, "macOS workbench failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
-            if (!inSystemPicker && !mongo) dumpWindow();
+            if (!inSystemPicker && !mongo && !mongoProfile) dumpWindow();
             code = 1;
         } @finally { closeProduct(); }
         return code;

@@ -15,6 +15,7 @@ import uuid
 
 REPO = Path(__file__).resolve().parents[2]
 DATABASE = "ds_collection_proof"
+AUTH_DATABASE = "ds_identity_proof"
 READER = "ds_find_only"
 HIDDEN = "private_collection_sentinel"
 MARKER = "synthetic-collection-value-λ"
@@ -54,13 +55,14 @@ const privileges = ["activity","bounded","empty_collection","multi_batch","overs
     collection => ({resource:{db:config.database,collection},actions:["find"]}));
 privileges.push({resource:{db:config.database,collection:"counts_only"}, actions:["collStats"]});
 target.createRole({role:"conformance_reader",privileges,roles:[]});
-target.createUser({user:config.reader,pwd:config.password,roles:["conformance_reader"]});
+db.getSiblingDB(config.authDatabase).createUser({user:config.reader,pwd:config.password,
+    roles:[{role:"conformance_reader", db:config.database}]});
 print(db.version());
 """
 
 VERIFY_ROLE = """
 const target = db.getSiblingDB(config.database);
-require("assert").strictEqual(target.auth(config.reader, config.password).ok, 1);
+require("assert").strictEqual(db.getSiblingDB(config.authDatabase).auth(config.reader, config.password).ok, 1);
 require("assert").strictEqual(target.activity.countDocuments({}), 6);
 function denied(action) {
     try {
@@ -120,10 +122,11 @@ class Fixture:
     version: str
     password: str = field(repr=False)
     owner: str = field(repr=False)
+    auth_database: str = DATABASE
 
     def cli_env(self):
         return dict(DS_MONGO_HOST="127.0.0.1", DS_MONGO_PORT=self.port, DS_MONGO_DATABASE=DATABASE,
-                    DS_MONGO_USERNAME=READER, DS_MONGO_AUTH_DATABASE=DATABASE,
+                    DS_MONGO_USERNAME=READER, DS_MONGO_AUTH_DATABASE=self.auth_database,
                     DS_MONGO_PASSWORD_FILE=str(self.root / "reader"), DS_MONGO_CA_FILE=str(self.root / "ca.crt"))
 
     def bson(self, collection):
@@ -145,9 +148,27 @@ print([status.opcounters.getmore, status.metrics.cursor.open.total].map(x => x.t
         get_more, opened = result.stdout.split()
         return int(get_more), int(opened)
 
+    def auth_counts(self):
+        """Count the restricted user's authentications on this run's server without retaining its log."""
+        logs = subprocess.check_output(["docker", "logs", self.container], stderr=subprocess.STDOUT, timeout=15)
+        passed, failed = set(), set()
+        for line in logs.splitlines():
+            try:
+                entry = json.loads(line)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            attributes = entry.get("attr", {})
+            if attributes.get("user") != READER or attributes.get("db") != self.auth_database:
+                continue
+            if entry.get("msg") == "Successfully authenticated":
+                passed.add(entry["ctx"])
+            elif entry.get("msg") == "Failed to authenticate":
+                failed.add(entry["ctx"])
+        return len(passed), len(failed)
+
 
 @contextmanager
-def start(directory, server="8.0"):
+def start(directory, server="8.0", *, auth_database=DATABASE):
     if server == "7.0":
         image = "mongo:7.0@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1"
     elif server == "8.0":
@@ -190,7 +211,8 @@ exec docker-entrypoint.sh mongod --bind_ip_all --auth --tlsMode requireTLS \
             time.sleep(0.4)
         else:
             raise RuntimeError("Isolated MongoDB server did not become ready")
-        config = dict(owner=owner, password=password, reader=READER, database=DATABASE, hidden=HIDDEN, marker=MARKER)
+        config = dict(owner=owner, password=password, reader=READER, database=DATABASE,
+                      authDatabase=auth_database, hidden=HIDDEN, marker=MARKER)
 
         def js(code):
             # Only stdin carries credentials. Do not echo shell diagnostics that might quote source.
@@ -202,6 +224,6 @@ exec docker-entrypoint.sh mongod --bind_ip_all --auth --tlsMode requireTLS \
         if (not version.startswith(server + ".") or not re.fullmatch(r"\d+\.\d+\.\d+(?:[-.\w]*)?", version)
                 or js(VERIFY_ROLE) != "reader verified"):
             raise RuntimeError("MongoDB fixture did not confirm its version and restricted login")
-        yield Fixture(instance, directory, port.split(":")[1], version, password, owner)
+        yield Fixture(instance, directory, port.split(":")[1], version, password, owner, auth_database)
     finally:
         subprocess.run(["docker", "rm", "-fv", instance], check=True, timeout=30, stdout=subprocess.DEVNULL)

@@ -135,9 +135,11 @@ Exercise a real relational row, BSON document and key-value operation before sta
 
 Use the foundation’s engine versions as certification candidates. Pin exact fixture images or files and record tested driver versions and OS architecture. A matrix entry identifies the operations exercised and any unavailable capabilities.
 
-MongoDB collection discovery, typed equality filters and bounded document browsing passed the native CLI conformance suite on 7.0.48 and 8.0.20. The approved Cobalt collection browser opens through an explicit native launcher connection. Document editing and aggregation remain M3 work. [Approved collection browser](design/mongodb-collections-v1/review.md) · [Desktop instructions](../apps/desktop/README.md#browse-a-mongodb-collection) · [MongoDB verification](verification/mongo-collections.md)
+MongoDB collection discovery, typed equality filters and bounded document browsing passed the native CLI conformance suite on 7.0.48 and 8.0.20. The Cobalt collection browser opens from a saved profile or an explicit native launcher connection. Document editing and aggregation remain M3 work. [Approved collection browser](design/mongodb-collections-v1/review.md) · [Desktop instructions](../apps/desktop/README.md#browse-a-mongodb-collection) · [MongoDB verification](verification/mongo-collections.md)
 
-The next visual review covers creating a saved MongoDB connection in the desktop. Revision 1 includes engine selection, an independent authentication database, verified TLS with an optional private CA, native credential entry, and separate Test, Save and Connect actions. [Connection profile proposal](design/mongodb-connection-v1/review.md)
+The desktop implements MongoDB saved connection profiles, approved on November 26, 2026. Revision 1 includes engine selection, an independent authentication database, verified TLS with an optional private CA, native credential entry, and separate Test, Save and Connect actions. [Approved connection profile](design/mongodb-connection-v1/review.md) · [Profile verification](verification/mongodb-profiles.md)
+
+The next UI review covers editing an existing top-level BSON Int64 field. The prototype stages the exact value, reviews the conditional write, handles a conflicting update and opens a fresh read when an acknowledgement is lost. A native feasibility check passed on MongoDB 7.0.48 and 8.0.20. Desktop implementation of this editor awaits design approval. [Document editing revision 1](design/mongodb-document-edit-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 

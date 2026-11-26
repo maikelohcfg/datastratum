@@ -216,7 +216,8 @@ class Surface:
                             and n.get_state_set().contains(Atspi.StateType.ENABLED), root)
         actions = [control.get_action_name(i).lower() for i in range(control.get_n_actions())]
         for i, action in enumerate(actions):
-            if action in ("click", "press", "activate", "toggle", "switch") or (
+            if action in ("click", "press", "activate", "toggle", "switch", "expand", "collapse") or (
+                    action in ("check", "uncheck") and control.get_role_name() == "check box") or (
                     action == "select" and control.get_role_name() == "radio button"):
                 if control.do_action(i):
                     return
@@ -297,7 +298,7 @@ class Surface:
             time.sleep(.08)
         raise RuntimeError("The SQL editor did not copy its current draft")
 
-    def enter_secret(self, secret, device):
+    def enter_secret(self, secret, device, target_fields=None):
         dialog = self.wait("native GTK credential dialog", lambda n: n.get_role_name() == "dialog"
                            and any(c.get_role_name() == "password text" for c in accessible_nodes(n)))
         # A WebView document must not own the secure field.
@@ -312,13 +313,25 @@ class Surface:
                   and n.get_state_set().contains(Atspi.StateType.CHECKED), dialog)
         field = self.wait("GTK protected password field", lambda n: n.get_role_name() == "password text", dialog)
         target = field.get_description() or ""
-        if not all(value in target for value in (PROFILE, os.environ["PGHOST"], os.environ["PGUSER"], os.environ["PGDATABASE"])):
+        if target_fields is None:
+            target_fields = (PROFILE, os.environ["PGHOST"], os.environ["PGUSER"], os.environ["PGDATABASE"])
+        if not all(value in target for value in target_fields):
             raise RuntimeError("The protected field does not identify the expected native database target")
         if not field.grab_focus():
             raise RuntimeError("Could not focus the native protected field")
         buffer = (ctypes.c_char * len(secret)).from_buffer(secret)
         self.keyboard.enter(buffer)
-        self.action("Use credential" if device else "Use for this session", dialog)
+        if not device:
+            self.action("Use for this session", dialog)
+            return
+        primary = self.wait("native credential confirmation", lambda n: n.get_role_name() == "push button"
+                            and n.get_name() in ("Use credential", "Save credential", "Review replacement")
+                            and n.get_state_set().contains(Atspi.StateType.ENABLED), dialog).get_name()
+        self.action(primary, dialog)
+        if primary == "Review replacement":
+            confirm = self.wait("confirmed replacement of the fixture credential", lambda n: n.get_role_name() == "push button"
+                                and n.get_name() in ("Use replacement", "Replace credential"), dialog)
+            self.action(confirm.get_name(), dialog)
 
     def connect_and_open_table(self):
         self.action("Connect")
@@ -820,6 +833,7 @@ class Surface:
     def exercise(self, secret, collection):
         self.launch()
         self.action("New connection")
+        self.action("PostgreSQL")
         self.field("Profile name", "profile-name", PROFILE)
         self.field("Database host", "db-host", os.environ["PGHOST"])
         self.field("Database", "db-name", os.environ["PGDATABASE"])

@@ -1,6 +1,6 @@
 # DataStratum
 
-DataStratum is an Apache-2.0, local-first database workbench in development. The desktop supports saved PostgreSQL profiles, schema exploration, a PostgreSQL 16 SQL workspace and editable table Data tabs. Each query tab has its own session, transaction controls and read-only results. Rust owns database connections, credentials and result storage.
+DataStratum is an Apache-2.0, local-first database workbench in development. Save PostgreSQL and MongoDB connections on your device. Explore PostgreSQL schemas, run SQL and edit table data, or browse MongoDB collections and inspect native BSON. Each SQL tab has its own session and transaction controls. Rust owns database connections, credentials and result storage.
 
 ## Run the desktop
 
@@ -13,7 +13,7 @@ pnpm tauri dev
 
 The desktop starts disconnected. Open **Explorer → New connection** to enter the profile name, environment, database endpoint and user. **Test connection** opens and closes a temporary session. **Save profile** stores the settings on this device. **Connect** opens the saved target in the workbench. Disconnect the active session before editing its profile or opening another target. [Desktop guide](apps/desktop/README.md) · [Local verification record](docs/verification/m0.md)
 
-After connecting, choose **New SQL**. **Run statement** executes the query under the cursor, **Run selection** executes highlighted complete statements, and **Run all** executes the current tab in source order. Select a statement in the output pane to inspect its results. **Format SQL** formats pasted SQL locally and supports one-step Undo. [Using the SQL workspace](apps/desktop/README.md#use-the-sql-workspace) · [SQL workspace verification](docs/verification/sql-workspace.md)
+After connecting to PostgreSQL, choose **New SQL**. **Run statement** executes the query under the cursor, **Run selection** executes highlighted complete statements, and **Run all** executes the current tab in source order. Select a statement in the output pane to inspect its results. **Format SQL** formats pasted SQL locally and supports one-step Undo. [Using the SQL workspace](apps/desktop/README.md#use-the-sql-workspace) · [SQL workspace verification](docs/verification/sql-workspace.md)
 
 Use `:name` or `$1` in a PostgreSQL query to supply values separately from the SQL. **Parameters** shows where each value is used. Review the values for the selected statements and choose **Run** in the inspector. [Using SQL parameters](apps/desktop/README.md#use-sql-parameters)
 
@@ -71,7 +71,7 @@ The [fixture guide](fixtures/README.md) covers supported profiles, ports, seed s
 
 ## Browse MongoDB collections
 
-The desktop executable accepts `--connect-env --engine mongodb`. Open a collection from Explorer to inspect BSON fields, apply a typed filter or page through documents. [Desktop instructions](apps/desktop/README.md#browse-a-mongodb-collection)
+Choose **Explorer → New connection → MongoDB**. Enter the endpoint and database, attach the password in **Open native entry**, then **Save profile** and **Connect**. Open a collection to inspect BSON fields, apply a typed filter or page through documents. The desktop also accepts `--connect-env --engine mongodb` for launcher connections. [Save a MongoDB profile](apps/desktop/README.md#use-a-saved-mongodb-profile) · [Browse collections](apps/desktop/README.md#browse-a-mongodb-collection)
 
 Set `DS_MONGO_HOST`, `DS_MONGO_DATABASE`, `DS_MONGO_USERNAME` and `DS_MONGO_PASSWORD_FILE` in the native launch environment. The password file contains one UTF-8 password. The direct connection verifies TLS and the server hostname. Use `DS_MONGO_CA_FILE` for a private CA, `DS_MONGO_AUTH_DATABASE` if the login was created in another database, and `DS_MONGO_PORT` for a port other than 27017.
 
