@@ -73,6 +73,17 @@ if (process.argv[2] === "session") {
       throw new Error("The estimate audit recorded unexpected events or affected rows.");
   }
   const directory = process.env.DATASTRATUM_STATE_DIR;
+  const privateDrafts = new DatabaseSync(join(directory, "private-drafts.sqlite"), { readOnly: true });
+  if (privateDrafts.prepare("SELECT count(*) AS count FROM draft").get().count !== 0)
+    throw new Error("Removing the restored private draft did not empty the local store.");
+  privateDrafts.close();
+  for (const file of readdirSync(directory).filter(name => /^(activity|private-drafts|query-history)\.sqlite(?:-(?:wal|shm|journal))?$/.test(name))) {
+    const bytes = readFileSync(join(directory, file));
+    for (const marker of ["private-draft-note-68", "private-draft-edit-72", "9007199254740993.0700"]) {
+      if (bytes.includes(Buffer.from(marker))) throw new Error("Private draft source or a bound value remained in " + file);
+    }
+  }
+  console.log("Confirmed removal of the private draft and verified its source and bound value were absent from all three local stores.");
   for (const file of readdirSync(directory).filter(name => /^activity\.sqlite(?:-(?:wal|shm|journal))?$/.test(name))) {
     const contents = readFileSync(join(directory, file));
     for (const word of ["ds-estimate-private-selection", "ds-estimate-private-invalid", "unselected-estimate-marker"]) {

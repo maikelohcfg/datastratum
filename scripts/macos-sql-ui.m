@@ -632,6 +632,7 @@ static void exerciseParameters(NSString *screenshotPath) {
 
 #include "macos-estimate-ui.m"
 #include "macos-history-ui.m"
+#include "macos-drafts-ui.m"
 
 static void exerciseBuilder(NSString *screenshotPath) {
     step(@"Opening the query builder from the orders Data tab");
@@ -987,10 +988,12 @@ int main(int argc, const char *argv[]) {
         BOOL parameters = argc >= 3 && [args[2] isEqualToString:@"--parameters"];
         BOOL estimate = argc >= 3 && [args[2] isEqualToString:@"--estimate"];
         BOOL history = argc >= 3 && [args[2] isEqualToString:@"--history"];
-        NSUInteger option = (table || exporting || builder || parameters || estimate || history) ? 3 : 2;
+        BOOL draftsRestart = argc >= 3 && [args[2] isEqualToString:@"--drafts-restart"];
+        BOOL drafts = draftsRestart || (argc >= 3 && [args[2] isEqualToString:@"--drafts"]);
+        NSUInteger option = (table || exporting || builder || parameters || estimate || history || drafts) ? 3 : 2;
         BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
         if (!inspect && args.count != option && !capture) {
-            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
@@ -1004,6 +1007,7 @@ int main(int argc, const char *argv[]) {
             else if (parameters) exerciseParameters(capture ? args.lastObject : nil);
             else if (estimate) exerciseEstimate(capture ? args.lastObject : nil);
             else if (history) exerciseHistory(capture ? args.lastObject : nil);
+            else if (drafts) exerciseTemporaryDraft(draftsRestart, capture ? args.lastObject : nil);
             else exercise(capture ? args.lastObject : nil);
         } @catch (NSException *error) {
             fprintf(stderr, "macOS workbench failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);

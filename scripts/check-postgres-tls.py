@@ -255,7 +255,7 @@ def verify_mac_table(executable, root, port, database, screenshot):
 
 
 def verify_linux_deb(package, password, root, database, profile_ui=None, screenshot=None, estimate_screenshot=None,
-                     history_screenshot=None):
+                     history_screenshot=None, drafts_screenshot=None):
     def reader_tls_sessions(role):
         result = run("docker", "logs", database, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return re.findall(rf"connection authorized: user={re.escape(role)} database=postgres [^\n]*"
@@ -287,7 +287,7 @@ def verify_linux_deb(package, password, root, database, profile_ui=None, screens
             def launch(mode, role, secret, expected):
                 previous = len(reader_tls_sessions(role))
                 capture = []
-                if mode == "session" and (screenshot or estimate_screenshot or history_screenshot):
+                if mode == "session" and (screenshot or estimate_screenshot or history_screenshot or drafts_screenshot):
                     directory = root / "linux-capture"
                     directory.mkdir()
                     directory.chmod(0o777)  # writable by the unprivileged guest inside this private temporary directory
@@ -298,6 +298,8 @@ def verify_linux_deb(package, password, root, database, profile_ui=None, screens
                         capture.extend(["-e", "DATASTRATUM_ESTIMATE_SCREENSHOT=/capture/estimate.png"])
                     if history_screenshot:
                         capture.extend(["-e", "DATASTRATUM_HISTORY_SCREENSHOT=/capture/history.png"])
+                    if drafts_screenshot:
+                        capture.extend(["-e", "DATASTRATUM_DRAFTS_SCREENSHOT=/capture/drafts.png"])
                 run(*docker, *capture, "-e", f"PGUSER={role}", "datastratum-linux-smoke-env:1.96.1-amd64",
                     "/bin/bash", "/input/connected-deb.sh", mode, input=secret + "\n", text=True, timeout=420)
                 connections = reader_tls_sessions(role)[previous:]
@@ -313,10 +315,12 @@ def verify_linux_deb(package, password, root, database, profile_ui=None, screens
                         shutil.copyfile(directory / "estimate.png", estimate_screenshot)
                     if history_screenshot:
                         shutil.copyfile(directory / "history.png", history_screenshot)
+                    if drafts_screenshot:
+                        shutil.copyfile(directory / "drafts.png", drafts_screenshot)
 
             launch("launcher", "ds_shell_reader", password, 1)
             if profile_ui in ("session", "both"):
-                launch("session", "ds_shell_reader", password, 8)
+                launch("session", "ds_shell_reader", password, 10)
             if profile_ui in ("device", "both"):
                 device_secret = prepare_desktop_reader(database, device_keyring=True)
                 launch("device", "ds_keyring_reader", device_secret, 5)
@@ -458,6 +462,7 @@ def main():
     parser.add_argument("--mac-parameters-ui", action="store_true", help="review and execute bound SQL through the packaged macOS inspector")
     parser.add_argument("--mac-estimate-ui", action="store_true", help="verify a selected bound plan, PostgreSQL metrics and prior results through the packaged Mac window")
     parser.add_argument("--mac-history-ui", action="store_true", help="verify opt-in history, a sanitized template and an unsent SQL draft in the packaged Mac window")
+    parser.add_argument("--mac-drafts-ui", action="store_true", help="verify a temporary SQL editor and a fresh restart in the packaged Mac environment launcher")
     parser.add_argument("--mac-export-ui", action="store_true",
                         help="exercise packaged Save As, CSV/JSON/Parquet and cancellation (requires PyArrow)")
     parser.add_argument("--mac-screenshot", type=Path, help="capture the selected macOS workspace check")
@@ -468,8 +473,10 @@ def main():
     parser.add_argument("--linux-screenshot", type=Path, help="capture the Parameters review in the isolated Debian desktop")
     parser.add_argument("--linux-estimate-screenshot", type=Path, help="capture the estimated plan in the isolated Debian desktop")
     parser.add_argument("--linux-history-screenshot", type=Path, help="capture the history detail in the isolated Debian desktop")
+    parser.add_argument("--linux-drafts-screenshot", type=Path, help="capture the restored private draft in the isolated Debian desktop")
     args = parser.parse_args()
-    mac_checks = sum([args.mac_sql_ui, args.mac_table_ui, args.mac_export_ui, args.mac_builder_ui, args.mac_parameters_ui, args.mac_estimate_ui, args.mac_history_ui])
+    mac_checks = sum([args.mac_sql_ui, args.mac_table_ui, args.mac_export_ui, args.mac_builder_ui,
+                      args.mac_parameters_ui, args.mac_estimate_ui, args.mac_history_ui, args.mac_drafts_ui])
     if mac_checks and (sys.platform != "darwin" or not args.desktop):
         parser.error("macOS UI checks require macOS and --desktop")
     if args.mac_screenshot and mac_checks != 1:
@@ -482,7 +489,8 @@ def main():
         import mac_export_acceptance
     if args.linux_profile_ui and not args.linux_deb:
         parser.error("--linux-profile-ui requires --linux-deb")
-    screenshots = [p for p in (args.linux_screenshot, args.linux_estimate_screenshot, args.linux_history_screenshot) if p]
+    screenshots = [p for p in (args.linux_screenshot, args.linux_estimate_screenshot, args.linux_history_screenshot,
+                               args.linux_drafts_screenshot) if p]
     for destination in screenshots:
         if destination and (args.linux_profile_ui not in ("session", "both") or destination.suffix.lower() != ".png"):
             parser.error("Linux screenshots require PNG paths and the session-only profile UI check")
@@ -529,6 +537,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                         env["DS_PROFILE_READER_PASSWORD"] = reader_password
                         profile_test("profile_fixture::saved_direct_profile_connects_and_disconnects", env)
                         profile_test("workbench::history_tests::saved_profile_recovers_only_its_own_history_after_restart", env)
+                        profile_test("workbench::draft_tests::private_drafts_survive_restart_without_replaying_the_editor", env)
                     if args.desktop:
                         verify_desktop(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
                                        args.mac_sql_ui, args.mac_screenshot, args.mac_parameters_ui)
@@ -545,12 +554,17 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                         import mac_history_acceptance
                         mac_history_acceptance.verify(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
                             args.mac_screenshot, run=run, repo=ROOT, host=DATABASE_HOST)
+                    if args.mac_drafts_ui:
+                        import mac_drafts_acceptance
+                        mac_drafts_acceptance.verify(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
+                            args.mac_screenshot, run=run, repo=ROOT, host=DATABASE_HOST)
                     if args.mac_export_ui:
                         mac_export_acceptance.verify(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
                             database, args.mac_screenshot, run=run, output=output, repo=ROOT, host=DATABASE_HOST)
                     if args.linux_deb:
                         verify_linux_deb(args.linux_deb, reader_password, root, database, args.linux_profile_ui,
-                                         args.linux_screenshot, args.linux_estimate_screenshot, args.linux_history_screenshot)
+                                         args.linux_screenshot, args.linux_estimate_screenshot, args.linux_history_screenshot,
+                                         args.linux_drafts_screenshot)
                 if args.ssh:
                     verify_ssh(root, network, env, args.profiles)
         finally:

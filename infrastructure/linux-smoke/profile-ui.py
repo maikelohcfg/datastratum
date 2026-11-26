@@ -22,6 +22,10 @@ from gi.repository import Atspi, Gdk, Gio, GLib, Gtk
 
 PROFILE = "Debian TLS profile"
 TABLE = "desktop_tls_sample"
+PRIVATE_SOURCE = ("-- Revisión de orders 📦\n"
+                  "SELECT :amount::numeric AS amount, 'private-draft-note-68  '::text AS note;")
+PRIVATE_EDIT = PRIVATE_SOURCE + "\n-- unfinished private-draft-edit-72\nSELECT "
+PRIVATE_RESUMED = PRIVATE_EDIT.replace("📦", "nº 17") + "sample_id FROM public.desktop_tls_sample WHERE "
 WAIT = 40
 START = time.monotonic()
 
@@ -111,6 +115,19 @@ def sql_receipts():
     with state_database("activity.sqlite") as database:
         return database.execute("SELECT id, connection_id, revision, session_id, state FROM operation "
                                 "WHERE actor='desktop' AND action='sql' ORDER BY id").fetchall()
+
+
+def confirmed_draft(source):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        while GLib.MainContext.default().iteration(False):
+            pass
+        with state_database("private-drafts.sqlite") as drafts:
+            rows = drafts.execute("SELECT id, version, source FROM draft").fetchall()
+        if len(rows) == 1 and rows[0][2] == source:
+            return rows[0][:2]
+        time.sleep(.08)
+    raise RuntimeError("The expected editor text was not confirmed in the private draft store")
 
 
 class Keyboard:
@@ -230,6 +247,14 @@ class Surface:
                             and n.get_state_set().contains(Atspi.StateType.ENABLED))
         if not control.grab_focus():
             raise RuntimeError(f"Could not focus {name}")
+        self.keyboard.keys("space")
+
+    def open_editor_parameters(self):
+        # The badge can arrive between AT-SPI calls. Focus the control by its
+        # stable label prefix instead of searching again for its former name.
+        self.wait("SQL Parameters toolbar button", lambda n: n.get_role_name() == "push button"
+                  and (n.get_name() or "").startswith("Parameters")
+                  and n.get_state_set().contains(Atspi.StateType.ENABLED) and n.grab_focus())
         self.keyboard.keys("space")
 
     def parameter_kind(self, key, expected):
@@ -507,9 +532,8 @@ class Surface:
         self.wait("selected Messages tab", lambda n: n.get_name() == "Messages" and n.get_state_set().contains(Atspi.StateType.SELECTED))
         output = self.wait("SQL output", lambda n: n.get_name() == "SQL output")
         self.wait("SQLSTATE 42P18 from PostgreSQL", lambda n: n.get_text_iface() and "42P18" in n.get_text(0, 512), output)
-        self.key_action("Close query-1.sql")
-        self.key_action("Close editor")
         progress("An ambiguous parameter opened Messages with SQLSTATE 42P18 and stopped execution before statement 2")
+        self.keep_private_draft(focus, clipboard)
 
     def exercise_estimate(self, focus, cell, clipboard):
         selected = ("SELECT sample_id FROM public.desktop_tls_sample WHERE sample_id=:sample_id::integer "
@@ -581,6 +605,106 @@ class Surface:
 
     def history_dialog(self, name):
         return self.wait(name, lambda n: n.get_role_name() == "dialog" and n.get_name() == name)
+
+    def close_private_editor(self):
+        close = self.wait("active SQL tab close button", lambda n: (n.get_name() or "").startswith("Close query-")
+                          and n.get_state_set().contains(Atspi.StateType.ENABLED))
+        self.key_action(close.get_name())
+        def closed_or_review(node):
+            if node.get_role_name() == "dialog":
+                return True
+            return node.get_role_name() == "document web" and not any(
+                (child.get_name() or "").startswith("SQL editor query-")
+                and child.get_state_set().contains(Atspi.StateType.EDITABLE)
+                for child in accessible_nodes(node))
+        result = self.wait("confirmed saved tab close or close review", closed_or_review)
+        if result.get_role_name() == "dialog":
+            self.action("Close editor", result)
+
+    def keep_private_draft(self, focus, clipboard):
+        store = Path(os.environ["DATASTRATUM_STATE_DIR"]) / "private-drafts.sqlite"
+        if store.exists():
+            raise RuntimeError("The temporary SQL editor created a private draft before opt-in")
+        focus()
+        self.keyboard.select_all()
+        clipboard.set_text(PRIVATE_SOURCE, -1)
+        self.keyboard.keys("ctrl+v")
+        self.key_action("Keep draft on this device…")
+        self.wait("draft retention consent", lambda n: n.get_role_name() == "dialog")
+        self.keyboard.keys("Escape")
+        self.key_action("Keep draft on this device…")
+        consent = self.wait("reopened draft retention consent", lambda n: n.get_role_name() == "dialog")
+        if store.exists():
+            raise RuntimeError("Dismissing draft consent retained a copy on disk")
+        self.action("Keep draft", consent)
+        self.label("Saved on this device")
+        original_id, original_version = confirmed_draft(PRIVATE_SOURCE)
+        focus()
+        self.keyboard.select_all()
+        clipboard.set_text(PRIVATE_EDIT, -1)
+        self.keyboard.keys("ctrl+v")
+        updated_id, updated_version = confirmed_draft(PRIVATE_EDIT)
+        if updated_id != original_id or updated_version <= original_version:
+            raise RuntimeError("Editing the opted-in tab did not advance its original draft")
+        self.label("Saved on this device")
+        self.close_private_editor()
+        progress("Confirmed per-tab opt-in and automatic save of exact Unicode SQL, literals, comments and unfinished text")
+
+    def reopen_private_draft(self, receipts, *, restarted):
+        source = PRIVATE_RESUMED if restarted else PRIVATE_EDIT
+        before_id, before_version = confirmed_draft(source)
+        self.action("Queries")
+        self.action("Private drafts")
+        self.label("Saved SQL text")
+        if restarted and (capture := os.environ.get("DATASTRATUM_DRAFTS_SCREENSHOT")):
+            self.capture_window(capture)
+        self.key_action("Open in SQL editor")
+        def focus():
+            field = self.wait("restored private SQL editor", lambda n: (n.get_name() or "").startswith("SQL editor query-")
+                              and n.get_state_set().contains(Atspi.StateType.EDITABLE))
+            if not field.grab_focus():
+                raise RuntimeError("Could not focus the restored private draft")
+        focus()
+        self.label("No query results.")
+        self.wait("idle transaction on the restored SQL editor", lambda n: n.get_name() == "Transaction · Idle"
+                  and n.get_state_set().contains(Atspi.StateType.ENABLED))
+        if self.copy_focused_sql() != source:
+            raise RuntimeError("Restored editor text differs from the exact local private draft")
+        self.keyboard.keys("ctrl+Home")
+        self.open_editor_parameters()
+        self.label("0 of 1 supplied")
+        self.wait("unset private draft parameter", lambda n: (n.get_name() or "").startswith("Value for :amount")
+                  and n.get_state_set().contains(Atspi.StateType.EDITABLE) and n.get_text(0, 512) == "")
+        self.action("Close Parameters")
+        if not restarted:
+            focus()
+            self.keyboard.select_all()
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(PRIVATE_RESUMED, -1)
+            self.keyboard.keys("ctrl+v")
+            after_id, after_version = confirmed_draft(PRIVATE_RESUMED)
+            if before_id != after_id or after_version <= before_version:
+                raise RuntimeError("Reopening a draft did not resume the same retained document")
+            self.label("Saved on this device")
+        self.close_private_editor()
+        if restarted:
+            self.action("Queries")
+            self.action("Private drafts")
+            self.key_action("Remove…")
+            dialog = self.wait("remove draft review", lambda n: n.get_role_name() == "dialog")
+            self.action("Remove draft", dialog)
+            deadline = time.monotonic() + 8
+            while True:
+                with state_database("private-drafts.sqlite") as drafts:
+                    if drafts.execute("SELECT count(*) FROM draft").fetchone() == (0,):
+                        break
+                if time.monotonic() > deadline:
+                    raise RuntimeError("Removing the draft left its local copy on disk")
+                time.sleep(.08)
+        if sql_receipts() != receipts:
+            raise RuntimeError("Opening, resuming, or removing the private SQL draft submitted SQL")
+        self.action("Explorer")
+        progress("Recovered the edited private draft after process restart and removed its confirmed copy" if restarted
+                 else "Reopened the closed private draft as a fresh unsent editor and updated the original stored identity")
 
     def enable_history(self):
         self.action("Queries")
@@ -657,9 +781,7 @@ class Surface:
         if not draft.grab_focus() or self.copy_focused_sql() != template:
             raise RuntimeError("The new editor did not contain the exact stored SQL template")
         self.keyboard.keys("ctrl+Home")
-        parameters = self.wait("Parameters toolbar button", lambda n: n.get_name().startswith("Parameters")
-                               and n.get_role_name() == "push button" and n.get_state_set().contains(Atspi.StateType.ENABLED))
-        self.key_action(parameters.get_name())
+        self.open_editor_parameters()
         self.label("0 of 4 supplied")
         for key in keys:
             self.wait("empty history draft parameter " + key, lambda n: n.get_name().startswith("Value for " + key)
@@ -726,6 +848,7 @@ class Surface:
             self.exercise_sql()
             self.exercise_builder()
             receipts = sql_receipts()
+            self.reopen_private_draft(receipts, restarted=False)
         self.disconnect_profile()
         self.stop()
         self.launch()
@@ -745,6 +868,7 @@ class Surface:
             self.label("Session connected")
             self.action("Close connection setup")
             self.verify_saved_history(receipts)
+            self.reopen_private_draft(receipts, restarted=True)
             self.disconnect_profile()
 
 
