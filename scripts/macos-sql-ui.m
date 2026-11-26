@@ -805,6 +805,7 @@ static void pickExport(NSString *directory, NSString *basename, BOOL replace, BO
 #include "macos-mongo-edit-ui.m"
 #include "macos-mongo-aggregation-ui.m"
 #include "macos-key-ui.m"
+#include "macos-key-profile-ui.m"
 
 static void exportRows(NSString *directory, NSString *format, NSString *basename, NSUInteger rows,
                        BOOL wholeWithFilter, BOOL cancelJob) {
@@ -1023,11 +1024,13 @@ int main(int argc, const char *argv[]) {
         BOOL mongoEdit = argc >= 3 && [args[2] isEqualToString:@"--mongo-edit"];
         BOOL profileRestart = argc >= 3 && [args[2] isEqualToString:@"--mongo-profile-reopen"];
         BOOL mongoProfile = profileRestart || (argc >= 3 && [args[2] isEqualToString:@"--mongo-profile-create"]);
-        BOOL normalLaunch = inspect || mongoProfile || mongoEdit;
-        NSUInteger option = (table || exporting || builder || parameters || estimate || history || drafts || mongo || mongoProfile || mongoEdit || keyEngine) ? 3 : 2;
+        BOOL keyProfileRestart = argc >= 3 && [args[2] isEqualToString:@"--key-profile-reopen"];
+        BOOL keyProfile = keyProfileRestart || (argc >= 3 && [args[2] isEqualToString:@"--key-profile-create"]);
+        BOOL normalLaunch = inspect || mongoProfile || mongoEdit || keyProfile;
+        NSUInteger option = (table || exporting || builder || parameters || estimate || history || drafts || mongo || mongoProfile || mongoEdit || keyEngine || keyProfile) ? 3 : 2;
         BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
         if (!inspect && args.count != option && !capture) {
-            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart|--mongo|--mongo-aggregation|--mongo-profile-create|--mongo-profile-reopen|--mongo-edit|--keys-redis|--keys-valkey] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart|--mongo|--mongo-aggregation|--mongo-profile-create|--mongo-profile-reopen|--mongo-edit|--keys-redis|--keys-valkey|--key-profile-create|--key-profile-reopen] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
@@ -1043,6 +1046,7 @@ int main(int argc, const char *argv[]) {
             else if (history) exerciseHistory(capture ? args.lastObject : nil);
             else if (drafts) exerciseTemporaryDraft(draftsRestart, capture ? args.lastObject : nil);
             else if (mongoAggregation) exerciseMongoAggregation(capture ? args.lastObject : nil);
+            else if (keyProfile) exerciseKeyProfile(keyProfileRestart, capture ? args.lastObject : nil);
             else if (keyEngine) exerciseKeyBrowser(capture ? args.lastObject : nil);
             else if (mongo) exerciseMongo(capture ? args.lastObject : nil);
             else if (mongoProfile) exerciseMongoProfile(profileRestart, capture ? args.lastObject : nil);
@@ -1050,7 +1054,7 @@ int main(int argc, const char *argv[]) {
             else exercise(capture ? args.lastObject : nil);
         } @catch (NSException *error) {
             fprintf(stderr, "macOS workbench failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
-            if (!inSystemPicker && !mongo && !mongoProfile && !mongoEdit && !keyEngine) dumpWindow();
+            if (!inSystemPicker && !mongo && !mongoProfile && !mongoEdit && !keyEngine && !keyProfile) dumpWindow();
             code = 1;
         } @finally { closeProduct(); }
         return code;

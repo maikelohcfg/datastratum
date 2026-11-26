@@ -57,7 +57,7 @@ static void profilePickCA(NSString *path, NSString *digest) {
     press(mongoControl(@"Profile"));
 }
 
-static void profileSessionEntry(NSDictionary *env) {
+static void protectedSessionEntry(NSArray<NSString *> *targetParts, NSString *passwordFile) {
     press(mongoControl(@"Open native entry"));
     id item = await(@"the AppKit protected password field", ^id{
         return matches(^BOOL(AXUIElementRef e) {
@@ -67,18 +67,22 @@ static void profileSessionEntry(NSDictionary *env) {
     });
     AXUIElementRef secretField = (__bridge AXUIElementRef)item;
     NSString *target = string(attribute(secretField, kAXHelpAttribute));
-    NSString *endpoint = [@"127.0.0.1:" stringByAppendingString:env[@"DS_MONGO_PORT"]];
-    for (NSString *part in @[proofProfile, @"MongoDB", @"Authentication database", endpoint, env[@"DS_MONGO_USERNAME"],
-                             env[@"DS_MONGO_DATABASE"], env[@"DS_MONGO_AUTH_DATABASE"], env[@"DS_PROOF_CA_DIGEST"]])
-        require([target containsString:part], @"The macOS secure field did not describe the exact MongoDB target.");
+    for (NSString *part in targetParts)
+        require([target containsString:part], @"The protected field did not describe the exact connection target.");
     id session = waitName(@"This session only", @"AXRadioButton", NO);
     press(session);
     require([attribute((__bridge AXUIElementRef)session, kAXValueAttribute) boolValue], @"Explicit session storage was not selected.");
     focus(item);
-    NSString *line = [NSString stringWithContentsOfFile:env[@"DS_MONGO_PASSWORD_FILE"] encoding:NSUTF8StringEncoding error:nil];
+    NSString *line = [NSString stringWithContentsOfFile:passwordFile encoding:NSUTF8StringEncoding error:nil];
     require(line.length > 8 && [line hasSuffix:@"\n"], @"Missing private fixture input.");
     insertLine([line substringToIndex:line.length - 1]); // Preserve credential spaces and avoid the user's clipboard.
     press(mongoControl(@"Use for this session"));
+}
+
+static void profileSessionEntry(NSDictionary *env) {
+    NSString *endpoint = [@"127.0.0.1:" stringByAppendingString:env[@"DS_MONGO_PORT"]];
+    protectedSessionEntry(@[proofProfile, @"MongoDB", @"Authentication database", endpoint, env[@"DS_MONGO_USERNAME"],
+        env[@"DS_MONGO_DATABASE"], env[@"DS_MONGO_AUTH_DATABASE"], env[@"DS_PROOF_CA_DIGEST"]], env[@"DS_MONGO_PASSWORD_FILE"]);
 }
 
 static void fillMongoProfile(NSDictionary *env) {

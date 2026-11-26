@@ -29,9 +29,16 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
+def profile_tables(db):
+    if db.execute("PRAGMA user_version").fetchone() == (3,):
+        return "connection_profile", "mongo_profile"
+    return "saved_profile", "direct_profile"
+
+
 def profiles():
     with pg.state_database("profiles.sqlite") as db:
-        return db.execute("SELECT id,revision FROM connection_profile ORDER BY id").fetchall()
+        table, _ = profile_tables(db)
+        return db.execute(f"SELECT id,revision FROM {table} ORDER BY id").fetchall()
 
 
 def document_reads():
@@ -161,8 +168,9 @@ class Profile(pg.Surface):
         check(len(saved) == 1 and saved[0][1] == 1 and len(pg.collection_property(keyring, "Items")) == 1,
               "Explicit Save did not persist exactly one first-revision profile and one scoped device credential")
         with pg.state_database("profiles.sqlite") as db:
+            profile_table, direct_table = profile_tables(db)
             binding = db.execute("SELECT m.auth_database,m.ca_name,m.ca_sha256,m.ca_pem,c.storage "
-                                 "FROM mongo_profile m JOIN connection_profile c ON c.id=m.profile_id "
+                                 f"FROM {direct_table} m JOIN {profile_table} c ON c.id=m.profile_id "
                                  "WHERE c.id=?", (saved[0][0],)).fetchone()
         check(binding == (AUTH, good_ca.name, good_hash, good_ca.read_bytes(), "native"),
               "The durable profile did not bind the precise native selection and separate authentication database")
