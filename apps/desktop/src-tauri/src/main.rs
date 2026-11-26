@@ -1,11 +1,15 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod activity;
 mod draft_commands;
 mod editor_commands;
 mod export_commands;
 mod export_picker;
 mod export_worker;
 mod history_commands;
+mod key_browser;
+#[cfg(test)]
+mod key_ipc_tests;
 #[cfg(test)]
 mod mongo_aggregation_ipc_tests;
 mod mongo_browser;
@@ -60,6 +64,8 @@ async fn shell_ready(
     let object = first_object.as_deref().unwrap_or_default();
     let ready = if !mode.connected_smoke {
         true
+    } else if let Some(keys) = &workbench.keys {
+        keys.confirms_page(session, object).await
     } else {
         mongo.confirms_rendered_object(session, object).await
             || workbench.confirms_rendered_object(session, object).await
@@ -77,6 +83,12 @@ async fn workbench_context(
     retry: Option<bool>,
 ) -> Result<WorkbenchContext, serde_json::Value> {
     let _route = mongo.route.lock().await;
+    if let Some(keys) = &workbench.keys {
+        return keys
+            .context(retry.unwrap_or(false))
+            .await
+            .map_err(|message| serde_json::json!({"engine":keys.engine_name(),"message":message}));
+    }
     if let Some(context) = mongo
         .context(retry.unwrap_or(false))
         .await
@@ -114,7 +126,17 @@ fn desktop_context<R: tauri::Runtime>() -> tauri::Context<R> {
     tauri::generate_context!()
 }
 
-fn mongo_launcher(args: &[OsString], has_connection: bool) -> Result<bool, &'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LauncherEngine {
+    Postgres,
+    Mongo,
+    Keys(datastratum_keyvalue::KeyEngine),
+}
+
+fn launcher_engine(
+    args: &[OsString],
+    has_connection: bool,
+) -> Result<LauncherEngine, &'static str> {
     let mut selected = None;
     let mut args = args.iter();
     while let Some(argument) = args.next() {
@@ -122,7 +144,7 @@ fn mongo_launcher(args: &[OsString], has_connection: bool) -> Result<bool, &'sta
             Some(
                 args.next()
                     .and_then(|arg| arg.to_str())
-                    .ok_or("--engine requires postgresql or mongodb.")?,
+                    .ok_or("--engine requires postgresql, mongodb, redis or valkey.")?,
             )
         } else {
             argument
@@ -134,13 +156,15 @@ fn mongo_launcher(args: &[OsString], has_connection: bool) -> Result<bool, &'sta
                 return Err("Select the engine once, with an explicit environment connection.");
             }
             selected = Some(match engine {
-                "postgresql" => false,
-                "mongodb" => true,
-                _ => return Err("--engine requires postgresql or mongodb."),
+                "postgresql" => LauncherEngine::Postgres,
+                "mongodb" => LauncherEngine::Mongo,
+                "redis" => LauncherEngine::Keys(datastratum_keyvalue::KeyEngine::Redis),
+                "valkey" => LauncherEngine::Keys(datastratum_keyvalue::KeyEngine::Valkey),
+                _ => return Err("--engine requires postgresql, mongodb, redis or valkey."),
             });
         }
     }
-    Ok(selected.unwrap_or(false))
+    Ok(selected.unwrap_or(LauncherEngine::Postgres))
 }
 
 fn main() {
@@ -162,7 +186,7 @@ fn main() {
     } else {
         None
     };
-    let mongo_launch = mongo_launcher(&args, connection.is_some()).unwrap_or_else(|message| {
+    let engine = launcher_engine(&args, connection.is_some()).unwrap_or_else(|message| {
         eprintln!("{message}");
         std::process::exit(2);
     });
@@ -194,19 +218,29 @@ fn main() {
             app.manage(profiles::Profiles::new(directory.clone()));
             app.manage(export_commands::Exports::open(&directory));
             let target = connection.map(|mode| (mode, directory));
-            let (postgres, mongo) = if mongo_launch {
-                (None, target)
-            } else {
-                (target, None)
+            let (workbench, mongo) = match engine {
+                LauncherEngine::Mongo => (Workbench::new(None), target),
+                LauncherEngine::Postgres => (Workbench::new(target), None),
+                LauncherEngine::Keys(engine) => {
+                    let mut workbench = Workbench::new(None);
+                    workbench.keys = target.map(|(mode, directory)| {
+                        key_browser::KeyBrowser::new(engine, mode, directory)
+                    });
+                    (workbench, None)
+                }
             };
             app.manage(MongoBrowser::new(mongo));
-            app.manage(Workbench::new(postgres));
+            app.manage(workbench);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             shell_ready,
             workbench_context,
             schema_objects,
+            key_browser::key_scan_start,
+            key_browser::key_scan_next,
+            key_browser::key_inspect,
+            key_browser::key_reopen,
             mongo_browser::mongo_open,
             mongo_browser::mongo_next,
             mongo_browser::mongo_close,
@@ -312,6 +346,18 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 tauri::async_runtime::block_on(async {
                     let state = app.state::<Workbench>();
+                    if let Some(keys) = &state.keys
+                        && keys.shutdown().await.is_err()
+                    {
+                        // Keep the observed outcome and lease for a second
+                        // attempt if another process briefly owns SQLite.
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        if keys.shutdown().await.is_err() {
+                            eprintln!(
+                                "The key browser could not finish recording its local activity."
+                            );
+                        }
+                    }
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), state.close())
                         .await;
                     app.state::<MongoBrowser>().shutdown().await;

@@ -1,0 +1,118 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useLayoutEffect, useRef, useState } from "react";
+import type { KeyBrowserError, KeyInspection, KeyScanPage } from "../../../packages/contracts/src/index";
+import { keyFamily, signalReady, type Target } from "./native";
+function sameSource(a: Target, b: Target) {
+  return a.connectionId === b.connectionId && a.connectionRevision === b.connectionRevision && a.host === b.host
+    && a.port === b.port && a.database === b.database && a.environmentLaunched === b.environmentLaunched && keyFamily(a.engine) === keyFamily(b.engine);
+}
+let lastGeneration = { session: "", n: 0 };
+function nextGeneration(session: string) {
+  const key = "datastratum.key.scan-generation." + session;
+  let previous = lastGeneration.session === session ? lastGeneration.n : 0;
+  try { const n = Number(sessionStorage.getItem(key)); if (Number.isSafeInteger(n)) previous = Math.max(previous, n); }
+  catch { /* Native generations still protect this mounted WebView. */ }
+  if (previous >= 0xffffffff) throw Error();
+  lastGeneration = { session, n: previous + 1 };
+  try { sessionStorage.setItem(key, String(lastGeneration.n)); } catch { /* Storage is optional. */ }
+  return lastGeneration.n;
+}
+function fault(value: unknown): KeyBrowserError {
+  if (value && typeof value === "object" && "kind" in value && "message" in value && typeof value.message === "string"
+    && ["stale", "session_ended", "denied", "read"].includes(String(value.kind))) {
+    return { kind: value.kind as KeyBrowserError["kind"], message: value.message, code: "code" in value && typeof value.code === "string" ? value.code : null };
+  }
+  return { kind: "read", code: null, message: "The native response could not be confirmed." };
+}
+const bytes = (v: unknown): v is number[] => Array.isArray(v) && v.length <= 4096 && v.every(n => Number.isInteger(n) && n >= 0 && n <= 255);
+function validPage(p: KeyScanPage, session: string, gen: number, batch: number, previous?: KeyScanPage | null) {
+  if (!p || p.sessionId !== session || p.generation !== gen || p.batch !== batch || !p.pageId || p.pageId === previous?.pageId
+    || !["more", "complete", "entry_limit", "key_limit", "byte_limit"].includes(p.end) || !Array.isArray(p.keys) || p.keys.length > 256) return false;
+  let total = 0;
+  return p.keys.every(k => bytes(k) && (total += k.length) <= 131072);
+}
+function validInspection(r: KeyInspection, page: KeyScanPage, index: number) {
+  if (!r || r.sessionId !== page.sessionId || r.generation !== page.generation || r.pageId !== page.pageId || r.index !== index) return false;
+  const type = r.keyType, ttl = r.ttl, value = r.value;
+  const validType = type?.kind === "value" ? typeof type.value === "string" && type.value.length > 0 : type?.kind === "error" && !!type.code;
+  const validTtl = ttl?.kind === "value" ? typeof ttl.value === "string" && /^(?:-1|-2|0|[1-9]\d{0,18})$/.test(ttl.value)
+    && BigInt(ttl.value) <= 9223372036854775807n : ttl?.kind === "error" && !!ttl.code;
+  const range = value?.kind === "skipped" || type?.kind === "value" && type.value === "string" &&
+    (value?.kind === "error" && !!value.code || value?.kind === "bytes" && bytes(value.bytes) && typeof value.more === "boolean" && (!value.more || value.bytes.length === 4096));
+  return validType && validTtl && range;
+}
+
+type Scan = { phase: "ready" | "loading" | "page" | "error"; batch: number; page?: KeyScanPage; error?: KeyBrowserError };
+type Detail = { index: number; reading: boolean; evidence?: KeyInspection; error?: KeyBrowserError };
+const initial: Scan = { phase: "ready", batch: 0 };
+export function useKeyRead(target: Target, adopt: (next: Target) => void) {
+  const [owner, setOwner] = useState(target), [closed, setClosed] = useState(false), [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState(""), [scan, setScan] = useState<Scan>(initial);
+  const [endedCode, setEndedCode] = useState<string | null>(null);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const scanOp = useRef<object | null>(null), readOp = useRef<object | null>(null), openOp = useRef<object | null>(null);
+  const ended = closed || owner.sessionId !== target.sessionId || !sameSource(owner, target);
+  // The owning workbench can be replaced while the WebView is waiting for a native reply.
+  useLayoutEffect(() => {
+    if (ended) { setScan(initial); setDetail(null); setClosed(true); }
+    return () => { scanOp.current = null; readOp.current = null; openOp.current = null; };
+  }, [ended, owner.sessionId]);
+  useLayoutEffect(() => {
+    if (ended) return;
+    if (scan.page) signalReady(owner.sessionId, scan.page.pageId);
+    else if (scan.phase === "ready") signalReady(owner.sessionId, "ready-to-scan");
+  }, [owner.sessionId, scan.page, scan.phase, ended]);
+  function stop(error: KeyBrowserError) {
+    scanOp.current = null; readOp.current = null; setDetail(null);
+    if (error.kind === "session_ended") { setClosed(true); setEndedCode(error.code); setScan(initial); }
+    else setScan({ phase: "error", batch: 0, error });
+  }
+  async function request(next: boolean) {
+    if (ended || scanOp.current || next && scan.page?.end !== "more") return;
+    const previous = next ? scan.page : null, batch = previous ? previous.batch + 1 : 1, op = {};
+    scanOp.current = op; readOp.current = null; setDetail(null); setScan({ phase: "loading", batch });
+    try {
+      let generation: number;
+      try { generation = previous?.generation ?? nextGeneration(owner.sessionId); }
+      catch { throw { kind: "session_ended", message: "Open a new session to start another scan.", code: null }; }
+      const args = { sessionId: owner.sessionId, generation };
+      const p = previous ? await invoke<KeyScanPage>("key_scan_next", { ...args, pageId: previous.pageId })
+        : await invoke<KeyScanPage>("key_scan_start", args);
+      if (scanOp.current !== op) return;
+      if (!validPage(p, owner.sessionId, generation, batch, previous)) throw { kind: "read", code: null, message: "The native reply does not match the requested key scan." };
+      setScan({ phase: "page", page: p, batch }); scanOp.current = null;
+    } catch (e) { if (scanOp.current === op) stop(fault(e)); }
+  }
+  async function inspect(index: number) {
+    const page = scan.page;
+    if (!page || ended || scanOp.current || !Number.isInteger(index) || index < 0 || index >= page.keys.length) return;
+    const op = {}; readOp.current = op; setDetail({ index, reading: true });
+    try {
+      const r = await invoke<KeyInspection>("key_inspect", { sessionId: owner.sessionId, generation: page.generation, pageId: page.pageId, index });
+      if (readOp.current !== op) return;
+      if (!validInspection(r, page, index)) throw { kind: "read", code: null, message: "The native inspection does not match the selected key." };
+      setDetail({ index, reading: false, evidence: r });
+    } catch (e) {
+      if (readOp.current !== op) return;
+      const error = fault(e);
+      if (error.kind === "stale" || error.kind === "session_ended") stop(error);
+      else setDetail({ index, reading: false, error });
+    } finally { if (readOp.current === op) readOp.current = null; }
+  }
+  async function reopen() {
+    if (!ended || openOp.current) return;
+    const op = {}; openOp.current = op; setOpening(true); setOpenError("");
+    try {
+      const next = target.sessionId !== owner.sessionId && sameSource(target, owner) ? target :
+        await invoke<Target>("key_reopen", { sessionId: owner.sessionId });
+      if (openOp.current !== op) return;
+      if (!next?.sessionId || next.sessionId === owner.sessionId || !sameSource(next, owner)) {
+        throw { kind: "read", code: null, message: "The new session does not match the original key browser target." };
+      }
+      setOwner(next); setClosed(false); setEndedCode(null); setScan(initial); setDetail(null); adopt(next);
+    } catch (e) { if (openOp.current === op) setOpenError(fault(e).message); }
+    finally { if (openOp.current === op) { setOpening(false); openOp.current = null; } }
+  }
+  return { owner, ended, endedCode, opening, openError, reopen, scan: ended ? initial : scan, detail: ended ? null : detail, inspect, request };
+}
+export type KeyRead = ReturnType<typeof useKeyRead>;

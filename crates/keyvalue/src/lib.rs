@@ -1,0 +1,81 @@
+//! A read-only DB 0 key browser. The native driver owns all RESP commands and
+//! accepts one bounded SCAN reply per explicit action.
+mod connection;
+mod resp;
+mod scan;
+#[cfg(test)]
+mod tests;
+
+pub use connection::{KeyConnection, Transport};
+use datastratum_core::{KeyObservation, KeyStringPreview};
+pub use scan::{KeyScan, ScanBatch};
+
+const KEY_BYTES: usize = 4096;
+const VALUE_BYTES: usize = 4096;
+const SCAN_ENTRIES: usize = 256;
+const SCAN_BYTES: usize = 128 * 1024;
+const IO_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyEngine {
+    Redis,
+    Valkey,
+}
+
+impl KeyEngine {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Redis => "Redis",
+            Self::Valkey => "Valkey",
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum Error {
+    #[error("The native key browser setting {0} is missing or invalid.")]
+    Setting(&'static str),
+    #[error("The key browser could not verify the TLS endpoint and its certificate authorities.")]
+    Tls,
+    #[error("The connection to the key server ended.")]
+    Connection,
+    #[error("The key server did not respond within the time limit.")]
+    TimedOut,
+    #[error("The key server returned an invalid or unbounded reply.")]
+    Protocol,
+    #[error("The server identified a different engine from the selected connection.")]
+    EngineMismatch,
+    #[error("The server identity changed since this key session opened.")]
+    IdentityChanged,
+    #[error("The key browser session ended. Open a new session.")]
+    SessionEnded,
+    #[error("This scan has ended. Start a new scan.")]
+    ScanEnded,
+    #[error("The selected key exceeds the 4 KiB inspection limit.")]
+    InvalidKey,
+    #[error("{command} returned {code}.")]
+    Server { command: &'static str, code: String },
+}
+
+impl Error {
+    pub fn session_lost(&self) -> bool {
+        match self {
+            Self::Tls
+            | Self::Connection
+            | Self::TimedOut
+            | Self::Protocol
+            | Self::EngineMismatch
+            | Self::IdentityChanged
+            | Self::SessionEnded => true,
+            Self::Server { code, .. } => matches!(code.as_str(), "NOAUTH" | "WRONGPASS"),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Inspection {
+    pub key_type: KeyObservation,
+    pub ttl: KeyObservation,
+    pub value: KeyStringPreview,
+}

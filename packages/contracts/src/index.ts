@@ -26,6 +26,20 @@ export type KeyExpiry = { "kind": "missing" } | { "kind": "persistent" } | { "ki
 
 export type KeyMetadata = { key: Array<number>, nativeType: string, expiry: KeyExpiry, };
 
+export type KeyScanEnd = "more" | "complete" | "entry_limit" | "key_limit" | "byte_limit";
+
+export type KeyScanPage = { sessionId: string, generation: number, pageId: string, batch: number, keys: Array<Array<number>>, end: KeyScanEnd, };
+
+export type KeyObservation = { "kind": "value", value: string, } | { "kind": "error", code: string, };
+
+export type KeyStringPreview = { "kind": "bytes", bytes: Array<number>, more: boolean, } | { "kind": "error", code: string, } | { "kind": "skipped" };
+
+export type KeyInspection = { sessionId: string, generation: number, pageId: string, index: number, keyType: KeyObservation, ttl: KeyObservation, value: KeyStringPreview, };
+
+export type KeyErrorKind = "stale" | "session_ended" | "denied" | "read";
+
+export type KeyBrowserError = { kind: KeyErrorKind, code: string | null, message: string, };
+
 export type CapabilityStatus = { "state": "supported" } | { "state": "unsupported", "reason": string } | { "state": "permission_denied", "reason": string } | { "state": "configuration_required", "reason": string };
 
 export type OperationContext = { operationId: string, connectionId: string, connectionRevision: number, sessionId: string, };

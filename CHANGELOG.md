@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The desktop can open Redis and Valkey over verified TLS. The read-only key browser uses cursor-based discovery and lets you inspect binary keys, string bytes, native types, and expiry with per-command permission feedback. [Browse Redis and Valkey keys](apps/desktop/README.md#browse-redis-and-valkey-keys)
+
 MongoDB collections now have an **Aggregation…** workspace. Preview a typed match, group documents and sort their counts. **Run pipeline** reads the collection and opens the results for BSON inspection. Each run keeps its own pipeline and session identity. [Run a MongoDB aggregation](apps/desktop/README.md#run-a-mongodb-aggregation)
 
 The MongoDB collection browser can edit an existing top-level Int64 field. It stages exact decimal values locally, reviews the target before Apply, and shows the original, current and proposed values when another writer changes the field. An uncertain acknowledgement opens a fresh read for verification. [Edit a MongoDB document](apps/desktop/README.md#edit-a-mongodb-document)

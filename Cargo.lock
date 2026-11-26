@@ -1113,6 +1113,7 @@ dependencies = [
  "datastratum-credentials",
  "datastratum-export",
  "datastratum-export-jobs",
+ "datastratum-keyvalue",
  "datastratum-mongodb",
  "datastratum-postgres",
  "datastratum-profiles",
@@ -1172,6 +1173,19 @@ dependencies = [
  "tempfile",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "datastratum-keyvalue"
+version = "0.1.0"
+dependencies = [
+ "datastratum-core",
+ "libc",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]

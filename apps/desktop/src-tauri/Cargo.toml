@@ -9,7 +9,7 @@ publish = false
 
 [features]
 ipc-benchmark = ["dep:serde", "tauri/custom-protocol"]
-fixtures = ["datastratum-application/fixtures"]
+fixtures = ["datastratum-application/fixtures", "datastratum-keyvalue/fixtures"]
 
 [dependencies]
 datastratum-activity = { path = "../../../crates/activity" }
@@ -18,6 +18,7 @@ datastratum-core.workspace = true
 datastratum-export = { path = "../../../crates/export" }
 datastratum-export-jobs = { path = "../../../crates/export-jobs" }
 datastratum-credentials = { path = "../../../crates/credentials" }
+datastratum-keyvalue = { path = "../../../crates/keyvalue" }
 datastratum-profiles = { path = "../../../crates/profiles" }
 datastratum-mongodb = { path = "../../../crates/mongodb" }
 datastratum-postgres = { path = "../../../crates/postgres" }

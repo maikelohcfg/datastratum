@@ -37,6 +37,8 @@ pub enum Action {
     DocumentEdit,
     DocumentVerify,
     DocumentAggregate,
+    KeyScan,
+    KeyInspect,
 }
 
 #[derive(Debug, Error)]
@@ -279,6 +281,8 @@ impl Journal {
             Action::DocumentEdit => "document_edit",
             Action::DocumentVerify => "document_verify",
             Action::DocumentAggregate => "document_aggregate",
+            Action::KeyScan => "key_scan",
+            Action::KeyInspect => "key_inspect",
         };
         let changed = tx.execute(
             "INSERT INTO operation VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO NOTHING",

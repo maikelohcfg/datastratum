@@ -29,6 +29,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 pub struct Workbench {
+    pub(crate) keys: Option<crate::key_browser::KeyBrowser>,
     launch: Option<(ConnectionMode, PathBuf)>,
     state: Mutex<State>,
     handles: EditorHandles,
@@ -71,6 +72,7 @@ impl Workbench {
         };
         Self {
             launch: pending,
+            keys: None,
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
             draft_handoffs: builder::Handoffs::default(),
@@ -163,6 +165,9 @@ impl Workbench {
     }
 
     pub async fn has_active(&self, profile: Option<Uuid>) -> bool {
+        if self.keys.is_some() && profile.is_none() {
+            return true;
+        }
         let state = self.state.lock().await;
         match &*state {
             State::Connected(c) => {

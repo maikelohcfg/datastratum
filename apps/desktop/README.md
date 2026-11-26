@@ -197,3 +197,21 @@ Choose **Filter…**, enter a literal top-level field name and an Extended JSON 
 2. To narrow the input, choose **Add match** and supply a field and one typed value. For example, `{"$numberLong":"7"}` matches BSON Int64 7. Use **Edit sort** for count order and **Edit limit** for the maximum number of output groups, from 1 to 100. The pipeline uses simple collation and orders equal counts by ascending group key.
 3. Review **Generated pipeline** and choose **Run pipeline**. Select a result to see its full canonical Extended JSON. Counts retain all Int64 digits. A size or representation boundary stops the read and keeps the complete groups already returned.
 4. Changing a stage updates **Draft**. **Last run** shows the pipeline for the earlier result until you run again. Use **Cancel** during a run and wait for the native outcome. If the source session changes, reopen the aggregation on its original target before running it again. [Approved design](../../docs/design/mongodb-aggregation-v1/review.md) · [Verification](../../docs/verification/mongodb-aggregation.md)
+
+## Browse Redis and Valkey keys
+
+Launch the desktop executable with `--connect-env --engine redis` or `--connect-env --engine valkey` for a standalone endpoint. The release app verifies the TLS certificate and hostname. It opens logical database 0. Supply these native process settings before starting the app.
+
+| Setting | Purpose |
+| --- | --- |
+| `DS_KEY_HOST` | Single server hostname or IP address covered by the certificate |
+| `DS_KEY_PORT` | Server port, default 6379 |
+| `DS_KEY_USERNAME` | ACL username |
+| `DS_KEY_PASSWORD_FILE` | File containing the account password. A single final line ending is removed. |
+| `DS_KEY_CA_FILE` | Optional PEM certificate authority for a private endpoint |
+
+Choose **Start scan**. **Scan next** requests one more server batch. A batch can be empty and still have a continuation. A key can appear again in a later batch. **Restart scan** begins a new iteration. At a size limit the browser keeps the complete keys it has read while the session is usable. When the account lacks permission for `INFO server`, a sufficiently large unread reply can end the session. A lost session clears its batch and selections. Choose **Open new session**, then **Start scan** to continue on a fresh connection.
+
+Select a key to inspect its exact bytes. **Native type** and **Time to live** show separate server observations. A positive or zero `PTTL` is the remaining time in milliseconds at the time of the read. `-1` means persistent and `-2` means absent. **Inspect again** reads the selected key again. A string preview retains up to 4 KiB. Hex and Base64 preserve every displayed byte, including NUL and invalid UTF-8. The UTF-8 view becomes available when the retained bytes decode strictly.
+
+The desktop uses `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the configured account. Permission errors identify the affected observation. If the account can read `INFO server`, the workbench displays the detected engine and version. Otherwise it labels the engine as configured. [Approved design](../../docs/design/redis-key-browser-v1/review.md) · [Verification](../../docs/verification/redis-valkey-keys.md)

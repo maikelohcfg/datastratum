@@ -9,6 +9,7 @@ pub mod editor;
 pub mod history;
 #[cfg(feature = "mongo")]
 pub mod mongo;
+pub mod read_activity;
 pub mod table;
 
 use datastratum_activity::{Action, Actor, Journal, SessionLease};
@@ -44,13 +45,18 @@ impl Activity {
         &self,
         record: impl FnOnce(&mut Journal) -> Result<T, datastratum_activity::Error> + Send + 'static,
     ) -> Result<T, Error> {
+        self.worker(record).await.map_err(|_| Error::Journal)?
+    }
+
+    fn worker<T: Send + 'static>(
+        &self,
+        record: impl FnOnce(&mut Journal) -> Result<T, datastratum_activity::Error> + Send + 'static,
+    ) -> tokio::task::JoinHandle<Result<T, Error>> {
         let journal = self.0.clone();
         tokio::task::spawn_blocking(move || {
             let mut journal = journal.lock().map_err(|_| Error::Journal)?;
             record(&mut journal).map_err(|_| Error::Journal)
         })
-        .await
-        .map_err(|_| Error::Journal)?
     }
 }
 

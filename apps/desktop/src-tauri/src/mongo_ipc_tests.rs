@@ -145,7 +145,7 @@ fn live_saved_profile_revision() {
 #[test]
 fn launcher_requires_an_explicit_connection_and_one_supported_engine() {
     let selected = |args: &[&str], connected| {
-        super::mongo_launcher(
+        super::launcher_engine(
             &args
                 .iter()
                 .map(std::ffi::OsString::from)
@@ -153,12 +153,24 @@ fn launcher_requires_an_explicit_connection_and_one_supported_engine() {
             connected,
         )
     };
-    assert_eq!(selected(&[], true), Ok(false));
+    assert_eq!(selected(&[], true), Ok(super::LauncherEngine::Postgres));
     assert_eq!(
         selected(&["--connect-env", "--engine", "mongodb"], true),
-        Ok(true)
+        Ok(super::LauncherEngine::Mongo)
     );
-    assert_eq!(selected(&["--engine=postgresql"], true), Ok(false));
+    assert_eq!(
+        selected(&["--engine=postgresql"], true),
+        Ok(super::LauncherEngine::Postgres)
+    );
+    for (arg, engine) in [
+        ("--engine=redis", datastratum_keyvalue::KeyEngine::Redis),
+        ("--engine=valkey", datastratum_keyvalue::KeyEngine::Valkey),
+    ] {
+        assert_eq!(
+            selected(&[arg], true),
+            Ok(super::LauncherEngine::Keys(engine))
+        );
+    }
     for args in [
         &["--engine"][..],
         &["--engine=unknown"],

@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { MetadataPage, WorkbenchContext } from "../../../packages/contracts/src/index";
 
 export type Target = Extract<WorkbenchContext, { state: "connected" }>["target"];
-export type SessionContext = WorkbenchContext | { state: "loading" } | { state: "unavailable"; sqlstate?: string; engine?: "mongodb"; message?: string };
+export function keyFamily(label: string) { return /^(Redis|Valkey)(?:\s|$)/.exec(label)?.[1]; }
+export type SessionContext = WorkbenchContext | { state: "loading" } | { state: "unavailable"; sqlstate?: string; engine?: "mongodb" | "redis" | "valkey"; message?: string };
 export const pageLimit = 100;
 
 export function closedProfileMessage(changed: boolean) {
@@ -36,9 +37,10 @@ export function useWorkbenchContext() {
       },
       (error: unknown) => {
         if (issued !== request.current) return;
-        if (error && typeof error === "object" && "engine" in error && error.engine === "mongodb") {
-          const message = "message" in error && typeof error.message === "string" ? error.message : "MongoDB could not open the session.";
-          setContext({ state: "unavailable", engine: "mongodb", message });
+        if (error && typeof error === "object" && "engine" in error && (error.engine === "mongodb" || error.engine === "redis" || error.engine === "valkey")) {
+          const message = "message" in error && typeof error.message === "string" ? error.message
+            : error.engine === "mongodb" ? "MongoDB could not open the session." : "The native connection could not open the session.";
+          setContext({ state: "unavailable", engine: error.engine, message });
         } else setContext({ state: "unavailable", sqlstate: nativeSqlstate(error) });
       },
     );

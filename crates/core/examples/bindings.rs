@@ -30,6 +30,10 @@ use datastratum_core::{
     HistoryDetail, HistoryEntry, HistoryPage, HistoryPolicy, HistoryStatementKind,
 };
 use datastratum_core::{
+    KeyBrowserError, KeyErrorKind, KeyInspection, KeyObservation, KeyScanEnd, KeyScanPage,
+    KeyStringPreview,
+};
+use datastratum_core::{
     MONGO_MAX_DOCUMENT_BYTES, MONGO_MAX_FILTER_BYTES, MONGO_MAX_PAGE_BYTES, MONGO_MAX_PAGE_ROWS,
     MongoBrowseResponse, MongoCollectionPage, MongoDesktopData, MongoDesktopError,
     MongoDesktopPage, MongoDocumentPage, MongoDocumentSummary, MongoEditField,
@@ -59,6 +63,13 @@ fn main() -> io::Result<()> {
         Document::decl(&config),
         KeyExpiry::decl(&config),
         KeyMetadata::decl(&config),
+        KeyScanEnd::decl(&config),
+        KeyScanPage::decl(&config),
+        KeyObservation::decl(&config),
+        KeyStringPreview::decl(&config),
+        KeyInspection::decl(&config),
+        KeyErrorKind::decl(&config),
+        KeyBrowserError::decl(&config),
         CapabilityStatus::decl(&config),
         OperationContext::decl(&config),
         MongoEqualityFilter::decl(&config),

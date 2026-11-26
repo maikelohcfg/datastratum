@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { signalReady, useWorkbenchContext, type Target } from "./native";
+import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./native";
 import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
 import { ConnectionSheet } from "./connection-sheet";
@@ -10,12 +10,26 @@ import { ExportDetails } from "./export-jobs";
 import "./workbench.css";
 
 const MongoWorkbench = lazy(() => import("./mongo-workbench"));
+const KeyWorkbench = lazy(() => import("./key-workbench"));
 
 function Desktop() {
   const workbench = useWorkbenchContext();
   const { context, refresh, checkCurrent } = workbench;
   const lastMongo = useRef<{session: string; changed: boolean} | null>(null);
+  const lastKey = useRef<Target | null>(null);
   useEffect(() => { signalReady(); }, []);
+  const key = context.state === "connected" && context.target.environmentLaunched && keyFamily(context.target.engine) ? context.target : null;
+  if (key) { lastKey.current = key; lastMongo.current = null; }
+  else if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed") lastKey.current = null;
+  if (key) return <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
+    <KeyWorkbench key={JSON.stringify([key.connectionId, key.connectionRevision, key.host, key.port, key.database, keyFamily(key.engine)])}
+      target={key} adopt={target => workbench.accept({ state: "connected", target })}/>
+  </Suspense>;
+  if (context.state === "unavailable" && (context.engine === "redis" || context.engine === "valkey" || !context.engine && lastKey.current)) {
+    const family = context.engine === "redis" ? "Redis" : context.engine === "valkey" ? "Valkey" : keyFamily(lastKey.current!.engine);
+    return <main className="empty-workspace" aria-label={family + " connection"}><h2>{family} connection unavailable</h2>
+      <p role="status">{context.message ?? "The native workbench could not verify this connection."}</p><button className="text-action" onClick={refresh}>Try again</button></main>;
+  }
   if (context.state === "connected" && context.target.engine === "MongoDB" && context.target.environmentLaunched) {
     const session = context.target.sessionId;
     if (lastMongo.current?.session !== session) lastMongo.current = { session, changed: lastMongo.current !== null };

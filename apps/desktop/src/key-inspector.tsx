@@ -1,0 +1,129 @@
+import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Icon, type IconName } from "./icons";
+import type { KeyInspection } from "../../../packages/contracts/src/index";
+import type { KeyRead } from "./key-read";
+
+export const byteCount = (count: number) => count + (count === 1 ? " byte" : " bytes");
+const byteHex = (n: number) => n.toString(16).padStart(2, "0").toUpperCase();
+const hex = (bytes: number[]) => bytes.map(byteHex).join(" ");
+const base64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
+export function escapedKey(bytes: number[]) {
+  return bytes.length ? bytes.map(b => b === 92 ? "\\\\" : b >= 32 && b <= 126 ? String.fromCharCode(b) : "\\x" + byteHex(b)).join("") : "Empty key";
+}
+export const KeyName = memo(function KeyName({ label, empty }: { label: string; empty: boolean }) {
+  if (empty) return <em className="kb-empty-key">Empty key</em>;
+  // A full 128 KiB batch can contain alternating printable and escaped bytes. Keep the list DOM bounded.
+  if (label.length > 256) return <>{label}</>;
+  return <>{label.split(/((?:(?:\\x[\dA-F]{2}|\\\\))+)/g).map((part, i) => i % 2 ? <span key={i} className="kb-escape">{part}</span> : part)}</>;
+});
+
+export function KeyState({ title, body, icon, warning, children }: { title: string; body: string; icon: IconName; warning?: boolean; children?: ReactNode }) {
+  return <div className="kb-state" data-warning={!!warning}><span className="kb-state-icon"><Icon name={icon}/></span>
+    <h3>{title}</h3><p>{body}</p>{children}</div>;
+}
+function textValue(bytes: number[]) {
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes)); } catch { return null; }
+}
+function escapedText(text: string) {
+  return Array.from(text, char => {
+    if (char === "\\") return "\\\\";
+    if (char === "\n") return "\\n";
+    if (char === "\r") return "\\r";
+    if (char === "\t") return "\\t";
+    return /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(char) ? "\\u{" + char.codePointAt(0)!.toString(16).toUpperCase() + "}" : char;
+  }).join("");
+}
+const HexTable = memo(function HexTable({ bytes }: { bytes: number[] }) {
+  const rows: ReactNode[] = [];
+  for (let i = 0; i < bytes.length; i += 8) {
+    const part = bytes.slice(i, i + 8);
+    rows.push(<tr key={i}><td>{i.toString(16).toUpperCase().padStart(4, "0")}</td><td>{hex(part)}</td>
+      <td>{part.map(b => b >= 32 && b <= 126 ? String.fromCharCode(b) : "·").join("")}</td></tr>);
+  }
+  return <table className="kb-hex" aria-label="Returned hexadecimal bytes"><thead><tr>{["Offset", "Hex bytes", "ASCII"].map(v => <th scope="col" key={v}>{v}</th>)}</tr></thead>
+    <tbody>{rows}</tbody></table>;
+});
+const modes = ["Hex", "Base64", "UTF-8"] as const;
+type Mode = typeof modes[number];
+function ByteViews({ bytes, more }: { bytes: number[]; more: boolean }) {
+  const [mode, setMode] = useState<Mode>("Hex"), panel = useRef<HTMLDivElement>(null);
+  const text = useMemo(() => textValue(bytes), [bytes]);
+  useLayoutEffect(() => { panel.current?.scrollTo(0, 0); }, [mode]);
+  function key(event: KeyboardEvent<HTMLDivElement>) {
+    const valid = modes.filter(m => m !== "UTF-8" || text !== null), index = valid.indexOf(mode);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? valid.length - 1 : event.key === "ArrowRight" ? (index + 1) % valid.length
+      : event.key === "ArrowLeft" ? (index + valid.length - 1) % valid.length : null;
+    if (next === null) return;
+    event.preventDefault(); setMode(valid[next]); document.getElementById("kb-byte-" + valid[next])?.focus();
+  }
+  const note = !bytes.length ? "An empty string and a key that disappeared after TYPE can both return zero bytes."
+    : (mode === "Base64" ? "Base64 encodes the displayed bytes." : mode === "UTF-8" ? "Control characters and backslashes are escaped." : "Dots in the ASCII column represent nonprintable bytes.")
+      + (more ? " More bytes were observed beyond this prefix." : text === null && mode === "Hex" ? " UTF-8 is unavailable for this sequence." : "");
+  return <><div className="kb-byte-tabs" role="tablist" aria-label="String byte representation" onKeyDown={key}>
+    {modes.map(m => <button id={"kb-byte-" + m} key={m} role="tab" aria-selected={m === mode} aria-controls="bytes-panel" tabIndex={m === mode ? 0 : -1}
+      disabled={m === "UTF-8" && text === null} title={m === "UTF-8" && text === null ? "These returned bytes do not form valid UTF-8." : undefined} onClick={() => setMode(m)}>{m}</button>)}</div>
+    <div id="bytes-panel" ref={panel} role="tabpanel" tabIndex={0} aria-labelledby={"kb-byte-" + mode}>
+      {!bytes.length ? <p className="kb-encoded">0 bytes returned</p> : mode === "Hex" ? <HexTable bytes={bytes}/>
+        : <pre className="kb-encoded">{mode === "Base64" ? base64(bytes) : escapedText(text ?? "")}</pre>}</div>
+    <p id="encoding-note" className="kb-note">{note}</p></>;
+}
+function ValueState({ title, body, warning = false }: { title: string; body: string; warning?: boolean }) {
+  return <div id="value-state" className="kb-value-state" data-warning={warning}><strong>{title}</strong>{body}</div>;
+}
+function Observation({ r, bytes }: { r: KeyInspection; bytes: number[] }) {
+  const label = useMemo(() => escapedKey(bytes), [bytes]), [rawKey, setRawKey] = useState(false);
+  const observedType = r.keyType.kind === "value" ? r.keyType.value : null;
+  const typeReply = r.keyType.kind === "value" ? r.keyType.value : r.keyType.code;
+  const ttlReply = r.ttl.kind === "value" ? r.ttl.value : r.ttl.code;
+  const typeLabel = observedType ?? (typeReply === "NOPERM" ? "Access denied" : "Unavailable");
+  const ttlLabel = r.ttl.kind === "error" ? ttlReply === "NOPERM" ? "Access denied" : "Unavailable" : ttlReply === "-1" ? "Persistent"
+    : ttlReply === "-2" ? "Missing" : BigInt(ttlReply).toLocaleString("en-US") + " ms";
+  const value = r.value;
+  const missing = observedType === "none" || r.ttl.kind === "value" && ttlReply === "-2";
+  const changed = value.kind === "error" && value.code === "WRONGTYPE";
+  const caption = value.kind === "bytes" ? value.more ? "First 4,096 bytes · More bytes observed" : byteCount(value.bytes.length) + " returned"
+    : value.kind === "error" && value.code === "NOPERM" ? "Request denied" : "";
+  const notices = changed ? ["Type changed during inspection", "TYPE returned string. " + (ttlReply === "-2" ? "PTTL reported a missing key. " : "") + "GETRANGE then returned WRONGTYPE."]
+    : observedType === "none" && r.ttl.kind === "value" && ttlReply !== "-2" ? ["Key changed during inspection", "TYPE found no key. PTTL then observed an existing key."]
+    : ttlReply === "-2" && value.kind === "bytes" && value.bytes.length ? ["Key changed during inspection", "PTTL found no key. GETRANGE then returned value bytes."]
+    : missing ? ["Key no longer present", "The key was returned by SCAN and was missing when inspected."] : null;
+  return <div id="evidence">
+    <div className="kb-identity"><p className="kb-identity-caption"><Icon name="key"/>Selected key<span id="key-size">{byteCount(bytes.length)}</span></p>
+      <h3 id="key-name"><KeyName label={label} empty={!bytes.length}/></h3>
+      <details id="raw-key" onToggle={e => setRawKey(e.currentTarget.open)}><summary>Key bytes<Icon name="chevron"/></summary>
+        {rawKey && <div className="kb-raw"><span>Hex</span><code id="raw-hex">{bytes.length ? hex(bytes) : "0 bytes"}</code>
+          <span>Base64</span><code id="raw-base">{bytes.length ? base64(bytes) : "0 bytes"}</code></div>}</details></div>
+    <div className="kb-meta-pair"><div className="kb-metadata" data-problem={r.keyType.kind === "error"}><span><Icon name="nativeType"/>Native type</span>
+      <strong id="type-label">{typeLabel}</strong><code id="type-reply">{"TYPE → " + typeReply}</code></div>
+      <div className="kb-metadata" data-problem={r.ttl.kind === "error"}><span><Icon name="clock"/>Time to live</span>
+        <strong id="ttl-label">{ttlLabel}</strong><code id="ttl-reply">{"PTTL → " + ttlReply}</code></div></div>
+    {notices && <div id="detail-alert" className="kb-detail-alert" role="status" aria-label={notices.join(". ")}><strong>{notices[0]}</strong>{notices[1]}</div>}
+    <section className="kb-value" aria-labelledby="value-title"><header><div><h3 id="value-title">String value</h3><p id="value-caption">{caption}</p></div>
+      {value.kind !== "skipped" && <span className="kb-range">GETRANGE</span>}</header>
+      {value.kind === "bytes" ? <ByteViews bytes={value.bytes} more={value.more}/> : changed ?
+        <ValueState title="Value unavailable" body="Inspect again to read the current native type."/> : value.kind === "error" ?
+        <ValueState title={(value.code === "NOPERM" ? "GETRANGE permission denied" : "GETRANGE failed") + " · " + value.code} warning
+          body={value.code === "NOPERM" ? "The server denied access to the value bytes." : "Inspect again to make a fresh observation."}/> : missing ?
+        <ValueState title="Value unavailable" body="Inspect again to make a fresh observation."/> : r.keyType.kind === "error" ?
+        <ValueState title="Native type unavailable" warning body={(typeReply === "NOPERM" ? "The server denied TYPE." : "TYPE returned " + typeReply + ".") + " A string read requires an observed string type."}/> :
+        observedType !== "string" ? <ValueState title={"Native " + observedType + " key"} body="This browser previews string values. The native type and expiry appear above."/> :
+        <ValueState title="Value unavailable" body="The native session did not return value bytes."/>}
+    </section><p className="kb-observation"><Icon name="info"/>Type, expiry and value are observed separately.</p>
+  </div>;
+}
+
+export function KeyInspector({ read, back, again, region }: { read: KeyRead; back: () => void; again: () => void; region: RefObject<HTMLElement | null> }) {
+  const { detail, ended, scan } = read, selected = detail && scan.page?.keys[detail.index];
+  const scroll = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (detail?.reading) scroll.current?.scrollTo(0, 0); }, [detail]);
+  return <section className="kb-inspector" ref={region} tabIndex={-1} aria-labelledby="inspect-title" onKeyDown={e => {
+    if (e.key === "Escape") { e.preventDefault(); back(); }
+  }}><button className="kb-back" onClick={back}><Icon name="arrowLeft"/>Back to keys</button>
+    <div className="kb-inspector-scroll" ref={scroll}><header className="kb-pane-heading kb-detail-heading">
+      <h2 id="inspect-title">Key inspector</h2><button className="kb-button" id="kb-inspect-again" disabled={!detail || detail.reading || ended} onClick={again}><Icon name="refresh"/>Inspect again</button></header>
+      {detail?.reading ? <KeyState title="Inspecting key" body="Reading the selected key on this session." icon="key"/>
+        : detail?.error ? <KeyState title="Key inspection failed" body={detail.error.message + (detail.error.code ? " · " + detail.error.code : "")} icon="warning" warning/>
+        : detail?.evidence && selected ? <Observation r={detail.evidence} bytes={selected}/> : <KeyState title={ended ? "Inspector unavailable" : "Select a key"}
+          body={ended ? "A new session starts with a fresh scan." : "Choose a returned key to inspect its bytes, native type and expiry."} icon="key"/>}
+    </div></section>;
+}

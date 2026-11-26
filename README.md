@@ -1,6 +1,6 @@
 # DataStratum
 
-DataStratum is an Apache-2.0, local-first database workbench in development. Save PostgreSQL and MongoDB connections on your device. Explore PostgreSQL schemas, run SQL and edit table data. In MongoDB, browse collections, inspect BSON, review changes to Int64 fields and run read-only aggregations. Each SQL tab has its own session and transaction controls. Rust owns database connections, credentials and result storage.
+DataStratum is an Apache-2.0, local-first database workbench in development. Save PostgreSQL and MongoDB connections on your device. Explore PostgreSQL schemas, run SQL and edit table data. In MongoDB, browse collections, inspect BSON, review changes to Int64 fields and run read-only aggregations. On Redis and Valkey, scan keys and inspect native type, time to live and string bytes. Rust owns database connections, credentials and result storage.
 
 ## Run the desktop
 
@@ -68,6 +68,10 @@ cargo run --locked -p datastratum-engine-probes -- mongo redis valkey
 ```
 
 The [fixture guide](fixtures/README.md) covers supported profiles, ports, seed sizes, SSH, local files, teardown and data retention.
+
+## Browse Redis and Valkey keys
+
+Launch the desktop with `--connect-env --engine redis` or `--connect-env --engine valkey`. Choose **Start scan** to request the first key batch in database 0. Select a key to inspect its exact bytes, native type and observed expiry. For strings, switch between Hex, Base64 and UTF-8. [Connection settings and key browser](apps/desktop/README.md#browse-redis-and-valkey-keys)
 
 ## Browse MongoDB collections
 
