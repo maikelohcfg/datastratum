@@ -15,6 +15,17 @@ struct Fixture {
 }
 
 impl Fixture {
+    async fn enable_history(&self) {
+        self.activity
+            .query_history(self.connection, 3)
+            .set_policy(datastratum_core::HistoryPolicy {
+                enabled: true,
+                retention_days: 7,
+            })
+            .await
+            .unwrap();
+    }
+
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let activity =
@@ -447,6 +458,7 @@ async fn delivery_loss_preserves_committed_effect_and_prior_page_information() {
 #[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
 async fn lost_backend_keeps_outcome_unknown_and_new_editor_verifies_independently() {
     let fixture = Fixture::new();
+    fixture.enable_history().await;
     let editor = fixture.editor(None).await;
     // Terminate only this editor’s disposable PostgreSQL backend.
     let (id, finished) = run(
@@ -462,6 +474,25 @@ async fn lost_backend_keeps_outcome_unknown_and_new_editor_verifies_independentl
         fixture.events(id).last(),
         Some(&OperationState::OutcomeUnknown)
     );
+    let journal = Journal::open(&fixture.directory.path().join("activity.sqlite")).unwrap();
+    let receipt = journal
+        .history_detail(fixture.connection, 3, id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.entry.state, EditorState::OutcomeUnknown);
+    assert_eq!(receipt.entry.affected_rows, None);
+    assert!(receipt.template.is_none());
+    let page = journal
+        .history_list(fixture.connection, 3, None, 5)
+        .unwrap();
+    assert_eq!(page.entries.len(), 2);
+    let skipped = page
+        .entries
+        .iter()
+        .find(|entry| entry.ordinal == 2)
+        .unwrap();
+    assert_eq!(skipped.state, EditorState::NotRun);
+    assert_eq!(skipped.affected_rows, None);
     assert!(matches!(
         editor
             .start(
@@ -765,6 +796,7 @@ async fn million_row_editor_keeps_random_access_with_a_bounded_private_spill() {
 #[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
 async fn changed_revision_after_prepare_cannot_execute_the_write() {
     let fixture = Fixture::new();
+    fixture.enable_history().await;
     let checks = Arc::new(AtomicUsize::new(0));
     let counter = checks.clone();
     let guard: EditorGuard = Arc::new(move || {
@@ -781,7 +813,7 @@ async fn changed_revision_after_prepare_cannot_execute_the_write() {
     });
     let editor = fixture.editor(Some(guard)).await;
     run(&editor, "CREATE TEMP TABLE ds_guard_revision(n integer);").await;
-    let (_, denied) = run(
+    let (denied_id, denied) = run(
         &editor,
         "INSERT INTO ds_guard_revision VALUES (1); SELECT 1;",
     )
@@ -789,6 +821,26 @@ async fn changed_revision_after_prepare_cannot_execute_the_write() {
     let batch = denied.batch.unwrap();
     assert_eq!(batch.statements[0].state, EditorState::NotRun);
     assert_eq!(batch.statements[1].state, EditorState::NotRun);
+    let journal = Journal::open(&fixture.directory.path().join("activity.sqlite")).unwrap();
+    let events = journal.events(denied_id).unwrap();
+    assert!(events.iter().any(|e| e.state == OperationState::Running));
+    assert!(events.last().unwrap().verified_not_dispatched);
+    let receipt = journal
+        .history_detail(fixture.connection, 3, denied_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.entry.state, EditorState::NotRun);
+    assert_eq!(receipt.entry.affected_rows, None);
+    let page = journal
+        .history_list(fixture.connection, 3, None, 10)
+        .unwrap();
+    let siblings: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|e| e.statement_count == 2)
+        .collect();
+    assert_eq!(siblings.len(), 2);
+    assert!(siblings.iter().all(|e| e.state == EditorState::NotRun));
     let (id, _) = run(&editor, "SELECT count(*) FROM ds_guard_revision;").await;
     assert_eq!(
         editor.page(id, 0, 0).await.unwrap().page.rows[0],

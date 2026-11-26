@@ -106,6 +106,10 @@ pub struct EditorBatch {
     pub scope: EditorScope,
     pub active: bool,
     pub cancel_requested: bool,
+    /// Optional recording failure, independent of SQL admission and its outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub history_warning: Option<String>,
     pub statements: Vec<EditorStatement>,
 }
 

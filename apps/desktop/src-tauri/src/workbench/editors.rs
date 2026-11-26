@@ -1,9 +1,10 @@
-use super::{State, Workbench};
+use super::{State, Workbench, builder::HistoryStamp};
 use crate::{profile_network::LiveDatabase, profiles::Profiles, tunnel::Tunnel};
 use datastratum_application::{
     Activity,
     connection::LauncherConnection,
     editor::{Editor, EditorGuard, EditorResults},
+    history::QueryHistory,
     table::TableTab,
 };
 use datastratum_core::{BuilderEditor, BuilderQuery, EditorCloseError, EditorSnapshot};
@@ -93,6 +94,11 @@ pub(super) struct OpeningTab {
     pub slot: OwnedSemaphorePermit,
 }
 
+pub(super) enum DraftSource<'a> {
+    Builder(&'a TableTab, Arc<BuilderCatalog>),
+    History(&'a HistoryStamp),
+}
+
 impl EditorRegistry {
     pub(super) fn new(
         source: EditorSource,
@@ -109,6 +115,10 @@ impl EditorRegistry {
             results: EditorResults::new(directory),
             slots: Arc::new(Semaphore::new(20)),
         }
+    }
+
+    fn history(&self) -> QueryHistory {
+        self.activity.query_history(self.connection, self.revision)
     }
 }
 
@@ -150,6 +160,20 @@ impl EditorHandles {
 }
 
 impl Workbench {
+    /// Resolve the target from the catalog session. The WebView supplies no
+    /// profile ID, revision or filesystem path for reading private history.
+    pub async fn with_history<T>(
+        &self,
+        catalog: Uuid,
+        task: impl AsyncFnOnce(datastratum_application::history::QueryHistory) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut state = self.state.lock().await;
+        let registry = self.current_editors(&mut state, catalog).await?;
+        let result = task(registry.history()).await?;
+        self.current_editors(&mut state, catalog).await?;
+        Ok(result)
+    }
+
     pub(super) async fn current_editors<'a>(
         &self,
         state: &'a mut State,
@@ -197,7 +221,7 @@ impl Workbench {
         catalog: Uuid,
         opening: OpeningTab,
         live: LiveDatabase,
-        builder: Option<(&TableTab, Arc<BuilderCatalog>)>,
+        draft: Option<DraftSource<'_>>,
     ) -> Result<EditorSnapshot, String> {
         let OpeningTab {
             source,
@@ -216,16 +240,19 @@ impl Workbench {
         }
         .map_err(|e| e.to_string())?;
         let mut state = self.state.lock().await;
-        let current = self
-            .current_editors(&mut state, catalog)
-            .await
-            .and_then(|_| {
-                if builder.as_ref().is_some_and(|(source, _)| source.closing()) {
+        let current = match self.current_editors(&mut state, catalog).await {
+            Err(message) => Err(message),
+            Ok(registry) => match &draft {
+                Some(DraftSource::Builder(table, _)) if table.closing() => {
                     Err("The source Data tab closed before the SQL draft opened.".into())
-                } else {
-                    Ok(())
                 }
-            });
+                // The private entry can expire or be cleared while a fresh DB connection opens.
+                Some(DraftSource::History(stamp)) => {
+                    stamp.read(registry.history()).await.map(|_| ())
+                }
+                _ => Ok(()),
+            },
+        };
         if let Err(error) = current {
             drop(state);
             let _ = editor.close().await;
@@ -236,8 +263,11 @@ impl Workbench {
             (catalog, editor.editor_id()),
             Arc::new(OpenEditor {
                 service: editor,
-                adopted: AtomicBool::new(builder.is_none()),
-                builder_catalog: builder.map(|(_, captured)| captured),
+                adopted: AtomicBool::new(draft.is_none()),
+                builder_catalog: match draft {
+                    Some(DraftSource::Builder(_, captured)) => Some(captured),
+                    _ => None,
+                },
                 _tunnel: live.tunnel,
                 _slot: slot,
             }),
@@ -290,6 +320,10 @@ impl Workbench {
     pub(super) async fn adopt_editor(&self, catalog: Uuid, id: Uuid) -> Result<(), String> {
         let mut state = self.state.lock().await;
         self.current_editors(&mut state, catalog).await?;
+        self.mark_editor_adopted(catalog, id)
+    }
+
+    pub(super) fn mark_editor_adopted(&self, catalog: Uuid, id: Uuid) -> Result<(), String> {
         let entry = self
             .handles
             .get(catalog, id)

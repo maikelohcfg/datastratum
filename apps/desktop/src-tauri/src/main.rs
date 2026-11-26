@@ -4,6 +4,7 @@ mod editor_commands;
 mod export_commands;
 mod export_picker;
 mod export_worker;
+mod history_commands;
 mod native_entry;
 mod profile_commands;
 #[cfg(test)]
@@ -185,6 +186,15 @@ fn main() {
             editor_commands::editor_page,
             editor_commands::editor_close,
             editor_commands::editor_attached,
+            history_commands::query_history_policy,
+            history_commands::query_history_set_policy,
+            history_commands::query_history_list,
+            history_commands::query_history_detail,
+            history_commands::query_history_delete,
+            history_commands::query_history_clear,
+            history_commands::query_history_open_draft,
+            history_commands::query_history_adopt_draft,
+            history_commands::query_history_release_draft,
             profile_commands::profiles_list,
             profile_commands::profile_open,
             profile_commands::profile_save,

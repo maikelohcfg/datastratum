@@ -5,6 +5,7 @@
 
 mod estimate;
 mod format;
+mod history;
 mod parameters;
 mod source;
 
@@ -22,6 +23,7 @@ use source::Source;
 
 pub use estimate::plan_estimate;
 pub use format::validate_format;
+pub use history::{MAX_HISTORY_TEMPLATE_BYTES, history_template};
 
 pub const MAX_SQL_BYTES: usize = 512 * 1024;
 pub const MAX_STATEMENTS: usize = 128;

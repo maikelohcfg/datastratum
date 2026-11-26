@@ -3,6 +3,73 @@ use datastratum_core::{OperationContext, OperationState::*};
 use rusqlite::Connection;
 use uuid::Uuid;
 
+#[test]
+fn legacy_audit_events_upgrade_without_inventing_dispatch_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.sqlite");
+    let mut old = Journal::open(&path).unwrap();
+    let past = old.begin(&ctx(), Actor::Desktop, Action::Sql).unwrap();
+    old.transition(past, Queued, Running, None).unwrap();
+    old.transition(past, Running, Failed, None).unwrap();
+    drop(old);
+    let legacy = Connection::open(&path).unwrap();
+    legacy
+        .execute_batch(
+            "ALTER TABLE event DROP COLUMN verified_not_dispatched; PRAGMA user_version=1",
+        )
+        .unwrap();
+    drop(legacy);
+    let mut journal = Journal::open(&path).unwrap();
+    assert!(
+        journal
+            .events(past)
+            .unwrap()
+            .iter()
+            .all(|e| !e.verified_not_dispatched)
+    );
+
+    let recovered = ctx();
+    let open = journal
+        .begin(&recovered, Actor::Desktop, Action::Sql)
+        .unwrap();
+    journal.transition(open, Queued, Running, None).unwrap();
+    journal
+        .reconcile_closed_session(Uuid::parse_str(&recovered.session_id).unwrap())
+        .unwrap();
+    let terminal = journal.events(open).unwrap().pop().unwrap();
+    assert_eq!(terminal.state, OutcomeUnknown);
+    assert!(!terminal.verified_not_dispatched);
+
+    let estimate = journal
+        .begin(&ctx(), Actor::Desktop, Action::Estimate)
+        .unwrap();
+    assert!(
+        journal
+            .finish_without_dispatch(estimate, Queued, Failed)
+            .is_err()
+    );
+    assert_eq!(journal.current(estimate).unwrap(), Some(Queued));
+    let denied = journal.begin(&ctx(), Actor::Desktop, Action::Sql).unwrap();
+    journal.transition(denied, Queued, Running, None).unwrap();
+    assert!(
+        journal
+            .finish_without_dispatch(denied, Running, OutcomeUnknown)
+            .is_err()
+    );
+    journal
+        .finish_without_dispatch(denied, Running, Cancelled)
+        .unwrap();
+    drop(journal);
+    let terminal = Journal::open(&path)
+        .unwrap()
+        .events(denied)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(terminal.state, Cancelled);
+    assert!(terminal.verified_not_dispatched);
+}
+
 fn ctx() -> OperationContext {
     OperationContext {
         operation_id: Uuid::new_v4().to_string(),

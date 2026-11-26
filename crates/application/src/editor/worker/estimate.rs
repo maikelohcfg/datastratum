@@ -202,6 +202,7 @@ pub(super) async fn process(
         affected: None,
         cancelling,
         streamed: false,
+        verified_not_dispatched: false,
     });
     if !flush(shared, pending).await {
         snapshot

@@ -3,6 +3,7 @@
 
 pub mod connection;
 pub mod editor;
+pub mod history;
 pub mod table;
 
 use datastratum_activity::{Action, Actor, Journal, SessionLease};

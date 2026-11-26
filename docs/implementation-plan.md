@@ -112,6 +112,8 @@ The approved PostgreSQL Parameters inspector reviews the current statement, sele
 
 The approved PostgreSQL **Estimate** action takes one current or selected statement on the owning SQL editor. The **Plan** tab shows costs, estimated rows, width and index choice while earlier query results stay accessible. Parameterized estimates get their own explicit confirmation. The native service retains the original PostgreSQL JSON for explicit expert inspection on the same editor. [Approved revision 1](design/sql-estimate-v1/review.md) · [Desktop guide](../apps/desktop/README.md#inspect-a-postgresql-estimated-plan) · [Fixture and verification](verification/sql-estimate.md)
 
+PostgreSQL **Query history** is opt-in for each saved connection revision. Each admitted editor statement gets an outcome. Eligible templates reopen in a fresh, unsent SQL tab with all values unset. Retention, entry deletion and clearing apply to the private local history store. [Approved revision 1](design/sql-history-v1/review.md) · [Desktop guide](../apps/desktop/README.md#reopen-a-query-from-history) · [Verification](verification/sql-history.md)
+
 ### M3 · Database families and conformance
 
 Exercise a real relational row, BSON document and key-value operation before stabilizing the driver SDK. Build the remaining adapters against the accepted version. Resolve capabilities against engine version, configuration and actual database privileges. Maintain a report for each engine/version/OS combination exercised.

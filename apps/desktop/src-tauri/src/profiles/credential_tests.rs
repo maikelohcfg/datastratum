@@ -148,6 +148,75 @@ fn saved_entry_is_immediate_edited_entry_waits_and_stale_prompt_cannot_write() {
 }
 
 #[test]
+fn reentering_an_expired_session_credential_preserves_the_saved_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let f = fields(ProfileStorage::Session);
+    let mut first = registry(directory.path(), None);
+    let draft = open(&mut first, None);
+    first
+        .accept_entry(
+            draft,
+            f.clone(),
+            choice(ProfileStorage::Session, &fixture_secret()),
+        )
+        .unwrap();
+    let saved = first.save(draft, f.clone()).unwrap();
+    let profile = id(saved.profile_id.as_deref().unwrap()).unwrap();
+    drop(first);
+
+    let mut restarted = registry(directory.path(), None);
+    let draft = open(&mut restarted, Some(profile));
+    let stale = open(&mut restarted, Some(profile));
+    assert!(
+        !restarted
+            .view(draft, f.clone())
+            .unwrap()
+            .credential_attached
+    );
+    let fresh = fixture_secret();
+    let attached = restarted
+        .accept_entry(draft, f.clone(), choice(ProfileStorage::Session, &fresh))
+        .unwrap();
+    assert_eq!(attached.revision, saved.revision);
+    assert!(
+        attached.credential_attached
+            && !attached.credential_pending
+            && !attached.credential_session_override
+    );
+    assert_material(&restarted, stale, &f, true, &fresh);
+    assert!(restarted.credential_target(stale, &f).unwrap().replacing);
+    let mut other = f.clone();
+    other.database = "other_database".into();
+    assert!(
+        restarted
+            .material(draft, &other, false)
+            .unwrap()
+            .0
+            .secret
+            .is_none()
+    );
+    let replacement = fixture_secret();
+    let rotated = restarted
+        .accept_entry(
+            draft,
+            f.clone(),
+            choice(ProfileStorage::Session, &replacement),
+        )
+        .unwrap();
+    assert_eq!(rotated.revision, saved.revision + 1);
+    assert!(restarted.material(stale, &f, true).is_err());
+    assert_material(&restarted, draft, &f, true, &replacement);
+    drop(restarted);
+    assert!(
+        registry(directory.path(), None)
+            .saved_material((profile, rotated.revision))
+            .unwrap()
+            .secret
+            .is_none()
+    );
+}
+
+#[test]
 fn a_session_override_survives_a_label_edit_and_reopen_restores_the_durable_reference() {
     let directory = tempfile::tempdir().unwrap();
     let mut r = registry(directory.path(), None);

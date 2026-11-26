@@ -61,6 +61,14 @@ Values live in the editor session’s memory. Closing the tab or replacing the c
 
 The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, UPDATE, DELETE and MERGE. The workbench uses `EXPLAIN (ANALYZE FALSE, FORMAT JSON)`. Cancelling an active estimate displays the confirmed outcome when PostgreSQL replies. [Estimated plan verification](../../docs/verification/sql-estimate.md)
 
+### Reopen a query from history
+
+1. Choose **Queries → Query history** on a connected PostgreSQL workbench. Choose **Set up recording…** to enable local recording for this connection revision. Select 1, 7 or 30 days. Recording starts with the next SQL run.
+2. Select a statement to see its execution outcome, originating editor session and position in the run. **Not run** identifies a statement that never reached execution. **Outcome unknown** calls for checking database state in a fresh session before retrying a write. A completed statement inside a transaction still depends on that transaction's commit or rollback.
+3. Choose **Open as SQL draft** on a receipt that has a template. The new tab contains the statement structure, original parameter keys and fresh placeholders for supported literals. Enter the values you want to use and explicitly choose Run. Statements that cannot safely produce a template still have an outcome.
+
+Identifiers such as table and column names can appear in a saved template. Comments, original literal values, bound values and results are excluded. **History settings** controls retention and clearing. Turning recording off removes this revision's entries. Reconnecting the same saved profile after a restart restores its history. Editing the saved profile starts a separate revision. The environment launcher creates a new connection identity each time it starts. [Design approval](../../docs/design/sql-history-v1/review.md) · [History verification](../../docs/verification/sql-history.md)
+
 ## Use Table Data
 
 Select a table or view in **Explorer**. **Data** shows the columns visible to the current role. **Structure** shows their native types and editing capabilities. If a read retires the session, **Reopen Data tab** opens a fresh session while you can still inspect or discard the old draft. The tab has its own connection to PostgreSQL. The target bar identifies the database role, and the footer identifies the Data session.

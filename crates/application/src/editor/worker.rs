@@ -16,6 +16,7 @@ struct Terminal {
     affected: Option<u64>,
     cancelling: bool,
     streamed: bool,
+    verified_not_dispatched: bool,
 }
 
 impl Terminal {
@@ -35,7 +36,11 @@ impl Terminal {
             journal.transition(self.id, current, OperationState::Cancelling, None)?;
             current = OperationState::Cancelling;
         }
-        journal.transition(self.id, current, self.state, self.affected)
+        if self.verified_not_dispatched {
+            journal.finish_without_dispatch(self.id, current, self.state)
+        } else {
+            journal.transition(self.id, current, self.state, self.affected)
+        }
     }
 }
 
@@ -188,51 +193,47 @@ async fn accept(
     // Check the complete selected scope before reserving a receipt or dispatching
     // an earlier statement that could independently commit.
     bindings.check_scope(&statements)?;
-    let batch = shared.batch(id, fingerprint, scope, &statements);
+    let mut batch = shared.batch(id, fingerprint, scope, &statements);
     let planned: Vec<_> = batch
         .outputs
         .iter()
         .map(|output| output.context.clone())
         .collect();
-    // Reserve all operation IDs before acknowledging the run. The first ID is
-    // the idempotency key, even if this process dies before issuing any SQL.
+    // Audit admission is atomic. History is optional, even if its private file
+    // cannot be read or written. Only parsed statements can reach the projector.
     let reserved = shared
         .activity
         .record(move |j| {
-            if j.current(id)?.is_some() {
-                return Ok(false);
-            }
-            let mut added = Vec::new();
-            for context in planned {
-                match j.begin(&context, Actor::Desktop, Action::Sql) {
-                    Ok(new) => added.push(new),
-                    Err(error) => {
-                        for queued in added {
-                            j.transition(
-                                queued,
-                                OperationState::Queued,
-                                OperationState::Cancelled,
-                                None,
-                            )?;
-                        }
-                        return Err(error);
-                    }
-                }
-            }
-            Ok(true)
+            let ticket = match j.begin_editor_batch(&planned) {
+                Ok(ticket) => ticket,
+                Err(datastratum_activity::Error::AlreadyRegistered) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let capture = j.history_capture(ticket, scope, || {
+                statements
+                    .iter()
+                    .map(|statement| {
+                        let (kind, template) = datastratum_sql_text::history_template(statement);
+                        datastratum_activity::HistoryProjection { kind, template }
+                    })
+                    .collect()
+            });
+            Ok(Some((statements, capture.is_err())))
         })
         .await;
-    match reserved {
-        Ok(true) => {}
-        Ok(false) => return Err(EditorError::Stale),
+    let (statements, history_unavailable) = match reserved {
+        Ok(Some(result)) => result,
+        Ok(None) => return Err(EditorError::Stale),
         Err(_) => {
             shared.lock().audit_blocked = true;
             return Err(EditorError::Audit);
         }
+    };
+    if history_unavailable {
+        batch.view.history_warning = Some("Local query history could not record this run.".into());
     }
     let old = {
         let mut state = shared.lock();
-        let mut batch = batch;
         if state.closed {
             batch.view.cancel_requested = true;
         }
@@ -413,14 +414,19 @@ async fn execute_batch(
             .as_ref()
             .map_or_else(|e| e.operation_state(), |_| OperationState::Completed);
         let should_stop = result.is_err();
-        let (affected, cancelling, streamed) = {
+        let (affected, cancelling, streamed, verified_not_dispatched) = {
             let mut live = shared.lock();
             live.native_cancel = None;
             live.observe_transaction(transaction(session.transaction_status()));
             let batch = live.batch.as_mut().expect("owned batch");
             let view = &mut batch.view.statements[index];
             let affected = render(view, result, statement, delivery_failure);
-            (affected, batch.view.cancel_requested, view.pages > 0)
+            (
+                affected,
+                batch.view.cancel_requested,
+                view.pages > 0,
+                view.state == EditorState::NotRun,
+            )
         };
         pending.push(Terminal {
             id,
@@ -428,6 +434,7 @@ async fn execute_batch(
             affected,
             cancelling,
             streamed,
+            verified_not_dispatched,
         });
         let owner = context;
         let _ = shared
@@ -465,6 +472,7 @@ async fn execute_batch(
                 affected: None,
                 cancelling: false,
                 streamed: false,
+                verified_not_dispatched: true,
             });
         }
     }

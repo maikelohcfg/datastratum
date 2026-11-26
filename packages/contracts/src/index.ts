@@ -29,7 +29,11 @@ export type ObjectSummary = { name: string, kind: string, };
 
 export type MetadataPage = { context: OperationContext, schema: string, objects: Array<ObjectSummary>, nextAfter: string | null, };
 
-export type WorkbenchTarget = { connectionId: string, connectionRevision: number, sessionId: string, connectionName: string, environment: string, database: string, schema: string, host: string, port: number, engine: string, transaction: string, };
+export type WorkbenchTarget = { connectionId: string, connectionRevision: number,
+/**
+ * An environment launch creates a new connection identity on each launch.
+ */
+environmentLaunched: boolean, sessionId: string, connectionName: string, environment: string, database: string, schema: string, host: string, port: number, engine: string, transaction: string, };
 
 export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile_closed", changed: boolean, } | { "state": "connected", target: WorkbenchTarget, };
 
@@ -87,7 +91,11 @@ export type EditorState = "queued" | "running" | "streaming" | "cancelling" | "c
 
 export type EditorStatement = { range: EditorRange, state: EditorState, pages: number, rows: string, affectedRows: string | null, commandTag: string | null, sqlstate: string | null, message: string | null, };
 
-export type EditorBatch = { id: string, scope: EditorScope, active: boolean, cancelRequested: boolean, statements: Array<EditorStatement>, };
+export type EditorBatch = { id: string, scope: EditorScope, active: boolean, cancelRequested: boolean,
+/**
+ * Optional recording failure, independent of SQL admission and its outcome.
+ */
+historyWarning?: string, statements: Array<EditorStatement>, };
 
 export type EditorSnapshot = { editorId: string, connectionId: string, connectionRevision: number, transaction: EditorTransaction, batch: EditorBatch | null, };
 
@@ -114,6 +122,20 @@ export type EditorPage = { columns: Array<Column>, page: ResultPage,
  * One-based row number at the beginning of this byte-bounded page.
  */
 firstRow: string, };
+
+export type HistoryPolicy = { enabled: boolean, retentionDays: number, };
+
+export type HistoryStatementKind = "select" | "values" | "insert" | "update" | "delete" | "merge" | "other";
+
+export type HistoryEntry = { id: string, sessionId: string, scope: EditorScope,
+/**
+ * One-based position in the run that admitted this statement.
+ */
+ordinal: number, statementCount: number, kind: HistoryStatementKind, state: EditorState, startedAtMs: number, updatedAtMs: number, affectedRows: string | null, hasTemplate: boolean, };
+
+export type HistoryDetail = { entry: HistoryEntry, template: string | null, };
+
+export type HistoryPage = { entries: Array<HistoryEntry>, next: string | null, };
 
 export type FilterOperator = "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "is_null" | "is_not_null";
 

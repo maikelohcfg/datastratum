@@ -33,6 +33,8 @@ pub struct Registry {
 
 struct Draft {
     base: Option<StoredProfile>,
+    /// A reopened session-only profile can regain its expired in-memory credential.
+    reattach_session_at: Option<u32>,
     pending: Option<(ProfileFields, SecretValue)>,
     pending_override: bool,
     unconfirmed: Option<Unconfirmed>,
@@ -191,11 +193,16 @@ impl Registry {
             .as_ref()
             .map(|p| p.fields.clone())
             .unwrap_or_else(initial_fields);
+        let reattach_session_at = base
+            .as_ref()
+            .filter(|p| p.fields.storage == ProfileStorage::Session && p.credential.is_none())
+            .map(|p| p.revision);
         let id = Uuid::new_v4();
         self.drafts.insert(
             id,
             Draft {
                 base,
+                reattach_session_at,
                 pending: None,
                 pending_override: false,
                 unconfirmed: None,
@@ -216,10 +223,11 @@ impl Registry {
     pub fn view(&self, id: Uuid, fields: ProfileFields) -> Result<ProfileDraft, String> {
         let draft = self.draft(id)?;
         let credential_pending = draft.staged(&fields).is_some();
+        let session_attached = self.session_override(draft, &fields).is_some();
         let credential_session_override = if credential_pending {
             draft.pending_override
         } else {
-            self.session_override(draft, &fields).is_some()
+            fields.storage == ProfileStorage::Native && session_attached
         };
         let pinned = self
             .pinned(&fields)?
@@ -231,7 +239,7 @@ impl Registry {
             profile_id: draft.base.as_ref().map(|p| p.id.to_string()),
             revision: draft.base.as_ref().map_or(0, |p| p.revision),
             credential_attached: credential_pending
-                || credential_session_override
+                || session_attached
                 || draft.reference(&fields).is_some(),
             vault_available: self.native.is_some(),
             credential_pending,
@@ -365,11 +373,17 @@ impl Registry {
                 .base
                 .as_ref()
                 .is_some_and(|p| same_credential_target(&p.fields, &fields));
-        if context.saved && temporary_override {
-            let base = self.draft(id)?.base.as_ref().expect("saved profile");
-            self.overrides
-                .insert(base.id, (base.revision, choice.secret));
-            return self.view(id, fields);
+        if context.saved {
+            let draft = self.draft(id)?;
+            let base = draft.base.as_ref().expect("saved profile");
+            let reattaching = choice.storage == ProfileStorage::Session
+                && !context.replacing
+                && draft.reattach_session_at == Some(base.revision);
+            if temporary_override || reattaching {
+                self.overrides
+                    .insert(base.id, (base.revision, choice.secret));
+                return self.view(id, fields);
+            }
         }
         if !temporary_override {
             fields.storage = choice.storage;
@@ -661,6 +675,7 @@ impl Registry {
             id,
             Draft {
                 base: Some(saved.profile),
+                reattach_session_at: None,
                 pending: None,
                 pending_override: false,
                 unconfirmed: None,

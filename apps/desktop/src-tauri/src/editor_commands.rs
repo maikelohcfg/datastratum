@@ -12,6 +12,8 @@ use tokio::sync::Semaphore;
 #[cfg(test)]
 mod estimate_tests;
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod parameter_tests;
 
 static TEXT_WORKERS: Semaphore = Semaphore::const_new(4);

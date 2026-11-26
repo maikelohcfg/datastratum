@@ -42,6 +42,9 @@ pub struct MetadataPage {
 pub struct WorkbenchTarget {
     pub connection_id: String,
     pub connection_revision: u32,
+    /// An environment launch creates a new connection identity on each launch.
+    #[serde(default)]
+    pub environment_launched: bool,
     pub session_id: String,
     pub connection_name: String,
     pub environment: String,

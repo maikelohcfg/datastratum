@@ -23,6 +23,15 @@ pub(super) fn host(workbench: Workbench) -> App<MockRuntime> {
             super::editor_cancel,
             super::editor_page,
             super::editor_close,
+            crate::history_commands::query_history_policy,
+            crate::history_commands::query_history_set_policy,
+            crate::history_commands::query_history_list,
+            crate::history_commands::query_history_detail,
+            crate::history_commands::query_history_delete,
+            crate::history_commands::query_history_clear,
+            crate::history_commands::query_history_open_draft,
+            crate::history_commands::query_history_adopt_draft,
+            crate::history_commands::query_history_release_draft,
         ])
         .build(crate::desktop_context())
         .unwrap()

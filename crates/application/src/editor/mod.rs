@@ -449,6 +449,7 @@ impl Shared {
                 scope,
                 active: true,
                 cancel_requested: false,
+                history_warning: None,
                 statements: views,
             },
             outputs,

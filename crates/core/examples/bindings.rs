@@ -23,6 +23,9 @@ use datastratum_core::{
     TableVerification,
 };
 use datastratum_core::{
+    HistoryDetail, HistoryEntry, HistoryPage, HistoryPolicy, HistoryStatementKind,
+};
+use datastratum_core::{
     ProfileCheck, ProfileCheckStatus, ProfileDraft, ProfileEnvironment, ProfileFields,
     ProfileStorage, ProfileSummary, SshSettings,
 };
@@ -71,6 +74,11 @@ fn main() -> io::Result<()> {
         EditorStartError::decl(&config),
         EditorCloseError::decl(&config),
         EditorPage::decl(&config),
+        HistoryPolicy::decl(&config),
+        HistoryStatementKind::decl(&config),
+        HistoryEntry::decl(&config),
+        HistoryDetail::decl(&config),
+        HistoryPage::decl(&config),
         FilterOperator::decl(&config),
         BuilderSide::decl(&config),
         BuilderField::decl(&config),

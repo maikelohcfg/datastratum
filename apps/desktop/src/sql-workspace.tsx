@@ -277,6 +277,7 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
           {available && (unknown || run.uncertain) && <button className="text-action" onClick={verify}>Open verification editor</button>}
           {snapshot.transaction === "failed" && !locked && <button className="text-action" onClick={() => transaction("ROLLBACK")}>Roll back</button>}
         </div>}
+        {snapshot.batch?.historyWarning && <div className="sql-warning" role="status"><Icon name="warning" />{snapshot.batch.historyWarning}</div>}
         <SqlResults snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} parameterized={run.parameterizedRun}
           planRequest={estimate.viewRequest} plan={{ snapshot: estimate.snapshot, originalSql: estimate.capture?.text ?? null, name, target, editorId: id,
             staleReason: earlierReason, notice: estimate.notice, issue: estimate.issue, uncertain: estimate.uncertain, working: estimate.working, cancelling: estimate.cancelling,

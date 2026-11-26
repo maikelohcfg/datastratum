@@ -13,7 +13,7 @@ use datastratum_core::{
 use datastratum_credentials::SecretValue;
 use std::{env, fs, path::Path};
 
-fn fields(ssh: bool) -> ProfileFields {
+pub(crate) fn fields(ssh: bool) -> ProfileFields {
     ProfileFields {
         name: "Staging acceptance".into(),
         environment: ProfileEnvironment::Staging,

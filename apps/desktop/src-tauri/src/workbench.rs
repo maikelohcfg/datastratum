@@ -2,6 +2,8 @@ mod builder;
 #[cfg(all(test, feature = "fixtures"))]
 mod builder_tests;
 mod editors;
+#[cfg(test)]
+mod history_tests;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;
 #[cfg(all(test, feature = "fixtures"))]
@@ -29,7 +31,7 @@ pub struct Workbench {
     state: Mutex<State>,
     handles: EditorHandles,
     tables: tables::TableHandles,
-    builder_handoffs: builder::Handoffs,
+    draft_handoffs: builder::Handoffs,
 }
 
 enum State {
@@ -69,7 +71,7 @@ impl Workbench {
             launch: pending,
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
-            builder_handoffs: builder::Handoffs::default(),
+            draft_handoffs: builder::Handoffs::default(),
             state: Mutex::new(state),
         }
     }
@@ -329,6 +331,7 @@ impl Connected {
         let target = WorkbenchTarget {
             connection_id: origin.id.to_string(),
             connection_revision: origin.revision,
+            environment_launched: matches!(&origin.source, EditorSource::Launcher(_)),
             session_id: metadata.session_id().to_string(),
             connection_name: origin.name.unwrap_or_else(|| database.clone()),
             environment: origin.environment,

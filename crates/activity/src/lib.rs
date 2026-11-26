@@ -1,7 +1,9 @@
 //! Persistent operation metadata. The native application owns the private
 //! directory and calls this synchronous store from its blocking worker.
 
+mod history;
 mod leases;
+pub use history::{HistoryAdmission, HistoryProjection};
 pub use leases::SessionLease;
 
 use datastratum_core::{OperationContext, OperationState};
@@ -13,7 +15,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 const APPLICATION_ID: u32 = 0x44534143; // DSAC
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Debug, Copy, Clone)]
 pub enum Actor {
@@ -44,6 +46,14 @@ pub enum Error {
     AlreadyRegistered,
     #[error("invalid or stale operation state transition")]
     Conflict,
+    #[error("private query history is unavailable")]
+    HistoryUnavailable,
+    #[error("query history retention must be 1, 7 or 30 days")]
+    HistoryRetention,
+    #[error("query history page size must be between 1 and 100")]
+    HistoryLimit,
+    #[error("this history page position is no longer valid for the connection revision")]
+    HistoryCursor,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -51,10 +61,14 @@ pub struct Event {
     pub state: OperationState,
     pub timestamp_ms: i64,
     pub affected_rows: Option<u64>,
+    /// Present only when the owner positively identified an unexecuted command.
+    /// An unmarked event gives no assurance that dispatch took place.
+    pub verified_not_dispatched: bool,
 }
 
 pub struct Journal {
     db: Connection,
+    path: PathBuf,
     sessions: PathBuf,
 }
 
@@ -149,11 +163,16 @@ impl Journal {
                 CREATE TABLE event (
                     seq INTEGER PRIMARY KEY, operation_id TEXT NOT NULL REFERENCES operation(id) ON DELETE CASCADE,
                     state TEXT NOT NULL, timestamp_ms INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
-                    affected_rows TEXT
+                    affected_rows TEXT,
+                    verified_not_dispatched INTEGER NOT NULL DEFAULT 0 CHECK(verified_not_dispatched IN (0,1))
                 ) STRICT;
                 CREATE INDEX event_by_operation ON event(operation_id, seq);
             ")?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+        } else if app == APPLICATION_ID && version == 1 {
+            // Existing event rows carry no new evidence about prior dispatch.
+            tx.execute_batch("ALTER TABLE event ADD COLUMN verified_not_dispatched INTEGER NOT NULL DEFAULT 0 CHECK(verified_not_dispatched IN (0,1))")?;
             tx.pragma_update(None, "user_version", VERSION)?;
         } else if app != APPLICATION_ID || version != VERSION {
             return Err(Error::WrongDatabase);
@@ -171,8 +190,11 @@ impl Journal {
         let mut journal = Self {
             db,
             sessions: leases::directory(&path)?,
+            path,
         };
         journal.recover_abandoned()?;
+        // Optional private history can fail independently of the operation journal.
+        let _ = journal.expire_history();
         Ok(journal)
     }
 
@@ -211,6 +233,27 @@ impl Journal {
         action: Action,
         initial: OperationState,
     ) -> Result<Uuid, Error> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let queued = Self::reserve(&tx, ctx, actor, action, initial)?;
+        if initial == OperationState::Running {
+            tx.execute(
+                "INSERT INTO event(operation_id,state) VALUES(?1,'running')",
+                [queued.id.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(queued.id)
+    }
+
+    fn reserve(
+        tx: &rusqlite::Transaction<'_>,
+        ctx: &OperationContext,
+        actor: Actor,
+        action: Action,
+        initial: OperationState,
+    ) -> Result<history::Queued, Error> {
         let parse = |s: &str| Uuid::parse_str(s).map_err(|_| Error::InvalidContext);
         let id = parse(&ctx.operation_id)?;
         let connection_id = parse(&ctx.connection_id)?;
@@ -226,9 +269,6 @@ impl Journal {
             Action::TableBrowse => "table_browse",
             Action::TableApply => "table_apply",
         };
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = tx.execute(
             "INSERT INTO operation VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO NOTHING",
             params![
@@ -244,18 +284,17 @@ impl Journal {
         if changed != 1 {
             return Err(Error::AlreadyRegistered);
         }
-        tx.execute(
-            "INSERT INTO event(operation_id,state) VALUES(?1,'queued')",
+        Ok(tx.query_row(
+            "INSERT INTO event(operation_id,state) VALUES(?1,'queued') RETURNING seq,timestamp_ms",
             [id.to_string()],
-        )?;
-        if initial == OperationState::Running {
-            tx.execute(
-                "INSERT INTO event(operation_id,state) VALUES(?1,'running')",
-                [id.to_string()],
-            )?;
-        }
-        tx.commit()?;
-        Ok(id)
+            |r| {
+                Ok(history::Queued {
+                    id,
+                    sequence: r.get(0)?,
+                    timestamp: r.get(1)?,
+                })
+            },
+        )?)
     }
 
     /// The compare-and-swap and its event commit atomically. A second caller
@@ -267,6 +306,36 @@ impl Journal {
         next: OperationState,
         affected_rows: Option<u64>,
     ) -> Result<(), Error> {
+        self.write_transition(id, expected, next, affected_rows, false)
+    }
+
+    /// The native editor confirmed that this user statement never reached
+    /// Bind/Execute, even if Parse/Describe had already started. Commit the
+    /// observation together with its terminal audit state.
+    pub fn finish_without_dispatch(
+        &mut self,
+        id: Uuid,
+        expected: OperationState,
+        terminal: OperationState,
+    ) -> Result<(), Error> {
+        if !matches!(
+            expected,
+            OperationState::Queued | OperationState::Running | OperationState::Cancelling
+        ) || !matches!(terminal, OperationState::Failed | OperationState::Cancelled)
+        {
+            return Err(Error::Conflict);
+        }
+        self.write_transition(id, expected, terminal, None, true)
+    }
+
+    fn write_transition(
+        &mut self,
+        id: Uuid,
+        expected: OperationState,
+        next: OperationState,
+        affected_rows: Option<u64>,
+        verified_not_dispatched: bool,
+    ) -> Result<(), Error> {
         if !expected.permits(next) || (affected_rows.is_some() && !next.is_terminal()) {
             return Err(Error::Conflict);
         }
@@ -274,18 +343,25 @@ impl Journal {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = tx.execute(
-            "UPDATE operation SET state=?1 WHERE id=?2 AND state=?3",
-            params![label(next), id.to_string(), label(expected)],
+            "UPDATE operation SET state=?1 WHERE id=?2 AND state=?3
+             AND (?4=0 OR (actor='desktop' AND action='sql'))",
+            params![
+                label(next),
+                id.to_string(),
+                label(expected),
+                verified_not_dispatched
+            ],
         )?;
         if changed != 1 {
             return Err(Error::Conflict);
         }
         tx.execute(
-            "INSERT INTO event(operation_id,state,affected_rows) VALUES(?1,?2,?3)",
+            "INSERT INTO event(operation_id,state,affected_rows,verified_not_dispatched) VALUES(?1,?2,?3,?4)",
             params![
                 id.to_string(),
                 label(next),
-                affected_rows.map(|v| v.to_string())
+                affected_rows.map(|v| v.to_string()),
+                verified_not_dispatched,
             ],
         )?;
         tx.commit()?;
@@ -294,7 +370,7 @@ impl Journal {
 
     pub fn events(&self, id: Uuid) -> Result<Vec<Event>, Error> {
         let mut stmt = self.db.prepare(
-            "SELECT state,timestamp_ms,affected_rows FROM event WHERE operation_id=?1 ORDER BY seq",
+            "SELECT state,timestamp_ms,affected_rows,verified_not_dispatched FROM event WHERE operation_id=?1 ORDER BY seq",
         )?;
         let mut rows = stmt.query([id.to_string()])?;
         let mut events = Vec::new();
@@ -306,6 +382,7 @@ impl Journal {
                     .get::<_, Option<String>>(2)?
                     .map(|v| v.parse().map_err(|_| Error::WrongDatabase))
                     .transpose()?,
+                verified_not_dispatched: row.get(3)?,
             });
         }
         Ok(events)

@@ -14,6 +14,8 @@ import { builderKey, useTableDocuments, type TableDocument } from "./use-table-d
 import { checkEditor, editorApi, nativeMessage, transactionNames } from "./sql-native";
 import type { DocStatus } from "./sql-workspace";
 const SqlWorkspace = lazy(() => import("./sql-workspace"));
+const QueryHistory = lazy(() => import("./query-history"));
+const historyDocument = "query-history";
 const TableWorkspace = lazy(() => import("./table-workspace").then(module => ({ default: module.TableWorkspace })));
 const BuilderWorkspace = lazy(() => import("./builder-workspace").then(module => ({ default: module.BuilderWorkspace })));
 const ExportSetup = lazy(() => import("./export-setup").then(module => ({ default: module.ExportSetup })));
@@ -66,7 +68,7 @@ function TargetBar({ context }: { context: SessionContext }) {
   );
 }
 
-function SessionStatus({ context, editor, data, builder }: { context: SessionContext; editor?: EditorSnapshot; data?: TableDocument; builder?: boolean }) {
+function SessionStatus({ context, editor, data, builder, history }: { context: SessionContext; editor?: EditorSnapshot; data?: TableDocument; builder?: boolean; history?: boolean }) {
   const target = context.state === "connected" ? context.target : null;
   const sessionId = data?.table?.tabId ?? editor?.editorId ?? target?.sessionId;
   const transaction = data?.table ? data.status : editor ? transactionNames[editor.transaction] : target?.transaction;
@@ -77,11 +79,12 @@ function SessionStatus({ context, editor, data, builder }: { context: SessionCon
         <span className="status-host" title="Server address">{target.host.includes(":") ? `[${target.host}]` : target.host}:{target.port}</span>
         <span className="status-engine" title="Database engine">{target.engine}</span>
       </>}
+      {history ? <span className="status-field session-status"><Icon name="laptop" />Local history</span> :
       <span className="status-field session-status"><Icon name="session" />
         {target ? <><span>{builder ? "Builder draft" : data?.table ? "Data session" : editor ? "Editor session" : "Session"}</span><span className="session-id" title={sessionId}>{sessionId}</span></>
           : <span>{context.state === "disconnected" || context.state === "profile_closed" ? "No active session" : "Session unknown"}</span>}
-      </span>
-      {target && <span className="status-field status-transaction" title="Transaction state">
+      </span>}
+      {target && !history && <span className="status-field status-transaction" title="Transaction state">
         <Icon name={transaction === "Idle" ? "check" : "activity"} /><span>{data?.table && transaction !== "Idle" ? "Data session" : "Transaction"}</span><span>{transaction}</span>
       </span>}
     </footer>
@@ -127,6 +130,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     if (!target || (exportSource && target.sessionId !== exportSource.target.sessionId)) setExportSource(null);
   }, [target, exportSource]);
   const [activeName, setActiveName] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [queryTabs, setQueryTabs] = useState<QueryTab[]>([]);
   const [activeQuery, setActiveQuery] = useState<string | null>(null);
   const showObject = useCallback((key: string | null) => { setActiveQuery(null); setActiveName(key); }, []);
@@ -158,20 +162,36 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const resultsMax = Math.max(0, height - 110);
   const resultsMin = Math.min(198, resultsMax);
   const resultsHeight = clamp(layout.resultsHeight ?? height * 0.49, resultsMin, resultsMax);
+  const historyActive = !activeQuery && historyOpen && activeName === historyDocument;
   const activeObject = activeQuery ? undefined : objectTabs.find(object => object.key === activeName);
   const activeBuilder = activeQuery ? undefined : objectTabs.find(doc => doc.builderOpen && builderKey(doc.key) === activeName);
   const explorerSelection = activeObject ?? activeBuilder;
   const activeTabId = activeObject ? `object-tab-${activeObject.key}` : "workspace-tab";
-  const resultsVisible = !activeObject && !activeBuilder && layout.resultsOpen;
+  const resultsVisible = !activeObject && !activeBuilder && !historyActive && layout.resultsOpen;
   const explorerVisible = area === "Explorer" && layout.sideOpen;
   const showJobDock = !!(jobs.pending.length || jobs.jobs.length || jobs.expanded);
   const { refresh: refreshJobs, setExpanded: expandJobs } = jobs;
 
   const showArea = useCallback((nextArea: Area) => {
     setArea(nextArea);
+    if (historyActive && nextArea !== "Queries" && width <= 980) showObject(null);
     if (nextArea === "Activity") { void refreshJobs(); }
     setLayout(previous => previous.sideOpen ? previous : { ...previous, sideOpen: true });
-  }, [refreshJobs, setLayout]);
+  }, [refreshJobs, setLayout, historyActive, width, showObject]);
+  function showHistory() {
+    if (!target) return;
+    showArea("Queries");
+    setHistoryOpen(true);
+    showObject(historyDocument);
+    requestAnimationFrame(() => document.getElementById("history-tab")?.focus({ preventScroll: true }));
+  }
+  function closeHistory() {
+    setHistoryOpen(false);
+    if (historyActive) {
+      showObject(null);
+      requestAnimationFrame(() => document.getElementById("workspace-tab")?.focus());
+    }
+  }
   const toggleSide = useCallback(() => {
     const focus = document.activeElement;
     if (document.getElementById("side-panel")?.contains(focus)
@@ -181,7 +201,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     setLayout(previous => ({ ...previous, sideOpen: !previous.sideOpen }));
   }, [setLayout]);
   const toggleResults = useCallback(() => {
-    if (activeBuilder) return;
+    if (activeBuilder || historyActive) return;
     if (activeObject?.table) {
       if (document.getElementById("background-job-body")?.contains(document.activeElement)) document.getElementById("toggle-results")?.focus();
       expandJobs(open => !open);
@@ -190,7 +210,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     if (activeObject) return;
     if (document.getElementById(activeQuery ? `sql-results-${activeQuery}` : "results-panel")?.contains(document.activeElement)) document.getElementById("toggle-results")?.focus();
     setLayout(previous => ({ ...previous, resultsOpen: !previous.resultsOpen }));
-  }, [activeObject, activeQuery, activeBuilder, expandJobs, setLayout]);
+  }, [activeObject, activeQuery, activeBuilder, historyActive, expandJobs, setLayout]);
   const revealResults = useCallback(() => setLayout(previous => previous.resultsOpen ? previous : { ...previous, resultsOpen: true }), [setLayout]);
 
   useEffect(() => {
@@ -200,11 +220,11 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
       const key = event.key.toLowerCase();
       if (key === "k") { event.preventDefault(); setPaletteOpen(open => !open); }
       else if (key === "b" && !paletteOpen) { event.preventDefault(); toggleSide(); }
-      else if (key === "j" && !paletteOpen && !activeBuilder && (!activeObject || activeObject.table)) { event.preventDefault(); toggleResults(); }
+      else if (key === "j" && !paletteOpen && !activeBuilder && !historyActive && (!activeObject || activeObject.table)) { event.preventDefault(); toggleResults(); }
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [paletteOpen, toggleSide, toggleResults, activeObject, activeBuilder]);
+  }, [paletteOpen, toggleSide, toggleResults, activeObject, activeBuilder, historyActive]);
 
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const updateQuery = useCallback((id: string, status: DocStatus) => {
@@ -316,21 +336,21 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     { label: "Show activity", run: () => showArea("Activity") },
     { label: "Show workspace", run: () => showObject(null) },
     ...(profiles.available ? [{ label: "New connection", run: () => profiles.open(null) }] : []),
-    ...(target ? [{ label: "New SQL editor", run: () => void newQuery() }, { label: "Disconnect current session", run: () => void disconnectCurrent() }] : []),
+    ...(target ? [{ label: "Open query history", run: showHistory }, { label: "New SQL editor", run: () => void newQuery() }, { label: "Disconnect current session", run: () => void disconnectCurrent() }] : []),
     { label: "Toggle side panel", shortcut: modifier + " B", run: toggleSide },
     ...(activeObject?.table && target ? [{label:"Query builder", run:() => document.getElementById("table-builder-"+activeObject.table!.tabId)?.click()},
       {label:"Export…", run:() => document.getElementById("table-export-"+activeObject.table!.tabId)?.click()},
       {label:"Toggle background jobs",shortcut:modifier+" J",run:toggleResults}] : []),
-    ...(!activeObject && !activeBuilder ? [{ label: "Toggle results panel", shortcut: modifier + " J", run: toggleResults }] : []),
+    ...(!activeObject && !activeBuilder && !historyActive ? [{ label: "Toggle results panel", shortcut: modifier + " J", run: toggleResults }] : []),
     ...objectTabs.map(object => ({ label: `Inspect ${object.schema}.${object.name}`, run: () => showObject(object.key) })),
   ];
 
   return (
-    <div className={`workbench${activeQuery ? " sql-active" : ""}`} style={{ "--side-width": (layout.sideOpen ? sideWidth : 0) + "px" } as CSSProperties}>
+    <div className={`workbench${activeQuery ? " sql-active" : ""}${historyActive ? " history-active" : ""}`} style={{ "--side-width": (layout.sideOpen ? sideWidth : 0) + "px" } as CSSProperties}>
       <nav className="rail" aria-label="Workbench areas">
         <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b /><b /><b /></span></div>
         {areas.map(name => <button className="rail-button" key={name} aria-controls="side-panel"
-          aria-pressed={area === name && layout.sideOpen} onClick={() => showArea(name)}><Icon name={areaIcons[name]} />{name}</button>)}
+          aria-pressed={area === name && layout.sideOpen} onClick={() => name === "Queries" && width <= 740 && target ? showHistory() : showArea(name)}><Icon name={areaIcons[name]} />{name}</button>)}
       </nav>
       <header className="top-bar">
         <strong className="wordmark">DataStratum</strong><span className="divider" />
@@ -342,7 +362,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
           <div className="panel-toggles" role="group" aria-label="Panel visibility">
             <button id="toggle-side" className="icon-button" aria-label="Toggle side panel" aria-controls="side-panel"
               aria-keyshortcuts="Control+B Meta+B" title={`Toggle side panel (${modifier} B)`} aria-pressed={layout.sideOpen} onClick={toggleSide}><Icon name="side" /></button>
-            {!activeBuilder && <button id="toggle-results" className="icon-button" aria-label={activeObject?.table ? "Toggle background jobs" : "Toggle results panel"} aria-controls={activeObject?.table ? "background-job-body" : activeQuery ? `sql-results-${activeQuery}` : "results-panel"}
+            {!activeBuilder && !historyActive && <button id="toggle-results" className="icon-button" aria-label={activeObject?.table ? "Toggle background jobs" : "Toggle results panel"} aria-controls={activeObject?.table ? "background-job-body" : activeQuery ? `sql-results-${activeQuery}` : "results-panel"}
               aria-keyshortcuts="Control+J Meta+J" title={`Toggle ${activeObject?.table ? "background jobs" : "results panel"} (${modifier} J)`} aria-pressed={activeObject?.table ? jobs.expanded : resultsVisible}
               disabled={!!activeObject && !activeObject.table} onClick={toggleResults}><Icon name="bottom" /></button>}
           </div>
@@ -360,7 +380,10 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         </>}
         {area === "Explorer" && <SavedProfiles profiles={profiles} activeId={target?.connectionId} />}
         {area === "Queries" && <><SideHeading name="Queries">{target && <button className="icon-button" aria-label="Open new SQL editor" disabled={opening}
-            onClick={() => void newQuery()}><Icon name="plus" /></button>}</SideHeading><h2 className="side-section">{target ? "Open editors" : "Saved queries"}</h2>
+            onClick={() => void newQuery()}><Icon name="plus" /></button>}</SideHeading>
+          {target && <><h2 className="side-section">Current connection</h2>
+            <button className="tree-item history-nav" aria-current={historyActive ? "true" : undefined} onClick={showHistory}><Icon name="history" />Query history</button></>}
+          <h2 className="side-section">{target ? "Open editors" : "Saved queries"}</h2>
           {queryTabs.map(tab => <button key={tab.id} className="tree-item" aria-current={activeQuery === tab.id ? "true" : undefined}
             onClick={() => setActiveQuery(tab.id)}><Icon name="code" />{tab.name}</button>)}
           {!queryTabs.length && <p className="side-note"><Icon name="code" />{target ? "No SQL editor open." : "No saved queries to display."}</p>}</>}
@@ -373,9 +396,15 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         onResize={sideWidth => setLayout(previous => ({ ...previous, sideWidth }))} />}
       <main className="workspace-main" aria-label="Workbench">
         <div className="editor-tabs" role="tablist" aria-label="Workspace tabs" onKeyDown={navigateTabs}>
-          <button role="tab" className="editor-tab" id="workspace-tab" aria-selected={!activeObject && !activeQuery && !activeBuilder}
-            tabIndex={activeObject || activeQuery || activeBuilder ? -1 : 0} aria-controls="workspace-panel" onClick={() => showObject(null)}>
+          <button role="tab" className="editor-tab" id="workspace-tab" aria-selected={!activeObject && !activeQuery && !activeBuilder && !historyActive}
+            tabIndex={activeObject || activeQuery || activeBuilder || historyActive ? -1 : 0} aria-controls="workspace-panel" onClick={() => showObject(null)}>
             <Icon name="workspace" />Workspace</button>
+          {historyOpen && <div className="table-doc-tab">
+            <button role="tab" className="editor-tab" id="history-tab" aria-selected={historyActive} tabIndex={historyActive ? 0 : -1}
+              aria-controls="history-panel" onClick={() => showObject(historyDocument)}
+              onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closeHistory(); } }}><Icon name="history" />Query history</button>
+            <button className="table-close-tab" aria-label="Close query history" tabIndex={historyActive ? 0 : -1} onClick={closeHistory}><Icon name="close" /></button>
+          </div>}
           {objectTabs.map(object => <Fragment key={object.key}><div className="table-doc-tab">
             <button role="tab" className="editor-tab" id={`object-tab-${object.key}`} aria-selected={activeObject?.key === object.key}
               tabIndex={activeObject?.key === object.key ? 0 : -1} title={`${object.schema}.${object.name}`}
@@ -407,9 +436,11 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
           <button className="text-action" aria-label="Dismiss session notice" onClick={() => setSessionNotice("")}>Dismiss</button></div>}
         {sqlError && <div className="sql-warning" role="status">{sqlError}<button className="text-action" onClick={() => setSqlError("")}>Dismiss</button></div>}
         {data.message && <div className="sql-warning" role="status">{data.message}<button className="text-action" onClick={() => data.setMessage("")}>Dismiss</button></div>}
-        {!activeQuery && !activeBuilder && !activeObject?.table && <TargetBar context={context} />}
+        {!activeQuery && !activeBuilder && !activeObject?.table && (historyActive && target
+          ? <div className="history-target"><TargetBar context={context} /><span className="history-revision">Revision {target.connectionRevision}</span></div>
+          : <TargetBar context={context} />)}
         <div className="workspace-dock" ref={dock}>
-        <div className="workspace-dock" id="workspace-panel" role="tabpanel" aria-labelledby={activeTabId} tabIndex={0} hidden={!!activeQuery || !!activeBuilder || !!activeObject?.table}>
+        <div className="workspace-dock" id="workspace-panel" role="tabpanel" aria-labelledby={activeTabId} tabIndex={0} hidden={!!activeQuery || !!activeBuilder || !!activeObject?.table || historyActive}>
           {activeObject && target ? <><ObjectDetails object={activeObject} target={target} close={() => void data.close(activeObject.key)} />
             <div className="table-open-status" role="status">{activeObject.error ? <>{activeObject.error} <button className="text-action" onClick={() => void data.load(activeObject)}>Try again</button></> : "Opening Data session…"}</div></>
             : <EmptyWorkspace context={context} />}
@@ -427,6 +458,11 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
             </div>
           </section>
         </div>
+        {historyOpen && <div className="workspace-dock" id="history-panel" role="tabpanel" aria-labelledby="history-tab" hidden={!historyActive}>
+          {historyActive && (target ? <Suspense fallback={<p className="side-note" role="status">Opening query history…</p>}>
+            <QueryHistory target={target} onDraft={result => addEditor(target, result.editor, result.sql)} /></Suspense> :
+            <p role="status" className="side-note">The connection revision could not be verified. <button className="text-action" onClick={refresh}>Check connection</button></p>)}
+        </div>}
         {objectTabs.map(doc => doc.table && <div className="workspace-dock" key={doc.key} id={`data-panel-${doc.key}`} role="tabpanel"
           aria-labelledby={`object-tab-${doc.key}`} hidden={!target || activeObject?.key !== doc.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening Data tab…</p>}>
@@ -453,7 +489,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         </Suspense>)}</div>
         {showJobDock && <ExportDock store={jobs} canRetry={p => target?.sessionId === p.args.sessionId && objectTabs.some(t => t.table?.tabId === p.args.tabId)}/>}
       </main>
-      <SessionStatus context={context} editor={selectedQuery?.status.snapshot} data={explorerSelection} builder={!!activeBuilder} />
+      <SessionStatus context={context} editor={selectedQuery?.status.snapshot} data={explorerSelection} builder={!!activeBuilder} history={historyActive} />
       {confirmBuilder && <CloseReview title="Close query builder?" action="Close query builder"
         body="Closing discards this builder draft. SQL tabs you already opened keep their own copy."
         dismiss={() => setConfirmBuilder(null)} apply={() => { const doc = objectTabs.find(t => t.key === confirmBuilder); if (doc) closeBuilder(doc, true); }} />}
