@@ -16,6 +16,8 @@ Twelve integration cases and three publication checkpoint cases passed on macOS 
 
 The renderer suite passed in Chromium 158 on macOS. It exercises the three format choices and extensions, changing or cancelling a destination, switching targets, lost start responses and restart actions. These tests use a controlled native bridge. [Browser scenarios](../../apps/desktop/scripts/export-browser.mjs)
 
+The million-order acceptance check also observes the PostgreSQL backend. An earlier package acknowledged a cancelled replacement and preserved the destination while its dedicated read continued waiting on a server lock. The repaired worker sends PostgreSQL a cancellation request on the job's connection route and waits for the snapshot to end. A lost request leaves an **Interrupted** record with the unresolved database outcome. [Million-order workflow and regression checks](m2-scale.md)
+
 ## Local packages
 
 The local host is an Apple M2 Max with 12 CPU cores and 32 GiB of RAM running macOS 27.2.1. The read-only mounted disk image opened the workbench and completed its native readiness handshake. Its executable matched the app bundle byte for byte. The Windows payload is a cross-built PE32+ x86-64 GUI executable. Native Windows installation, WebView2 and Save As testing require a Windows host.

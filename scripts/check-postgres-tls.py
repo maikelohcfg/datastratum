@@ -468,6 +468,10 @@ def main():
     parser.add_argument("--mac-screenshot", type=Path, help="capture the selected macOS workspace check")
     parser.add_argument("--linux-deb", type=Path,
                         help="also launch this amd64 DEB in the cached Debian desktop smoke image")
+    parser.add_argument("--linux-scale-deb", type=Path,
+                        help="exercise the million-order edit and export scenario through this packaged Debian app")
+    parser.add_argument("--scale-evidence", type=Path,
+                        help="save the scale measurements and conflict screenshot in a new run subdirectory")
     parser.add_argument("--linux-profile-ui", nargs="?", const="both", choices=("session", "device", "both"),
                         help="with --linux-deb, drive the packaged GTK profile for session-only and/or persistent keyring storage")
     parser.add_argument("--linux-screenshot", type=Path, help="capture the Parameters review in the isolated Debian desktop")
@@ -475,6 +479,8 @@ def main():
     parser.add_argument("--linux-history-screenshot", type=Path, help="capture the history detail in the isolated Debian desktop")
     parser.add_argument("--linux-drafts-screenshot", type=Path, help="capture the restored private draft in the isolated Debian desktop")
     args = parser.parse_args()
+    if args.scale_evidence and not args.linux_scale_deb:
+        parser.error("--scale-evidence requires --linux-scale-deb")
     mac_checks = sum([args.mac_sql_ui, args.mac_table_ui, args.mac_export_ui, args.mac_builder_ui,
                       args.mac_parameters_ui, args.mac_estimate_ui, args.mac_history_ui, args.mac_drafts_ui])
     if mac_checks and (sys.platform != "darwin" or not args.desktop):
@@ -513,7 +519,7 @@ install -m 0600 -o postgres -g postgres /fixture/server.key /run/ds-tls/server.k
 install -m 0644 -o postgres -g postgres /fixture/server.crt /run/ds-tls/server.crt
 exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server.crt -c ssl_key_file=/run/ds-tls/server.key
 """
-        if args.linux_deb:
+        if args.linux_deb or args.linux_scale_deb:
             # The local socket provisions the fixture. Every TCP login must negotiate TLS.
             (assets / "pg_hba.conf").write_text(
                 "local all all trust\nhostssl all all all scram-sha-256\n")
@@ -531,6 +537,10 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                            DS_TLS_FIXTURE_CA=str(root / "ca.crt"),
                            DS_TLS_FIXTURE_UNRELATED_CA=str(root / "unrelated.crt"))
                 rust_test("validates_server_identity_with_the_native_connector", env)
+                if args.linux_scale_deb:
+                    import linux_scale_acceptance
+                    linux_scale_acceptance.verify(args.linux_scale_deb, root, database, network,
+                                                  "postgres-dev", args.scale_evidence)
                 if args.desktop or args.linux_deb or args.profiles:
                     reader_password = prepare_desktop_reader(database)
                     if args.profiles:

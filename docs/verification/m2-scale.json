@@ -1,0 +1,232 @@
+{
+  "capturedRun": {
+    "packageSha256": "1670986aa8873bfff57b2d5f77ebc4bde824075afb37b732f11edc78726e1db7",
+    "packageBytes": 13516144,
+    "postgresql": "16.16 (Debian 16.16-1.pgdg12+1)",
+    "guest": "Debian 12 amd64",
+    "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "csv": {
+      "rows": 1000000,
+      "bytes": 56614896,
+      "sha256": "6fa8984ee729f3af521e7854b2003ddfd661eb8e52cc11874fe8af407520d02f"
+    },
+    "journal": {
+      "publishedRows": 1000000,
+      "publishedBytes": 56614896,
+      "publishedSha256": "6fa8984ee729f3af521e7854b2003ddfd661eb8e52cc11874fe8af407520d02f",
+      "publishedElapsedMs": 28328,
+      "cancelledCheckpointRows": 16000,
+      "cancelledCheckpointBytes": 870587,
+      "cancelledJobElapsedMs": 3401,
+      "exportSessions": 2,
+      "sourceReadsDuringExport": 9,
+      "otherDataTabsReadDuringExport": 1,
+      "applyOutcomes": [
+        "failed",
+        "completed"
+      ],
+      "committedRows": 2
+    },
+    "serverChecks": {
+      "firstPartialBytesAtGate": 870582,
+      "cancelledPartialBytesAtGate": 870587,
+      "firstGateObservedMs": 20110,
+      "ordersAfterRollback": [
+        "paid",
+        "open"
+      ],
+      "ordersAfterCommit": [
+        "refunded",
+        "refunded"
+      ],
+      "farOrderChangedDuringSnapshot": 999995,
+      "replacementBeforeCancel": {
+        "rows": 16000,
+        "bytes": 870587
+      },
+      "replacementAtStop": {
+        "rows": 16000,
+        "bytes": 870587
+      },
+      "backendAfterCancellation": "disconnected"
+    },
+    "ui": {
+      "unit": "ms",
+      "clock": "monotonic",
+      "measurements": {
+        "open_orders_first_100": 1516.31,
+        "next_keyset_page_first_id_101": 944.36,
+        "scroll_40_rows_by_keyboard": 1428.04,
+        "previous_keyset_page_first_id_1": 806.46,
+        "tail_filter_five_order_ids": 1196.51,
+        "sort_filtered_id_descending": 569.12,
+        "follow_order_to_customer_100000": 309.63,
+        "return_to_source_order_1000000": 240.42,
+        "conflicting_apply": 309.21,
+        "rebased_apply": 313.02,
+        "next_page_during_active_export": 947.89,
+        "keyboard_scroll_during_active_export": 2469.9,
+        "release_stream_to_published": 7378.66,
+        "cancel_action_to_confirmed": 1641.72
+      },
+      "streamingPage": {
+        "partialBytesBefore": 1652949,
+        "partialBytesAfter": 16053364,
+        "firstVisibleOrderId": 101,
+        "actionToVisibleMs": 947.89
+      },
+      "streamingScroll": {
+        "partialBytesBefore": 29632428,
+        "partialBytesAfter": 53317049,
+        "firstOrderId": 101,
+        "focusedOrderId": 107,
+        "downKeyPresses": 6,
+        "scrolledPixels": 127,
+        "actionToVisibleMs": 2469.9
+      },
+      "replacementBeforeCancel": {
+        "rowsWritten": 16000,
+        "partialRows": 16000,
+        "partialBytes": 870587
+      },
+      "timing": {
+        "open_orders_first_100": "From activation of the already available Orders control to observing ID 1 and 100 rows shown.",
+        "next_page_during_active_export": "From activation of the prepared Next page control to observing ID 101 and sampling the same growing CSV temporary file.",
+        "keyboard_scroll_during_active_export": "From the first Down key to observing the correct focused order beyond the initial viewport and sampling the same growing file.",
+        "release_stream_to_published": "From the host release request through the concurrent page transition to the desktop publication confirmation.",
+        "other_measurements": "Include AT-SPI control discovery, input dispatch, and polling for the expected visible result. The 40-row keyboard scroll includes three intermediate focus observations."
+      }
+    },
+    "memory": {
+      "sampleCount": 175,
+      "samplingIntervalMs": 250,
+      "elapsedMs": 43674,
+      "firstRssKiB": 6856,
+      "peakRssKiB": 1136344,
+      "peakAppRssKiB": 278996,
+      "appAtGroupPeakKiB": 278976,
+      "processesAtPeak": 3,
+      "webKitAtPeak": 2,
+      "writingSamples": 124,
+      "peakRssWhileWritingKiB": 1136344,
+      "guestLogicalCpus": 12,
+      "guestKernel": "7.0.14-linuxkit",
+      "guestMemoryKiB": 12232464
+    }
+  },
+  "repeatRun": {
+    "packageSha256": "1670986aa8873bfff57b2d5f77ebc4bde824075afb37b732f11edc78726e1db7",
+    "packageBytes": 13516144,
+    "postgresql": "16.16 (Debian 16.16-1.pgdg12+1)",
+    "guest": "Debian 12 amd64",
+    "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "csv": {
+      "rows": 1000000,
+      "bytes": 56614896,
+      "sha256": "6fa8984ee729f3af521e7854b2003ddfd661eb8e52cc11874fe8af407520d02f"
+    },
+    "journal": {
+      "publishedRows": 1000000,
+      "publishedBytes": 56614896,
+      "publishedSha256": "6fa8984ee729f3af521e7854b2003ddfd661eb8e52cc11874fe8af407520d02f",
+      "publishedElapsedMs": 22835,
+      "cancelledCheckpointRows": 16000,
+      "cancelledCheckpointBytes": 870587,
+      "cancelledJobElapsedMs": 3006,
+      "exportSessions": 2,
+      "sourceReadsDuringExport": 9,
+      "otherDataTabsReadDuringExport": 1,
+      "applyOutcomes": [
+        "failed",
+        "completed"
+      ],
+      "committedRows": 2
+    },
+    "serverChecks": {
+      "firstPartialBytesAtGate": 870582,
+      "cancelledPartialBytesAtGate": 870587,
+      "firstGateObservedMs": 16864,
+      "ordersAfterRollback": [
+        "paid",
+        "open"
+      ],
+      "ordersAfterCommit": [
+        "refunded",
+        "refunded"
+      ],
+      "farOrderChangedDuringSnapshot": 999995,
+      "replacementBeforeCancel": {
+        "rows": 16000,
+        "bytes": 870587
+      },
+      "replacementAtStop": {
+        "rows": 16000,
+        "bytes": 870587
+      },
+      "backendAfterCancellation": "disconnected"
+    },
+    "ui": {
+      "unit": "ms",
+      "clock": "monotonic",
+      "measurements": {
+        "open_orders_first_100": 1718.14,
+        "next_keyset_page_first_id_101": 883.21,
+        "scroll_40_rows_by_keyboard": 1420.4,
+        "previous_keyset_page_first_id_1": 561.96,
+        "tail_filter_five_order_ids": 652.08,
+        "sort_filtered_id_descending": 358.9,
+        "follow_order_to_customer_100000": 466.93,
+        "return_to_source_order_1000000": 252.5,
+        "conflicting_apply": 310.13,
+        "rebased_apply": 336.35,
+        "next_page_during_active_export": 378.21,
+        "keyboard_scroll_during_active_export": 439.58,
+        "release_stream_to_published": 4587.98,
+        "cancel_action_to_confirmed": 1130.31
+      },
+      "streamingPage": {
+        "partialBytesBefore": 1652949,
+        "partialBytesAfter": 8932160,
+        "firstVisibleOrderId": 101,
+        "actionToVisibleMs": 378.21
+      },
+      "streamingScroll": {
+        "partialBytesBefore": 15684493,
+        "partialBytesAfter": 24301267,
+        "firstOrderId": 101,
+        "focusedOrderId": 107,
+        "downKeyPresses": 6,
+        "scrolledPixels": 127,
+        "actionToVisibleMs": 439.58
+      },
+      "replacementBeforeCancel": {
+        "rowsWritten": 16000,
+        "partialRows": 16000,
+        "partialBytes": 870587
+      },
+      "timing": {
+        "open_orders_first_100": "From activation of the already available Orders control to observing ID 1 and 100 rows shown.",
+        "next_page_during_active_export": "From activation of the prepared Next page control to observing ID 101 and sampling the same growing CSV temporary file.",
+        "keyboard_scroll_during_active_export": "From the first Down key to observing the correct focused order beyond the initial viewport and sampling the same growing file.",
+        "release_stream_to_published": "From the host release request through the concurrent page transition to the desktop publication confirmation.",
+        "other_measurements": "Include AT-SPI control discovery, input dispatch, and polling for the expected visible result. The 40-row keyboard scroll includes three intermediate focus observations."
+      }
+    },
+    "memory": {
+      "sampleCount": 158,
+      "samplingIntervalMs": 250,
+      "elapsedMs": 39382,
+      "firstRssKiB": 8220,
+      "peakRssKiB": 1147780,
+      "peakAppRssKiB": 277840,
+      "appAtGroupPeakKiB": 270060,
+      "processesAtPeak": 3,
+      "webKitAtPeak": 2,
+      "writingSamples": 100,
+      "peakRssWhileWritingKiB": 1147780,
+      "guestLogicalCpus": 12,
+      "guestKernel": "7.0.14-linuxkit",
+      "guestMemoryKiB": 12232464
+    }
+  }
+}
