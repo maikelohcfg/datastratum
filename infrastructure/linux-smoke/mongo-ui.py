@@ -28,7 +28,8 @@ def has_int64_row(node):
         return False
     table = node.get_table_iface()
     return table is not None and any(
-        all(cell_matches(table.get_accessible_at(row, column), expected)
+        all((cell_matches(table.get_accessible_at(row, column), expected) or
+             (column == 0 and cell_matches(table.get_accessible_at(row, column), "Select field wide")))
             for column, expected in enumerate(("wide", "Int64", "9007199254740993")))
         for row in range(table.get_n_rows())
     )

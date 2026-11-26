@@ -135,11 +135,13 @@ Exercise a real relational row, BSON document and key-value operation before sta
 
 Use the foundation’s engine versions as certification candidates. Pin exact fixture images or files and record tested driver versions and OS architecture. A matrix entry identifies the operations exercised and any unavailable capabilities.
 
-MongoDB collection discovery, typed equality filters and bounded document browsing passed the native CLI conformance suite on 7.0.48 and 8.0.20. The Cobalt collection browser opens from a saved profile or an explicit native launcher connection. Document editing and aggregation remain M3 work. [Approved collection browser](design/mongodb-collections-v1/review.md) · [Desktop instructions](../apps/desktop/README.md#browse-a-mongodb-collection) · [MongoDB verification](verification/mongo-collections.md)
+MongoDB collection discovery, typed equality filters and bounded document browsing passed the native CLI conformance suite on 7.0.48 and 8.0.20. The Cobalt collection browser opens from a saved profile or an explicit native launcher connection. [Approved collection browser](design/mongodb-collections-v1/review.md) · [Desktop instructions](../apps/desktop/README.md#browse-a-mongodb-collection) · [MongoDB verification](verification/mongo-collections.md)
 
 The desktop implements MongoDB saved connection profiles, approved on November 26, 2026. Revision 1 includes engine selection, an independent authentication database, verified TLS with an optional private CA, native credential entry, and separate Test, Save and Connect actions. [Approved connection profile](design/mongodb-connection-v1/review.md) · [Profile verification](verification/mongodb-profiles.md)
 
-The maintainer approved MongoDB document editing revision 1 on November 26, 2026. It covers an existing top-level BSON Int64 field, staging the exact value, reviewing the conditional write, handling conflicts and opening a fresh read when an acknowledgement is lost. A native feasibility check passed on MongoDB 7.0.48 and 8.0.20. [Approved document editor](design/mongodb-document-edit-v1/review.md)
+The desktop implements MongoDB document editing revision 1, approved on November 26, 2026. It stages exact top-level Int64 changes, reviews the conditional write, handles a competing change and opens a fresh read when acknowledgement is uncertain. Native command checks passed on MongoDB 7.0.48 and 8.0.20, including concurrent Apply requests and recovering an uncertain receipt after reconnecting to the same saved revision. [Approved document editor](design/mongodb-document-edit-v1/review.md) · [Verification](verification/mongodb-document-edit.md)
+
+The next visual review covers basic read-only aggregation. It shows the generated pipeline, an optional typed match, group counts, sorting and an output limit. The workspace distinguishes the draft from the pipeline that produced the displayed results. [Aggregation revision 1](design/mongodb-aggregation-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 

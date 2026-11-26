@@ -49,7 +49,9 @@ static void mongoField(NSString *field, NSString *type, NSString *value) {
             if (![role(element) isEqualToString:@"AXRow"]) return NO;
             NSArray *scope = @[(__bridge id)element];
             for (NSString *part in value ? @[field, type, value] : @[field, type]) {
-                if (!within(scope, ^BOOL(AXUIElementRef e) { return named(e, part, NO); }, YES).count) return NO;
+                if (!within(scope, ^BOOL(AXUIElementRef e) {
+                    return named(e, part, NO) || ([part isEqualToString:field] && named(e, [@"Select field " stringByAppendingString:field], NO));
+                }, YES).count) return NO;
             }
             return YES;
         }, YES).firstObject;

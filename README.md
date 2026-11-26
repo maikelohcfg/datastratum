@@ -1,6 +1,6 @@
 # DataStratum
 
-DataStratum is an Apache-2.0, local-first database workbench in development. Save PostgreSQL and MongoDB connections on your device. Explore PostgreSQL schemas, run SQL and edit table data, or browse MongoDB collections and inspect native BSON. Each SQL tab has its own session and transaction controls. Rust owns database connections, credentials and result storage.
+DataStratum is an Apache-2.0, local-first database workbench in development. Save PostgreSQL and MongoDB connections on your device. Explore PostgreSQL schemas, run SQL and edit table data, or browse MongoDB collections, inspect BSON and review changes to Int64 fields. Each SQL tab has its own session and transaction controls. Rust owns database connections, credentials and result storage.
 
 ## Run the desktop
 

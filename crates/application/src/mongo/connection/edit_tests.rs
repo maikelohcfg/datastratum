@@ -37,11 +37,10 @@ async fn capture(db: &Database, id: &str) -> Document {
     page.documents.remove(0)
 }
 
-// Simulate another application changing the siblings after the DataStratum
-// cursor captured the target. Compare every byte, including duplicate names
-// which a deserialized BSON or Extended JSON object cannot represent.
-async fn concurrent_opaque_siblings(writer: &MongoConnection) {
-    use mongodb::bson::{Decimal128, RawBson};
+// Another client changes the captured document using raw BSON so duplicate
+// names survive both fixture writes and the independent byte comparison.
+async fn concurrent_raw_bson(writer: &MongoConnection) {
+    use mongodb::bson::{Decimal128, RawArrayBuf, RawBson};
     let peer = Client::with_options(writer.options.clone()).unwrap();
     let records = peer
         .database(writer.database_name())
@@ -107,6 +106,27 @@ async fn concurrent_opaque_siblings(writer: &MongoConnection) {
             .as_bytes()
             == before.as_bytes()
     );
+    // Both values fit easily within the verification budget. A duplicate key
+    // prevents faithful Extended JSON display even when nested inside an array.
+    let mut embedded = rawdoc! {"repeated": 1_i32};
+    embedded.append("repeated", 2_i32);
+    let mut array = RawArrayBuf::new();
+    array.push(embedded.clone());
+    for value in [RawBson::Document(embedded), RawBson::Array(array)] {
+        let mut replacement = rawdoc! {"_id": ObjectId::parse_str(id).unwrap()};
+        replacement.append("negative", value);
+        assert!(replacement.as_bytes().len() < 100);
+        records.replace_one(q.clone(), &replacement).await.unwrap();
+        let installed = records.find_one(q.clone()).await.unwrap().unwrap();
+        assert!(installed.as_bytes() == replacement.as_bytes());
+        assert!(
+            matches!(
+                writer.observe_int64_fresh(COLLECTION, &captured).await,
+                Err(Error::Database(datastratum_mongodb::Error::InvalidResponse))
+            ),
+            "a small changed value with duplicate keys requires a projection error"
+        );
+    }
     records.replace_one(q, &ordinary).await.unwrap();
     peer.shutdown().await;
 }
@@ -171,7 +191,7 @@ async fn guarded_write_and_fresh_observation() {
     for special in ["literal.path", "$flag"] {
         assert!(Int64Capture::from_document(&document, special).is_err());
     }
-    concurrent_opaque_siblings(&writer).await;
+    concurrent_raw_bson(&writer).await;
     gate(&root, "large").await;
     assert_eq!(
         writer.observe_int64(COLLECTION, &numeric).await.unwrap(),

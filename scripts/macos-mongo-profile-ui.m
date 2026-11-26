@@ -81,6 +81,23 @@ static void profileSessionEntry(NSDictionary *env) {
     press(mongoControl(@"Use for this session"));
 }
 
+static void fillMongoProfile(NSDictionary *env) {
+    step(@"Selecting MongoDB and entering a distinct authentication database");
+    press(mongoControl(@"New connection"));
+    press(mongoControl(@"MongoDB"));
+    profileText(@"Profile name", @"profile-name", proofProfile);
+    profileText(@"Database host", @"db-host", @"127.0.0.1");
+    profileText(@"Port", @"db-port", env[@"DS_MONGO_PORT"]);
+    profileText(@"Database", @"db-name", env[@"DS_MONGO_DATABASE"]);
+    profileText(@"Database user", @"db-user", env[@"DS_MONGO_USERNAME"]);
+    id same = waitName(@"Same as database", @"AXCheckBox", NO);
+    require([attribute((__bridge AXUIElementRef)same, kAXValueAttribute) boolValue], @"Expected authentication to follow the database initially.");
+    press(same);
+    profileText(@"Authentication database", @"auth-db", env[@"DS_MONGO_AUTH_DATABASE"]);
+    step(@"Choosing the private CA in the native Open panel and verifying its full digest");
+    profilePickCA(env[@"DS_PROOF_CA_SOURCE"], env[@"DS_PROOF_CA_DIGEST"]);
+}
+
 static void exerciseMongoProfile(BOOL reopen, NSString *shot) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     NSString *source = env[@"DS_PROOF_CA_SOURCE"];
@@ -92,20 +109,7 @@ static void exerciseMongoProfile(BOOL reopen, NSString *shot) {
             [NSFileManager.defaultManager fileExistsAtPath:source] != reopen, @"Unexpected saved-profile fixture scope.");
     NSString *shortcut = [@"Open profile " stringByAppendingString:proofProfile];
     if (!reopen) {
-        step(@"Selecting MongoDB and entering a distinct authentication database");
-        press(mongoControl(@"New connection"));
-        press(mongoControl(@"MongoDB"));
-        profileText(@"Profile name", @"profile-name", proofProfile);
-        profileText(@"Database host", @"db-host", @"127.0.0.1");
-        profileText(@"Port", @"db-port", env[@"DS_MONGO_PORT"]);
-        profileText(@"Database", @"db-name", env[@"DS_MONGO_DATABASE"]);
-        profileText(@"Database user", @"db-user", env[@"DS_MONGO_USERNAME"]);
-        id same = waitName(@"Same as database", @"AXCheckBox", NO);
-        require([attribute((__bridge AXUIElementRef)same, kAXValueAttribute) boolValue], @"Expected authentication to follow the database initially.");
-        press(same);
-        profileText(@"Authentication database", @"auth-db", env[@"DS_MONGO_AUTH_DATABASE"]);
-        step(@"Choosing the private CA in the native Open panel and verifying its full digest");
-        profilePickCA(source, env[@"DS_PROOF_CA_DIGEST"]);
+        fillMongoProfile(env);
     } else {
         step(@"Opening the saved profile after restarting with the selected PEM moved");
         press(mongoControl(shortcut));
