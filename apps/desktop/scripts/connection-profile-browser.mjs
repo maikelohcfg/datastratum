@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyMongoProfile } from "../tests/mongo-profiles-browser.mjs";
 
 export async function verifyProfiles(browser, origin, watch) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -15,6 +16,12 @@ export async function verifyProfiles(browser, origin, watch) {
     window.currentTarget = null;
     window.checkMode = "ok";
     window.promptChoice = "accept";
+    window.expireMongoRevision = () => {
+      const saved = Array.from(profiles.values()).find(p => p.fields.mongo);
+      saved.revision++;
+      saved.fields.mongo.authDatabase = "updated_auth";
+      saved.credentialAttached = false;
+    };
     function commit(draft) {
       draft.profileId ??= "profile-" + ++nextProfile;
       draft.revision++;
@@ -41,12 +48,18 @@ export async function verifyProfiles(browser, origin, watch) {
           context: { sessionId: args.sessionId, connectionId: window.currentTarget.connectionId, connectionRevision: window.currentTarget.connectionRevision, operationId: "read" },
           schema: args.schema, objects: [], nextAfter: null,
         };
+        if (command === "mongo_open" && args.slot === "catalog" && args.sessionId === window.currentTarget?.sessionId) {
+          return { sessionId: args.sessionId, generation: args.generation, pageId: "catalog-" + args.generation,
+            data: { kind: "catalog", collections: ["activity"], hasMore: false } };
+        }
+        if (command === "mongo_close") return;
         if (command === "profiles_list") return Array.from(profiles.values()).sort((a, b) => a.id.localeCompare(b.id))
           .filter(r => !args.after || r.id > args.after).slice(0, 100);
         if (command === "profile_open") {
           const saved = args.profileId ? profiles.get(args.profileId) : null;
+          const initial = args.engine === "mongodb" ? { ...fields, port: 27017, mongo: { authDatabase: null, ca: null } } : fields;
           const draft = { draftId: "draft-" + ++sequence, profileId: saved?.id ?? null, revision: saved?.revision ?? 0,
-            fields: structuredClone(saved?.fields ?? fields), credentialAttached: saved?.credentialAttached ?? false,
+            fields: structuredClone(saved?.fields ?? initial), credentialAttached: saved?.credentialAttached ?? false,
             credentialSessionOverride: saved?.override ?? false, credentialPending: false, credentialOutcomeUnconfirmed: false,
             vaultAvailable: window.vault, pinnedFingerprint: saved?.pin ?? null };
           drafts.set(draft.draftId, draft);
@@ -61,6 +74,14 @@ export async function verifyProfiles(browser, origin, watch) {
           return;
         }
         if (!d) throw "Missing test draft";
+        if (d.profileId && profiles.get(d.profileId)?.revision !== d.revision) throw "This profile changed. Reopen it before continuing.";
+        if (command === "profile_select_ca") {
+          const requested = structuredClone(args.fields);
+          if (!window.cancelPicker) requested.mongo.ca = { name: "project-ca.pem", sha256: "1234abcd".repeat(8) };
+          if (d.fields.mongo.ca?.sha256 !== requested.mongo.ca?.sha256) d.credentialAttached = false;
+          d.fields = requested;
+          return structuredClone(d);
+        }
         if (command === "profile_credential") {
           d.fields = structuredClone(args.fields);
           if (d.credentialOutcomeUnconfirmed) throw "Resolve the original native write";
@@ -89,7 +110,8 @@ export async function verifyProfiles(browser, origin, watch) {
               d.pinnedFingerprint = fingerprint; status = "ok"; window.checkMode = "ok";
             } else status = "error";
           }
-          return { status, message: "Native " + status, sqlstate: status === "auth_error" ? "28P01" : null,
+          return { status, message: "Native " + status, sqlstate: status === "auth_error" && !args.fields.mongo ? "28P01" : null,
+            serverCode: status === "auth_error" && args.fields.mongo ? 18 : null,
             presentedFingerprint: command === "profile_pin" || status === "needs_host_key" || status === "changed_host_key" ? fingerprint : null,
             pinnedFingerprint: d.pinnedFingerprint };
         }
@@ -104,7 +126,7 @@ export async function verifyProfiles(browser, origin, watch) {
           if (window.currentTarget) throw "A session is already active";
           window.currentTarget = { connectionId: d.profileId, connectionRevision: d.revision, sessionId: "active-" + sequence,
             connectionName: d.fields.name, environment: "Staging", database: d.fields.database, schema: "public", host: d.fields.host,
-            port: d.fields.port, engine: "PostgreSQL", transaction: "Idle" };
+            port: d.fields.port, engine: d.fields.mongo ? "MongoDB" : "PostgreSQL 16.14", environmentLaunched: false, transaction: "Idle" };
           delete window.closedProfileChanged;
           return { state: "connected", target: window.currentTarget };
         }
@@ -124,6 +146,7 @@ export async function verifyProfiles(browser, origin, watch) {
   const count = command => page.evaluate(name => window.profileCalls.filter(call => call.command === name).length, command);
 
   await create.click();
+  await action("PostgreSQL").click();
   await sheet.getByLabel("Profile name").waitFor();
   assert.equal(await sheet.locator('input[type="password"]').count(), 0);
   assert.equal(await sheet.getByRole("combobox", { name: "Preview state" }).count(), 0);
@@ -263,6 +286,7 @@ export async function verifyProfiles(browser, origin, watch) {
 
   await page.evaluate(() => { window.vault = false; });
   await create.click();
+  await action("PostgreSQL").click();
   await sheet.getByLabel("Credential storage").waitFor();
   assert.ok(await action("Open native entry").isEnabled());
   assert.equal(await sheet.getByLabel("Credential storage").inputValue(), "native");
@@ -294,6 +318,7 @@ export async function verifyProfiles(browser, origin, watch) {
   assert.equal(await savedProfiles.getByRole("button", { name: /^Open profile / }).count(), 102);
 
   await create.click();
+  await action("PostgreSQL").click();
   await sheet.getByLabel("Profile name").fill("Draft credential");
   await sheet.getByLabel("Database host").fill("db.example.test");
   await sheet.getByLabel("Database", { exact: true }).fill("catalog");
@@ -321,5 +346,7 @@ export async function verifyProfiles(browser, origin, watch) {
   await sheet.getByLabel("Profile name").fill("Draft credential");
   await sheet.getByText("Saved on this device", { exact: true }).waitFor();
   assert.ok(await connect.isEnabled());
+  await action("Close connection setup").click();
+  await verifyMongoProfile(page);
   await page.close();
 }

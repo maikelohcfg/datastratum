@@ -1,16 +1,21 @@
 //! Rust-only connection settings and public bastion trust records. The host
 //! coordinates native vault operations. Saving a profile performs no network I/O.
 
+mod ca;
 mod database;
 mod fields;
 mod pins;
 mod reservations;
 
+pub use ca::{MAX_CA_BYTES, SelectedCa};
 pub use fields::{canonical_host, same_credential_target, validate};
 pub use pins::fingerprint;
 pub use reservations::NativeReservation;
 
-use datastratum_core::{ProfileEnvironment, ProfileFields, ProfileStorage, SshSettings};
+use datastratum_core::{
+    MongoProfileSettings, ProfileCaIdentity, ProfileEnvironment, ProfileFields, ProfileStorage,
+    SshSettings,
+};
 use datastratum_credentials::{CredentialRef, CredentialStorage};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::collections::HashMap;
@@ -22,6 +27,14 @@ use uuid::Uuid;
 pub enum Error {
     #[error("invalid {0}")]
     InvalidField(&'static str),
+    #[error(
+        "Select a certificate-only PEM bundle containing valid X.509 certificates (up to 256 KiB)."
+    )]
+    InvalidCa,
+    #[error("The selected certificate authority does not belong to this profile.")]
+    CaMismatch,
+    #[error("The saved profile's database engine cannot be changed.")]
+    EngineMismatch,
     #[error("profile page size must be between 1 and 100")]
     InvalidLimit,
     #[error("connection profile was not found")]
@@ -83,7 +96,9 @@ pub struct ProfileStore {
     session: HashMap<Uuid, (u32, CredentialRef)>,
 }
 
-const COLUMNS: &str = "id,revision,name,environment,host,port,db_name,username,storage,ssh_host,ssh_port,ssh_user,native_ref";
+const PROFILE_SELECT: &str = "SELECT id,revision,name,environment,host,port,db_name,username,storage,ssh_host,ssh_port,ssh_user,native_ref,
+    mongo_profile.profile_id,mongo_profile.auth_database,mongo_profile.ca_name,mongo_profile.ca_sha256,engine,length(mongo_profile.ca_pem)
+    FROM connection_profile LEFT JOIN mongo_profile ON mongo_profile.profile_id=connection_profile.id";
 
 fn environment(kind: &ProfileEnvironment) -> &'static str {
     match kind {
@@ -131,6 +146,11 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
         }),
         _ => return Err(Error::Corrupt),
     };
+    let mongo_row = row.get::<_, Option<String>>(13)?.is_some();
+    match (row.get::<_, String>(17)?.as_str(), mongo_row) {
+        ("postgresql", false) | ("mongodb", true) => {}
+        _ => return Err(Error::Corrupt),
+    }
     let fields = ProfileFields {
         name: row.get(2)?,
         environment,
@@ -140,6 +160,23 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
         username: row.get(7)?,
         storage,
         ssh,
+        mongo: if mongo_row {
+            let ca = match (row.get(15)?, row.get(16)?, row.get::<_, Option<i64>>(18)?) {
+                (None, None, None) => None,
+                (Some(name), Some(sha256), Some(size))
+                    if (1..=MAX_CA_BYTES as i64).contains(&size) =>
+                {
+                    Some(ProfileCaIdentity { name, sha256 })
+                }
+                _ => return Err(Error::Corrupt),
+            };
+            Some(MongoProfileSettings {
+                auth_database: row.get(14)?,
+                ca,
+            })
+        } else {
+            None
+        },
     };
     validate(&fields).map_err(|_| Error::Corrupt)?;
     let credential = row
@@ -159,7 +196,7 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
 }
 
 fn fetch(db: &Connection, id: Uuid) -> Result<StoredProfile, Error> {
-    let mut statement = db.prepare_cached(&format!("SELECT {COLUMNS} FROM profile WHERE id=?1"))?;
+    let mut statement = db.prepare_cached(&format!("{PROFILE_SELECT} WHERE id=?1"))?;
     let mut rows = statement.query([id.to_string()])?;
     decode(rows.next()?.ok_or(Error::NotFound)?)
 }
@@ -205,9 +242,9 @@ impl ProfileStore {
         if reference.storage() != CredentialStorage::Native {
             return Err(Error::CredentialTarget);
         }
-        let mut statement = self.db.prepare_cached(&format!(
-            "SELECT {COLUMNS} FROM profile WHERE native_ref=?1"
-        ))?;
+        let mut statement = self
+            .db
+            .prepare_cached(&format!("{PROFILE_SELECT} WHERE native_ref=?1"))?;
         let mut rows = statement.query([reference.to_string()])?;
         rows.next()?.map(decode).transpose()
     }
@@ -216,7 +253,7 @@ impl ProfileStore {
     pub fn list(&self, after: Option<Uuid>, limit: u16) -> Result<Vec<StoredProfile>, Error> {
         let limit = page_limit(limit)?;
         let mut statement = self.db.prepare_cached(&format!(
-            "SELECT {COLUMNS} FROM profile WHERE id>?1 ORDER BY id LIMIT ?2"
+            "{PROFILE_SELECT} WHERE id>?1 ORDER BY id LIMIT ?2"
         ))?;
         let mut rows = statement.query(params![
             after.map(|id| id.to_string()).unwrap_or_default(),
@@ -241,7 +278,23 @@ impl ProfileStore {
         fields: ProfileFields,
         credential: Option<CredentialRef>,
     ) -> Result<SavedProfile, Error> {
-        self.save_inner(expected, fields, credential, false)
+        self.save_with_ca(expected, fields, credential, None)
+    }
+
+    pub fn save_with_ca(
+        &mut self,
+        expected: Option<(Uuid, u32)>,
+        fields: ProfileFields,
+        credential: Option<CredentialRef>,
+        selected: Option<&SelectedCa>,
+    ) -> Result<SavedProfile, Error> {
+        self.save_inner(expected, fields, credential, false, selected)
+    }
+
+    /// Read only this exact saved owner's authority. Listing profiles never
+    /// loads certificate blobs. Re-parse and hash before any TLS consumer.
+    pub fn selected_ca(&self, owner: (Uuid, u32)) -> Result<Option<SelectedCa>, Error> {
+        load_ca(&self.db, owner)
     }
 
     fn save_inner(
@@ -250,6 +303,7 @@ impl ProfileStore {
         fields: ProfileFields,
         credential: Option<CredentialRef>,
         reserved: bool,
+        selected: Option<&SelectedCa>,
     ) -> Result<SavedProfile, Error> {
         validate(&fields)?;
         if credential.is_some_and(|c| c.storage() != storage(&fields.storage)) {
@@ -269,12 +323,27 @@ impl ProfileStore {
             if current.revision != expected_revision {
                 return Err(Error::RevisionConflict);
             }
+            if current.fields.engine() != fields.engine() {
+                return Err(Error::EngineMismatch);
+            }
             attach_local(&self.session, &mut current);
             Some(current)
         } else {
             None
         };
         let id = previous.as_ref().map_or_else(Uuid::new_v4, |p| p.id);
+        let requested_ca = fields.mongo.as_ref().and_then(|mongo| mongo.ca.as_ref());
+        // The unchanged selection can only come from this exact profile and
+        // revision; even an identical digest on a different profile is no grant.
+        let inherited_ca = if selected.is_none() && requested_ca.is_some() {
+            load_ca(&tx, expected.ok_or(Error::CaMismatch)?)?
+        } else {
+            None
+        };
+        let ca = selected.or(inherited_ca.as_ref());
+        if ca.map(SelectedCa::identity) != requested_ca {
+            return Err(Error::CaMismatch);
+        }
         let revision = previous
             .as_ref()
             .map_or(0, |p| p.revision)
@@ -292,7 +361,7 @@ impl ProfileStore {
             match new.storage() {
                 CredentialStorage::Native => {
                     let used: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM profile WHERE native_ref=?1 UNION ALL
+                        "SELECT EXISTS(SELECT 1 FROM connection_profile WHERE native_ref=?1 UNION ALL
                                        SELECT 1 FROM retired_native WHERE reference=?1)",
                         [new.to_string()],
                         |r| r.get(0),
@@ -335,14 +404,34 @@ impl ProfileStore {
             ssh.map(|s| &s.host),
             ssh.map(|s| s.port),
             ssh.map(|s| &s.username),
-            native
+            native,
+            if fields.mongo.is_some() {
+                "mongodb"
+            } else {
+                "postgresql"
+            }
         ];
         if previous.is_some() {
-            tx.execute("UPDATE profile SET revision=?2,name=?3,environment=?4,host=?5,port=?6,db_name=?7,
-                username=?8,storage=?9,ssh_host=?10,ssh_port=?11,ssh_user=?12,native_ref=?13 WHERE id=?1", values)?;
+            tx.execute("UPDATE connection_profile SET revision=?2,name=?3,environment=?4,host=?5,port=?6,db_name=?7,
+                username=?8,storage=?9,ssh_host=?10,ssh_port=?11,ssh_user=?12,native_ref=?13 WHERE id=?1 AND engine=?14", values)?;
         } else {
-            tx.execute("INSERT INTO profile(id,revision,name,environment,host,port,db_name,username,storage,ssh_host,
-                ssh_port,ssh_user,native_ref) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)", values)?;
+            tx.execute("INSERT INTO connection_profile(id,revision,name,environment,host,port,db_name,username,storage,ssh_host,
+                ssh_port,ssh_user,native_ref,engine) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)", values)?;
+        }
+        if let Some(mongo) = &fields.mongo {
+            tx.execute(
+                "INSERT INTO mongo_profile(profile_id,auth_database,ca_name,ca_sha256,ca_pem)
+                VALUES(?1,?2,?3,?4,?5)
+                ON CONFLICT(profile_id) DO UPDATE SET auth_database=excluded.auth_database,
+                ca_name=excluded.ca_name,ca_sha256=excluded.ca_sha256,ca_pem=excluded.ca_pem",
+                params![
+                    id.to_string(),
+                    mongo.auth_database,
+                    ca.map(|s| &s.identity().name),
+                    ca.map(|s| &s.identity().sha256),
+                    ca.map(SelectedCa::bytes)
+                ],
+            )?;
         }
         if reserved {
             let reference = credential.ok_or(Error::CredentialTarget)?;
@@ -397,5 +486,41 @@ impl ProfileStore {
             return Err(Error::NotFound);
         }
         Ok(())
+    }
+}
+
+fn load_ca(db: &Connection, (id, revision): (Uuid, u32)) -> Result<Option<SelectedCa>, Error> {
+    let mut stmt = db.prepare_cached(
+        "SELECT revision, m.ca_name, m.ca_sha256,
+           CASE WHEN length(m.ca_pem) BETWEEN 1 AND ?2 THEN m.ca_pem END,
+           p.engine,m.profile_id
+         FROM connection_profile p LEFT JOIN mongo_profile m ON p.id=m.profile_id WHERE p.id=?1",
+    )?;
+    let mut rows = stmt.query(params![id.to_string(), MAX_CA_BYTES as i64])?;
+    let row = rows.next()?.ok_or(Error::NotFound)?;
+    if row.get::<_, u32>(0)? != revision {
+        return Err(Error::RevisionConflict);
+    }
+    match (
+        row.get::<_, String>(4)?.as_str(),
+        row.get::<_, Option<String>>(5)?.is_some(),
+    ) {
+        ("postgresql", false) | ("mongodb", true) => {}
+        _ => return Err(Error::Corrupt),
+    }
+    match (
+        row.get::<_, Option<String>>(1)?,
+        row.get::<_, Option<String>>(2)?,
+        row.get::<_, Option<Vec<u8>>>(3)?,
+    ) {
+        (None, None, None) => Ok(None),
+        (Some(name), Some(digest), Some(pem)) => {
+            let selected = SelectedCa::from_bytes(&name, pem).map_err(|_| Error::Corrupt)?;
+            if selected.identity().sha256 != digest {
+                return Err(Error::Corrupt);
+            }
+            Ok(Some(selected))
+        }
+        _ => Err(Error::Corrupt),
     }
 }

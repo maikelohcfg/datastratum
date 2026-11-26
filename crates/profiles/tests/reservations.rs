@@ -16,6 +16,7 @@ fn settings() -> ProfileFields {
         username: "reader".into(),
         storage: ProfileStorage::Native,
         ssh: None,
+        mongo: None,
     }
 }
 

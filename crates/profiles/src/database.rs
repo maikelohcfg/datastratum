@@ -6,7 +6,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = 0x44535046; // DSPF
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+
+// A v2 process can keep its SQLite handle open during an upgrade. Retiring
+// its table name prevents it from resolving a MongoDB credential as PostgreSQL.
+const MONGO: &str = "ALTER TABLE profile RENAME TO connection_profile;
+ALTER TABLE connection_profile ADD COLUMN engine TEXT NOT NULL DEFAULT 'postgresql'
+    CHECK(engine IN ('postgresql','mongodb'));
+CREATE TABLE mongo_profile (
+    profile_id TEXT PRIMARY KEY REFERENCES connection_profile(id) ON DELETE CASCADE,
+    auth_database TEXT, ca_name TEXT, ca_sha256 TEXT, ca_pem BLOB,
+    CHECK((ca_name IS NULL AND ca_sha256 IS NULL AND ca_pem IS NULL) OR
+          (ca_name IS NOT NULL AND ca_sha256 IS NOT NULL AND ca_pem IS NOT NULL
+           AND length(ca_sha256)=64 AND length(ca_pem) BETWEEN 1 AND 262144))
+) STRICT;";
 
 const RESERVATIONS: &str = "CREATE TABLE reserved_native (
     reference TEXT PRIMARY KEY CHECK(reference GLOB 'native:*')
@@ -45,6 +58,7 @@ fn initialize(parent: &Path, path: &Path) -> Result<(), Error> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(SCHEMA)?;
     tx.execute_batch(RESERVATIONS)?;
+    tx.execute_batch(MONGO)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
@@ -93,7 +107,7 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
         return Err(Error::WrongDatabase);
     }
     let version: u32 = check.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if !matches!(version, 1 | VERSION) {
+    if !matches!(version, 1 | 2 | VERSION) {
         return Err(Error::UnsupportedVersion);
     }
     drop(check);
@@ -106,14 +120,18 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
     }
     let mut db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(Duration::from_secs(3))?;
+    db.pragma_update(None, "foreign_keys", true)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let app: u32 = tx.pragma_query_value(None, "application_id", |row| row.get(0))?;
     if app != APPLICATION_ID {
         return Err(Error::WrongDatabase);
     }
     match tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? {
-        1 => {
-            tx.execute_batch(RESERVATIONS)?;
+        old @ (1 | 2) => {
+            if old == 1 {
+                tx.execute_batch(RESERVATIONS)?;
+            }
+            tx.execute_batch(MONGO)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         }
         VERSION => {}

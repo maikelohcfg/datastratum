@@ -1,5 +1,6 @@
 import type { ProfileCheck, ProfileDraft, ProfileFields } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
+import { MongoCredentialCard } from "./mongo-profile-fields";
 import { environmentLabels } from "./profiles";
 
 export type SettingsTab = "profile" | "trust";
@@ -13,6 +14,14 @@ export function validateFields(fields: ProfileFields): FieldIssue | undefined {
   if (!port(fields.port)) return { tab: "profile", id: "db-port", message: "Enter a database port from 1 to 65535." };
   if (!fields.database.trim()) return { tab: "profile", id: "db-name", message: "Enter a database name." };
   if (!fields.username.trim()) return { tab: "profile", id: "db-user", message: "Enter the database user." };
+  if (fields.mongo) {
+    const database = (name: string) => name.length > 0 && name.trim() === name && new TextEncoder().encode(name).length < 64
+      && !/[ .$"/\\\u0000-\u001f\u007f]/.test(name);
+    if (!database(fields.database)) return { tab: "profile", id: "db-name", message: "Enter a valid MongoDB database name." };
+    if (!database(fields.mongo.authDatabase ?? fields.database)) {
+      return { tab: "profile", id: "auth-db", message: "Enter a valid authentication database." };
+    }
+  }
   if (fields.ssh) {
     if (!host(fields.ssh.host)) return { tab: "trust", id: "ssh-host", message: "Enter one bastion hostname or IP address." };
     if (!port(fields.ssh.port)) return { tab: "trust", id: "ssh-port", message: "Enter an SSH port from 1 to 65535." };
@@ -20,15 +29,16 @@ export function validateFields(fields: ProfileFields): FieldIssue | undefined {
   }
 }
 
-function Field({ label, id, value, change, disabled, placeholder, maxLength, reject, host, mono = true }: {
+function Field({ label, id, value, change, disabled, readOnly, invalidField, placeholder, maxLength, reject, host, mono = true }: {
   label: string; id: string; value: string | number; change: (value: string) => void; disabled: boolean;
-  placeholder?: string; maxLength?: number; reject: () => void; host?: boolean; mono?: boolean;
+  placeholder?: string; maxLength?: number; reject: () => void; host?: boolean; mono?: boolean; readOnly?: boolean; invalidField?: string;
 }) {
   const numeric = typeof value === "number";
   function unsupported(text: string) {
     return /[a-z][a-z0-9+.-]*:\/\/|[^\s:/]+:[^\s/@]+@/i.test(text) || !!host && /[\s/@\\?#]/.test(text);
   }
-  return <label htmlFor={id}>{label}<input id={id} className={mono ? "mono" : undefined} disabled={disabled}
+  return <label htmlFor={id}>{label}<input id={id} className={mono ? "mono" : undefined} disabled={disabled} readOnly={readOnly}
+    aria-invalid={invalidField === id || undefined} aria-describedby={invalidField === id ? "profile-note-message" : undefined}
     type={numeric ? "number" : "text"} value={numeric && value === 0 ? "" : value} min={numeric ? 1 : undefined}
     max={numeric ? 65535 : undefined} step={numeric ? 1 : undefined} maxLength={maxLength} required autoComplete="off"
     spellCheck={false} placeholder={placeholder} onPaste={event => {
@@ -37,15 +47,15 @@ function Field({ label, id, value, change, disabled, placeholder, maxLength, rej
 }
 
 type SharedFields = {
-  fields: ProfileFields; change: (next: ProfileFields) => void; locked: boolean; reject: () => void;
+  fields: ProfileFields; change: (next: ProfileFields) => void; locked: boolean; invalidField?: string; reject: () => void;
 };
 
-export function ProfilePanel({ fields, change, locked, reject, vaultAvailable, attached, credentialPending, sessionOverride,
+export function ProfilePanel({ fields, change, locked, invalidField, reject, vaultAvailable, attached, previousCredential, credentialPending, sessionOverride,
   unconfirmed, storageOpen, toggleStorage, credential }: SharedFields & {
-  vaultAvailable: boolean; attached: boolean; credentialPending: boolean; sessionOverride: boolean; unconfirmed: boolean;
+  vaultAvailable: boolean; attached: boolean; previousCredential: boolean; credentialPending: boolean; sessionOverride: boolean; unconfirmed: boolean;
   storageOpen: boolean; toggleStorage: () => void; credential: () => void;
 }) {
-  const entry = { disabled: locked, reject };
+  const entry = { disabled: locked, invalidField, reject };
   const session = fields.storage === "session";
   const missing = !session && !vaultAvailable;
   return <>
@@ -57,17 +67,25 @@ export function ProfilePanel({ fields, change, locked, reject, vaultAvailable, a
         onChange={event => change({ ...fields, environment: event.target.value as ProfileFields["environment"] })}>
         {Object.entries(environmentLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
     </div>
-    <div className="section-title ruled"><h2>Database endpoint</h2></div>
+    <div className="section-title ruled"><h2>{fields.mongo ? "MongoDB endpoint" : "Database endpoint"}</h2></div>
     <div className="fields endpoint-fields">
       <Field {...entry} label="Database host" id="db-host" value={fields.host} change={host => change({ ...fields, host })}
-        host maxLength={253} placeholder="db.example.test" />
+        host maxLength={253} placeholder={fields.mongo ? "mongo.example.test" : "db.example.test"} />
       <Field {...entry} label="Port" id="db-port" value={fields.port} change={value => change({ ...fields, port: Number(value) })} />
     </div>
     <div className="fields">
       <Field {...entry} label="Database" id="db-name" value={fields.database} change={database => change({ ...fields, database })} placeholder="Database name" />
-      <Field {...entry} label="Database user" id="db-user" value={fields.username} change={username => change({ ...fields, username })} placeholder="Role name" />
+      <Field {...entry} label="Database user" id="db-user" value={fields.username} change={username => change({ ...fields, username })} placeholder={fields.mongo ? "Database user" : "Role name"} />
     </div>
-    <div className="section-title ruled"><h2>Database credential</h2></div>
+    {fields.mongo && <div className="auth-row">
+      <Field {...entry} label="Authentication database" id="auth-db" value={fields.mongo.authDatabase ?? fields.database}
+        readOnly={fields.mongo.authDatabase === null} change={authDatabase => change({ ...fields, mongo: { ...fields.mongo!, authDatabase } })} />
+      <label className="same-database"><input type="checkbox" id="same-auth" disabled={locked} checked={fields.mongo.authDatabase === null}
+        onChange={event => change({ ...fields, mongo: { ...fields.mongo!, authDatabase: event.target.checked ? null : fields.database } })} />Same as database</label>
+    </div>}
+    <div className="section-title ruled"><h2>{fields.mongo ? "Credential" : "Database credential"}</h2></div>
+    {fields.mongo ? <MongoCredentialCard attached={attached} previous={previousCredential} pending={credentialPending}
+      session={session || sessionOverride} locked={locked || unconfirmed} open={credential} /> : <>
     <div className="credential-card"><span className="credential-icon"><Icon name="key" /></span>
       <div><strong>{sessionOverride ? "Session-only override" : missing ? "System keychain unavailable" : session ? "Session only" : "System keychain"}</strong>
         <p className="caption">{unconfirmed ? "Credential update awaiting confirmation." : sessionOverride ? "The temporary credential expires at app exit."
@@ -84,17 +102,17 @@ export function ProfilePanel({ fields, change, locked, reject, vaultAvailable, a
         <option value="session">Session only · Until app exit</option>
       </select><p className="caption">{session ? "The credential is cleared when DataStratum exits. Profile settings stay on this device."
         : missing ? "The system keychain is unavailable. You can explicitly choose session-only storage."
-          : "The operating system stores the credential on this device."}</p></div>}
+          : "The operating system stores the credential on this device."}</p></div>}</>}
   </>;
 }
 
-export function TransportPanel({ fields, change, locked, reject, pinned, check, expected, setExpected, pin }: SharedFields & {
+export function TransportPanel({ fields, change, locked, invalidField, reject, pinned, check, expected, setExpected, pin }: SharedFields & {
   pinned: string | null; check: ProfileCheck | null; expected: string; setExpected: (value: string) => void; pin: () => void;
 }) {
   const ssh = fields.ssh;
   const changed = check?.status === "changed_host_key";
   const first = check?.status === "needs_host_key" && !!check.presentedFingerprint;
-  const entry = { disabled: locked, reject };
+  const entry = { disabled: locked, invalidField, reject };
   return <>
     <div className="section-title"><h2>Database TLS</h2><span className="plain-status"><Icon name="lock" />Full verification</span></div>
     <p className="section-copy">Verify the server certificate chain and the logical database hostname on every connection.</p>
@@ -136,7 +154,7 @@ export function ConnectionPath({ fields, active, unknown, tested, pinned, check 
   const address = fields.host.includes(":") && !fields.host.startsWith("[") ? `[${fields.host}]` : fields.host;
   return <aside className="summary" aria-label="Connection path">
     <div className="summary-heading"><Icon name="route" /><h2>Connection path</h2></div>
-    <div className="profile-target-name">{fields.name.trim() || "Untitled profile"}</div>
+    <div className="profile-target-name">{fields.name.trim() || (fields.mongo ? "Untitled connection" : "Untitled profile")}</div>
     <div className="profile-target-tag" data-environment={fields.environment}>
       <Icon name={fields.environment === "production" ? "shield" : "flag"} />{environmentLabels[fields.environment]}</div>
     <ol className="route-list">
@@ -144,12 +162,16 @@ export function ConnectionPath({ fields, active, unknown, tested, pinned, check 
       {fields.ssh && <li><span className="route-point"><Icon name="server" /></span><div><strong>SSH bastion</strong>
         <code>{fields.ssh.host || "Enter bastion host"}</code><small>{check?.status === "changed_host_key" ? "Host key mismatch"
           : pinned ? "Pinned SSH host key" : "Host key trust required"}</small></div></li>}
-      <li><span className="route-point end"><Icon name="database" /></span><div><strong>PostgreSQL</strong>
-        <code>{fields.host ? address + ":" + (fields.port || "…") : "Enter database host"}</code><small>Verify certificate &amp; hostname</small></div></li>
+      <li><span className="route-point end"><Icon name={fields.mongo ? "collection" : "database"} /></span><div><strong>{fields.mongo ? "MongoDB" : "PostgreSQL"}</strong>
+        <code>{fields.host ? address + ":" + (fields.port || "…") : "Enter database host"}</code><small>{fields.mongo ? "Direct · Verified TLS" : "Verify certificate & hostname"}</small></div></li>
     </ol>
+    {fields.mongo && <dl className="mongo-target-summary">
+      <dt>Database</dt><dd><bdi>{fields.database || "—"}</bdi></dd>
+      <dt>Authenticate in</dt><dd><bdi>{(fields.mongo.authDatabase ?? fields.database) || "—"}</bdi></dd>
+      <dt>Database user</dt><dd><bdi>{fields.username || "—"}</bdi></dd></dl>}
     <div className="session-card"><span className="session-icon"><Icon name="plug" /></span><div>
       <strong>{active ? "Connected" : unknown ? "Session unavailable" : "Disconnected"}</strong><p className="caption">
         {active ? "Disconnect to edit this profile." : unknown ? "The current session could not be confirmed."
-          : tested ? "Last test passed. Test session closed." : "No active session for this profile."}</p></div></div>
+          : tested ? "Last test passed. Test session closed." : fields.mongo ? "A test closes its temporary session." : "No active session for this profile."}</p></div></div>
   </aside>;
 }

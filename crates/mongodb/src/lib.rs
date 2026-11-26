@@ -70,9 +70,15 @@ impl From<mongodb::error::Error> for Error {
             if matches!(error.kind.as_ref(), ErrorKind::Authentication { .. }) {
                 fallback = Self::Authentication;
             }
-            source = error
-                .source()
-                .and_then(|cause| cause.downcast_ref::<mongodb::error::Error>());
+            // The driver wraps a SCRAM command reply in a boxed native error.
+            // Preserve its numeric code without reading the diagnostic text.
+            source = error.source().and_then(|cause| {
+                cause.downcast_ref::<mongodb::error::Error>().or_else(|| {
+                    cause
+                        .downcast_ref::<Box<mongodb::error::Error>>()
+                        .map(Box::as_ref)
+                })
+            });
         }
         fallback
     }

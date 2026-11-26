@@ -1,8 +1,10 @@
+use crate::mongo_browser::MongoBrowser;
 use crate::profile_network::diagnostic;
 use crate::profiles::{Profiles, id};
 use crate::workbench::Workbench;
 use datastratum_core::{
-    ProfileCheck, ProfileCheckStatus, ProfileDraft, ProfileFields, ProfileSummary, WorkbenchContext,
+    ProfileCheck, ProfileCheckStatus, ProfileDraft, ProfileEngine, ProfileFields, ProfileSummary,
+    WorkbenchContext,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -20,19 +22,25 @@ pub async fn profiles_list(
 pub async fn profile_open(
     profiles: State<'_, Profiles>,
     profile_id: Option<String>,
+    engine: Option<ProfileEngine>,
 ) -> Result<ProfileDraft, String> {
     let profile = profile_id.as_deref().map(id).transpose()?;
     profiles
         .run(move |r| {
             r.refresh_storage();
-            r.open(profile)
+            r.open_engine(profile, engine)
         })
         .await
 }
 
-async fn editable(profiles: &Profiles, workbench: &Workbench, draft: Uuid) -> Result<(), String> {
+async fn editable(
+    profiles: &Profiles,
+    workbench: &Workbench,
+    mongo: &MongoBrowser,
+    draft: Uuid,
+) -> Result<(), String> {
     let owner = profiles.run(move |r| r.current_profile_id(draft)).await?;
-    if owner.is_some() && workbench.has_active(owner).await {
+    if owner.is_some() && (workbench.has_active(owner).await || mongo.has_active(owner).await) {
         return Err("Disconnect this profile before editing it.".into());
     }
     Ok(())
@@ -42,12 +50,13 @@ async fn editable(profiles: &Profiles, workbench: &Workbench, draft: Uuid) -> Re
 pub async fn profile_save(
     profiles: State<'_, Profiles>,
     workbench: State<'_, Workbench>,
+    mongo: State<'_, MongoBrowser>,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, draft).await?;
+    editable(&profiles, &workbench, &mongo, draft).await?;
     profiles.run(move |r| r.save(draft, fields)).await
 }
 
@@ -65,42 +74,93 @@ pub async fn profile_discard(
 pub async fn profile_test(
     profiles: State<'_, Profiles>,
     workbench: State<'_, Workbench>,
+    mongo: State<'_, MongoBrowser>,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileCheck, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, draft).await?;
-    let (material, _) = profiles
+    editable(&profiles, &workbench, &mongo, draft).await?;
+    let (material, owner) = profiles
         .run(move |r| r.material(draft, &fields, false))
         .await?;
-    let mut live = match material.connect(None).await {
-        Ok(db) => db,
-        Err(check) => return Ok(check),
+    let result = if material.fields.mongo.is_some() {
+        match material.connect_mongo(owner.unwrap_or((draft, 0))).await {
+            Ok(client) => client
+                .close()
+                .await
+                .map_err(crate::profile_network::mongo_diagnostic),
+            Err(check) => Err(check),
+        }
+    } else {
+        match material.connect(None).await {
+            Ok(mut live) => {
+                let read = live.session.relations("pg_catalog", None, 1).await;
+                let closed = live.session.close().await;
+                read.and(closed)
+                    .map_err(crate::profile_network::pg_diagnostic)
+            }
+            Err(check) => Err(check),
+        }
     };
-    let read = live.session.relations("pg_catalog", None, 1).await;
-    let closed = live.session.close().await;
-    if let Err(error) = read.and(closed) {
-        return Ok(crate::profile_network::pg_diagnostic(error));
+    if let Some(owner) = owner {
+        profiles.run(move |r| r.check_revision(owner)).await?;
     }
-    Ok(diagnostic(
-        ProfileCheckStatus::Ok,
-        "The verified test connection succeeded and its session closed.",
-    ))
+    Ok(match result {
+        Ok(()) => diagnostic(
+            ProfileCheckStatus::Ok,
+            "The verified test connection succeeded and its session closed.",
+        ),
+        Err(check) => check,
+    })
+}
+
+#[tauri::command]
+pub async fn profile_select_ca(
+    profiles: State<'_, Profiles>,
+    workbench: State<'_, Workbench>,
+    mongo: State<'_, MongoBrowser>,
+    window: tauri::WebviewWindow,
+    draft_id: String,
+    fields: ProfileFields,
+) -> Result<ProfileDraft, String> {
+    let _action = profiles.actions.lock().await;
+    let draft = id(&draft_id)?;
+    editable(&profiles, &workbench, &mongo, draft).await?;
+    let before = fields.clone();
+    profiles
+        .run(move |registry| registry.can_select_ca(draft, &before))
+        .await?;
+    let path = crate::export_picker::choose_ca(window).await?;
+    profiles
+        .run(move |registry| {
+            registry.can_select_ca(draft, &fields)?;
+            match path {
+                Some(path) => {
+                    let cert =
+                        datastratum_profiles::SelectedCa::read(&path).map_err(|e| e.to_string())?;
+                    registry.select_ca(draft, fields, cert)
+                }
+                None => registry.view(draft, fields),
+            }
+        })
+        .await
 }
 
 #[tauri::command]
 pub async fn profile_pin(
     profiles: State<'_, Profiles>,
     workbench: State<'_, Workbench>,
+    mongo: State<'_, MongoBrowser>,
     draft_id: String,
     fields: ProfileFields,
     fingerprint: String,
 ) -> Result<ProfileCheck, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, draft).await?;
-    datastratum_profiles::validate(&fields).map_err(|e| e.to_string())?;
+    editable(&profiles, &workbench, &mongo, draft).await?;
+    let requested = fields.clone();
+    profiles.run(move |r| r.can_pin(draft, &requested)).await?;
     let bastion = fields
         .ssh
         .as_ref()
@@ -136,10 +196,8 @@ pub async fn profile_connect(
     fields: ProfileFields,
 ) -> Result<WorkbenchContext, String> {
     let _action = profiles.actions.lock().await;
-    if mongo.enabled() {
-        return Err("This workbench was launched for MongoDB. Open a regular workbench for a saved PostgreSQL profile.".into());
-    }
-    if workbench.has_active(None).await {
+    let _route = mongo.route.lock().await;
+    if workbench.has_active(None).await || mongo.has_active(None).await {
         return Err("Disconnect the active session before connecting to this profile.".into());
     }
     let draft = id(&draft_id)?;
@@ -148,40 +206,70 @@ pub async fn profile_connect(
         .run(move |r| r.material(draft, &requested, true))
         .await?;
     let owner = owner.ok_or("Save the profile before connecting.")?;
-    let live = material.connect(None).await.map_err(|c| match c.sqlstate {
-        Some(code) => format!("{} (SQLSTATE {code})", c.message),
-        None => c.message,
-    })?;
-    profiles.run(move |r| r.check_revision(owner)).await?;
-    workbench
-        .connect_saved(live, owner, fields, profiles.inner())
-        .await
+    if fields.mongo.is_some() {
+        let client = match material.connect_mongo(owner).await {
+            Ok(client) => client,
+            Err(check) => return Err(connect_failure(&profiles, owner, check).await),
+        };
+        let result = mongo
+            .connect_saved(client, owner, fields, profiles.inner().clone())
+            .await?;
+        workbench.close().await;
+        Ok(result)
+    } else {
+        let live = match material.connect(None).await {
+            Ok(live) => live,
+            Err(check) => return Err(connect_failure(&profiles, owner, check).await),
+        };
+        let result = workbench
+            .connect_saved(live, owner, fields, profiles.inner())
+            .await?;
+        mongo.selected_postgres().await;
+        Ok(result)
+    }
+}
+
+async fn connect_failure(profiles: &Profiles, owner: (Uuid, u32), check: ProfileCheck) -> String {
+    if let Err(changed) = profiles.run(move |r| r.check_revision(owner)).await {
+        return changed;
+    }
+    match (check.server_code, check.sqlstate) {
+        (Some(code), _) => format!("{} (MongoDB code {code})", check.message),
+        (_, Some(code)) => format!("{} (SQLSTATE {code})", check.message),
+        _ => check.message,
+    }
 }
 
 #[tauri::command]
 pub async fn profile_disconnect(
     profiles: State<'_, Profiles>,
     workbench: State<'_, Workbench>,
+    mongo: State<'_, MongoBrowser>,
     profile_id: String,
     session_id: String,
 ) -> Result<(), String> {
     let _action = profiles.actions.lock().await;
-    workbench
-        .disconnect(id(&profile_id)?, id(&session_id)?)
-        .await
+    let _route = mongo.route.lock().await;
+    let (profile, session) = (id(&profile_id)?, id(&session_id)?);
+    if mongo.has_active(Some(profile)).await {
+        mongo.disconnect(profile, session).await
+    } else {
+        workbench.disconnect(profile, session).await
+    }
 }
 
 #[tauri::command]
 pub async fn profile_credential(
     profiles: State<'_, Profiles>,
     workbench: State<'_, Workbench>,
+    mongo: State<'_, MongoBrowser>,
     window: tauri::WebviewWindow,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, draft).await?;
+    editable(&profiles, &workbench, &mongo, draft).await?;
     let target = fields.clone();
     let context = profiles
         .run(move |r| {
@@ -199,12 +287,13 @@ pub async fn profile_credential(
 pub async fn profile_reconcile(
     profiles: State<'_, Profiles>,
     workbench: State<'_, Workbench>,
+    mongo: State<'_, MongoBrowser>,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, draft).await?;
+    editable(&profiles, &workbench, &mongo, draft).await?;
     profiles
         .run(move |r| {
             r.refresh_storage();

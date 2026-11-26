@@ -1,11 +1,27 @@
 use super::{BrowseRequest, BrowseSession, Error};
 use crate::{Activity, connection::ConnectionMode};
+use datastratum_core::ProfileFields;
 use mongodb::{
     Client, Database,
     bson::doc,
+    error::{Error as MongoError, ErrorKind},
+    event::{EventHandler, sdam::SdamEvent},
     options::{ClientOptions, Credential, ServerAddress, Tls, TlsOptions},
 };
-use std::{env, fs::OpenOptions, io::Read, net::IpAddr, path::PathBuf, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{
+    env,
+    fs::OpenOptions,
+    io::{Read, Write},
+    net::IpAddr,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 const MAX_PASSWORD_BYTES: u64 = 16 * 1024;
@@ -117,44 +133,150 @@ pub fn connection_from_environment(
         #[cfg(feature = "fixtures")]
         ConnectionMode::LoopbackFixture => Tls::Disabled,
     };
-    let options = ClientOptions::builder()
-        .hosts(vec![ServerAddress::Tcp {
-            host: host.clone(),
-            port: Some(port),
-        }])
-        .app_name("DataStratum".to_owned())
-        .credential(
-            Credential::builder()
-                .username(username)
-                .password(password)
-                .source(source)
-                .build(),
-        )
-        .tls(tls)
-        .direct_connection(true)
-        .retry_reads(false)
-        .max_pool_size(2)
-        .connect_timeout(Duration::from_secs(5))
-        .server_selection_timeout(Duration::from_secs(6))
-        .build();
-    Client::with_options(options)
-        .map(|client| MongoConnection {
-            database: client.database(&database),
-            identity,
+    Endpoint {
+        host,
+        port,
+        database,
+        username,
+        source,
+    }
+    .open(password, tls, (identity, 1), None)
+}
+
+struct Endpoint {
+    host: String,
+    port: u16,
+    database: String,
+    username: String,
+    source: String,
+}
+
+fn tls_failure(cause: &MongoError) -> bool {
+    match cause.kind.as_ref() {
+        ErrorKind::InvalidTlsConfig { .. } => true,
+        ErrorKind::Io(io) => io
+            .get_ref()
+            .is_some_and(|cause| cause.is::<rustls::Error>()),
+        _ => false,
+    }
+}
+
+impl Endpoint {
+    fn open(
+        self,
+        password: String,
+        tls: Tls,
+        owner: (Uuid, u32),
+        ca_file: Option<NamedTempFile>,
+    ) -> Result<MongoConnection, Error> {
+        let Self {
             host,
             port,
-        })
-        .map_err(|_| Error::Configuration)
+            database,
+            username,
+            source,
+        } = self;
+        // Server selection wraps a heartbeat failure in a text-only timeout.
+        // Keep only the typed TLS observation for this single endpoint.
+        let tls_failed = Arc::new(AtomicBool::new(false));
+        let monitor = tls_failed.clone();
+        let options = ClientOptions::builder()
+            .hosts(vec![ServerAddress::Tcp {
+                host: host.clone(),
+                port: Some(port),
+            }])
+            .app_name("DataStratum".to_owned())
+            .credential(
+                Credential::builder()
+                    .username(username)
+                    .password(password)
+                    .source(source)
+                    .build(),
+            )
+            .tls(tls)
+            .sdam_event_handler(EventHandler::callback(move |event| {
+                if let SdamEvent::ServerHeartbeatFailed(failure) = event {
+                    monitor.store(tls_failure(&failure.failure), Ordering::Relaxed);
+                }
+            }))
+            .direct_connection(true)
+            .retry_reads(false)
+            .max_pool_size(2)
+            .connect_timeout(Duration::from_secs(5))
+            .server_selection_timeout(Duration::from_secs(6))
+            .build();
+        Client::with_options(options)
+            .map(|client| MongoConnection {
+                database: client.database(&database),
+                owner,
+                tls_failed,
+                _ca_file: ca_file,
+                host,
+                port,
+            })
+            .map_err(|_| Error::Configuration)
+    }
 }
 
 pub struct MongoConnection {
     database: Database,
-    identity: Uuid,
+    owner: (Uuid, u32),
+    tls_failed: Arc<AtomicBool>,
+    // The driver may rebuild TLS state for a new pool connection.
+    _ca_file: Option<NamedTempFile>,
     host: String,
     port: u16,
 }
 
 impl MongoConnection {
+    /// The host supplies native credential material and the certificate bytes bound
+    /// to the profile. Saved sessions always verify TLS and the endpoint hostname.
+    pub fn from_profile(
+        fields: &ProfileFields,
+        host: String,
+        password: &str,
+        ca: Option<&[u8]>,
+        owner: (Uuid, u32),
+    ) -> Result<Self, Error> {
+        let settings = fields.mongo.as_ref().ok_or(Error::Configuration)?;
+        if fields.ssh.is_some() || password.is_empty() {
+            return Err(Error::Configuration);
+        }
+        validate_target(&host, ConnectionMode::VerifiedTls)?;
+        let ca_file = match (&settings.ca, ca) {
+            (None, None) => None,
+            (Some(identity), Some(bytes))
+                if identity.sha256 == format!("{:x}", Sha256::digest(bytes)) =>
+            {
+                // NamedTempFile creates an exclusive file with user-only permissions.
+                let mut file = tempfile::Builder::new()
+                    .prefix("datastratum-ca-")
+                    .suffix(".pem")
+                    .tempfile()
+                    .map_err(|_| Error::Configuration)?;
+                file.write_all(bytes).map_err(|_| Error::Configuration)?;
+                file.flush().map_err(|_| Error::Configuration)?;
+                Some(file)
+            }
+            _ => return Err(Error::Configuration),
+        };
+        let tls = Tls::Enabled(
+            TlsOptions::builder()
+                .ca_file_path(ca_file.as_ref().map(|file| file.path().to_owned()))
+                .build(),
+        );
+        Endpoint {
+            host,
+            port: fields.port,
+            database: database_name(fields.database.clone(), "database")?,
+            username: fields.username.clone(),
+            source: database_name(
+                fields.authentication_database().to_owned(),
+                "authentication database",
+            )?,
+        }
+        .open(password.to_owned(), tls, owner, ca_file)
+    }
     pub fn host(&self) -> &str {
         &self.host
     }
@@ -165,7 +287,7 @@ impl MongoConnection {
         self.database.name()
     }
     pub fn identity(&self) -> Uuid {
-        self.identity
+        self.owner.0
     }
 
     /// Authenticate the pool connection before presenting it as connected.
@@ -175,7 +297,16 @@ impl MongoConnection {
         })
         .await
         .map_err(|_| datastratum_mongodb::Error::TimedOut)?
-        .map_err(datastratum_mongodb::Error::from)?;
+        .map_err(|cause| {
+            if tls_failure(&cause)
+                || (matches!(cause.kind.as_ref(), ErrorKind::ServerSelection { .. })
+                    && self.tls_failed.load(Ordering::Relaxed))
+            {
+                Error::Tls
+            } else {
+                Error::from(datastratum_mongodb::Error::from(cause))
+            }
+        })?;
         Ok(())
     }
 
@@ -184,7 +315,14 @@ impl MongoConnection {
         request: BrowseRequest,
         activity: Activity,
     ) -> Result<BrowseSession, Error> {
-        BrowseSession::new(self.database.clone(), request, self.identity, 1, activity).await
+        BrowseSession::new(
+            self.database.clone(),
+            request,
+            self.owner.0,
+            self.owner.1,
+            activity,
+        )
+        .await
     }
 
     /// Close the connection after its cursors have been released.

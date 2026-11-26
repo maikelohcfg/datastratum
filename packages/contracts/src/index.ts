@@ -80,11 +80,21 @@ export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile
 
 export type ProfileEnvironment = "development" | "staging" | "production";
 
+export type ProfileEngine = "postgresql" | "mongodb";
+
+export type ProfileCaIdentity = { name: string, sha256: string, };
+
+export type MongoProfileSettings = { authDatabase: string | null, ca: ProfileCaIdentity | null, };
+
 export type ProfileStorage = "native" | "session";
 
 export type SshSettings = { host: string, port: number, username: string, };
 
-export type ProfileFields = { name: string, environment: ProfileEnvironment, host: string, port: number, database: string, username: string, storage: ProfileStorage, ssh: SshSettings | null, };
+export type ProfileFields = { name: string, environment: ProfileEnvironment, host: string, port: number, database: string, username: string, storage: ProfileStorage, ssh: SshSettings | null,
+/**
+ * Absent in earlier PostgreSQL profiles and clients.
+ */
+mongo?: MongoProfileSettings | null, };
 
 export type ProfileSummary = { id: string, revision: number, fields: ProfileFields, credentialAttached: boolean, };
 
@@ -92,7 +102,7 @@ export type ProfileDraft = { draftId: string, profileId: string | null, revision
 
 export type ProfileCheckStatus = "ok" | "unavailable" | "needs_host_key" | "changed_host_key" | "tls_error" | "auth_error" | "error";
 
-export type ProfileCheck = { status: ProfileCheckStatus, message: string, sqlstate: string | null, presentedFingerprint: string | null, pinnedFingerprint: string | null, };
+export type ProfileCheck = { status: ProfileCheckStatus, message: string, sqlstate: string | null, serverCode?: number | null, presentedFingerprint: string | null, pinnedFingerprint: string | null, };
 
 export type OperationState = "queued" | "running" | "streaming" | "cancelling" | "completed" | "failed" | "cancelled" | "outcome_unknown";
 

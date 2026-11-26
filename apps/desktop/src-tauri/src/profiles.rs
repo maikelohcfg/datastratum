@@ -1,11 +1,11 @@
 use crate::native_entry::{EntryChoice, EntryContext};
 use crate::profile_network::Material;
 use datastratum_core::{
-    ProfileDraft, ProfileEnvironment, ProfileFields, ProfileStorage, ProfileSummary,
+    ProfileDraft, ProfileEngine, ProfileEnvironment, ProfileFields, ProfileStorage, ProfileSummary,
 };
 use datastratum_credentials::{CredentialRef, CredentialVault, SecretValue, VaultError};
 use datastratum_profiles::{
-    NativeReservation, ProfileStore, SavedProfile, StoredProfile, fingerprint,
+    NativeReservation, ProfileStore, SavedProfile, SelectedCa, StoredProfile, fingerprint,
     same_credential_target, validate,
 };
 use std::collections::HashMap;
@@ -34,6 +34,8 @@ pub struct Registry {
 }
 
 struct Draft {
+    engine: ProfileEngine,
+    selected_ca: Option<SelectedCa>,
     base: Option<StoredProfile>,
     /// A reopened session-only profile can regain its expired in-memory credential.
     reattach_session_at: Option<u32>,
@@ -48,6 +50,24 @@ struct Unconfirmed {
 }
 
 impl Draft {
+    fn check_settings(&self, fields: &ProfileFields) -> Result<(), String> {
+        if self.engine != fields.engine() {
+            return Err("This draft belongs to another database engine.".into());
+        }
+        if let Some(requested) = fields.mongo.as_ref().and_then(|mongo| mongo.ca.as_ref()) {
+            let original = self
+                .base
+                .as_ref()
+                .and_then(|p| p.fields.mongo.as_ref())
+                .and_then(|mongo| mongo.ca.as_ref());
+            if self.selected_ca.as_ref().map(SelectedCa::identity) != Some(requested)
+                && original != Some(requested)
+            {
+                return Err(datastratum_profiles::Error::CaMismatch.to_string());
+            }
+        }
+        Ok(())
+    }
     fn staged(&self, fields: &ProfileFields) -> Option<&SecretValue> {
         self.pending
             .as_ref()
@@ -129,16 +149,21 @@ pub fn id(value: &str) -> Result<Uuid, String> {
     Uuid::parse_str(value).map_err(|_| "Invalid local profile or draft identifier.".into())
 }
 
-fn initial_fields() -> ProfileFields {
+fn initial_fields(engine: ProfileEngine) -> ProfileFields {
     ProfileFields {
         name: String::new(),
         environment: ProfileEnvironment::Development,
         host: String::new(),
-        port: 5432,
+        port: if engine == ProfileEngine::Mongodb {
+            27017
+        } else {
+            5432
+        },
         database: String::new(),
         username: String::new(),
         storage: ProfileStorage::Native,
         ssh: None,
+        mongo: (engine == ProfileEngine::Mongodb).then(Default::default),
     }
 }
 
@@ -188,7 +213,16 @@ impl Registry {
             })
             .collect())
     }
+    #[cfg(test)]
     pub fn open(&mut self, profile: Option<Uuid>) -> Result<ProfileDraft, String> {
+        self.open_engine(profile, None)
+    }
+
+    pub fn open_engine(
+        &mut self,
+        profile: Option<Uuid>,
+        engine: Option<ProfileEngine>,
+    ) -> Result<ProfileDraft, String> {
         if self.drafts.len() >= 8 {
             return Err("Close an existing profile draft first.".into());
         }
@@ -196,6 +230,11 @@ impl Registry {
             .map(|id| self.store.get(id))
             .transpose()
             .map_err(|e| e.to_string())?;
+        if let (Some(base), Some(engine)) = (&base, engine)
+            && base.fields.engine() != engine
+        {
+            return Err("This saved profile belongs to another database engine.".into());
+        }
         if let Some(p) = &base
             && self
                 .overrides
@@ -207,7 +246,7 @@ impl Registry {
         let fields = base
             .as_ref()
             .map(|p| p.fields.clone())
-            .unwrap_or_else(initial_fields);
+            .unwrap_or_else(|| initial_fields(engine.unwrap_or(ProfileEngine::Postgresql)));
         let reattach_session_at = base
             .as_ref()
             .filter(|p| p.fields.storage == ProfileStorage::Session && p.credential.is_none())
@@ -216,6 +255,8 @@ impl Registry {
         self.drafts.insert(
             id,
             Draft {
+                engine: fields.engine(),
+                selected_ca: None,
                 base,
                 reattach_session_at,
                 pending: None,
@@ -237,6 +278,7 @@ impl Registry {
     }
     pub fn view(&self, id: Uuid, fields: ProfileFields) -> Result<ProfileDraft, String> {
         let draft = self.draft(id)?;
+        draft.check_settings(&fields)?;
         let credential_pending = draft.staged(&fields).is_some();
         let session_attached = self.session_override(draft, &fields).is_some();
         let credential_session_override = if credential_pending {
@@ -335,12 +377,20 @@ impl Registry {
         key: &str,
         expected: &str,
     ) -> Result<(), String> {
-        self.current_profile_id(draft)?;
-        validate(fields).map_err(|e| e.to_string())?;
+        self.can_pin(draft, fields)?;
         let ssh = fields.ssh.as_ref().ok_or("Select a bastion first.")?;
         self.store
             .compare_install_key(&ssh.host, ssh.port, key, expected)
             .map_err(|e| e.to_string())
+    }
+    pub fn can_pin(&self, draft: Uuid, fields: &ProfileFields) -> Result<(), String> {
+        self.current_profile_id(draft)?;
+        self.draft(draft)?.check_settings(fields)?;
+        validate(fields).map_err(|e| e.to_string())?;
+        if fields.ssh.is_none() {
+            return Err("Select a bastion first.".into());
+        }
+        Ok(())
     }
     pub fn credential_target(
         &self,
@@ -349,6 +399,7 @@ impl Registry {
     ) -> Result<EntryContext, String> {
         validate(fields).map_err(|e| e.to_string())?;
         let draft = self.draft(draft)?;
+        self.resolve_ca(draft, fields)?;
         if draft.unconfirmed.is_some() {
             return Err("Check the previous credential operation before continuing.".into());
         }
@@ -420,6 +471,7 @@ impl Registry {
     ) -> Result<(Material, Option<(Uuid, u32)>), String> {
         validate(fields).map_err(|e| e.to_string())?;
         let draft = self.draft(draft)?;
+        let ca = self.resolve_ca(draft, fields)?;
         if draft.unconfirmed.is_some() {
             return Err("Check the previous credential operation before connecting.".into());
         }
@@ -436,7 +488,7 @@ impl Registry {
             .staged(fields)
             .or_else(|| self.session_override(draft, fields));
         Ok((
-            self.resolve_material(fields, staged, draft.reference(fields))?,
+            self.resolve_material(fields, staged, draft.reference(fields), ca.as_ref())?,
             owner,
         ))
     }
@@ -451,7 +503,21 @@ impl Registry {
             .get(&saved.id)
             .filter(|(rev, _)| *rev == saved.revision)
             .map(|(_, value)| value);
-        self.resolve_material(&saved.fields, temporary, saved.credential)
+        let ca = if let Some(requested) = saved
+            .fields
+            .mongo
+            .as_ref()
+            .and_then(|mongo| mongo.ca.as_ref())
+        {
+            let ca = self.store.selected_ca(owner).map_err(|e| e.to_string())?;
+            if ca.as_ref().map(SelectedCa::identity) != Some(requested) {
+                return Err(datastratum_profiles::Error::CaMismatch.to_string());
+            }
+            ca
+        } else {
+            None
+        };
+        self.resolve_material(&saved.fields, temporary, saved.credential, ca.as_ref())
     }
 
     fn resolve_material(
@@ -459,6 +525,7 @@ impl Registry {
         fields: &ProfileFields,
         staged: Option<&SecretValue>,
         reference: Option<CredentialRef>,
+        ca: Option<&SelectedCa>,
     ) -> Result<Material, String> {
         let secret = if let Some(s) = staged {
             Some(SecretValue::new(s.expose().to_vec()))
@@ -475,11 +542,73 @@ impl Registry {
             fields: fields.clone(),
             secret,
             pinned: self.pinned(fields)?,
+            mongo_ca: ca.map(|selected| selected.bytes().to_vec()),
         })
+    }
+
+    fn resolve_ca(
+        &self,
+        draft: &Draft,
+        fields: &ProfileFields,
+    ) -> Result<Option<SelectedCa>, String> {
+        draft.check_settings(fields)?;
+        let Some(requested) = fields.mongo.as_ref().and_then(|mongo| mongo.ca.as_ref()) else {
+            return Ok(None);
+        };
+        if let Some(selected) = draft
+            .selected_ca
+            .as_ref()
+            .filter(|ca| ca.identity() == requested)
+        {
+            return Ok(Some(selected.clone()));
+        }
+        let base = draft
+            .base
+            .as_ref()
+            .ok_or_else(|| datastratum_profiles::Error::CaMismatch.to_string())?;
+        let current = self
+            .store
+            .selected_ca((base.id, base.revision))
+            .map_err(|e| e.to_string())?;
+        if current.as_ref().map(SelectedCa::identity) != Some(requested) {
+            return Err(datastratum_profiles::Error::CaMismatch.to_string());
+        }
+        Ok(current)
+    }
+
+    /// Allow certificate selection while a new form is still incomplete.
+    pub fn can_select_ca(&self, id: Uuid, fields: &ProfileFields) -> Result<(), String> {
+        self.current_profile_id(id)?;
+        let draft = self.draft(id)?;
+        draft.check_settings(fields)?;
+        if draft.engine != ProfileEngine::Mongodb || fields.ssh.is_some() {
+            return Err("Certificate selection requires a direct MongoDB profile.".into());
+        }
+        if draft.unconfirmed.is_some() {
+            return Err("Check the previous credential operation before changing trust.".into());
+        }
+        Ok(())
+    }
+
+    pub fn select_ca(
+        &mut self,
+        id: Uuid,
+        mut fields: ProfileFields,
+        cert: SelectedCa,
+    ) -> Result<ProfileDraft, String> {
+        self.can_select_ca(id, &fields)?;
+        fields.mongo.as_mut().expect("required MongoDB settings").ca =
+            Some(cert.identity().clone());
+        self.drafts
+            .get_mut(&id)
+            .expect("validated draft")
+            .selected_ca = Some(cert);
+        self.view(id, fields)
     }
     pub fn save(&mut self, id: Uuid, fields: ProfileFields) -> Result<ProfileDraft, String> {
         validate(&fields).map_err(|e| e.to_string())?;
         let draft = self.draft(id)?;
+        let ca = self.resolve_ca(draft, &fields)?;
         if draft.unconfirmed.is_some() {
             return Err("Check the previous credential operation before saving.".into());
         }
@@ -517,10 +646,12 @@ impl Registry {
                     }
                     return Err(error.to_string());
                 }
-                match self
-                    .store
-                    .save_reserved(expected, fields.clone(), &reservation)
-                {
+                match self.store.save_reserved_with_ca(
+                    expected,
+                    fields.clone(),
+                    &reservation,
+                    ca.as_ref(),
+                ) {
                     Ok(saved) => saved,
                     Err(datastratum_profiles::Error::Storage) => {
                         self.drafts
@@ -541,7 +672,12 @@ impl Registry {
             }
             (ProfileStorage::Session, Some(secret)) => {
                 let reference = self.session.create(&secret).map_err(|e| e.to_string())?;
-                match self.store.save(expected, fields.clone(), Some(reference)) {
+                match self.store.save_with_ca(
+                    expected,
+                    fields.clone(),
+                    Some(reference),
+                    ca.as_ref(),
+                ) {
                     Ok(value) => value,
                     Err(e) => {
                         let _ = self.session.remove(reference);
@@ -551,7 +687,7 @@ impl Registry {
             }
             (_, None) => self
                 .store
-                .save(expected, fields.clone(), None)
+                .save_with_ca(expected, fields.clone(), None, ca.as_ref())
                 .map_err(|e| e.to_string())?,
         };
         self.finish_save(id, fields, saved)
@@ -559,6 +695,7 @@ impl Registry {
 
     pub fn reconcile(&mut self, id: Uuid, fields: ProfileFields) -> Result<ProfileDraft, String> {
         let draft = self.draft(id)?;
+        draft.check_settings(&fields)?;
         let write = draft
             .unconfirmed
             .as_ref()
@@ -582,6 +719,15 @@ impl Registry {
             if !same_revision || profile.fields != fields {
                 return Err("This profile changed. Reopen it before continuing.".into());
             }
+            if fields
+                .mongo
+                .as_ref()
+                .is_some_and(|mongo| mongo.ca.is_some())
+            {
+                self.store
+                    .selected_ca((profile.id, profile.revision))
+                    .map_err(|e| e.to_string())?;
+            }
             let retired_credential = draft
                 .base
                 .as_ref()
@@ -599,6 +745,7 @@ impl Registry {
         if let Some(owner) = expected {
             self.check_revision(owner)?;
         }
+        let ca = self.resolve_ca(draft, &fields)?;
         let read = self.vault(ProfileStorage::Native)?.resolve(reference);
         match read {
             Ok(actual) if actual.expose() == secret.expose() => {
@@ -609,10 +756,12 @@ impl Registry {
                     .unconfirmed
                     .take()
                     .expect("pending reservation");
-                match self
-                    .store
-                    .save_reserved(expected, fields.clone(), &write.reservation)
-                {
+                match self.store.save_reserved_with_ca(
+                    expected,
+                    fields.clone(),
+                    &write.reservation,
+                    ca.as_ref(),
+                ) {
                     Ok(saved) => self.finish_save(id, fields, saved),
                     Err(error) => {
                         self.drafts
@@ -689,6 +838,8 @@ impl Registry {
         self.drafts.insert(
             id,
             Draft {
+                engine: fields.engine(),
+                selected_ca: None,
                 base: Some(saved.profile),
                 reattach_session_at: None,
                 pending: None,

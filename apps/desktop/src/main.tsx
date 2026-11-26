@@ -16,7 +16,7 @@ function Desktop() {
   const { context, refresh, checkCurrent } = workbench;
   const lastMongo = useRef<{session: string; changed: boolean} | null>(null);
   useEffect(() => { signalReady(); }, []);
-  if (context.state === "connected" && context.target.engine === "MongoDB") {
+  if (context.state === "connected" && context.target.engine === "MongoDB" && context.target.environmentLaunched) {
     const session = context.target.sessionId;
     if (lastMongo.current?.session !== session) lastMongo.current = { session, changed: lastMongo.current !== null };
     return <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
@@ -30,10 +30,10 @@ function Desktop() {
     </main>;
   }
   if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed") lastMongo.current = null;
-  return <RelationalDesktop workbench={workbench}/>;
+  return <ProfileDesktop workbench={workbench}/>;
 }
 
-function RelationalDesktop({ workbench }: { workbench: ReturnType<typeof useWorkbenchContext> }) {
+function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkbenchContext> }) {
   const { context, refresh, checkCurrent, accept } = workbench;
   const profiles = useProfileList();
   const jobs = useExportJobs();
@@ -73,10 +73,14 @@ function RelationalDesktop({ workbench }: { workbench: ReturnType<typeof useWork
   // Keep the in-memory query documents during a status transport failure.
   // A confirmed generation change unmounts the old workbench and its sessions.
   const key = currentKey ?? lastConfirmedKey.current ?? context.state;
+  const explorerProfiles = { ...profiles, open: (id: string | null) => setSheet({ id }) };
+  const mongo = context.state === "connected" && context.target.engine === "MongoDB" ? context.target : null;
   return <>
-    <Workbench key={key} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
-      profiles={{ ...profiles, open: id => setSheet({ id }) }} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
-      sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />
+    {mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
+      <MongoWorkbench key={key} target={mongo} checkCurrent={checkCurrent} profiles={explorerProfiles} />
+    </Suspense> : <Workbench key={key} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
+      profiles={explorerProfiles} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
+      sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />}
     {jobs.detailsId && <ExportDetails store={jobs}/>}
     {sheet && <ConnectionSheet profileId={sheet.id} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
       reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} />}

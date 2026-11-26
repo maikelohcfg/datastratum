@@ -1,10 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ProfileCheck, ProfileDraft, ProfileFields, ProfileSummary, WorkbenchContext } from "../../../packages/contracts/src/index";
+import type { ProfileCheck, ProfileDraft, ProfileEngine, ProfileFields, ProfileSummary, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 
 export const profileApi = {
-  open: (profileId: string | null) => invoke<ProfileDraft>("profile_open", { profileId }),
+  open: (profileId: string | null, engine?: ProfileEngine) => invoke<ProfileDraft>("profile_open", { profileId, engine }),
+  selectCA: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_select_ca", { draftId, fields }),
   save: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_save", { draftId, fields }),
   credential: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_credential", { draftId, fields }),
   reconcile: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_reconcile", { draftId, fields }),
@@ -64,8 +65,8 @@ export function SavedProfiles({ profiles, activeId }: { profiles: ExplorerProfil
       <button className="text-action" disabled={profiles.loading} onClick={() => void profiles.reload()}>Reload profiles</button></div>}
     {profiles.list.map(profile => <button className="saved-profile" key={profile.id}
       aria-label={`Open profile ${profile.fields.name}`} title={`Open profile ${profile.fields.name}`} onClick={() => profiles.open(profile.id)}>
-      <span className="server-icon"><Icon name="database" /></span>
-      <span className="server-name"><strong>{profile.fields.name}</strong><small>{environmentLabels[profile.fields.environment]}
+      <span className="server-icon"><Icon name={profile.fields.mongo ? "collection" : "database"} /></span>
+      <span className="server-name"><strong>{profile.fields.name}</strong><small>{profile.fields.mongo ? "MongoDB · " : ""}{environmentLabels[profile.fields.environment]}
         {profile.id === activeId ? " · Connected" : ""}</small></span><Icon name="edit" />
     </button>)}
     {profiles.after && <button className="text-action more-profiles" disabled={profiles.loading} onClick={profiles.more}>Load more profiles</button>}

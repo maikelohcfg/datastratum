@@ -6,6 +6,143 @@ use serde_json::{Value, json};
 use tauri::{Manager, WebviewWindowBuilder, test::mock_builder};
 
 #[test]
+#[ignore = "requires the authenticated MongoDB TLS fixture"]
+fn live_saved_profile_revision() {
+    use crate::{native_entry::EntryChoice, profile_commands as commands, profiles::Profiles};
+    use datastratum_core::{ProfileFields, ProfileStorage};
+    use datastratum_credentials::SecretValue;
+    use datastratum_profiles::{ProfileStore, SelectedCa};
+    use std::{env, fs, path::PathBuf};
+    use tauri::async_runtime::block_on;
+    let directory = tempfile::tempdir().unwrap();
+    let profiles = Profiles::new(directory.path().into());
+    let app = mock_builder()
+        .manage(profiles.clone())
+        .manage(MongoBrowser::new(None))
+        .manage(Workbench::new(None))
+        .invoke_handler(tauri::generate_handler![
+            super::workbench_context,
+            commands::profile_open,
+            commands::profile_test,
+            commands::profile_save,
+            commands::profile_connect,
+            commands::profile_disconnect,
+            mongo_browser::mongo_open,
+            mongo_browser::mongo_next,
+            mongo_browser::mongo_inspect
+        ])
+        .build(desktop_context())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let draft = invoke(
+        &main,
+        "profile_open",
+        json!({"engine":"mongodb","profileId":null}),
+    )
+    .unwrap();
+    let draft_id = super::profiles::id(draft["draftId"].as_str().unwrap()).unwrap();
+    let mut fields: ProfileFields = serde_json::from_value(draft["fields"].clone()).unwrap();
+    fields.name = "Session fixture".into();
+    fields.host = env::var("DS_MONGO_HOST").unwrap();
+    fields.port = env::var("DS_MONGO_PORT").unwrap().parse().unwrap();
+    fields.database = env::var("DS_MONGO_DATABASE").unwrap();
+    fields.username = env::var("DS_MONGO_USERNAME").unwrap();
+    fields.mongo.as_mut().unwrap().auth_database =
+        Some(env::var("DS_MONGO_AUTH_DATABASE").unwrap());
+    fields.storage = ProfileStorage::Session;
+    let selected = PathBuf::from(env::var_os("DS_MONGO_CA_FILE").unwrap());
+    let password = fs::read_to_string(env::var_os("DS_MONGO_PASSWORD_FILE").unwrap()).unwrap();
+    let stage = |fields: ProfileFields, ca: &std::path::Path, password: &str| {
+        let cert = SelectedCa::read(ca).unwrap();
+        let secret = SecretValue::new(password.trim_end_matches(['\r', '\n']).as_bytes().to_vec());
+        block_on(profiles.run(move |r| {
+            let fields = r.select_ca(draft_id, fields, cert)?.fields;
+            Ok(r.accept_entry(
+                draft_id,
+                fields,
+                Some(EntryChoice {
+                    secret,
+                    storage: ProfileStorage::Session,
+                }),
+            )?
+            .fields)
+        }))
+        .unwrap()
+    };
+    let args = |fields: &ProfileFields| json!({"draftId": draft_id.to_string(), "fields": fields});
+    fields = stage(fields, &selected.with_file_name("unrelated.crt"), &password);
+    assert_eq!(
+        invoke(&main, "profile_test", args(&fields)).unwrap()["status"],
+        "tls_error"
+    );
+    fields = stage(fields, &selected, "intentionally-incorrect");
+    let check = invoke(&main, "profile_test", args(&fields)).unwrap();
+    assert_eq!(check["status"], "auth_error");
+    assert_eq!(check["serverCode"], 18);
+    fields = stage(fields, &selected, &password);
+    assert_eq!(
+        invoke(&main, "profile_test", args(&fields)).unwrap()["status"],
+        "ok"
+    );
+    assert_eq!(
+        invoke(&main, "workbench_context", json!({})).unwrap()["state"],
+        "disconnected"
+    );
+    let first = invoke(&main, "profile_save", args(&fields)).unwrap();
+    let owner = super::profiles::id(first["profileId"].as_str().unwrap()).unwrap();
+    fields.name = "Renamed session fixture".into();
+    let saved = invoke(&main, "profile_save", args(&fields)).unwrap();
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["credentialAttached"], true);
+    let context = invoke(&main, "profile_connect", args(&fields)).unwrap();
+    let target = &context["target"];
+    assert_eq!(target["environmentLaunched"], false);
+    assert_eq!(target["connectionRevision"], 2);
+    assert_eq!(target["connectionId"], owner.to_string());
+    assert_eq!(
+        invoke(&main, "workbench_context", json!({})).unwrap(),
+        context
+    );
+    assert!(invoke(&main, "profile_connect", args(&fields)).is_err());
+    assert!(invoke(&main, "profile_save", args(&fields)).is_err());
+    let session = &target["sessionId"];
+    let open = json!({"sessionId":session,"slot":"collection","generation":1,"collection":"multi_batch","filter":null,"limit":1});
+    let page = invoke(&main, "mongo_open", open.clone()).unwrap();
+    let inspect = json!({"sessionId":session,"generation":1,"pageId":page["pageId"],"index":0,"fieldOffset":0});
+    assert!(invoke(&main, "mongo_inspect", inspect.clone()).is_ok());
+    let log = rusqlite::Connection::open(directory.path().join("activity.sqlite")).unwrap();
+    let result: (String, u32) = log
+        .query_row(
+            "SELECT connection_id,revision FROM operation WHERE action='document_browse'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(result, (owner.to_string(), 2));
+    let mut another = ProfileStore::open(&directory.path().join("profiles.sqlite")).unwrap();
+    fields.name = "Saved from a second desktop".into();
+    another
+        .save(Some((owner, 2)), fields.clone(), None)
+        .unwrap();
+    // Cached results must expire even if the window has not polled its context.
+    assert_eq!(
+        invoke(&main, "mongo_inspect", inspect).unwrap_err()["kind"],
+        "stale"
+    );
+    assert_eq!(
+        invoke(&main, "mongo_open", open).unwrap_err()["kind"],
+        "stale"
+    );
+    assert_eq!(
+        invoke(&main, "workbench_context", json!({})).unwrap(),
+        json!({"state":"profile_closed","changed":true})
+    );
+    assert!(invoke(&main, "profile_connect", args(&fields)).is_err());
+}
+
+#[test]
 fn launcher_requires_an_explicit_connection_and_one_supported_engine() {
     let selected = |args: &[&str], connected| {
         super::mongo_launcher(

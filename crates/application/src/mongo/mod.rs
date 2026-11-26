@@ -25,6 +25,10 @@ pub enum Error {
     FixtureHost,
     #[error("the MongoDB client could not open its configuration or trust settings")]
     Configuration,
+    #[error(
+        "MongoDB TLS verification failed for the selected hostname and certificate authorities"
+    )]
+    Tls,
     #[error("MongoDB pages must contain between 1 and 100 entries")]
     PageSize,
     #[error("this MongoDB cursor has ended; start a new read")]

@@ -5,14 +5,15 @@ import { CommandPalette, navigateTabs, type Command } from "./layout";
 import { ErrorState, MongoCollection, MongoIcon, MongoState } from "./mongo-collection";
 import { hasNext, useMongoRead } from "./mongo-read";
 import { signalReady, type Target } from "./native";
+import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import "./mongo-workbench.css";
 
 // Retain only the open tab name across a native reconnect in this WebView.
 // Data, filters, page tokens and selections always belong to the original session.
 let previousTab: { catalogKey: string; name: string } | null = null;
 
-export default function MongoWorkbench({ target, checkCurrent, sessionChanged = false }: {
-  target: Target; checkCurrent: () => void; sessionChanged?: boolean;
+export default function MongoWorkbench({ target, checkCurrent, sessionChanged = false, profiles }: {
+  target: Target; checkCurrent: () => void; sessionChanged?: boolean; profiles?: ExplorerProfiles;
 }) {
   const catalogKey = JSON.stringify([target.connectionId, target.connectionRevision, target.database]);
   const retainedName = sessionChanged && previousTab?.catalogKey === catalogKey ? previousTab.name : null;
@@ -23,6 +24,9 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   const [serverExpanded, setServerExpanded] = useState(true), [dbExpanded, setDbExpanded] = useState(true);
   const [palette, setPalette] = useState(false);
   const focusTab = useRef(false);
+  useLayoutEffect(() => {
+    if (!target.environmentLaunched && !document.querySelector("dialog[open]")) document.getElementById("mongo-catalog-title")?.focus();
+  }, [target.sessionId, target.environmentLaunched]);
   const catalog = useMongoRead(target.sessionId, "catalog");
   const { open, reset } = catalog;
   const data = catalog.page?.data.kind === "catalog" ? catalog.page.data : null;
@@ -82,6 +86,8 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     { label: "Show collections", run: showCatalog },
     { label: side ? "Hide side panel" : "Show side panel", run: toggleSide },
   ];
+  if (profiles?.available) commands.push({ label: "New connection", run: () => profiles.open(null) },
+    { label: "Open connection profile", run: () => profiles.open(target.connectionId) });
   if (hold) commands.push({ label: view === "collection" ? "Reopen collection" : "Reopen collections", run: reopen });
   else {
     commands.push({ label: "Refresh collection names", run: refreshCatalog });
@@ -110,8 +116,9 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
           aria-controls="mg-side" onClick={toggleSide}><Icon name="side" /></button></div></div>
     </header>
     <aside id="mg-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>
-      <SideHeading name="Explorer"><button className="icon-button" aria-label="Refresh collection names" title="Refresh collection names"
-        disabled={hold || catalog.busy} onClick={refreshCatalog}><Icon name="refresh" /></button></SideHeading>
+      <SideHeading name="Explorer"><div className="side-actions">{profiles && <NewConnection profiles={profiles}/>}
+        <button className="icon-button" aria-label="Refresh collection names" title="Refresh collection names"
+          disabled={hold || catalog.busy} onClick={refreshCatalog}><Icon name="refresh" /></button></div></SideHeading>
       <h2 className="side-section">Connections</h2>
       <ul className="catalog-tree"><li className="tree-connection">
         <button className="tree-line connection-line" aria-expanded={serverExpanded} onClick={() => setServerExpanded(x => !x)}>
@@ -127,6 +134,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
               aria-label={collection + " collection"} onClick={() => showCollection(collection)}><MongoIcon name="collection" /><span>{collection}</span></button></li>)}
           </ul></li></ul>
       </li></ul>
+      {profiles && <SavedProfiles profiles={profiles} activeId={target.connectionId} />}
     </aside>
     <main className="workspace-main">
       <div className="editor-tabs" role="tablist" aria-label="Open documents" onKeyDown={navigateTabs}>
@@ -141,8 +149,10 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
         <strong className="target-connection" title={target.connectionName}>{target.connectionName}</strong><Icon name="database" />
         <span className="target-database" title={target.database}>{target.database}</span><span className="mg-engine">MongoDB</span></div>
       <section className="mg-panel" id="catalog-view" role="tabpanel" aria-labelledby="tab-catalog" hidden={view !== "catalog"}>
-        <header className="mg-heading"><div><h1>Collections</h1><p>Collections visible to this account in {target.database}.</p></div>
-          <button className="mg-button" disabled={catalog.busy || hold} onClick={refreshCatalog}><Icon name="refresh" />Refresh</button></header>
+        <header className="mg-heading"><div><h1 id="mongo-catalog-title" tabIndex={-1}>Collections</h1><p>Collections visible to this account in {target.database}.</p></div>
+          <div className="mg-catalog-actions">{profiles?.available &&
+            <button className="mg-button" onClick={() => profiles.open(target.connectionId)}>Connection profile</button>}
+            <button className="mg-button" disabled={catalog.busy || hold} onClick={refreshCatalog}><Icon name="refresh" />Refresh</button></div></header>
         {hold ? <MongoState title="Catalog session changed" icon="session" body="Reopen collections to read from the start on the new session.">
           <button className="mg-button mg-primary" onClick={reopen}><Icon name="folder" />Reopen collections</button></MongoState>
           : catalog.error ? <ErrorState fault={catalog.error} catalog retry={refreshCatalog} />

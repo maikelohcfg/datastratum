@@ -36,8 +36,8 @@ use datastratum_core::{
     MongoField, MongoInspection, MongoPageEnd, MongoReadPage, MongoSlot,
 };
 use datastratum_core::{
-    ProfileCheck, ProfileCheckStatus, ProfileDraft, ProfileEnvironment, ProfileFields,
-    ProfileStorage, ProfileSummary, SshSettings,
+    MongoProfileSettings, ProfileCaIdentity, ProfileCheck, ProfileCheckStatus, ProfileDraft,
+    ProfileEngine, ProfileEnvironment, ProfileFields, ProfileStorage, ProfileSummary, SshSettings,
 };
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
@@ -74,6 +74,9 @@ fn main() -> io::Result<()> {
         WorkbenchTarget::decl(&config),
         WorkbenchContext::decl(&config),
         ProfileEnvironment::decl(&config),
+        ProfileEngine::decl(&config),
+        ProfileCaIdentity::decl(&config),
+        MongoProfileSettings::decl(&config),
         ProfileStorage::decl(&config),
         SshSettings::decl(&config),
         ProfileFields::decl(&config),

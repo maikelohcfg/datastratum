@@ -54,7 +54,7 @@ static NSTextField *Label(NSString *text) {
     self.descriptionText = Label(@"");
     [stack addArrangedSubview:self.descriptionText];
     NSTextField *summary = Label(target);
-    summary.accessibilityLabel = [@"PostgreSQL target. " stringByAppendingString:target];
+    summary.accessibilityLabel = target;
     [stack addArrangedSubview:summary];
     [summary.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
     self.entry = [self column];
@@ -103,7 +103,7 @@ static NSTextField *Label(NSString *text) {
     self.heading.stringValue = self.confirming ? @"Replace this credential?" : rotate ? @"Replace saved credential" :
         self.replacing ? @"Use a session credential" : self.saved ? @"Save database credential" : @"Enter database credential";
     self.descriptionText.stringValue = self.confirming ? @"Confirm the database account and storage destination." :
-        @"Enter the PostgreSQL password for the target below.";
+        @"Enter the database password for the target below.";
     self.entry.hidden = self.confirming;
     self.confirmation.hidden = !self.confirming;
     self.back.hidden = !self.confirming;

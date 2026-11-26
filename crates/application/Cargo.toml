@@ -7,13 +7,15 @@ license.workspace = true
 
 [features]
 fixtures = ["datastratum-postgres/fixtures"]
-mongo = ["dep:datastratum-mongodb", "dep:mongodb", "dep:libc"]
+mongo = ["dep:datastratum-mongodb", "dep:mongodb", "dep:libc", "dep:rustls", "dep:tempfile"]
 
 [dependencies]
 datastratum-activity = { path = "../activity" }
 datastratum-core.workspace = true
 datastratum-mongodb = { path = "../mongodb", optional = true }
 mongodb = { version = "3.10.2", optional = true }
+rustls = { version = "0.23", default-features = false, optional = true }
+tempfile = { version = "3", optional = true }
 datastratum-postgres = { path = "../postgres" }
 datastratum-results = { path = "../results" }
 datastratum-sql-text = { path = "../sql-text" }

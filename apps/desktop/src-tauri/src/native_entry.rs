@@ -74,14 +74,30 @@ impl Prompt {
                 )
             },
         );
-        Self {
-            target: format!(
-                "{} · {environment}\nDatabase role    {}\nDatabase    {}\nHost and port    {}\nRoute    {route}",
+        let target = if let Some(mongo) = &fields.mongo {
+            let trust = mongo.ca.as_ref().map_or_else(
+                || "Default trusted roots".into(),
+                |ca| format!("{}\nSHA-256    {}", literal(&ca.name), literal(&ca.sha256)),
+            );
+            format!(
+                "MongoDB · {} · {environment}\nDatabase user    {}\nDatabase    {}\nAuthentication database    {}\nHost and port    {}\nRoute    {route}\nCertificate authority    {trust}",
+                literal(&fields.name),
+                literal(&fields.username),
+                literal(&fields.database),
+                literal(fields.authentication_database()),
+                endpoint(&fields.host, fields.port)
+            )
+        } else {
+            format!(
+                "PostgreSQL · {} · {environment}\nDatabase role    {}\nDatabase    {}\nHost and port    {}\nRoute    {route}",
                 literal(&fields.name),
                 literal(&fields.username),
                 literal(&fields.database),
                 endpoint(&fields.host, fields.port)
-            ),
+            )
+        };
+        Self {
+            target,
             context,
             initial_session: context.native_available && fields.storage == ProfileStorage::Session,
         }

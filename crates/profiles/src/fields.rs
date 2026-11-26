@@ -85,13 +85,31 @@ pub fn validate(fields: &ProfileFields) -> Result<(), Error> {
     if fields.port == 0 {
         return Err(Error::InvalidField("database port"));
     }
-    for (label, value) in [
-        ("database name", &fields.database),
-        ("database user", &fields.username),
-    ] {
-        if value.len() > 63 || !plain(value) {
-            return Err(Error::InvalidField(label));
+    let username_max = if let Some(mongo) = &fields.mongo {
+        if fields.ssh.is_some() {
+            return Err(Error::InvalidField("MongoDB transport"));
         }
+        for name in std::iter::once(&fields.database).chain(mongo.auth_database.as_ref()) {
+            if name.len() > 63 || !plain(name) || name.contains(['/', '\\', '.', ' ', '"', '$']) {
+                return Err(Error::InvalidField("MongoDB database name"));
+            }
+        }
+        if mongo
+            .ca
+            .as_ref()
+            .is_some_and(|ca| !crate::ca::valid_identity(ca))
+        {
+            return Err(Error::InvalidCa);
+        }
+        256
+    } else {
+        if fields.database.len() > 63 || !plain(&fields.database) {
+            return Err(Error::InvalidField("database name"));
+        }
+        63
+    };
+    if fields.username.len() > username_max || !plain(&fields.username) {
+        return Err(Error::InvalidField("database user"));
     }
     if let Some(ssh) = &fields.ssh {
         if canonical_host(&ssh.host).is_none() {
@@ -124,7 +142,16 @@ fn same_route(a: Option<&SshSettings>, b: Option<&SshSettings>) -> bool {
 /// The environment and display name are labels. Database destination, login,
 /// route and storage mode determine whether a credential can be carried over.
 pub fn same_credential_target(a: &ProfileFields, b: &ProfileFields) -> bool {
-    a.port == b.port
+    let same_engine_target = match (&a.mongo, &b.mongo) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            a.authentication_database() == b.authentication_database()
+                && left.ca.as_ref().map(|ca| &ca.sha256) == right.ca.as_ref().map(|ca| &ca.sha256)
+        }
+        _ => false,
+    };
+    same_engine_target
+        && a.port == b.port
         && a.database == b.database
         && a.username == b.username
         && a.storage == b.storage

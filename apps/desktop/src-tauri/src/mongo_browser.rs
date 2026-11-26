@@ -1,3 +1,4 @@
+use crate::profiles::Profiles;
 use datastratum_activity::{Actor, Journal};
 use datastratum_application::{
     Activity,
@@ -9,6 +10,7 @@ use datastratum_core::{
     MongoDesktopPage, MongoEqualityFilter, MongoErrorKind, MongoInspection, MongoPageEnd,
     MongoReadPage, MongoSlot, WorkbenchContext, WorkbenchTarget,
 };
+use datastratum_core::{ProfileEnvironment, ProfileFields};
 use datastratum_mongodb::{Error as DriverError, inspector};
 use std::{
     path::PathBuf,
@@ -212,6 +214,71 @@ struct Slot {
 }
 
 impl Slot {
+    async fn begin(
+        &mut self,
+        connection: &Connected,
+        session_id: &str,
+        generation: u32,
+        request: Request,
+    ) -> Result<MongoDesktopPage, MongoDesktopError> {
+        connection.ensure_open()?;
+        if generation == 0 || generation < self.generation {
+            return Err(stale());
+        }
+        if generation == self.generation {
+            let active = self
+                .active
+                .as_ref()
+                .filter(|read| read.request == request && read.previous.is_none())
+                .ok_or_else(stale)?;
+            return active
+                .page
+                .as_ref()
+                .map(|page| page.receipt.clone())
+                .ok_or_else(stale);
+        }
+        self.generation = generation;
+        self.retire().await?;
+        let reader = connection
+            .client
+            .lock()
+            .await
+            .as_ref()
+            .ok_or_else(stale)?
+            .browse(request.browse(), connection.activity.clone())
+            .await
+            .map_err(read_error)?;
+        self.active = Some(OpenRead {
+            request,
+            reader,
+            page: None,
+            previous: None,
+        });
+        self.advance(session_id).await
+    }
+
+    async fn next(
+        &mut self,
+        connection: &Connected,
+        session_id: &str,
+        generation: u32,
+        page_id: &str,
+    ) -> Result<MongoDesktopPage, MongoDesktopError> {
+        connection.ensure_open()?;
+        if generation != self.generation {
+            return Err(stale());
+        }
+        let active = self.active.as_ref().ok_or_else(stale)?;
+        let page = active.page.as_ref().ok_or_else(stale)?;
+        if active.previous.as_deref() == Some(page_id) {
+            return Ok(page.receipt.clone());
+        }
+        if page.receipt.page_id != page_id || !page.has_more() {
+            return Err(stale());
+        }
+        self.advance(session_id).await
+    }
+
     async fn retire(&mut self) -> Result<(), MongoDesktopError> {
         if let Some(read) = self.active.take() {
             read.reader.close().await.map_err(read_error)?;
@@ -247,26 +314,35 @@ struct Connected {
     catalog: Mutex<Slot>,
     collection: Mutex<Slot>,
     closed: AtomicBool,
+    profile: Option<(Profiles, (Uuid, u32))>,
+}
+
+async fn journal(directory: PathBuf) -> Result<Activity, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut create = std::fs::DirBuilder::new();
+        create.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            create.mode(0o700);
+        }
+        create
+            .create(&directory)
+            .map_err(|_| "Could not open private desktop state.")?;
+        Journal::open(&directory.join("activity.sqlite"))
+            .map(Activity::new)
+            .map_err(|_| "Could not open the desktop activity journal.".to_owned())
+    })
+    .await
+    .map_err(|_| "The MongoDB journal worker stopped.")?
 }
 
 impl Connected {
     async fn start(mode: ConnectionMode, directory: PathBuf) -> Result<Self, String> {
-        let (client, activity) = tokio::task::spawn_blocking(move || {
-            let mut create = std::fs::DirBuilder::new();
-            create.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                create.mode(0o700);
-            }
-            create
-                .create(&directory)
-                .map_err(|_| "Could not open private desktop state.")?;
-            let journal = Journal::open(&directory.join("activity.sqlite"))
-                .map_err(|_| "Could not open the desktop activity journal.")?;
-            let native = mongo::connection_from_environment(mode, Uuid::new_v4())
-                .map_err(|cause| cause.to_string())?;
-            Ok::<_, String>((native, Activity::new(journal)))
+        let activity = journal(directory).await?;
+        let client = tokio::task::spawn_blocking(move || {
+            mongo::connection_from_environment(mode, Uuid::new_v4())
+                .map_err(|cause| cause.to_string())
         })
         .await
         .map_err(|_| "The MongoDB connection worker stopped.")??;
@@ -281,28 +357,61 @@ impl Connected {
         let environment = std::env::var("DATASTRATUM_ENVIRONMENT")
             .ok()
             .filter(|v| matches!(v.as_str(), "Development" | "Staging" | "Production"));
+        Ok(Self::new(
+            client,
+            activity,
+            name.unwrap_or(database),
+            environment.unwrap_or_else(|| "Unclassified".into()),
+            None,
+        ))
+    }
+
+    fn new(
+        client: MongoConnection,
+        activity: Activity,
+        name: String,
+        environment: String,
+        profile: Option<(Profiles, (Uuid, u32))>,
+    ) -> Self {
         let target = WorkbenchTarget {
             connection_id: client.identity().to_string(),
-            connection_revision: 1,
-            environment_launched: true,
+            connection_revision: profile.as_ref().map_or(1, |(_, owner)| owner.1),
+            environment_launched: profile.is_none(),
             session_id: Uuid::new_v4().to_string(),
-            connection_name: name.unwrap_or_else(|| database.clone()),
-            environment: environment.unwrap_or_else(|| "Unclassified".into()),
-            database,
+            connection_name: name,
+            environment,
+            database: client.database_name().to_owned(),
             schema: String::new(),
             host: client.host().to_owned(),
             port: client.port(),
             engine: "MongoDB".into(),
             transaction: "Idle".into(),
         };
-        Ok(Self {
+        Self {
             target,
             client: Mutex::new(Some(client)),
             activity,
             catalog: Mutex::default(),
             collection: Mutex::default(),
             closed: AtomicBool::new(false),
-        })
+            profile,
+        }
+    }
+
+    async fn close(&self) -> Result<(), String> {
+        self.closed.store(true, Ordering::Release);
+        let mut clean = true;
+        for slot in [&self.catalog, &self.collection] {
+            clean &= slot.lock().await.retire().await.is_ok();
+        }
+        if let Some(client) = self.client.lock().await.take() {
+            client.close().await.map_err(|e| e.to_string())?;
+        }
+        if clean {
+            Ok(())
+        } else {
+            Err("The activity journal could not close a MongoDB browsing session.".into())
+        }
     }
 
     fn slot(&self, slot: MongoSlot) -> &Mutex<Slot> {
@@ -325,12 +434,16 @@ enum Status {
     Pending,
     Connected(Arc<Connected>),
     Failed(String),
+    Disconnected,
+    ProfileChanged,
     ShutDown,
 }
 
 pub struct MongoBrowser {
     launch: Option<(ConnectionMode, PathBuf)>,
     state: Mutex<Status>,
+    /// Serialize a window's engine selection with a lazy launcher connection or retry.
+    pub route: Mutex<()>,
 }
 
 impl MongoBrowser {
@@ -338,45 +451,176 @@ impl MongoBrowser {
         Self {
             launch,
             state: Mutex::new(Status::Pending),
+            route: Mutex::new(()),
         }
     }
 
-    pub fn enabled(&self) -> bool {
-        self.launch.is_some()
-    }
-
-    pub async fn context(&self, retry: bool) -> Result<WorkbenchContext, String> {
-        let Some((mode, directory)) = &self.launch else {
-            return Ok(WorkbenchContext::Disconnected);
-        };
+    pub async fn context(&self, retry: bool) -> Result<Option<WorkbenchContext>, String> {
         let mut state = self.state.lock().await;
         let connected = match &*state {
             Status::Connected(current) => current.clone(),
             Status::Failed(message) if !retry => return Err(message.clone()),
-            Status::ShutDown => return Ok(WorkbenchContext::Disconnected),
-            _ => match Connected::start(*mode, directory.clone()).await {
-                Ok(new) => {
-                    let connected = Arc::new(new);
-                    *state = Status::Connected(connected.clone());
-                    connected
+            Status::ProfileChanged => {
+                return Ok(Some(WorkbenchContext::ProfileClosed { changed: true }));
+            }
+            Status::Disconnected | Status::ShutDown => return Ok(None),
+            _ => {
+                let Some((mode, directory)) = &self.launch else {
+                    return Ok(None);
+                };
+                match Connected::start(*mode, directory.clone()).await {
+                    Ok(new) => {
+                        let connected = Arc::new(new);
+                        *state = Status::Connected(connected.clone());
+                        connected
+                    }
+                    Err(message) => {
+                        *state = Status::Failed(message.clone());
+                        return Err(message);
+                    }
                 }
-                Err(message) => {
-                    *state = Status::Failed(message.clone());
-                    return Err(message);
-                }
-            },
+            }
         };
-        Ok(WorkbenchContext::Connected {
+        drop(state);
+        if let Err(fault) = self.validate(&connected).await {
+            if fault.kind != MongoErrorKind::Stale {
+                return Err(fault.message);
+            }
+            return Ok(
+                if matches!(*self.state.lock().await, Status::ProfileChanged) {
+                    Some(WorkbenchContext::ProfileClosed { changed: true })
+                } else {
+                    None
+                },
+            );
+        }
+        Ok(Some(WorkbenchContext::Connected {
             target: Box::new(connected.target.clone()),
-        })
+        }))
+    }
+
+    async fn validate(&self, connection: &Arc<Connected>) -> Result<(), MongoDesktopError> {
+        connection.ensure_open()?;
+        if let Some((profiles, owner)) = &connection.profile {
+            let owner = *owner;
+            let current = profiles
+                .run(move |r| r.current_revision(owner))
+                .await
+                .map_err(|_| {
+                    error(
+                        MongoErrorKind::Read,
+                        "The saved MongoDB profile revision could not be verified.",
+                    )
+                })?;
+            if !current {
+                let mut state = self.state.lock().await;
+                if matches!(&*state, Status::Connected(open) if Arc::ptr_eq(open, connection)) {
+                    *state = Status::ProfileChanged;
+                    connection.closed.store(true, Ordering::Release);
+                    drop(state);
+                    connection
+                        .close()
+                        .await
+                        .map_err(|e| error(MongoErrorKind::Read, e))?;
+                }
+                return Err(stale());
+            }
+        }
+        connection.ensure_open()
     }
 
     async fn connection(&self, session_id: &str) -> Result<Arc<Connected>, MongoDesktopError> {
-        match &*self.state.lock().await {
+        let current = match &*self.state.lock().await {
             Status::Connected(current) if current.target.session_id == session_id => {
-                Ok(current.clone())
+                current.clone()
             }
-            _ => Err(stale()),
+            _ => return Err(stale()),
+        };
+        self.validate(&current).await?;
+        Ok(current)
+    }
+
+    pub async fn has_active(&self, profile: Option<Uuid>) -> bool {
+        let connection = match &*self.state.lock().await {
+            Status::Connected(current) => current.clone(),
+            Status::Pending => return self.launch.is_some() && profile.is_none(),
+            _ => return false,
+        };
+        if self
+            .validate(&connection)
+            .await
+            .is_err_and(|fault| fault.kind == MongoErrorKind::Stale)
+        {
+            return false;
+        }
+        profile.is_none_or(|id| connection.target.connection_id == id.to_string())
+    }
+
+    pub async fn connect_saved(
+        &self,
+        client: MongoConnection,
+        owner: (Uuid, u32),
+        fields: ProfileFields,
+        profiles: Profiles,
+    ) -> Result<WorkbenchContext, String> {
+        let mut state = self.state.lock().await;
+        if matches!(*state, Status::Connected(_) | Status::ShutDown)
+            || (matches!(*state, Status::Pending) && self.launch.is_some())
+        {
+            let _ = client.close().await;
+            return Err("Disconnect the active database session first.".into());
+        }
+        let environment = match fields.environment {
+            ProfileEnvironment::Development => "Development",
+            ProfileEnvironment::Staging => "Staging",
+            ProfileEnvironment::Production => "Production",
+        };
+        let activity = match journal(profiles.directory()).await {
+            Ok(activity) => activity,
+            Err(fault) => {
+                let _ = client.close().await;
+                return Err(fault);
+            }
+        };
+        if let Err(fault) = profiles.run(move |r| r.check_revision(owner)).await {
+            let _ = client.close().await;
+            return Err(fault);
+        }
+        let connected = Connected::new(
+            client,
+            activity,
+            fields.name,
+            environment.into(),
+            Some((profiles, owner)),
+        );
+        let context = WorkbenchContext::Connected {
+            target: Box::new(connected.target.clone()),
+        };
+        *state = Status::Connected(Arc::new(connected));
+        Ok(context)
+    }
+
+    pub async fn disconnect(&self, profile: Uuid, session: Uuid) -> Result<(), String> {
+        let mut state = self.state.lock().await;
+        let Status::Connected(current) = &*state else {
+            return Err("This session is no longer active.".into());
+        };
+        if current.target.connection_id != profile.to_string()
+            || current.target.session_id != session.to_string()
+        {
+            return Err("This session is no longer active.".into());
+        }
+        let current = current.clone();
+        current.closed.store(true, Ordering::Release);
+        *state = Status::Disconnected;
+        drop(state);
+        current.close().await
+    }
+
+    pub async fn selected_postgres(&self) {
+        let mut state = self.state.lock().await;
+        if !matches!(*state, Status::Connected(_) | Status::ShutDown) {
+            *state = Status::Disconnected;
         }
     }
 
@@ -391,43 +635,14 @@ impl MongoBrowser {
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
         let connection = self.connection(session_id).await?;
         let request = Request::new(slot, collection, filter, limit)?;
-        let mut slot = connection.slot(slot).lock().await;
-        connection.ensure_open()?;
-        if generation == 0 || generation < slot.generation {
-            return Err(stale());
-        }
-        if generation == slot.generation {
-            let active = slot
-                .active
-                .as_ref()
-                .filter(|read| read.request == request && read.previous.is_none())
-                .ok_or_else(stale)?;
-            return active
-                .page
-                .as_ref()
-                .map(|page| page.receipt.clone())
-                .ok_or_else(stale);
-        }
-        slot.generation = generation;
-        slot.retire().await?;
-        let reader = connection
-            .client
+        let outcome = connection
+            .slot(slot)
             .lock()
             .await
-            .as_ref()
-            .ok_or_else(stale)?
-            .browse(request.browse(), connection.activity.clone())
-            .await
-            .map_err(read_error)?;
-        slot.active = Some(OpenRead {
-            request,
-            reader,
-            page: None,
-            previous: None,
-        });
-        let receipt = slot.advance(session_id).await?;
-        connection.ensure_open()?;
-        Ok(receipt)
+            .begin(&connection, session_id, generation, request)
+            .await;
+        self.validate(&connection).await?;
+        outcome
     }
 
     pub(crate) async fn next(
@@ -438,22 +653,14 @@ impl MongoBrowser {
         page_id: &str,
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
         let connection = self.connection(session_id).await?;
-        let mut slot = connection.slot(slot).lock().await;
-        connection.ensure_open()?;
-        if generation != slot.generation {
-            return Err(stale());
-        }
-        let active = slot.active.as_ref().ok_or_else(stale)?;
-        let page = active.page.as_ref().ok_or_else(stale)?;
-        if active.previous.as_deref() == Some(page_id) {
-            return Ok(page.receipt.clone());
-        }
-        if page.receipt.page_id != page_id || !page.has_more() {
-            return Err(stale());
-        }
-        let receipt = slot.advance(session_id).await?;
-        connection.ensure_open()?;
-        Ok(receipt)
+        let outcome = connection
+            .slot(slot)
+            .lock()
+            .await
+            .next(&connection, session_id, generation, page_id)
+            .await;
+        self.validate(&connection).await?;
+        outcome
     }
 
     pub(crate) async fn close(
@@ -498,14 +705,17 @@ impl MongoBrowser {
         let document = page.documents.get(usize::from(index)).ok_or_else(stale)?;
         let (field_count, fields) =
             inspector::fields(document, field_offset).map_err(driver_error)?;
-        Ok(MongoInspection {
+        let inspection = MongoInspection {
             page_id: page_id.to_owned(),
             index,
             canonical_extended_json: document.canonical_extended_json.clone(),
             fields,
             field_count,
             field_offset,
-        })
+        };
+        drop(slot);
+        self.validate(&connection).await?;
+        Ok(inspection)
     }
 
     pub async fn confirms_rendered_object(&self, session_id: &str, collection: &str) -> bool {
@@ -530,15 +740,8 @@ impl MongoBrowser {
             current.closed.store(true, Ordering::Release);
             current
         };
-        for slot in [&connection.catalog, &connection.collection] {
-            if slot.lock().await.retire().await.is_err() {
-                eprintln!("The activity journal could not close a MongoDB browsing session.");
-            }
-        }
-        if let Some(client) = connection.client.lock().await.take()
-            && client.close().await.is_err()
-        {
-            eprintln!("The MongoDB client did not finish closing.");
+        if let Err(message) = connection.close().await {
+            eprintln!("{message}");
         }
     }
 }

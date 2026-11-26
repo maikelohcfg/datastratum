@@ -88,7 +88,7 @@ fn dialog_template() -> Vec<u32> {
     t.word(9);
     t.string("Segoe UI");
     t.control(STATIC, HEADING, [12, 10, 284, 13], "", 0);
-    t.control(STATIC, 111, [12, 28, 284, 11], "PostgreSQL target", 0);
+    t.control(STATIC, 111, [12, 28, 284, 11], "Database target", 0);
     // A read-only scrolling control preserves the complete host, port and route
     // for long or IPv6 targets; its native value remains accessible to Narrator.
     t.control(

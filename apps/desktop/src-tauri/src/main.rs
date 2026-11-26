@@ -9,6 +9,8 @@ mod history_commands;
 mod mongo_browser;
 #[cfg(test)]
 mod mongo_ipc_tests;
+#[cfg(test)]
+mod mongo_profile_race_tests;
 mod native_entry;
 mod profile_commands;
 #[cfg(test)]
@@ -54,10 +56,9 @@ async fn shell_ready(
     let object = first_object.as_deref().unwrap_or_default();
     let ready = if !mode.connected_smoke {
         true
-    } else if mongo.enabled() {
-        mongo.confirms_rendered_object(session, object).await
     } else {
-        workbench.confirms_rendered_object(session, object).await
+        mongo.confirms_rendered_object(session, object).await
+            || workbench.confirms_rendered_object(session, object).await
     };
     if ready {
         app.exit(SMOKE_READY_EXIT_CODE);
@@ -71,11 +72,13 @@ async fn workbench_context(
     mongo: tauri::State<'_, MongoBrowser>,
     retry: Option<bool>,
 ) -> Result<WorkbenchContext, serde_json::Value> {
-    if mongo.enabled() {
-        return mongo
-            .context(retry.unwrap_or(false))
-            .await
-            .map_err(|message| serde_json::json!({ "engine": "mongodb", "message": message }));
+    let _route = mongo.route.lock().await;
+    if let Some(context) = mongo
+        .context(retry.unwrap_or(false))
+        .await
+        .map_err(|message| serde_json::json!({ "engine": "mongodb", "message": message }))?
+    {
+        return Ok(context);
     }
     workbench
         .context(retry.unwrap_or(false))
@@ -274,6 +277,7 @@ fn main() {
             profile_commands::profile_save,
             profile_commands::profile_discard,
             profile_commands::profile_test,
+            profile_commands::profile_select_ca,
             profile_commands::profile_pin,
             profile_commands::profile_connect,
             profile_commands::profile_disconnect,

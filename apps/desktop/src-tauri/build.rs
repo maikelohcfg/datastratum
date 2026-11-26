@@ -103,6 +103,7 @@ fn main() {
         "profile_save",
         "profile_discard",
         "profile_test",
+        "profile_select_ca",
         "profile_pin",
         "profile_connect",
         "profile_disconnect",

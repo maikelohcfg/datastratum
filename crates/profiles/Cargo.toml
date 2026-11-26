@@ -4,14 +4,19 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Local PostgreSQL connection profiles and pinned bastion public keys"
+description = "Local connection profiles, certificate authorities and pinned bastion public keys"
 
 [dependencies]
 base64 = "0.22"
 datastratum-core.workspace = true
 datastratum-credentials = { path = "../credentials" }
 rusqlite = { version = "0.41", features = ["bundled"] }
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false }
 sha2 = "0.10"
 tempfile = "3"
 thiserror.workspace = true
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

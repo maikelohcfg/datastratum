@@ -1,0 +1,40 @@
+import type { ProfileFields } from "../../../packages/contracts/src/index";
+import { Icon } from "./icons";
+
+export function MongoCredentialCard({ attached, previous, pending, session, locked, open }: {
+  attached: boolean; previous: boolean; pending: boolean; session: boolean; locked: boolean; open: () => void;
+}) {
+  const store = /Mac/i.test(navigator.platform) ? "macOS Keychain"
+    : /Win/i.test(navigator.platform) ? "Windows Credential Manager" : "Linux Secret Service";
+  const title = attached ? (pending ? "Credential ready for this draft" : session ? "Session credential attached" : "Device credential attached")
+    : previous ? "Entry needed for this target" : "No credential attached";
+  const detail = !attached ? (previous ? "The saved credential belongs to the earlier target." : "Enter the database password in the native window.")
+    : session ? "Available in native memory for this app session." : pending ? `Held in native memory. Saves to ${store} with this profile.` : `Stored in ${store} for this target.`;
+  return <div className="credential-card"><span className="credential-icon"><Icon name="key" /></span>
+    <div><strong>{title}</strong><p className="caption">{detail}</p></div>
+    <button id="mongo-native-entry" className="btn small" aria-haspopup="dialog" disabled={locked} onClick={open}>
+      <Icon name="external" />Open native entry</button>
+  </div>;
+}
+
+export function MongoTransportPanel({ fields, locked, pick, reset }: {
+  fields: ProfileFields; locked: boolean; pick: () => void; reset: () => void;
+}) {
+  const ca = fields.mongo?.ca;
+  return <>
+    <div className="section-title"><h2>Direct connection</h2></div>
+    <div className="trust-box"><span className="credential-icon"><Icon name="shield" /></span>
+      <div><strong>Verified TLS</strong><p>The driver verifies the certificate chain and the database hostname before authentication.</p></div></div>
+    <div className="field-readonly mongo-host"><span>Certificate hostname</span>
+      <div className="static-value mono"><bdi>{fields.host || "Enter a database host"}</bdi></div></div>
+    <div className="section-title ruled"><h2>Certificate authority</h2></div>
+    <div className="trust-box ca-box"><span className="credential-icon"><Icon name="file" /></span>
+      <div><strong><bdi>{ca?.name || "Default trusted roots"}</bdi></strong>
+        <p>{ca ? "Private certificate authority selected by the desktop." : "Choose a private CA when your server uses one."}</p></div>
+      <button id="pick-ca" className="btn small" aria-haspopup="dialog" disabled={locked} onClick={pick}>Choose CA file…</button></div>
+    {ca && <>
+      <details className="ca-details"><summary>Certificate authority details</summary><dl>
+        <dt>SHA-256 of selected contents</dt><dd><code>{ca.sha256}</code></dd></dl></details>
+      <button className="text-button" disabled={locked} onClick={reset}>Use default trusted roots</button></>}
+  </>;
+}

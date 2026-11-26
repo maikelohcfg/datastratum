@@ -1,4 +1,4 @@
-use crate::{Error, ProfileStore, SavedProfile};
+use crate::{Error, ProfileStore, SavedProfile, SelectedCa};
 use datastratum_core::ProfileFields;
 use datastratum_credentials::CredentialRef;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -65,7 +65,7 @@ impl ProfileStore {
         let reference = format!("native:{}", Uuid::new_v4());
         let inserted = tx.execute(
             "INSERT INTO reserved_native(reference) SELECT ?1
-            WHERE NOT EXISTS(SELECT 1 FROM profile WHERE native_ref=?1 UNION ALL
+            WHERE NOT EXISTS(SELECT 1 FROM connection_profile WHERE native_ref=?1 UNION ALL
                              SELECT 1 FROM retired_native WHERE reference=?1)",
             [&reference],
         )?;
@@ -87,10 +87,26 @@ impl ProfileStore {
         fields: ProfileFields,
         reservation: &NativeReservation,
     ) -> Result<SavedProfile, Error> {
+        self.save_reserved_with_ca(expected, fields, reservation, None)
+    }
+
+    pub fn save_reserved_with_ca(
+        &mut self,
+        expected: Option<(Uuid, u32)>,
+        fields: ProfileFields,
+        reservation: &NativeReservation,
+        selected: Option<&SelectedCa>,
+    ) -> Result<SavedProfile, Error> {
         if reservation.database != self.path {
             return Err(Error::CredentialTarget);
         }
-        self.save_inner(expected, fields, Some(reservation.reference), true)
+        self.save_inner(
+            expected,
+            fields,
+            Some(reservation.reference),
+            true,
+            selected,
+        )
     }
 
     /// Use only if the vault was never called or definitively did not write

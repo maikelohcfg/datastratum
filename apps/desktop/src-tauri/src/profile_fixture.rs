@@ -26,6 +26,7 @@ pub(crate) fn fields(ssh: bool) -> ProfileFields {
         database: "postgres".into(),
         username: "ds_shell_reader".into(),
         storage: ProfileStorage::Session,
+        mongo: None,
         ssh: ssh.then(|| SshSettings {
             host: "127.0.0.1".into(),
             port: env::var("DS_PROFILE_SSH_PORT").unwrap().parse().unwrap(),
@@ -251,6 +252,7 @@ async fn replacement_bastion_blocks_saved_profile() {
         .unwrap();
     assert!(pinned.is_some());
     let material = Material {
+        mongo_ca: None,
         fields,
         pinned,
         secret: None,

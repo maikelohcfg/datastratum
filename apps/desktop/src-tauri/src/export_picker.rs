@@ -4,7 +4,12 @@ use tokio::sync::oneshot;
 
 type Choice = Result<Option<PathBuf>, String>;
 type Reply = oneshot::Sender<Choice>;
-const UNAVAILABLE: &str = "The system Save As dialog could not be opened.";
+const UNAVAILABLE: &str = "The system file dialog could not be opened.";
+
+enum Purpose {
+    Export(String, ExportFormat),
+    Certificate,
+}
 
 pub fn filename(suggestion: Option<&str>, table: &str, format: ExportFormat) -> String {
     let supplied = suggestion
@@ -36,16 +41,24 @@ pub fn filename(suggestion: Option<&str>, table: &str, format: ExportFormat) -> 
 }
 
 pub async fn choose(window: tauri::WebviewWindow, name: String, format: ExportFormat) -> Choice {
+    choose_for(window, Purpose::Export(name, format)).await
+}
+
+pub async fn choose_ca(window: tauri::WebviewWindow) -> Choice {
+    choose_for(window, Purpose::Certificate).await
+}
+
+async fn choose_for(window: tauri::WebviewWindow, purpose: Purpose) -> Choice {
     let parent = window.clone();
     let (reply, result) = oneshot::channel();
     window
-        .run_on_main_thread(move || show(parent, name, format, reply))
+        .run_on_main_thread(move || show(parent, purpose, reply))
         .map_err(|_| UNAVAILABLE)?;
     result.await.map_err(|_| UNAVAILABLE)?
 }
 
 #[cfg(target_os = "macos")]
-fn show(parent: tauri::WebviewWindow, name: String, format: ExportFormat, reply: Reply) {
+fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     use std::ffi::{CStr, CString, c_char, c_void};
     use std::os::unix::ffi::OsStrExt;
     unsafe extern "C" {
@@ -53,6 +66,11 @@ fn show(parent: tauri::WebviewWindow, name: String, format: ExportFormat, reply:
             owner: *mut c_void,
             name: *const c_char,
             extension: *const c_char,
+            ctx: *mut c_void,
+            callback: unsafe extern "C" fn(*mut c_void, *const c_char),
+        ) -> bool;
+        fn ds_profile_certificate(
+            owner: *mut c_void,
             ctx: *mut c_void,
             callback: unsafe extern "C" fn(*mut c_void, *const c_char),
         ) -> bool;
@@ -66,41 +84,54 @@ fn show(parent: tauri::WebviewWindow, name: String, format: ExportFormat, reply:
         });
         let _ = reply.send(Ok(choice));
     }
-    let (Ok(owner), Ok(name), Ok(ext)) = (
-        parent.ns_window(),
-        CString::new(name),
-        CString::new(format.extension()),
-    ) else {
+    let Ok(owner) = parent.ns_window() else {
         let _ = reply.send(Err(UNAVAILABLE.into()));
         return;
     };
     let ctx = Box::into_raw(Box::new(reply)).cast();
-    if !unsafe { ds_export_save(owner, name.as_ptr(), ext.as_ptr(), ctx, finish) } {
+    let opened = match purpose {
+        Purpose::Certificate => unsafe { ds_profile_certificate(owner, ctx, finish) },
+        Purpose::Export(name, format) => {
+            match (CString::new(name), CString::new(format.extension())) {
+                (Ok(name), Ok(ext)) => unsafe {
+                    ds_export_save(owner, name.as_ptr(), ext.as_ptr(), ctx, finish)
+                },
+                _ => false,
+            }
+        }
+    };
+    if !opened {
         let _ = unsafe { Box::from_raw(ctx.cast::<Reply>()) }.send(Err(UNAVAILABLE.into()));
     }
 }
 
 #[cfg(target_os = "linux")]
-fn show(parent: tauri::WebviewWindow, name: String, format: ExportFormat, reply: Reply) {
+fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     use gtk::{FileChooserAction, FileChooserNative, FileFilter, ResponseType, prelude::*};
     let Ok(window) = parent.gtk_window() else {
         let _ = reply.send(Err(UNAVAILABLE.into()));
         return;
     };
+    let (title, action, accept) = match &purpose {
+        Purpose::Certificate => ("Choose CA certificate", FileChooserAction::Open, "Open"),
+        Purpose::Export(..) => ("Export table", FileChooserAction::Save, "Save"),
+    };
     let dialog = FileChooserNative::new(
-        Some("Export table"),
+        Some(title),
         Some(&window),
-        FileChooserAction::Save,
-        Some("Save"),
+        action,
+        Some(accept),
         Some("Cancel"),
     );
-    dialog.set_do_overwrite_confirmation(true);
     dialog.set_local_only(true);
-    dialog.set_current_name(&name);
-    let filter = FileFilter::new();
-    filter.set_name(Some(&format.extension().to_uppercase()));
-    filter.add_pattern(&format!("*.{}", format.extension()));
-    dialog.add_filter(filter);
+    if let Purpose::Export(name, format) = purpose {
+        dialog.set_do_overwrite_confirmation(true);
+        dialog.set_current_name(&name);
+        let filter = FileFilter::new();
+        filter.set_name(Some(&format.extension().to_uppercase()));
+        filter.add_pattern(&format!("*.{}", format.extension()));
+        dialog.add_filter(filter);
+    }
     // The GTK nested event loop continues to dispatch events on the main thread.
     let choice = if dialog.run() == ResponseType::Accept {
         dialog
@@ -114,17 +145,35 @@ fn show(parent: tauri::WebviewWindow, name: String, format: ExportFormat, reply:
 }
 
 #[cfg(windows)]
-fn show(parent: tauri::WebviewWindow, name: String, format: ExportFormat, reply: Reply) {
+fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let Ok(window) = parent.hwnd() else {
         let _ = reply.send(Err(UNAVAILABLE.into()));
         return;
     };
-    let ext = format.extension();
-    let filter = format!("{}\0*.{}\0\0", ext.to_uppercase(), ext)
-        .encode_utf16()
-        .collect::<Vec<_>>();
+    let opening = matches!(purpose, Purpose::Certificate);
+    let (name, ext, filter, title, flags) = match purpose {
+        Purpose::Certificate => (
+            String::new(),
+            "",
+            "PEM certificates\0*.pem;*.crt;*.cer\0All files\0*.*\0\0".into(),
+            "Choose CA certificate",
+            OFN_FILEMUSTEXIST,
+        ),
+        Purpose::Export(name, format) => {
+            let ext = format.extension();
+            (
+                name,
+                ext,
+                format!("{}\0*.{}\0\0", ext.to_uppercase(), ext),
+                "Export table",
+                OFN_OVERWRITEPROMPT | OFN_NOTESTFILECREATE,
+            )
+        }
+    };
+    let title = title.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let filter = filter.encode_utf16().collect::<Vec<_>>();
     let suffix = ext.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
     let mut buffer = vec![0u16; 32768];
     for (slot, c) in buffer.iter_mut().zip(name.encode_utf16()) {
@@ -136,16 +185,18 @@ fn show(parent: tauri::WebviewWindow, name: String, format: ExportFormat, reply:
         lpstrFile: buffer.as_mut_ptr(),
         nMaxFile: buffer.len() as u32,
         lpstrFilter: filter.as_ptr(),
+        lpstrTitle: title.as_ptr(),
         nFilterIndex: 1,
         lpstrDefExt: suffix.as_ptr(),
-        Flags: OFN_EXPLORER
-            | OFN_OVERWRITEPROMPT
-            | OFN_PATHMUSTEXIST
-            | OFN_NOCHANGEDIR
-            | OFN_NOTESTFILECREATE,
+        Flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | flags,
         ..Default::default()
     };
-    let choice = if unsafe { GetSaveFileNameW(&mut params) } != 0 {
+    let selected = if opening {
+        unsafe { GetOpenFileNameW(&mut params) }
+    } else {
+        unsafe { GetSaveFileNameW(&mut params) }
+    };
+    let choice = if selected != 0 {
         let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
         Ok(Some(PathBuf::from(OsString::from_wide(&buffer[..len]))))
     } else if unsafe { CommDlgExtendedError() } == 0 {

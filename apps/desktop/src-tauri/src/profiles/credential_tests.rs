@@ -1,6 +1,8 @@
 use super::*;
 use std::path::Path;
 
+const TEST_CA: &[u8] = include_bytes!("../../../../../crates/profiles/tests/fixtures/mongo-ca.pem");
+
 fn registry(directory: &Path, native: Option<CredentialVault>) -> Registry {
     Registry {
         store: ProfileStore::open(&directory.join("profiles.sqlite")).unwrap(),
@@ -21,6 +23,7 @@ fn fields(storage: ProfileStorage) -> ProfileFields {
         username: "reader".into(),
         storage,
         ssh: None,
+        mongo: None,
     }
 }
 
@@ -37,6 +40,95 @@ fn choice(storage: ProfileStorage, bytes: &[u8]) -> Option<EntryChoice> {
 
 fn fixture_secret() -> [u8; 16] {
     *Uuid::new_v4().as_bytes()
+}
+
+#[test]
+fn mongo_drafts_bind_ca_capabilities_credential_targets_and_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut registry = registry(dir.path(), None);
+    let open = registry
+        .open_engine(None, Some(ProfileEngine::Mongodb))
+        .unwrap();
+    let draft = id(&open.draft_id).unwrap();
+    let other = id(&registry
+        .open_engine(None, Some(ProfileEngine::Mongodb))
+        .unwrap()
+        .draft_id)
+    .unwrap();
+    let pg = id(&registry.open(None).unwrap().draft_id).unwrap();
+    assert_eq!(open.fields.port, 27017);
+    assert!(registry.can_select_ca(draft, &open.fields).is_ok());
+    assert!(registry.can_select_ca(pg, &open.fields).is_err());
+
+    let mut f = fields(ProfileStorage::Session);
+    f.port = 27017;
+    f.mongo = open.fields.mongo;
+    let file = dir.path().join("private-ca.pem");
+    std::fs::write(&file, TEST_CA).unwrap();
+    let chosen = registry
+        .select_ca(draft, f.clone(), SelectedCa::read(&file).unwrap())
+        .unwrap()
+        .fields;
+    std::fs::write(&file, b"changed").unwrap();
+    assert!(registry.material(other, &chosen, false).is_err());
+    assert!(registry.save(other, chosen.clone()).is_err());
+    assert!(registry.credential_target(other, &chosen).is_err());
+    assert!(registry.can_select_ca(other, &chosen).is_err());
+    assert!(registry.credential_target(pg, &chosen).is_err());
+    let mut fake = chosen.clone();
+    fake.mongo.as_mut().unwrap().ca.as_mut().unwrap().name = "unselected.pem".into();
+    assert!(registry.material(draft, &fake, false).is_err());
+    assert!(
+        registry
+            .save(draft, fields(ProfileStorage::Session))
+            .is_err()
+    );
+    let secret = fixture_secret();
+    let staged = registry
+        .accept_entry(
+            draft,
+            chosen.clone(),
+            choice(ProfileStorage::Session, &secret),
+        )
+        .unwrap();
+    assert!(staged.credential_pending);
+    let mut other_source = chosen.clone();
+    other_source.mongo.as_mut().unwrap().auth_database = Some("admin".into());
+    let (m, _) = registry.material(draft, &other_source, false).unwrap();
+    assert!(m.secret.is_none());
+    assert_eq!(m.mongo_ca.as_deref(), Some(TEST_CA));
+    let (m, _) = registry.material(draft, &f, false).unwrap();
+    assert!(m.secret.is_none() && m.mongo_ca.is_none());
+    let mut same_source = chosen.clone();
+    same_source.mongo.as_mut().unwrap().auth_database = Some(chosen.database.clone());
+    let saved = registry.save(draft, same_source.clone()).unwrap();
+    let profile = id(saved.profile_id.as_deref().unwrap()).unwrap();
+    let owner = (profile, saved.revision);
+    let material = registry.saved_material(owner).unwrap();
+    assert_eq!(material.mongo_ca.as_deref(), Some(TEST_CA));
+    assert!(material.secret.unwrap().expose() == secret);
+    assert!(
+        registry
+            .open_engine(Some(profile), Some(ProfileEngine::Postgresql))
+            .is_err()
+    );
+
+    let reopened = registry.open_engine(Some(profile), None).unwrap();
+    let reopened_id = id(&reopened.draft_id).unwrap();
+    let mut new_name = reopened.fields.clone();
+    new_name.name = "Changed externally".into();
+    ProfileStore::open(&dir.path().join("profiles.sqlite"))
+        .unwrap()
+        .save(Some(owner), new_name, None)
+        .unwrap();
+    assert!(registry.can_select_ca(reopened_id, &same_source).is_err());
+    assert!(
+        registry
+            .credential_target(reopened_id, &same_source)
+            .is_err()
+    );
+    assert!(registry.material(reopened_id, &same_source, false).is_err());
+    assert!(registry.saved_material(owner).is_err());
 }
 
 fn assert_material(
@@ -355,6 +447,65 @@ fn lost_adoption_acknowledgement_recovers_the_exact_saved_fields_without_another
             Some(reference)
         );
     }
+}
+
+#[test]
+fn mongo_lost_save_reply_reconciles_the_selected_ca_reference_and_revision_together() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut registry = registry(directory.path(), None);
+    let draft = id(&registry
+        .open_engine(None, Some(ProfileEngine::Mongodb))
+        .unwrap()
+        .draft_id)
+    .unwrap();
+    let mut fields = fields(ProfileStorage::Native);
+    fields.mongo = Some(Default::default());
+    let selected = SelectedCa::from_bytes("test.pem", TEST_CA.to_vec()).unwrap();
+    let fields = registry
+        .select_ca(draft, fields, selected.clone())
+        .unwrap()
+        .fields;
+    let reservation = registry.store.reserve_native().unwrap();
+    let reference = reservation.reference();
+    let saved = registry
+        .store
+        .save_reserved_with_ca(None, fields.clone(), &reservation, Some(&selected))
+        .unwrap()
+        .profile;
+    attach_uncertain(
+        &mut registry,
+        draft,
+        &fields,
+        &fields,
+        &fixture_secret(),
+        reservation,
+    );
+    let mut altered = fields.clone();
+    altered.mongo.as_mut().unwrap().ca = None;
+    assert!(registry.reconcile(draft, altered).is_err());
+    assert!(registry.can_select_ca(draft, &fields).is_err());
+    let receipt = registry.reconcile(draft, fields).unwrap();
+    assert_eq!(receipt.profile_id, Some(saved.id.to_string()));
+    assert_eq!(receipt.revision, saved.revision);
+    assert!(!receipt.credential_outcome_unconfirmed);
+    assert_eq!(
+        registry
+            .store
+            .adopted_native(reference)
+            .unwrap()
+            .unwrap()
+            .id,
+        saved.id
+    );
+    assert_eq!(
+        registry
+            .store
+            .selected_ca((saved.id, saved.revision))
+            .unwrap()
+            .unwrap()
+            .bytes(),
+        TEST_CA
+    );
 }
 
 #[test]

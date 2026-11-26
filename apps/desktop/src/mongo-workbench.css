@@ -12,6 +12,7 @@
 .mg-browse-foot > span, .mg-field-pages { display: flex; align-items: center; }
 .mg-heading { flex: none; justify-content: space-between; gap: 8px; padding: 22px 23px 20px; border-bottom: 1px solid var(--line); }
 .mg-heading > div, .mg-title > div { min-width: 0; }
+.mg-catalog-actions { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:7px; }
 .mg-heading h1 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font: 660 25px/1.12 var(--sans); letter-spacing: -.85px; }
 .mg-heading p { overflow-wrap: anywhere; margin: 4px 0 0; color: var(--muted); font-size: 12px; }
 .mg-title { gap: 12px; min-width: 0; }

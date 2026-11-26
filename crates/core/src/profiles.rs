@@ -16,6 +16,27 @@ pub enum ProfileStorage {
     Session,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfileEngine {
+    Postgresql,
+    Mongodb,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileCaIdentity {
+    pub name: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MongoProfileSettings {
+    pub auth_database: Option<String>,
+    pub ca: Option<ProfileCaIdentity>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SshSettings {
@@ -35,6 +56,27 @@ pub struct ProfileFields {
     pub username: String,
     pub storage: ProfileStorage,
     pub ssh: Option<SshSettings>,
+    /// Absent in earlier PostgreSQL profiles and clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mongo: Option<MongoProfileSettings>,
+}
+
+impl ProfileFields {
+    pub fn engine(&self) -> ProfileEngine {
+        if self.mongo.is_some() {
+            ProfileEngine::Mongodb
+        } else {
+            ProfileEngine::Postgresql
+        }
+    }
+
+    pub fn authentication_database(&self) -> &str {
+        self.mongo
+            .as_ref()
+            .and_then(|mongo| mongo.auth_database.as_deref())
+            .unwrap_or(&self.database)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -79,6 +121,9 @@ pub struct ProfileCheck {
     pub status: ProfileCheckStatus,
     pub message: String,
     pub sqlstate: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub server_code: Option<i32>,
     pub presented_fingerprint: Option<String>,
     pub pinned_fingerprint: Option<String>,
 }

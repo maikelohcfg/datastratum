@@ -144,11 +144,56 @@
 .saved-profile:hover { background:var(--soft); }
 .saved-profile > .icon { color:var(--muted); width:14px; height:14px; }
 .more-profiles { margin:4px 15px; }
+.profile-sheet.engine-chooser { width:min(475px,calc(100vw - 20px)); overflow:auto; }
+.engine-chooser .sheet-head { padding:20px 24px 13px; }
+.engine-chooser .sheet-head p { margin-top:4px; color:var(--muted); font-size:13px; }
+.engine-list { display:grid; gap:8px; padding:5px 23px 23px; }
+.engine-card { display:flex; align-items:center; gap:12px; min-height:63px; padding:10px 13px; text-align:left; border:1px solid #bdcbe0; border-radius:6px; color:var(--ink); background:var(--paper); }
+.engine-card:hover { background:var(--soft); border-color:#8ea7ce; }
+.engine-icon { display:grid; place-items:center; width:32px; height:32px; border:1px solid var(--line); border-radius:6px; background:var(--soft); color:var(--blue-ink); }
+.engine-card strong, .engine-card small { display:block; }
+.engine-card strong { font-size:14px; font-weight:650; }
+.engine-card small { margin-top:2px; font-size:11.5px; color:var(--muted); }
+.engine-card > .icon { width:14px; margin-left:auto; color:var(--muted); }
+.profile-sheet .change-engine { margin-left:auto; }
+.profile-sheet .change-engine + .icon-button { margin-left:4px; }
+.profile-sheet.mongo-profile { width:min(920px,calc(100vw - 46px)); }
+.mongo-profile .sheet-head { padding:20px 24px 17px; }
+.mongo-profile .main-panel { padding:20px 23px; }
+.mongo-profile .summary { padding:22px 19px; }
+.mongo-profile .section-title.ruled { margin-top:16px; padding-top:13px; }
+.mongo-profile .fields { gap:12px; margin-top:9px; }
+.mongo-profile .auth-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 6px; margin-top:10px; }
+.mongo-profile .auth-row > label:first-child { display:contents; }
+.mongo-profile .auth-row .same-database { display:flex; align-items:center; gap:5px; grid-column:2; grid-row:1; font-weight:480; font-size:11.5px; }
+.mongo-profile .same-database input { width:14px; height:14px; margin:0; accent-color:var(--blue); }
+.mongo-profile #auth-db { grid-column:1/-1; grid-row:2; margin:0; }
+.mongo-profile #auth-db:read-only { color:var(--sub); border-color:#bcc8dc; background:var(--soft); }
+.mongo-profile input[aria-invalid="true"] { border-color:var(--error); }
+.mongo-profile .credential-card { min-height:54px; }
+.mongo-target-summary { width:100%; margin:0 0 25px; padding-top:12px; border-top:1px solid var(--line); }
+.mongo-target-summary dt { margin:7px 0 1px; color:var(--muted); font-size:11px; font-weight:540; }
+.mongo-target-summary dd { color:var(--sub); font:12px/1.45 var(--mono); overflow-wrap:anywhere; }
+.mongo-profile .trust-box { display:flex; align-items:center; gap:9px; min-width:0; padding:12px; margin-top:11px; border:1px solid var(--line); border-radius:5px; background:var(--soft); }
+.mongo-profile .trust-box strong { font-size:13px; font-weight:640; overflow-wrap:anywhere; }
+.mongo-profile .trust-box p { color:var(--sub); font-size:12px; margin-top:2px; }
+.mongo-profile .trust-box .credential-icon { background:var(--paper); }
+.mongo-profile .mongo-host { margin-top:12px; }
+.mongo-profile .mongo-host bdi { overflow:hidden; text-overflow:ellipsis; }
+.mongo-profile .ca-box { flex-wrap:wrap; background:var(--paper); }
+.mongo-profile .ca-box .btn { margin-left:auto; }
+.mongo-profile .ca-details { margin:11px 0; color:var(--sub); font-size:12px; }
+.mongo-profile .ca-details summary { width:fit-content; cursor:pointer; color:var(--blue-ink); font-weight:560; }
+.mongo-profile .ca-details dl { padding:8px 0; }
+.mongo-profile .ca-details dd { padding:2px 0; overflow-wrap:anywhere; font:11.5px/1.45 var(--mono); }
+.mongo-profile .ca-details summary:focus-visible { outline:2px solid var(--blue); outline-offset:3px; }
 @media(max-width:890px) {
   .profile-sheet { width:calc(100vw - 24px); max-height:calc(100dvh - 24px); }
   .profile-sheet .sheet-body { grid-template-columns:minmax(0,1fr) 225px; }
   .profile-sheet .main-panel { padding:20px; }
   .profile-sheet .summary { padding:20px 15px; }
+  .profile-sheet.mongo-profile { width:calc(100vw - 20px); }
+  .mongo-profile .sheet-body { grid-template-columns:minmax(0,1fr) 215px; }
 }
 @media(max-width:680px) {
   .profile-sheet { width:calc(100vw - 12px); max-height:calc(100dvh - 12px); }
@@ -170,4 +215,21 @@
   .profile-sheet .credential-card { flex-wrap:wrap; }
   .profile-sheet .credential-card .btn { margin-left:0; }
   .profile-sheet .identity-fields { grid-template-columns:1.4fr 1fr; }
+  .profile-sheet.mongo-profile { width:calc(100vw - 10px); }
+  .mongo-profile .sheet-head { gap:8px; padding:11px 12px; }
+  .mongo-profile .sheet-head .icon-button { width:25px; height:29px; }
+  .mongo-profile .change-engine { font-size:10.75px; }
+  .mongo-profile .sheet-body { display:block; }
+  .mongo-profile .main-panel, .mongo-profile .summary { padding:13px 12px; }
+  .mongo-profile .fields { gap:8px; }
+  .mongo-profile .ruled { margin-top:12px; padding-top:10px; }
+  .mongo-profile .credential-card .credential-icon { display:none; }
+  .mongo-profile .credential-card .btn { margin-left:auto; }
+  .mongo-profile .mongo-target-summary { margin-bottom:10px; }
+  .mongo-profile .profile-state small.show-revision { display:block; font-size:9.5px; }
+}
+@media(max-height:640px) and (min-width:681px) {
+  .mongo-profile .sheet-head { padding-block:10px; }
+  .mongo-profile .profile-tabs button { height:33px; }
+  .mongo-profile .sheet-foot { padding-block:7px; }
 }
