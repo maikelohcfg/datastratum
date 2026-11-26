@@ -9,6 +9,8 @@ mod export_worker;
 mod history_commands;
 mod key_browser;
 #[cfg(test)]
+mod key_edit_ipc_tests;
+#[cfg(test)]
 mod key_ipc_tests;
 #[cfg(test)]
 mod mongo_aggregation_ipc_tests;
@@ -245,6 +247,12 @@ fn main() {
             key_browser::key_scan_next,
             key_browser::key_inspect,
             key_browser::key_reopen,
+            key_browser::editing::key_edit_stage,
+            key_browser::editing::key_edit_apply,
+            key_browser::editing::key_edit_status,
+            key_browser::editing::key_edit_discard,
+            key_browser::editing::key_edit_refresh,
+            key_browser::editing::key_edit_verify,
             mongo_browser::mongo_open,
             mongo_browser::mongo_next,
             mongo_browser::mongo_close,

@@ -30,7 +30,8 @@ use datastratum_core::{
     HistoryDetail, HistoryEntry, HistoryPage, HistoryPolicy, HistoryStatementKind,
 };
 use datastratum_core::{
-    KeyBrowserError, KeyErrorKind, KeyInspection, KeyObservation, KeyScanEnd, KeyScanPage,
+    KeyBrowserError, KeyEditIdentity, KeyEditObservation, KeyEditReceipt, KeyEditReview,
+    KeyEditStatus, KeyErrorKind, KeyInspection, KeyObservation, KeyScanEnd, KeyScanPage,
     KeyStringPreview,
 };
 use datastratum_core::{
@@ -69,6 +70,11 @@ fn main() -> io::Result<()> {
         KeyObservation::decl(&config),
         KeyStringPreview::decl(&config),
         KeyInspection::decl(&config),
+        KeyEditReview::decl(&config),
+        KeyEditStatus::decl(&config),
+        KeyEditReceipt::decl(&config),
+        KeyEditIdentity::decl(&config),
+        KeyEditObservation::decl(&config),
         KeyErrorKind::decl(&config),
         KeyBrowserError::decl(&config),
         CapabilityStatus::decl(&config),

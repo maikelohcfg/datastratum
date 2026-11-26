@@ -1,12 +1,12 @@
-//! A read-only standalone Redis and Valkey browser. Each native socket is
-//! pinned to the selected logical database, with one bounded SCAN reply per action.
+//! A standalone Redis and Valkey browser with bounded reads and a guarded
+//! replacement for an existing string. Every socket is pinned to its logical database.
 mod connection;
 mod resp;
 mod scan;
 #[cfg(test)]
 mod tests;
 
-pub use connection::{KeyConnection, Transport};
+pub use connection::{KeyConnection, StringConflict, StringEditOutcome, Transport};
 use datastratum_core::{KeyObservation, KeyStringPreview};
 pub use scan::{KeyScan, ScanBatch};
 
@@ -53,6 +53,10 @@ pub enum Error {
     ScanEnded,
     #[error("The selected key exceeds the 4 KiB inspection limit.")]
     InvalidKey,
+    #[error("A guarded string edit requires changed bytes within the 4 KiB limit.")]
+    InvalidEdit,
+    #[error("The guarded string edit was stopped before EXEC.")]
+    EditAdmission,
     #[error("{command} returned {code}.")]
     Server { command: &'static str, code: String },
 }

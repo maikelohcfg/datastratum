@@ -34,7 +34,17 @@ export type KeyObservation = { "kind": "value", value: string, } | { "kind": "er
 
 export type KeyStringPreview = { "kind": "bytes", bytes: Array<number>, more: boolean, } | { "kind": "error", code: string, } | { "kind": "skipped" };
 
-export type KeyInspection = { sessionId: string, generation: number, pageId: string, index: number, keyType: KeyObservation, ttl: KeyObservation, value: KeyStringPreview, };
+export type KeyInspection = { sessionId: string, generation: number, pageId: string, index: number, captureId?: string | null, editDenied: boolean, editCaptureError?: string | null, keyType: KeyObservation, ttl: KeyObservation, value: KeyStringPreview, };
+
+export type KeyEditReview = { reviewId: string, captureId: string, sessionId: string, key: Array<number>, original: Array<number>, proposed: Array<number>, target: WorkbenchTarget, verifiedTls: boolean, };
+
+export type KeyEditStatus = "applied" | "conflict" | "missing" | "type_changed" | "watched" | "denied" | "rejected" | "session_lost" | "unknown";
+
+export type KeyEditReceipt = { reviewId: string, sessionId: string, status: KeyEditStatus, command: string | null, code: string | null, };
+
+export type KeyEditIdentity = "matched" | "configured_only";
+
+export type KeyEditObservation = { reviewId: string, sessionId: string, key: Array<number>, identity: KeyEditIdentity, keyType: KeyObservation, ttl: KeyObservation, value: KeyStringPreview, captureId: string | null, };
 
 export type KeyErrorKind = "stale" | "session_ended" | "denied" | "read";
 

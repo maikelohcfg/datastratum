@@ -1,3 +1,4 @@
+pub(crate) mod editing;
 use crate::{activity::journal, profiles::Profiles, workbench::Workbench};
 use datastratum_activity::Action;
 use datastratum_application::{connection::ConnectionMode, read_activity::ReadActivity};
@@ -7,7 +8,7 @@ use datastratum_core::{
     WorkbenchTarget,
 };
 use datastratum_keyvalue::{Error, KeyConnection, KeyEngine, KeyScan, Transport};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -91,12 +92,14 @@ struct Session {
     scan: Option<KeyScan>,
     page: Option<Page>,
     ended: bool,
+    edits: editing::InspectionState,
 }
 
 impl Session {
     fn retire_scan(&mut self) {
         self.scan = None;
         self.page = None;
+        self.edits.clear_capture();
     }
 
     fn native_error(&mut self, error: Error) -> KeyBrowserError {
@@ -153,6 +156,7 @@ impl Session {
             1
         };
         self.source.begin(&mut self.audit, Action::KeyScan).await?;
+        self.edits.clear_capture();
         if from.is_none() {
             self.retire_scan();
             self.generation = generation;
@@ -219,10 +223,28 @@ impl Session {
             .keys
             .get(usize::from(index))
             .ok_or_else(stale)?;
+        self.edits.clear_capture();
         self.source
             .begin(&mut self.audit, Action::KeyInspect)
             .await?;
-        let observed = self.client.inspect(key).await;
+        let mut capture_error = None;
+        let observed = match self.client.inspect(key).await {
+            // A missing key and a present empty string both return zero GETRANGE
+            // bytes. Only a coherent observation can authorize replacing the latter.
+            Ok(data) if matches!(&data.value, KeyStringPreview::Bytes { bytes, more: false } if bytes.is_empty()) => {
+                match self.client.inspect_for_edit(key).await {
+                    Err(e @ Error::Server { .. })
+                        if !e.session_lost() && !self.client.is_ended() =>
+                    {
+                        capture_error =
+                            Some(format!("Could not confirm an existing empty string. {e}"));
+                        Ok(data)
+                    }
+                    result => result,
+                }
+            }
+            result => result,
+        };
         match observed {
             Ok(data) => {
                 let partial = matches!(data.key_type, KeyObservation::Error { .. })
@@ -236,11 +258,19 @@ impl Session {
                     })
                     .await
                     .map_err(audit_fault)?;
+                let (capture_id, edit_denied) = if capture_error.is_some() {
+                    (None, false)
+                } else {
+                    self.edits.capture(key, &data)
+                };
                 Ok(KeyInspection {
                     session_id: self.target.session_id.clone(),
                     generation,
                     page_id,
                     index,
+                    capture_id,
+                    edit_denied,
+                    edit_capture_error: capture_error,
                     key_type: data.key_type,
                     ttl: data.ttl,
                     value: data.value,
@@ -268,6 +298,7 @@ enum Retirement {
 
 #[derive(Default)]
 struct State {
+    edits: editing::Reviews,
     session: Option<Session>,
     replaced: Option<String>,
     failure: Option<String>,
@@ -316,7 +347,7 @@ struct Launcher {
 #[derive(Default)]
 pub(crate) struct KeyBrowser {
     launch: Option<Launcher>,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 impl KeyBrowser {
@@ -328,7 +359,7 @@ impl KeyBrowser {
                 directory,
                 id: Uuid::new_v4(),
             }),
-            state: Mutex::default(),
+            state: Arc::default(),
         }
     }
 
@@ -384,6 +415,7 @@ impl KeyBrowser {
             scan: None,
             page: None,
             ended: false,
+            edits: editing::InspectionState::default(),
         })
     }
 
@@ -488,7 +520,10 @@ impl KeyBrowser {
         )
         .await?;
         let target = Box::new(session.target.clone());
+        let mut edits = std::mem::take(&mut state.edits);
+        edits.prune_revisions(owner);
         *state = State {
+            edits,
             session: Some(session),
             ..State::default()
         };

@@ -21,6 +21,8 @@
           "windows": ["main"],
           "permissions": ["allow-shell-ready", "allow-workbench-context", "allow-schema-objects",
             "allow-key-scan-start", "allow-key-scan-next", "allow-key-inspect", "allow-key-reopen",
+            "allow-key-edit-stage", "allow-key-edit-discard", "allow-key-edit-apply",
+            "allow-key-edit-status", "allow-key-edit-refresh", "allow-key-edit-verify",
             "allow-mongo-open", "allow-mongo-next", "allow-mongo-close", "allow-mongo-inspect",
             "allow-mongo-aggregate-preview", "allow-mongo-aggregate-run", "allow-mongo-aggregate-cancel",
             "allow-mongo-edit-field", "allow-mongo-edit-stage", "allow-mongo-edit-discard", "allow-mongo-edit-apply",

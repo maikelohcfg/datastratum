@@ -11,6 +11,8 @@ pub(super) type SharedWire = std::sync::Arc<tokio::sync::Mutex<Option<Wire>>>;
 pub(super) enum Header {
     Array(u64),
     Bulk(u64),
+    NullArray,
+    NullBulk,
     Text(Vec<u8>),
     Integer(i64),
     Failure(String),
@@ -72,6 +74,8 @@ impl Wire {
         };
         let line = self.line(limit).await?;
         match kind {
+            b'*' if line == b"-1" => Ok(Header::NullArray),
+            b'$' if line == b"-1" => Ok(Header::NullBulk),
             b'*' => Ok(Header::Array(unsigned(&line)?)),
             b'$' => Ok(Header::Bulk(unsigned(&line)?)),
             b':' => {

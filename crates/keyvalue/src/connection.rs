@@ -24,6 +24,9 @@ use tokio_rustls::{
 };
 use zeroize::Zeroizing;
 
+mod edit;
+pub use edit::{StringConflict, StringEditOutcome};
+
 #[derive(Clone, Copy, Debug)]
 pub enum Transport {
     VerifiedTls,
@@ -430,6 +433,24 @@ impl KeyConnection {
     }
     pub fn identity_verified(&self) -> bool {
         self.identity.version.is_some()
+    }
+    pub fn run_id(&self) -> Option<&str> {
+        self.identity.run_id.as_deref()
+    }
+    pub fn verified_tls(&self) -> bool {
+        self.endpoint.tls.is_some()
+    }
+    /// A separate authenticated socket. An original run ID, when available,
+    /// must match before the caller is allowed to observe any keys.
+    pub async fn fresh_for_verification(
+        &self,
+        original_run_id: Option<&str>,
+    ) -> Result<Self, Error> {
+        let fresh = Self::open(self.endpoint.clone()).await?;
+        if original_run_id.is_some() && fresh.run_id() != original_run_id {
+            return Err(Error::IdentityChanged);
+        }
+        Ok(fresh)
     }
     pub fn is_ended(&self) -> bool {
         self.session.0.load(Ordering::Acquire)

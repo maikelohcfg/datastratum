@@ -57,8 +57,24 @@ impl ReadActivity {
     }
 
     pub async fn begin(&mut self, action: Action) -> Result<(), Error> {
+        self.admit(action, Uuid::new_v4(), OperationState::Failed)
+            .await
+    }
+
+    /// A review ID is a one-shot write identity. A lost worker cannot claim that
+    /// a dispatched replacement failed without its EXEC result.
+    pub async fn begin_key_edit(&mut self, review: Uuid) -> Result<(), Error> {
+        self.admit(Action::KeyEditApply, review, OperationState::OutcomeUnknown)
+            .await
+    }
+
+    async fn admit(
+        &mut self,
+        action: Action,
+        id: Uuid,
+        fallback: OperationState,
+    ) -> Result<(), Error> {
         self.flush().await?;
-        let id = Uuid::new_v4();
         let context = OperationContext {
             operation_id: id.to_string(),
             connection_id: self.connection.to_string(),
@@ -70,7 +86,7 @@ impl ReadActivity {
         // successful receipt until its native outcome has actually been observed.
         self.pending = Some(ObservedTerminal {
             id,
-            state: OperationState::Failed,
+            state: fallback,
             affected: None,
         });
         self.admission = Some(
@@ -81,8 +97,17 @@ impl ReadActivity {
     }
 
     pub async fn finish(&mut self, state: OperationState) -> Result<(), Error> {
+        self.finish_counted(state, None).await
+    }
+
+    pub async fn finish_counted(
+        &mut self,
+        state: OperationState,
+        affected: Option<u64>,
+    ) -> Result<(), Error> {
         let terminal = self.pending.as_mut().ok_or(Error::Journal)?;
         terminal.state = state;
+        terminal.affected = affected;
         self.flush().await
     }
 
