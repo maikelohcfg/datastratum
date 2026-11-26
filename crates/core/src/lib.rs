@@ -1,6 +1,7 @@
 //! Platform-independent contracts shared by DataStratum adapters.
 
 mod builder;
+mod drafts;
 mod editor;
 mod execution;
 mod export;
@@ -10,6 +11,7 @@ mod result;
 mod table;
 
 pub use builder::*;
+pub use drafts::*;
 pub use editor::*;
 pub use execution::*;
 pub use export::*;

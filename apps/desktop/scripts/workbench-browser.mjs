@@ -10,6 +10,7 @@ import { verifySqlWorkspace } from "./sql-workspace-browser.mjs";
 import { verifySqlParameters } from "./sql-parameters-browser.mjs";
 import { verifySqlEstimate } from "./sql-estimate-browser.mjs";
 import { verifyQueryHistory } from "../tests/query-history-browser.mjs";
+import { verifyPrivateDrafts } from "../tests/private-drafts-browser.mjs";
 import { verifyProfiles } from "./connection-profile-browser.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -28,6 +29,7 @@ function watch(page) {
 }
 
 try {
+  await import("../tests/private-draft-saves.mjs");
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(page);
@@ -245,6 +247,7 @@ try {
   await verifySqlParameters(browser, origin, watch);
   await verifySqlEstimate(browser, origin, watch);
   await verifyQueryHistory(browser, origin, watch);
+  await verifyPrivateDrafts(browser, origin, watch);
   await verifyTableData(browser, origin, watch);
   await verifyExports(browser, origin, watch);
   await verifyQueryBuilder(browser, origin, watch);

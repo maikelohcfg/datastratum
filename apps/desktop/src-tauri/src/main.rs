@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod draft_commands;
 mod editor_commands;
 mod export_commands;
 mod export_picker;
@@ -186,6 +187,17 @@ fn main() {
             editor_commands::editor_page,
             editor_commands::editor_close,
             editor_commands::editor_attached,
+            editor_commands::editor_draft_ticket,
+            draft_commands::private_draft_list,
+            draft_commands::private_draft_prepare,
+            draft_commands::private_draft_receipt,
+            draft_commands::private_draft_create,
+            draft_commands::private_draft_update,
+            draft_commands::private_draft_read,
+            draft_commands::private_draft_remove,
+            draft_commands::private_draft_open,
+            draft_commands::private_draft_adopt,
+            draft_commands::private_draft_release,
             history_commands::query_history_policy,
             history_commands::query_history_set_policy,
             history_commands::query_history_list,

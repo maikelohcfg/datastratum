@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A saved PostgreSQL profile can keep an unfinished SQL tab privately on this device. Reconnect to resume the exact SQL in an unsent editor, compare conflicting edits or recover the text kept on an earlier connection revision. [Desktop guide](apps/desktop/README.md#keep-and-recover-private-sql-drafts)
+
 PostgreSQL Query history can retain statement outcomes for 1, 7 or 30 days on this device. Recording is opt-in per connection revision. A saved template opens in a new SQL tab with all values unset. [Desktop guide](apps/desktop/README.md#reopen-a-query-from-history)
 
 PostgreSQL Data tabs can export whole tables and active filters to CSV, JSON and Parquet. Exports run in separate read-only sessions. The desktop records progress and supports cancellation, confirmed local file replacement and restart recovery. [Desktop guide](apps/desktop/README.md#export-a-table)

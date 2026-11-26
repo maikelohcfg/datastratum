@@ -28,6 +28,7 @@ import {
   type BuilderSource,
 } from "./builder-native";
 import type { Target } from "./native";
+import { expiredEditorTicket, issueEditorTicket } from "./editor-handoff";
 import { checkEditor } from "./sql-native";
 
 export type BuilderProps = {
@@ -57,7 +58,7 @@ type View = {
   retryHandoff: boolean;
 };
 type Handoff = {
-  requestId: string;
+  requestId?: string;
   catalogId: string;
   query: BuilderQuery;
   sql: string;
@@ -186,7 +187,7 @@ class BuilderSession {
   private abandon() {
     const pending = this.handoff;
     this.handoff = null;
-    if (pending && !pending.delivered) {
+    if (pending?.requestId && !pending.delivered) {
       void reclaimEditor(
         this.source.sessionId,
         pending.requestId,
@@ -378,7 +379,6 @@ class BuilderSession {
         return;
       }
       pending = {
-        requestId: crypto.randomUUID(),
         catalogId: metadata.catalogId,
         query: structuredClone(this.checkedQuery),
         sql: preview.sql,
@@ -391,9 +391,15 @@ class BuilderSession {
     const current = () => this.mounted && this.visible && this.handoff === ticket;
     this.update({ opening: true, retryHandoff: false, message: "" });
     try {
+      const requestId = ticket.requestId ?? await issueEditorTicket(this.source.sessionId, "builder");
+      if (!current()) {
+        reclaimEditor(this.source.sessionId, requestId);
+        return;
+      }
+      ticket.requestId = requestId;
       if (!ticket.result) {
         const result = await inTableLane(this.source, current, () =>
-          handoffReply(builderNative.open(this.source, ticket.requestId, ticket.catalogId, ticket.query)),
+          handoffReply(builderNative.open(this.source, requestId, ticket.catalogId, ticket.query)),
         );
         if (!current()) return;
         if (!result) throw new Error("The native host did not acknowledge opening the SQL draft.");
@@ -406,7 +412,7 @@ class BuilderSession {
       }
       ticket.adopting = true;
       await handoffReply(
-        builderNative.adopt(this.source.sessionId, ticket.requestId, ticket.result.editor.editorId),
+        builderNative.adopt(this.source.sessionId, requestId, ticket.result.editor.editorId),
       );
       if (!current()) return;
       // The parent takes ownership synchronously. An accepted SQL document can
@@ -420,7 +426,7 @@ class BuilderSession {
       } finally {
         if (!accepted) {
           ticket.delivered = false;
-          void reclaimEditor(this.source.sessionId, ticket.requestId, ticket.result.editor.editorId);
+          void reclaimEditor(this.source.sessionId, requestId, ticket.result.editor.editorId);
         }
         this.handoff = null;
       }
@@ -440,7 +446,8 @@ class BuilderSession {
         this.update({ phase: "changed", preview: null, message, opening: false, retryHandoff: false });
       } else {
         // A lost open or adoption reply can follow a successful native action.
-        // The retry addresses exactly this request, source and immutable query.
+        // Keep its ID unless native confirmed the ticket expired.
+        if (expiredEditorTicket(error)) this.abandon();
         this.update({
           opening: false,
           retryHandoff: true,

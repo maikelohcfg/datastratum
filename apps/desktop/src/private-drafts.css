@@ -1,0 +1,254 @@
+.private-doc .history-heading {
+  padding: 23px 24px 21px;
+}
+.private-tools {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+.private-tools .icon {
+  width: 14px;
+  height: 14px;
+}
+.private-doc .history-content {
+  grid-template-columns: clamp(275px, 30%, 360px) minmax(0, 1fr);
+}
+.private-doc .history-master-head {
+  min-height: 50px;
+}
+.private-doc .private-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-height: 72px;
+  padding: 13px 16px;
+}
+.private-file {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 32px;
+  border: 1px solid #bdcbe2;
+  border-radius: 4px;
+  color: var(--emphasis);
+  background: #f8faff;
+}
+.private-file .icon {
+  width: 15px;
+  height: 15px;
+}
+.private-row[aria-selected="true"] .private-file {
+  color: #214496;
+  background: #f2f6ff;
+  border-color: #a7bbdf;
+}
+.private-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.private-row-text strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 630;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.private-row[aria-selected="true"] strong {
+  color: #203f86;
+}
+.private-row-facts {
+  display: flex;
+  gap: 3px 9px;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--muted);
+  font: 11.5px/1.3 var(--sans);
+}
+.private-row-open {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  color: var(--emphasis);
+}
+.private-row-open .icon {
+  width: 12px;
+  height: 12px;
+}
+.private-doc .private-page .icon {
+  width: 13px;
+  height: 13px;
+  transform: none;
+}
+.private-doc .history-detail-scroll {
+  padding: 24px clamp(16px, 2.15vw, 34px);
+}
+.private-doc .history-detail-top {
+  gap: 10px;
+}
+.private-doc .history-detail-top h2 {
+  overflow-wrap: anywhere;
+}
+.private-doc .history-file {
+  width: 34px;
+  height: 34px;
+}
+.private-source {
+  margin-top: 23px;
+}
+.private-doc .history-privacy {
+  margin-top: 9px;
+}
+.private-sql {
+  font: 12.8px/1.66 var(--mono);
+  min-height: 64px;
+}
+.private-sql-keyword {
+  color: #5142a3;
+  font-weight: 600;
+}
+.private-sql-parameter {
+  color: #244ba9;
+  font-weight: 570;
+}
+.private-sql-comment {
+  color: #596881;
+}
+.private-sql-literal {
+  color: #91421d;
+}
+.private-large-sql {
+  padding-inline: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.private-doc .private-empty-source {
+  display: flex;
+  align-items: center;
+  min-height: 58px;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  border-radius: 5px;
+  background: #f8faff;
+  font-size: 12px;
+}
+.private-empty-source::before {
+  content: "Empty SQL text";
+  font-family: var(--sans);
+}
+.private-resume {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.private-resume > .icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex: none;
+  color: var(--emphasis);
+}
+.private-resume h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 630;
+}
+.private-resume p {
+  max-width: 48em;
+  margin: 4px 0 0;
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.private-doc .history-actions {
+  min-height: 56px;
+  flex-wrap: wrap;
+}
+.private-read-state {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+.private-copy-text {
+  width: 100%;
+  min-height: 10em;
+  padding: 7px;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  font: 12px/1.5 var(--mono);
+}
+.private-dialog {
+  max-height: 90dvh;
+  overflow: auto;
+}
+@media (max-width: 1150px) {
+  .private-doc .history-content {
+    grid-template-columns: minmax(244px, 35%) minmax(0, 1fr);
+  }
+}
+@media (max-width: 740px) {
+  .private-doc .history-heading {
+    padding: 10px;
+    align-items: center;
+    gap: 5px;
+  }
+  .private-doc .history-heading > div:first-child {
+    flex: 1 1 150px;
+  }
+  .private-tools {
+    gap: 6px;
+  }
+  .private-tools .text-action {
+    padding-inline: 3px;
+    font-size: 11px;
+  }
+  .private-tools .sql-button span {
+    display: none;
+  }
+  .private-doc .history-master-head {
+    min-height: 35px;
+  }
+  .private-doc .private-row {
+    min-height: 61px;
+    padding: 10px 12px;
+  }
+  .private-file {
+    width: 25px;
+    height: 29px;
+  }
+  .private-doc .history-detail-scroll {
+    padding: 7px 10px;
+  }
+  .private-doc .history-file {
+    width: 26px;
+    height: 26px;
+  }
+  .private-source {
+    margin-top: 13px;
+  }
+  .private-sql {
+    font-size: 11.3px;
+  }
+  .private-resume {
+    margin-top: 13px;
+    padding-top: 9px;
+    gap: 6px;
+  }
+  .private-resume p {
+    font-size: 11.5px;
+  }
+  .private-doc .history-actions {
+    min-height: 44px;
+  }
+}

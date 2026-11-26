@@ -47,7 +47,7 @@ function installFixture({ firstSql, finalSql }) {
   const tickets = new Map(), requests = new Map(), editors = new Map(), released = new Set();
   const f = window.builderFixture = {
     calls: [], live: editors, current: target, hold: null, waiting: {}, fault: null, cleanupOffline: false, revokeId: false,
-    unexpected: [],
+    unexpected: [], issued: [],
   };
   async function hold(name) {
     if (f.hold !== name) return;
@@ -101,6 +101,14 @@ function installFixture({ firstSql, finalSql }) {
       values: [{ kind: "int64", value: "1042" }, { kind: "int64", value: "16" }, { kind: "text", value: "paid" },
         { kind: "temporal", value: "2024-01-01T00:17:22Z" }, { kind: "decimal", value: "9007199254740993.01" }, { kind: "int64", value: "1" }],
     }], nextCursor: null, hasMore: false };
+    if (command === "editor_draft_ticket") {
+      check(args.sessionId === target.sessionId && args.kind === "builder", "Wrong draft ticket owner");
+      const id = crypto.randomUUID();
+      f.issued.push(id);
+      await hold("ticket");
+      if (f.fault === "ticket_reply_lost") { f.fault = null; throw "Fixture ticket reply lost."; }
+      return id;
+    }
     if (command === "builder_metadata") {
       check(args.sessionId === target.sessionId && args.tabId === table.tabId &&
         (args.foreignKey == null || args.foreignKey === fk.id), "Metadata was requested for an unexpected target");
@@ -122,6 +130,8 @@ function installFixture({ firstSql, finalSql }) {
         return response(args.query);
       }
       const key = args.requestId;
+      check(f.issued.includes(key), "Builder sent an open before native issued its ticket");
+      if (f.fault === "expired_ticket") { f.fault = null; released.add(key); throw "This SQL draft ticket expired. Request a new ticket."; }
       if (released.has(key)) throw "This SQL draft request was released.";
       let accepted = requests.get(key);
       if (!accepted) {
@@ -349,6 +359,7 @@ async function retryAdoption(page) {
   const opened = await calls(page, "builder_open_editor");
   const adopted = await calls(page, "builder_adopt_editor");
   assert.equal(new Set(opened.map(c => c.requestId)).size, 1);
+  assert.deepEqual(await page.evaluate(() => window.builderFixture.issued), [opened[0].requestId]);
   assert.equal(new Set(adopted.map(c => c.editorId)).size, 1);
   assert.ok(adopted.length >= 2);
   assert.ok(adopted.every(c => c.requestId === opened[0].requestId && c.sessionId === "catalog-commerce"));
@@ -371,6 +382,7 @@ async function recoverUnansweredOpen(page) {
   const opened = await calls(page, "builder_open_editor");
   assert.equal(opened.length, 2);
   assert.deepEqual(opened[0], opened[1]);
+  assert.deepEqual(await page.evaluate(() => window.builderFixture.issued), [opened[0].requestId]);
   assert.equal((await calls(page, "builder_adopt_editor")).length, 1);
   assert.equal(await page.evaluate(() => window.builderFixture.live.size), 1);
   assert.equal(await tabs(page).getByRole("tab", { name: /query-\d+\.sql/ }).count(), 1);
@@ -391,12 +403,36 @@ async function closeWhilePending(page, phase) {
   await page.waitForFunction(() => window.builderFixture.live.size === 0);
   assert.equal(await tabs(page).getByRole("tab", { name: /query-\d+\.sql/ }).count(), 0);
   assert.equal((await calls(page, "editor_start")).length, 0);
-  const [request] = await calls(page, "builder_open_editor");
+  const [issued] = await page.evaluate(() => window.builderFixture.issued);
+  await waitCommand(page, "builder_release_editor");
+  const openCalls = await calls(page, "builder_open_editor");
+  assert.equal(openCalls.length, phase === "ticket" ? 0 : 1);
+  if (openCalls.length) assert.equal(openCalls[0].requestId, issued);
   const releases = await calls(page, "builder_release_editor");
   const closes = await calls(page, "editor_close");
   assert.ok(releases.length + closes.length > 0);
-  assert.ok(releases.every(call => call.sessionId === request.sessionId && call.requestId === request.requestId));
-  assert.ok(closes.every(call => call.sessionId === request.sessionId));
+  assert.ok(releases.every(call => call.sessionId === "catalog-commerce" && call.requestId === issued));
+  assert.ok(closes.every(call => call.sessionId === "catalog-commerce"));
+}
+
+async function renewUnopenedTicket(page) {
+  await enterBuilder(page);
+  await page.evaluate(() => { window.builderFixture.fault = "ticket_reply_lost"; });
+  await byButton(page, "Open in SQL editor").click();
+  const retry = byButton(page, "Retry opening SQL editor");
+  await retry.waitFor();
+  assert.deepEqual(await calls(page, "builder_open_editor"), []);
+  await page.evaluate(() => { window.builderFixture.fault = "expired_ticket"; });
+  await retry.click();
+  await waitCommand(page, "builder_release_editor");
+  assert.equal(await page.evaluate(() => window.builderFixture.live.size), 0);
+  await retry.click();
+  await focused(page, sqlEditor(page));
+  const issued = await page.evaluate(() => window.builderFixture.issued);
+  assert.equal(new Set(issued).size, 3);
+  assert.deepEqual((await calls(page, "builder_open_editor")).map(a => a.requestId), issued.slice(1));
+  assert.equal((await calls(page, "builder_adopt_editor"))[0].requestId, issued[2]);
+  assert.equal((await calls(page, "editor_start")).length, 0);
 }
 
 async function lateTarget(page) {
@@ -509,6 +545,8 @@ export async function verifyQueryBuilder(browser, origin, watch) {
     ["compose and explicitly run an independent SQL draft", authorAndRun],
     ["retry an unconfirmed adoption", retryAdoption],
     ["recover an unanswered open without duplicating the editor", recoverUnansweredOpen],
+    ["renew a lost or expired unused ticket before creating an editor", renewUnopenedTicket],
+    ["close before native ticket delivery", page => closeWhilePending(page, "ticket")],
     ["close during native open", page => closeWhilePending(page, "open")],
     ["close after native adoption crosses a delayed reply", page => closeWhilePending(page, "adopt")],
     ["keep the selected Data tab during a delayed handoff", switchDuringHandoff],

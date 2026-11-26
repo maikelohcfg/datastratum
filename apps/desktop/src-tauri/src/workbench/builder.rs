@@ -1,6 +1,8 @@
-use super::{Workbench, editors::DraftSource};
-use datastratum_application::history::QueryHistory;
-use datastratum_core::{BuilderEditor, BuilderQuery, EditorCloseError};
+use super::{
+    Workbench,
+    editors::{DraftSource, EditorRegistry},
+};
+use datastratum_core::{BuilderEditor, BuilderQuery, DraftTicketKind as Kind, EditorCloseError};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use tokio::sync::Mutex;
@@ -16,11 +18,7 @@ struct Record {
     state: State,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Builder,
-    History,
-}
+const EXPIRED: &str = "This SQL draft ticket expired. Request a new ticket.";
 
 #[derive(Clone, Copy)]
 struct Request {
@@ -39,9 +37,14 @@ impl Request {
         }
         Ok(result)
     }
+
+    fn issued(self, records: &VecDeque<Record>) -> Result<usize, String> {
+        self.index(records)?.ok_or_else(|| EXPIRED.to_owned())
+    }
 }
 
 enum State {
+    Issued,
     Open { stamp: Stamp, editor: Uuid },
     Releasing { editor: Uuid },
     Released(Option<String>),
@@ -50,6 +53,7 @@ enum State {
 impl Record {
     fn open(&self) -> Result<(&Stamp, Uuid), String> {
         match &self.state {
+            State::Issued => Err("This draft has no editor to adopt.".into()),
             State::Open { stamp, editor } => Ok((stamp, *editor)),
             State::Releasing { .. } => Err("This SQL draft request is being released.".into()),
             State::Released(_) => {
@@ -79,40 +83,85 @@ enum Stamp {
         descriptor: Uuid,
         digest: [u8; 32],
     },
-    History(HistoryStamp),
+    Library(LibraryStamp),
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) struct HistoryStamp {
-    entry: Uuid,
+pub(super) struct LibraryStamp {
+    entry: LibraryEntry,
     digest: [u8; 32],
 }
 
-impl HistoryStamp {
-    async fn capture(history: QueryHistory, entry: Uuid) -> Result<(Self, String), String> {
-        let sql = history
-            .detail(entry)
-            .await?
-            .and_then(|detail| detail.template)
-            .filter(|sql| !sql.is_empty())
-            .ok_or("This history entry expired, was removed or has no reusable template.")?;
-        let stamp = Self {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibraryEntry {
+    History(Uuid),
+    Private { id: Uuid, version: u32 },
+}
+
+impl LibraryEntry {
+    async fn read(self, registry: &EditorRegistry) -> Result<String, String> {
+        match self {
+            Self::History(id) => registry
+                .history()
+                .detail(id)
+                .await?
+                .and_then(|detail| detail.template)
+                .filter(|sql| !sql.is_empty())
+                .ok_or_else(|| {
+                    "This history entry expired, was removed or has no reusable template.".into()
+                }),
+            Self::Private { id, version } => registry
+                .private_drafts()
+                .map_err(|e| e.to_string())?
+                .source_for_editor(id, version)
+                .await
+                .map_err(|e| e.to_string()),
+        }
+    }
+}
+
+impl LibraryStamp {
+    fn capture(entry: LibraryEntry, sql: &str) -> Self {
+        Self {
             entry,
             digest: Sha256::digest(sql.as_bytes()).into(),
-        };
-        Ok((stamp, sql))
+        }
     }
 
-    pub(super) async fn read(&self, history: QueryHistory) -> Result<String, String> {
-        let (current, sql) = Self::capture(history, self.entry).await?;
-        if self != &current {
-            return Err("This saved template changed. Review the current history entry.".into());
+    fn check(&self, sql: &str) -> Result<(), String> {
+        if *self != Self::capture(self.entry, sql) {
+            return Err("The saved SQL changed. Review the current entry.".into());
         }
-        Ok(sql)
+        Ok(())
+    }
+
+    pub(super) async fn verify(&self, registry: &EditorRegistry) -> Result<(), String> {
+        self.check(&self.entry.read(registry).await?)
     }
 }
 
 impl Workbench {
+    /// An unopened ticket owns no database session. Only this method inserts a
+    /// ticket, so delayed opens for released or evicted IDs cannot create one.
+    pub async fn draft_ticket(&self, catalog: Uuid, kind: Kind) -> Result<Uuid, String> {
+        let mut records = self.draft_handoffs.0.lock().await;
+        let mut state = self.state.lock().await;
+        let registry = self.current_editors(&mut state, catalog).await?;
+        if kind == Kind::Private {
+            registry.private_drafts().map_err(|e| e.to_string())?;
+        }
+        let vacant = self.vacant_handoff(&records)?;
+        if let Some(index) = vacant {
+            records.remove(index);
+        }
+        let id = Uuid::new_v4();
+        records.push_back(Record {
+            owner: Request { catalog, id, kind },
+            state: State::Issued,
+        });
+        Ok(id)
+    }
+
     pub async fn open_builder_editor(
         &self,
         catalog: Uuid,
@@ -134,7 +183,8 @@ impl Workbench {
             id: request,
             kind: Kind::Builder,
         };
-        if let Some(index) = owner.index(&records)? {
+        let index = owner.issued(&records)?;
+        if !matches!(records[index].state, State::Issued) {
             let (original, editor) = records[index].open()?;
             if original != &stamp {
                 return Err(
@@ -143,7 +193,6 @@ impl Workbench {
             }
             return self.recover_builder_editor(catalog, editor, &query).await;
         }
-        let vacant = self.vacant_handoff(&records)?;
         let table = self.table(catalog, tab).await?;
         let opening = self.reserve_tab(catalog).await?;
         let mut live = opening.source.open().await?;
@@ -161,14 +210,7 @@ impl Workbench {
             )
             .await?;
         let id = Uuid::parse_str(&editor.editor_id).expect("native editor UUID");
-        Self::remember(
-            &mut records,
-            vacant,
-            Record {
-                owner,
-                state: State::Open { stamp, editor: id },
-            },
-        );
+        records[index].state = State::Open { stamp, editor: id };
         Ok(BuilderEditor { editor, sql })
     }
 
@@ -178,23 +220,62 @@ impl Workbench {
         entry: Uuid,
         request: Uuid,
     ) -> Result<BuilderEditor, String> {
+        self.open_library_draft(catalog, LibraryEntry::History(entry), request)
+            .await
+    }
+
+    pub async fn open_private_draft(
+        &self,
+        catalog: Uuid,
+        id: Uuid,
+        version: u32,
+        request: Uuid,
+    ) -> Result<BuilderEditor, String> {
+        self.open_library_draft(catalog, LibraryEntry::Private { id, version }, request)
+            .await
+    }
+
+    async fn with_library_source<T>(
+        &self,
+        catalog: Uuid,
+        entry: LibraryEntry,
+        task: impl FnOnce(String) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut state = self.state.lock().await;
+        let sql = entry
+            .read(self.current_editors(&mut state, catalog).await?)
+            .await?;
+        self.current_editors(&mut state, catalog).await?;
+        task(sql)
+    }
+
+    async fn open_library_draft(
+        &self,
+        catalog: Uuid,
+        entry: LibraryEntry,
+        request: Uuid,
+    ) -> Result<BuilderEditor, String> {
         let owner = Request {
             catalog,
             id: request,
-            kind: Kind::History,
+            kind: match entry {
+                LibraryEntry::History(_) => Kind::History,
+                LibraryEntry::Private { .. } => Kind::Private,
+            },
         };
         let mut records = self.draft_handoffs.0.lock().await;
-        if let Some(index) = owner.index(&records)? {
+        let index = owner.issued(&records)?;
+        if !matches!(records[index].state, State::Issued) {
             let (stamp, editor) = records[index].open()?;
-            let Stamp::History(stamp) = stamp else {
+            let Stamp::Library(stamp) = stamp else {
                 unreachable!("typed request");
             };
             if stamp.entry != entry {
-                return Err("This request already belongs to a different history entry.".into());
+                return Err("This request already belongs to a different saved SQL entry.".into());
             }
             return self
-                .with_history(catalog, async |history| {
-                    let sql = stamp.read(history).await?;
+                .with_library_source(catalog, entry, |sql| {
+                    stamp.check(&sql)?;
                     Ok(BuilderEditor {
                         editor: self.attached_editor(catalog, editor)?.peek(),
                         sql,
@@ -202,29 +283,18 @@ impl Workbench {
                 })
                 .await;
         }
-        let vacant = self.vacant_handoff(&records)?;
-        let (stamp, sql) = self
-            .with_history(catalog, async |history| {
-                HistoryStamp::capture(history, entry).await
-            })
-            .await?;
+        let sql = self.with_library_source(catalog, entry, Ok).await?;
+        let stamp = LibraryStamp::capture(entry, &sql);
         let opening = self.reserve_tab(catalog).await?;
         let live = opening.source.open().await?;
         let editor = self
-            .register_editor(catalog, opening, live, Some(DraftSource::History(&stamp)))
+            .register_editor(catalog, opening, live, Some(DraftSource::Library(&stamp)))
             .await?;
         let id = Uuid::parse_str(&editor.editor_id).expect("native editor UUID");
-        Self::remember(
-            &mut records,
-            vacant,
-            Record {
-                owner,
-                state: State::Open {
-                    stamp: Stamp::History(stamp),
-                    editor: id,
-                },
-            },
-        );
+        records[index].state = State::Open {
+            stamp: Stamp::Library(stamp),
+            editor: id,
+        };
         Ok(BuilderEditor { editor, sql })
     }
 
@@ -266,22 +336,50 @@ impl Workbench {
 
     async fn adopt_draft(&self, owner: Request, editor: Uuid) -> Result<(), String> {
         let records = self.draft_handoffs.0.lock().await;
-        let index = owner
-            .index(&records)?
-            .ok_or("This SQL draft request is closed.")?;
+        let index = owner.issued(&records)?;
         let (stamp, original_editor) = records[index].open()?;
         if original_editor != editor {
             return Err("This SQL draft request is closed or belongs to another editor.".into());
         }
-        if let Stamp::History(stamp) = stamp {
+        if let Stamp::Library(stamp) = stamp {
             return self
-                .with_history(owner.catalog, async |history| {
-                    stamp.read(history).await?;
+                .with_library_source(owner.catalog, stamp.entry, |sql| {
+                    stamp.check(&sql)?;
                     self.mark_editor_adopted(owner.catalog, editor)
                 })
                 .await;
         }
         self.adopt_editor(owner.catalog, editor).await
+    }
+
+    pub async fn adopt_private_draft(
+        &self,
+        catalog: Uuid,
+        request: Uuid,
+        editor: Uuid,
+    ) -> Result<(), String> {
+        self.adopt_draft(
+            Request {
+                catalog,
+                id: request,
+                kind: Kind::Private,
+            },
+            editor,
+        )
+        .await
+    }
+
+    pub async fn release_private_draft(
+        &self,
+        catalog: Uuid,
+        request: Uuid,
+    ) -> Result<Option<String>, String> {
+        self.release_draft(Request {
+            catalog,
+            id: request,
+            kind: Kind::Private,
+        })
+        .await
     }
 
     pub async fn release_builder_editor(
@@ -313,20 +411,11 @@ impl Workbench {
     async fn release_draft(&self, owner: Request) -> Result<Option<String>, String> {
         let mut records = self.draft_handoffs.0.lock().await;
         let Some(index) = owner.index(&records)? else {
-            // A close may reach native before the corresponding open.
-            let vacant = self.vacant_handoff(&records)?;
-            Self::remember(
-                &mut records,
-                vacant,
-                Record {
-                    owner,
-                    state: State::Released(None),
-                },
-            );
             return Ok(None);
         };
         let record = &mut records[index];
         let editor = match &record.state {
+            State::Issued => return record.finish_release(Ok(())),
             State::Released(notice) => return Ok(notice.clone()),
             State::Open { editor, .. } | State::Releasing { editor } => *editor,
         };
@@ -349,22 +438,13 @@ impl Workbench {
         records
             .iter()
             .position(|r| match r.state {
-                State::Released(_) => true,
+                State::Issued | State::Released(_) => true,
                 State::Releasing { editor } | State::Open { editor, .. } => {
                     self.editor_adopted(r.owner.catalog, editor).is_none()
                 }
             })
             .map(Some)
             .ok_or_else(|| "Close an existing SQL draft before opening another.".into())
-    }
-
-    fn remember(records: &mut VecDeque<Record>, vacant: Option<usize>, record: Record) {
-        // An invalid new request must not evict a prior release-before-open fence.
-        // Callers hold the handoff mutex from capacity check through insertion.
-        if let Some(index) = vacant {
-            records.remove(index);
-        }
-        records.push_back(record);
     }
 }
 

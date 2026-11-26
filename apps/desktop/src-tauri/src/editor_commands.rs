@@ -18,6 +18,18 @@ mod parameter_tests;
 
 static TEXT_WORKERS: Semaphore = Semaphore::const_new(4);
 
+#[tauri::command]
+pub async fn editor_draft_ticket(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    kind: datastratum_core::DraftTicketKind,
+) -> Result<String, String> {
+    Ok(workbench
+        .draft_ticket(id(&session_id)?, kind)
+        .await?
+        .to_string())
+}
+
 async fn local_text<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {

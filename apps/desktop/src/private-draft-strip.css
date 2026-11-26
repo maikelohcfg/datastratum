@@ -1,0 +1,101 @@
+.draft-save-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 49px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+}
+.draft-file-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 29px;
+  height: 30px;
+  border: 1px solid #c7d4eb;
+  border-radius: 5px;
+  color: var(--emphasis);
+  background: #f3f7ff;
+}
+.draft-file-icon .icon { width: 16px; height: 16px; }
+.draft-save-info { flex: 1; min-width: 0; }
+.draft-save-info strong { display: block; overflow-wrap: anywhere; font-size: 14px; font-weight: 640; }
+.draft-save-info p { margin: 2px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.35; }
+.draft-save-strip:is([data-phase="conflict"], [data-phase="unknown"]) .draft-save-info p { color: #785014; }
+.draft-save-strip[data-phase="failed"] .draft-save-info p { color: #8a3843; }
+.draft-save-detail { overflow-wrap: anywhere; }
+.draft-save-action { margin-left: auto; text-align: end; }
+
+.sql-dialog.draft-save-dialog {
+  width: min(455px, calc(100vw - 24px));
+  max-width: none;
+  max-height: 88vh;
+  max-height: 88dvh;
+  padding: 0;
+  overflow: hidden;
+  background: var(--paper);
+}
+.sql-dialog.draft-save-dialog[open] { display: flex; flex-direction: column; }
+.sql-dialog.draft-comparison { width: min(830px, calc(100vw - 28px)); }
+.sql-dialog.draft-save-dialog > header {
+  flex: none;
+  justify-content: flex-start;
+  gap: 9px;
+  margin: 0;
+  padding: 18px 20px 7px;
+}
+.draft-save-dialog > header .icon { width: 20px; height: 20px; color: var(--emphasis); }
+.draft-save-dialog > header h2 { margin: 0; font-size: 19px; font-weight: 640; line-height: 1.25; }
+.draft-save-dialog .draft-dialog-body {
+  display: grid;
+  gap: 13px;
+  min-height: 0;
+  padding: 6px 20px 18px;
+  overflow: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.draft-dialog-body p { margin: 0; }
+.draft-dialog-scope { display: flex; align-items: flex-start; gap: 7px; color: var(--muted); overflow-wrap: anywhere; }
+.draft-dialog-scope .icon { flex: none; width: 14px; height: 14px; margin-top: 2px; }
+.draft-retention-facts { margin: 0; border-block: 1px solid var(--line); }
+.draft-retention-facts > div { display: grid; grid-template-columns: 90px 1fr; align-items: baseline; gap: 8px; padding: 8px 0; }
+.draft-retention-facts > div + div { border-top: 1px solid var(--line); }
+.draft-retention-facts dt { color: var(--sub); font-size: 12px; font-weight: 620; }
+.draft-retention-facts dd { margin: 0; color: var(--muted); font-size: 12px; }
+.sql-dialog.draft-save-dialog > footer { flex: none; flex-wrap: wrap; gap: 8px; margin: 0; padding: 12px 20px; border-top: 1px solid var(--line); background: #f8fafe; }
+.draft-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.draft-side { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 5px; }
+.draft-side h3 { margin: 8px 10px 0; font-size: 13px; color: var(--ink); }
+.draft-side > p { margin: 2px 10px 8px; font-size: 11px; color: var(--muted); }
+.draft-save-dialog .draft-side pre {
+  min-height: 40px;
+  max-height: 32vh;
+  margin: 0;
+  padding: 8px 9px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  background: #f8faff;
+  font: 12px/1.65 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.draft-side code { font: inherit; }
+.draft-side small { display: block; padding: 4px 9px; }
+.draft-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.draft-line-changed { background: #e3ecff; box-shadow: -2px 0 var(--emphasis); }
+.draft-side-device .draft-line-changed { background: #f6eedc; box-shadow: -2px 0 #9d7025; }
+@media (max-width: 700px) {
+  .draft-save-strip { flex-wrap: wrap; gap: 6px; padding: 5px 8px; }
+  .draft-file-icon { width: 23px; height: 25px; }
+  .draft-save-info { flex: 1 1 108px; }
+  .draft-save-info strong { font-size: 13px; }
+  .draft-save-info p, .draft-save-action { font-size: 11px; }
+  .draft-compare-grid { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+  .sql-dialog.draft-save-dialog > header { padding: 14px 13px 5px; }
+  .draft-save-dialog .draft-dialog-body { padding: 6px 13px 13px; }
+  .sql-dialog.draft-save-dialog > footer { padding: 9px 12px; }
+}

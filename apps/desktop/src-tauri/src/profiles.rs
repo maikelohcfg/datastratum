@@ -21,6 +21,8 @@ pub struct Profiles {
     directory: PathBuf,
     state: Arc<Mutex<Option<Registry>>>,
     pub actions: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    fixture_ca: Option<Arc<[u8]>>,
 }
 
 pub struct Registry {
@@ -66,7 +68,20 @@ impl Profiles {
             directory,
             state: Arc::new(Mutex::new(None)),
             actions: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            fixture_ca: None,
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn with_fixture_ca(directory: PathBuf, ca: Vec<u8>) -> Self {
+        Self {
+            fixture_ca: Some(Arc::from(ca)),
+            ..Self::new(directory)
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_ca(&self) -> Option<&[u8]> {
+        self.fixture_ca.as_deref()
     }
     pub fn directory(&self) -> PathBuf {
         self.directory.clone()

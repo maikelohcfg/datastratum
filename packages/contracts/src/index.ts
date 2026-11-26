@@ -4,6 +4,7 @@ export const WIRE_VERSION = 1 as const;
 export const MAX_EDITOR_BINDINGS = 128 as const;
 export const MAX_EDITOR_BINDING_BYTES = 65536 as const;
 export const MAX_EDITOR_BINDINGS_BYTES = 262144 as const;
+export const MAX_PRIVATE_DRAFT_BYTES = 524288 as const;
 
 export type Column = { name: string, nativeType: string, };
 
@@ -136,6 +137,16 @@ ordinal: number, statementCount: number, kind: HistoryStatementKind, state: Edit
 export type HistoryDetail = { entry: HistoryEntry, template: string | null, };
 
 export type HistoryPage = { entries: Array<HistoryEntry>, next: string | null, };
+
+export type PrivateDraftSummary = { id: string, connectionRevision: number, title: string, version: number, updatedAtMs: number, };
+
+export type PrivateDraftDocument = { summary: PrivateDraftSummary, source: string, };
+
+export type PrivateDraftErrorKind = "missing" | "conflict" | "limit" | "invalid" | "unavailable" | "closed";
+
+export type PrivateDraftError = { kind: PrivateDraftErrorKind, message: string, };
+
+export type DraftTicketKind = "builder" | "history" | "private";
 
 export type FilterOperator = "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "is_null" | "is_not_null";
 

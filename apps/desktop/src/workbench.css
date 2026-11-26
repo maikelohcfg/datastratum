@@ -218,6 +218,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
   .command-button { min-width: 30px; padding: 6px; }
   .command-button span, .command-button kbd, .workspace-name .icon { display: none; }
   .target-bar { gap: 6px; padding: 0 10px; }
+  .target-tag { flex-shrink: 0; white-space: nowrap; }
   .session-id { max-width: 13ch; }
   .status-bar { padding-inline: 9px; }
 }
@@ -241,3 +242,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .table-close-tab .icon { width: 12px; height: 12px; }
 .table-close-tab:hover { background: var(--soft); color: var(--action); }
 .table-open-status { padding: 12px 24px; color: var(--muted); }
+
+.query-library-switch { display: flex; gap: 5px; padding: 3px 10px; background: var(--paper); border-bottom: 1px solid var(--line); }
+.query-library-switch button { padding: 4px 9px; border-radius: 4px; color: var(--sub); font-size: 12px; }
+.query-library-switch button[aria-current] { background: var(--soft); color: var(--emphasis); font-weight: 600; }

@@ -114,6 +114,8 @@ The approved PostgreSQL **Estimate** action takes one current or selected statem
 
 PostgreSQL **Query history** is opt-in for each saved connection revision. Each admitted editor statement gets an outcome. Eligible templates reopen in a fresh, unsent SQL tab with all values unset. Retention, entry deletion and clearing apply to the private local history store. [Approved revision 1](design/sql-history-v1/review.md) · [Desktop guide](../apps/desktop/README.md#reopen-a-query-from-history) · [Verification](verification/sql-history.md)
 
+**Private SQL drafts** are opt-in for each PostgreSQL editor tab. A saved profile can reopen unfinished SQL in an idle editor after a restart. A conflicting edit can be kept as a separate draft. Earlier revisions of the same profile allow reading, copying and removing the original text. [Approved revision 1](design/sql-drafts-v1/review.md) · [Desktop guide](../apps/desktop/README.md#keep-and-recover-private-sql-drafts) · [Verification](verification/sql-drafts.md)
+
 ### M3 · Database families and conformance
 
 Exercise a real relational row, BSON document and key-value operation before stabilizing the driver SDK. Build the remaining adapters against the accepted version. Resolve capabilities against engine version, configuration and actual database privileges. Maintain a report for each engine/version/OS combination exercised.

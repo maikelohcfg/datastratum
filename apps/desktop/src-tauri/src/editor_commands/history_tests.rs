@@ -11,8 +11,12 @@ fn window(app: &App<MockRuntime>, label: &str) -> WebviewWindow<MockRuntime> {
         .unwrap()
 }
 
-fn commands(session: &str, entry: &str) -> [(&'static str, Value); 8] {
+fn commands(session: &str, entry: &str) -> [(&'static str, Value); 9] {
     [
+        (
+            "editor_draft_ticket",
+            json!({"sessionId":session,"kind":"history"}),
+        ),
         ("query_history_policy", json!({"sessionId":session})),
         (
             "query_history_set_policy",
@@ -71,6 +75,7 @@ fn history_commands_require_a_connected_owner_and_the_main_window() {
 mod live {
     use super::*;
     use datastratum_application::connection::ConnectionMode;
+    use datastratum_core::DraftTicketKind;
     use rusqlite::{Connection, OpenFlags};
     use std::fs;
     use std::time::{Duration, Instant};
@@ -119,6 +124,12 @@ mod live {
             let value = self.call("editor_open", json!({})).unwrap();
             assert!(value["batch"].is_null());
             value["editorId"].as_str().unwrap().to_owned()
+        }
+        fn ticket(&self, kind: &str) -> Uuid {
+            let value = self
+                .call("editor_draft_ticket", json!({"kind":kind}))
+                .unwrap();
+            Uuid::parse_str(value.as_str().unwrap()).unwrap()
         }
         fn set(&self, enabled: bool) -> Value {
             self.call(
@@ -249,7 +260,7 @@ mod live {
             }
         }
 
-        let draft_request = Uuid::new_v4();
+        let draft_request = f.ticket("history");
         let opened = f
             .call(
                 "query_history_open_draft",
@@ -311,18 +322,24 @@ mod live {
         let entry = Uuid::parse_str(run["requestId"].as_str().unwrap()).unwrap();
         let catalog = Uuid::parse_str(&f.session).unwrap();
         let host = f.app.state::<Workbench>();
-        let suppressed = Uuid::new_v4();
+        let suppressed = f.ticket("history");
         tauri::async_runtime::block_on(async {
             host.release_history_draft(catalog, suppressed)
                 .await
                 .unwrap();
             for _ in 1..256 {
-                host.release_history_draft(catalog, Uuid::new_v4())
+                let issued = host
+                    .draft_ticket(catalog, DraftTicketKind::History)
                     .await
                     .unwrap();
+                host.release_history_draft(catalog, issued).await.unwrap();
             }
+            let invalid_entry = host
+                .draft_ticket(catalog, DraftTicketKind::History)
+                .await
+                .unwrap();
             assert!(
-                host.open_history_draft(catalog, Uuid::new_v4(), Uuid::new_v4())
+                host.open_history_draft(catalog, Uuid::new_v4(), invalid_entry)
                     .await
                     .is_err()
             );
@@ -332,7 +349,7 @@ mod live {
                     .is_err()
             );
         });
-        let request = Uuid::new_v4();
+        let request = f.ticket("history");
         let (first, concurrent) = tauri::async_runtime::block_on(async {
             tokio::join!(
                 host.open_history_draft(catalog, entry, request),
@@ -374,7 +391,7 @@ mod live {
         let premature = f.run_args(&first.editor.editor_id, "SELECT current_user;", json!([]));
         assert!(f.call("editor_start", premature).is_err());
         assert_eq!(f.entries().len(), 1);
-        let wrong_kind = Uuid::new_v4();
+        let wrong_kind = f.ticket("builder");
         tauri::async_runtime::block_on(async {
             assert!(
                 host.adopt_builder_editor(catalog, request, editor)
@@ -382,12 +399,6 @@ mod live {
                     .is_err()
             );
             assert!(host.release_builder_editor(catalog, request).await.is_err());
-            assert!(
-                host.release_builder_editor(catalog, wrong_kind)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
         });
         assert!(
             f.call(
@@ -402,6 +413,11 @@ mod live {
                 json!({"requestId":wrong_kind})
             )
             .is_err()
+        );
+        assert!(
+            tauri::async_runtime::block_on(host.release_builder_editor(catalog, wrong_kind))
+                .unwrap()
+                .is_none()
         );
         assert!(
             f.call("query_history_adopt_draft", adopt.clone())
@@ -420,14 +436,14 @@ mod live {
         );
         assert_eq!(f.call("editor_attached", probe.clone()).unwrap(), true);
 
-        let abandoned = Uuid::new_v4();
+        let abandoned = f.ticket("history");
         let abandoned_args = json!({"requestId":abandoned,"entryId":entry});
         let undelivered = f
             .call("query_history_open_draft", abandoned_args.clone())
             .unwrap();
         let undelivered_id = undelivered["editor"]["editorId"].as_str().unwrap();
         assert_ne!(undelivered_id, first.editor.editor_id);
-        let doomed = Uuid::new_v4();
+        let doomed = f.ticket("history");
         f.call("query_history_release_draft", json!({"requestId":doomed}))
             .unwrap();
         assert!(

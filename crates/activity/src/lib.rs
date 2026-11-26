@@ -1,8 +1,11 @@
 //! Persistent operation metadata. The native application owns the private
 //! directory and calls this synchronous store from its blocking worker.
 
+mod drafts;
 mod history;
 mod leases;
+mod private_db;
+pub use drafts::DraftError;
 pub use history::{HistoryAdmission, HistoryProjection};
 pub use leases::SessionLease;
 

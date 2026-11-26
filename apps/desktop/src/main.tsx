@@ -17,6 +17,7 @@ function Desktop() {
   const [sessionNotice, setSessionNotice] = useState("");
   const [disconnectReview, setDisconnectReview] = useState<{ resolve: (allow: boolean) => void } | null>(null);
   const editorRisk = useRef(false);
+  const flushDrafts = useRef<(() => Promise<void>) | null>(null);
   const disconnecting = useRef(false);
   const currentTarget = useRef<Target | null>(null);
   currentTarget.current = context.state === "connected" ? context.target : null;
@@ -24,6 +25,7 @@ function Desktop() {
     if (disconnecting.current) return false;
     disconnecting.current = true;
     try {
+      await flushDrafts.current?.();
       if (editorRisk.current && !await new Promise<boolean>(resolve => setDisconnectReview({ resolve }))) return false;
       if (currentTarget.current?.sessionId !== target.sessionId) return false;
       try { await profileApi.disconnect(target.connectionId, target.sessionId); }
@@ -50,13 +52,13 @@ function Desktop() {
   const key = currentKey ?? lastConfirmedKey.current ?? context.state;
   return <>
     <Workbench key={key} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
-      profiles={{ ...profiles, open: id => setSheet({ id }) }} disconnect={disconnect} editorRisk={editorRisk}
+      profiles={{ ...profiles, open: id => setSheet({ id }) }} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
       sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />
     {jobs.detailsId && <ExportDetails store={jobs}/>}
     {sheet && <ConnectionSheet profileId={sheet.id} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
       reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} />}
     {disconnectReview && <CloseReview title="Disconnect this session?" action="Disconnect"
-      body="Disconnecting closes this target’s SQL tabs, Data tabs and query builders, and discards their drafts, staged changes and results. PostgreSQL rolls back open transactions when those sessions end."
+      body="Disconnecting closes this target’s tabs and discards temporary text, unconfirmed edits, staged changes and results. Confirmed private drafts stay on this device. PostgreSQL rolls back open transactions when those sessions end."
       dismiss={() => finishDisconnect(false)} apply={() => finishDisconnect(true)} />}
   </>;
 }

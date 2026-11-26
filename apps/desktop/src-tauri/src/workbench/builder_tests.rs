@@ -2,8 +2,8 @@ use super::*;
 use datastratum_application::editor::Editor;
 use datastratum_core::{
     BuilderAggregate, BuilderField, BuilderFilter, BuilderJoin, BuilderJoinKind, BuilderProjection,
-    BuilderQuery, BuilderRelationInfo, BuilderSide, BuilderSort, EditorScope, EditorState,
-    EditorTransaction, FilterOperator, Row,
+    BuilderQuery, BuilderRelationInfo, BuilderSide, BuilderSort, DraftTicketKind, EditorScope,
+    EditorState, EditorTransaction, FilterOperator, Row,
 };
 use std::time::Duration;
 
@@ -13,6 +13,12 @@ fn field(relation: &BuilderRelationInfo, side: BuilderSide, name: &str) -> Build
         side,
         column: column.number,
     }
+}
+
+async fn ticket(host: &Workbench, catalog: Uuid) -> Uuid {
+    host.draft_ticket(catalog, DraftTicketKind::Builder)
+        .await
+        .unwrap()
 }
 
 async fn execute(editor: &Editor, sql: String) -> Uuid {
@@ -84,7 +90,7 @@ async fn provisional_editor_release_replays_a_confirmed_close_with_its_cleanup_w
         grouped: false,
         limit: 1,
     };
-    let request = Uuid::new_v4();
+    let request = ticket(&host, catalog).await;
     let opened = host
         .open_builder_editor(catalog, request, tab, descriptor, query.clone())
         .await
@@ -238,7 +244,7 @@ async fn handoff_verifies_the_destination_and_only_explicit_editor_run_executes_
     assert!(
         host.open_builder_editor(
             catalog,
-            Uuid::new_v4(),
+            ticket(&host, catalog).await,
             sibling_id,
             joined_id,
             query.clone()
@@ -249,7 +255,7 @@ async fn handoff_verifies_the_destination_and_only_explicit_editor_run_executes_
     assert!(
         host.open_builder_editor(
             Uuid::new_v4(),
-            Uuid::new_v4(),
+            ticket(&host, catalog).await,
             tab_id,
             joined_id,
             query.clone()
@@ -263,7 +269,7 @@ async fn handoff_verifies_the_destination_and_only_explicit_editor_run_executes_
             .is_err()
     );
 
-    let abandoned = Uuid::new_v4();
+    let abandoned = ticket(&host, catalog).await;
     host.release_builder_editor(catalog, abandoned)
         .await
         .unwrap();
@@ -272,7 +278,7 @@ async fn handoff_verifies_the_destination_and_only_explicit_editor_run_executes_
             .await
             .is_err()
     );
-    let request = Uuid::new_v4();
+    let request = ticket(&host, catalog).await;
     let (draft, recovered) = tokio::join!(
         host.open_builder_editor(catalog, request, tab_id, joined_id, query.clone()),
         host.open_builder_editor(catalog, request, tab_id, joined_id, query.clone()),
@@ -314,7 +320,7 @@ async fn handoff_verifies_the_destination_and_only_explicit_editor_run_executes_
             .await
             .is_err()
     );
-    let second = Uuid::new_v4();
+    let second = ticket(&host, catalog).await;
     let extra = host
         .open_builder_editor(catalog, second, tab_id, joined_id, query.clone())
         .await

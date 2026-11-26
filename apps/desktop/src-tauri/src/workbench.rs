@@ -1,6 +1,8 @@
 mod builder;
 #[cfg(all(test, feature = "fixtures"))]
 mod builder_tests;
+#[cfg(test)]
+mod draft_tests;
 mod editors;
 #[cfg(test)]
 mod history_tests;

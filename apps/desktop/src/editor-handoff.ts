@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { DraftTicketKind } from "../../../packages/contracts/src/index";
 import { editorApi } from "./sql-native";
 
 // Retain undelivered requests until native cleanup is acknowledged. No SQL or
@@ -27,6 +29,16 @@ export function handoffReply<T>(work: Promise<T>) {
   return acknowledged(work, 30000);
 }
 
+export function issueEditorTicket(sessionId: string, kind: DraftTicketKind) {
+  return handoffReply(invoke<string>("editor_draft_ticket", { sessionId, kind }));
+}
+
+// Only this definitive native rejection allows an open retry to change IDs.
+export function expiredEditorTicket(error: unknown) {
+  const message = typeof error === "object" && error !== null && "message" in error ? error.message : error;
+  return message === "This SQL draft ticket expired. Request a new ticket.";
+}
+
 async function closeUndelivered(sessionId: string, editorId: string) {
   const key = { sessionId, editorId };
   try {
@@ -53,8 +65,7 @@ export function createEditorCleanup(release: (sessionId: string, requestId: stri
   }
 
   function available() {
-    // Refuse another admission before unresolved cleanup could exceed the host's
-    // request-history window. Never evict a still-unconfirmed request.
+    // Bound outstanding cleanup without evicting a still-unconfirmed request.
     return reclamations.size < 128;
   }
 

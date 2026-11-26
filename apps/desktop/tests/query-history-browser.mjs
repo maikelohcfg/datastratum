@@ -65,6 +65,7 @@ function fixture({ source, second, initiallyEnabled }) {
   };
   window.historyRequests = [];
   window.historyReleased = [];
+  window.historyIssued = [];
   const hold = async spot => {
     if (window.holdHistory === spot) {
       window.holdHistory = null;
@@ -75,7 +76,7 @@ function fixture({ source, second, initiallyEnabled }) {
     }
   };
   window.__TAURI_INTERNALS__.invoke = async (command, args) => {
-    if (!command.startsWith("query_history_")) {
+    if (!command.startsWith("query_history_") && command !== "editor_draft_ticket") {
       const result = await base(command, args);
       if (command === "editor_start" && window.warnHistory && result.batch) {
         result.batch.historyWarning = "Local query history could not record this run.";
@@ -90,6 +91,18 @@ function fixture({ source, second, initiallyEnabled }) {
       throw "Different fixture revision";
     }
     const row = window.historyRecords.find(entry => entry.id === args.entryId);
+    if (command === "editor_draft_ticket") {
+      if (args.kind !== "history") throw "Wrong fixture ticket kind";
+      const id = crypto.randomUUID();
+      window.historyIssued.push(id);
+      tickets.set(id, { editor: null, adopted: false, released: false });
+      await hold("ticket");
+      if (window.loseTicket) {
+        window.loseTicket = false;
+        throw "Ticket reply unavailable";
+      }
+      return id;
+    }
     if (command === "query_history_policy") {
       return structuredClone(policy);
     }
@@ -127,14 +140,19 @@ function fixture({ source, second, initiallyEnabled }) {
       return String(count);
     }
     if (command === "query_history_open_draft") {
-      let ticket = tickets.get(args.requestId);
-      if (ticket?.released || !row) {
+      const ticket = tickets.get(args.requestId);
+      if (window.expireTicket) {
+        window.expireTicket = false;
+        tickets.delete(args.requestId);
+        throw "This SQL draft ticket expired. Request a new ticket.";
+      }
+      if (!ticket || ticket.released || !row) {
         throw "Released or erased";
       }
-      if (!ticket) {
-        const editor = await base("editor_open", { sessionId: args.sessionId });
-        ticket = { editor, sql: bodies.get(row.id), id: row.id, adopted: false, released: false };
-        tickets.set(args.requestId, ticket);
+      if (!ticket.editor) {
+        ticket.editor = await base("editor_open", { sessionId: args.sessionId });
+        ticket.sql = bodies.get(row.id);
+        ticket.id = row.id;
       }
       if (ticket.id !== args.entryId) {
         throw "Wrong receipt";
@@ -148,7 +166,7 @@ function fixture({ source, second, initiallyEnabled }) {
     }
     if (command === "query_history_adopt_draft") {
       const ticket = tickets.get(args.requestId);
-      if (!ticket || ticket.released || ticket.editor.editorId !== args.editorId) {
+      if (!ticket || ticket.released || ticket.editor?.editorId !== args.editorId) {
         throw "Invalid adoption";
       }
       ticket.adopted = true;
@@ -161,12 +179,11 @@ function fixture({ source, second, initiallyEnabled }) {
     }
     if (command === "query_history_release_draft") {
       const ticket = tickets.get(args.requestId);
-      if (!ticket) {
-        tickets.set(args.requestId, { released: true });
-      }
       if (ticket && !ticket.adopted && !ticket.released) {
         ticket.released = true;
-        await base("editor_close", { sessionId: args.sessionId, editorId: ticket.editor.editorId });
+        if (ticket.editor) {
+          await base("editor_close", { sessionId: args.sessionId, editorId: ticket.editor.editorId });
+        }
       }
       window.historyReleased.push(args.requestId);
       return null;
@@ -289,6 +306,7 @@ async function handoff(page) {
   assert.equal(openCalls.length, 2);
   assert.equal(adoptCalls.length, 2);
   const ids = [...new Set([...openCalls, ...adoptCalls].map(a => a.requestId))];
+  assert.deepEqual(await page.evaluate(() => window.historyIssued), ids);
   assert.equal(ids.length, 1);
   assert.equal((await calls(page, "editor_open")).length, 1);
   assert.equal((await calls(page, "editor_start")).length, 0);
@@ -333,6 +351,39 @@ async function handoff(page) {
   await page.getByText("Local query history could not record this run.", { exact: true }).waitFor();
   await page.getByRole("gridcell", { name: "9007199254740993", exact: true }).waitFor();
   assert.equal((await calls(page, "editor_start")).length, 1);
+}
+
+async function pendingTicket(page) {
+  await enterHistory(page);
+  await sql(page).waitFor();
+  const open = button(detail(page), "Open as SQL draft");
+  const retry = button(detail(page), "Retry opening SQL draft");
+  await page.evaluate(() => { window.holdHistory = "ticket"; });
+  await open.click();
+  await page.waitForFunction(() => !!window.releaseHistory);
+  await page.getByRole("tab", { name: "Workspace", exact: true }).click();
+  await page.evaluate(() => window.releaseHistory());
+  await page.waitForFunction(() => window.historyReleased.length === 1);
+  assert.deepEqual(await requests(page, "query_history_open_draft"), []);
+  assert.deepEqual(await page.evaluate(() => window.historyIssued), await page.evaluate(() => window.historyReleased));
+  await historyTab(page).click();
+  await sql(page).waitFor();
+  await page.evaluate(() => { window.loseTicket = true; });
+  await open.click();
+  await retry.waitFor();
+  assert.deepEqual(await requests(page, "query_history_open_draft"), []);
+  await page.evaluate(() => { window.expireTicket = true; });
+  await retry.click();
+  await page.waitForFunction(() => window.historyReleased.length === 2);
+  assert.deepEqual(await calls(page, "editor_open"), []);
+  await retry.click();
+  await editor(page).waitFor();
+  const issued = await page.evaluate(() => window.historyIssued);
+  assert.equal(new Set(issued).size, 4);
+  assert.deepEqual((await requests(page, "query_history_open_draft")).map(a => a.requestId), issued.slice(2));
+  assert.equal((await requests(page, "query_history_adopt_draft"))[0].requestId, issued[3]);
+  assert.equal((await calls(page, "editor_open")).length, 1);
+  assert.equal((await calls(page, "editor_start")).length, 0);
 }
 
 async function compact(page) {
@@ -381,6 +432,7 @@ export async function verifyQueryHistory(browser, origin, watch) {
   for (const [name, check, initiallyEnabled] of [
     ["policy, bounded summaries, scoped removal and dropped replies", setup, false],
     ["same-request draft recovery, fresh bindings and receipt warnings", handoff, true],
+    ["cancel, lose and expire unused native tickets before opening a draft", pendingTicket, true],
     ["compact focus, abandoned late open and a new revision", compact, true],
   ]) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });

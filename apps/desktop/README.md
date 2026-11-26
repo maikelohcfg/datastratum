@@ -43,7 +43,7 @@ Choose a numbered statement under **Results** to inspect its typed rows and page
 
 **Transaction** provides Begin, Commit and Roll back for this editor. Under PostgreSQL autocommit, earlier statements may have committed when a later command fails. The workbench stops sending subsequent statements after failure or cancellation. If an acknowledgement is lost, use a fresh editor to check the database outcome before considering another execution.
 
-Revision 2 supports PostgreSQL 16 sessions using UTF-8 and standard-conforming strings. The draft limit is 512 KiB and the batch limit is 128 statements. Use a compatible client such as psql for psql commands and inline COPY data. Drafts live in memory for the lifetime of their tabs. [Approved concept](../../docs/design/sql-workspace-v2/review.md)
+Revision 2 supports PostgreSQL 16 sessions using UTF-8 and standard-conforming strings. The draft limit is 512 KiB and the batch limit is 128 statements. Use a compatible client such as psql for psql commands and inline COPY data. SQL tabs start in memory. A saved profile can keep individual drafts on this device. [Approved concept](../../docs/design/sql-workspace-v2/review.md)
 
 ### Use SQL parameters
 
@@ -68,6 +68,13 @@ The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, U
 3. Choose **Open as SQL draft** on a receipt that has a template. The new tab contains the statement structure, original parameter keys and fresh placeholders for supported literals. Enter the values you want to use and explicitly choose Run. Statements that cannot safely produce a template still have an outcome.
 
 Identifiers such as table and column names can appear in a saved template. Comments, original literal values, bound values and results are excluded. **History settings** controls retention and clearing. Turning recording off removes this revision's entries. Reconnecting the same saved profile after a restart restores its history. Editing the saved profile starts a separate revision. The environment launcher creates a new connection identity each time it starts. [Design approval](../../docs/design/sql-history-v1/review.md) · [History verification](../../docs/verification/sql-history.md)
+
+### Keep and recover private SQL drafts
+
+1. Connect using a saved PostgreSQL profile. In the SQL tab you want to keep, choose **Keep draft on this device…** and confirm **Keep draft**. DataStratum saves the exact editor text, including comments, incomplete statements and typed literals. Anyone using your device account can read it. The other SQL tabs keep their existing storage choice.
+2. Edit normally. **Saved on this device** confirms the latest save. If a save was interrupted, **Check device copy** reads the native record. If another window saved a different edit, **Compare copies…** shows both texts. **Keep separate copy** preserves your version as a new draft.
+3. After restarting, reconnect the saved profile and choose **Queries → Private drafts**. Select an entry and choose **Open in SQL editor**. The SQL opens unsent, with empty parameter values and results and an idle transaction. **Focus open editor** returns to a draft already open in this workbench.
+4. **Remove…** deletes the selected device copy. An open tab keeps its current text in memory. After a profile change, **Earlier revisions** lets you read, copy or remove the SQL saved against the old settings. Editors opened through the environment launcher are temporary. [Design approval](../../docs/design/sql-drafts-v1/review.md) · [Verification](../../docs/verification/sql-drafts.md)
 
 ## Use Table Data
 

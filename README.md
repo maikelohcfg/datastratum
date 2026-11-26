@@ -17,6 +17,8 @@ After connecting, choose **New SQL**. **Run statement** executes the query under
 
 Use `:name` or `$1` in a PostgreSQL query to supply values separately from the SQL. **Parameters** shows where each value is used. Review the values for the selected statements and choose **Run** in the inspector. [Using SQL parameters](apps/desktop/README.md#use-sql-parameters)
 
+To keep unfinished work, choose **Keep draft on this device…** in the SQL tab. After reconnecting to the saved profile, open **Queries → Private drafts** to resume the text in a fresh editor. [Keeping and recovering SQL drafts](apps/desktop/README.md#keep-and-recover-private-sql-drafts)
+
 Choose **Estimate** to see how PostgreSQL would process the statement under the cursor or one complete selected statement. In **Plan**, expand a scan or join to inspect its cost, estimated rows and row width. Your last query result stays available in **Results**. [Using estimated plans](apps/desktop/README.md#inspect-a-postgresql-estimated-plan)
 
 Select a table in **Explorer** to open its Data tab. You can filter, sort, follow foreign keys and inspect exact values. On a writable table with a reliable key, stage changes and choose **Review changes** to inspect the SQL and parameters before applying the transaction. [Using Table Data](apps/desktop/README.md#use-table-data) · [Table Data verification](docs/verification/table-data.md)

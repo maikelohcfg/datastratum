@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditorParameterStatement, EditorScope, EditorSnapshot } from "../../../packages/contracts/src/index";
 import type { CatalogRead } from "./catalog";
 import { Icon } from "./icons";
@@ -10,15 +10,18 @@ import { SqlResults, type OutputLayout } from "./sql-results";
 import { useEditorRun } from "./use-editor-run";
 import { useSqlEstimate } from "./use-sql-estimate";
 import { useSqlParameters } from "./use-sql-parameters";
+import { PrivateDraftStrip } from "./private-draft-strip";
+import type { PrivateDraftSession } from "./private-draft-session";
 import "./sql-workspace.css";
 
-export type DocStatus = { snapshot: EditorSnapshot; dirty: boolean; busy: boolean };
+export type DocStatus = { snapshot: EditorSnapshot; dirty: boolean; busy: boolean; draftId?: string; draftTitle?: string };
 type Review = { draft: Draft; statements: EditorParameterStatement[]; error: string };
 const noStatements: EditorParameterStatement[] = [];
 const mod = /Mac|iPhone|iPad/i.test(navigator.platform) ? "⌘" : "Ctrl";
 const maxSourceBytes = 512 * 1024;
 
-export default function SqlWorkspace({ initial, initialSql = "", target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, revealResults, update, verify }: {
+export default function SqlWorkspace({ initial, initialSql = "", storage, target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, revealResults, update, verify }: {
+  storage: PrivateDraftSession;
   initial: EditorSnapshot; initialSql?: string; target: Target; available: boolean; checkConnection: () => void; name: string; visible: boolean; catalog: CatalogRead | null; layout: OutputLayout;
   revealResults: () => void; update: (id: string, status: DocStatus) => void; verify: () => void; closing?: "pending" | "unconfirmed"; checkClosure: () => void;
 }) {
@@ -27,6 +30,7 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
   const latestCatalog = useRef(catalog);
   latestCatalog.current = catalog;
   const [draft, setDraft] = useState(() => ({ ...blankDraft, source: initialSql }));
+  const device = useSyncExternalStore(storage.subscribe, storage.snapshot);
   const [review, setReview] = useState<Review | null>(null);
   const [menu, setMenu] = useState<"run" | "transaction" | null>(null);
   const actions = useRef<HTMLDivElement>(null);
@@ -72,6 +76,9 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
     control.current = editor;
     const model = editor.view.getModel()!;
     const history = model.onDidChangeContent(event => {
+      // The model keeps its leading Unicode BOM separately from execution offsets.
+      // Only durable draft text includes it.
+      storage.edit(model.getValue(undefined, true));
       const formatted = undo.current;
       if (!formatted) return;
       const version = model.getAlternativeVersionId();
@@ -80,14 +87,18 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
     });
     setDraft(readDraft(editor.view));
     return () => { control.current = null; formatJob.current?.abort(); history.dispose(); editor.dispose(); };
-  }, [id, name, initialSql]);
+  }, [id, name, initialSql, storage]);
+  useLayoutEffect(() => {
+    control.current?.view.updateOptions({ readOnly: !!closing });
+  }, [closing]);
   useEffect(() => {
     if (!visible) { setMenu(null); return; }
     const frame = requestAnimationFrame(() => { control.current?.view.layout(); control.current?.view.focus(); });
     return () => cancelAnimationFrame(frame);
   }, [visible]);
-  useEffect(() => { update(id, { snapshot, dirty: !!draft.source, busy: busy || run.uncertain }); },
-    [update, id, snapshot, !!draft.source, busy, run.uncertain]);
+  const dirty = device.phase === "temporary" ? !!draft.source : device.phase !== "saved";
+  useEffect(() => { update(id, { snapshot, dirty, busy: busy || run.uncertain, draftId: device.saved?.id, draftTitle: device.saved?.title }); },
+    [update, id, snapshot, dirty, busy, run.uncertain, device.saved?.id, device.saved?.title]);
 
   useEffect(() => {
     if (!visible || !draft.source.trim() || oversized) { setReview(null); return; }
@@ -264,6 +275,7 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
       <button className="text-action" onClick={checkConnection}>Check connection</button></div>}
     <div className="sql-parameter-layout">
       <div className="sql-parameter-document">
+        <PrivateDraftStrip session={storage} available={available && !closing} visible={visible} />
         <div className="sql-editor-area"><div ref={host} className="sql-editor-host" /></div>
         <div className="sql-meta"><span role="status" title={scopeError || label}><Icon name="code" />{label}</span>
           {formatNote && <span role="status" className="sql-format-note">{formatNote}</span>}

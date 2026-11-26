@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { BuilderEditor, HistoryDetail } from "../../../packages/contracts/src/index";
-import { createEditorCleanup, handoffReply } from "./editor-handoff";
+import { createEditorCleanup, expiredEditorTicket, handoffReply, issueEditorTicket } from "./editor-handoff";
 import type { Target } from "./native";
 import { historyApi } from "./query-history-native";
 import { checkEditor } from "./sql-native";
@@ -8,10 +8,9 @@ import { checkEditor } from "./sql-native";
 const cleanup = createEditorCleanup(historyApi.releaseDraft);
 type Ticket = {
   sessionId: string;
-  id: string;
+  id?: string;
   entryId: string;
   sql: string;
-  requested: boolean;
   adopting: boolean;
   result?: BuilderEditor;
 };
@@ -36,7 +35,7 @@ export function useHistoryDraft(options: DraftOptions) {
   const abandon = useCallback(() => {
     const old = ticket.current;
     ticket.current = null;
-    if (old?.requested) {
+    if (old?.id) {
       cleanup.reclaim(old.sessionId, old.id, old.adopting ? old.result?.editor.editorId : undefined);
     }
     executing.current = false;
@@ -79,12 +78,10 @@ export function useHistoryDraft(options: DraftOptions) {
       setNotice("Waiting for an earlier SQL draft to close. Try opening this draft again.");
       return;
     }
-    const item = ticket.current ?? {
+    const item: Ticket = ticket.current ?? {
       sessionId: target.sessionId,
-      id: crypto.randomUUID(),
       entryId: entry.entry.id,
       sql: entry.template,
-      requested: false,
       adopting: false,
     };
     ticket.current = item;
@@ -102,9 +99,14 @@ export function useHistoryDraft(options: DraftOptions) {
         latest.current.refresh();
         return;
       }
+      const requestId = item.id ?? await issueEditorTicket(item.sessionId, "history");
+      if (!matches(item)) {
+        cleanup.reclaim(item.sessionId, requestId);
+        return;
+      }
+      item.id = requestId;
       if (!item.result) {
-        item.requested = true;
-        const result = await handoffReply(historyApi.openDraft(item.sessionId, item.entryId, item.id));
+        const result = await handoffReply(historyApi.openDraft(item.sessionId, item.entryId, requestId));
         if (!matches(item)) return;
         if (
           !result?.editor ||
@@ -126,7 +128,7 @@ export function useHistoryDraft(options: DraftOptions) {
       const result = item.result;
       checkEditor(result.editor, target);
       item.adopting = true;
-      await handoffReply(historyApi.adoptDraft(item.sessionId, item.id, result.editor.editorId));
+      await handoffReply(historyApi.adoptDraft(item.sessionId, requestId, result.editor.editorId));
       if (!matches(item)) return;
       if (latest.current.onDraft(result)) {
         // The ordinary SQL workspace now owns this exact, newly adopted editor.
@@ -137,8 +139,9 @@ export function useHistoryDraft(options: DraftOptions) {
         abandon();
         setNotice("The editor target changed before this SQL draft could open.");
       }
-    } catch {
+    } catch (error) {
       if (!matches(item)) return;
+      if (expiredEditorTicket(error)) abandon();
       executing.current = false;
       setWorking(false);
       setRetry(true);

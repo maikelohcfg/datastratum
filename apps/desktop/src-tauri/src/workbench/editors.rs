@@ -1,13 +1,17 @@
-use super::{State, Workbench, builder::HistoryStamp};
+use super::{State, Workbench, builder::LibraryStamp};
 use crate::{profile_network::LiveDatabase, profiles::Profiles, tunnel::Tunnel};
 use datastratum_application::{
     Activity,
     connection::LauncherConnection,
+    drafts::PrivateDrafts,
     editor::{Editor, EditorGuard, EditorResults},
     history::QueryHistory,
     table::TableTab,
 };
-use datastratum_core::{BuilderEditor, BuilderQuery, EditorCloseError, EditorSnapshot};
+use datastratum_core::{
+    BuilderEditor, BuilderQuery, EditorCloseError, EditorSnapshot, PrivateDraftError,
+    PrivateDraftErrorKind,
+};
 use datastratum_postgres::table::BuilderCatalog;
 use std::{
     collections::HashMap,
@@ -37,8 +41,12 @@ impl EditorSource {
             Self::Saved(profiles, owner) => {
                 let owner = *owner;
                 let material = profiles.run(move |r| r.saved_material(owner)).await?;
+                #[cfg(test)]
+                let ca = profiles.fixture_ca();
+                #[cfg(not(test))]
+                let ca = None;
                 material
-                    .connect(None)
+                    .connect(ca)
                     .await
                     .map_err(|error| match error.sqlstate {
                         Some(code) => format!("{} (SQLSTATE {code})", error.message),
@@ -96,7 +104,7 @@ pub(super) struct OpeningTab {
 
 pub(super) enum DraftSource<'a> {
     Builder(&'a TableTab, Arc<BuilderCatalog>),
-    History(&'a HistoryStamp),
+    Library(&'a LibraryStamp),
 }
 
 impl EditorRegistry {
@@ -117,8 +125,18 @@ impl EditorRegistry {
         }
     }
 
-    fn history(&self) -> QueryHistory {
+    pub(super) fn history(&self) -> QueryHistory {
         self.activity.query_history(self.connection, self.revision)
+    }
+
+    pub(super) fn private_drafts(&self) -> Result<PrivateDrafts, PrivateDraftError> {
+        if !matches!(self.source, EditorSource::Saved(..)) {
+            return Err(PrivateDraftError::new(
+                PrivateDraftErrorKind::Closed,
+                "Connect with a saved profile to keep or recover private drafts.",
+            ));
+        }
+        Ok(self.activity.private_drafts(self.connection, self.revision))
     }
 }
 
@@ -160,6 +178,31 @@ impl EditorHandles {
 }
 
 impl Workbench {
+    pub async fn with_private_drafts<T>(
+        &self,
+        catalog: Uuid,
+        editor: Option<Uuid>,
+        task: impl AsyncFnOnce(PrivateDrafts) -> Result<T, PrivateDraftError>,
+    ) -> Result<T, PrivateDraftError> {
+        let mut state = self.state.lock().await;
+        let closed = |message| PrivateDraftError::new(PrivateDraftErrorKind::Closed, message);
+        let registry = self
+            .current_editors(&mut state, catalog)
+            .await
+            .map_err(closed)?;
+        if editor.is_some_and(|id| self.editor_adopted(catalog, id) != Some(true)) {
+            return Err(PrivateDraftError::new(
+                PrivateDraftErrorKind::Closed,
+                "This SQL tab is closed or still opening.",
+            ));
+        }
+        let result = task(registry.private_drafts()?).await?;
+        self.current_editors(&mut state, catalog)
+            .await
+            .map_err(closed)?;
+        Ok(result)
+    }
+
     /// Resolve the target from the catalog session. The WebView supplies no
     /// profile ID, revision or filesystem path for reading private history.
     pub async fn with_history<T>(
@@ -246,10 +289,8 @@ impl Workbench {
                 Some(DraftSource::Builder(table, _)) if table.closing() => {
                     Err("The source Data tab closed before the SQL draft opened.".into())
                 }
-                // The private entry can expire or be cleared while a fresh DB connection opens.
-                Some(DraftSource::History(stamp)) => {
-                    stamp.read(registry.history()).await.map(|_| ())
-                }
+                // Recheck the library entry while registering a fresh database session.
+                Some(DraftSource::Library(stamp)) => stamp.verify(registry).await,
                 _ => Ok(()),
             },
         };

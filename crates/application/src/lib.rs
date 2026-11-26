@@ -2,6 +2,7 @@
 //! a private local journal. The caller never supplies execution IDs from a row.
 
 pub mod connection;
+pub mod drafts;
 pub mod editor;
 pub mod history;
 pub mod table;

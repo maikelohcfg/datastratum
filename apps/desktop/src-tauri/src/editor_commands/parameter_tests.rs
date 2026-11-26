@@ -9,6 +9,7 @@ pub(super) fn host(workbench: Workbench) -> App<MockRuntime> {
         .manage(workbench)
         .invoke_handler(tauri::generate_handler![
             crate::workbench_context,
+            super::editor_draft_ticket,
             super::editor_describe_parameters,
             super::editor_describe_estimate,
             super::editor_estimate,
