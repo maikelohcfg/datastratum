@@ -28,6 +28,7 @@
             "allow-table-apply", "allow-table-receipt", "allow-table-verify", "allow-table-cancel",
             "allow-table-available", "allow-table-audit", "allow-table-close", "allow-table-close-request",
             "allow-editor-open", "allow-editor-preview", "allow-editor-describe-parameters", "allow-editor-validate-format", "allow-editor-start",
+            "allow-editor-describe-estimate", "allow-editor-estimate", "allow-editor-estimate-status", "allow-editor-estimate-json", "allow-editor-cancel-estimate",
             "allow-editor-peek", "allow-editor-cancel", "allow-editor-page", "allow-editor-close", "allow-editor-attached",
             "allow-profiles-list", "allow-profile-open", "allow-profile-save", "allow-profile-discard",
             "allow-profile-test", "allow-profile-pin", "allow-profile-connect", "allow-profile-disconnect",

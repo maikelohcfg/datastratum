@@ -5,6 +5,8 @@ use datastratum_core::{OperationState, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+mod estimate;
+
 struct Fixture {
     directory: tempfile::TempDir,
     activity: Activity,

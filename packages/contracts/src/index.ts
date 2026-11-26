@@ -91,6 +91,20 @@ export type EditorBatch = { id: string, scope: EditorScope, active: boolean, can
 
 export type EditorSnapshot = { editorId: string, connectionId: string, connectionRevision: number, transaction: EditorTransaction, batch: EditorBatch | null, };
 
+export type EditorPlanState = "planning" | "cancelling" | "completed" | "failed" | "cancelled" | "unavailable";
+
+export type EditorPlanNode = { nodeType: string, operation: string | null, relation: string | null, index: string | null,
+/**
+ * Planner cost units, in PostgreSQL's numeric spelling.
+ */
+startupCost: string, totalCost: string, rows: string,
+/**
+ * Estimated average row width in bytes.
+ */
+width: string, children: Array<EditorPlanNode>, };
+
+export type EditorPlanSnapshot = { id: string, editorId: string, connectionId: string, connectionRevision: number, scope: EditorScope, range: EditorRange, transaction: EditorTransaction, state: EditorPlanState, root: EditorPlanNode | null, sqlstate: string | null, message: string | null, };
+
 export type EditorStartError = { "kind": "rejected", message: string, } | { "kind": "unconfirmed", message: string, };
 
 export type EditorCloseError = { "kind": "released", message: string, } | { "kind": "unconfirmed", message: string, };

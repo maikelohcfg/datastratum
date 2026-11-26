@@ -10,9 +10,9 @@ use datastratum_core::{
 };
 use datastratum_core::{
     EditorBatch, EditorBinding, EditorCloseError, EditorPage, EditorParameterOccurrence,
-    EditorParameterStatement, EditorRange, EditorScope, EditorSnapshot, EditorStartError,
-    EditorState, EditorStatement, EditorTransaction, MAX_EDITOR_BINDING_BYTES, MAX_EDITOR_BINDINGS,
-    MAX_EDITOR_BINDINGS_BYTES,
+    EditorParameterStatement, EditorPlanNode, EditorPlanSnapshot, EditorPlanState, EditorRange,
+    EditorScope, EditorSnapshot, EditorStartError, EditorState, EditorStatement, EditorTransaction,
+    MAX_EDITOR_BINDING_BYTES, MAX_EDITOR_BINDINGS, MAX_EDITOR_BINDINGS_BYTES,
 };
 use datastratum_core::{ExportCapability, ExportDestination, ExportFormat, ExportJob, ExportPhase};
 use datastratum_core::{
@@ -65,6 +65,9 @@ fn main() -> io::Result<()> {
         EditorStatement::decl(&config),
         EditorBatch::decl(&config),
         EditorSnapshot::decl(&config),
+        EditorPlanState::decl(&config),
+        EditorPlanNode::decl(&config),
+        EditorPlanSnapshot::decl(&config),
         EditorStartError::decl(&config),
         EditorCloseError::decl(&config),
         EditorPage::decl(&config),

@@ -3,6 +3,7 @@
 //! The native caller checks the live dialect before each dispatch. Planning never
 //! connects to a database. Every returned statement holds the same immutable draft.
 
+mod estimate;
 mod format;
 mod parameters;
 mod source;
@@ -19,6 +20,7 @@ use pgtk_sql::ast::utility::copy::{CopyBody, CopyFileName, CopyTarget};
 use pgtk_sql::document::{RecoveredItem, parse_sql, parse_sql_recovering};
 use source::Source;
 
+pub use estimate::plan_estimate;
 pub use format::validate_format;
 
 pub const MAX_SQL_BYTES: usize = 512 * 1024;
@@ -61,6 +63,10 @@ pub enum Error {
     Dialect,
     #[error("Formatting would change SQL tokens, comments, or statement boundaries.")]
     FormatChanged,
+    #[error(
+        "Choose one complete SELECT, VALUES, WITH, INSERT, UPDATE, DELETE or MERGE statement to estimate."
+    )]
+    EstimateScope,
 }
 
 #[derive(Clone)]
@@ -75,6 +81,7 @@ pub struct Statement {
     source: Arc<str>,
     dispatch: Range<usize>,
     bindings: Option<Arc<Bindings>>,
+    estimate: Option<Arc<str>>,
 }
 
 /// A written bind key in the immutable draft. The optional cast is an authored
@@ -102,6 +109,11 @@ impl fmt::Debug for Statement {
 }
 
 impl Statement {
+    /// Only a statement produced by `plan_estimate` carries this fixed native
+    /// EXPLAIN command. Its original SQL and editor range remain available.
+    pub fn estimate_sql(&self) -> Option<&str> {
+        self.estimate.as_deref()
+    }
     /// Dispatchable SQL with native parameter numbers dense within this statement.
     pub fn sql(&self) -> &str {
         self.bindings.as_ref().map_or_else(
@@ -234,6 +246,7 @@ pub fn plan(sql: &str, start: u32, end: u32, scope: Scope) -> Result<Vec<Stateme
             source: Arc::clone(&snapshot),
             dispatch,
             bindings: bindings.map(Arc::new),
+            estimate: None,
         });
         next = end;
     }

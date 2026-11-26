@@ -119,6 +119,51 @@ pub struct EditorSnapshot {
     pub batch: Option<EditorBatch>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorPlanState {
+    Planning,
+    Cancelling,
+    Completed,
+    Failed,
+    Cancelled,
+    Unavailable,
+}
+
+/// Structural fields from a PostgreSQL estimate. Expressions and bound literals stay native.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorPlanNode {
+    pub node_type: String,
+    pub operation: Option<String>,
+    pub relation: Option<String>,
+    pub index: Option<String>,
+    /// Planner cost units, in PostgreSQL's numeric spelling.
+    pub startup_cost: String,
+    pub total_cost: String,
+    pub rows: String,
+    /// Estimated average row width in bytes.
+    pub width: String,
+    pub children: Vec<EditorPlanNode>,
+}
+
+/// The latest estimate for this editor. Query results have a separate lifecycle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorPlanSnapshot {
+    pub id: String,
+    pub editor_id: String,
+    pub connection_id: String,
+    pub connection_revision: u32,
+    pub scope: EditorScope,
+    pub range: EditorRange,
+    pub transaction: EditorTransaction,
+    pub state: EditorPlanState,
+    pub root: Option<EditorPlanNode>,
+    pub sqlstate: Option<String>,
+    pub message: Option<String>,
+}
+
 /// A transport failure can lose the start acknowledgement after native acceptance.
 #[derive(Debug, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]

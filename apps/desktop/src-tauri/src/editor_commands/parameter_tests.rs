@@ -4,16 +4,23 @@ use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
 use tauri::{App, WebviewWindow, WebviewWindowBuilder, webview::InvokeRequest};
 
-fn host(workbench: Workbench) -> App<MockRuntime> {
+pub(super) fn host(workbench: Workbench) -> App<MockRuntime> {
     mock_builder()
         .manage(workbench)
         .invoke_handler(tauri::generate_handler![
             crate::workbench_context,
             super::editor_describe_parameters,
+            super::editor_describe_estimate,
+            super::editor_estimate,
+            super::editor_estimate_status,
+            super::editor_estimate_json,
+            super::editor_cancel_estimate,
             super::editor_preview,
             super::editor_open,
             super::editor_start,
             super::editor_peek,
+            super::editor_attached,
+            super::editor_cancel,
             super::editor_page,
             super::editor_close,
         ])
@@ -21,7 +28,11 @@ fn host(workbench: Workbench) -> App<MockRuntime> {
         .unwrap()
 }
 
-fn invoke(window: &WebviewWindow<MockRuntime>, command: &str, args: Value) -> Result<Value, Value> {
+pub(super) fn invoke(
+    window: &WebviewWindow<MockRuntime>,
+    command: &str,
+    args: Value,
+) -> Result<Value, Value> {
     let url = if cfg!(windows) {
         "http://tauri.localhost"
     } else {

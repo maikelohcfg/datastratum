@@ -1174,10 +1174,12 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "datastratum-core",
+ "datastratum-sql-text",
  "futures-util",
  "log",
  "native-tls",
  "postgres-native-tls",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "time",
@@ -1218,6 +1220,7 @@ version = "0.1.0"
 dependencies = [
  "datastratum-core",
  "pgtk-sql",
+ "recursa",
  "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",

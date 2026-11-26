@@ -1,4 +1,6 @@
 //! Only this worker may use its editor's PostgreSQL Session.
+mod estimate;
+
 use super::*;
 use datastratum_activity::{Action, Actor, Journal};
 use datastratum_core::OperationState;
@@ -86,12 +88,31 @@ pub(super) async fn serve(
             _ = closed.changed() => break,
             request = requests.recv() => match request { Some(r) => r, None => break },
         };
-        let Request {
-            submission,
-            fingerprint,
-            response,
-        } = request;
+        let (submission, fingerprint, response) = match request {
+            Request::Run {
+                submission,
+                fingerprint,
+                response,
+            } => (submission, fingerprint, response),
+            Request::Estimate {
+                submission,
+                fingerprint,
+                response,
+            } => {
+                estimate::process(
+                    &mut session,
+                    &shared,
+                    submission,
+                    fingerprint,
+                    response,
+                    &mut pending,
+                )
+                .await;
+                continue;
+            }
+        };
         let accepted = accept(&session, &shared, submission, fingerprint).await;
+        shared.lock().admitting = false;
         match accepted {
             Ok(Some((statements, bindings))) => {
                 let _ = response.send(Ok(shared.snapshot(&shared.lock())));
@@ -109,7 +130,7 @@ pub(super) async fn serve(
     let previous = {
         let mut state = shared.lock();
         state.closed = true;
-        state.transaction = EditorTransaction::Unknown;
+        state.observe_transaction(EditorTransaction::Unknown);
         state.batch.take()
     };
     release_outputs(&shared, previous).await;
@@ -150,7 +171,9 @@ async fn accept(
         return Ok(None);
     }
     if let Err(error) = validate_session(session, fixed_rollback(&source)) {
-        shared.lock().transaction = transaction(session.transaction_status());
+        shared
+            .lock()
+            .observe_transaction(transaction(session.transaction_status()));
         return Err(error);
     }
     let mode = match scope {
@@ -393,7 +416,7 @@ async fn execute_batch(
         let (affected, cancelling, streamed) = {
             let mut live = shared.lock();
             live.native_cancel = None;
-            live.transaction = transaction(session.transaction_status());
+            live.observe_transaction(transaction(session.transaction_status()));
             let batch = live.batch.as_mut().expect("owned batch");
             let view = &mut batch.view.statements[index];
             let affected = render(view, result, statement, delivery_failure);
@@ -426,7 +449,7 @@ async fn execute_batch(
     }
     {
         let mut state = shared.lock();
-        state.transaction = transaction(session.transaction_status());
+        state.observe_transaction(transaction(session.transaction_status()));
         let batch = state.batch.as_mut().expect("owned batch");
         for (view, output) in batch
             .view

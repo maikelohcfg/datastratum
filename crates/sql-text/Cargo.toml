@@ -9,6 +9,7 @@ description = "PostgreSQL 16 editor statement boundaries and SQL format validati
 [dependencies]
 datastratum-core.workspace = true
 pgtk-sql = { version = "=0.1.1", default-features = false, features = ["pg16", "spans"] }
+recursa = { version = "=0.1.7", default-features = false }
 thiserror.workspace = true
 
 [dev-dependencies]

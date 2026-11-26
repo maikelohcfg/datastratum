@@ -2,12 +2,15 @@ use crate::{profiles::id, workbench::Workbench};
 use datastratum_application::editor::EditorError;
 use datastratum_core::{
     EditorBinding, EditorCloseError, EditorPage, EditorParameterOccurrence,
-    EditorParameterStatement, EditorRange, EditorScope, EditorSnapshot, EditorStartError,
+    EditorParameterStatement, EditorPlanSnapshot, EditorRange, EditorScope, EditorSnapshot,
+    EditorStartError,
 };
 use datastratum_sql_text::{MAX_SQL_BYTES, Scope, Statement};
 use tauri::State;
 use tokio::sync::Semaphore;
 
+#[cfg(test)]
+mod estimate_tests;
 #[cfg(test)]
 mod parameter_tests;
 
@@ -37,14 +40,18 @@ async fn scoped_statements(
         return Err("This SQL draft exceeds the 512 KiB limit.".into());
     }
     local_text(move || {
-        let scope = match scope {
-            EditorScope::All => Scope::All,
-            EditorScope::Selection => Scope::Selection,
-            EditorScope::Statement => Scope::Statement,
-        };
-        datastratum_sql_text::plan(&source, start, end, scope).map_err(|e| e.to_string())
+        datastratum_sql_text::plan(&source, start, end, text_scope(scope))
+            .map_err(|e| e.to_string())
     })
     .await
+}
+
+fn text_scope(scope: EditorScope) -> Scope {
+    match scope {
+        EditorScope::All => Scope::All,
+        EditorScope::Selection => Scope::Selection,
+        EditorScope::Statement => Scope::Statement,
+    }
 }
 
 fn editor_range(statement: &Statement) -> EditorRange {
@@ -81,21 +88,44 @@ pub async fn editor_describe_parameters(
     Ok(scoped_statements(source, start, end, scope)
         .await?
         .iter()
-        .map(|statement| EditorParameterStatement {
-            range: editor_range(statement),
-            keys: statement.parameters().to_vec(),
-            occurrences: statement
-                .parameter_occurrences()
-                .iter()
-                .map(|site| EditorParameterOccurrence {
-                    key_index: site.index as u32,
-                    from: site.from,
-                    to: site.to,
-                    cast: site.cast.clone(),
-                })
-                .collect(),
-        })
+        .map(parameter_statement)
         .collect())
+}
+
+fn parameter_statement(statement: &Statement) -> EditorParameterStatement {
+    EditorParameterStatement {
+        range: editor_range(statement),
+        keys: statement.parameters().to_vec(),
+        occurrences: statement
+            .parameter_occurrences()
+            .iter()
+            .map(|site| EditorParameterOccurrence {
+                key_index: site.index as u32,
+                from: site.from,
+                to: site.to,
+                cast: site.cast.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Check estimate eligibility and resolve original binding coordinates locally.
+#[tauri::command]
+pub async fn editor_describe_estimate(
+    source: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+) -> Result<EditorParameterStatement, String> {
+    if source.len() > MAX_SQL_BYTES {
+        return Err("This SQL draft exceeds the 512 KiB limit.".into());
+    }
+    local_text(move || {
+        datastratum_sql_text::plan_estimate(&source, start, end, text_scope(scope))
+            .map(|statement| parameter_statement(&statement))
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -148,7 +178,6 @@ pub async fn editor_start(
     scope: EditorScope,
     bindings: Option<Vec<EditorBinding>>,
 ) -> Result<EditorSnapshot, EditorStartError> {
-    let rejected = |message| EditorStartError::Rejected { message };
     if source.len() > MAX_SQL_BYTES {
         return Err(rejected("This SQL draft exceeds the 512 KiB limit.".into()));
     }
@@ -175,14 +204,107 @@ pub async fn editor_start(
             bindings.unwrap_or_default(),
         )
         .await
-        .map_err(|error| match error {
-            EditorError::Closed | EditorError::Worker | EditorError::Stale | EditorError::Busy => {
-                EditorStartError::Unconfirmed {
-                    message: error.to_string(),
-                }
+        .map_err(start_error)
+}
+
+fn rejected(message: String) -> EditorStartError {
+    EditorStartError::Rejected { message }
+}
+
+fn start_error(error: EditorError) -> EditorStartError {
+    match error {
+        EditorError::Closed | EditorError::Worker | EditorError::Stale | EditorError::Busy => {
+            EditorStartError::Unconfirmed {
+                message: error.to_string(),
             }
-            _ => rejected(error.to_string()),
-        })
+        }
+        _ => rejected(error.to_string()),
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn editor_estimate(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+    previous_estimate_id: Option<String>,
+    request_id: String,
+    source: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+    bindings: Option<Vec<EditorBinding>>,
+) -> Result<EditorPlanSnapshot, EditorStartError> {
+    if source.len() > MAX_SQL_BYTES {
+        return Err(rejected("This SQL draft exceeds the 512 KiB limit.".into()));
+    }
+    let previous = previous_estimate_id
+        .as_deref()
+        .map(id)
+        .transpose()
+        .map_err(rejected)?;
+    let request = id(&request_id).map_err(rejected)?;
+    let editor = workbench
+        .editor(
+            id(&session_id).map_err(rejected)?,
+            id(&editor_id).map_err(rejected)?,
+        )
+        .await
+        .map_err(rejected)?;
+    editor
+        .estimate(
+            previous,
+            request,
+            source,
+            start,
+            end,
+            scope,
+            bindings.unwrap_or_default(),
+        )
+        .await
+        .map_err(start_error)
+}
+
+#[tauri::command]
+pub async fn editor_estimate_status(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+) -> Result<Option<EditorPlanSnapshot>, String> {
+    Ok(workbench
+        .attached_editor(id(&session_id)?, id(&editor_id)?)?
+        .plan_status())
+}
+
+/// Read the original PostgreSQL JSON only for the explicitly named completed estimate.
+#[tauri::command]
+pub async fn editor_estimate_json(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+    estimate_id: String,
+) -> Result<String, String> {
+    let estimate = id(&estimate_id)?;
+    workbench
+        .editor(id(&session_id)?, id(&editor_id)?)
+        .await?
+        .plan_native_json(estimate)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn editor_cancel_estimate(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+    estimate_id: String,
+) -> Result<EditorPlanSnapshot, String> {
+    workbench
+        .attached_editor(id(&session_id)?, id(&editor_id)?)?
+        .cancel_plan(id(&estimate_id)?)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

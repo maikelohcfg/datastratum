@@ -6,9 +6,10 @@ mod worker;
 use crate::Activity;
 use datastratum_activity::SessionLease;
 use datastratum_core::{
-    Column, EditorBatch, EditorBinding, EditorPage, EditorRange, EditorScope, EditorSnapshot,
-    EditorState, EditorStatement, EditorTransaction, MAX_EDITOR_BINDING_BYTES, MAX_EDITOR_BINDINGS,
-    MAX_EDITOR_BINDINGS_BYTES, OperationContext, ResultPage,
+    Column, EditorBatch, EditorBinding, EditorPage, EditorPlanSnapshot, EditorPlanState,
+    EditorRange, EditorScope, EditorSnapshot, EditorState, EditorStatement, EditorTransaction,
+    MAX_EDITOR_BINDING_BYTES, MAX_EDITOR_BINDINGS, MAX_EDITOR_BINDINGS_BYTES, OperationContext,
+    ResultPage,
 };
 use datastratum_postgres::{Cancellation, Session, TransactionStatus};
 use datastratum_results::{Limits, ResultStore};
@@ -29,6 +30,8 @@ pub enum EditorError {
     Closed,
     #[error("An execution is already active in this editor.")]
     Busy,
+    #[error("Roll back the failed transaction before estimating a statement.")]
+    FailedTransaction,
     #[error("The execution reference is stale or has already been used.")]
     Stale,
     #[error(
@@ -127,9 +130,39 @@ struct Shared {
 struct State {
     transaction: EditorTransaction,
     batch: Option<Batch>,
+    admitting: bool,
+    plan: Option<PlanReceipt>,
     native_cancel: Option<(Uuid, Cancellation)>,
     closed: bool,
     audit_blocked: bool,
+}
+
+impl State {
+    fn observe_transaction(&mut self, status: EditorTransaction) {
+        self.transaction = status;
+        if status == EditorTransaction::Unknown
+            && let Some(plan) = self.plan.as_mut()
+        {
+            plan.native_json = None;
+        }
+    }
+}
+
+struct PlanReceipt {
+    id: Uuid,
+    fingerprint: [u8; 32],
+    snapshot: EditorPlanSnapshot,
+    cancel: watch::Sender<bool>,
+    native_json: Option<String>,
+}
+
+impl PlanReceipt {
+    fn active(&self) -> bool {
+        matches!(
+            self.snapshot.state,
+            EditorPlanState::Planning | EditorPlanState::Cancelling
+        )
+    }
 }
 
 struct Batch {
@@ -231,10 +264,17 @@ impl Submission {
     }
 }
 
-struct Request {
-    submission: Submission,
-    fingerprint: [u8; 32],
-    response: oneshot::Sender<Result<EditorSnapshot, EditorError>>,
+enum Request {
+    Run {
+        submission: Submission,
+        fingerprint: [u8; 32],
+        response: oneshot::Sender<Result<EditorSnapshot, EditorError>>,
+    },
+    Estimate {
+        submission: Submission,
+        fingerprint: [u8; 32],
+        response: oneshot::Sender<Result<EditorPlanSnapshot, EditorError>>,
+    },
 }
 
 fn transaction(status: TransactionStatus) -> EditorTransaction {
@@ -313,6 +353,9 @@ impl Shared {
         if current.is_some_and(|b| b.view.active) {
             return Err(EditorError::Busy);
         }
+        if state.plan.as_ref().is_some_and(PlanReceipt::active) {
+            return Err(EditorError::Busy);
+        }
         if state.audit_blocked {
             return Err(EditorError::Audit);
         }
@@ -320,6 +363,40 @@ impl Shared {
             return Err(EditorError::Closed);
         }
         Ok(false)
+    }
+
+    fn check_plan(
+        &self,
+        state: &State,
+        submission: &Submission,
+        fingerprint: &[u8; 32],
+    ) -> Result<Option<EditorPlanSnapshot>, EditorError> {
+        if state.closed {
+            return Err(EditorError::Closed);
+        }
+        if let Some(plan) = state.plan.as_ref().filter(|p| p.id == submission.id) {
+            return if plan.fingerprint == *fingerprint {
+                Ok(Some(plan.snapshot.clone()))
+            } else {
+                Err(EditorError::RequestChanged)
+            };
+        }
+        if state.plan.as_ref().map(|p| p.id) != submission.previous {
+            return Err(EditorError::Stale);
+        }
+        if state.batch.as_ref().is_some_and(|b| b.view.active)
+            || state.plan.as_ref().is_some_and(PlanReceipt::active)
+        {
+            return Err(EditorError::Busy);
+        }
+        if state.audit_blocked {
+            return Err(EditorError::Audit);
+        }
+        match state.transaction {
+            EditorTransaction::Unknown => Err(EditorError::Closed),
+            EditorTransaction::Failed => Err(EditorError::FailedTransaction),
+            _ => Ok(None),
+        }
     }
 
     fn context(&self, id: Uuid) -> OperationContext {
@@ -388,6 +465,13 @@ impl Shared {
                 return Err(EditorError::Stale);
             }
             state.closed |= closing;
+            if closing && let Some(plan) = state.plan.as_mut() {
+                plan.native_json = None;
+            }
+            if closing && let Some(plan) = state.plan.as_mut().filter(|p| p.active()) {
+                plan.snapshot.state = EditorPlanState::Cancelling;
+                plan.cancel.send_replace(true);
+            }
             let cancel = state.native_cancel.clone();
             let mut first_request = false;
             if let Some(batch) = state.batch.as_mut()
@@ -470,6 +554,8 @@ impl Editor {
         let state = State {
             transaction: transaction(native.transaction_status()),
             batch: None,
+            admitting: false,
+            plan: None,
             native_cancel: None,
             closed: false,
             audit_blocked: false,
@@ -553,25 +639,123 @@ impl Editor {
             bindings: Bindings::new(bindings)?,
         };
         let fingerprint = submission.fingerprint(self.0.shared.replay_salt);
+        let (response, ticket) = oneshot::channel();
         {
-            let state = self.0.shared.lock();
+            let mut state = self.0.shared.lock();
             if self.0.shared.check(&state, previous, id, &fingerprint)? {
                 return Ok(self.0.shared.snapshot(&state));
             }
+            self.enqueue(
+                &mut state,
+                Request::Run {
+                    submission,
+                    fingerprint,
+                    response,
+                },
+            )?;
         }
-        let (response, ticket) = oneshot::channel();
+        ticket.await.map_err(|_| EditorError::Closed)?
+    }
+
+    fn enqueue(&self, state: &mut State, request: Request) -> Result<(), EditorError> {
+        if state.admitting {
+            return Err(EditorError::Busy);
+        }
         self.0
             .commands
-            .try_send(Request {
-                submission,
-                fingerprint,
-                response,
-            })
+            .try_send(request)
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => EditorError::Busy,
                 mpsc::error::TrySendError::Closed(_) => EditorError::Closed,
             })?;
+        state.admitting = true;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn estimate(
+        &self,
+        previous: Option<Uuid>,
+        id: Uuid,
+        source: String,
+        start: u32,
+        end: u32,
+        scope: EditorScope,
+        bindings: Vec<EditorBinding>,
+    ) -> Result<EditorPlanSnapshot, EditorError> {
+        if source.len() > datastratum_sql_text::MAX_SQL_BYTES {
+            return Err(datastratum_sql_text::Error::TooLarge.into());
+        }
+        let submission = Submission {
+            previous,
+            id,
+            source,
+            start,
+            end,
+            scope,
+            bindings: Bindings::new(bindings)?,
+        };
+        let fingerprint = submission.fingerprint(self.0.shared.replay_salt);
+        let (response, ticket) = oneshot::channel();
+        {
+            let mut state = self.0.shared.lock();
+            if let Some(receipt) = self
+                .0
+                .shared
+                .check_plan(&state, &submission, &fingerprint)?
+            {
+                return Ok(receipt);
+            }
+            self.enqueue(
+                &mut state,
+                Request::Estimate {
+                    submission,
+                    fingerprint,
+                    response,
+                },
+            )?;
+        }
         ticket.await.map_err(|_| EditorError::Closed)?
+    }
+
+    pub fn plan_status(&self) -> Option<EditorPlanSnapshot> {
+        self.0
+            .shared
+            .lock()
+            .plan
+            .as_ref()
+            .map(|p| p.snapshot.clone())
+    }
+
+    /// Explicit expert inspection of the most recent completed estimate only.
+    pub fn plan_native_json(&self, id: Uuid) -> Result<String, EditorError> {
+        let state = self.0.shared.lock();
+        if state.closed || state.transaction == EditorTransaction::Unknown {
+            return Err(EditorError::Closed);
+        }
+        state
+            .plan
+            .as_ref()
+            .filter(|p| p.id == id && p.snapshot.state == EditorPlanState::Completed)
+            .and_then(|p| p.native_json.clone())
+            .ok_or(EditorError::Stale)
+    }
+
+    pub async fn cancel_plan(&self, id: Uuid) -> Result<EditorPlanSnapshot, EditorError> {
+        let mut state = self.0.shared.lock();
+        if state.closed {
+            return Err(EditorError::Closed);
+        }
+        let plan = state
+            .plan
+            .as_mut()
+            .filter(|p| p.id == id)
+            .ok_or(EditorError::Stale)?;
+        if plan.active() {
+            plan.snapshot.state = EditorPlanState::Cancelling;
+            plan.cancel.send_replace(true);
+        }
+        Ok(plan.snapshot.clone())
     }
 
     pub async fn cancel(&self, run: Uuid) -> Result<EditorSnapshot, EditorError> {

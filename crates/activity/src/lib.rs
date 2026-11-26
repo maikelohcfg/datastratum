@@ -25,6 +25,7 @@ pub enum Actor {
 pub enum Action {
     Metadata,
     Sql,
+    Estimate,
     TableBrowse,
     TableApply,
 }
@@ -221,6 +222,7 @@ impl Journal {
         let action = match action {
             Action::Metadata => "metadata",
             Action::Sql => "sql",
+            Action::Estimate => "estimate",
             Action::TableBrowse => "table_browse",
             Action::TableApply => "table_apply",
         };

@@ -4,12 +4,14 @@
 //! statement, binds its parameters and streams bounded pages to an async sink.
 //! A dropped operation with an in-flight request retires the physical session.
 
+mod estimate;
 mod page;
 mod parameter;
 pub mod table;
 mod transport;
 mod value;
 
+pub use estimate::{EstimateError, EstimatedPlan};
 pub use page::PageLimits;
 pub use parameter::EditorParameter;
 pub use tokio_postgres::Config;
@@ -449,33 +451,36 @@ impl Cancellation {
             Ok(RUNNING) => self.wakeup.notify_one(),
             _ => return Ok(CancelDispatch::Inactive),
         }
-        tokio::time::timeout(Duration::from_secs(5), async {
-            match &self.transport {
-                Transport::Verified(tls) => self
-                    .token
-                    .cancel_query(tls.clone())
-                    .await
-                    .map_err(|_| Error::OutcomeUnknown),
-                #[cfg(feature = "fixtures")]
-                Transport::Fixture(address) => {
-                    let socket = tokio::net::TcpStream::connect(address)
-                        .await
-                        .map_err(|_| Error::OutcomeUnknown)?;
-                    self.token
-                        .cancel_query_raw(socket, tokio_postgres::NoTls)
-                        .await
-                        .map_err(|_| Error::OutcomeUnknown)
-                }
-            }
-        })
-        .await
-        .map_err(|_| Error::OutcomeUnknown)??;
+        cancel_backend(&self.token, &self.transport).await?;
         Ok(if result == Ok(PREPARING) {
             CancelDispatch::Prevented
         } else {
             CancelDispatch::Requested
         })
     }
+}
+
+async fn cancel_backend(token: &CancelToken, transport: &Transport) -> Result<(), Error> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        match transport {
+            Transport::Verified(tls) => token
+                .cancel_query(tls.clone())
+                .await
+                .map_err(|_| Error::OutcomeUnknown),
+            #[cfg(feature = "fixtures")]
+            Transport::Fixture(address) => {
+                let socket = tokio::net::TcpStream::connect(address)
+                    .await
+                    .map_err(|_| Error::OutcomeUnknown)?;
+                token
+                    .cancel_query_raw(socket, tokio_postgres::NoTls)
+                    .await
+                    .map_err(|_| Error::OutcomeUnknown)
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::OutcomeUnknown)?
 }
 
 pub enum Event {

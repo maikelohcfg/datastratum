@@ -12,10 +12,12 @@ fixtures = []
 [dependencies]
 bytes = "1"
 datastratum-core.workspace = true
+datastratum-sql-text = { path = "../sql-text" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 native-tls = "0.2"
 postgres-native-tls = "0.5"
-serde_json.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 time = { version = "0.3.55", default-features = false, features = ["large-dates"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
