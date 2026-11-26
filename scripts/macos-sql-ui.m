@@ -927,10 +927,10 @@ static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOO
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     if (keyEngine) {
         require([env[@"DS_KEY_HOST"] isEqualToString:@"127.0.0.1"] && [env[@"DS_KEY_PORT"] integerValue] > 0 &&
-                [env[@"DS_KEY_USERNAME"] isEqualToString:@"ds_reader"] && [env[@"DATASTRATUM_STATE_DIR"] length] &&
+                ([@[@"ds_reader", @"ds_noinfo"] containsObject:env[@"DS_KEY_USERNAME"]]) && [env[@"DATASTRATUM_STATE_DIR"] length] &&
                 [NSFileManager.defaultManager isReadableFileAtPath:env[@"DS_KEY_PASSWORD_FILE"]] &&
                 [NSFileManager.defaultManager isReadableFileAtPath:env[@"DS_KEY_CA_FILE"]],
-                @"Run against the private read-only Redis/Valkey TLS fixture.");
+                @"Run against the dedicated local Redis/Valkey TLS fixture.");
     } else if (mongo) {
         require([env[@"DS_MONGO_HOST"] isEqualToString:@"127.0.0.1"] && [env[@"DS_MONGO_PORT"] integerValue] > 0 &&
                 [env[@"DS_MONGO_DATABASE"] isEqualToString:@"ds_collection_proof"] &&
@@ -965,7 +965,7 @@ static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOO
     if (mongo) keys = @[@"DATASTRATUM_STATE_DIR", @"DS_MONGO_HOST", @"DS_MONGO_PORT", @"DS_MONGO_DATABASE",
                         @"DS_MONGO_AUTH_DATABASE", @"DS_MONGO_USERNAME", @"DS_MONGO_PASSWORD_FILE", @"DS_MONGO_CA_FILE"];
     if (keyEngine) keys = @[@"DATASTRATUM_STATE_DIR", @"DS_KEY_HOST", @"DS_KEY_PORT", @"DS_KEY_USERNAME",
-                            @"DS_KEY_PASSWORD_FILE", @"DS_KEY_CA_FILE"];
+                            @"DS_KEY_PASSWORD_FILE", @"DS_KEY_CA_FILE", @"DATASTRATUM_CONNECTION_NAME", @"DATASTRATUM_ENVIRONMENT"];
     for (NSString *name in keys) fixtureEnvironment[name] = env[name];
     config.environment = fixtureEnvironment;
     __block BOOL finished = NO;

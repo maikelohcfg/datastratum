@@ -46,13 +46,15 @@ static NSArray *keyRecipe(NSString *directory, NSString *filename) {
 
 static void exerciseKeyBrowser(NSString *shot) {
     NSString *directory = NSProcessInfo.processInfo.environment[@"DS_PROOF_KEY_DIRECTORY"];
-    require([directory.lastPathComponent isEqualToString:@"gui"], @"Use the dedicated read-only key fixture.");
+    require([directory.lastPathComponent isEqualToString:@"gui"], @"Use the dedicated key fixture.");
     for (NSArray *action in keyRecipe(directory, @"steps.json")) {
         NSString *kind = action.firstObject;
         if ([kind isEqualToString:@"press"] || [kind isEqualToString:@"select"]) {
             if ([kind isEqualToString:@"select"] || [action[1] isEqualToString:@"Key bytes"])
                 mongoChoose(waitName(action[1], nil, NO));
             else press(mongoControl(action[1]));
+        } else if ([kind isEqualToString:@"input"]) {
+            profileText(action[1], action[2], action[3]);
         } else if ([kind isEqualToString:@"text"]) {
             mongoMessage([action[1] lowercaseString]);
         } else if ([kind isEqualToString:@"value"]) {
