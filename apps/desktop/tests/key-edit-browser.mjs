@@ -135,6 +135,7 @@ async function exactFlow(browser,origin,watch) {
     assert.ok(await empty.isChecked()); await empty.uncheck(); await text.fill(afterHex); await stage.click();
     await button("Review change").click(); const review=page.getByRole("region",{name:"Reviewed byte comparison"});
     await review.getByText(beforeHex,{exact:true}).waitFor(); await review.getByText(afterHex,{exact:true}).waitFor();
+    await page.getByRole("group",{name:"Reviewed target · development · Commerce cache · DB 1 · ACL user fixture_editor · Key session key-session-1 · revision 4 · Redis 7.4.12 · reported",exact:true}).waitFor();
     await page.getByText("Key and endpoint details",{exact:true}).click(); await page.getByText("cache.example.test:6379",{exact:true}).first().waitFor();
     await page.getByText("Verified TLS endpoint",{exact:true}).waitFor(); await page.getByText("fixture_editor",{exact:true}).waitFor();
     await page.getByText("Key session key-session-1 · revision 4",{exact:true}).waitFor();
