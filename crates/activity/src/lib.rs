@@ -34,6 +34,8 @@ pub enum Action {
     TableBrowse,
     TableApply,
     DocumentBrowse,
+    DocumentEdit,
+    DocumentVerify,
 }
 
 #[derive(Debug, Error)]
@@ -273,6 +275,8 @@ impl Journal {
             Action::TableBrowse => "table_browse",
             Action::TableApply => "table_apply",
             Action::DocumentBrowse => "document_browse",
+            Action::DocumentEdit => "document_edit",
+            Action::DocumentVerify => "document_verify",
         };
         let changed = tx.execute(
             "INSERT INTO operation VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO NOTHING",

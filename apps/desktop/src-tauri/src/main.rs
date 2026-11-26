@@ -8,6 +8,8 @@ mod export_worker;
 mod history_commands;
 mod mongo_browser;
 #[cfg(test)]
+mod mongo_edit_ipc_tests;
+#[cfg(test)]
 mod mongo_ipc_tests;
 #[cfg(test)]
 mod mongo_profile_race_tests;
@@ -207,6 +209,13 @@ fn main() {
             mongo_browser::mongo_next,
             mongo_browser::mongo_close,
             mongo_browser::mongo_inspect,
+            mongo_browser::editing::mongo_edit_field,
+            mongo_browser::editing::mongo_edit_stage,
+            mongo_browser::editing::mongo_edit_discard,
+            mongo_browser::editing::mongo_edit_apply,
+            mongo_browser::editing::mongo_edit_receipt,
+            mongo_browser::editing::mongo_edit_rebase,
+            mongo_browser::editing::mongo_edit_verify,
             export_commands::export_formats,
             export_commands::export_pick_destination,
             export_commands::export_release_destination,

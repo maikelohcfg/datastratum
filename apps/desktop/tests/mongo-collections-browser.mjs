@@ -42,6 +42,8 @@ export async function verifyMongoCollections(browser, origin, watch) {
           return { pageId: args.pageId, index: args.index, fieldOffset: args.fieldOffset, fieldCount: descriptors.length,
             canonicalExtendedJson: JSON.stringify(document), fields: descriptors.slice(args.fieldOffset, args.fieldOffset + 100) };
         }
+        if (command === "mongo_edit_field") return { captureId: null, collectionSessionId: "read-" + args.generation, field: args.field, original: null,
+          documentId: "0123456789abcdef01234567", databaseUser: "reader", readOnly: true, reason: "The current account is read only for this collection." };
         throw Error("Unexpected native call " + command);
       },
     };
@@ -56,13 +58,14 @@ export async function verifyMongoCollections(browser, origin, watch) {
   await page.evaluate(() => window.resolveOldInspection());
   await fields.getByText("9007199254740993", { exact: true }).waitFor();
   assert.equal(await page.getByText('"old collection detail"', { exact: true }).count(), 0);
-  assert.match(await fields.getByRole("row", { name: /^literal / }).innerText(), /Document/);
+  assert.match(await fields.getByRole("row", { name: /^Select field literal / }).innerText(), /Document/);
+  assert.ok(await page.getByRole("button", { name: "Edit field…" }).isDisabled());
   await page.getByRole("button", { name: "Next fields" }).click();
-  await fields.getByRole("row", { name: /^field-99 / }).waitFor();
+  await fields.getByRole("button", { name: "Select field field-99" }).waitFor();
   assert.equal(await fields.getByRole("row").count(), 5);
   assert.equal(await page.locator(".mg-full-id .mg-value").innerText(), "0123456789abcdef01234567");
   await page.getByRole("button", { name: "Previous fields" }).click();
-  await fields.getByRole("row", { name: /^_id / }).waitFor();
+  await fields.getByRole("button", { name: "Select field _id" }).waitFor();
   await page.getByRole("tab", { name: "Canonical Extended JSON" }).click();
   assert.equal(JSON.parse(await page.locator("pre#canonical").innerText()).wide.$numberLong, "9007199254740993");
 

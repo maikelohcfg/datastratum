@@ -32,8 +32,10 @@ use datastratum_core::{
 use datastratum_core::{
     MONGO_MAX_DOCUMENT_BYTES, MONGO_MAX_FILTER_BYTES, MONGO_MAX_PAGE_BYTES, MONGO_MAX_PAGE_ROWS,
     MongoBrowseResponse, MongoCollectionPage, MongoDesktopData, MongoDesktopError,
-    MongoDesktopPage, MongoDocumentPage, MongoDocumentSummary, MongoEqualityFilter, MongoErrorKind,
-    MongoField, MongoInspection, MongoPageEnd, MongoReadPage, MongoSlot,
+    MongoDesktopPage, MongoDocumentPage, MongoDocumentSummary, MongoEditField,
+    MongoEditObservation, MongoEditReceipt, MongoEditReview, MongoEditStatus, MongoEqualityFilter,
+    MongoErrorKind, MongoField, MongoInspection, MongoObservedKind, MongoPageEnd, MongoReadPage,
+    MongoSlot,
 };
 use datastratum_core::{
     MongoProfileSettings, ProfileCaIdentity, ProfileCheck, ProfileCheckStatus, ProfileDraft,
@@ -69,6 +71,12 @@ fn main() -> io::Result<()> {
         MongoInspection::decl(&config),
         MongoErrorKind::decl(&config),
         MongoDesktopError::decl(&config),
+        MongoEditField::decl(&config),
+        MongoEditReview::decl(&config),
+        MongoObservedKind::decl(&config),
+        MongoEditObservation::decl(&config),
+        MongoEditStatus::decl(&config),
+        MongoEditReceipt::decl(&config),
         ObjectSummary::decl(&config),
         MetadataPage::decl(&config),
         WorkbenchTarget::decl(&config),

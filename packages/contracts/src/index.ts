@@ -62,9 +62,21 @@ export type MongoField = { name: string, nativeType: string, };
 
 export type MongoInspection = { pageId: string, index: number, canonicalExtendedJson: string, fields: Array<MongoField>, fieldCount: number, fieldOffset: number, };
 
-export type MongoErrorKind = "invalid_filter" | "permission_denied" | "unavailable" | "stale" | "timeout" | "read";
+export type MongoErrorKind = "invalid_filter" | "not_dispatched" | "permission_denied" | "unavailable" | "stale" | "timeout" | "read";
 
 export type MongoDesktopError = { kind: MongoErrorKind, code: number | null, message: string, };
+
+export type MongoEditField = { captureId: string | null, collectionSessionId: string, documentId: string, field: string, original: string | null, databaseUser: string, readOnly: boolean, reason: string | null, };
+
+export type MongoEditReview = { reviewId: string, target: WorkbenchTarget, collectionSessionId: string, collection: string, documentId: string, field: string, original: string, proposed: string, databaseUser: string, };
+
+export type MongoObservedKind = "value" | "missing_document" | "missing_field" | "unavailable";
+
+export type MongoEditObservation = { sessionId: string, kind: MongoObservedKind, nativeType: string | null, value: string | null, };
+
+export type MongoEditStatus = "applied" | "conflict" | "denied" | "rejected" | "unknown";
+
+export type MongoEditReceipt = { reviewId: string, status: MongoEditStatus, code: number | null, observation: MongoEditObservation | null, };
 
 export type ObjectSummary = { name: string, kind: string, };
 

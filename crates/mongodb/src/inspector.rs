@@ -73,7 +73,7 @@ pub fn summary(document: &Document) -> Result<MongoDocumentSummary, Error> {
     })
 }
 
-fn native_type(value: RawBsonRef<'_>) -> &'static str {
+pub(super) fn native_type(value: RawBsonRef<'_>) -> &'static str {
     use RawBsonRef::*;
     match value {
         Array(_) => "Array",

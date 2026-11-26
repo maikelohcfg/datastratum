@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import base64
 import json
 import os
 from pathlib import Path
@@ -84,7 +85,7 @@ def run(*args, **options):
     return subprocess.run(args, cwd=REPO, timeout=75, check=True, capture_output=True, **options)
 
 
-def certificates(directory):
+def certificates(directory, replica_set=False):
     def openssl(*args):
         run("openssl", *args)
 
@@ -94,7 +95,8 @@ def certificates(directory):
                 "-out", directory / f"{name}.crt")
     openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=DataStratum fixture",
             "-keyout", directory / "server.key", "-out", directory / "server.csr")
-    (directory / "extensions").write_text("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
+    names = "IP:127.0.0.1,DNS:localhost" if replica_set else "IP:127.0.0.1"
+    (directory / "extensions").write_text("subjectAltName=" + names + "\nextendedKeyUsage=serverAuth\n")
     openssl("x509", "-req", "-days", "2", "-sha256", "-in", directory / "server.csr",
             "-CA", directory / "ca.crt", "-CAkey", directory / "ca.key", "-CAcreateserial",
             "-extfile", directory / "extensions", "-out", directory / "server.crt")
@@ -168,7 +170,7 @@ print([status.opcounters.getmore, status.metrics.cursor.open.total].map(x => x.t
 
 
 @contextmanager
-def start(directory, server="8.0", *, auth_database=DATABASE):
+def start(directory, server="8.0", *, auth_database=DATABASE, edit_faults=False, replica_set=False):
     if server == "7.0":
         image = "mongo:7.0@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1"
     elif server == "8.0":
@@ -177,7 +179,7 @@ def start(directory, server="8.0", *, auth_database=DATABASE):
         raise ValueError("Choose the 7.0 or 8.0 MongoDB fixture")
     if not re.fullmatch(r"mongo:[\w.-]+@sha256:[0-9a-f]{64}", image):
         raise RuntimeError("Expected the project's pinned MongoDB image")
-    certificates(directory)
+    certificates(directory, replica_set=replica_set)
     owner, password = secrets.token_urlsafe(32), " " + secrets.token_urlsafe(32) + " "
     for name, value in (("reader", password), ("dump.yml", "password: " + json.dumps(owner))):
         with os.fdopen(os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
@@ -192,6 +194,14 @@ exec docker-entrypoint.sh mongod --bind_ip_all --auth --tlsMode requireTLS \
     --tlsCertificateKeyFile /run/ds-mongo/server.pem --tlsCAFile /run/ds-mongo/ca.crt \
     --tlsAllowConnectionsWithoutCertificates
 """
+    if edit_faults:
+        command = command.rstrip() + " --setParameter enableTestCommands=1\n"
+    if replica_set:
+        with os.fdopen(os.open(directory / "replica.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as key:
+            key.write(base64.b64encode(os.urandom(48)) + b"\n")
+        command = command.replace("exec docker-entrypoint.sh",
+            "install -o mongodb -g mongodb -m 0600 /proof/replica.key /run/ds-mongo/replica.key\nexec docker-entrypoint.sh")
+        command = command.rstrip() + " --replSet ds_local_proof --keyFile /run/ds-mongo/replica.key\n"
     instance = run("docker", "run", "-d", "--rm", "--name", "datastratum-mongo-" + uuid.uuid4().hex,
                    "--label", "org.datastratum.test=mongo-browse", "-p", "127.0.0.1::27017",
                    "--mount", f"type=bind,src={directory},dst=/proof,readonly", "--entrypoint", "sh",
@@ -220,6 +230,21 @@ exec docker-entrypoint.sh mongod --bind_ip_all --auth --tlsMode requireTLS \
             result = run(*shell, "--file", "/dev/stdin", input=source.encode("utf-8"))
             return result.stdout.decode().strip()
 
+        if replica_set:
+            js("""
+const reply = db.adminCommand({replSetInitiate:{_id:"ds_local_proof",members:[{_id:0,host:"localhost:27017"}]}});
+require("assert").strictEqual(reply.ok,1);
+""")
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                try:
+                    if js("print(db.hello().isWritablePrimary)") == "true":
+                        break
+                except subprocess.CalledProcessError:
+                    pass
+                time.sleep(0.2)
+            else:
+                raise RuntimeError("Isolated MongoDB replica set did not elect its primary")
         version = js(SEED)
         if (not version.startswith(server + ".") or not re.fullmatch(r"\d+\.\d+\.\d+(?:[-.\w]*)?", version)
                 or js(VERIFY_ROLE) != "reader verified"):

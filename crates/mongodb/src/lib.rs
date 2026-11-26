@@ -1,6 +1,7 @@
 //! Bounded native reads on an already authorized MongoDB database.
 
 mod document;
+pub mod edit;
 mod filter;
 pub mod inspector;
 mod pages;
@@ -35,6 +36,12 @@ pub enum Error {
         "The MongoDB equality filter requires one literal field and a supported canonical Extended JSON scalar."
     )]
     Filter,
+    #[error(
+        "This field requires an existing top-level BSON Int64 and an immutable ObjectId document identifier."
+    )]
+    EditUnavailable,
+    #[error("A writable MongoDB primary is unavailable for the verification read.")]
+    PrimaryUnavailable,
     #[error("MongoDB rejected the read (code {0}).")]
     Server(i32),
     #[error("MongoDB authentication failed.")]

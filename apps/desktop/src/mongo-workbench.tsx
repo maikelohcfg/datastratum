@@ -4,6 +4,7 @@ import { Icon } from "./icons";
 import { CommandPalette, navigateTabs, type Command } from "./layout";
 import { ErrorState, MongoCollection, MongoIcon, MongoState } from "./mongo-collection";
 import { hasNext, useMongoRead } from "./mongo-read";
+import { useMongoEdit } from "./mongo-edit";
 import { signalReady, type Target } from "./native";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import "./mongo-workbench.css";
@@ -12,14 +13,18 @@ import "./mongo-workbench.css";
 // Data, filters, page tokens and selections always belong to the original session.
 let previousTab: { catalogKey: string; name: string } | null = null;
 
-export default function MongoWorkbench({ target, checkCurrent, sessionChanged = false, profiles }: {
+export default function MongoWorkbench({ target, checkCurrent, sessionChanged = false, profiles: list }: {
   target: Target; checkCurrent: () => void; sessionChanged?: boolean; profiles?: ExplorerProfiles;
 }) {
   const catalogKey = JSON.stringify([target.connectionId, target.connectionRevision, target.database]);
-  const retainedName = sessionChanged && previousTab?.catalogKey === catalogKey ? previousTab.name : null;
+  const edit = useMongoEdit(target);
+  const editRef = useRef(edit); editRef.current = edit;
+  const profiles = list && { ...list, open: (id: string | null) => edit.openProfile(() => list.open(id)) };
+  const retainedName = edit.state.mode === "stale" ? edit.state.review?.collection ?? null
+    : sessionChanged && previousTab?.catalogKey === catalogKey ? previousTab.name : null;
   const [name, setName] = useState<string | null>(retainedName);
   const [view, setView] = useState<"catalog" | "collection">(retainedName ? "collection" : "catalog");
-  const [hold, setHold] = useState(sessionChanged);
+  const [hold, setHold] = useState(sessionChanged || edit.state.mode === "stale");
   const [side, setSide] = useState(() => !matchMedia("(max-width: 980px)").matches);
   const [serverExpanded, setServerExpanded] = useState(true), [dbExpanded, setDbExpanded] = useState(true);
   const [palette, setPalette] = useState(false);
@@ -33,7 +38,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   const names = data?.collections ?? [];
   const first = names[0];
   const readyName = useRef("");
-  const stale = useCallback(() => { setHold(true); checkCurrent(); }, [checkCurrent]);
+  const stale = useCallback(() => { editRef.current.invalidate(); setHold(true); checkCurrent(); }, [checkCurrent]);
   useEffect(() => {
     if (hold) reset(); else void open(100);
   }, [hold, open, reset]);
@@ -67,18 +72,19 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   }, [view, name]);
   function showCollection(collection: string) {
     if (hold) return;
-    previousTab = { catalogKey, name: collection };
-    focusTab.current = view !== "collection" || name !== collection;
-    setName(collection);
-    setView("collection");
-    if (matchMedia("(max-width: 980px)").matches) setSide(false);
+    if (view === "collection" && name === collection) { if (matchMedia("(max-width: 980px)").matches) setSide(false); return; }
+    edit.beforeLeave(() => {
+      previousTab = { catalogKey, name: collection }; focusTab.current = true;
+      setName(collection); setView("collection");
+      if (matchMedia("(max-width: 980px)").matches) setSide(false);
+    });
   }
-  const showCatalog = () => {
+  const showCatalog = () => edit.beforeLeave(() => {
     previousTab = null;
     focusTab.current = view !== "catalog";
     setView("catalog");
     if (matchMedia("(max-width: 980px)").matches) setSide(false);
-  };
+  });
   const refreshCatalog = () => { void open(100); };
   const toggleSide = () => setSide(s => !s);
   const reopen = () => { checkCurrent(); setHold(false); };
@@ -165,7 +171,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
             <button className="mg-button" disabled={!data.hasMore || catalog.busy} onClick={catalog.next}>Next collection names<Icon name="chevron" /></button></footer>}</>}
       </section>
       {name !== null && view === "collection" && <MongoCollection key={name} target={target} name={name}
-        hold={hold} reopen={reopen} stale={stale} back={showCatalog} />}
+        hold={hold} reopen={reopen} stale={stale} back={showCatalog} edit={edit}/>}
     </main>
     <footer className="status-bar"><span className="status-field"><Icon name="plug" /><strong>Connected</strong></span>
       <span className="status-host" title={target.host + ":" + target.port}>{target.host}:{target.port}</span><span className="status-engine">MongoDB</span>
@@ -173,5 +179,19 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
         <span className="session-id" title={session}>{session}</span></span>
     </footer>
     {palette && <CommandPalette commands={commands} dismiss={() => setPalette(false)} />}
+    {edit.confirmation && <ConfirmEdit title={edit.confirmation.title} body={edit.confirmation.body} action={edit.confirmation.action}
+      proceed={edit.confirmation.proceed} keep={edit.keep}/>}
   </div>;
+}
+
+function ConfirmEdit({ title, body, action, proceed, keep }: { title: string; body: string; action: string; proceed: () => void; keep: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const previous = document.activeElement, panel = dialog.current!;
+    panel.showModal(); panel.querySelector("button")?.focus();
+    return () => { panel.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, []);
+  return <dialog ref={dialog} className="mg-filter-dialog" aria-labelledby="mg-confirm-title" onCancel={e => { e.preventDefault(); keep(); }}>
+    <header><h2 id="mg-confirm-title">{title}</h2></header><div className="mg-filter-main">{body}</div>
+    <footer><button className="mg-button" onClick={keep}>Keep editing</button><button className="mg-button mg-primary" onClick={proceed}>{action}</button></footer></dialog>;
 }

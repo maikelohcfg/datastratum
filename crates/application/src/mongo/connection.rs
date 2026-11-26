@@ -1,8 +1,9 @@
 use super::{BrowseRequest, BrowseSession, Error};
 use crate::{Activity, connection::ConnectionMode};
 use datastratum_core::ProfileFields;
+use datastratum_mongodb::edit::GuardedDatabase;
 use mongodb::{
-    Client, Database,
+    Client,
     bson::doc,
     error::{Error as MongoError, ErrorKind},
     event::{EventHandler, sdam::SdamEvent},
@@ -24,7 +25,47 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+#[cfg(test)]
+mod edit_tests;
+
 const MAX_PASSWORD_BYTES: u64 = 16 * 1024;
+const MAX_LAUNCHER_CA_BYTES: u64 = 4 * 1024 * 1024;
+
+fn private_ca_file(bytes: &[u8]) -> Result<NamedTempFile, Error> {
+    let mut file = tempfile::Builder::new()
+        .prefix("datastratum-ca-")
+        .suffix(".pem")
+        .tempfile()
+        .map_err(|_| Error::Configuration)?;
+    file.write_all(bytes).map_err(|_| Error::Configuration)?;
+    file.flush().map_err(|_| Error::Configuration)?;
+    Ok(file)
+}
+
+fn launcher_ca(path: PathBuf) -> Result<NamedTempFile, Error> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|_| Error::Configuration)?;
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= MAX_LAUNCHER_CA_BYTES)
+    {
+        return Err(Error::Configuration);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_LAUNCHER_CA_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::Configuration)?;
+    if bytes.len() as u64 > MAX_LAUNCHER_CA_BYTES {
+        return Err(Error::Configuration);
+    }
+    private_ca_file(&bytes)
+}
 
 fn required(variable: &'static str) -> Result<String, Error> {
     env::var(variable)
@@ -124,14 +165,23 @@ pub fn connection_from_environment(
         .filter(|value| !value.is_empty())
         .ok_or(Error::Setting("DS_MONGO_PASSWORD_FILE"))?;
     let password = read_password(password_path.into())?;
-    let tls = match mode {
-        ConnectionMode::VerifiedTls => Tls::Enabled(
-            TlsOptions::builder()
-                .ca_file_path(env::var_os("DS_MONGO_CA_FILE").map(PathBuf::from))
-                .build(),
-        ),
+    let (tls, ca_file) = match mode {
+        ConnectionMode::VerifiedTls => {
+            // Independently verifying a write must keep the original trust,
+            // even if the launcher CA path changes after this session opens.
+            let file = env::var_os("DS_MONGO_CA_FILE")
+                .map(PathBuf::from)
+                .map(launcher_ca)
+                .transpose()?;
+            let tls = Tls::Enabled(
+                TlsOptions::builder()
+                    .ca_file_path(file.as_ref().map(|f| f.path().to_owned()))
+                    .build(),
+            );
+            (tls, file)
+        }
         #[cfg(feature = "fixtures")]
-        ConnectionMode::LoopbackFixture => Tls::Disabled,
+        ConnectionMode::LoopbackFixture => (Tls::Disabled, None),
     };
     Endpoint {
         host,
@@ -140,7 +190,7 @@ pub fn connection_from_environment(
         username,
         source,
     }
-    .open(password, tls, (identity, 1), None)
+    .open(password, tls, (identity, 1), ca_file)
 }
 
 struct Endpoint {
@@ -201,14 +251,16 @@ impl Endpoint {
             }))
             .direct_connection(true)
             .retry_reads(false)
+            .retry_writes(false)
             .max_pool_size(2)
             .connect_timeout(Duration::from_secs(5))
             .server_selection_timeout(Duration::from_secs(6))
             .build();
-        Client::with_options(options)
-            .map(|client| MongoConnection {
-                database: client.database(&database),
+        GuardedDatabase::open(options.clone(), &database)
+            .map(|database| MongoConnection {
+                database,
                 owner,
+                options,
                 tls_failed,
                 _ca_file: ca_file,
                 host,
@@ -219,8 +271,11 @@ impl Endpoint {
 }
 
 pub struct MongoConnection {
-    database: Database,
+    database: GuardedDatabase,
     owner: (Uuid, u32),
+    // Original native settings are retained for explicit verification on an
+    // independent authenticated client. No credential or URI is exported.
+    options: ClientOptions,
     tls_failed: Arc<AtomicBool>,
     // The driver may rebuild TLS state for a new pool connection.
     _ca_file: Option<NamedTempFile>,
@@ -249,14 +304,7 @@ impl MongoConnection {
                 if identity.sha256 == format!("{:x}", Sha256::digest(bytes)) =>
             {
                 // NamedTempFile creates an exclusive file with user-only permissions.
-                let mut file = tempfile::Builder::new()
-                    .prefix("datastratum-ca-")
-                    .suffix(".pem")
-                    .tempfile()
-                    .map_err(|_| Error::Configuration)?;
-                file.write_all(bytes).map_err(|_| Error::Configuration)?;
-                file.flush().map_err(|_| Error::Configuration)?;
-                Some(file)
+                Some(private_ca_file(bytes)?)
             }
             _ => return Err(Error::Configuration),
         };
@@ -288,6 +336,74 @@ impl MongoConnection {
     }
     pub fn identity(&self) -> Uuid {
         self.owner.0
+    }
+
+    pub fn database_user(&self) -> &str {
+        self.options
+            .credential
+            .as_ref()
+            .and_then(|c| c.username.as_deref())
+            .expect("native MongoDB principal")
+    }
+
+    pub async fn update_permission(
+        &self,
+        collection: &str,
+    ) -> datastratum_mongodb::edit::UpdatePermission {
+        let source = self
+            .options
+            .credential
+            .as_ref()
+            .and_then(|c| c.source.as_deref())
+            .expect("native MongoDB authentication database");
+        datastratum_mongodb::edit::update_permission(
+            &self.database,
+            collection,
+            self.database_user(),
+            source,
+        )
+        .await
+    }
+
+    pub async fn apply_int64(
+        &self,
+        collection: &str,
+        capture: &datastratum_mongodb::edit::Int64Capture,
+        proposed: i64,
+    ) -> datastratum_mongodb::edit::EditOutcome {
+        datastratum_mongodb::edit::apply_int64(&self.database, collection, capture, proposed).await
+    }
+
+    pub async fn observe_int64(
+        &self,
+        collection: &str,
+        capture: &datastratum_mongodb::edit::Int64Capture,
+    ) -> Result<datastratum_mongodb::edit::ObservedField, Error> {
+        Ok(datastratum_mongodb::edit::observe_int64(&self.database, collection, capture).await?)
+    }
+
+    pub async fn observe_int64_fresh(
+        &self,
+        collection: &str,
+        capture: &datastratum_mongodb::edit::Int64Capture,
+    ) -> Result<datastratum_mongodb::edit::ObservedField, Error> {
+        // A new pool authenticates independently and cannot reuse a connection,
+        // logical session or snapshot from the write. The read selects primary.
+        let client =
+            Client::with_options(self.options.clone()).map_err(|_| Error::Configuration)?;
+        let observed = datastratum_mongodb::edit::observe_int64(
+            &client.database(self.database_name()),
+            collection,
+            capture,
+        )
+        .await;
+        let closed = tokio::time::timeout(Duration::from_secs(3), async {
+            client.shutdown().immediate(true).await
+        })
+        .await;
+        let observed = observed?;
+        closed.map_err(|_| Error::ShutdownTimeout)?;
+        Ok(observed)
     }
 
     /// Authenticate the pool connection before presenting it as connected.

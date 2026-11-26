@@ -114,6 +114,7 @@ pub struct MongoInspection {
 #[serde(rename_all = "snake_case")]
 pub enum MongoErrorKind {
     InvalidFilter,
+    NotDispatched,
     PermissionDenied,
     Unavailable,
     Stale,
@@ -127,4 +128,68 @@ pub struct MongoDesktopError {
     pub kind: MongoErrorKind,
     pub code: Option<i32>,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoEditField {
+    pub capture_id: Option<String>,
+    pub collection_session_id: String,
+    pub document_id: String,
+    pub field: String,
+    pub original: Option<String>,
+    pub database_user: String,
+    pub read_only: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoEditReview {
+    pub review_id: String,
+    pub target: crate::WorkbenchTarget,
+    pub collection_session_id: String,
+    pub collection: String,
+    pub document_id: String,
+    pub field: String,
+    pub original: String,
+    pub proposed: String,
+    pub database_user: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MongoObservedKind {
+    Value,
+    MissingDocument,
+    MissingField,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoEditObservation {
+    pub session_id: String,
+    pub kind: MongoObservedKind,
+    pub native_type: Option<String>,
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MongoEditStatus {
+    Applied,
+    Conflict,
+    Denied,
+    Rejected,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoEditReceipt {
+    pub review_id: String,
+    pub status: MongoEditStatus,
+    pub code: Option<i32>,
+    pub observation: Option<MongoEditObservation>,
 }

@@ -2,6 +2,8 @@
 //! a private local journal. The caller never supplies execution IDs from a row.
 
 pub mod connection;
+#[cfg(feature = "mongo")]
+pub mod document_activity;
 pub mod drafts;
 pub mod editor;
 pub mod history;

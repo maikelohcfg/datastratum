@@ -108,6 +108,9 @@ pub struct BrowseSession {
 }
 
 impl BrowseSession {
+    pub fn lease(&self) -> Arc<SessionLease> {
+        self.lease.clone()
+    }
     async fn new(
         database: Database,
         request: BrowseRequest,

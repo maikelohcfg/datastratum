@@ -1,7 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { MongoDesktopError, MongoDesktopPage, MongoInspection } from "../../../packages/contracts/src/index";
+import type { MongoDesktopError, MongoDesktopPage, MongoEditField, MongoInspection } from "../../../packages/contracts/src/index";
+import { EditBanner, MongoEditPane } from "./mongo-edit-pane";
+import type { MongoEditing } from "./mongo-edit";
+import type { Target } from "./native";
 import { Icon } from "./icons";
 import { navigateTabs } from "./layout";
 import { readError } from "./mongo-read";
@@ -93,13 +96,16 @@ function canonicalView(raw: string): ReactNode {
   return parts;
 }
 
-export function MongoInspector({ page, index, onBack, onStale, enterDetails }: {
+export function MongoInspector({ page, index, onBack, onStale, enterDetails, edit, target, collection, fresh, permission }: {
   page: MongoDesktopPage; index: number; onBack: () => void; onStale: () => void; enterDetails: boolean;
+  edit: MongoEditing; target: Target; collection: string; fresh: (id?: string) => void; permission: (readOnly: boolean) => void;
 }) {
   const [offset, setOffset] = useState(0);
   const [representation, setRepresentation] = useState<"fields" | "json">("fields");
   const [inspection, setInspection] = useState<MongoInspection | null>(null);
   const [error, setError] = useState<MongoDesktopError | null>(null);
+  const [selection, setSelection] = useState<string | null>(null);
+  const [permit, setPermit] = useState<{ name: string; pageId: string; result: MongoEditField | null; reason?: string } | null>(null);
   const region = useRef<HTMLElement>(null);
   const idNativeType = useRef<string>(undefined);
   const onStaleRef = useRef(onStale);
@@ -139,13 +145,61 @@ export function MongoInspector({ page, index, onBack, onStale, enterDetails }: {
   const fullId = idRaw ? (idType ? exactValue(idType, idRaw).text : idRaw) : (summary ? summary.id : "");
   const valid = inspection && inspection.fieldOffset === offset && values
     && inspection.fields.every(field => values.has(field.name));
+  const fields = valid ? inspection.fields : undefined;
+  const selected = fields?.find(f => f.name === selection) ?? fields?.find(f => f.nativeType === "Int64" && f.name !== "_id") ?? fields?.[0];
+  const field = selected?.name, type = selected?.nativeType, blocked = edit.denied.has(collection), occupied = !!(edit.state.capture || edit.state.review);
+  const current = permit?.name === field && permit?.pageId === page.pageId ? permit : null;
+  useEffect(() => {
+    if (field === undefined || occupied || blocked || representation !== "fields") return;
+    let here = true;
+    setPermit(null);
+    invoke<MongoEditField>("mongo_edit_field", { sessionId: page.sessionId, generation: page.generation, pageId: page.pageId, index, field }).then(result => {
+      if (!here) return;
+      if (!result || result.field !== field || typeof result.readOnly !== "boolean" || typeof result.databaseUser !== "string"
+        || (result.captureId !== null && (!result.collectionSessionId || idType !== "ObjectId" || type !== "Int64" || field === "_id" || result.documentId !== fullId
+          || !values || !values.has(field) || result.original !== exactValue("Int64", values.get(field)!).text))) {
+        throw new Error("Capture mismatch");
+      }
+      permission(result.readOnly);
+      setPermit({ name: field, pageId: page.pageId, result });
+    }).catch(reason => {
+      if (!here) return;
+      if (readError(reason).kind === "stale") onStaleRef.current();
+      else setPermit({ name: field, pageId: page.pageId, result: null, reason: "A guarded edit is unavailable for this field." });
+    });
+    return () => { here = false; };
+  }, [field, type, occupied, blocked, representation, page.sessionId, page.pageId, page.generation, index, idType, fullId, values, permission]);
+  const mode = edit.state.mode, lastMode = useRef(mode);
+  useLayoutEffect(() => {
+    if (mode === "browse" && lastMode.current !== "browse") {
+      const destination = document.getElementById("mg-review-change") ?? document.getElementById("mg-edit-field");
+      if (destination instanceof HTMLButtonElement && !destination.disabled) destination.focus();
+      else document.getElementById("fields-tab")?.focus();
+    }
+    lastMode.current = mode;
+  }, [mode]);
+  const staged = edit.state.review?.documentId === fullId && !edit.state.receipt ? edit.state.review : null;
+  const reason = blocked || current?.result?.readOnly ? "The current account is read only for this collection."
+    : staged ? "This document has a staged field change." : current?.result?.reason || current?.reason
+    || (field === "_id" ? "The document _id is immutable." : selected && type !== "Int64" ? "Read only for this BSON type. This revision supports guarded Int64 edits." : "");
+  const canEdit = !occupied && !blocked && field !== "_id" && type === "Int64" && !!current?.result?.captureId && !current.result.readOnly && representation === "fields";
+  function startEdit() {
+    if (!canEdit || !current?.result || !fields || !values) return;
+    const siblings = fields.filter(f => f.name !== field && (f.nativeType === "Decimal128" || f.nativeType === "Document")).slice(0, 2)
+      .map(f => ({ name: f.name, type: f.nativeType, value: exactValue(f.nativeType, values.get(f.name)!).text }));
+    edit.start({ field: current.result, target, collection, siblings });
+  }
+  if (mode !== "browse") return <section className="mg-detail" aria-label="Document details"><MongoEditPane edit={edit} fresh={fresh}/></section>;
   return <section className="mg-detail" id="detail" aria-label="Document details" tabIndex={-1} ref={region}
     onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); onBack(); } }}>
     <button className="mg-back text-action" id="back" onClick={onBack}><Icon name="chevron" />Back to documents</button>
     <div className="mg-detail-scroll">
       <header className="mg-document-head"><h2><Icon name="file" />Document</h2>
-        {inspection && <span>{inspection.fieldCount} top-level fields</span>}</header>
+        {inspection && <span>{inspection.fieldCount} top-level fields</span>}
+        <button className="mg-button" id="mg-edit-field" disabled={!canEdit} onClick={startEdit} aria-describedby="mg-field-help">Edit field…</button></header>
       <div className="mg-full-id"><span>_id</span><FullValue text={fullId} /></div>
+      <p className="me-help" id="mg-field-help">{representation === "fields" ? reason : ""}</p>
+      <EditBanner edit={edit} collection={collection}/>
       <div className="mg-view-tabs" role="tablist" aria-label="Document representation" onKeyDown={navigateTabs}>
         <button role="tab" id="fields-tab" aria-controls="fields-panel" aria-selected={representation === "fields"}
           tabIndex={representation === "fields" ? 0 : -1} onClick={() => setRepresentation("fields")}>Fields</button>
@@ -162,8 +216,14 @@ export function MongoInspector({ page, index, onBack, onStale, enterDetails }: {
             </tr></thead><tbody>{inspection.fields.map(({ name, nativeType }) => {
               const { text, note } = exactValue(nativeType, values.get(name)!);
               const group = nativeType === "ObjectId" ? "id" : ["Int32", "Int64", "Decimal128", "Double"].includes(nativeType) ? "number" : nativeType.toLowerCase();
-              return <tr key={name}><th scope="row">{name === "" ? '""' : name}</th><td><span className="mg-type" data-group={group}>{nativeType}</span></td>
-                <td><FullValue text={text} group={group} />{note && <div className="mg-value-note">
+              return <tr key={name} data-selected={field === name}><th scope="row"><button className="me-select" aria-label={"Select field " + (name || '""')}
+                tabIndex={field === name ? 0 : -1} aria-pressed={field === name} onClick={() => setSelection(name)} onKeyDown={e => {
+                  const position = inspection.fields.findIndex(f => f.name === name);
+                  const next = e.key === "ArrowDown" ? Math.min(position + 1, inspection.fields.length - 1) : e.key === "ArrowUp" ? Math.max(position - 1, 0)
+                    : e.key === "Home" ? 0 : e.key === "End" ? inspection.fields.length - 1 : -1;
+                  if (next >= 0) { e.preventDefault(); setSelection(inspection.fields[next].name); region.current?.querySelectorAll<HTMLButtonElement>(".me-select")[next]?.focus(); }
+                }}>{name || '""'}</button></th><td><span className="mg-type" data-group={group}>{nativeType}</span></td>
+                <td><FullValue text={text} group={group} />{staged?.field === name && <small className="me-staged-value">Staged · {staged.proposed}</small>}{note && <div className="mg-value-note">
                   {note.length <= 512 ? note : <FullValue text={note} />}
                 </div>}</td></tr>;
             })}</tbody></table> : <p role="status">{inspection.fieldOffset !== offset ? "Reading fields…" : "The native field descriptors do not match this document."}</p>}

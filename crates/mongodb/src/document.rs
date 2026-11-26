@@ -61,7 +61,7 @@ fn object(raw: &RawDocument, depth: usize) -> Option<Map<String, Value>> {
     Some(fields)
 }
 
-fn projected_value(value: RawBsonRef<'_>, depth: usize) -> Option<Value> {
+pub(super) fn projected_value(value: RawBsonRef<'_>, depth: usize) -> Option<Value> {
     match value {
         RawBsonRef::Document(doc) => Some(Value::Object(object(doc, depth + 1)?)),
         RawBsonRef::Array(array) => {
