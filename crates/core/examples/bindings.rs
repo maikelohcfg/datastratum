@@ -38,6 +38,10 @@ use datastratum_core::{
     MongoSlot,
 };
 use datastratum_core::{
+    MongoAggregateEnd, MongoAggregateResult, MongoAggregateRow, MongoAggregateRun,
+    MongoAggregateSpec, MongoAggregateStatus,
+};
+use datastratum_core::{
     MongoProfileSettings, ProfileCaIdentity, ProfileCheck, ProfileCheckStatus, ProfileDraft,
     ProfileEngine, ProfileEnvironment, ProfileFields, ProfileStorage, ProfileSummary, SshSettings,
 };
@@ -77,6 +81,12 @@ fn main() -> io::Result<()> {
         MongoEditObservation::decl(&config),
         MongoEditStatus::decl(&config),
         MongoEditReceipt::decl(&config),
+        MongoAggregateSpec::decl(&config),
+        MongoAggregateRow::decl(&config),
+        MongoAggregateEnd::decl(&config),
+        MongoAggregateResult::decl(&config),
+        MongoAggregateStatus::decl(&config),
+        MongoAggregateRun::decl(&config),
         ObjectSummary::decl(&config),
         MetadataPage::decl(&config),
         WorkbenchTarget::decl(&config),

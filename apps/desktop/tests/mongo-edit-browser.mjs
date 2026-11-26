@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 const original = "9007199254740993", proposed = "9007199254740995";
 const objectId = "000000000000000000000001";
 
-function editingHost({ original, objectId, saved }) {
+export function editingHost({ original, objectId, saved }) {
   const data = window.edits = { outcome: "applied", observation: "staged", readOnly: false, sent: [], calls: [], connected: true, current: original, sibling: "12.500" };
   let sequence = 0;
   const target = { connectionId: "profile-edit", connectionRevision: 4, environmentLaunched: !saved, sessionId: "collection-1",

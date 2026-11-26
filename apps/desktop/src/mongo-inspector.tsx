@@ -8,6 +8,7 @@ import type { Target } from "./native";
 import { Icon } from "./icons";
 import { navigateTabs } from "./layout";
 import { readError } from "./mongo-read";
+import { canonicalTokens } from "./mongo-canonical";
 
 const stringToken = /"(?:\\.|[^"\\])*"/y;
 
@@ -75,9 +76,8 @@ function FullValue({ text, group }: { text: string; group?: string }) {
 }
 
 function canonicalView(raw: string): ReactNode {
-  if (raw.length > 32000) return raw;
-  const tokens = raw.match(/"(?:\\.|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g) ?? [];
-  if (tokens.length > 3000) return raw;
+  const tokens = canonicalTokens(raw);
+  if (!tokens) return raw;
   const parts: ReactNode[] = [];
   let depth = 0;
   const line = () => "\n" + "  ".repeat(Math.min(depth, 60));

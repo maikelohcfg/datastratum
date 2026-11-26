@@ -141,7 +141,7 @@ The desktop implements MongoDB saved connection profiles, approved on November 2
 
 The desktop implements MongoDB document editing revision 1, approved on November 26, 2026. It stages exact top-level Int64 changes, reviews the conditional write, handles a competing change and opens a fresh read when acknowledgement is uncertain. Native command checks passed on MongoDB 7.0.48 and 8.0.20, including concurrent Apply requests and recovering an uncertain receipt after reconnecting to the same saved revision. [Approved document editor](design/mongodb-document-edit-v1/review.md) · [Verification](verification/mongodb-document-edit.md)
 
-The next visual review covers basic read-only aggregation. It shows the generated pipeline, an optional typed match, group counts, sorting and an output limit. The workspace distinguishes the draft from the pipeline that produced the displayed results. [Aggregation revision 1](design/mongodb-aggregation-v1/review.md)
+The desktop implements read-only aggregation revision 1, approved on November 26, 2026. An open collection can run a typed equality match, group count, sort and limit. The workspace keeps the editable pipeline and the pipeline that produced the results separately. Each explicit run has a fresh native session and bounded, typed output. [Approved aggregation workspace](design/mongodb-aggregation-v1/review.md) · [Verification](verification/mongodb-aggregation.md)
 
 ### M4 · Database engineering, transfer and analytics
 

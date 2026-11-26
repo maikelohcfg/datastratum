@@ -26,6 +26,8 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 #[cfg(test)]
+mod aggregation_tests;
+#[cfg(test)]
 mod edit_tests;
 
 const MAX_PASSWORD_BYTES: u64 = 16 * 1024;
@@ -344,6 +346,19 @@ impl MongoConnection {
             .as_ref()
             .and_then(|c| c.username.as_deref())
             .expect("native MongoDB principal")
+    }
+
+    pub fn aggregation(
+        &self,
+        collection: &str,
+        spec: &datastratum_core::MongoAggregateSpec,
+    ) -> Result<datastratum_mongodb::aggregation::Aggregation, Error> {
+        Ok(datastratum_mongodb::aggregation::Aggregation::new(
+            self.options.clone(),
+            self.database_name(),
+            collection,
+            spec,
+        )?)
     }
 
     pub async fn update_permission(

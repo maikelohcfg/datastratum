@@ -157,6 +157,18 @@ fn changed_during_failed_connect() {
     });
 }
 
+async fn saved_fixture(app: &App<MockRuntime>) -> Changes {
+    let mut fields = fields(env::var("DS_MONGO_PORT").unwrap().parse().unwrap());
+    fields.database = env::var("DS_MONGO_DATABASE").unwrap();
+    fields.username = env::var("DS_MONGO_USERNAME").unwrap();
+    fields.mongo.as_mut().unwrap().auth_database =
+        Some(env::var("DS_MONGO_AUTH_DATABASE").unwrap());
+    let ca = SelectedCa::read(Path::new(&env::var_os("DS_MONGO_CA_FILE").unwrap())).unwrap();
+    let password = fs::read_to_string(env::var_os("DS_MONGO_PASSWORD_FILE").unwrap()).unwrap();
+    let secret = SecretValue::new(password.trim_end_matches(['\r', '\n']).as_bytes().to_vec());
+    Changes::prepare(app, fields, secret, Some(ca)).await
+}
+
 #[test]
 #[ignore = "requires the restricted check-mongo-browse TLS fixture"]
 fn live_changed_during_denied_read() {
@@ -164,15 +176,7 @@ fn live_changed_during_denied_read() {
     let directory = tempfile::tempdir().unwrap();
     let app = host(directory.path());
     block_on(async {
-        let mut fields = fields(env::var("DS_MONGO_PORT").unwrap().parse().unwrap());
-        fields.database = env::var("DS_MONGO_DATABASE").unwrap();
-        fields.username = env::var("DS_MONGO_USERNAME").unwrap();
-        fields.mongo.as_mut().unwrap().auth_database =
-            Some(env::var("DS_MONGO_AUTH_DATABASE").unwrap());
-        let ca = SelectedCa::read(Path::new(&env::var_os("DS_MONGO_CA_FILE").unwrap())).unwrap();
-        let password = fs::read_to_string(env::var_os("DS_MONGO_PASSWORD_FILE").unwrap()).unwrap();
-        let secret = SecretValue::new(password.trim_end_matches(['\r', '\n']).as_bytes().to_vec());
-        let changes = Changes::prepare(&app, fields, secret, Some(ca)).await;
+        let changes = saved_fixture(&app).await;
         let WorkbenchContext::Connected { target } = changes.connect(&app).await.unwrap() else {
             panic!("fixture connection did not open");
         };
@@ -233,6 +237,75 @@ fn live_changed_during_denied_read() {
                 .await
                 .unwrap(),
             WorkbenchContext::ProfileClosed { changed: true },
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires the restricted check-mongo-browse TLS fixture"]
+fn live_revision_changed_while_aggregation_waited_for_admission() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = host(directory.path());
+    block_on(async {
+        let changes = saved_fixture(&app).await;
+        let WorkbenchContext::Connected { target } = changes.connect(&app).await.unwrap() else {
+            panic!("fixture connection did not open");
+        };
+        mongo_open(
+            app.state(),
+            target.session_id.clone(),
+            MongoSlot::Catalog,
+            1,
+            None,
+            None,
+            100,
+        )
+        .await
+        .unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let run = crate::mongo_browser::aggregation::mongo_aggregate_run(
+            app.state(),
+            target.session_id,
+            "activity".into(),
+            id.clone(),
+            datastratum_core::MongoAggregateSpec {
+                filter: None,
+                group_field: None,
+                descending: true,
+                limit: 1,
+            },
+        );
+        let mut journal =
+            rusqlite::Connection::open(directory.path().join("activity.sqlite")).unwrap();
+        let barrier = journal.transaction().unwrap();
+        let sql = "SELECT count(*) FROM operation WHERE action='document_aggregate'";
+        assert_eq!(
+            barrier.query_row(sql, [], |r| r.get::<_, u32>(0)).unwrap(),
+            0
+        );
+        let pending = directory.path().join("activity.sqlite-journal");
+        let revise = async {
+            while !pending.try_exists().unwrap() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            changes.rename().await;
+            barrier.rollback().unwrap();
+        };
+        let (receipt, ()) = timeout(Duration::from_secs(15), async { tokio::join!(run, revise) })
+            .await
+            .unwrap();
+        assert_eq!(receipt.unwrap_err().kind, MongoErrorKind::Stale);
+        let result: String = journal
+            .query_row("SELECT state FROM operation WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(result, "failed");
+        assert_eq!(
+            workbench_context(app.state(), app.state(), None)
+                .await
+                .unwrap(),
+            WorkbenchContext::ProfileClosed { changed: true }
         );
     });
 }

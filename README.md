@@ -1,6 +1,6 @@
 # DataStratum
 
-DataStratum is an Apache-2.0, local-first database workbench in development. Save PostgreSQL and MongoDB connections on your device. Explore PostgreSQL schemas, run SQL and edit table data, or browse MongoDB collections, inspect BSON and review changes to Int64 fields. Each SQL tab has its own session and transaction controls. Rust owns database connections, credentials and result storage.
+DataStratum is an Apache-2.0, local-first database workbench in development. Save PostgreSQL and MongoDB connections on your device. Explore PostgreSQL schemas, run SQL and edit table data. In MongoDB, browse collections, inspect BSON, review changes to Int64 fields and run read-only aggregations. Each SQL tab has its own session and transaction controls. Rust owns database connections, credentials and result storage.
 
 ## Run the desktop
 
@@ -72,6 +72,8 @@ The [fixture guide](fixtures/README.md) covers supported profiles, ports, seed s
 ## Browse MongoDB collections
 
 Choose **Explorer → New connection → MongoDB**. Enter the endpoint and database, attach the password in **Open native entry**, then **Save profile** and **Connect**. Open a collection to inspect BSON fields, apply a typed filter or page through documents. The desktop also accepts `--connect-env --engine mongodb` for launcher connections. [Save a MongoDB profile](apps/desktop/README.md#use-a-saved-mongodb-profile) · [Browse collections](apps/desktop/README.md#browse-a-mongodb-collection)
+
+Choose **Aggregation…** in the collection toolbar to count documents by a field or across the collection. Review the generated pipeline, run it, and select a group to see its exact BSON key and count. [Run a MongoDB aggregation](apps/desktop/README.md#run-a-mongodb-aggregation)
 
 Set `DS_MONGO_HOST`, `DS_MONGO_DATABASE`, `DS_MONGO_USERNAME` and `DS_MONGO_PASSWORD_FILE` in the native launch environment. The password file contains one UTF-8 password. The direct connection verifies TLS and the server hostname. Use `DS_MONGO_CA_FILE` for a private CA, `DS_MONGO_AUTH_DATABASE` if the login was created in another database, and `DS_MONGO_PORT` for a port other than 27017.
 

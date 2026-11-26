@@ -4,14 +4,14 @@ use datastratum_core::{OperationContext, OperationState};
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// The update is bound to its collection read. A verification receives a new
-/// lease, so an independent observation can never settle the original write.
+/// Updates use their collection's lease. Independent reads and aggregation
+/// runs own a fresh lease and record their own terminal outcome.
 #[derive(Clone)]
 pub struct DocumentOperation {
     activity: Activity,
     lease: Arc<SessionLease>,
     id: Uuid,
-    verification: bool,
+    owns_lease: bool,
 }
 
 impl DocumentOperation {
@@ -22,7 +22,15 @@ impl DocumentOperation {
         review: Uuid,
         lease: Arc<SessionLease>,
     ) -> Result<Self, Error> {
-        Self::begin(activity, connection, revision, review, Some(lease)).await
+        Self::begin(
+            activity,
+            connection,
+            revision,
+            review,
+            Action::DocumentEdit,
+            Some(lease),
+        )
+        .await
     }
 
     pub async fn begin_verification(
@@ -30,7 +38,32 @@ impl DocumentOperation {
         connection: Uuid,
         revision: u32,
     ) -> Result<Self, Error> {
-        Self::begin(activity, connection, revision, Uuid::new_v4(), None).await
+        Self::begin(
+            activity,
+            connection,
+            revision,
+            Uuid::new_v4(),
+            Action::DocumentVerify,
+            None,
+        )
+        .await
+    }
+
+    pub async fn begin_aggregation(
+        activity: &Activity,
+        connection: Uuid,
+        revision: u32,
+        run: Uuid,
+    ) -> Result<Self, Error> {
+        Self::begin(
+            activity,
+            connection,
+            revision,
+            run,
+            Action::DocumentAggregate,
+            None,
+        )
+        .await
     }
 
     async fn begin(
@@ -38,14 +71,15 @@ impl DocumentOperation {
         connection: Uuid,
         revision: u32,
         id: Uuid,
+        action: Action,
         owning_lease: Option<Arc<SessionLease>>,
     ) -> Result<Self, Error> {
-        let verification = owning_lease.is_none();
+        let owns_lease = owning_lease.is_none();
         let lease = activity
             .record(move |log| {
-                let (lease, action) = match owning_lease {
-                    Some(lease) => (lease, Action::DocumentEdit),
-                    None => (Arc::new(log.register_session()?), Action::DocumentVerify),
+                let lease = match owning_lease {
+                    Some(lease) => lease,
+                    None => Arc::new(log.register_session()?),
                 };
                 let context = OperationContext {
                     operation_id: id.to_string(),
@@ -54,7 +88,7 @@ impl DocumentOperation {
                     session_id: lease.id().to_string(),
                 };
                 if let Err(cause) = log.begin_running(&lease, &context, Actor::Desktop, action) {
-                    if verification {
+                    if owns_lease {
                         let _ = log.end_session(&lease);
                     }
                     return Err(cause);
@@ -66,7 +100,7 @@ impl DocumentOperation {
             activity: activity.clone(),
             lease,
             id,
-            verification,
+            owns_lease,
         })
     }
 
@@ -80,7 +114,7 @@ impl DocumentOperation {
             state,
             affected,
         };
-        let lease = self.verification.then(|| self.lease.clone());
+        let lease = self.owns_lease.then(|| self.lease.clone());
         self.activity
             .record(move |log| {
                 terminal.persist(log)?;

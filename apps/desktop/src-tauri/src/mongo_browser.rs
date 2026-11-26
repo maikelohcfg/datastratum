@@ -1,3 +1,4 @@
+pub mod aggregation;
 pub mod editing;
 use crate::profiles::Profiles;
 use datastratum_activity::{Actor, Journal};
@@ -41,13 +42,13 @@ fn stale() -> MongoDesktopError {
 fn driver_error(cause: DriverError) -> MongoDesktopError {
     use MongoErrorKind::*;
     let kind = match cause {
-        DriverError::Filter => InvalidFilter,
+        DriverError::Filter | DriverError::GroupField => InvalidFilter,
         DriverError::Server(13 | 18) | DriverError::Authentication => PermissionDenied,
         DriverError::Server(50) | DriverError::TimedOut => Timeout,
         DriverError::Server(26) | DriverError::Unavailable | DriverError::CollectionName => {
             Unavailable
         }
-        DriverError::Server(43) | DriverError::Interrupted => Stale,
+        DriverError::Server(43) | DriverError::Interrupted | DriverError::AggregateUsed => Stale,
         _ => Read,
     };
     MongoDesktopError {
@@ -315,6 +316,7 @@ struct Connected {
     catalog: Mutex<Slot>,
     collection: Mutex<Slot>,
     edits: Mutex<editing::Edits>,
+    aggregations: Mutex<aggregation::Runs>,
     closed: AtomicBool,
     profile: Option<(Profiles, (Uuid, u32))>,
 }
@@ -396,6 +398,7 @@ impl Connected {
             catalog: Mutex::default(),
             collection: Mutex::default(),
             edits: Mutex::default(),
+            aggregations: Mutex::default(),
             closed: AtomicBool::new(false),
             profile,
         }
@@ -403,6 +406,7 @@ impl Connected {
 
     async fn close(&self) -> Result<(), String> {
         self.closed.store(true, Ordering::Release);
+        aggregation::finish_on_close(self).await?;
         if !self.edits.lock().await.flush().await {
             return Err("The last document write is waiting to be recorded. The workbench will retry closing its session.".into());
         }

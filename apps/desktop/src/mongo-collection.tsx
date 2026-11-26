@@ -14,6 +14,9 @@ const symbols = {
   filter: "M3 5h18l-7 8v6l-4 2v-8z",
   sort: "M6 4v16M3 7l3-3 3 3M12 6h9M12 11h6M12 16h3",
   cursor: "M5 3h9l4 4v5M5 3v17h5m4-6 6 3-6 3z",
+  pipeline: "M3 4h6v6H3zM15 14h6v6h-6zM9 7h4q3 0 3 3v4M4 17h10",
+  group: "M3 4h5v5H3zM3 15h5v5H3zM15 9h6v6h-6zM8 7h2q2 0 2 3v2h3M8 17h2q2 0 2-3v-2",
+  limit: "M4 5h16M4 10h13M4 15h9m3-1 3 3 3-3m-3-2v8",
 };
 
 export function MongoIcon({ name }: { name: keyof typeof symbols }) {
@@ -111,9 +114,9 @@ const terminalNotice = {
   unrepresentable: "The next document has a BSON field structure that cannot be represented faithfully in JSON. This page is available to inspect. The cursor has ended.",
 };
 
-export function MongoCollection({ target, name, hold, reopen, stale, back, edit }: {
+export function MongoCollection({ target, name, hold, reopen, stale, back, edit, aggregate, hidden, sourceReady }: {
   target: Target; name: string; hold: boolean; reopen: () => void; stale: () => void; back: () => void;
-  edit: MongoEditing;
+  edit: MongoEditing; aggregate: () => void; hidden: boolean; sourceReady: (ready: boolean) => void;
 }) {
   const { page, number, before, busy, error, next, open, reset } = useMongoRead(target.sessionId, "collection");
   const [applied, setApplied] = useState<MongoEqualityFilter | null>(null), [limit, setLimit] = useState(25);
@@ -127,6 +130,10 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit 
   }, [name, hold, open, reset]);
   useEffect(() => { if (error?.kind === "stale") stale(); }, [error, stale]);
   const data = page?.data.kind === "documents" ? page.data : null;
+  useEffect(() => {
+    sourceReady(!!data && !hold && !error);
+    return () => sourceReady(false);
+  }, [data, hold, error, sourceReady]);
   const docs = data?.documents ?? [];
   const end = data?.end;
   const stopped = end === "document_too_large" || end === "unrepresentable";
@@ -145,7 +152,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit 
   const status = hold || error ? "Cursor unavailable" : busy ? (data ? "Reading next page…" : "Reading first page…")
     : end === "document_too_large" ? "Cursor ended · document limit"
     : end === "unrepresentable" ? "Cursor ended · BSON representation" : end === "more" ? "Forward cursor available" : "End of this read";
-  return <section className="mg-panel" id="collection-view" role="tabpanel" aria-labelledby="tab-collection">
+  return <section hidden={hidden} className="mg-panel" id="collection-view" role="tabpanel" aria-labelledby="tab-collection">
     <header className="mg-heading"><div className="mg-title"><span className="mg-symbol"><MongoIcon name="collection" /></span>
       <div><h1 title={name}>{name}</h1><p>Collection</p></div></div><span className="mg-read-only"><Icon name={restricted ? "shield" : "edit"} />{restricted ? "Read only" : "Field editing"}</span></header>
     <div className="mg-tools">
@@ -153,6 +160,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit 
       <div className="mg-filter-state" data-active={!!applied}><span title={summary}>{summary}</span>
         {applied && <button className="icon-button" aria-label="Clear filter" disabled={!ready} onClick={() => edit.beforeLeave(clear)}><Icon name="close" /></button>}</div>
       <button id="refresh" className="mg-button" disabled={!ready} onClick={() => edit.beforeLeave(refresh)} title="Read again from the first document"><Icon name="refresh" />Refresh</button>
+      <button id="open-aggregation" className="mg-button" disabled={hold || edit.busy} onClick={aggregate}><MongoIcon name="pipeline" />Aggregation…</button>
     </div>
     {notice && <div className="mg-notice" role="status"><Icon name="warning" />{notice}</div>}
     {(!docs.length || hold) && edit.state.mode === "browse" && <EditBanner edit={edit} collection={name}/>}

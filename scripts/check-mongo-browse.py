@@ -243,7 +243,9 @@ def main():
                   flush=True)
             if args.desktop_ipc:
                 groups = {"mongo_ipc_tests": ("live_cursor_ownership", "live_saved_profile_revision"),
-                          "mongo_profile_race_tests": ("live_changed_during_denied_read",)}
+                          "mongo_profile_race_tests": ("live_changed_during_denied_read",
+                                                       "live_revision_changed_while_aggregation_waited_for_admission"),
+                          "mongo_aggregation_ipc_tests": ("live_aggregation_ownership_and_audit",)}
                 for module, cases in groups.items():
                     ipc = subprocess.run(["cargo", "test", "--locked", "--offline", "-p", "datastratum-desktop",
                                           module + "::live_", "--", "--ignored", "--test-threads=1"], cwd=REPO,

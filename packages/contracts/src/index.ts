@@ -78,6 +78,18 @@ export type MongoEditStatus = "applied" | "conflict" | "denied" | "rejected" | "
 
 export type MongoEditReceipt = { reviewId: string, status: MongoEditStatus, code: number | null, observation: MongoEditObservation | null, };
 
+export type MongoAggregateSpec = { filter: MongoEqualityFilter | null, groupField: string | null, descending: boolean, limit: number, };
+
+export type MongoAggregateRow = { key: string, keyType: string, count: string, canonicalExtendedJson: string, };
+
+export type MongoAggregateEnd = "complete" | "byte_limit" | "document_too_large" | "unrepresentable";
+
+export type MongoAggregateResult = { rows: Array<MongoAggregateRow>, end: MongoAggregateEnd, };
+
+export type MongoAggregateStatus = "completed" | "cancelled";
+
+export type MongoAggregateRun = { runId: string, sessionId: string, pipeline: string, status: MongoAggregateStatus, result: MongoAggregateResult | null, };
+
 export type ObjectSummary = { name: string, kind: string, };
 
 export type MetadataPage = { context: OperationContext, schema: string, objects: Array<ObjectSummary>, nextAfter: string | null, };

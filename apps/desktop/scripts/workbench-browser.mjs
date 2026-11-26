@@ -13,6 +13,7 @@ import { verifyQueryHistory } from "../tests/query-history-browser.mjs";
 import { verifyPrivateDrafts } from "../tests/private-drafts-browser.mjs";
 import { verifyMongoCollections } from "../tests/mongo-collections-browser.mjs";
 import { verifyMongoEditing } from "../tests/mongo-edit-browser.mjs";
+import { verifyMongoAggregation } from "../tests/mongo-aggregation-browser.mjs";
 import { verifyProfiles } from "./connection-profile-browser.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -247,6 +248,7 @@ try {
   await verifyProfiles(browser, origin, watch);
   await verifyMongoCollections(browser, origin, watch);
   await verifyMongoEditing(browser, origin, watch);
+  await verifyMongoAggregation(browser, origin, watch);
   await verifySqlWorkspace(browser, origin, watch);
   await verifySqlParameters(browser, origin, watch);
   await verifySqlEstimate(browser, origin, watch);

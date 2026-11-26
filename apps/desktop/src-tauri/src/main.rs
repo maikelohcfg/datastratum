@@ -6,6 +6,8 @@ mod export_commands;
 mod export_picker;
 mod export_worker;
 mod history_commands;
+#[cfg(test)]
+mod mongo_aggregation_ipc_tests;
 mod mongo_browser;
 #[cfg(test)]
 mod mongo_edit_ipc_tests;
@@ -209,6 +211,9 @@ fn main() {
             mongo_browser::mongo_next,
             mongo_browser::mongo_close,
             mongo_browser::mongo_inspect,
+            mongo_browser::aggregation::mongo_aggregate_preview,
+            mongo_browser::aggregation::mongo_aggregate_run,
+            mongo_browser::aggregation::mongo_aggregate_cancel,
             mongo_browser::editing::mongo_edit_field,
             mongo_browser::editing::mongo_edit_stage,
             mongo_browser::editing::mongo_edit_discard,

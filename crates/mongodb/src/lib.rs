@@ -1,5 +1,6 @@
 //! Bounded native reads on an already authorized MongoDB database.
 
+pub mod aggregation;
 mod document;
 pub mod edit;
 mod filter;
@@ -28,6 +29,10 @@ const READ_TIME: Duration = Duration::from_secs(10);
 pub enum Error {
     #[error("The MongoDB page size must be between 1 and 100.")]
     PageLimit,
+    #[error("Choose a literal top-level MongoDB group field of 1 to 255 UTF-8 bytes.")]
+    GroupField,
+    #[error("This MongoDB aggregation has already run.")]
+    AggregateUsed,
     #[error("The MongoDB collection name is invalid.")]
     CollectionName,
     #[error("The collection is unavailable for this database and role.")]

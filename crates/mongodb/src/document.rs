@@ -19,6 +19,12 @@ impl Write for ByteCount {
     }
 }
 
+pub(super) fn encoded_size(value: &impl serde::Serialize) -> Result<usize, Error> {
+    let mut size = ByteCount(0);
+    serde_json::to_writer(&mut size, value).map_err(|_| Error::InvalidResponse)?;
+    Ok(size.0)
+}
+
 pub(super) fn project(raw: &RawDocument) -> Result<Record<Document>, Error> {
     if raw.as_bytes().len() > MONGO_MAX_DOCUMENT_BYTES {
         return Ok(Record::Stop(MongoPageEnd::DocumentTooLarge));
@@ -35,12 +41,11 @@ pub(super) fn project(raw: &RawDocument) -> Result<Record<Document>, Error> {
         bson: raw.as_bytes().to_vec(),
         canonical_extended_json: Value::Object(projection).to_string(),
     };
-    let mut size = ByteCount(0);
-    serde_json::to_writer(&mut size, &document).map_err(|_| Error::InvalidResponse)?;
-    if size.0 + 2 > MONGO_MAX_PAGE_BYTES {
+    let size = encoded_size(&document)?;
+    if size + 2 > MONGO_MAX_PAGE_BYTES {
         return Ok(Record::Stop(MongoPageEnd::DocumentTooLarge));
     }
-    Ok(Record::Value(document, size.0))
+    Ok(Record::Value(document, size))
 }
 
 // Traverse named BSON entries directly. Deserializing a document through

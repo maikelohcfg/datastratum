@@ -10,6 +10,57 @@ pub const MONGO_MAX_FILTER_BYTES: usize = 8_192;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MongoAggregateSpec {
+    pub filter: Option<MongoEqualityFilter>,
+    pub group_field: Option<String>,
+    pub descending: bool,
+    pub limit: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoAggregateRow {
+    pub key: String,
+    pub key_type: String,
+    pub count: String,
+    pub canonical_extended_json: String,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MongoAggregateEnd {
+    Complete,
+    ByteLimit,
+    DocumentTooLarge,
+    Unrepresentable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoAggregateResult {
+    pub rows: Vec<MongoAggregateRow>,
+    pub end: MongoAggregateEnd,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MongoAggregateStatus {
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoAggregateRun {
+    pub run_id: String,
+    pub session_id: String,
+    pub pipeline: String,
+    pub status: MongoAggregateStatus,
+    pub result: Option<MongoAggregateResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MongoEqualityFilter {
     pub field: String,
     /// Canonical Extended JSON text keeps numeric and binary types intact.

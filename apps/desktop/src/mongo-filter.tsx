@@ -10,7 +10,7 @@ const shape = (value: unknown, keys: string[]): value is Record<string, unknown>
   !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === keys.length
     && keys.every(key => Object.hasOwn(value, key));
 
-function scalarType(raw: string) {
+export function scalarType(raw: string) {
   if (!raw.trim()) throw new Error("Enter one canonical Extended JSON scalar.");
   if (encoder.encode(raw).length > 8192) throw new Error("Use at most 8 KiB for the canonical value.");
   let value;

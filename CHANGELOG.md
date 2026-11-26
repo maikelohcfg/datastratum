@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+MongoDB collections now have an **Aggregation…** workspace. Preview a typed match, group documents and sort their counts. **Run pipeline** reads the collection and opens the results for BSON inspection. Each run keeps its own pipeline and session identity. [Run a MongoDB aggregation](apps/desktop/README.md#run-a-mongodb-aggregation)
+
 The MongoDB collection browser can edit an existing top-level Int64 field. It stages exact decimal values locally, reviews the target before Apply, and shows the original, current and proposed values when another writer changes the field. An uncertain acknowledgement opens a fresh read for verification. [Edit a MongoDB document](apps/desktop/README.md#edit-a-mongodb-document)
 
 The desktop can save MongoDB connections with a separate authentication database, a verified TLS endpoint, and an optional private CA selected from disk. A saved profile can use the device credential store or a session-only password. Test, Save and Connect are independent actions. [Desktop guide](apps/desktop/README.md#use-a-saved-mongodb-profile)
