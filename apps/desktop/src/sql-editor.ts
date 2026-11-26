@@ -7,7 +7,7 @@ import "monaco-editor/features/bracketMatching/register.js";
 import MonacoWorker from "monaco-editor/editor/editor.worker.js?worker";
 import FormatWorker from "./sql-format.worker?worker";
 import type { CatalogRead } from "./catalog";
-import type { EditorScope } from "../../../packages/contracts/src/index";
+import type { EditorParameterStatement, EditorScope } from "../../../packages/contracts/src/index";
 import type { SourceRange } from "./sql-native";
 
 self.MonacoEnvironment = { getWorker: () => new MonacoWorker() };
@@ -35,6 +35,21 @@ export function scopeInput(draft: Draft, scope: EditorScope): SourceRange {
 }
 export function isSameDraft(a: Draft, b: Draft) {
   return a.version === b.version && a.from === b.from && a.to === b.to && a.caret === b.caret;
+}
+
+export function markEditorScope(editor: ReturnType<typeof createEditor>, statements: EditorParameterStatement[]) {
+  const model = editor.view.getModel();
+  if (!model) return;
+  const marks: monaco.editor.IModelDeltaDecoration[] = [];
+  for (const { range, occurrences } of statements) {
+    marks.push({ range: new monaco.Range(range.startLine, 1, range.endLine, 1),
+      options: { isWholeLine: true, linesDecorationsClassName: "sql-range-mark" } });
+    for (const { from, to } of occurrences) {
+      marks.push({ range: monaco.Range.fromPositions(model.getPositionAt(from), model.getPositionAt(to)),
+        options: { inlineClassName: "sql-parameter-mark" } });
+    }
+  }
+  editor.decorations.set(marks);
 }
 
 export function createEditor(host: HTMLElement, name: string, id: string, initialSql: string, catalog: () => CatalogRead | null, inform: (note: string) => void, changed: () => void) {
@@ -150,4 +165,3 @@ export function replaceWithFormat(view: SqlEditor, text: string) {
   view.pushUndoStop();
   return { version: model.getAlternativeVersionId(), beforeVersion, before };
 }
-export { Range } from "monaco-editor/editor/editor.api.js";

@@ -7,6 +7,7 @@ import { verifyTableData } from "./table-data-browser.mjs";
 import { verifyExports } from "./export-browser.mjs";
 import { verifyQueryBuilder } from "./query-builder-browser.mjs";
 import { verifySqlWorkspace } from "./sql-workspace-browser.mjs";
+import { verifySqlParameters } from "./sql-parameters-browser.mjs";
 import { verifyProfiles } from "./connection-profile-browser.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -239,6 +240,7 @@ try {
   assert.ok(retries.slice(2).every(retried => !retried));
   await verifyProfiles(browser, origin, watch);
   await verifySqlWorkspace(browser, origin, watch);
+  await verifySqlParameters(browser, origin, watch);
   await verifyTableData(browser, origin, watch);
   await verifyExports(browser, origin, watch);
   await verifyQueryBuilder(browser, origin, watch);

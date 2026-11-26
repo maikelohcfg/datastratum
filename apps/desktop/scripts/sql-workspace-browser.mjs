@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 
 // This bridge supplies only synthetic fixtures. The production entry uses the
 // same React + Monaco control through Tauri; parser and driver tests use Rust.
-function fixture() {
+export function installSqlFixture() {
   const target = { connectionId: "profile-sql", connectionRevision: 4, sessionId: "catalog-sql", connectionName: "Workbench QA",
     environment: "Development", database: "fixture", schema: "public", host: "127.0.0.1", port: 5432, engine: "PostgreSQL", transaction: "Idle" };
   const sessions = new Map();
@@ -11,6 +11,11 @@ function fixture() {
   window.sqlCsp = [];
   window.addEventListener("securitypolicyviolation", e => window.sqlCsp.push([e.effectiveDirective, e.sample, e.sourceFile?.split("/").at(-1), e.lineNumber, e.columnNumber].join(" ")));
   let openCount = 0;
+  window.replaceSqlFixtureSession = () => {
+    sessions.clear();
+    target.sessionId = "catalog-sql-replacement";
+    target.connectionRevision += 1;
+  };
   const pages = [
     [{ kind: "int64", value: "9007199254740993" }, { kind: "decimal", value: "12345678901234567890.123456789012345678" },
       { kind: "null" }, { kind: "bytes", value: [0, 255, 171] }],
@@ -58,6 +63,23 @@ function fixture() {
       sessions.set(editorId, snapshot); return structuredClone(snapshot);
     }
     if (command === "editor_preview") return ranges(args);
+    if (command === "editor_describe_parameters") {
+      const described = ranges(args).map(range => {
+        const exact = args.source.slice(range.from, range.to).trim();
+        const example = window.sqlBindingCases?.find(entry => entry.text === exact || entry.text === exact + ";");
+        return { range, keys: example?.keys ?? [], occurrences: (example?.occurrences ?? []).map(o =>
+          ({ ...o, from: range.from + o.from, to: range.from + o.to })) };
+      });
+      if (args.scope === window.holdParameterScope) {
+        window.holdParameterScope = null;
+        await new Promise(resolve => { window.releaseParameterDescription = resolve; });
+      }
+      if (args.scope === window.rejectParameterScope) {
+        window.rejectParameterScope = null;
+        throw "The native parameter description was unavailable.";
+      }
+      return described;
+    }
     if (command === "editor_validate_format") {
       if (window.rejectFormat) throw "Protected SQL changed.";
       if (window.holdFormat) await new Promise(resolve => { window.finishFormat = resolve; });
@@ -101,6 +123,9 @@ function fixture() {
         statements.slice(which + 1).forEach(s => { s.state = "not_run"; s.pages = 0; });
         if (snap.transaction === "active") snap.transaction = "failed";
       }
+      if (mode === "parameter_type_error") Object.assign(statements[0], {
+        state: "failed", pages: 0, rows: "0", sqlstate: "42P18", message: "PostgreSQL reported SQLSTATE 42P18.",
+      });
       if (mode === "unknown") { snap.transaction = "unknown"; statements[0].state = "outcome_unknown"; statements[0].message = "Acknowledgement unavailable."; }
       snap.batch = { id: args.requestId, scope: args.scope, active: mode === "busy", cancelRequested: false, statements };
       window.nextSqlState = undefined;
@@ -137,7 +162,7 @@ export async function verifySqlWorkspace(browser, origin, watch) {
     await route.fulfill({ response, body, headers: { ...response.headers(), "content-security-policy":
       `default-src 'self'; style-src 'self' 'nonce-${nonce}' 'report-sample'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'` } });
   });
-  await page.addInitScript(fixture);
+  await page.addInitScript(installSqlFixture);
   await page.goto(origin);
   const button = name => page.getByRole("button", { name, exact: true });
   const tab = name => page.getByRole("tab", { name, exact: true });

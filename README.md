@@ -15,6 +15,8 @@ The desktop starts disconnected. Open **Explorer → New connection** to enter t
 
 After connecting, choose **New SQL**. **Run statement** executes the query under the cursor, **Run selection** executes highlighted complete statements, and **Run all** executes the current tab in source order. Select a statement in the output pane to inspect its results. **Format SQL** formats pasted SQL locally and supports one-step Undo. [Using the SQL workspace](apps/desktop/README.md#use-the-sql-workspace) · [SQL workspace verification](docs/verification/sql-workspace.md)
 
+Use `:name` or `$1` in a PostgreSQL query to supply values separately from the SQL. **Parameters** shows where each value is used. Review the values for the selected statements and choose **Run** in the inspector. [Using SQL parameters](apps/desktop/README.md#use-sql-parameters)
+
 Select a table in **Explorer** to open its Data tab. You can filter, sort, follow foreign keys and inspect exact values. On a writable table with a reliable key, stage changes and choose **Review changes** to inspect the SQL and parameters before applying the transaction. [Using Table Data](apps/desktop/README.md#use-table-data) · [Table Data verification](docs/verification/table-data.md)
 
 Choose **Query builder** in a PostgreSQL Data tab to compose a SELECT from the fields and relationships your login can see. **Open in SQL editor** makes an editable copy. Choose **Run statement** or **Run all** when you are ready to execute it. [Using the query builder](apps/desktop/README.md#build-a-postgresql-query)

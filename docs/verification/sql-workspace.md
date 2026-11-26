@@ -34,7 +34,7 @@ The Windows build produced a PE32+ x86-64 GUI executable and NSIS installer usin
 
 ## Reproduce the checks
 
-The M2 parameter extension adds native binding and scope checks to these editor services. [PostgreSQL editor parameters](sql-parameters.md)
+The Parameters inspector uses these same execution scopes. It displays authored placeholders and submits the reviewed values with the captured PostgreSQL statements. [PostgreSQL editor parameters](sql-parameters.md)
 
 Use the disposable development fixture from the repository README. Run these commands from the checkout.
 

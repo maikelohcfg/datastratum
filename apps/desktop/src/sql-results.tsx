@@ -133,12 +133,33 @@ function StoredResult({ owner, batchId, index, statement, visible }: {
   </>;
 }
 
-export function SqlResults({ snapshot, sessionId, source, layout }: {
+export function SqlResults({ snapshot, sessionId, source, layout, parameterized, active, reveal }: {
   snapshot: EditorSnapshot; sessionId: string; source?: string; layout: OutputLayout;
+  parameterized: boolean; active: boolean; reveal: () => void;
 }) {
   const id = snapshot.editorId, batch = snapshot.batch;
   const [choice, setChoice] = useState<{ id: string; index: number } | null>(null);
   const [view, setView] = useState<"Results" | "Messages">("Results");
+  const presented = useRef({ id: "", finished: false });
+  useEffect(() => {
+    if (!parameterized || !batch) return;
+    const first = presented.current.id !== batch.id;
+    if (!first && (batch.active || presented.current.finished)) return;
+    presented.current = { id: batch.id, finished: !batch.active };
+    const failed = batch.statements.findIndex(s => s.state === "failed" || s.state === "outcome_unknown" || s.state === "cancelled");
+    if (first || failed >= 0) {
+      const tab = failed >= 0 ? "Messages" : "Results";
+      setView(tab);
+      setChoice({ id: batch.id, index: Math.max(0, failed) });
+      if (active && first) reveal();
+      if (active) requestAnimationFrame(() => {
+        const output = document.getElementById(`sql-results-${id}`);
+        if (!output || output.closest("[hidden]") || document.querySelector("dialog[open]")) return;
+        if (document.activeElement === document.body || output.contains(document.activeElement))
+          document.getElementById(`sql-output-${id}-${tab}`)?.focus({ preventScroll: true });
+      });
+    }
+  }, [active, batch, id, parameterized, reveal]);
   const index = choice?.id === batch?.id ? choice?.index ?? 0 : 0;
   const selected = batch?.statements[index];
   const owner = { editorId: id, sessionId };

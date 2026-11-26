@@ -153,6 +153,8 @@ function installFixture({ firstSql, finalSql }) {
       return;
     }
     if (command === "editor_preview") return args.source.trim() ? [statement(args.source)] : [];
+    if (command === "editor_describe_parameters") return args.source.trim()
+      ? [{ range: statement(args.source), keys: [], occurrences: [] }] : [];
     if (command === "editor_attached") {
       if (f.cleanupOffline) throw "The fixture transport is unavailable.";
       return editors.has(args.editorId);
@@ -297,7 +299,7 @@ async function authorAndRun(page) {
   await focused(page, sqlEditor(page));
   const firstTab = await tabs(page).getByRole("tab", { selected: true }).getAttribute("id");
   assert.notEqual(firstTab, builderTab);
-  await page.waitForFunction(sql => window.builderFixture.calls.some(c => c.command === "editor_preview" && c.args.source === sql), finalSql);
+  await page.waitForFunction(sql => window.builderFixture.calls.some(c => c.command === "editor_describe_parameters" && c.args.source === sql), finalSql);
   const [opened] = await calls(page, "builder_open_editor");
   assert.deepEqual(opened.query, last.query);
   assert.equal(opened.catalogId, last.catalogId);
@@ -317,7 +319,7 @@ async function authorAndRun(page) {
   await sqlEditor(page).focus();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.insertText(edited);
-  await page.waitForFunction(sql => window.builderFixture.calls.some(c => c.command === "editor_preview" && c.args.source === sql), edited);
+  await page.waitForFunction(sql => window.builderFixture.calls.some(c => c.command === "editor_describe_parameters" && c.args.source === sql), edited);
   await page.locator("#" + builderTab).click();
   await byButton(page, "Open in SQL editor").click();
   await focused(page, sqlEditor(page));

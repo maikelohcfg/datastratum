@@ -1,22 +1,25 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { EditorRange, EditorScope, EditorSnapshot } from "../../../packages/contracts/src/index";
+import type { EditorParameterStatement, EditorScope, EditorSnapshot } from "../../../packages/contracts/src/index";
 import type { CatalogRead } from "./catalog";
 import { Icon } from "./icons";
 import type { Target } from "./native";
-import { blankDraft, createEditor, formatLocally, isSameDraft, Range, readDraft, replaceWithFormat, scopeInput, type Draft } from "./sql-editor";
+import { blankDraft, createEditor, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, scopeInput, type Draft } from "./sql-editor";
 import { editorApi, nativeMessage, rangeLabel, transactionNames } from "./sql-native";
+import { SqlParameters } from "./sql-parameters";
 import { SqlResults, type OutputLayout } from "./sql-results";
 import { useEditorRun } from "./use-editor-run";
+import { useSqlParameters } from "./use-sql-parameters";
 import "./sql-workspace.css";
 
 export type DocStatus = { snapshot: EditorSnapshot; dirty: boolean; busy: boolean };
-type Review = { draft: Draft; ranges: EditorRange[]; error: string };
+type Review = { draft: Draft; statements: EditorParameterStatement[]; error: string };
+const noStatements: EditorParameterStatement[] = [];
 const mod = /Mac|iPhone|iPad/i.test(navigator.platform) ? "⌘" : "Ctrl";
 const maxSourceBytes = 512 * 1024;
 
-export default function SqlWorkspace({ initial, initialSql = "", target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, update, verify }: {
+export default function SqlWorkspace({ initial, initialSql = "", target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, revealResults, update, verify }: {
   initial: EditorSnapshot; initialSql?: string; target: Target; available: boolean; checkConnection: () => void; name: string; visible: boolean; catalog: CatalogRead | null; layout: OutputLayout;
-  update: (id: string, status: DocStatus) => void; verify: () => void; closing?: "pending" | "unconfirmed"; checkClosure: () => void;
+  revealResults: () => void; update: (id: string, status: DocStatus) => void; verify: () => void; closing?: "pending" | "unconfirmed"; checkClosure: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const control = useRef<ReturnType<typeof createEditor> | null>(null);
@@ -26,6 +29,8 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
   const [review, setReview] = useState<Review | null>(null);
   const [menu, setMenu] = useState<"run" | "transaction" | null>(null);
   const actions = useRef<HTMLDivElement>(null);
+  const parameterOrigin = useRef<HTMLButtonElement | null>(null);
+  const runOptions = useRef<HTMLButtonElement>(null);
   const [formatNote, setFormatNote] = useState("");
   const [formatting, setFormatting] = useState(false);
   const formatJob = useRef<AbortController | null>(null);
@@ -40,9 +45,13 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
   const unknown = snapshot.transaction === "unknown" || snapshot.batch?.statements.some(s => s.state === "outcome_unknown");
   const locked = !available || !!closing || busy || run.uncertain || !!unknown;
   const canRun = !locked && !!draft.source.trim();
-  const scopeValid = !!exact?.ranges.length;
+  const scopeValid = !!exact?.statements.length;
   const oversized = useMemo(() => draft.source.length > maxSourceBytes || new TextEncoder().encode(draft.source).byteLength > maxSourceBytes, [draft.source]);
   const active = useRef(visible && available && !closing); active.current = visible && available && !closing;
+  const parameters = useSqlParameters({ target, editorId: id, draft, active: active.current, runnable: canRun && !oversized,
+    readCurrent: () => control.current ? readDraft(control.current.view) : null, onRun: run.start });
+  const marked = parameters.open ? parameters.statements : exact?.statements ?? noStatements;
+  const count = useMemo(() => new Set(marked.flatMap(s => s.keys)).size, [marked]);
 
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -73,19 +82,16 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
     if (!visible || !draft.source.trim() || oversized) { setReview(null); return; }
     let current = true;
     const timer = window.setTimeout(() => {
-      void editorApi.preview(scopeInput(draft, scope)).then(
-        ranges => { if (current) setReview({ draft, ranges, error: "" }); },
-        error => { if (current) setReview({ draft, ranges: [], error: nativeMessage(error, "The SQL range could not be parsed.") }); },
+      void editorApi.describeParameters(scopeInput(draft, scope)).then(
+        statements => { if (current) setReview({ draft, statements, error: "" }); },
+        error => { if (current) setReview({ draft, statements: [], error: nativeMessage(error, "The SQL range could not be parsed.") }); },
       );
     }, 140);
     return () => { current = false; clearTimeout(timer); };
   }, [draft, scope, visible, oversized]);
   useEffect(() => {
-    control.current?.decorations.set((exact?.ranges ?? []).map(r => ({
-      range: new Range(r.startLine, 1, r.endLine, 1),
-      options: { isWholeLine: true, linesDecorationsClassName: "sql-range-mark" },
-    })));
-  }, [exact]);
+    if (control.current) markEditorScope(control.current, marked);
+  }, [marked]);
   useEffect(() => {
     if (!menu) return;
     const dismiss = (event: PointerEvent) => { if (!actions.current?.contains(event.target as Node)) setMenu(null); };
@@ -93,17 +99,28 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [menu]);
 
-  function execute(requested: EditorScope | "context") {
+  function closeParameters() {
+    parameters.close();
+    const origin = parameterOrigin.current;
+    requestAnimationFrame(() => {
+      if (!active.current) return;
+      if (origin?.isConnected && !origin.disabled) origin.focus();
+      else control.current?.view.focus();
+    });
+  }
+  function execute(requested: EditorScope | "context", origin: HTMLButtonElement | null = null) {
     setMenu(null);
     if (!control.current || !canRun || oversized) return;
     const submitted = readDraft(control.current.view);
     const which = requested === "context" ? (submitted.from === submitted.to ? "statement" : "selection") : requested;
     if (which === "selection" && submitted.from === submitted.to) return;
-    void run.start(scopeInput(submitted, which), () => !!active.current && !!control.current && isSameDraft(submitted, readDraft(control.current.view)));
+    parameterOrigin.current = origin;
+    void parameters.requestRun(which);
   }
   function transaction(sql: "BEGIN" | "COMMIT" | "ROLLBACK") {
     setMenu(null);
     if (locked) return;
+    parameters.close();
     void run.start({ source: sql, scope: "statement", start: 0, end: 0 }, () => active.current);
   }
   async function format() {
@@ -142,17 +159,21 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
     editor.setSelection(saved.before); editor.focus();
     setFormatNote("Formatting undone.");
   }
-  const shortcuts = useRef({ execute, format });
-  shortcuts.current = { execute, format };
+  const shortcuts = useRef({ execute, format, closeParameters, panelOpen: parameters.open, menu });
+  shortcuts.current = { execute, format, closeParameters, panelOpen: parameters.open, menu };
   useEffect(() => {
     if (!visible) return;
     function handle(event: globalThis.KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
       const current = shortcuts.current;
-      if (event.key === "Escape" && actions.current?.contains(event.target as Node)) {
+      if (!(event.target instanceof Element) || !host.current?.closest(".sql-document")?.contains(event.target)) return;
+      if (event.key === "Escape" && current.menu && actions.current?.contains(event.target)) {
         setMenu(null); control.current?.view.focus(); return;
       }
-      if (!(event.target instanceof Node) || !host.current?.closest(".sql-document")?.contains(event.target)) return;
+      if (event.key === "Escape" && current.panelOpen) {
+        event.preventDefault(); event.stopPropagation(); current.closeParameters(); return;
+      }
+      if (event.target.closest(".sql-parameter-panel")) return;
       const modifier = event.ctrlKey || event.metaKey;
       const enter = modifier && event.key === "Enter";
       // Option–Shift–F produces a layout-dependent character in macOS WebKit.
@@ -169,10 +190,13 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
     return () => window.removeEventListener("keydown", handle, true);
   }, [visible]);
 
-  let label = selection ? "Selection" : "Current statement";
+  const visibleScope = parameters.open ? parameters.scope : scope;
+  const scopeError = parameters.open ? parameters.error : exact?.error;
+  let label = { all: "Entire tab", selection: "Selection", statement: "Current statement" }[visibleScope];
   if (oversized) label = "SQL exceeds the editor size limit";
-  else if (exact?.ranges.length) label += " · " + rangeLabel(exact.ranges[0].startLine, exact.ranges.at(-1)!.endLine);
-  else if (exact?.error) label = selection ? "Incomplete statement" : "Statement unavailable";
+  else if (parameters.open && parameters.mode === "stale") label = "Review expired";
+  else if (marked.length) label += " · " + rangeLabel(marked[0].range.startLine, marked.at(-1)!.range.endLine);
+  else if (scopeError) label = visibleScope === "selection" ? "Incomplete statement" : "Statement unavailable";
   else if (draft.source.trim()) label = "Checking scope…";
   return <div className="sql-document" id={`sql-panel-${id}`} role="tabpanel" aria-labelledby={`sql-tab-${id}`} hidden={!visible}>
     <section className="target-bar sql-toolbar" aria-label="Execution target">
@@ -184,6 +208,12 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
       <div className="sql-actions" ref={actions}>
         <button className="sql-button sql-format" disabled={formatting || !draft.source.trim()} onClick={() => void format()}
           aria-keyshortcuts="Alt+Shift+F" title="Format selection or document (Shift+Alt+F)"><Icon name="format" />{formatting ? "Formatting…" : "Format SQL"}</button>
+        <button className="sql-button sql-parameters-trigger" aria-controls={`sql-parameters-${id}`} aria-expanded={parameters.open}
+          disabled={!available || !!closing} onClick={event => {
+            setMenu(null);
+            if (parameters.open) closeParameters();
+            else { parameterOrigin.current = event.currentTarget; void parameters.openSetup(); }
+          }}><Icon name="sliders" />Parameters{count > 0 && <span className="sql-parameters-count">{count}</span>}</button>
         <div className="sql-action-menu"><button className="sql-button" aria-expanded={menu === "transaction"} aria-controls={`txn-${id}`}
           onClick={() => setMenu(menu === "transaction" ? null : "transaction")}><Icon name="transaction" />Transaction · {transactionNames[snapshot.transaction]} <span>⌄</span></button>
           {menu === "transaction" && <div id={`txn-${id}`} className="sql-popover" role="group" aria-label="Transaction actions">
@@ -193,16 +223,16 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
           </div>}</div>
         <button className="sql-button" disabled={!snapshot.batch?.active || snapshot.batch.cancelRequested || run.working}
           onClick={() => void run.cancel()}><Icon name="stop" />Cancel</button>
-        <button className="sql-button sql-run-all" disabled={!canRun || oversized} onClick={() => execute("all")}
+        <button className="sql-button sql-run-all" disabled={!canRun || oversized} onClick={event => execute("all", event.currentTarget)}
           aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll" />Run all</button>
         <div className="sql-run-group"><button className="sql-button sql-primary" disabled={!canRun || !scopeValid || oversized}
-          onClick={() => execute(scope)} aria-keyshortcuts="Control+Enter Meta+Enter"><Icon name="run" />{selection ? "Run selection" : "Run statement"} <small>{mod} ↵</small></button>
-          <button className="sql-more" title="Run options" aria-label="Run options" aria-expanded={menu === "run"} aria-controls={`run-${id}`}
+          onClick={event => execute(scope, event.currentTarget)} aria-keyshortcuts="Control+Enter Meta+Enter"><Icon name="run" />{selection ? "Run selection" : "Run statement"} <small>{mod} ↵</small></button>
+          <button ref={runOptions} className="sql-more" title="Run options" aria-label="Run options" aria-expanded={menu === "run"} aria-controls={`run-${id}`}
             onClick={() => setMenu(menu === "run" ? null : "run")}>⌄</button>
           {menu === "run" && <div id={`run-${id}`} className="sql-popover" role="group" aria-label="Run options">
-            <button disabled={!canRun || oversized} onClick={() => execute("statement")}>Run current statement</button>
-            <button disabled={!canRun || !selection || !scopeValid || oversized} onClick={() => execute("selection")}>Run selection</button>
-            <button disabled={!canRun || oversized} onClick={() => execute("all")}>Run all statements</button>
+            <button disabled={!canRun || oversized} onClick={() => execute("statement", runOptions.current)}>Run current statement</button>
+            <button disabled={!canRun || !selection || !scopeValid || oversized} onClick={() => execute("selection", runOptions.current)}>Run selection</button>
+            <button disabled={!canRun || oversized} onClick={() => execute("all", runOptions.current)}>Run all statements</button>
           </div>}</div>
       </div>
     </section>
@@ -210,18 +240,24 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
       {closing === "unconfirmed" && <button className="text-action" onClick={checkClosure}>Check close status</button>}</div>}
     {!available && <div className="sql-warning" role="status">Connection status unavailable. This editor retains its last verified target.
       <button className="text-action" onClick={checkConnection}>Check connection</button></div>}
-    <div className="sql-editor-area"><div ref={host} className="sql-editor-host" /></div>
-    <div className="sql-meta"><span role="status" title={exact?.error || label}><Icon name="code" />{label}</span>
-      {formatNote && <span role="status" className="sql-format-note">{formatNote}</span>}
-      {canUndo && <button className="text-action" onClick={undoFormat}>Undo formatting</button>}
-      <span className="sql-caret">Ln {draft.line}, Col {draft.column}</span></div>
-    {(run.notice || unknown || snapshot.transaction === "failed") && <div className="sql-warning" role="status">
-      <Icon name="warning" />{unknown ? "Outcome unknown. Verify the expected database state on a fresh session before retrying." :
-        run.notice || "Transaction failed. Roll back or restore a savepoint to continue."}
-      {run.uncertain && <button className="text-action" disabled={run.working} onClick={() => void run.refresh()}>Check status</button>}
-      {available && (unknown || run.uncertain) && <button className="text-action" onClick={verify}>Open verification editor</button>}
-      {snapshot.transaction === "failed" && !locked && <button className="text-action" onClick={() => transaction("ROLLBACK")}>Roll back</button>}
-    </div>}
-    <SqlResults snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} layout={{ ...layout, visible: visible && layout.visible }} />
+    <div className="sql-parameter-layout">
+      <div className="sql-parameter-document">
+        <div className="sql-editor-area"><div ref={host} className="sql-editor-host" /></div>
+        <div className="sql-meta"><span role="status" title={scopeError || label}><Icon name="code" />{label}</span>
+          {formatNote && <span role="status" className="sql-format-note">{formatNote}</span>}
+          {canUndo && <button className="text-action" onClick={undoFormat}>Undo formatting</button>}
+          <span className="sql-caret">Ln {draft.line}, Col {draft.column}</span></div>
+        {(run.notice || unknown || snapshot.transaction === "failed") && <div className="sql-warning" role="status">
+          <Icon name="warning" />{unknown ? "Outcome unknown. Verify the expected database state on a fresh session before retrying." :
+            run.notice || "Transaction failed. Roll back or restore a savepoint to continue."}
+          {run.uncertain && <button className="text-action" disabled={run.working} onClick={() => void run.refresh()}>Check status</button>}
+          {available && (unknown || run.uncertain) && <button className="text-action" onClick={verify}>Open verification editor</button>}
+          {snapshot.transaction === "failed" && !locked && <button className="text-action" onClick={() => transaction("ROLLBACK")}>Roll back</button>}
+        </div>}
+        <SqlResults snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} parameterized={run.parameterizedRun}
+          active={visible} reveal={revealResults} layout={{ ...layout, visible: visible && layout.visible }} />
+      </div>
+      {parameters.open && <SqlParameters controller={parameters} name={name} target={target} editorId={id} hasSelection={selection} onClose={closeParameters} />}
+    </div>
   </div>;
 }

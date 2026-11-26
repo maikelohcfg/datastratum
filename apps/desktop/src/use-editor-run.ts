@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { EditorSnapshot, EditorStartError } from "../../../packages/contracts/src/index";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { EditorBinding, EditorSnapshot, EditorStartError } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import { checkEditor, editorApi, nativeMessage, type SourceRange } from "./sql-native";
 
@@ -9,48 +9,59 @@ export function useEditorRun(target: Target, initial: EditorSnapshot) {
   const issued = useRef(0);
   const mounted = useRef(true);
   const action = useRef(false);
-  const pending = useRef<{ id: string; input: SourceRange; previous: string | null } | null>(null);
+  const pending = useRef<{ id: string; source: string; parameterized: boolean } | null>(null);
   const [working, setWorking] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [notice, setNotice] = useState("");
-  const sources = useRef(new Map<string, string>());
+  const sources = useRef(new Map<string, { source: string; parameterized: boolean }>());
   const editorId = initial.editorId;
   const sessionId = target.sessionId;
+  const owner = JSON.stringify([sessionId, editorId, target.connectionId, target.connectionRevision,
+    target.engine, target.database, target.schema, target.host, target.port]);
+  const ownerNow = useRef(owner);
+  ownerNow.current = owner;
+  const isLive = useCallback(() => mounted.current && ownerNow.current === owner, [owner]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; issued.current++; };
-  }, []);
+    current.current = initial;
+    setSnapshot(initial); setWorking(false); setUncertain(false); setNotice("");
+    return () => {
+      mounted.current = false; issued.current++; action.current = false;
+      pending.current = null; sources.current.clear();
+    };
+  }, [owner]);
   const accept = useCallback((reply: EditorSnapshot, number: number) => {
     checkEditor(reply, target, editorId);
-    if (!mounted.current || number !== issued.current) return;
+    if (!isLive() || number !== issued.current) return;
     current.current = reply;
-    setSnapshot(reply);
     const wanted = pending.current;
     if (wanted && reply.batch?.id === wanted.id) {
       sources.current.clear();
-      sources.current.set(wanted.id, wanted.input.source);
+      sources.current.set(wanted.id, { source: wanted.source, parameterized: wanted.parameterized });
       pending.current = null;
     }
     if (!pending.current) setUncertain(false);
-  }, [target, editorId]);
+    setSnapshot(reply);
+  }, [target, editorId, isLive]);
 
   const refresh = useCallback(async () => {
+    if (!isLive()) return;
     const number = ++issued.current;
     try {
       const reply = await editorApi.peek({ editorId, sessionId });
       accept(reply, number);
-      if (mounted.current && number === issued.current) {
+      if (isLive() && number === issued.current) {
         if (pending.current) setNotice("Start was not confirmed. Check status or open a verification editor.");
         else setNotice("");
       }
     } catch (error) {
-      if (mounted.current && number === issued.current) {
+      if (isLive() && number === issued.current) {
         setUncertain(true);
         setNotice(nativeMessage(error, "Editor status unavailable. Check status or open a verification editor."));
       }
     }
-  }, [editorId, sessionId, accept]);
+  }, [editorId, sessionId, accept, isLive]);
 
   useEffect(() => {
     if ((!snapshot.batch?.active && !uncertain) || working) return;
@@ -66,58 +77,68 @@ export function useEditorRun(target: Target, initial: EditorSnapshot) {
     return () => { stopped = true; clearTimeout(timer); };
   }, [snapshot.batch?.active, uncertain, working, refresh]);
 
-  async function start(input: SourceRange, stillCurrent: () => boolean) {
-    const owner = current.current;
-    if (action.current || pending.current || uncertain || owner.batch?.active || owner.transaction === "unknown") return;
+  async function start(request: SourceRange, stillCurrent: () => boolean, values?: EditorBinding[]) {
+    const pinned = current.current;
+    if (!isLive() || !stillCurrent() || action.current || pending.current || uncertain ||
+      pinned.batch?.active || pinned.transaction === "unknown") return;
+    const input = { ...request };
+    const bindings = values?.map(({ key, value }) => ({ key, value }));
     action.current = true; setWorking(true); setNotice("");
     let sent = false;
     try {
+      checkEditor(pinned, target, editorId);
       // Resolve once more on the exact document snapshot immediately before dispatch.
-      const ranges = await editorApi.preview(input);
-      if (!mounted.current || !stillCurrent() || !ranges.length) return;
+      const statements = await editorApi.describeParameters(input);
+      if (!isLive() || !stillCurrent() || !statements.length) return;
+      const required = new Set(statements.flatMap(statement => statement.keys));
+      const supplied = new Set(bindings?.map(binding => binding.key));
+      if (required.size !== supplied.size || supplied.size !== (bindings?.length ?? 0) ||
+          [...required].some(key => !supplied.has(key))) {
+        setNotice("Review the parameters for this SQL before running."); return;
+      }
       const id = crypto.randomUUID();
-      const previous = owner.batch?.id ?? null;
-      pending.current = { id, input, previous };
+      const previous = pinned.batch?.id ?? null;
+      pending.current = { id, source: input.source, parameterized: required.size > 0 };
       const number = ++issued.current;
       sent = true;
-      const reply = await editorApi.start({ editorId, sessionId }, id, previous, input);
+      const reply = await editorApi.start({ editorId, sessionId }, id, previous, input, bindings);
       accept(reply, number);
-      if (mounted.current && pending.current) {
+      if (isLive() && pending.current) {
         setUncertain(true); setNotice("Start was not confirmed. Check status or open a verification editor.");
       }
     } catch (error) {
-      if (!mounted.current) return;
+      if (!isLive() || (!sent && !stillCurrent())) return;
       const rejected = error as Partial<EditorStartError> | null;
       if (sent && rejected?.kind === "rejected" && typeof rejected.message === "string") {
         pending.current = null;
         setUncertain(false);
         await refresh();
-        if (mounted.current) setNotice(nativeMessage(rejected.message, "The editor rejected the run."));
+        if (isLive()) setNotice(nativeMessage(rejected.message, "The editor rejected the run."));
       } else if (sent) {
         setUncertain(true);
         setNotice("Start was not confirmed. Checking the pinned editor session.");
         await refresh();
       } else setNotice(nativeMessage(error, "This SQL range cannot be run."));
     } finally {
-      action.current = false;
-      if (mounted.current) setWorking(false);
+      if (isLive()) { action.current = false; setWorking(false); }
     }
   }
 
   async function cancel() {
     const batch = current.current.batch;
-    if (!batch?.active || batch.cancelRequested || action.current) return;
+    if (!isLive() || !batch?.active || batch.cancelRequested || action.current) return;
     action.current = true; setWorking(true);
     const number = ++issued.current;
     try {
       const reply = await editorApi.cancel({ editorId, sessionId }, batch.id);
       accept(reply, number);
     } catch {
-      if (mounted.current) { setUncertain(true); setNotice("Cancellation was not confirmed. Checking status."); await refresh(); }
+      if (isLive()) { setUncertain(true); setNotice("Cancellation was not confirmed. Checking status."); await refresh(); }
     } finally {
-      action.current = false;
-      if (mounted.current) setWorking(false);
+      if (isLive()) { action.current = false; setWorking(false); }
     }
   }
-  return { snapshot, working, uncertain, notice, refresh, start, cancel, runSource: sources.current.get(snapshot.batch?.id ?? "") };
+  const accepted = sources.current.get(snapshot.batch?.id ?? "");
+  return { snapshot, working, uncertain, notice, refresh, start, cancel, runSource: accepted?.source,
+    parameterizedRun: accepted?.parameterized ?? false };
 }

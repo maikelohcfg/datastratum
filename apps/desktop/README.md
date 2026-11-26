@@ -44,6 +44,14 @@ Choose a numbered statement under **Results** to inspect its typed rows and page
 
 Revision 2 supports PostgreSQL 16 sessions using UTF-8 and standard-conforming strings. The draft limit is 512 KiB and the batch limit is 128 statements. Use a compatible client such as psql for psql commands and inline COPY data. Drafts live in memory for the lifetime of their tabs. [Approved concept](../../docs/design/sql-workspace-v2/review.md)
 
+### Use SQL parameters
+
+1. Type a query such as `SELECT :amount::numeric AS amount, $1::text AS note;`. Choose **Run statement**, **Run selection**, or **Run all**. The inspector lists the parameters used by those statements and the lines where they occur. **Parameters** also opens the inspector for setup before a run.
+2. Enter the exact text for each value. Choose **Empty text** to bind a zero-length string or **SQL NULL** to bind a null. Typing a decimal such as `9007199254740993.0700` preserves all its digits. A repeated key uses the same value in every statement in the reviewed scope.
+3. Choose the inspector’s **Run statement** or **Run N statements** to execute. **Keep editing** dismisses the review and retains the values in this tab. Changes to the SQL, execution range or active tab expire a pending review. Choose **Review again** to inspect the current scope.
+
+Values live in the editor session’s memory. Closing the tab or replacing the connection clears them. PostgreSQL resolves each parameter’s type when it prepares the statement. If **Messages** shows SQLSTATE `42P18`, use an explicit cast such as `:term::text` where appropriate. [Approved inspector](../../docs/design/sql-parameters-v1/review.md) · [Binding limits and verification](../../docs/verification/sql-parameters.md)
+
 ## Use Table Data
 
 Select a table or view in **Explorer**. **Data** shows the columns visible to the current role. **Structure** shows their native types and editing capabilities. If a read retires the session, **Reopen Data tab** opens a fresh session while you can still inspect or discard the old draft. The tab has its own connection to PostgreSQL. The target bar identifies the database role, and the footer identifies the Data session.

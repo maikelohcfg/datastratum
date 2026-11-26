@@ -37,6 +37,7 @@
 .sql-editor-area { position: relative; min-height: 35px; overflow: hidden; }
 .sql-editor-host { position: absolute; inset: 0; }
 .sql-editor-host .sql-range-mark { border-left: 2px solid var(--tint-line); }
+.sql-editor-host .sql-parameter-mark { color: #2147a4; background: #edf2ff; border-bottom: 1px solid #b5c7ec; border-radius: 2px; }
 .sql-meta { min-height: 27px; padding: 3px 14px; gap: 8px; color: var(--muted); font-size: 10.5px; flex-wrap: wrap; }
 .sql-meta > span { gap: 5px; }
 .sql-meta .icon, .sql-batch-state .icon { width: 12px; height: 12px; color: var(--emphasis); }
@@ -104,4 +105,5 @@
 @media (forced-colors: active) {
   .sql-grid td[aria-selected=true] { outline-color: Highlight; }
   .sql-range-mark { border-color: Highlight; }
+  .sql-editor-host .sql-parameter-mark { border-bottom-color: LinkText; }
 }

@@ -191,6 +191,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     if (document.getElementById(activeQuery ? `sql-results-${activeQuery}` : "results-panel")?.contains(document.activeElement)) document.getElementById("toggle-results")?.focus();
     setLayout(previous => ({ ...previous, resultsOpen: !previous.resultsOpen }));
   }, [activeObject, activeQuery, activeBuilder, expandJobs, setLayout]);
+  const revealResults = useCallback(() => setLayout(previous => previous.resultsOpen ? previous : { ...previous, resultsOpen: true }), [setLayout]);
 
   useEffect(() => {
     function shortcut(event: globalThis.KeyboardEvent) {
@@ -448,7 +449,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         {queryTabs.map(tab => <Suspense key={tab.id} fallback={activeQuery === tab.id ? <p className="side-note" role="status">Opening SQL editor…</p> : null}>
           <SqlWorkspace initial={tab.initial} initialSql={tab.initialSql} name={tab.name} target={tab.target} closing={tab.closing} checkClosure={() => void checkClosure(tab)} available={!!target} checkConnection={refresh} visible={activeQuery === tab.id} catalog={target ? latest : null}
             layout={{ visible: layout.resultsOpen, height: resultsHeight, min: resultsMin, max: resultsMax,
-              resize: resultsHeight => setLayout(prev => ({ ...prev, resultsHeight })) }} update={updateQuery} verify={() => void newQuery()} />
+              resize: resultsHeight => setLayout(prev => ({ ...prev, resultsHeight })) }} revealResults={revealResults} update={updateQuery} verify={() => void newQuery()} />
         </Suspense>)}</div>
         {showJobDock && <ExportDock store={jobs} canRetry={p => target?.sessionId === p.args.sessionId && objectTabs.some(t => t.table?.tabId === p.args.tabId)}/>}
       </main>
