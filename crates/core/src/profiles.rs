@@ -21,6 +21,29 @@ pub enum ProfileStorage {
 pub enum ProfileEngine {
     Postgresql,
     Mongodb,
+    Redis,
+    Valkey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyProfileEngine {
+    Redis,
+    Valkey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyProfileSettings {
+    pub engine: KeyProfileEngine,
+    pub ca: Option<ProfileCaIdentity>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyProfileIdentity {
+    pub engine: KeyProfileEngine,
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -60,14 +83,30 @@ pub struct ProfileFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub mongo: Option<MongoProfileSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub key: Option<KeyProfileSettings>,
 }
 
 impl ProfileFields {
     pub fn engine(&self) -> ProfileEngine {
-        if self.mongo.is_some() {
+        if let Some(key) = &self.key {
+            match key.engine {
+                KeyProfileEngine::Redis => ProfileEngine::Redis,
+                KeyProfileEngine::Valkey => ProfileEngine::Valkey,
+            }
+        } else if self.mongo.is_some() {
             ProfileEngine::Mongodb
         } else {
             ProfileEngine::Postgresql
+        }
+    }
+
+    pub fn ca(&self) -> Option<&ProfileCaIdentity> {
+        if let Some(key) = &self.key {
+            key.ca.as_ref()
+        } else {
+            self.mongo.as_ref().and_then(|mongo| mongo.ca.as_ref())
         }
     }
 
@@ -124,6 +163,9 @@ pub struct ProfileCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub server_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub key_identity: Option<Box<KeyProfileIdentity>>,
     pub presented_fingerprint: Option<String>,
     pub pinned_fingerprint: Option<String>,
 }

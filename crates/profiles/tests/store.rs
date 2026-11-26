@@ -17,6 +17,7 @@ fn fields() -> ProfileFields {
         storage: ProfileStorage::Native,
         ssh: None,
         mongo: None,
+        key: None,
     }
 }
 
@@ -365,8 +366,8 @@ fn unknown_files_are_unchanged_and_version_one_settings_upgrade_atomically() {
         .id;
     let old = Connection::open(&path).unwrap();
     old.execute_batch(
-        "DROP TABLE mongo_profile; ALTER TABLE connection_profile DROP COLUMN engine;
-         ALTER TABLE connection_profile RENAME TO profile; DROP TABLE reserved_native; PRAGMA user_version=1;",
+        "DROP TRIGGER immutable_profile_engine; DROP TABLE direct_profile; ALTER TABLE saved_profile DROP COLUMN engine;
+         ALTER TABLE saved_profile RENAME TO profile; DROP TABLE reserved_native; PRAGMA user_version=1;",
     )
     .unwrap();
     drop(old);
@@ -405,7 +406,7 @@ fn a_failed_profile_update_rolls_back_retirement_and_preserves_the_reservation()
     let next = store.reserve_native().unwrap();
     let db = Connection::open(&path).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER fail_update BEFORE UPDATE ON connection_profile
+        "CREATE TRIGGER fail_update BEFORE UPDATE ON saved_profile
         BEGIN SELECT RAISE(ABORT,'synthetic storage failure'); END;",
     )
     .unwrap();

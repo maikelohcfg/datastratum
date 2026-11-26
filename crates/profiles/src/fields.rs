@@ -75,7 +75,36 @@ fn ssh_user(text: &str) -> bool {
         })
 }
 
+pub fn logical_database(value: &str) -> Result<u32, Error> {
+    let invalid = Error::InvalidField("logical database (use 0 through 2147483647)");
+    if value.is_empty()
+        || value.len() > 10
+        || (value.len() > 1 && value.starts_with('0'))
+        || !value.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid);
+    }
+    value.parse::<i32>().map(|n| n as u32).map_err(|_| invalid)
+}
+
+/// Check the engine and transport even while the other form fields are incomplete.
+pub fn validate_transport(fields: &ProfileFields) -> Result<(), Error> {
+    if fields.key.is_some() && fields.mongo.is_some() {
+        return Err(Error::InvalidField("database engine settings"));
+    }
+    if fields.ssh.is_some() {
+        if fields.mongo.is_some() {
+            return Err(Error::InvalidField("MongoDB transport"));
+        }
+        if fields.key.is_some() {
+            return Err(Error::InvalidField("Redis or Valkey transport"));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate(fields: &ProfileFields) -> Result<(), Error> {
+    validate_transport(fields)?;
     if fields.name.len() > 280 || fields.name.chars().count() > 70 || !plain(&fields.name) {
         return Err(Error::InvalidField("profile name"));
     }
@@ -85,21 +114,17 @@ pub fn validate(fields: &ProfileFields) -> Result<(), Error> {
     if fields.port == 0 {
         return Err(Error::InvalidField("database port"));
     }
-    let username_max = if let Some(mongo) = &fields.mongo {
-        if fields.ssh.is_some() {
-            return Err(Error::InvalidField("MongoDB transport"));
-        }
+    if fields.ca().is_some_and(|ca| !crate::ca::valid_identity(ca)) {
+        return Err(Error::InvalidCa);
+    }
+    let username_max = if fields.key.is_some() {
+        logical_database(&fields.database)?;
+        255
+    } else if let Some(mongo) = &fields.mongo {
         for name in std::iter::once(&fields.database).chain(mongo.auth_database.as_ref()) {
             if name.len() > 63 || !plain(name) || name.contains(['/', '\\', '.', ' ', '"', '$']) {
                 return Err(Error::InvalidField("MongoDB database name"));
             }
-        }
-        if mongo
-            .ca
-            .as_ref()
-            .is_some_and(|ca| !crate::ca::valid_identity(ca))
-        {
-            return Err(Error::InvalidCa);
         }
         256
     } else {
@@ -142,15 +167,11 @@ fn same_route(a: Option<&SshSettings>, b: Option<&SshSettings>) -> bool {
 /// The environment and display name are labels. Database destination, login,
 /// route and storage mode determine whether a credential can be carried over.
 pub fn same_credential_target(a: &ProfileFields, b: &ProfileFields) -> bool {
-    let same_engine_target = match (&a.mongo, &b.mongo) {
-        (None, None) => true,
-        (Some(left), Some(right)) => {
-            a.authentication_database() == b.authentication_database()
-                && left.ca.as_ref().map(|ca| &ca.sha256) == right.ca.as_ref().map(|ca| &ca.sha256)
-        }
-        _ => false,
-    };
-    same_engine_target
+    validate_transport(a).is_ok()
+        && validate_transport(b).is_ok()
+        && a.engine() == b.engine()
+        && a.authentication_database() == b.authentication_database()
+        && a.ca().map(|ca| &ca.sha256) == b.ca().map(|ca| &ca.sha256)
         && a.port == b.port
         && a.database == b.database
         && a.username == b.username

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Explorer now saves standalone Redis and Valkey connection profiles. Choose a logical database, attach a credential through the native prompt, and verify TLS with public or imported private certificate authorities. [Desktop guide](apps/desktop/README.md#use-a-saved-redis-or-valkey-profile)
+
 The desktop can open Redis and Valkey over verified TLS. The read-only key browser uses cursor-based discovery and lets you inspect binary keys, string bytes, native types, and expiry with per-command permission feedback. [Browse Redis and Valkey keys](apps/desktop/README.md#browse-redis-and-valkey-keys)
 
 MongoDB collections now have an **Aggregation…** workspace. Preview a typed match, group documents and sort their counts. **Run pipeline** reads the collection and opens the results for BSON inspection. Each run keeps its own pipeline and session identity. [Run a MongoDB aggregation](apps/desktop/README.md#run-a-mongodb-aggregation)

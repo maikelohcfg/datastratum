@@ -3,7 +3,6 @@
 import argparse
 from contextlib import contextmanager
 import hashlib
-import json
 import os
 from pathlib import Path
 import socket
@@ -15,7 +14,7 @@ import tempfile
 import threading
 import time
 
-from fixtures.key_browser import BINARY_KEY, BINARY_VALUE, REPO, ROLES, start
+from fixtures.key_browser import BINARY_KEY, BINARY_VALUE, REPO, ROLES, native_test, start
 
 
 def frame(reader):
@@ -136,35 +135,6 @@ def observed_connection(fixture, case, spare=None):
             thread.join(timeout=3)
             if case.startswith("race-"):
                 fixture.admin("SET", BINARY_KEY, BINARY_VALUE)
-
-
-def native_test():
-    result = subprocess.run(
-        [
-            "cargo",
-            "test",
-            "--locked",
-            "--offline",
-            "-p",
-            "datastratum-keyvalue",
-            "--test",
-            "fixture",
-            "--no-run",
-            "--message-format=json",
-        ],
-        cwd=REPO,
-        check=True,
-        stdout=subprocess.PIPE,
-    )
-    binaries = [
-        artifact["executable"]
-        for line in result.stdout.splitlines()
-        if (artifact := json.loads(line)).get("executable")
-        and artifact["target"]["name"] == "fixture"
-    ]
-    if len(binaries) != 1:
-        raise RuntimeError("The native key browser test binary could not be identified")
-    return binaries[0]
 
 
 def exercise(fixture, executable):

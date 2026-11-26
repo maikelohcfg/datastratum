@@ -17,6 +17,7 @@ fn settings() -> ProfileFields {
         storage: ProfileStorage::Native,
         ssh: None,
         mongo: None,
+        key: None,
     }
 }
 

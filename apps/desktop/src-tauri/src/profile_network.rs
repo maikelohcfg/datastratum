@@ -8,7 +8,7 @@ pub struct Material {
     pub fields: ProfileFields,
     pub secret: Option<SecretValue>,
     pub pinned: Option<String>,
-    pub mongo_ca: Option<Vec<u8>>,
+    pub ca: Option<Vec<u8>>,
 }
 
 pub struct LiveDatabase {
@@ -22,12 +22,47 @@ pub fn diagnostic(status: ProfileCheckStatus, message: &str) -> ProfileCheck {
         message: message.into(),
         sqlstate: None,
         server_code: None,
+        key_identity: None,
         presented_fingerprint: None,
         pinned_fingerprint: None,
     }
 }
 
 impl Material {
+    pub async fn connect_key(self) -> Result<datastratum_keyvalue::KeyConnection, KeyProfileError> {
+        use datastratum_core::KeyProfileEngine;
+        use datastratum_keyvalue::{KeyConnection, KeyEngine};
+        let error = KeyProfileError::Invalid;
+        datastratum_profiles::validate(&self.fields)
+            .map_err(|_| error("Invalid key profile settings."))?;
+        let family = self
+            .fields
+            .key
+            .as_ref()
+            .ok_or_else(|| error("Expected a Redis or Valkey profile."))?
+            .engine;
+        let engine = match family {
+            KeyProfileEngine::Redis => KeyEngine::Redis,
+            KeyProfileEngine::Valkey => KeyEngine::Valkey,
+        };
+        let database = datastratum_profiles::logical_database(&self.fields.database)
+            .map_err(|_| error("Invalid logical database."))?;
+        let host = datastratum_profiles::canonical_host(&self.fields.host)
+            .ok_or_else(|| error("Invalid database host."))?;
+        let password = self.secret.ok_or(KeyProfileError::CredentialRequired)?;
+        KeyConnection::from_profile(
+            engine,
+            host,
+            self.fields.port,
+            self.fields.username,
+            password.expose(),
+            database,
+            self.ca.as_deref(),
+        )
+        .await
+        .map_err(KeyProfileError::Driver)
+    }
+
     pub async fn connect_mongo(
         self,
         owner: (uuid::Uuid, u32),
@@ -47,14 +82,8 @@ impl Material {
                         "Use native entry to attach a credential for this MongoDB target.",
                     )
                 })?;
-            MongoConnection::from_profile(
-                &self.fields,
-                host,
-                password,
-                self.mongo_ca.as_deref(),
-                owner,
-            )
-            .map_err(mongo_diagnostic)
+            MongoConnection::from_profile(&self.fields, host, password, self.ca.as_deref(), owner)
+                .map_err(mongo_diagnostic)
         })
         .await
         .map_err(|_| {
@@ -72,10 +101,10 @@ impl Material {
 
     pub async fn connect(self, ca: Option<&[u8]>) -> Result<LiveDatabase, ProfileCheck> {
         use ProfileCheckStatus::*;
-        if self.fields.mongo.is_some() {
+        if self.fields.mongo.is_some() || self.fields.key.is_some() {
             return Err(diagnostic(
                 Error,
-                "This profile requires a MongoDB connection.",
+                "This profile requires its selected database driver.",
             ));
         }
         let mut config = Config::new();
@@ -197,5 +226,73 @@ pub fn pg_diagnostic(error: Error) -> ProfileCheck {
             ProfileCheckStatus::Unavailable,
             "A verified database session could not be opened. Check the endpoint, authentication and route.",
         ),
+    }
+}
+
+pub enum KeyProfileError {
+    Invalid(&'static str),
+    CredentialRequired,
+    Driver(datastratum_keyvalue::Error),
+}
+
+impl KeyProfileError {
+    pub fn code(&self) -> Option<String> {
+        match self {
+            Self::Driver(datastratum_keyvalue::Error::Server { code, .. }) => Some(code.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn diagnostic(self) -> ProfileCheck {
+        match self {
+            Self::Driver(error) => key_diagnostic(error),
+            Self::CredentialRequired => diagnostic(
+                ProfileCheckStatus::AuthError,
+                "Use native entry to attach a credential for this target.",
+            ),
+            Self::Invalid(message) => diagnostic(ProfileCheckStatus::Error, message),
+        }
+    }
+}
+
+fn key_diagnostic(cause: datastratum_keyvalue::Error) -> ProfileCheck {
+    use ProfileCheckStatus::*;
+    use datastratum_keyvalue::Error as KeyError;
+    match cause {
+        KeyError::Tls => diagnostic(
+            TlsError,
+            "TLS verification failed. Check the hostname and selected certificate authority.",
+        ),
+        KeyError::EngineMismatch => diagnostic(
+            Error,
+            "Configured engine mismatch. The server identified a different engine.",
+        ),
+        KeyError::Server {
+            command: "AUTH",
+            code,
+        } => diagnostic(
+            AuthError,
+            &format!("ACL authentication rejected ({code}). Check the ACL user and credential."),
+        ),
+        KeyError::Server {
+            command: "SELECT",
+            code,
+        } if code == "NOPERM" => diagnostic(
+            Error,
+            "SELECT permission denied (NOPERM). The connection closed.",
+        ),
+        KeyError::Server {
+            command: "SELECT",
+            code,
+        } => diagnostic(
+            Error,
+            &format!("Logical database rejected ({code}). The connection closed."),
+        ),
+        KeyError::Server { command, code } => diagnostic(
+            Error,
+            &format!("{command} returned {code}. The connection closed."),
+        ),
+        KeyError::Connection | KeyError::TimedOut => diagnostic(Unavailable, &cause.to_string()),
+        _ => diagnostic(Error, &cause.to_string()),
     }
 }

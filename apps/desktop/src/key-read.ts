@@ -4,7 +4,8 @@ import type { KeyBrowserError, KeyInspection, KeyScanPage } from "../../../packa
 import { keyFamily, signalReady, type Target } from "./native";
 function sameSource(a: Target, b: Target) {
   return a.connectionId === b.connectionId && a.connectionRevision === b.connectionRevision && a.host === b.host
-    && a.port === b.port && a.database === b.database && a.environmentLaunched === b.environmentLaunched && keyFamily(a.engine) === keyFamily(b.engine);
+    && a.port === b.port && a.database === b.database && a.keyUsername === b.keyUsername
+    && a.environmentLaunched === b.environmentLaunched && keyFamily(a.engine) === keyFamily(b.engine);
 }
 let lastGeneration = { session: "", n: 0 };
 function nextGeneration(session: string) {

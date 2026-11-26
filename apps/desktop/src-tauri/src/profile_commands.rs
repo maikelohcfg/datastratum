@@ -84,35 +84,68 @@ pub async fn profile_test(
     let (material, owner) = profiles
         .run(move |r| r.material(draft, &fields, false))
         .await?;
-    let result = if material.fields.mongo.is_some() {
-        match material.connect_mongo(owner.unwrap_or((draft, 0))).await {
-            Ok(client) => client
-                .close()
-                .await
-                .map_err(crate::profile_network::mongo_diagnostic),
-            Err(check) => Err(check),
+    let check = if let Some(key) = &material.fields.key {
+        let engine = key.engine;
+        match material.connect_key().await {
+            Ok(client) => {
+                let version = client.version().map(ToOwned::to_owned);
+                let db = client.database();
+                drop(client);
+                let db_observation = if db == 0 {
+                    "DB 0 used the fresh connection default.".into()
+                } else {
+                    format!("SELECT {db} succeeded.")
+                };
+                let identity = if version.is_some() {
+                    "Verified TLS and ACL authentication succeeded."
+                } else {
+                    "INFO returned NOPERM. Only the configured engine is known."
+                };
+                let mut check = diagnostic(
+                    ProfileCheckStatus::Ok,
+                    &format!("{db_observation} {identity} The temporary connection closed."),
+                );
+                check.key_identity = Some(Box::new(datastratum_core::KeyProfileIdentity {
+                    engine,
+                    version,
+                }));
+                check
+            }
+            Err(cause) => cause.diagnostic(),
         }
     } else {
-        match material.connect(None).await {
-            Ok(mut live) => {
-                let read = live.session.relations("pg_catalog", None, 1).await;
-                let closed = live.session.close().await;
-                read.and(closed)
-                    .map_err(crate::profile_network::pg_diagnostic)
+        let result = if material.fields.mongo.is_some() {
+            match material.connect_mongo(owner.unwrap_or((draft, 0))).await {
+                Ok(client) => client
+                    .close()
+                    .await
+                    .map_err(crate::profile_network::mongo_diagnostic),
+                Err(check) => Err(check),
             }
-            Err(check) => Err(check),
-        }
+        } else {
+            match material.connect(None).await {
+                Ok(mut live) => {
+                    let read = live.session.relations("pg_catalog", None, 1).await;
+                    let closed = live.session.close().await;
+                    read.and(closed)
+                        .map_err(crate::profile_network::pg_diagnostic)
+                }
+                Err(check) => Err(check),
+            }
+        };
+        result
+            .map(|()| {
+                diagnostic(
+                    ProfileCheckStatus::Ok,
+                    "The verified test connection succeeded and its session closed.",
+                )
+            })
+            .unwrap_or_else(|check| check)
     };
     if let Some(owner) = owner {
         profiles.run(move |r| r.check_revision(owner)).await?;
     }
-    Ok(match result {
-        Ok(()) => diagnostic(
-            ProfileCheckStatus::Ok,
-            "The verified test connection succeeded and its session closed.",
-        ),
-        Err(check) => check,
-    })
+    Ok(check)
 }
 
 #[tauri::command]
@@ -206,7 +239,19 @@ pub async fn profile_connect(
         .run(move |r| r.material(draft, &requested, true))
         .await?;
     let owner = owner.ok_or("Save the profile before connecting.")?;
-    if fields.mongo.is_some() {
+    if fields.key.is_some() {
+        let client = match material.connect_key().await {
+            Ok(client) => client,
+            Err(cause) => return Err(connect_failure(&profiles, owner, cause.diagnostic()).await),
+        };
+        let result = workbench
+            .keys
+            .connect_saved(client, owner, fields, profiles.inner().clone())
+            .await?;
+        workbench.close().await;
+        mongo.selected_other().await;
+        Ok(result)
+    } else if fields.mongo.is_some() {
         let client = match material.connect_mongo(owner).await {
             Ok(client) => client,
             Err(check) => return Err(connect_failure(&profiles, owner, check).await),
@@ -215,6 +260,7 @@ pub async fn profile_connect(
             .connect_saved(client, owner, fields, profiles.inner().clone())
             .await?;
         workbench.close().await;
+        workbench.keys.selected_other().await;
         Ok(result)
     } else {
         let live = match material.connect(None).await {
@@ -224,7 +270,8 @@ pub async fn profile_connect(
         let result = workbench
             .connect_saved(live, owner, fields, profiles.inner())
             .await?;
-        mongo.selected_postgres().await;
+        mongo.selected_other().await;
+        workbench.keys.selected_other().await;
         Ok(result)
     }
 }
@@ -251,7 +298,9 @@ pub async fn profile_disconnect(
     let _action = profiles.actions.lock().await;
     let _route = mongo.route.lock().await;
     let (profile, session) = (id(&profile_id)?, id(&session_id)?);
-    if mongo.has_active(Some(profile)).await {
+    if workbench.keys.has_active(Some(profile)).await {
+        workbench.keys.disconnect(profile, session).await
+    } else if mongo.has_active(Some(profile)).await {
         mongo.disconnect(profile, session).await
     } else {
         workbench.disconnect(profile, session).await

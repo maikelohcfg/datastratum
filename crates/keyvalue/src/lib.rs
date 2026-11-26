@@ -1,5 +1,5 @@
-//! A read-only DB 0 key browser. The native driver owns all RESP commands and
-//! accepts one bounded SCAN reply per explicit action.
+//! A read-only standalone Redis and Valkey browser. Each native socket is
+//! pinned to the selected logical database, with one bounded SCAN reply per action.
 mod connection;
 mod resp;
 mod scan;

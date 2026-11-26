@@ -15,6 +15,7 @@ import { verifyMongoCollections } from "../tests/mongo-collections-browser.mjs";
 import { verifyMongoEditing } from "../tests/mongo-edit-browser.mjs";
 import { verifyMongoAggregation } from "../tests/mongo-aggregation-browser.mjs";
 import { verifyKeyBrowser } from "../tests/key-browser.mjs";
+import { verifyKeyProfiles } from "../tests/key-profile-browser.mjs";
 import { verifyProfiles } from "./connection-profile-browser.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -251,6 +252,7 @@ try {
   await verifyMongoEditing(browser, origin, watch);
   await verifyMongoAggregation(browser, origin, watch);
   await verifyKeyBrowser(browser, origin, watch);
+  await verifyKeyProfiles(browser, origin, watch);
   await verifySqlWorkspace(browser, origin, watch);
   await verifySqlParameters(browser, origin, watch);
   await verifySqlEstimate(browser, origin, watch);

@@ -1,9 +1,10 @@
-use crate::{activity::journal, workbench::Workbench};
+use crate::{activity::journal, profiles::Profiles, workbench::Workbench};
 use datastratum_activity::Action;
 use datastratum_application::{connection::ConnectionMode, read_activity::ReadActivity};
 use datastratum_core::{
     KeyBrowserError, KeyErrorKind, KeyInspection, KeyObservation, KeyScanEnd, KeyScanPage,
-    KeyStringPreview, OperationState, WorkbenchContext, WorkbenchTarget,
+    KeyStringPreview, OperationState, ProfileEnvironment, ProfileFields, WorkbenchContext,
+    WorkbenchTarget,
 };
 use datastratum_keyvalue::{Error, KeyConnection, KeyEngine, KeyScan, Transport};
 use std::path::PathBuf;
@@ -39,7 +40,50 @@ struct Page {
     from: Option<String>,
 }
 
+#[derive(Clone)]
+struct Source {
+    directory: PathBuf,
+    owner: (Uuid, u32),
+    profiles: Option<Profiles>,
+    name: Option<String>,
+    environment: String,
+}
+
+impl Source {
+    async fn begin(&self, audit: &mut ReadActivity, action: Action) -> Result<(), KeyBrowserError> {
+        audit.begin(action).await.map_err(audit_fault)?;
+        if let Err(fault) = self.verify().await {
+            audit
+                .finish(OperationState::Failed)
+                .await
+                .map_err(audit_fault)?;
+            return Err(fault);
+        }
+        Ok(())
+    }
+
+    async fn verify(&self) -> Result<(), KeyBrowserError> {
+        let Some(profiles) = &self.profiles else {
+            return Ok(());
+        };
+        let owner = self.owner;
+        if profiles
+            .run(move |r| r.current_revision(owner))
+            .await
+            .map_err(|s| fault(KeyErrorKind::Read, s))?
+        {
+            Ok(())
+        } else {
+            Err(fault(
+                KeyErrorKind::SessionEnded,
+                "This saved profile changed. Reopen it to reconnect.",
+            ))
+        }
+    }
+}
+
 struct Session {
+    source: Source,
     target: WorkbenchTarget,
     client: KeyConnection,
     audit: ReadActivity,
@@ -108,10 +152,7 @@ impl Session {
             }
             1
         };
-        self.audit
-            .begin(Action::KeyScan)
-            .await
-            .map_err(audit_fault)?;
+        self.source.begin(&mut self.audit, Action::KeyScan).await?;
         if from.is_none() {
             self.retire_scan();
             self.generation = generation;
@@ -178,10 +219,9 @@ impl Session {
             .keys
             .get(usize::from(index))
             .ok_or_else(stale)?;
-        self.audit
-            .begin(Action::KeyInspect)
-            .await
-            .map_err(audit_fault)?;
+        self.source
+            .begin(&mut self.audit, Action::KeyInspect)
+            .await?;
         let observed = self.client.inspect(key).await;
         match observed {
             Ok(data) => {
@@ -219,65 +259,116 @@ impl Session {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retirement {
+    Disconnected,
+    Changed,
+    Shutdown,
+}
+
 #[derive(Default)]
 struct State {
     session: Option<Session>,
     replaced: Option<String>,
     failure: Option<String>,
-    closed: bool,
+    retirement: Option<Retirement>,
 }
 
-pub(crate) struct KeyBrowser {
+impl State {
+    async fn finish_retirement(&mut self) -> Result<(), KeyBrowserError> {
+        if self.retirement.is_some() {
+            if let Some(session) = &mut self.session {
+                session.ended = true;
+                session.retire_scan();
+                session.audit.close().await.map_err(audit_fault)?;
+            }
+            self.session = None;
+            self.replaced = None;
+        }
+        Ok(())
+    }
+
+    async fn validate(&mut self) -> Result<(), KeyBrowserError> {
+        if self.retirement.is_none()
+            && let Some(source) = self.session.as_ref().map(|s| &s.source)
+            && let Some(profiles) = &source.profiles
+        {
+            let owner = source.owner;
+            if !profiles
+                .run(move |r| r.current_revision(owner))
+                .await
+                .map_err(|msg| fault(KeyErrorKind::Read, msg))?
+            {
+                self.retirement = Some(Retirement::Changed);
+            }
+        }
+        self.finish_retirement().await
+    }
+}
+
+struct Launcher {
     engine: KeyEngine,
     mode: ConnectionMode,
     directory: PathBuf,
-    connection_id: Uuid,
+    id: Uuid,
+}
+
+#[derive(Default)]
+pub(crate) struct KeyBrowser {
+    launch: Option<Launcher>,
     state: Mutex<State>,
 }
 
 impl KeyBrowser {
     pub(crate) fn new(engine: KeyEngine, mode: ConnectionMode, directory: PathBuf) -> Self {
         Self {
-            engine,
-            mode,
-            directory,
-            connection_id: Uuid::new_v4(),
+            launch: Some(Launcher {
+                engine,
+                mode,
+                directory,
+                id: Uuid::new_v4(),
+            }),
             state: Mutex::default(),
         }
     }
-    pub(crate) fn engine_name(&self) -> &'static str {
-        match self.engine {
+
+    pub(crate) fn launch_engine(&self) -> Option<&'static str> {
+        self.launch.as_ref().map(|l| match l.engine {
             KeyEngine::Redis => "redis",
             KeyEngine::Valkey => "valkey",
-        }
+        })
     }
 
-    async fn session(&self, client: KeyConnection) -> Result<Session, String> {
-        let activity = journal(self.directory.clone()).await?;
-        let revision = 1;
-        let audit = ReadActivity::open(activity, self.connection_id, revision)
+    async fn session(client: KeyConnection, source: Source) -> Result<Session, String> {
+        let activity = journal(source.directory.clone()).await?;
+        let (id, revision) = source.owner;
+        let mut audit = ReadActivity::open(activity, id, revision)
             .await
             .map_err(|e| e.to_string())?;
-        let name = std::env::var("DATASTRATUM_CONNECTION_NAME")
-            .ok()
-            .filter(|name| {
-                !name.trim().is_empty() && name.len() <= 96 && !name.chars().any(char::is_control)
-            });
-        let environment = std::env::var("DATASTRATUM_ENVIRONMENT")
-            .ok()
-            .filter(|e| matches!(e.as_str(), "Development" | "Staging" | "Production"));
+        if let Some(profiles) = &source.profiles
+            && let Err(error) = profiles
+                .run(move |r| r.check_revision((id, revision)))
+                .await
+        {
+            audit.close().await.map_err(|e| e.to_string())?;
+            return Err(error);
+        }
         let engine = match client.version() {
             Some(version) => format!("{} {version}", client.engine().label()),
-            None => format!("{} (configured)", self.engine.label()),
+            None => format!("{} (configured)", client.engine().label()),
         };
         let target = WorkbenchTarget {
-            connection_id: self.connection_id.to_string(),
+            connection_id: id.to_string(),
             connection_revision: revision,
-            environment_launched: true,
+            environment_launched: source.profiles.is_none(),
+            key_username: Some(client.username().into()),
             session_id: audit.session_id().to_string(),
-            connection_name: name.unwrap_or_else(|| client.host().to_owned()),
-            environment: environment.unwrap_or_else(|| "Unclassified".into()),
-            database: "0".into(),
+            connection_name: source
+                .name
+                .clone()
+                .unwrap_or_else(|| client.host().to_owned()),
+            environment: source.environment.clone(),
+            database: client.database().to_string(),
             schema: String::new(),
             host: client.host().to_owned(),
             port: client.port(),
@@ -287,6 +378,7 @@ impl KeyBrowser {
         Ok(Session {
             target,
             client,
+            source,
             audit,
             generation: 0,
             scan: None,
@@ -295,28 +387,50 @@ impl KeyBrowser {
         })
     }
 
-    async fn open(&self) -> Result<Session, String> {
-        let transport = match self.mode {
+    async fn open(launch: &Launcher) -> Result<Session, String> {
+        let transport = match launch.mode {
             ConnectionMode::VerifiedTls => Transport::VerifiedTls,
             #[cfg(feature = "fixtures")]
             ConnectionMode::LoopbackFixture => Transport::LoopbackFixture,
         };
-        let client = KeyConnection::from_environment(self.engine, transport)
+        let client = KeyConnection::from_environment(launch.engine, transport)
             .await
             .map_err(|e| e.to_string())?;
-        self.session(client).await
+        let name = std::env::var("DATASTRATUM_CONNECTION_NAME")
+            .ok()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 96 && !s.chars().any(char::is_control));
+        let environment = std::env::var("DATASTRATUM_ENVIRONMENT")
+            .ok()
+            .filter(|s| matches!(s.as_str(), "Development" | "Staging" | "Production"))
+            .unwrap_or_else(|| "Unclassified".into());
+        Self::session(
+            client,
+            Source {
+                directory: launch.directory.clone(),
+                owner: (launch.id, 1),
+                profiles: None,
+                name,
+                environment,
+            },
+        )
+        .await
     }
 
-    pub(crate) async fn context(&self, retry: bool) -> Result<WorkbenchContext, String> {
+    pub(crate) async fn context(&self, retry: bool) -> Result<Option<WorkbenchContext>, String> {
         let mut state = self.state.lock().await;
-        if state.closed {
-            return Ok(WorkbenchContext::Disconnected);
+        state.validate().await.map_err(|e| e.message)?;
+        if let Some(reason) = state.retirement {
+            return Ok((reason == Retirement::Changed)
+                .then_some(WorkbenchContext::ProfileClosed { changed: true }));
         }
         if state.session.is_none() {
+            let Some(launch) = &self.launch else {
+                return Ok(None);
+            };
             if !retry && let Some(error) = &state.failure {
                 return Err(error.clone());
             }
-            match self.open().await {
+            match Self::open(launch).await {
                 Ok(session) => {
                     state.failure = None;
                     state.session = Some(session);
@@ -327,16 +441,84 @@ impl KeyBrowser {
                 }
             }
         }
-        Ok(WorkbenchContext::Connected {
+        Ok(Some(WorkbenchContext::Connected {
             target: Box::new(state.session.as_ref().unwrap().target.clone()),
-        })
+        }))
+    }
+
+    pub(crate) async fn has_active(&self, profile: Option<Uuid>) -> bool {
+        let mut state = self.state.lock().await;
+        // If storage is temporarily unavailable, keep ownership until it can be checked.
+        let _ = state.validate().await;
+        if let Some(session) = &state.session {
+            return profile.is_none_or(|id| session.source.owner.0 == id);
+        }
+        self.launch.is_some() && state.retirement.is_none() && profile.is_none()
+    }
+
+    pub(crate) async fn connect_saved(
+        &self,
+        client: KeyConnection,
+        owner: (Uuid, u32),
+        fields: ProfileFields,
+        profiles: Profiles,
+    ) -> Result<WorkbenchContext, String> {
+        let mut state = self.state.lock().await;
+        state.validate().await.map_err(|e| e.message)?;
+        if state.session.is_some()
+            || state.retirement == Some(Retirement::Shutdown)
+            || (self.launch.is_some() && state.retirement.is_none())
+        {
+            return Err("Disconnect the active database session first.".into());
+        }
+        let environment = match fields.environment {
+            ProfileEnvironment::Development => "Development",
+            ProfileEnvironment::Staging => "Staging",
+            ProfileEnvironment::Production => "Production",
+        };
+        let session = Self::session(
+            client,
+            Source {
+                directory: profiles.directory(),
+                owner,
+                profiles: Some(profiles),
+                name: Some(fields.name),
+                environment: environment.into(),
+            },
+        )
+        .await?;
+        let target = Box::new(session.target.clone());
+        *state = State {
+            session: Some(session),
+            ..State::default()
+        };
+        Ok(WorkbenchContext::Connected { target })
+    }
+
+    pub(crate) async fn disconnect(&self, profile: Uuid, id: Uuid) -> Result<(), String> {
+        let mut state = self.state.lock().await;
+        if !state.session.as_ref().is_some_and(|s| {
+            s.source.profiles.is_some() && s.source.owner.0 == profile && s.audit.session_id() == id
+        }) {
+            return Err("This session is no longer active.".into());
+        }
+        state.retirement = Some(Retirement::Disconnected);
+        state.finish_retirement().await.map_err(|e| e.message)
+    }
+
+    pub(crate) async fn selected_other(&self) {
+        let mut state = self.state.lock().await;
+        if state.session.is_none() && state.retirement != Some(Retirement::Shutdown) {
+            state.retirement = Some(Retirement::Disconnected);
+        }
     }
 
     async fn current(
         &self,
         id: &str,
     ) -> Result<tokio::sync::MappedMutexGuard<'_, Session>, KeyBrowserError> {
-        let guard = self.state.lock().await;
+        let mut guard = self.state.lock().await;
+        guard.validate().await?;
         let mut session = tokio::sync::MutexGuard::try_map(guard, |state| {
             state.session.as_mut().filter(|s| s.target.session_id == id)
         })
@@ -351,9 +533,10 @@ impl KeyBrowser {
 
     async fn reopen(&self, id: String) -> Result<WorkbenchTarget, KeyBrowserError> {
         let mut state = self.state.lock().await;
-        if state.closed {
+        if state.retirement.is_some() {
             return Err(ended());
         }
+        state.validate().await?;
         if state.replaced.as_deref() == Some(&id)
             && let Some(session) = &state.session
             && !session.ended
@@ -369,10 +552,35 @@ impl KeyBrowser {
         old.ended = true;
         old.retire_scan();
         old.audit.flush().await.map_err(audit_fault)?;
-        let client = old.client.reopen().await.map_err(|e| old.native_error(e))?;
+        let source = old.source.clone();
+        let client = if let Some(profiles) = &source.profiles {
+            let owner = source.owner;
+            let result = profiles
+                .run(move |r| r.saved_material(owner))
+                .await
+                .map_err(|msg| fault(KeyErrorKind::Read, msg))?
+                .connect_key()
+                .await
+                .map_err(|cause| {
+                    let code = cause.code();
+                    let kind = if code.as_deref() == Some("NOPERM") {
+                        KeyErrorKind::Denied
+                    } else {
+                        KeyErrorKind::Read
+                    };
+                    KeyBrowserError {
+                        kind,
+                        code,
+                        message: cause.diagnostic().message,
+                    }
+                });
+            source.verify().await?;
+            result?
+        } else {
+            old.client.reopen().await.map_err(|e| old.native_error(e))?
+        };
         old.audit.close().await.map_err(audit_fault)?;
-        let next = self
-            .session(client)
+        let next = Self::session(client, source)
             .await
             .map_err(|message| fault(KeyErrorKind::Read, message))?;
         let target = next.target.clone();
@@ -390,19 +598,9 @@ impl KeyBrowser {
 
     pub(crate) async fn shutdown(&self) -> Result<(), KeyBrowserError> {
         let mut state = self.state.lock().await;
-        state.closed = true;
-        if let Some(session) = state.session.as_mut() {
-            session.ended = true;
-            session.retire_scan();
-            session.audit.close().await.map_err(audit_fault)?;
-        }
-        state.session = None;
-        Ok(())
+        state.retirement = Some(Retirement::Shutdown);
+        state.finish_retirement().await
     }
-}
-
-fn browser(host: &Workbench) -> Result<&KeyBrowser, KeyBrowserError> {
-    host.keys.as_ref().ok_or_else(ended)
 }
 
 #[tauri::command]
@@ -411,11 +609,10 @@ pub async fn key_scan_start(
     session_id: String,
     generation: u32,
 ) -> Result<KeyScanPage, KeyBrowserError> {
-    browser(&workbench)?
-        .current(&session_id)
-        .await?
-        .advance(generation, None)
-        .await
+    let mut session = workbench.keys.current(&session_id).await?;
+    let result = session.advance(generation, None).await;
+    session.source.verify().await?;
+    result
 }
 #[tauri::command]
 pub async fn key_scan_next(
@@ -424,11 +621,10 @@ pub async fn key_scan_next(
     generation: u32,
     page_id: String,
 ) -> Result<KeyScanPage, KeyBrowserError> {
-    browser(&workbench)?
-        .current(&session_id)
-        .await?
-        .advance(generation, Some(page_id))
-        .await
+    let mut session = workbench.keys.current(&session_id).await?;
+    let result = session.advance(generation, Some(page_id)).await;
+    session.source.verify().await?;
+    result
 }
 #[tauri::command]
 pub async fn key_inspect(
@@ -438,16 +634,15 @@ pub async fn key_inspect(
     page_id: String,
     index: u16,
 ) -> Result<KeyInspection, KeyBrowserError> {
-    browser(&workbench)?
-        .current(&session_id)
-        .await?
-        .inspect(generation, page_id, index)
-        .await
+    let mut session = workbench.keys.current(&session_id).await?;
+    let result = session.inspect(generation, page_id, index).await;
+    session.source.verify().await?;
+    result
 }
 #[tauri::command]
 pub async fn key_reopen(
     workbench: tauri::State<'_, Workbench>,
     session_id: String,
 ) -> Result<WorkbenchTarget, KeyBrowserError> {
-    browser(&workbench)?.reopen(session_id).await
+    workbench.keys.reopen(session_id).await
 }

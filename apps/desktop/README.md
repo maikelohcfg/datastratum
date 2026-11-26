@@ -198,9 +198,17 @@ Choose **Filter…**, enter a literal top-level field name and an Extended JSON 
 3. Review **Generated pipeline** and choose **Run pipeline**. Select a result to see its full canonical Extended JSON. Counts retain all Int64 digits. A size or representation boundary stops the read and keeps the complete groups already returned.
 4. Changing a stage updates **Draft**. **Last run** shows the pipeline for the earlier result until you run again. Use **Cancel** during a run and wait for the native outcome. If the source session changes, reopen the aggregation on its original target before running it again. [Approved design](../../docs/design/mongodb-aggregation-v1/review.md) · [Verification](../../docs/verification/mongodb-aggregation.md)
 
+## Use a saved Redis or Valkey profile
+
+1. In **Explorer → New connection**, choose **Redis** or **Valkey**. Enter the profile name, environment, hostname, port, ACL user and logical database. A fresh connection starts in DB 0. A nonzero index requires permission to run `SELECT` on the standalone server.
+2. In **Transport & trust**, keep public certificate authorities or choose a private PEM CA through the native file picker. Verify the displayed SHA-256 fingerprint. The profile stores the selected CA contents on this device.
+3. Choose **Open native entry**. Check the engine, endpoint, database, ACL user and trust shown in the protected window. Choose device storage or **This session only**. A session credential must be entered again after restarting the app.
+4. Choose **Test connection**. A successful test closes its temporary connection. If the server permits `INFO server`, the receipt shows its reported engine and version. If the command returns `NOPERM`, the receipt identifies the engine as configured only. A server that identifies as a different engine or rejects the requested database cannot connect.
+5. **Save profile** stores the settings. **Connect** opens Keys on the saved database. Choose **Start scan** when you want to read keys. Open the saved profile in Explorer to review the connected target and disconnect. Changes to the endpoint, ACL user, logical database or CA require a matching credential. [Approved design](../../docs/design/redis-key-connection-v1/review.md) · [Verification](../../docs/verification/redis-valkey-profiles.md)
+
 ## Browse Redis and Valkey keys
 
-Launch the desktop executable with `--connect-env --engine redis` or `--connect-env --engine valkey` for a standalone endpoint. The release app verifies the TLS certificate and hostname. It opens logical database 0. Supply these native process settings before starting the app.
+For an environment connection, launch the desktop executable with `--connect-env --engine redis` or `--connect-env --engine valkey` for a standalone endpoint. The release app verifies the TLS certificate and hostname. It opens logical database 0. Supply these native process settings before starting the app.
 
 | Setting | Purpose |
 | --- | --- |

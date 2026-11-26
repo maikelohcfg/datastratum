@@ -1,12 +1,13 @@
 use crate::native_entry::{EntryChoice, EntryContext};
 use crate::profile_network::Material;
 use datastratum_core::{
-    ProfileDraft, ProfileEngine, ProfileEnvironment, ProfileFields, ProfileStorage, ProfileSummary,
+    KeyProfileEngine, KeyProfileSettings, ProfileDraft, ProfileEngine, ProfileEnvironment,
+    ProfileFields, ProfileStorage, ProfileSummary,
 };
 use datastratum_credentials::{CredentialRef, CredentialVault, SecretValue, VaultError};
 use datastratum_profiles::{
     NativeReservation, ProfileStore, SavedProfile, SelectedCa, StoredProfile, fingerprint,
-    same_credential_target, validate,
+    same_credential_target, validate, validate_transport,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -51,15 +52,12 @@ struct Unconfirmed {
 
 impl Draft {
     fn check_settings(&self, fields: &ProfileFields) -> Result<(), String> {
+        validate_transport(fields).map_err(|e| e.to_string())?;
         if self.engine != fields.engine() {
             return Err("This draft belongs to another database engine.".into());
         }
-        if let Some(requested) = fields.mongo.as_ref().and_then(|mongo| mongo.ca.as_ref()) {
-            let original = self
-                .base
-                .as_ref()
-                .and_then(|p| p.fields.mongo.as_ref())
-                .and_then(|mongo| mongo.ca.as_ref());
+        if let Some(requested) = fields.ca() {
+            let original = self.base.as_ref().and_then(|p| p.fields.ca());
             if self.selected_ca.as_ref().map(SelectedCa::identity) != Some(requested)
                 && original != Some(requested)
             {
@@ -150,20 +148,23 @@ pub fn id(value: &str) -> Result<Uuid, String> {
 }
 
 fn initial_fields(engine: ProfileEngine) -> ProfileFields {
+    let (port, database, key_engine) = match engine {
+        ProfileEngine::Postgresql => (5432, "", None),
+        ProfileEngine::Mongodb => (27017, "", None),
+        ProfileEngine::Redis => (6379, "0", Some(KeyProfileEngine::Redis)),
+        ProfileEngine::Valkey => (6379, "0", Some(KeyProfileEngine::Valkey)),
+    };
     ProfileFields {
         name: String::new(),
         environment: ProfileEnvironment::Development,
         host: String::new(),
-        port: if engine == ProfileEngine::Mongodb {
-            27017
-        } else {
-            5432
-        },
-        database: String::new(),
+        port,
+        database: database.into(),
         username: String::new(),
         storage: ProfileStorage::Native,
         ssh: None,
         mongo: (engine == ProfileEngine::Mongodb).then(Default::default),
+        key: key_engine.map(|engine| KeyProfileSettings { engine, ca: None }),
     }
 }
 
@@ -503,12 +504,7 @@ impl Registry {
             .get(&saved.id)
             .filter(|(rev, _)| *rev == saved.revision)
             .map(|(_, value)| value);
-        let ca = if let Some(requested) = saved
-            .fields
-            .mongo
-            .as_ref()
-            .and_then(|mongo| mongo.ca.as_ref())
-        {
+        let ca = if let Some(requested) = saved.fields.ca() {
             let ca = self.store.selected_ca(owner).map_err(|e| e.to_string())?;
             if ca.as_ref().map(SelectedCa::identity) != Some(requested) {
                 return Err(datastratum_profiles::Error::CaMismatch.to_string());
@@ -542,7 +538,7 @@ impl Registry {
             fields: fields.clone(),
             secret,
             pinned: self.pinned(fields)?,
-            mongo_ca: ca.map(|selected| selected.bytes().to_vec()),
+            ca: ca.map(|selected| selected.bytes().to_vec()),
         })
     }
 
@@ -552,7 +548,7 @@ impl Registry {
         fields: &ProfileFields,
     ) -> Result<Option<SelectedCa>, String> {
         draft.check_settings(fields)?;
-        let Some(requested) = fields.mongo.as_ref().and_then(|mongo| mongo.ca.as_ref()) else {
+        let Some(requested) = fields.ca() else {
             return Ok(None);
         };
         if let Some(selected) = draft
@@ -581,8 +577,10 @@ impl Registry {
         self.current_profile_id(id)?;
         let draft = self.draft(id)?;
         draft.check_settings(fields)?;
-        if draft.engine != ProfileEngine::Mongodb || fields.ssh.is_some() {
-            return Err("Certificate selection requires a direct MongoDB profile.".into());
+        if draft.engine == ProfileEngine::Postgresql {
+            return Err(
+                "Certificate selection requires a direct MongoDB, Redis or Valkey profile.".into(),
+            );
         }
         if draft.unconfirmed.is_some() {
             return Err("Check the previous credential operation before changing trust.".into());
@@ -597,8 +595,12 @@ impl Registry {
         cert: SelectedCa,
     ) -> Result<ProfileDraft, String> {
         self.can_select_ca(id, &fields)?;
-        fields.mongo.as_mut().expect("required MongoDB settings").ca =
-            Some(cert.identity().clone());
+        let ca = match (&mut fields.mongo, &mut fields.key) {
+            (Some(mongo), None) => &mut mongo.ca,
+            (None, Some(key)) => &mut key.ca,
+            _ => return Err("This profile cannot use a selected certificate authority.".into()),
+        };
+        *ca = Some(cert.identity().clone());
         self.drafts
             .get_mut(&id)
             .expect("validated draft")
@@ -719,11 +721,7 @@ impl Registry {
             if !same_revision || profile.fields != fields {
                 return Err("This profile changed. Reopen it before continuing.".into());
             }
-            if fields
-                .mongo
-                .as_ref()
-                .is_some_and(|mongo| mongo.ca.is_some())
-            {
+            if fields.ca().is_some() {
                 self.store
                     .selected_ca((profile.id, profile.revision))
                     .map_err(|e| e.to_string())?;

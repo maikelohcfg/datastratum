@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = 0x44535046; // DSPF
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 // A v2 process can keep its SQLite handle open during an upgrade. Retiring
 // its table name prevents it from resolving a MongoDB credential as PostgreSQL.
@@ -20,6 +20,19 @@ CREATE TABLE mongo_profile (
           (ca_name IS NOT NULL AND ca_sha256 IS NOT NULL AND ca_pem IS NOT NULL
            AND length(ca_sha256)=64 AND length(ca_pem) BETWEEN 1 AND 262144))
 ) STRICT;";
+
+// Retire both v3 table names so an older running process cannot read a
+// key profile or adopt a credential against the expanded schema. Preserve
+// the engine discriminator independently of the direct transport metadata.
+const KEY_PROFILES: &str = "ALTER TABLE connection_profile RENAME TO saved_profile;
+ALTER TABLE mongo_profile RENAME TO direct_profile;
+ALTER TABLE saved_profile RENAME COLUMN engine TO previous_engine;
+ALTER TABLE saved_profile ADD COLUMN engine TEXT NOT NULL DEFAULT 'postgresql'
+    CHECK(engine IN ('postgresql','mongodb','redis','valkey'));
+UPDATE saved_profile SET engine=previous_engine WHERE previous_engine!='postgresql';
+ALTER TABLE saved_profile DROP COLUMN previous_engine;
+CREATE TRIGGER immutable_profile_engine BEFORE UPDATE OF engine ON saved_profile
+    WHEN OLD.engine != NEW.engine BEGIN SELECT RAISE(ABORT,'immutable profile engine'); END;";
 
 const RESERVATIONS: &str = "CREATE TABLE reserved_native (
     reference TEXT PRIMARY KEY CHECK(reference GLOB 'native:*')
@@ -59,6 +72,7 @@ fn initialize(parent: &Path, path: &Path) -> Result<(), Error> {
     tx.execute_batch(SCHEMA)?;
     tx.execute_batch(RESERVATIONS)?;
     tx.execute_batch(MONGO)?;
+    tx.execute_batch(KEY_PROFILES)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
@@ -107,7 +121,7 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
         return Err(Error::WrongDatabase);
     }
     let version: u32 = check.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if !matches!(version, 1 | 2 | VERSION) {
+    if !(1..=VERSION).contains(&version) {
         return Err(Error::UnsupportedVersion);
     }
     drop(check);
@@ -127,11 +141,14 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
         return Err(Error::WrongDatabase);
     }
     match tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? {
-        old @ (1 | 2) => {
+        old @ 1..=3 => {
             if old == 1 {
                 tx.execute_batch(RESERVATIONS)?;
             }
-            tx.execute_batch(MONGO)?;
+            if old < 3 {
+                tx.execute_batch(MONGO)?;
+            }
+            tx.execute_batch(KEY_PROFILES)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         }
         VERSION => {}
@@ -141,4 +158,103 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
     // Every update uses an immediate transaction and the default rollback
     // journal. Sensitive credential material never enters either SQLite file.
     Ok((db, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ProfileStore, SelectedCa};
+    use datastratum_core::{KeyProfileEngine, KeyProfileSettings, ProfileEngine};
+    use rusqlite::params;
+    use uuid::Uuid;
+
+    #[test]
+    fn version_three_upgrade_preserves_owners_trust_and_retirement_and_blocks_older_queries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.sqlite");
+        let mut old = Connection::open(&path).unwrap();
+        let mongo = Uuid::new_v4();
+        let postgres = Uuid::new_v4();
+        let reference = format!("native:{}", Uuid::new_v4());
+        let retired = format!("native:{}", Uuid::new_v4());
+        let ca = SelectedCa::from_bytes(
+            "internal.pem",
+            include_bytes!("../tests/fixtures/mongo-ca.pem").to_vec(),
+        )
+        .unwrap();
+        let tx = old.transaction().unwrap();
+        for ddl in [SCHEMA, RESERVATIONS, MONGO] {
+            tx.execute_batch(ddl).unwrap();
+        }
+        tx.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        tx.pragma_update(None, "user_version", 3).unwrap();
+        tx.execute("INSERT INTO connection_profile(id,revision,name,environment,host,port,db_name,username,storage,engine,native_ref)
+            VALUES(?1,7,'Mongo','development','mongo.invalid',27017,'data','reader','native','mongodb',?2)",
+            params![mongo.to_string(), reference]).unwrap();
+        tx.execute(
+            "INSERT INTO mongo_profile VALUES (?1,'admin',?2,?3,?4)",
+            params![
+                mongo.to_string(),
+                ca.identity().name,
+                ca.identity().sha256,
+                ca.bytes()
+            ],
+        )
+        .unwrap();
+        tx.execute("INSERT INTO connection_profile(id,revision,name,environment,host,port,db_name,username,storage,ssh_host,ssh_port,ssh_user)
+            VALUES(?1,2,'PG','staging','pg.invalid',5432,'data','reader','session','bastion.invalid',2222,'tunnel')",
+            [postgres.to_string()]).unwrap();
+        tx.execute(
+            "INSERT INTO retired_native(reference,pending) VALUES(?1,1)",
+            [&retired],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let mut old_lookup = old
+            .prepare("SELECT native_ref FROM connection_profile WHERE id=?1")
+            .unwrap();
+        assert_eq!(
+            old_lookup
+                .query_row([mongo.to_string()], |r| r.get::<_, String>(0))
+                .unwrap(),
+            reference
+        );
+        let mut store = ProfileStore::open(&path).unwrap();
+        let saved = store.get(mongo).unwrap();
+        assert_eq!(
+            (
+                saved.revision,
+                saved.fields.engine(),
+                saved.fields.authentication_database()
+            ),
+            (7, ProfileEngine::Mongodb, "admin")
+        );
+        assert_eq!(saved.credential.unwrap().to_string(), reference);
+        assert_eq!(
+            store.selected_ca((mongo, 7)).unwrap().unwrap().bytes(),
+            ca.bytes()
+        );
+        let pg = store.get(postgres).unwrap();
+        assert_eq!(
+            (pg.revision, pg.fields.engine(), pg.fields.ssh.unwrap().port),
+            (2, ProfileEngine::Postgresql, 2222)
+        );
+        assert_eq!(
+            store.pending_native_cleanup(10).unwrap()[0].to_string(),
+            retired
+        );
+        let mut f = saved.fields;
+        f.mongo = None;
+        f.key = Some(KeyProfileSettings {
+            engine: KeyProfileEngine::Redis,
+            ca: None,
+        });
+        f.database = "0".into();
+        let key = store.save(None, f, None).unwrap().profile;
+        assert!(matches!(
+            old_lookup.query_row([key.id.to_string()], |r| r.get::<_, String>(0)),
+            Err(rusqlite::Error::SqliteFailure(..))
+        ));
+    }
 }

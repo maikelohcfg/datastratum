@@ -37,8 +37,12 @@ struct Endpoint {
     port: u16,
     username: String,
     password: Zeroizing<Vec<u8>>,
+    database: u32,
     tls: Option<TlsConnector>,
 }
+
+const MAX_CA_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PASSWORD_BYTES: usize = 16 * 1024;
 
 #[derive(PartialEq, Eq)]
 struct Identity {
@@ -73,17 +77,16 @@ fn input_file(
     Ok(data)
 }
 
-fn tls_config() -> Result<TlsConnector, Error> {
+fn tls_config(ca: Option<&[u8]>, setting: &'static str) -> Result<TlsConnector, Error> {
     let mut roots = RootCertStore::empty();
-    if let Some(path) = env::var_os("DS_KEY_CA_FILE") {
-        let pem = input_file(path.into(), 4 * 1024 * 1024, "DS_KEY_CA_FILE")?;
-        for der in CertificateDer::pem_slice_iter(&pem) {
+    if let Some(pem) = ca {
+        for der in CertificateDer::pem_slice_iter(pem) {
             roots
-                .add(der.map_err(|_| Error::Setting("DS_KEY_CA_FILE"))?)
-                .map_err(|_| Error::Setting("DS_KEY_CA_FILE"))?;
+                .add(der.map_err(|_| Error::Setting(setting))?)
+                .map_err(|_| Error::Setting(setting))?;
         }
         if roots.is_empty() {
-            return Err(Error::Setting("DS_KEY_CA_FILE"));
+            return Err(Error::Setting(setting));
         }
     } else {
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -104,10 +107,18 @@ fn required(name: &'static str) -> Result<String, Error> {
         .ok_or(Error::Setting(name))
 }
 
+fn valid_host(host: &str) -> bool {
+    host.len() <= 253 && ServerName::try_from(host).is_ok()
+}
+
+fn valid_username(username: &str) -> bool {
+    !username.is_empty() && username.len() <= 255 && !username.chars().any(char::is_control)
+}
+
 impl Endpoint {
     fn configured(engine: KeyEngine, mode: Transport) -> Result<Self, Error> {
         let host = required("DS_KEY_HOST")?;
-        if host.len() > 253 || ServerName::try_from(host.as_str()).is_err() {
+        if !valid_host(&host) {
             return Err(Error::Setting("DS_KEY_HOST"));
         }
         let port = match env::var("DS_KEY_PORT") {
@@ -120,12 +131,12 @@ impl Endpoint {
             Err(_) => return Err(Error::Setting("DS_KEY_PORT")),
         };
         let username = required("DS_KEY_USERNAME")?;
-        if username.len() > 255 || username.chars().any(char::is_control) {
+        if !valid_username(&username) {
             return Err(Error::Setting("DS_KEY_USERNAME"));
         }
         let path =
             env::var_os("DS_KEY_PASSWORD_FILE").ok_or(Error::Setting("DS_KEY_PASSWORD_FILE"))?;
-        let mut password = input_file(path.into(), 16384, "DS_KEY_PASSWORD_FILE")?;
+        let mut password = input_file(path.into(), MAX_PASSWORD_BYTES, "DS_KEY_PASSWORD_FILE")?;
         if password.last() == Some(&b'\n') {
             password.pop();
             if password.last() == Some(&b'\r') {
@@ -136,7 +147,15 @@ impl Endpoint {
             return Err(Error::Setting("DS_KEY_PASSWORD_FILE"));
         }
         let tls = match mode {
-            Transport::VerifiedTls => Some(tls_config()?),
+            Transport::VerifiedTls => {
+                let ca = env::var_os("DS_KEY_CA_FILE")
+                    .map(|path| input_file(path.into(), MAX_CA_BYTES, "DS_KEY_CA_FILE"))
+                    .transpose()?;
+                Some(tls_config(
+                    ca.as_ref().map(|pem| pem.as_slice()),
+                    "DS_KEY_CA_FILE",
+                )?)
+            }
             #[cfg(feature = "fixtures")]
             Transport::LoopbackFixture => {
                 if !host
@@ -154,6 +173,7 @@ impl Endpoint {
             port,
             username,
             password,
+            database: 0,
             tls,
         })
     }
@@ -176,8 +196,15 @@ impl Endpoint {
                 Header::Text(text) if text == b"OK" => (),
                 _ => return Err(Error::Protocol),
             }
-            // AUTH succeeds on the untouched DB 0 socket. No elevated SELECT,
-            // CLIENT or HELLO privileges are required for the browser.
+            // Each authenticated socket starts in DB 0. Restricted accounts can
+            // browse it without SELECT. A rejected selection drops this socket.
+            if self.database != 0 {
+                let index = self.database.to_string();
+                match wire.reply("SELECT", &[b"SELECT", index.as_bytes()]).await? {
+                    Header::Text(text) if text == b"OK" => (),
+                    _ => return Err(Error::Protocol),
+                }
+            }
             let identity = match wire.reply("INFO", &[b"INFO", b"server"]).await {
                 Ok(Header::Bulk(length)) => {
                     parse_identity(self.engine, &wire.body(length, 32 * 1024).await?)?
@@ -304,6 +331,56 @@ pub struct KeyConnection {
 }
 
 impl KeyConnection {
+    /// Open an authenticated standalone endpoint from native saved-profile data.
+    /// A private PEM bundle supplies all trust anchors for this profile. Once
+    /// validated, its trust configuration is retained for scans and reconnects.
+    pub async fn from_profile(
+        engine: KeyEngine,
+        host: String,
+        port: u16,
+        username: String,
+        password: &[u8],
+        database: u32,
+        ca: Option<&[u8]>,
+    ) -> Result<Self, Error> {
+        if !valid_host(&host) {
+            return Err(Error::Setting("host"));
+        }
+        if port == 0 {
+            return Err(Error::Setting("port"));
+        }
+        if !valid_username(&username) {
+            return Err(Error::Setting("ACL user"));
+        }
+        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+            return Err(Error::Setting("password"));
+        }
+        if database > i32::MAX as u32 {
+            return Err(Error::Setting("logical database"));
+        }
+        if ca.is_some_and(|pem| pem.len() > MAX_CA_BYTES) {
+            return Err(Error::Setting("private CA"));
+        }
+        let ca = ca.map(<[u8]>::to_vec);
+        let tls = timeout(
+            IO_DEADLINE,
+            tokio::task::spawn_blocking(move || tls_config(ca.as_deref(), "private CA")),
+        )
+        .await
+        .map_err(|_| Error::TimedOut)?
+        .map_err(|_| Error::Tls)??;
+        Self::open(Arc::new(Endpoint {
+            engine,
+            host,
+            port,
+            username,
+            password: Zeroizing::new(password.to_vec()),
+            database,
+            tls: Some(tls),
+        }))
+        .await
+    }
+
     pub async fn from_environment(engine: KeyEngine, mode: Transport) -> Result<Self, Error> {
         let endpoint = timeout(
             IO_DEADLINE,
@@ -338,6 +415,9 @@ impl KeyConnection {
     }
     pub fn port(&self) -> u16 {
         self.endpoint.port
+    }
+    pub fn database(&self) -> u32 {
+        self.endpoint.database
     }
     pub fn username(&self) -> &str {
         &self.endpoint.username

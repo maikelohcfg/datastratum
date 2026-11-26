@@ -359,6 +359,7 @@ impl Connected {
         profile: Option<(Profiles, (Uuid, u32))>,
     ) -> Self {
         let target = WorkbenchTarget {
+            key_username: None,
             connection_id: client.identity().to_string(),
             connection_revision: profile.as_ref().map_or(1, |(_, owner)| owner.1),
             environment_launched: profile.is_none(),
@@ -666,7 +667,7 @@ impl MongoBrowser {
         Self::finish_close(&mut state).await
     }
 
-    pub async fn selected_postgres(&self) {
+    pub async fn selected_other(&self) {
         let mut state = self.state.lock().await;
         if !matches!(
             *state,

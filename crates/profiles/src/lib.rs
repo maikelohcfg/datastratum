@@ -8,13 +8,15 @@ mod pins;
 mod reservations;
 
 pub use ca::{MAX_CA_BYTES, SelectedCa};
-pub use fields::{canonical_host, same_credential_target, validate};
+pub use fields::{
+    canonical_host, logical_database, same_credential_target, validate, validate_transport,
+};
 pub use pins::fingerprint;
 pub use reservations::NativeReservation;
 
 use datastratum_core::{
-    MongoProfileSettings, ProfileCaIdentity, ProfileEnvironment, ProfileFields, ProfileStorage,
-    SshSettings,
+    KeyProfileEngine, KeyProfileSettings, MongoProfileSettings, ProfileCaIdentity, ProfileEngine,
+    ProfileEnvironment, ProfileFields, ProfileStorage, SshSettings,
 };
 use datastratum_credentials::{CredentialRef, CredentialStorage};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -97,8 +99,22 @@ pub struct ProfileStore {
 }
 
 const PROFILE_SELECT: &str = "SELECT id,revision,name,environment,host,port,db_name,username,storage,ssh_host,ssh_port,ssh_user,native_ref,
-    mongo_profile.profile_id,mongo_profile.auth_database,mongo_profile.ca_name,mongo_profile.ca_sha256,engine,length(mongo_profile.ca_pem)
-    FROM connection_profile LEFT JOIN mongo_profile ON mongo_profile.profile_id=connection_profile.id";
+    d.profile_id,d.auth_database,d.ca_name,d.ca_sha256,engine,length(d.ca_pem)
+    FROM saved_profile p LEFT JOIN direct_profile d ON d.profile_id=p.id";
+
+fn stored_engine(
+    engine: &str,
+    direct: bool,
+    has_auth_database: bool,
+) -> Result<ProfileEngine, Error> {
+    match (engine, direct, has_auth_database) {
+        ("postgresql", false, false) => Ok(ProfileEngine::Postgresql),
+        ("mongodb", true, _) => Ok(ProfileEngine::Mongodb),
+        ("redis", true, false) => Ok(ProfileEngine::Redis),
+        ("valkey", true, false) => Ok(ProfileEngine::Valkey),
+        _ => Err(Error::Corrupt),
+    }
+}
 
 fn environment(kind: &ProfileEnvironment) -> &'static str {
     match kind {
@@ -146,11 +162,37 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
         }),
         _ => return Err(Error::Corrupt),
     };
-    let mongo_row = row.get::<_, Option<String>>(13)?.is_some();
-    match (row.get::<_, String>(17)?.as_str(), mongo_row) {
-        ("postgresql", false) | ("mongodb", true) => {}
+    let auth_database = row.get::<_, Option<String>>(14)?;
+    let engine = stored_engine(
+        &row.get::<_, String>(17)?,
+        row.get::<_, Option<String>>(13)?.is_some(),
+        auth_database.is_some(),
+    )?;
+    let ca = match (row.get(15)?, row.get(16)?, row.get::<_, Option<i64>>(18)?) {
+        (None, None, None) => None,
+        (Some(name), Some(sha256), Some(size)) if (1..=MAX_CA_BYTES as i64).contains(&size) => {
+            Some(ProfileCaIdentity { name, sha256 })
+        }
         _ => return Err(Error::Corrupt),
-    }
+    };
+    let (mongo, key) = match engine {
+        ProfileEngine::Postgresql => (None, None),
+        ProfileEngine::Mongodb => (Some(MongoProfileSettings { auth_database, ca }), None),
+        ProfileEngine::Redis => (
+            None,
+            Some(KeyProfileSettings {
+                engine: KeyProfileEngine::Redis,
+                ca,
+            }),
+        ),
+        ProfileEngine::Valkey => (
+            None,
+            Some(KeyProfileSettings {
+                engine: KeyProfileEngine::Valkey,
+                ca,
+            }),
+        ),
+    };
     let fields = ProfileFields {
         name: row.get(2)?,
         environment,
@@ -160,23 +202,8 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
         username: row.get(7)?,
         storage,
         ssh,
-        mongo: if mongo_row {
-            let ca = match (row.get(15)?, row.get(16)?, row.get::<_, Option<i64>>(18)?) {
-                (None, None, None) => None,
-                (Some(name), Some(sha256), Some(size))
-                    if (1..=MAX_CA_BYTES as i64).contains(&size) =>
-                {
-                    Some(ProfileCaIdentity { name, sha256 })
-                }
-                _ => return Err(Error::Corrupt),
-            };
-            Some(MongoProfileSettings {
-                auth_database: row.get(14)?,
-                ca,
-            })
-        } else {
-            None
-        },
+        mongo,
+        key,
     };
     validate(&fields).map_err(|_| Error::Corrupt)?;
     let credential = row
@@ -332,7 +359,7 @@ impl ProfileStore {
             None
         };
         let id = previous.as_ref().map_or_else(Uuid::new_v4, |p| p.id);
-        let requested_ca = fields.mongo.as_ref().and_then(|mongo| mongo.ca.as_ref());
+        let requested_ca = fields.ca();
         // The unchanged selection can only come from this exact profile and
         // revision; even an identical digest on a different profile is no grant.
         let inherited_ca = if selected.is_none() && requested_ca.is_some() {
@@ -361,7 +388,7 @@ impl ProfileStore {
             match new.storage() {
                 CredentialStorage::Native => {
                     let used: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM connection_profile WHERE native_ref=?1 UNION ALL
+                        "SELECT EXISTS(SELECT 1 FROM saved_profile WHERE native_ref=?1 UNION ALL
                                        SELECT 1 FROM retired_native WHERE reference=?1)",
                         [new.to_string()],
                         |r| r.get(0),
@@ -405,28 +432,32 @@ impl ProfileStore {
             ssh.map(|s| s.port),
             ssh.map(|s| &s.username),
             native,
-            if fields.mongo.is_some() {
-                "mongodb"
-            } else {
-                "postgresql"
+            match fields.engine() {
+                ProfileEngine::Postgresql => "postgresql",
+                ProfileEngine::Mongodb => "mongodb",
+                ProfileEngine::Redis => "redis",
+                ProfileEngine::Valkey => "valkey",
             }
         ];
         if previous.is_some() {
-            tx.execute("UPDATE connection_profile SET revision=?2,name=?3,environment=?4,host=?5,port=?6,db_name=?7,
+            tx.execute("UPDATE saved_profile SET revision=?2,name=?3,environment=?4,host=?5,port=?6,db_name=?7,
                 username=?8,storage=?9,ssh_host=?10,ssh_port=?11,ssh_user=?12,native_ref=?13 WHERE id=?1 AND engine=?14", values)?;
         } else {
-            tx.execute("INSERT INTO connection_profile(id,revision,name,environment,host,port,db_name,username,storage,ssh_host,
+            tx.execute("INSERT INTO saved_profile(id,revision,name,environment,host,port,db_name,username,storage,ssh_host,
                 ssh_port,ssh_user,native_ref,engine) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)", values)?;
         }
-        if let Some(mongo) = &fields.mongo {
+        if fields.engine() != ProfileEngine::Postgresql {
             tx.execute(
-                "INSERT INTO mongo_profile(profile_id,auth_database,ca_name,ca_sha256,ca_pem)
+                "INSERT INTO direct_profile(profile_id,auth_database,ca_name,ca_sha256,ca_pem)
                 VALUES(?1,?2,?3,?4,?5)
                 ON CONFLICT(profile_id) DO UPDATE SET auth_database=excluded.auth_database,
                 ca_name=excluded.ca_name,ca_sha256=excluded.ca_sha256,ca_pem=excluded.ca_pem",
                 params![
                     id.to_string(),
-                    mongo.auth_database,
+                    fields
+                        .mongo
+                        .as_ref()
+                        .and_then(|m| m.auth_database.as_deref()),
                     ca.map(|s| &s.identity().name),
                     ca.map(|s| &s.identity().sha256),
                     ca.map(SelectedCa::bytes)
@@ -493,28 +524,27 @@ fn load_ca(db: &Connection, (id, revision): (Uuid, u32)) -> Result<Option<Select
     let mut stmt = db.prepare_cached(
         "SELECT revision, m.ca_name, m.ca_sha256,
            CASE WHEN length(m.ca_pem) BETWEEN 1 AND ?2 THEN m.ca_pem END,
-           p.engine,m.profile_id
-         FROM connection_profile p LEFT JOIN mongo_profile m ON p.id=m.profile_id WHERE p.id=?1",
+           p.engine,m.profile_id,m.auth_database IS NOT NULL,length(m.ca_pem)
+         FROM saved_profile p LEFT JOIN direct_profile m ON p.id=m.profile_id WHERE p.id=?1",
     )?;
     let mut rows = stmt.query(params![id.to_string(), MAX_CA_BYTES as i64])?;
     let row = rows.next()?.ok_or(Error::NotFound)?;
     if row.get::<_, u32>(0)? != revision {
         return Err(Error::RevisionConflict);
     }
-    match (
-        row.get::<_, String>(4)?.as_str(),
+    stored_engine(
+        &row.get::<_, String>(4)?,
         row.get::<_, Option<String>>(5)?.is_some(),
-    ) {
-        ("postgresql", false) | ("mongodb", true) => {}
-        _ => return Err(Error::Corrupt),
-    }
+        row.get(6)?,
+    )?;
     match (
         row.get::<_, Option<String>>(1)?,
         row.get::<_, Option<String>>(2)?,
         row.get::<_, Option<Vec<u8>>>(3)?,
+        row.get::<_, Option<i64>>(7)?,
     ) {
-        (None, None, None) => Ok(None),
-        (Some(name), Some(digest), Some(pem)) => {
+        (None, None, None, None) => Ok(None),
+        (Some(name), Some(digest), Some(pem), Some(_)) => {
             let selected = SelectedCa::from_bytes(&name, pem).map_err(|_| Error::Corrupt)?;
             if selected.identity().sha256 != digest {
                 return Err(Error::Corrupt);

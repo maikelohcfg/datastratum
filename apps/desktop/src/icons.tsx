@@ -2,6 +2,7 @@ const paths = {
   database: "M4 6C4 2 20 2 20 6S4 10 4 6ZM4 6v11c0 4 16 4 16 0V6M4 11.5c0 4 16 4 16 0",
   table: "M4 4h16v16H4zM4 9h16M10 9v11",
   collection: "M4 7 12 3 20 7 12 11ZM4 12l8 4 8-4M4 17l8 4 8-4",
+  stack: "M3 7l9-4 9 4-9 4zM3 11l9 4 9-4M3 15l9 4 9-4",
   schema: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
   folder: "M3 6q0-2 2-2h5l2 3h7q2 0 2 2v8q0 2-2 2H5q-2 0-2-2z",
   code: "M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16",

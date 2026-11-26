@@ -89,8 +89,13 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
   const key = currentKey ?? lastConfirmedKey.current ?? context.state;
   const explorerProfiles = { ...profiles, open: (id: string | null) => setSheet({ id }) };
   const mongo = context.state === "connected" && context.target.engine === "MongoDB" ? context.target : null;
+  const keys = context.state === "connected" && keyFamily(context.target.engine) ? context.target : null;
   return <>
-    {mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
+    {keys ? <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
+      <KeyWorkbench key={JSON.stringify([keys.connectionId, keys.connectionRevision, keys.database])}
+        target={keys} adopt={target => accept({ state: "connected", target })} profiles={explorerProfiles}
+        checkCurrent={checkCurrent} />
+    </Suspense> : mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
       <MongoWorkbench key={key} target={mongo} checkCurrent={checkCurrent} profiles={explorerProfiles} />
     </Suspense> : <Workbench key={key} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
       profiles={explorerProfiles} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}

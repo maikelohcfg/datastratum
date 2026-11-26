@@ -34,6 +34,11 @@ use datastratum_core::{
     KeyStringPreview,
 };
 use datastratum_core::{
+    KeyProfileEngine, KeyProfileIdentity, KeyProfileSettings, MongoProfileSettings,
+    ProfileCaIdentity, ProfileCheck, ProfileCheckStatus, ProfileDraft, ProfileEngine,
+    ProfileEnvironment, ProfileFields, ProfileStorage, ProfileSummary, SshSettings,
+};
+use datastratum_core::{
     MONGO_MAX_DOCUMENT_BYTES, MONGO_MAX_FILTER_BYTES, MONGO_MAX_PAGE_BYTES, MONGO_MAX_PAGE_ROWS,
     MongoBrowseResponse, MongoCollectionPage, MongoDesktopData, MongoDesktopError,
     MongoDesktopPage, MongoDocumentPage, MongoDocumentSummary, MongoEditField,
@@ -44,10 +49,6 @@ use datastratum_core::{
 use datastratum_core::{
     MongoAggregateEnd, MongoAggregateResult, MongoAggregateRow, MongoAggregateRun,
     MongoAggregateSpec, MongoAggregateStatus,
-};
-use datastratum_core::{
-    MongoProfileSettings, ProfileCaIdentity, ProfileCheck, ProfileCheckStatus, ProfileDraft,
-    ProfileEngine, ProfileEnvironment, ProfileFields, ProfileStorage, ProfileSummary, SshSettings,
 };
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
@@ -104,6 +105,9 @@ fn main() -> io::Result<()> {
         WorkbenchContext::decl(&config),
         ProfileEnvironment::decl(&config),
         ProfileEngine::decl(&config),
+        KeyProfileEngine::decl(&config),
+        KeyProfileSettings::decl(&config),
+        KeyProfileIdentity::decl(&config),
         ProfileCaIdentity::decl(&config),
         MongoProfileSettings::decl(&config),
         ProfileStorage::decl(&config),

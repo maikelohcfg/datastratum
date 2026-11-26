@@ -112,13 +112,19 @@ export type WorkbenchTarget = { connectionId: string, connectionRevision: number
 /**
  * An environment launch creates a new connection identity on each launch.
  */
-environmentLaunched: boolean, sessionId: string, connectionName: string, environment: string, database: string, schema: string, host: string, port: number, engine: string, transaction: string, };
+environmentLaunched: boolean, keyUsername?: string | null, sessionId: string, connectionName: string, environment: string, database: string, schema: string, host: string, port: number, engine: string, transaction: string, };
 
 export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile_closed", changed: boolean, } | { "state": "connected", target: WorkbenchTarget, };
 
 export type ProfileEnvironment = "development" | "staging" | "production";
 
-export type ProfileEngine = "postgresql" | "mongodb";
+export type ProfileEngine = "postgresql" | "mongodb" | "redis" | "valkey";
+
+export type KeyProfileEngine = "redis" | "valkey";
+
+export type KeyProfileSettings = { engine: KeyProfileEngine, ca: ProfileCaIdentity | null, };
+
+export type KeyProfileIdentity = { engine: KeyProfileEngine, version: string | null, };
 
 export type ProfileCaIdentity = { name: string, sha256: string, };
 
@@ -132,7 +138,7 @@ export type ProfileFields = { name: string, environment: ProfileEnvironment, hos
 /**
  * Absent in earlier PostgreSQL profiles and clients.
  */
-mongo?: MongoProfileSettings | null, };
+mongo?: MongoProfileSettings | null, key?: KeyProfileSettings | null, };
 
 export type ProfileSummary = { id: string, revision: number, fields: ProfileFields, credentialAttached: boolean, };
 
@@ -140,7 +146,7 @@ export type ProfileDraft = { draftId: string, profileId: string | null, revision
 
 export type ProfileCheckStatus = "ok" | "unavailable" | "needs_host_key" | "changed_host_key" | "tls_error" | "auth_error" | "error";
 
-export type ProfileCheck = { status: ProfileCheckStatus, message: string, sqlstate: string | null, serverCode?: number | null, presentedFingerprint: string | null, pinnedFingerprint: string | null, };
+export type ProfileCheck = { status: ProfileCheckStatus, message: string, sqlstate: string | null, serverCode?: number | null, keyIdentity?: KeyProfileIdentity | null, presentedFingerprint: string | null, pinnedFingerprint: string | null, };
 
 export type OperationState = "queued" | "running" | "streaming" | "cancelling" | "completed" | "failed" | "cancelled" | "outcome_unknown";
 

@@ -1,6 +1,6 @@
 # Redis and Valkey key browser
 
-The desktop opens standalone Redis and Valkey endpoints in logical database 0 using the explicit native launcher. The configured user authenticates over verified TLS. The workbench displays the observed engine version when the role can read `INFO server`. When `INFO` is denied, the engine label identifies the configured family. [Desktop instructions](../../apps/desktop/README.md#browse-redis-and-valkey-keys) · [Approved key browser](../design/redis-key-browser-v1/review.md)
+The explicit native launcher opens standalone Redis and Valkey endpoints in logical database 0. The desktop also supports a [saved profile with a selected logical database](redis-valkey-profiles.md). The configured user authenticates over verified TLS. The workbench displays the observed engine version when the role can read `INFO server`. When `INFO` is denied, the engine label identifies the configured family. [Desktop instructions](../../apps/desktop/README.md#browse-redis-and-valkey-keys) · [Approved key browser](../design/redis-key-browser-v1/review.md)
 
 ## What one scan and inspection do
 

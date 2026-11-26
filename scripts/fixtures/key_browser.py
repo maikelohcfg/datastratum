@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -32,6 +33,25 @@ class ReplyError(Exception):
     pass
 
 
+def native_test(target="fixture"):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "--offline", "-p", "datastratum-keyvalue",
+         "--test", target, "--no-run", "--message-format=json"],
+        cwd=REPO,
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    binaries = [
+        artifact["executable"]
+        for line in result.stdout.splitlines()
+        if (artifact := json.loads(line)).get("executable")
+        and artifact["target"]["name"] == target
+    ]
+    if len(binaries) != 1:
+        raise RuntimeError("The native key fixture test binary could not be identified")
+    return binaries[0]
+
+
 def command(sock, reader, *args):
     args = [v if isinstance(v, bytes) else str(v).encode() for v in args]
     sock.sendall(
@@ -53,6 +73,8 @@ def command(sock, reader, *args):
         if kind == b":":
             return int(data)
         n = int(data)
+        if n == -1 and kind in (b"$", b"*"):
+            return None
         if n < 0 or n > 4_194_304:
             raise ValueError("Unexpected fixture RESP length")
         if kind == b"*":

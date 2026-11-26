@@ -4,6 +4,8 @@ import { Icon, type IconName } from "./icons";
 import { byteCount, escapedKey, KeyInspector, KeyName, KeyState } from "./key-inspector";
 import { useKeyRead, type KeyRead } from "./key-read";
 import { keyFamily, type Target } from "./native";
+import { connectedKeyIdentity } from "./key-profile";
+import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import "./key-workbench.css";
 
 const stops = {
@@ -32,17 +34,22 @@ function listState(read: KeyRead) {
       ? "The server returned a continuation. Scan next to continue this iteration." : "The server returned cursor 0 for this batch. The iteration is complete.", warning: stopped };
 }
 
-export default function KeyWorkbench({ target, adopt }: { target: Target; adopt: (next: Target) => void }) {
+export default function KeyWorkbench({ target, adopt, profiles, checkCurrent }: {
+  target: Target; adopt: (next: Target) => void; profiles?: ExplorerProfiles; checkCurrent?: () => void;
+}) {
   const read = useKeyRead(target, adopt), { owner, ended, scan, detail } = read;
   const [side, setSide] = useState(() => !matchMedia("(max-width: 980px)").matches), [commands, setCommands] = useState(false);
   const [serverExpanded, setServerExpanded] = useState(true), [dbExpanded, setDbExpanded] = useState(true);
   const [focused, setFocused] = useState(0), [showDetail, setShowDetail] = useState(false);
   const options = useRef<HTMLDivElement>(null), region = useRef<HTMLElement>(null), masterFocus = useRef(false), detailFocus = useRef(false);
   const againFocus = useRef(false), afterReopen = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   const state = listState(read), page = scan.page;
   const labels = useMemo(() => page?.keys.map(escapedKey) ?? [], [page]);
   const ready = !ended && scan.phase === "ready", advance = !!page && page.end === "more" && !ended;
   const restart = !ready && !ended && scan.phase !== "loading", inspectable = !ended && !!detail && !detail.reading;
+  useLayoutEffect(() => { if (!target.environmentLaunched) heading.current?.focus({ preventScroll: true }); }, [target.sessionId, target.environmentLaunched]);
+  useEffect(() => { if (ended && !owner.environmentLaunched) checkCurrent?.(); }, [ended, owner.environmentLaunched, checkCurrent]);
   function focusRow(index: number) {
     const row = options.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[index];
     (row ?? document.querySelector<HTMLElement>("#kb-next:enabled, #kb-restart:enabled, #kb-reopen:enabled"))?.focus();
@@ -96,6 +103,8 @@ export default function KeyWorkbench({ target, adopt }: { target: Target; adopt:
     ...(ready || advance ? [{ label: ready ? "Start scan" : "Scan next", run: () => askScan(advance) }] : []),
     ...(restart ? [{ label: "Restart scan", run: () => askScan(false) }] : []),
     ...(inspectable && detail ? [{ label: "Inspect again", run: () => inspect(detail.index, true) }] : []),
+    ...(profiles?.available ? [{ label: "New connection", run: () => profiles.open(null) },
+      { label: "Open connection profile", run: () => profiles.open(owner.connectionId) }] : []),
   ];
   const environment = owner.environment.charAt(0).toUpperCase() + owner.environment.slice(1);
   const announcement = detail?.reading ? "Inspecting key." : detail?.evidence ? "Key inspected. Type and expiry are available." : [state.status, state.count].join(". ");
@@ -107,19 +116,22 @@ export default function KeyWorkbench({ target, adopt }: { target: Target; adopt:
       <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command" onClick={() => setCommands(true)}>
         <Icon name="search"/><span>Find a command</span><kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd></button>
         <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-pressed={side} aria-controls="kb-side" onClick={() => setSide(v => !v)}><Icon name="side"/></button></div></div></header>
-    <aside id="kb-side" className="side-panel" hidden={!side} aria-label="Workspace navigation"><SideHeading name="Explorer"/><h2 className="side-section">Connections</h2>
+    <aside id="kb-side" className="side-panel" hidden={!side} aria-label="Workspace navigation"><SideHeading name="Explorer">
+      {profiles && <div className="side-actions"><NewConnection profiles={profiles}/></div>}</SideHeading><h2 className="side-section">Connections</h2>
       <ul className="catalog-tree"><li className="tree-connection"><button className="tree-line connection-line" aria-expanded={serverExpanded} onClick={() => setServerExpanded(v => !v)}>
         <Icon name="chevron" className="branch-arrow"/><span className="server-icon"><Icon name="collection"/></span>
         <span className="server-name"><strong title={owner.connectionName}>{owner.connectionName}</strong><small>{keyFamily(owner.engine)}</small></span>{!ended && <span className="connection-dot" title="Connected"/>}</button>
         <ul className="branch-children" hidden={!serverExpanded}><li><button className="tree-line" aria-expanded={dbExpanded} onClick={() => setDbExpanded(v => !v)}>
           <Icon name="chevron" className="branch-arrow"/><Icon name="database"/><span className="tree-label">Database {owner.database}</span></button>
-          <ul className="branch-children" hidden={!dbExpanded}><li><button className="tree-item" aria-current="true" onClick={back}><Icon name="key"/><span>Keys</span></button></li></ul></li></ul></li></ul></aside>
+          <ul className="branch-children" hidden={!dbExpanded}><li><button className="tree-item" aria-current="true" onClick={back}><Icon name="key"/><span>Keys</span></button></li></ul></li></ul></li></ul>
+      {profiles && <SavedProfiles profiles={profiles} activeId={owner.connectionId}/>}</aside>
     <main className="workspace-main"><div className="editor-tabs" role="tablist" aria-label="Open documents"><button className="editor-tab" id="key-tab" role="tab" aria-selected="true" aria-controls="kb-work" onClick={back}><Icon name="key"/>Keys</button></div>
       <div className="target-bar" aria-label="Key browser target"><span className="target-tag">{!ended && <span className="connection-dot"/>}{environment}</span>
         <strong className="target-connection" title={owner.connectionName}>{owner.connectionName}</strong><Icon name="database"/><span className="kb-db">DB {owner.database}</span>
         <span className="kb-engine">{owner.engine}</span></div>
       <section id="kb-work" role="tabpanel" aria-labelledby="key-tab"><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
-        <div><h1>Key browser</h1><p>Cursor scan <span>·</span> <code>COUNT 50</code> hint</p></div></div><span className="kb-read-only"><Icon name="shield"/>Read only</span></header>
+        <div><h1 id="key-workbench-title" ref={heading} tabIndex={-1}>Key browser</h1><p>Cursor scan <span>·</span> <code>COUNT 50</code> hint</p></div></div><div className="kb-heading-actions">
+          <span className="kb-read-only"><Icon name="shield"/>Read only</span>{profiles?.available && <button className="kb-button" onClick={() => profiles.open(owner.connectionId)}>Connection profile</button>}</div></header>
         <div className="kb-body" data-view={showDetail && !ended && !!detail ? "detail" : "keys"}><section className="kb-master" aria-labelledby="master-title">
           <header className="kb-pane-heading"><div><h2 id="master-title">Returned keys</h2><p id="batch-label">{state.description}</p></div>
             <button id="kb-restart" className="kb-button" disabled={!restart} onClick={() => askScan(false)}><Icon name="refresh"/>Restart scan</button></header>
@@ -128,7 +140,10 @@ export default function KeyWorkbench({ target, adopt }: { target: Target; adopt:
             {page && labels.map((label, index) => <button role="option" className="kb-row" key={index} tabIndex={focused === index ? 0 : -1} aria-selected={detail?.index === index}
               aria-label={label + ", " + byteCount(page.keys[index].length)} onFocus={() => setFocused(index)} onClick={() => inspect(index)}>
               <span><Icon name="key"/><code><KeyName label={label} empty={!page.keys[index].length}/></code></span><small>{page.keys[index].length}</small></button>)}</div>
-            {state.title && <KeyState title={state.title} body={state.body} icon={state.icon} warning={state.warning}>{ended && <>
+            {state.title && <KeyState title={state.title} body={state.body} icon={state.icon} warning={state.warning}>{ready && !owner.environmentLaunched &&
+              <dl className="kb-profile-facts"><dt>Server identity</dt><dd id="key-server-identity">{connectedKeyIdentity(owner.engine).text}</dd>
+                <dt>ACL user</dt><dd id="key-acl-user"><bdi>{owner.keyUsername ?? "Unavailable"}</bdi></dd>
+                <dt>Profile revision</dt><dd id="key-profile-revision">{owner.connectionRevision}</dd></dl>}{ended && <>
               <button className="kb-button" id="kb-reopen" disabled={read.opening} onClick={() => { afterReopen.current = true; void read.reopen(); }}>{read.opening ? "Opening session…" : "Open new session"}</button>
               {read.openError && <p role="status">{read.openError}</p>}</>}</KeyState>}</div>
           <footer className="kb-page"><div><strong><Icon name={state.icon}/><span id="cursor-label">{state.status}</span></strong><span id="page-count">{state.count}</span></div>

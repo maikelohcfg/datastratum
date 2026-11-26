@@ -64,10 +64,9 @@ async fn shell_ready(
     let object = first_object.as_deref().unwrap_or_default();
     let ready = if !mode.connected_smoke {
         true
-    } else if let Some(keys) = &workbench.keys {
-        keys.confirms_page(session, object).await
     } else {
-        mongo.confirms_rendered_object(session, object).await
+        workbench.keys.confirms_page(session, object).await
+            || mongo.confirms_rendered_object(session, object).await
             || workbench.confirms_rendered_object(session, object).await
     };
     if ready {
@@ -83,11 +82,16 @@ async fn workbench_context(
     retry: Option<bool>,
 ) -> Result<WorkbenchContext, serde_json::Value> {
     let _route = mongo.route.lock().await;
-    if let Some(keys) = &workbench.keys {
-        return keys
-            .context(retry.unwrap_or(false))
-            .await
-            .map_err(|message| serde_json::json!({"engine":keys.engine_name(),"message":message}));
+    if let Some(context) = workbench
+        .keys
+        .context(retry.unwrap_or(false))
+        .await
+        .map_err(|message| match workbench.keys.launch_engine() {
+            Some(engine) => serde_json::json!({"engine":engine,"message":message}),
+            None => serde_json::Value::String(message),
+        })?
+    {
+        return Ok(context);
     }
     if let Some(context) = mongo
         .context(retry.unwrap_or(false))
@@ -223,9 +227,9 @@ fn main() {
                 LauncherEngine::Postgres => (Workbench::new(target), None),
                 LauncherEngine::Keys(engine) => {
                     let mut workbench = Workbench::new(None);
-                    workbench.keys = target.map(|(mode, directory)| {
-                        key_browser::KeyBrowser::new(engine, mode, directory)
-                    });
+                    if let Some((mode, directory)) = target {
+                        workbench.keys = key_browser::KeyBrowser::new(engine, mode, directory);
+                    }
                     (workbench, None)
                 }
             };
@@ -346,9 +350,8 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 tauri::async_runtime::block_on(async {
                     let state = app.state::<Workbench>();
-                    if let Some(keys) = &state.keys
-                        && keys.shutdown().await.is_err()
-                    {
+                    let keys = &state.keys;
+                    if keys.shutdown().await.is_err() {
                         // Keep the observed outcome and lease for a second
                         // attempt if another process briefly owns SQLite.
                         tokio::time::sleep(std::time::Duration::from_millis(250)).await;

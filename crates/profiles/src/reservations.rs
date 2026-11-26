@@ -65,7 +65,7 @@ impl ProfileStore {
         let reference = format!("native:{}", Uuid::new_v4());
         let inserted = tx.execute(
             "INSERT INTO reserved_native(reference) SELECT ?1
-            WHERE NOT EXISTS(SELECT 1 FROM connection_profile WHERE native_ref=?1 UNION ALL
+            WHERE NOT EXISTS(SELECT 1 FROM saved_profile WHERE native_ref=?1 UNION ALL
                              SELECT 1 FROM retired_native WHERE reference=?1)",
             [&reference],
         )?;

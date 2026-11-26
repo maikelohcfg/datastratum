@@ -1,4 +1,4 @@
-use datastratum_core::{ProfileEnvironment, ProfileFields, ProfileStorage};
+use datastratum_core::{KeyProfileEngine, ProfileEnvironment, ProfileFields, ProfileStorage};
 use datastratum_credentials::{CredentialVault, SecretValue};
 use tokio::sync::oneshot;
 
@@ -74,11 +74,27 @@ impl Prompt {
                 )
             },
         );
-        let target = if let Some(mongo) = &fields.mongo {
-            let trust = mongo.ca.as_ref().map_or_else(
-                || "Default trusted roots".into(),
+        let trust = |default: &str| {
+            fields.ca().map_or_else(
+                || default.to_owned(),
                 |ca| format!("{}\nSHA-256    {}", literal(&ca.name), literal(&ca.sha256)),
-            );
+            )
+        };
+        let target = if let Some(key) = &fields.key {
+            let engine = match key.engine {
+                KeyProfileEngine::Redis => "Redis",
+                KeyProfileEngine::Valkey => "Valkey",
+            };
+            format!(
+                "{engine} · {} · {environment}\nACL user    {}\nHost and port    {}\nLogical database    DB {}\nRoute    {route}\nTLS trust    {}",
+                literal(&fields.name),
+                literal(&fields.username),
+                endpoint(&fields.host, fields.port),
+                literal(&fields.database),
+                trust("Mozilla public certificate authorities"),
+            )
+        } else if fields.mongo.is_some() {
+            let trust = trust("Default trusted roots");
             format!(
                 "MongoDB · {} · {environment}\nDatabase user    {}\nDatabase    {}\nAuthentication database    {}\nHost and port    {}\nRoute    {route}\nCertificate authority    {trust}",
                 literal(&fields.name),
@@ -163,4 +179,56 @@ pub async fn request(
     result
         .await
         .map_err(|_| "Native credential entry closed before returning a result.".to_owned())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datastratum_core::{KeyProfileSettings, ProfileCaIdentity};
+
+    #[test]
+    fn key_prompt_names_the_configured_family_db_endpoint_acl_user_and_exact_trust() {
+        let context = EntryContext {
+            saved: false,
+            replacing: false,
+            native_available: false,
+        };
+        let mut f = ProfileFields {
+            name: "Cache".into(),
+            environment: ProfileEnvironment::Production,
+            host: "::1".into(),
+            port: 6381,
+            database: "3".into(),
+            username: "acl-reader".into(),
+            storage: ProfileStorage::Session,
+            ssh: None,
+            mongo: None,
+            key: Some(KeyProfileSettings {
+                engine: KeyProfileEngine::Redis,
+                ca: None,
+            }),
+        };
+        let public = Prompt::new(&f, context).target;
+        for line in [
+            "Redis · Cache · Production",
+            "ACL user    acl-reader",
+            "Host and port    [::1]:6381",
+            "Logical database    DB 3",
+            "Route    Direct · verified TLS",
+            "TLS trust    Mozilla public certificate authorities",
+        ] {
+            assert!(public.lines().any(|s| s == line));
+        }
+        let digest = "ab".repeat(32);
+        f.key = Some(KeyProfileSettings {
+            engine: KeyProfileEngine::Valkey,
+            ca: Some(ProfileCaIdentity {
+                name: "private.pem".into(),
+                sha256: digest.clone(),
+            }),
+        });
+        let private = Prompt::new(&f, context).target;
+        assert!(private.starts_with("Valkey · Cache · Production\n"));
+        assert!(private.ends_with(&format!("TLS trust    private.pem\nSHA-256    {digest}")));
+    }
 }

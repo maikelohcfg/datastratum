@@ -24,6 +24,7 @@ fn settings() -> ProfileFields {
         storage: ProfileStorage::Native,
         ssh: None,
         mongo: Some(MongoProfileSettings::default()),
+        key: None,
     }
 }
 
@@ -164,7 +165,7 @@ fn material_rejects_corrupted_persisted_pem_even_with_a_valid_metadata_digest() 
     Connection::open(&path)
         .unwrap()
         .execute(
-            "UPDATE mongo_profile SET ca_pem=?1",
+            "UPDATE direct_profile SET ca_pem=?1",
             [[PEM, b"\n"].concat()],
         )
         .unwrap();
@@ -179,14 +180,14 @@ fn material_rejects_corrupted_persisted_pem_even_with_a_valid_metadata_digest() 
     assert_eq!(store.get(p.id).unwrap().revision, p.revision);
     // A damaged identity tuple must never silently downgrade a private CA to default roots.
     let damaged = Connection::open(&path).unwrap();
-    damaged.execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE mongo_profile SET ca_name=NULL,ca_sha256=NULL;").unwrap();
+    damaged.execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE direct_profile SET ca_name=NULL,ca_sha256=NULL;").unwrap();
     assert!(matches!(store.get(p.id), Err(Error::Corrupt)));
     assert!(matches!(store.list(None, 1), Err(Error::Corrupt)));
     // Partial local state cannot make a Mongo credential visible to PostgreSQL.
     Connection::open(&path)
         .unwrap()
         .execute(
-            "DELETE FROM mongo_profile WHERE profile_id=?1",
+            "DELETE FROM direct_profile WHERE profile_id=?1",
             [p.id.to_string()],
         )
         .unwrap();
@@ -216,7 +217,7 @@ fn failed_trust_update_rolls_back_credential_adoption_and_can_retry_the_reservat
     f.mongo.as_mut().unwrap().ca = Some(new.identity().clone());
     let reservation = store.reserve_native().unwrap();
     let database = Connection::open(&path).unwrap();
-    database.execute_batch("CREATE TRIGGER fail_ca BEFORE INSERT ON mongo_profile BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+    database.execute_batch("CREATE TRIGGER fail_ca BEFORE INSERT ON direct_profile BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     assert_eq!(
         store
             .save_reserved_with_ca(Some(owner), f.clone(), &reservation, Some(&new))
@@ -307,8 +308,8 @@ fn v2_upgrade_keeps_postgres_and_a_live_reserved_reference() {
     let v2_reader = Connection::open(&path).unwrap();
     v2_reader
         .execute_batch(
-            "DROP TABLE mongo_profile; ALTER TABLE connection_profile DROP COLUMN engine;
-        ALTER TABLE connection_profile RENAME TO profile; PRAGMA user_version=2;",
+            "DROP TRIGGER immutable_profile_engine; DROP TABLE direct_profile; ALTER TABLE saved_profile DROP COLUMN engine;
+        ALTER TABLE saved_profile RENAME TO profile; PRAGMA user_version=2;",
         )
         .unwrap();
     let mut old_query = v2_reader

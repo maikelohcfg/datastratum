@@ -43,6 +43,7 @@ fn fields(port: u16) -> ProfileFields {
         username: "reader".into(),
         storage: ProfileStorage::Session,
         ssh: None,
+        key: None,
         mongo: Some(Default::default()),
     }
 }

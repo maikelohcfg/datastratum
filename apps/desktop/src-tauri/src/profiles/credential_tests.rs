@@ -24,6 +24,7 @@ fn fields(storage: ProfileStorage) -> ProfileFields {
         storage,
         ssh: None,
         mongo: None,
+        key: None,
     }
 }
 
@@ -40,6 +41,91 @@ fn choice(storage: ProfileStorage, bytes: &[u8]) -> Option<EntryChoice> {
 
 fn fixture_secret() -> [u8; 16] {
     *Uuid::new_v4().as_bytes()
+}
+
+#[test]
+fn key_drafts_hold_trust_and_credentials_only_for_the_approved_engine_database_and_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut registry = registry(dir.path(), None);
+    let selected = SelectedCa::from_bytes("private.pem", TEST_CA.to_vec()).unwrap();
+    for (engine, other) in [
+        (ProfileEngine::Redis, ProfileEngine::Valkey),
+        (ProfileEngine::Valkey, ProfileEngine::Redis),
+    ] {
+        let new = registry.open_engine(None, Some(engine)).unwrap();
+        let draft = id(&new.draft_id).unwrap();
+        assert_eq!((new.fields.port, new.fields.database.as_str()), (6379, "0"));
+        assert!(registry.can_select_ca(draft, &new.fields).is_ok());
+        let mut f = ProfileFields {
+            key: new.fields.key,
+            port: 6379,
+            database: "3".into(),
+            ..fields(ProfileStorage::Session)
+        };
+        let another = id(&registry.open_engine(None, Some(engine)).unwrap().draft_id).unwrap();
+        let other_engine = registry.open_engine(None, Some(other)).unwrap();
+        assert!(registry.can_select_ca(draft, &other_engine.fields).is_err());
+        f.mongo = Some(Default::default());
+        assert!(registry.view(draft, f.clone()).is_err());
+        assert!(registry.can_select_ca(draft, &f).is_err());
+        assert!(registry.credential_target(draft, &f).is_err());
+        f.mongo = None;
+        let mut selected_fields = registry
+            .select_ca(draft, f.clone(), selected.clone())
+            .unwrap()
+            .fields;
+        assert!(registry.save(another, selected_fields.clone()).is_err());
+        assert!(registry.material(another, &selected_fields, false).is_err());
+        assert!(
+            registry
+                .credential_target(another, &selected_fields)
+                .is_err()
+        );
+        let secret = fixture_secret();
+        let staged = registry
+            .accept_entry(
+                draft,
+                selected_fields.clone(),
+                choice(ProfileStorage::Session, &secret),
+            )
+            .unwrap();
+        assert!(staged.credential_pending);
+        let mut changed = selected_fields.clone();
+        changed.database = "0".into();
+        let material = registry.material(draft, &changed, false).unwrap().0;
+        assert!(material.secret.is_none());
+        assert_eq!(material.ca.as_deref(), Some(TEST_CA));
+        assert!(
+            registry
+                .material(draft, &f, false)
+                .unwrap()
+                .0
+                .secret
+                .is_none()
+        );
+        selected_fields.name = "A different display name".into();
+        selected_fields.environment = ProfileEnvironment::Production;
+        let saved = registry.save(draft, selected_fields.clone()).unwrap();
+        let profile = id(&saved.profile_id.unwrap()).unwrap();
+        let owner = (profile, saved.revision);
+        let material = registry.saved_material(owner).unwrap();
+        assert_eq!(material.fields.engine(), engine);
+        assert_eq!(material.fields.database, "3");
+        assert_eq!(material.ca.as_deref(), Some(TEST_CA));
+        assert!(material.secret.unwrap().expose() == secret);
+        assert!(registry.open_engine(Some(profile), Some(other)).is_err());
+        let old = id(&registry.open_engine(Some(profile), None).unwrap().draft_id).unwrap();
+        let mut changed = selected_fields.clone();
+        changed.database = "4".into();
+        let mut external = ProfileStore::open(&dir.path().join("profiles.sqlite")).unwrap();
+        external.save(Some(owner), changed, None).unwrap();
+        assert!(registry.credential_target(old, &selected_fields).is_err());
+        assert!(registry.can_select_ca(old, &selected_fields).is_err());
+        assert!(registry.material(old, &selected_fields, false).is_err());
+        assert!(registry.material(old, &selected_fields, true).is_err());
+        assert!(registry.save(old, selected_fields).is_err());
+        assert!(registry.saved_material(owner).is_err());
+    }
 }
 
 #[test]
@@ -96,16 +182,16 @@ fn mongo_drafts_bind_ca_capabilities_credential_targets_and_revisions() {
     other_source.mongo.as_mut().unwrap().auth_database = Some("admin".into());
     let (m, _) = registry.material(draft, &other_source, false).unwrap();
     assert!(m.secret.is_none());
-    assert_eq!(m.mongo_ca.as_deref(), Some(TEST_CA));
+    assert_eq!(m.ca.as_deref(), Some(TEST_CA));
     let (m, _) = registry.material(draft, &f, false).unwrap();
-    assert!(m.secret.is_none() && m.mongo_ca.is_none());
+    assert!(m.secret.is_none() && m.ca.is_none());
     let mut same_source = chosen.clone();
     same_source.mongo.as_mut().unwrap().auth_database = Some(chosen.database.clone());
     let saved = registry.save(draft, same_source.clone()).unwrap();
     let profile = id(saved.profile_id.as_deref().unwrap()).unwrap();
     let owner = (profile, saved.revision);
     let material = registry.saved_material(owner).unwrap();
-    assert_eq!(material.mongo_ca.as_deref(), Some(TEST_CA));
+    assert_eq!(material.ca.as_deref(), Some(TEST_CA));
     assert!(material.secret.unwrap().expose() == secret);
     assert!(
         registry
