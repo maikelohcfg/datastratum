@@ -39,6 +39,14 @@ export function installSqlFixture() {
     if (!result.length || /\S/.test(source.slice(start, result[0].from)) || /\S/.test(source.slice(result.at(-1).to, end))) throw "Select complete PostgreSQL statements, including all their clauses.";
     return result;
   }
+  function descriptions(args) {
+    return ranges(args).map(range => {
+      const exact = args.source.slice(range.from, range.to).trim();
+      const example = window.sqlBindingCases?.find(entry => entry.text === exact || entry.text === exact + ";");
+      return { range, keys: example?.keys ?? [], occurrences: (example?.occurrences ?? []).map(o =>
+        ({ ...o, from: range.from + o.from, to: range.from + o.to })) };
+    });
+  }
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = { async invoke(command, args) {
     if (command === "export_list") return [];
@@ -63,13 +71,19 @@ export function installSqlFixture() {
       sessions.set(editorId, snapshot); return structuredClone(snapshot);
     }
     if (command === "editor_preview") return ranges(args);
+    if (command === "editor_describe_estimate") {
+      const items = descriptions(args);
+      if (args.scope === "all" || items.length !== 1 || !/^(SELECT|WITH|VALUES|INSERT|UPDATE|DELETE|MERGE)\b/i.test(
+        args.source.slice(items[0].range.from, items[0].range.to).trim()))
+        throw "Choose one complete PostgreSQL statement to estimate.";
+      if (window.holdEstimateDescription) {
+        window.holdEstimateDescription = false;
+        await new Promise(resolve => { window.releaseEstimateDescription = resolve; });
+      }
+      return items[0];
+    }
     if (command === "editor_describe_parameters") {
-      const described = ranges(args).map(range => {
-        const exact = args.source.slice(range.from, range.to).trim();
-        const example = window.sqlBindingCases?.find(entry => entry.text === exact || entry.text === exact + ";");
-        return { range, keys: example?.keys ?? [], occurrences: (example?.occurrences ?? []).map(o =>
-          ({ ...o, from: range.from + o.from, to: range.from + o.to })) };
-      });
+      const described = descriptions(args);
       if (args.scope === window.holdParameterScope) {
         window.holdParameterScope = null;
         await new Promise(resolve => { window.releaseParameterDescription = resolve; });
@@ -92,6 +106,11 @@ export function installSqlFixture() {
     }
     const snap = sessions.get(args.editorId);
     if (!snap || args.sessionId !== target.sessionId) throw "Wrong editor identity";
+    if (["editor_estimate", "editor_estimate_status", "editor_cancel_estimate"].includes(command)) {
+      if (window.estimateBridge) return window.estimateBridge(command, args, snap, descriptions);
+      if (command === "editor_estimate_status") return null;
+      throw "The test did not configure an estimate.";
+    }
     if (command === "editor_peek") return structuredClone(snap);
     if (command === "editor_close") {
       const mode = window.closeMode;
@@ -317,14 +336,14 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   assert.equal((await starts()).at(-1).source, "select 'x'\n'y';");
   await page.evaluate(() => { window.rejectFormat = false; });
 
-  await button("Transaction · Idle ⌄").click();
+  await button("Transaction · Idle").click();
   await button("Begin transaction").click();
-  await button("Transaction · Active ⌄").waitFor();
+  await button("Transaction · Active").waitFor();
   await newDoc.click();
   await editor(2).waitFor();
-  await button("Transaction · Idle ⌄").waitFor();
+  await button("Transaction · Idle").waitFor();
   await tab("query-1.sql").click();
-  await button("Transaction · Active ⌄").waitFor();
+  await button("Transaction · Active").waitFor();
   await setText(1, sql);
   await page.evaluate(() => { window.nextSqlState = "fail"; });
   await runAll();
@@ -336,13 +355,13 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   assert.equal(await button("Run all").isDisabled(), false);
   await setText(1, "ROLLBACK TO SAVEPOINT previous_work;");
   await runAll();
-  await button("Transaction · Active ⌄").waitFor();
+  await button("Transaction · Active").waitFor();
   assert.equal((await starts()).at(-1).source, "ROLLBACK TO SAVEPOINT previous_work;");
   await setText(1, sql);
   await page.evaluate(() => { window.nextSqlState = "fail"; });
   await runAll();
   await button("Roll back").click();
-  await button("Transaction · Idle ⌄").waitFor();
+  await button("Transaction · Idle").waitFor();
   assert.equal((await starts()).at(-1).source, "ROLLBACK");
 
   for (const finished of [false, true]) {

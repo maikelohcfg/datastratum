@@ -1,0 +1,555 @@
+.sql-plan {
+  container: sql-plan / inline-size;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.sql-plan-head,
+.sql-plan-tree-actions,
+.sql-plan-tree-actions > span,
+.sql-plan-node-title,
+.sql-plan-details-top,
+.sql-plan-foot {
+  display: flex;
+  align-items: center;
+}
+.sql-plan-head {
+  flex: none;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.sql-plan-head > div {
+  min-width: 0;
+}
+.sql-plan-head h2 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.2;
+  letter-spacing: -0.4px;
+  font-weight: 650;
+}
+.sql-plan-head p {
+  margin: 3px 0 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sql-plan-source {
+  flex: none;
+}
+.sql-plan-body {
+  --plan-indent: 13px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(215px, 28cqi, 303px);
+  flex: 1;
+  min-height: 0;
+}
+.sql-plan-tree-side,
+.sql-plan-details {
+  min-width: 0;
+  min-height: 0;
+}
+.sql-plan-tree-side {
+  display: flex;
+  flex-direction: column;
+}
+.sql-plan-tree-actions {
+  flex: none;
+  min-height: 33px;
+  justify-content: space-between;
+  gap: 7px;
+  padding: 0 15px;
+}
+.sql-plan-tree-actions > span {
+  gap: 6px;
+  font-size: 12px;
+}
+.sql-plan-tree-actions > span .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--emphasis);
+}
+.sql-plan-tree-actions small {
+  padding-left: 3px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.sql-plan-quiet,
+.sql-plan-mobile-details {
+  padding: 4px 5px;
+  border-radius: 3px;
+  color: var(--emphasis);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sql-plan-quiet:enabled:hover,
+.sql-plan-mobile-details:enabled:hover {
+  background: #eaf1ff;
+}
+.sql-plan-quiet:disabled {
+  color: var(--muted);
+}
+.sql-plan-tree-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.sql-plan-grid-head,
+.sql-plan-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px 68px 66px;
+  align-items: center;
+}
+.sql-plan-grid-head {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  min-height: 26px;
+  border-block: 1px solid var(--line);
+  background: #f2f5fa;
+  color: #52627b;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.sql-plan-grid-head > span,
+.sql-plan-metric {
+  min-width: 0;
+  padding: 0 9px 0 2px;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sql-plan-grid-head > :first-child {
+  padding-left: 16px;
+  text-align: left;
+}
+.sql-plan-row {
+  min-height: 41px;
+  border-bottom: 1px solid #e5ebf4;
+  color: var(--ink);
+  cursor: default;
+  scroll-margin-top: 26px;
+}
+.sql-plan-row:hover {
+  background: #f6f8fd;
+}
+.sql-plan-row[aria-selected="true"] {
+  background: #eaf1ff;
+  box-shadow: inset 3px 0 var(--rule);
+  color: #1b3d8f;
+}
+.sql-plan-row:focus-visible,
+.sql-plan-details h3:focus-visible {
+  outline: 2px solid var(--rule);
+  outline-offset: -2px;
+}
+.sql-plan-node-title {
+  min-width: 0;
+  gap: 5px;
+  padding-left: 8px;
+}
+.sql-plan-indent,
+.sql-plan-op-icon,
+.sql-plan-twist {
+  flex: none;
+}
+.sql-plan-twist,
+.sql-plan-op-icon,
+.sql-plan-empty-icon {
+  display: grid;
+  place-items: center;
+}
+.sql-plan-twist {
+  width: 18px;
+  height: 27px;
+  border-radius: 3px;
+  color: #486080;
+}
+.sql-plan-twist[data-plan-toggle] {
+  cursor: pointer;
+}
+.sql-plan-twist[data-plan-toggle]:hover {
+  background: #cfddf6;
+}
+.sql-plan-twist .icon {
+  width: 10px;
+  height: 10px;
+}
+.sql-plan-row[aria-expanded="true"] .sql-plan-twist .icon {
+  transform: rotate(90deg);
+}
+.sql-plan-op-icon {
+  width: 21px;
+  height: 21px;
+  border: 1px solid #d4deec;
+  border-radius: 4px;
+  background: #f4f7fc;
+  color: #4d6589;
+}
+.sql-plan-op-icon .icon {
+  width: 13px;
+  height: 13px;
+}
+.sql-plan-row[aria-selected="true"] .sql-plan-op-icon {
+  border-color: #b6c8ed;
+  background: #e1ebff;
+  color: var(--emphasis);
+}
+.sql-plan-op-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sql-plan-op-name > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sql-plan-op-name strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.sql-plan-op-name small {
+  color: var(--muted);
+  font: 10.5px/1.5 var(--mono);
+}
+.sql-plan-metric {
+  color: var(--sub);
+  font: 11.5px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.sql-plan-details {
+  padding: 13px 15px;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  background: #f7f9fd;
+  scrollbar-width: thin;
+}
+.sql-plan-details-top {
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.sql-plan-details h3 {
+  margin: 5px 0 2px;
+  overflow-wrap: anywhere;
+  font-size: 17px;
+  line-height: 1.25;
+  letter-spacing: -0.4px;
+}
+.sql-plan-position {
+  margin: 0 0 9px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.sql-plan-details dl {
+  margin: 0;
+}
+.sql-plan-details dl > div {
+  display: grid;
+  grid-template-columns: minmax(78px, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid #e0e7f1;
+}
+.sql-plan-details dt {
+  color: var(--sub);
+  font-size: 11.5px;
+}
+.sql-plan-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+  font: 11.4px/1.35 var(--mono);
+}
+.sql-plan-foot {
+  flex: none;
+  min-height: 29px;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 15px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10.8px;
+}
+.sql-plan-foot .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.sql-plan-mobile-details,
+.sql-plan-back {
+  display: none;
+}
+.sql-plan-notice,
+.sql-plan-earlier-source {
+  color: #694d1d;
+}
+.sql-plan-notice {
+  flex: none;
+  padding: 6px 15px;
+  border-bottom: 1px solid #ddc99f;
+  background: #fbf5e9;
+  font-size: 11.5px;
+}
+.sql-plan-notice button {
+  padding: 0 3px;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
+.sql-plan-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  min-height: 0;
+  gap: 5px;
+  padding: 14px;
+  overflow: auto;
+  text-align: center;
+}
+.sql-plan-empty-icon {
+  flex: none;
+  width: 35px;
+  height: 35px;
+  margin-bottom: 3px;
+  border: 1px solid #c4d3ef;
+  border-radius: 7px;
+  background: #eaf1ff;
+  color: var(--emphasis);
+}
+.sql-plan-empty-icon .icon {
+  width: 19px;
+  height: 19px;
+}
+.sql-plan-empty h3 {
+  margin: 0;
+  color: var(--sub);
+  font-size: 14px;
+}
+.sql-plan-empty p {
+  max-width: 42em;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.sql-plan-empty .sql-button {
+  flex: none;
+  margin-top: 5px;
+}
+.sql-plan-state-code code {
+  color: var(--ink);
+  font: 12px var(--mono);
+}
+.sql-plan-dialog {
+  width: min(570px, 94vw);
+}
+.sql-plan-dialog-context,
+.sql-plan-earlier-source {
+  margin: 5px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.sql-plan-dialog-context {
+  color: var(--muted);
+}
+.sql-plan-dialog pre {
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: 12px/1.6 var(--mono);
+}
+.sql-plan-sr-only {
+  position: absolute;
+  height: 1px;
+  width: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@container sql-plan (max-width: 830px) {
+  .sql-plan-body {
+    grid-template-columns: minmax(0, 1fr) 215px;
+  }
+  .sql-plan-grid-head,
+  .sql-plan-row {
+    grid-template-columns: minmax(0, 1fr) 65px 60px 52px;
+  }
+}
+@container sql-plan (max-width: 740px) {
+  .sql-plan-body {
+    display: flex;
+    flex-direction: column;
+  }
+  .sql-plan-tree-side,
+  .sql-plan-body[data-details="true"] .sql-plan-details {
+    flex: 1;
+  }
+  .sql-plan-mobile-details {
+    display: flex;
+    flex: none;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 11px;
+    border-top: 1px solid var(--line);
+  }
+  .sql-plan-mobile-details .icon {
+    height: 11px;
+    width: 11px;
+  }
+  .sql-plan-details,
+  .sql-plan-body[data-details="true"] .sql-plan-tree-side {
+    display: none;
+  }
+  .sql-plan-body[data-details="true"] .sql-plan-details {
+    display: block;
+    border-left: 0;
+  }
+  .sql-plan-back {
+    display: inline-block;
+  }
+}
+@container sql-plan (max-width: 470px) {
+  .sql-plan-body {
+    --plan-indent: 7px;
+  }
+  .sql-plan-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 8px;
+    padding: 7px 8px;
+  }
+  .sql-plan-head > div {
+    display: contents;
+  }
+  .sql-plan-head h2 {
+    font-size: 14px;
+  }
+  .sql-plan-head p {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin: 0;
+    font-size: 10.5px;
+  }
+  .sql-plan-source {
+    grid-column: 2;
+    grid-row: 1;
+    height: 25px;
+    padding: 0 5px;
+    font-size: 10.5px;
+  }
+  .sql-plan-source .icon {
+    display: none;
+  }
+  .sql-plan-tree-actions {
+    min-height: 27px;
+    padding: 0 7px;
+  }
+  .sql-plan-grid-head,
+  .sql-plan-row {
+    grid-template-columns: minmax(0, 1fr) 63px 59px;
+  }
+  .sql-plan-grid-head {
+    font-size: 10px;
+  }
+  .sql-plan-row {
+    min-height: 35px;
+  }
+  .sql-plan-width {
+    display: none;
+  }
+  .sql-plan-grid-head > span,
+  .sql-plan-metric {
+    padding-right: 6px;
+  }
+  .sql-plan-grid-head > :first-child {
+    padding-left: 7px;
+  }
+  .sql-plan-node-title {
+    padding-left: 2px;
+    gap: 3px;
+  }
+  .sql-plan-twist {
+    width: 13px;
+  }
+  .sql-plan-metric {
+    font-size: 10.5px;
+  }
+  .sql-plan-op-icon {
+    width: 17px;
+    height: 17px;
+  }
+  .sql-plan-op-icon .icon {
+    width: 11px;
+    height: 11px;
+  }
+  .sql-plan-op-name strong {
+    font-size: 11.5px;
+  }
+  .sql-plan-op-name small {
+    font-size: 10px;
+  }
+  .sql-plan-details {
+    padding: 8px 10px;
+  }
+  .sql-plan-details dl > div {
+    padding-block: 3px;
+  }
+  .sql-plan-position {
+    margin-bottom: 5px;
+  }
+  .sql-plan-foot {
+    min-height: 26px;
+    padding: 4px 7px;
+    font-size: 10px;
+    line-height: 1.3;
+  }
+  .sql-plan-foot .icon {
+    width: 11px;
+    height: 11px;
+  }
+  .sql-plan-notice {
+    padding: 4px 8px;
+  }
+}
+@media (max-height: 620px) {
+  .sql-plan-head {
+    padding-block: 5px;
+  }
+  .sql-plan-row {
+    min-height: 32px;
+  }
+  .sql-plan-details {
+    padding-block: 7px;
+  }
+}
+@media (forced-colors: active) {
+  .sql-plan-row[aria-selected="true"] {
+    outline: 1px solid Highlight;
+  }
+  .sql-plan-row:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}

@@ -34,6 +34,7 @@ Connect to PostgreSQL 16 and choose **New SQL** in the tab strip. Every new SQL 
 | Run statement | Execute the complete statement at the cursor. | ⌘/Ctrl+Enter |
 | Run selection | Execute one or more complete highlighted statements in source order. A partial statement is identified in the editor. | ⌘/Ctrl+Enter with a selection |
 | Run all | Execute the entire active tab, including when text is selected. | ⌘/Ctrl+Shift+Enter |
+| Estimate | Get PostgreSQL's estimated plan for the current statement or one complete selection. | Tab to **Estimate**, then Enter |
 | Format SQL | Reformat the selection, or the whole draft with an empty selection. One Undo restores the paste. | Shift+Alt/Option+F |
 
 To run only the statement at the cursor while text is selected, open the Run menu and choose **Run current statement**, or press ⌘/Ctrl+Alt+Enter.
@@ -51,6 +52,14 @@ Revision 2 supports PostgreSQL 16 sessions using UTF-8 and standard-conforming s
 3. Choose the inspector’s **Run statement** or **Run N statements** to execute. **Keep editing** dismisses the review and retains the values in this tab. Changes to the SQL, execution range or active tab expire a pending review. Choose **Review again** to inspect the current scope.
 
 Values live in the editor session’s memory. Closing the tab or replacing the connection clears them. PostgreSQL resolves each parameter’s type when it prepares the statement. If **Messages** shows SQLSTATE `42P18`, use an explicit cast such as `:term::text` where appropriate. [Approved inspector](../../docs/design/sql-parameters-v1/review.md) · [Binding limits and verification](../../docs/verification/sql-parameters.md)
+
+### Inspect a PostgreSQL estimated plan
+
+1. Place the cursor in one statement or select one complete statement. Choose **Estimate**. For example, try `SELECT id, total FROM public.orders WHERE customer_id = :customer_id::bigint` on the development fixture. Supply `16` and choose **Estimate statement**. The database plans the statement on this editor's connection.
+2. In **Plan**, select a node to see the relation or index, startup and total costs, estimated rows and average row width. Costs use PostgreSQL planner units. Use the arrow keys to move through the tree, Left or Right to collapse and expand, and Enter for details. **Estimated statement** shows the SQL and range used for that estimate.
+3. Switch back to **Results** or **Messages** to inspect the previous SQL run. Editing the SQL, changing the reviewed range or changing a bound value marks the plan as an earlier estimate. Choose **Estimate again** to request the new plan.
+
+The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, UPDATE, DELETE and MERGE. The workbench uses `EXPLAIN (ANALYZE FALSE, FORMAT JSON)`. Cancelling an active estimate displays the confirmed outcome when PostgreSQL replies. [Estimated plan verification](../../docs/verification/sql-estimate.md)
 
 ## Use Table Data
 

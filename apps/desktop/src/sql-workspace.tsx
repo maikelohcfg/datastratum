@@ -8,6 +8,7 @@ import { editorApi, nativeMessage, rangeLabel, transactionNames } from "./sql-na
 import { SqlParameters } from "./sql-parameters";
 import { SqlResults, type OutputLayout } from "./sql-results";
 import { useEditorRun } from "./use-editor-run";
+import { useSqlEstimate } from "./use-sql-estimate";
 import { useSqlParameters } from "./use-sql-parameters";
 import "./sql-workspace.css";
 
@@ -36,19 +37,29 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
   const formatJob = useRef<AbortController | null>(null);
   const undo = useRef<ReturnType<typeof replaceWithFormat> | null>(null);
   const run = useEditorRun(target, initial);
-  const { snapshot } = run;
-  const id = snapshot.editorId;
+  const id = run.snapshot.editorId;
   const selection = draft.from !== draft.to;
   const scope = selection ? "selection" : "statement";
   const exact = review && isSameDraft(draft, review.draft) ? review : null;
-  const busy = run.working || !!snapshot.batch?.active;
-  const unknown = snapshot.transaction === "unknown" || snapshot.batch?.statements.some(s => s.state === "outcome_unknown");
-  const locked = !available || !!closing || busy || run.uncertain || !!unknown;
-  const canRun = !locked && !!draft.source.trim();
   const scopeValid = !!exact?.statements.length;
   const oversized = useMemo(() => draft.source.length > maxSourceBytes || new TextEncoder().encode(draft.source).byteLength > maxSourceBytes, [draft.source]);
   const active = useRef(visible && available && !closing); active.current = visible && available && !closing;
+  const runBusy = run.working || !!run.snapshot.batch?.active;
+  const sqlOutcomeUnknown = run.snapshot.batch?.statements.some(s => s.state === "outcome_unknown") ?? false;
+  const runLocked = !available || !!closing || runBusy || run.uncertain || sqlOutcomeUnknown || run.snapshot.transaction === "unknown";
+  const estimateEnabled = !runLocked && run.snapshot.transaction !== "failed" && !oversized && !!draft.source.trim();
+  const estimate = useSqlEstimate({ target, editorId: id, draft, active: active.current, enabled: estimateEnabled, onTransaction: run.refresh });
+  const estimateLost = estimate.snapshot?.transaction === "unknown";
+  const snapshot = useMemo<EditorSnapshot>(() => estimateLost && run.snapshot.transaction !== "unknown"
+    ? { ...run.snapshot, transaction: "unknown" } : run.snapshot, [estimateLost, run.snapshot]);
+  const unknown = snapshot.transaction === "unknown" || sqlOutcomeUnknown;
+  const busy = runBusy || estimate.busy;
+  const locked = runLocked || estimate.busy || estimateLost;
+  const canRun = !locked && !!draft.source.trim();
+  const canEstimate = estimateEnabled && !estimate.busy && !estimateLost;
+  const earlierReason = !available || unknown ? "The editor connection is unavailable." : estimate.earlierReason;
   const parameters = useSqlParameters({ target, editorId: id, draft, active: active.current, runnable: canRun && !oversized,
+    estimable: canEstimate, onEstimate: estimate.start, onEstimateError: estimate.rejectScope,
     readCurrent: () => control.current ? readDraft(control.current.view) : null, onRun: run.start });
   const marked = parameters.open ? parameters.statements : exact?.statements ?? noStatements;
   const count = useMemo(() => new Set(marked.flatMap(s => s.keys)).size, [marked]);
@@ -117,6 +128,13 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
     parameterOrigin.current = origin;
     void parameters.requestRun(which);
   }
+  function requestEstimate(origin: HTMLButtonElement | null) {
+    setMenu(null);
+    if (!control.current || !canEstimate) return;
+    const current = readDraft(control.current.view);
+    parameterOrigin.current = origin;
+    void parameters.requestEstimate(current.from === current.to ? "statement" : "selection");
+  }
   function transaction(sql: "BEGIN" | "COMMIT" | "ROLLBACK") {
     setMenu(null);
     if (locked) return;
@@ -125,7 +143,7 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
   }
   async function format() {
     const editor = control.current?.view;
-    if (!editor || formatJob.current || !draft.source.trim()) return;
+    if (!editor || formatJob.current || estimate.busy || !draft.source.trim()) return;
     const original = readDraft(editor);
     if (new TextEncoder().encode(original.source).byteLength > maxSourceBytes) { setFormatNote("SQL is too large to format."); return; }
     const whole = original.from === original.to;
@@ -206,7 +224,7 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
         <Icon name="database" /><strong className="target-database">{target.database}</strong><span>/</span><span className="target-schema">{target.schema}</span>
       </div>
       <div className="sql-actions" ref={actions}>
-        <button className="sql-button sql-format" disabled={formatting || !draft.source.trim()} onClick={() => void format()}
+        <button className="sql-button sql-format" disabled={formatting || estimate.busy || !draft.source.trim()} onClick={() => void format()}
           aria-keyshortcuts="Alt+Shift+F" title="Format selection or document (Shift+Alt+F)"><Icon name="format" />{formatting ? "Formatting…" : "Format SQL"}</button>
         <button className="sql-button sql-parameters-trigger" aria-controls={`sql-parameters-${id}`} aria-expanded={parameters.open}
           disabled={!available || !!closing} onClick={event => {
@@ -214,15 +232,19 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
             if (parameters.open) closeParameters();
             else { parameterOrigin.current = event.currentTarget; void parameters.openSetup(); }
           }}><Icon name="sliders" />Parameters{count > 0 && <span className="sql-parameters-count">{count}</span>}</button>
+        <button className="sql-button sql-estimate-trigger" disabled={!canEstimate} onClick={event => requestEstimate(event.currentTarget)}
+          title="Estimate the current statement or one complete selection"><Icon name="plan" />Estimate</button>
         <div className="sql-action-menu"><button className="sql-button" aria-expanded={menu === "transaction"} aria-controls={`txn-${id}`}
-          onClick={() => setMenu(menu === "transaction" ? null : "transaction")}><Icon name="transaction" />Transaction · {transactionNames[snapshot.transaction]} <span>⌄</span></button>
+          aria-label={`Transaction · ${transactionNames[snapshot.transaction]}`} title={`Transaction · ${transactionNames[snapshot.transaction]}`}
+          onClick={() => setMenu(menu === "transaction" ? null : "transaction")}><Icon name="transaction" /><span><span className="sql-transaction-prefix">Transaction · </span>{transactionNames[snapshot.transaction]}</span> <span aria-hidden="true">⌄</span></button>
           {menu === "transaction" && <div id={`txn-${id}`} className="sql-popover" role="group" aria-label="Transaction actions">
             <button disabled={locked || snapshot.transaction !== "idle"} onClick={() => transaction("BEGIN")}>Begin transaction</button>
             <button disabled={locked || snapshot.transaction !== "active"} onClick={() => transaction("COMMIT")}>Commit transaction</button>
             <button disabled={locked || !["active", "failed"].includes(snapshot.transaction)} onClick={() => transaction("ROLLBACK")}>Roll back transaction</button>
           </div>}</div>
-        <button className="sql-button" disabled={!snapshot.batch?.active || snapshot.batch.cancelRequested || run.working}
-          onClick={() => void run.cancel()}><Icon name="stop" />Cancel</button>
+        <button className="sql-button sql-cancel" disabled={estimate.busy ? !estimate.canCancel : !snapshot.batch?.active || snapshot.batch.cancelRequested || run.working}
+          aria-label="Cancel" title={estimate.busy ? "Cancel estimate" : "Cancel running query"}
+          onClick={() => void (estimate.busy ? estimate.cancel() : run.cancel())}><Icon name="stop" /><span>Cancel</span></button>
         <button className="sql-button sql-run-all" disabled={!canRun || oversized} onClick={event => execute("all", event.currentTarget)}
           aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll" />Run all</button>
         <div className="sql-run-group"><button className="sql-button sql-primary" disabled={!canRun || !scopeValid || oversized}
@@ -248,13 +270,19 @@ export default function SqlWorkspace({ initial, initialSql = "", target, availab
           {canUndo && <button className="text-action" onClick={undoFormat}>Undo formatting</button>}
           <span className="sql-caret">Ln {draft.line}, Col {draft.column}</span></div>
         {(run.notice || unknown || snapshot.transaction === "failed") && <div className="sql-warning" role="status">
-          <Icon name="warning" />{unknown ? "Outcome unknown. Verify the expected database state on a fresh session before retrying." :
+          <Icon name="warning" />{estimateLost && !sqlOutcomeUnknown ? "The estimate’s session is unavailable. Open a fresh editor to verify the transaction state." :
+            unknown ? "Outcome unknown. Verify the expected database state on a fresh session before retrying." :
             run.notice || "Transaction failed. Roll back or restore a savepoint to continue."}
           {run.uncertain && <button className="text-action" disabled={run.working} onClick={() => void run.refresh()}>Check status</button>}
           {available && (unknown || run.uncertain) && <button className="text-action" onClick={verify}>Open verification editor</button>}
           {snapshot.transaction === "failed" && !locked && <button className="text-action" onClick={() => transaction("ROLLBACK")}>Roll back</button>}
         </div>}
         <SqlResults snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} parameterized={run.parameterizedRun}
+          planRequest={estimate.viewRequest} plan={{ snapshot: estimate.snapshot, originalSql: estimate.capture?.text ?? null, name, target, editorId: id,
+            staleReason: earlierReason, notice: estimate.notice, issue: estimate.issue, uncertain: estimate.uncertain, working: estimate.working, cancelling: estimate.cancelling,
+            transaction: snapshot.transaction, canEstimate, canCancel: estimate.canCancel, reviewingParameters: parameters.open && parameters.purpose === "estimate",
+            onEstimate: () => requestEstimate(document.activeElement instanceof HTMLButtonElement ? document.activeElement : null),
+            onCancel: () => void estimate.cancel(), onCheck: () => void estimate.refresh(), onEdit: () => control.current?.view.focus() }}
           active={visible} reveal={revealResults} layout={{ ...layout, visible: visible && layout.visible }} />
       </div>
       {parameters.open && <SqlParameters controller={parameters} name={name} target={target} editorId={id} hasSelection={selection} onClose={closeParameters} />}

@@ -4,6 +4,7 @@ import type { Column, EditorBatch, EditorPage, EditorSnapshot, EditorState, Edit
 import { Icon } from "./icons";
 import { navigateTabs, Splitter } from "./layout";
 import { editorApi, nativeMessage, rangeLabel, scopeNames, stateNames, transactionNames, type EditorKey } from "./sql-native";
+import { SqlPlan, planStatus, type SqlPlanProps } from "./sql-plan";
 
 export type OutputLayout = { visible: boolean; height: number; min: number; max: number; resize: (value: number) => void };
 
@@ -91,7 +92,7 @@ function StoredResult({ owner, batchId, index, statement, visible }: {
   const fetchable = statement.pages > requested || (requested === 0 && statement.state === "completed");
   const lastRequest = useRef(0);
   useEffect(() => {
-    if (!fetchable || !visible) return;
+    if (!fetchable || !visible || loaded?.index === requested) return;
     const seq = ++lastRequest.current;
     setError("");
     void editorApi.page({ editorId, sessionId }, batchId, index, requested).then(page => {
@@ -105,7 +106,7 @@ function StoredResult({ owner, batchId, index, statement, visible }: {
       if (lastRequest.current === seq) setError(nativeMessage(reason, "Stored page could not be read."));
     });
     return () => { lastRequest.current++; };
-  }, [fetchable, visible, editorId, sessionId, batchId, index, requested, attempt]);
+  }, [fetchable, visible, editorId, sessionId, batchId, index, requested, attempt, loaded?.index]);
 
   const pages = Math.max(1, statement.pages);
   const pos = loaded?.index ?? 0;
@@ -133,19 +134,22 @@ function StoredResult({ owner, batchId, index, statement, visible }: {
   </>;
 }
 
-export function SqlResults({ snapshot, sessionId, source, layout, parameterized, active, reveal }: {
+export function SqlResults({ snapshot, sessionId, source, layout, parameterized, plan, planRequest, active, reveal }: {
   snapshot: EditorSnapshot; sessionId: string; source?: string; layout: OutputLayout;
-  parameterized: boolean; active: boolean; reveal: () => void;
+  parameterized: boolean; plan: SqlPlanProps; planRequest: number; active: boolean; reveal: () => void;
 }) {
   const id = snapshot.editorId, batch = snapshot.batch;
   const [choice, setChoice] = useState<{ id: string; index: number } | null>(null);
-  const [view, setView] = useState<"Results" | "Messages">("Results");
-  const presented = useRef({ id: "", finished: false });
+  const [view, setView] = useState<"Results" | "Messages" | "Plan">("Results");
+  const presented = useRef({ id: "", finished: false, follow: false });
+  const shownPlanRequest = useRef(0);
   useEffect(() => {
-    if (!parameterized || !batch) return;
+    if (!batch) return;
     const first = presented.current.id !== batch.id;
     if (!first && (batch.active || presented.current.finished)) return;
-    presented.current = { id: batch.id, finished: !batch.active };
+    const follow = first ? parameterized || view === "Plan" : presented.current.follow;
+    presented.current = { id: batch.id, finished: !batch.active, follow };
+    if (!follow) return;
     const failed = batch.statements.findIndex(s => s.state === "failed" || s.state === "outcome_unknown" || s.state === "cancelled");
     if (first || failed >= 0) {
       const tab = failed >= 0 ? "Messages" : "Results";
@@ -159,20 +163,37 @@ export function SqlResults({ snapshot, sessionId, source, layout, parameterized,
           document.getElementById(`sql-output-${id}-${tab}`)?.focus({ preventScroll: true });
       });
     }
-  }, [active, batch, id, parameterized, reveal]);
+  }, [active, batch, id, parameterized, reveal, view]);
+  useEffect(() => {
+    if (!planRequest || shownPlanRequest.current === planRequest) return;
+    shownPlanRequest.current = planRequest;
+    setView("Plan");
+    if (!active) return;
+    reveal();
+    const frame = requestAnimationFrame(() => {
+      const tab = document.getElementById(`sql-output-${id}-Plan`);
+      const focus = document.activeElement;
+      if (!tab || tab.closest("[hidden]") || document.querySelector("dialog[open]")) return;
+      if (focus === document.body || (focus instanceof HTMLButtonElement && tab.closest(".sql-document")?.contains(focus))) {
+        tab.focus({ preventScroll: true });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, id, planRequest, reveal]);
   const index = choice?.id === batch?.id ? choice?.index ?? 0 : 0;
   const selected = batch?.statements[index];
   const owner = { editorId: id, sessionId };
   return <section id={`sql-results-${id}`} className="results-panel sql-results" aria-label="SQL output" hidden={!layout.visible} style={{ height: layout.height }}>
     <Splitter side={false} value={layout.height} min={layout.min} max={layout.max} onResize={layout.resize} controls={`sql-results-${id}`} />
     <div className="output-tabs" role="tablist" aria-label="SQL output panels" onKeyDown={navigateTabs}>
-      {(["Results", "Messages"] as const).map(name => <button className="output-tab" key={name} id={`sql-output-${id}-${name}`} role="tab"
+      {(["Results", "Messages", "Plan"] as const).map(name => <button className="output-tab" key={name} id={`sql-output-${id}-${name}`} role="tab"
         tabIndex={view === name ? 0 : -1} aria-selected={view === name} aria-controls={`sql-output-${id}`} onClick={() => setView(name)}>
-        <Icon name={name === "Results" ? "table" : "message"} />{name}</button>)}
-      {batch && <span className="sql-batch-state" role="status"><Icon name={summary(batch) === "completed" ? "check" : "activity"} />
+        <Icon name={name === "Results" ? "table" : name === "Plan" ? "plan" : "message"} />{name}</button>)}
+      {view === "Plan" ? <span className="sql-batch-state" role="status"><Icon name={plan.snapshot?.state === "completed" && !plan.issue ? "check" : "plan"} />
+        {planStatus(plan)}</span> : batch && <span className="sql-batch-state" role="status"><Icon name={summary(batch) === "completed" ? "check" : "activity"} />
         {stateNames[summary(batch)]} · {batch.statements.length} {batch.statements.length === 1 ? "statement" : "statements"}</span>}
     </div>
-    {batch && <div className="sql-steps"><strong>{scopeNames[batch.scope]}</strong><div role="tablist" aria-label="Statement results" onKeyDown={navigateTabs}>
+    {batch && view !== "Plan" && <div className="sql-steps"><strong>{scopeNames[batch.scope]}</strong><div role="tablist" aria-label="Statement results" onKeyDown={navigateTabs}>
       {batch.statements.map((s, i) => {
         const snippet = source?.slice(s.range.from, s.range.to).trim().replace(/\s+/g, " ").slice(0, 27);
         return <button key={i} role="tab" aria-selected={index === i} tabIndex={index === i ? 0 : -1}
@@ -182,7 +203,8 @@ export function SqlResults({ snapshot, sessionId, source, layout, parameterized,
           {snippet && <span> · {snippet}</span>}{s.state !== "completed" && <small>{stateNames[s.state]}</small>}</button>;
       })}</div></div>}
     <div className="sql-result-body" role="tabpanel" id={`sql-output-${id}`} aria-labelledby={`sql-output-${id}-${view}`}>
-      {!selected || !batch ? <div className="sql-empty-output">{view === "Results" ? "No query results." : "No execution messages."}</div> : <>
+      <div className="sql-plan-host" hidden={view !== "Plan"}><SqlPlan {...plan} /></div>
+      {!selected || !batch ? view !== "Plan" && <div className="sql-empty-output">{view === "Results" ? "No query results." : "No execution messages."}</div> : <>
         <div className="sql-stored-result" hidden={view !== "Results"}><StoredResult key={`${batch.id}-${index}`} owner={owner} batchId={batch.id}
           index={index} statement={selected} visible={layout.visible && view === "Results"} /></div>
         {view === "Messages" && <dl className="sql-messages">

@@ -4,6 +4,7 @@ const paths = {
   schema: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
   folder: "M3 6q0-2 2-2h5l2 3h7q2 0 2 2v8q0 2-2 2H5q-2 0-2-2z",
   code: "M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16",
+  plan: "M3 3h5v5H3zM13 10h7v4h-7zM13 18h7v4h-7zM5.5 8v12H13m-7.5-8H13",
   activity: "M2 12h4l3-7 4 14 3-9 2 2h4",
   search: "M15.5 15.5L21 21M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0",
   workspace: "M3 6q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2zM8 4v16",

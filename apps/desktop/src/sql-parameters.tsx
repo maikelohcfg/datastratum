@@ -229,7 +229,9 @@ export function SqlParameters({
   const first = statements[0]?.range,
     last = statements.at(-1)?.range;
   const lines = first && last ? rangeLabel(first.startLine, last.endLine) : "";
-  const finalLabel = statements.length > 1 ? `Run ${statements.length} statements` : "Run statement";
+  const estimating = controller.purpose === "estimate";
+  const scopeLabel = estimating ? "Estimate scope" : "Execution scope";
+  const finalLabel = estimating ? "Estimate statement" : statements.length > 1 ? `Run ${statements.length} statements` : "Run statement";
 
   useLayoutEffect(() => {
     const area = panel.current;
@@ -241,8 +243,9 @@ export function SqlParameters({
       '.sql-param-field[data-error="true"] textarea:enabled',
     );
     const firstInput = area.querySelector<HTMLTextAreaElement>("textarea:enabled");
+    const fallback = selectScope.current?.disabled ? firstInput : selectScope.current;
     const next = invalid || (mode === "setup" ? firstInput : null) ||
-      (confirm.current?.disabled ? selectScope.current : confirm.current);
+      (confirm.current?.disabled ? fallback : confirm.current);
     next?.focus({ preventScroll: true });
     next?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [focusRequest, loading, mode]);
@@ -270,7 +273,9 @@ export function SqlParameters({
           : "";
   const noticeDetail = stale
     ? [reason, error === reason ? "" : error].filter(Boolean).join(" ")
-    : error || totalError || "Supply each missing value, then run explicitly.";
+    : error || totalError || (estimating
+      ? "Supply each missing value, then choose Estimate statement."
+      : "Supply each missing value, then run explicitly.");
   const targetLabel =
     target.connectionName === target.environment
       ? target.environment
@@ -290,7 +295,7 @@ export function SqlParameters({
         </span>
         <div>
           <h2 id={heading}>Parameters</h2>
-          <p>Values for this editor session</p>
+          <p>{estimating ? "Plan the statement without running it." : "Values for this editor session"}</p>
         </div>
         <button
           type="button"
@@ -303,9 +308,9 @@ export function SqlParameters({
         </button>
       </header>
       <div className="sql-param-scroll" aria-busy={loading}>
-        <section className="sql-param-scope" aria-label="Execution scope">
+        <section className="sql-param-scope" aria-label={scopeLabel}>
           <div className="sql-param-scope-top">
-            <label htmlFor={heading + "-scope"}>Execution scope</label>
+            <label htmlFor={heading + "-scope"}>{scopeLabel}</label>
             <small>
               {loading
                 ? "Checking…"
@@ -320,15 +325,16 @@ export function SqlParameters({
               id={heading + "-scope"}
               ref={selectScope}
               value={scope}
+              disabled={estimating}
               onChange={event => controller.setScope(event.currentTarget.value as EditorScope)}
             >
               {scopeOptions.map(option => (
                 <option
                   value={option.value}
                   key={option.value}
-                  disabled={option.value === "selection" && !hasSelection}
+                  disabled={(option.value === "selection" && !hasSelection) || (estimating && option.value === "all")}
                 >
-                  {option.label}
+                  {estimating && option.value === "selection" ? "Selected statement" : option.label}
                 </option>
               ))}
             </select>
@@ -376,7 +382,8 @@ export function SqlParameters({
             <p className="sql-param-type-note">
               <Icon name="info" />
               <span>
-                PostgreSQL resolves types at run time. Add a cast when SQL gives it too little context.
+                {estimating ? "PostgreSQL resolves parameter types while preparing the statement." :
+                  "PostgreSQL resolves types at run time. Add a cast when SQL gives it too little context."}
               </span>
             </p>
           )}
@@ -405,7 +412,7 @@ export function SqlParameters({
             disabled={pending ? !canConfirm : loading || (!stale && !error && !statements.length)}
             onClick={pending ? controller.confirm : controller.reviewAgain}
           >
-            <Icon name={pending ? "run" : "code"} />
+            <Icon name={estimating ? "plan" : pending ? "run" : "code"} />
             {pending ? finalLabel : stale || error ? "Review again" : "Review run"}
           </button>
         </div>

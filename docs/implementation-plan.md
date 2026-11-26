@@ -110,7 +110,7 @@ The approved PostgreSQL query builder opens from Table Data. It supports a decla
 
 The approved PostgreSQL Parameters inspector reviews the current statement, selection or whole tab. It keeps exact text and NULL values in the editor session. The final Run sends only the reviewed scope’s bindings through the native prepared-statement protocol. [Approved revision 1](design/sql-parameters-v1/review.md) · [Desktop guide](../apps/desktop/README.md#use-sql-parameters) · [Verification](verification/sql-parameters.md)
 
-PostgreSQL estimates use the owning SQL editor and keep its previous results accessible. The proposed **Estimate** action takes one current or selected statement. The **Plan** tab shows costs, estimated rows, width and index choice. Visual revision 1 is in maintainer review. The native service retains the original PostgreSQL JSON for explicit expert inspection on the same editor. [Interactive concept](design/sql-estimate-v1/index.html) · [Review and decision](design/sql-estimate-v1/review.md) · [Fixture and verification](verification/sql-estimate.md)
+The approved PostgreSQL **Estimate** action takes one current or selected statement on the owning SQL editor. The **Plan** tab shows costs, estimated rows, width and index choice while earlier query results stay accessible. Parameterized estimates get their own explicit confirmation. The native service retains the original PostgreSQL JSON for explicit expert inspection on the same editor. [Approved revision 1](design/sql-estimate-v1/review.md) · [Desktop guide](../apps/desktop/README.md#inspect-a-postgresql-estimated-plan) · [Fixture and verification](verification/sql-estimate.md)
 
 ### M3 · Database families and conformance
 

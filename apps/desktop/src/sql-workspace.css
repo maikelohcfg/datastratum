@@ -1,4 +1,4 @@
-.sql-document, .sql-editor-area, .sql-result-body, .sql-stored-result {
+.sql-document, .sql-editor-area, .sql-result-body, .sql-stored-result, .sql-plan-host {
   flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
 }
 .sql-document { overflow: hidden; }
@@ -21,6 +21,7 @@
   white-space: nowrap; color: var(--sub); background: var(--paper); font-size: 12px; font-weight: 600; }
 .sql-button:hover:enabled, .sql-more:hover:enabled { background: var(--soft); }
 .sql-format { border-color: transparent; }
+.sql-estimate-trigger:enabled { color: var(--emphasis); border-color: var(--tint-line); }
 .sql-button:disabled { color: var(--muted); background: var(--soft); }
 .sql-run-all { color: var(--emphasis); background: var(--tint); border-color: var(--tint-line); }
 .sql-primary, .sql-more { background: var(--action); color: white; border-color: var(--action); }
@@ -98,6 +99,8 @@
   .sql-active .sql-toolbar { gap: 4px; }
   .sql-actions { gap: 4px; }
   .sql-button, .sql-more { padding-inline: 5px; font-size: 11px; height: 27px; }
+  .sql-transaction-prefix, .sql-cancel > span { display: none; }
+  .sql-cancel { min-width: 27px; justify-content: center; }
   .sql-meta { padding: 2px 5px; }
   .sql-results .output-tabs { padding: 0 5px; gap: 7px; }
   .sql-grid-footer { padding: 3px 6px; gap: 5px; }

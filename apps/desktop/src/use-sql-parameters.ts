@@ -9,11 +9,12 @@ import {
 } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import { isSameDraft, scopeInput, type Draft } from "./sql-editor";
-import { editorApi, nativeMessage, type SourceRange } from "./sql-native";
+import { editorApi, editorOwner, nativeMessage, type SourceRange } from "./sql-native";
 
 export type ParameterKind = "unset" | "text" | "empty" | "null";
 type Mode = "setup" | "pending" | "stale";
-type Intent = "setup" | "review" | "run";
+type Intent = "setup" | "review" | "action";
+type Purpose = "run" | "estimate";
 type Options = {
   target: Target;
   editorId: string;
@@ -21,7 +22,11 @@ type Options = {
   readCurrent: () => Draft | null;
   active: boolean;
   runnable: boolean;
+  estimable: boolean;
   onRun: (input: SourceRange, stillCurrent: () => boolean, bindings?: EditorBinding[]) => Promise<void>;
+  onEstimate: (input: SourceRange, stillCurrent: () => boolean, bindings: EditorBinding[] | undefined,
+    sameBindings: () => boolean, reviewed: EditorParameterStatement) => Promise<void>;
+  onEstimateError: (message: string) => void;
 };
 
 type Value = { kind: ParameterKind; text: string; bytes: number; error: string };
@@ -33,11 +38,12 @@ export type ParameterField = {
   statements: number[];
   casts: string[];
 };
-type Capture = { owner: string; draft: Draft; input: SourceRange; intent: Intent };
+type Capture = { owner: string; draft: Draft; input: SourceRange; intent: Intent; purpose: Purpose };
 type Panel = {
   owner: string;
   open: boolean;
   mode: Mode;
+  purpose: Purpose;
   scope: EditorScope;
   loading: boolean;
   error: string;
@@ -54,6 +60,7 @@ const emptyPanel = (owner: string, scope: EditorScope, focusRequest: number): Pa
   owner,
   open: false,
   mode: "setup",
+  purpose: "run",
   scope,
   loading: false,
   error: "",
@@ -116,7 +123,7 @@ function fieldState(statements: EditorParameterStatement[], values: Map<string, 
   const fields = [...byKey.values()];
   const totalError =
     fields.length > MAX_EDITOR_BINDINGS
-      ? "A run can use up to 128 distinct keys."
+      ? "This scope can use up to 128 distinct keys."
       : total > MAX_EDITOR_BINDINGS_BYTES
         ? "Parameter keys and values exceed 256 KiB of UTF-8 text."
         : "";
@@ -128,19 +135,22 @@ function fieldState(statements: EditorParameterStatement[], values: Map<string, 
   };
 }
 
+function bindingsMatch(live: Map<string, Value>, expected: EditorBinding[] = []) {
+  return expected.every(({ key, value }) => {
+    const current = live.get(key);
+    if (value === null) return current?.kind === "null";
+    if (value === "") return current?.kind === "empty";
+    return current?.kind === "text" && current.text === value;
+  });
+}
+
+function allowed(options: Options, purpose: Purpose) {
+  return purpose === "estimate" ? options.estimable : options.runnable;
+}
+
 export function useSqlParameters(options: Options) {
-  const { target, editorId, draft, active, runnable } = options;
-  const owner = JSON.stringify([
-    editorId,
-    target.sessionId,
-    target.connectionId,
-    target.connectionRevision,
-    target.engine,
-    target.database,
-    target.schema,
-    target.host,
-    target.port,
-  ]);
+  const { target, editorId, draft, active } = options;
+  const owner = editorOwner(target, editorId);
   const latest = useRef({ owner, options });
   latest.current = { owner, options };
   const values = useMemo(() => new Map<string, Value>(), [owner]);
@@ -166,7 +176,7 @@ export function useSqlParameters(options: Options) {
   }
   function expire(scope: EditorScope, reason: string) {
     invalidate();
-    show({ ...emptyPanel(latest.current.owner, scope, focus.current), open: true, mode: "stale", reason });
+    show({ ...emptyPanel(latest.current.owner, scope, focus.current), open: true, mode: "stale", purpose: panel.current.purpose, reason });
   }
   function matches(wanted: Capture) {
     const current = latest.current;
@@ -180,43 +190,49 @@ export function useSqlParameters(options: Options) {
     const live = current.options.readCurrent();
     return !!live && sameSource(wanted.draft, live);
   }
-  function submit(wanted: Capture, bindings?: EditorBinding[]) {
-    if (!matches(wanted) || !latest.current.options.runnable) return;
+  function submit(wanted: Capture, reviewed: EditorParameterStatement[], bindings?: EditorBinding[]) {
+    const current = latest.current.options;
+    if (!matches(wanted) || !allowed(current, wanted.purpose)) return;
     // Consuming the visible review prevents a second click. The capture remains
     // cancellable during the native preflight, including by an explicit Close.
     show(emptyPanel(wanted.owner, wanted.input.scope, focus.current));
-    void latest.current.options
-      .onRun({ ...wanted.input }, () => matches(wanted), bindings)
-      .finally(() => {
-        if (capture.current === wanted) capture.current = null;
-      });
+    const input = { ...wanted.input };
+    const stillCurrent = () => matches(wanted);
+    const action = wanted.purpose === "estimate"
+      ? current.onEstimate(input, stillCurrent, bindings, () => bindingsMatch(values, bindings), reviewed[0])
+      : current.onRun(input, stillCurrent, bindings);
+    void action.finally(() => {
+      if (capture.current === wanted) capture.current = null;
+    });
   }
-  function describe(scope: EditorScope, intent: Intent, debounce = false) {
+  function describe(scope: EditorScope, intent: Intent, debounce = false, purpose: Purpose = "run") {
     const current = latest.current;
     const observed = current.options.readCurrent();
     if (
       !mounted.current ||
       !current.options.active ||
       !observed ||
-      (intent === "run" && !current.options.runnable)
+      (intent === "action" && !allowed(current.options, purpose))
     )
       return;
     invalidate();
-    const wanted = { owner: current.owner, draft: { ...observed }, input: scopeInput(observed, scope), intent };
+    const wanted = { owner: current.owner, draft: { ...observed }, input: scopeInput(observed, scope), intent, purpose };
     capture.current = wanted;
     const mode = intent === "setup" ? "setup" : "pending";
-    const base = { ...emptyPanel(current.owner, scope, focus.current), mode } as Panel;
-    show({ ...base, loading: true, open: intent !== "run" || panel.current.open });
+    const base: Panel = { ...emptyPanel(current.owner, scope, focus.current), mode, purpose };
+    show({ ...base, loading: true, open: intent !== "action" || panel.current.open });
     const check = async () => {
       if (!matches(wanted)) return;
       try {
         if (scope === "selection" && wanted.input.start === wanted.input.end)
           throw "Select complete SQL statements.";
-        const statements = await editorApi.describeParameters(wanted.input);
+        const statements = purpose === "estimate"
+          ? [await editorApi.describeEstimate(wanted.input)]
+          : await editorApi.describeParameters(wanted.input);
         if (!matches(wanted)) return;
         if (!statements.length) throw "There is no statement in this scope.";
-        if (intent === "run" && statements.every(statement => !statement.keys.length)) {
-          submit(wanted);
+        if (intent === "action" && statements.every(statement => !statement.keys.length)) {
+          submit(wanted, statements);
           return;
         }
         show({
@@ -227,14 +243,20 @@ export function useSqlParameters(options: Options) {
           focusRequest: debounce ? focus.current : ++focus.current,
         });
       } catch (error) {
-        if (matches(wanted))
+        if (!matches(wanted)) return;
+        const message = nativeMessage(error, "This SQL range could not be described.");
+        if (purpose === "estimate") {
+          close();
+          latest.current.options.onEstimateError(message);
+        } else {
           show({
             ...base,
             open: true,
             mode: "setup",
-            error: nativeMessage(error, "This SQL range could not be described."),
+            error: message,
             focusRequest: debounce ? focus.current : ++focus.current,
           });
+        }
       }
     };
     if (debounce) timer.current = setTimeout(() => void check(), 140);
@@ -252,7 +274,7 @@ export function useSqlParameters(options: Options) {
   useLayoutEffect(() => {
     const before = panel.current;
     if (before.owner !== owner) {
-      if (before.open)
+      if (before.open && before.purpose === "run")
         expire(before.scope, "The editor session changed. Supply values for the new session and review again.");
       else close();
       return;
@@ -266,13 +288,14 @@ export function useSqlParameters(options: Options) {
           show({ ...emptyPanel(owner, before.scope, focus.current), open: before.open });
         }
       } else if (before.open) {
+        const action = before.purpose === "estimate" ? "estimating" : "running";
         expire(
           before.scope,
           !active
-            ? "The active editor changed. Review this scope again before running."
+            ? `The active editor changed. Review this scope again before ${action}.`
             : wanted.draft.source !== draft.source || wanted.draft.version !== draft.version
-              ? "The SQL source changed. Review the current bindings before running."
-              : "The execution range changed. Review this scope again before running.",
+              ? `The SQL source changed. Review the current bindings before ${action}.`
+              : `The execution range changed. Review this scope again before ${action}.`,
         );
       } else {
         // The first description of an ordinary Run may still be pending while
@@ -285,7 +308,7 @@ export function useSqlParameters(options: Options) {
   }, [owner, active, draft.source, draft.version, draft.from, draft.to, draft.caret]);
 
   function setScope(scope: EditorScope) {
-    if (scope === panel.current.scope || !panel.current.open) return;
+    if (scope === panel.current.scope || !panel.current.open || panel.current.purpose === "estimate") return;
     if (panel.current.mode === "setup") describe(scope, "setup");
     else expire(scope, "The execution scope changed. Review the new range before running.");
   }
@@ -314,7 +337,7 @@ export function useSqlParameters(options: Options) {
       before.error ||
       !before.statements.length ||
       !matches(wanted) ||
-      !latest.current.options.runnable
+      !allowed(latest.current.options, wanted.purpose)
     )
       return;
     const result = fieldState(before.statements, values, "pending");
@@ -326,7 +349,7 @@ export function useSqlParameters(options: Options) {
       key,
       value: kind === "null" ? null : text,
     }));
-    submit(wanted, bindings.length ? bindings : undefined);
+    submit(wanted, before.statements, bindings.length ? bindings : undefined);
   }
   const display = state.owner === owner ? state : emptyPanel(owner, "statement", focus.current);
   const result = useMemo(
@@ -340,7 +363,7 @@ export function useSqlParameters(options: Options) {
     totalError: result.totalError,
     canConfirm:
       active &&
-      runnable &&
+      allowed(options, display.purpose) &&
       display.open &&
       display.mode === "pending" &&
       !display.loading &&
@@ -351,9 +374,14 @@ export function useSqlParameters(options: Options) {
       const observed = latest.current.options.readCurrent();
       if (observed) describe(scope ?? (observed.from === observed.to ? "statement" : "selection"), "setup");
     },
-    requestRun: (scope: EditorScope) => describe(scope, "run"),
+    requestRun: (scope: EditorScope) => describe(scope, "action"),
+    requestEstimate: (scope: "statement" | "selection") => describe(scope, "action", false, "estimate"),
     reviewAgain: () => {
-      if (panel.current.open) describe(panel.current.scope, "review");
+      if (!panel.current.open) return;
+      if (panel.current.purpose === "estimate") {
+        const observed = latest.current.options.readCurrent();
+        if (observed) describe(observed.from === observed.to ? "statement" : "selection", "review", false, "estimate");
+      } else describe(panel.current.scope, "review");
     },
     setScope,
     confirm,

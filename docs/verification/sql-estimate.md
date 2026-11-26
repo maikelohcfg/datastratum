@@ -4,7 +4,7 @@ The M2 estimate workflow uses the PostgreSQL planner on the selected SQL editor�
 
 ## Native behavior and checks
 
-The checks ran on macOS 27.2.1 arm64 with the project-owned PostgreSQL 16.16 development fixture. All 21 editor service cases passed. One offline and five live estimate tests passed through Tauri's test runtime using the desktop command handlers and main-window permissions. The production TypeScript build, generated contract check and existing Chromium 149 workbench suite also passed. The new Plan tab is an interactive prototype under maintainer review. [Desktop command tests](../../apps/desktop/src-tauri/src/editor_commands/estimate_tests.rs) · [Interactive visual review](../design/sql-estimate-v1/index.html)
+The native-service checks ran on macOS 27.2.1 arm64 with the project-owned PostgreSQL 16.16 development fixture. All 21 editor service cases passed. One offline and five live estimate tests passed through Tauri's test runtime using the desktop command handlers and main-window permissions. The generated contract check passed. The maintainer approved revision 1 for the desktop on 25 November 2026. [Desktop command tests](../../apps/desktop/src-tauri/src/editor_commands/estimate_tests.rs) · [Design approval](../design/sql-estimate-v1/review.md) · [Desktop guide](../../apps/desktop/README.md#inspect-a-postgresql-estimated-plan)
 
 - Offline discovery found the scope and original UTF-16 parameter offsets in a draft with Unicode and CRLF. It rejected a clipped statement, multiple selected statements, whole-tab scope, and explicit utility or EXPLAIN commands. The grammar distinguishes a real `SELECT INTO` clause at any depth from the alias in `SELECT 1 AS into`. [Source eligibility tests](../../crates/sql-text/tests/estimate.rs)
 - Live command tests estimated INSERT, UPDATE, DELETE, MERGE and a data-changing CTE. Reading the session's temporary table afterward confirmed its original contents. A request with the same ID and identical source and bindings recovered the existing receipt. Changing the captured input was rejected.
@@ -27,7 +27,18 @@ python3 scripts/fixtures/manage.py exec --target development --role owner -- car
 python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop editor_commands::estimate_tests -- --ignored --test-threads=1
 ```
 
-The Windows x64 desktop host passed `cargo xwin check --locked --offline --release --target x86_64-pc-windows-msvc -p datastratum-desktop --bin datastratum-desktop` on macOS with the cached SDK. Runtime verification on Windows still needs a local Windows installation.
+## Desktop interaction checks
+
+Six scenarios exercised the production React and Monaco bundle with a controlled desktop bridge in Chromium 149.0.7827.55 on macOS arm64. They covered a bound selection, explicit confirmation, changing SQL or bindings, navigating a plan by keyboard and retaining a previous result after losing the editor session. They also checked cancellation, statement boundaries at the end of a document, late replies from earlier estimates and status recovery. A lost reply triggered a status lookup for the original request. The harness counted estimate requests and ordinary SQL starts independently. [Browser checks](../../apps/desktop/scripts/sql-estimate-browser.mjs)
+
+The design review exercised the production bundle with the five-node order lookup below in Chromium 158.0.8127.88 at widths of 1440, 1100, 760 and 390 pixels. At 390 pixels users can read total cost and estimated rows in the tree, open node details to read startup cost and row width, and return keyboard focus to the same node. [Approved keyboard and layout behavior](../design/sql-estimate-v1/review.md#keyboard-and-verification)
+
+From the repository root, build the production renderer and run its workbench checks.
+
+```sh
+pnpm desktop:build
+pnpm desktop:test
+```
 
 ## Reproduce the visual review example
 

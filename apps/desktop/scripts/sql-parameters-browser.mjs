@@ -87,6 +87,8 @@ async function enabled(page, locator, yes) {
   await locator.waitFor();
   await until(page, ({ element, yes }) => element.disabled === !yes, { element: await locator.elementHandle(), yes });
 }
+// The estimate review uses the same real Monaco surface and Parameters controls.
+export { button, calls, documentTab, editor, enabled, enter, focused, inspector, kind, openTab, selectLines, statement, value, write };
 async function submitted(page, expected) {
   await until(page, n => window.sqlCalls.filter(c => c.command === "editor_start").length === n, expected);
   return (await starts(page)).at(-1);

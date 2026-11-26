@@ -1,17 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { EditorBinding, EditorPage, EditorParameterStatement, EditorRange, EditorScope, EditorSnapshot } from "../../../packages/contracts/src/index";
+import type { EditorBinding, EditorPage, EditorParameterStatement, EditorPlanSnapshot, EditorRange, EditorScope, EditorSnapshot } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 
 export type EditorKey = { sessionId: string; editorId: string };
 export type SourceRange = { source: string; start: number; end: number; scope: EditorScope };
 
 const maxSourceBytes = 512 * 1024;
-async function describeParameters(input: SourceRange) {
+function checkSourceSize(input: SourceRange) {
   // A JS code unit contributes at most three UTF-8 bytes. Avoid copying a
   // potentially huge setup draft across IPC before native validation.
   if (input.source.length > maxSourceBytes || (input.source.length * 3 > maxSourceBytes &&
     new TextEncoder().encode(input.source).byteLength > maxSourceBytes)) throw "The SQL draft exceeds 512 KiB.";
-  return invoke<EditorParameterStatement[]>("editor_describe_parameters", { ...input });
 }
 
 export const editorApi = {
@@ -25,15 +24,31 @@ export const editorApi = {
   attached: (key: EditorKey) => invoke<boolean>("editor_attached", key),
   close: (key: EditorKey) => invoke<void>("editor_close", key),
   preview: (input: SourceRange) => invoke<EditorRange[]>("editor_preview", { ...input }),
-  describeParameters,
+  describeParameters: async (input: SourceRange) => {
+    checkSourceSize(input);
+    return invoke<EditorParameterStatement[]>("editor_describe_parameters", { ...input });
+  },
+  describeEstimate: async (input: SourceRange) => {
+    checkSourceSize(input);
+    return invoke<EditorParameterStatement>("editor_describe_estimate", { ...input });
+  },
+  estimate: (key: EditorKey, requestId: string, previousEstimateId: string | null, input: SourceRange, bindings?: EditorBinding[]) =>
+    invoke<EditorPlanSnapshot>("editor_estimate", { ...key, requestId, previousEstimateId, ...input, ...(bindings ? { bindings } : {}) }),
+  estimateStatus: (key: EditorKey) => invoke<EditorPlanSnapshot | null>("editor_estimate_status", key),
+  cancelEstimate: (key: EditorKey, estimateId: string) => invoke<EditorPlanSnapshot>("editor_cancel_estimate", { ...key, estimateId }),
   validate: (source: string, start: number, end: number, candidate: string) =>
     invoke<void>("editor_validate_format", { source, start, end, candidate }),
 };
 
-export function checkEditor(snap: EditorSnapshot, target: Target, expectedId?: string) {
+export function checkEditor<T extends Pick<EditorSnapshot, "editorId" | "connectionId" | "connectionRevision">>(snap: T, target: Target, expectedId?: string): T {
   if (!snap.editorId || snap.connectionId !== target.connectionId || snap.connectionRevision !== target.connectionRevision
     || (expectedId !== undefined && expectedId !== snap.editorId)) throw new Error("Editor target changed.");
   return snap;
+}
+
+export function editorOwner(target: Target, editorId: string) {
+  return JSON.stringify([editorId, target.sessionId, target.connectionId, target.connectionRevision,
+    target.engine, target.database, target.schema, target.host, target.port]);
 }
 
 export const transactionNames = { idle: "Idle", active: "Active", failed: "Failed", unknown: "Unknown" };
