@@ -139,7 +139,7 @@ MongoDB collection discovery, typed equality filters and bounded document browsi
 
 The desktop implements MongoDB saved connection profiles, approved on November 26, 2026. Revision 1 includes engine selection, an independent authentication database, verified TLS with an optional private CA, native credential entry, and separate Test, Save and Connect actions. [Approved connection profile](design/mongodb-connection-v1/review.md) · [Profile verification](verification/mongodb-profiles.md)
 
-The next UI review covers editing an existing top-level BSON Int64 field. The prototype stages the exact value, reviews the conditional write, handles a conflicting update and opens a fresh read when an acknowledgement is lost. A native feasibility check passed on MongoDB 7.0.48 and 8.0.20. Desktop implementation of this editor awaits design approval. [Document editing revision 1](design/mongodb-document-edit-v1/review.md)
+The maintainer approved MongoDB document editing revision 1 on November 26, 2026. It covers an existing top-level BSON Int64 field, staging the exact value, reviewing the conditional write, handling conflicts and opening a fresh read when an acknowledgement is lost. A native feasibility check passed on MongoDB 7.0.48 and 8.0.20. [Approved document editor](design/mongodb-document-edit-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 
