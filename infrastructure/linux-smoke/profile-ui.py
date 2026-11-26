@@ -215,7 +215,8 @@ class Surface:
         self.wait("entered " + name, lambda n: matches(n) and n.get_text(0, 512) == value)
 
     def key_action(self, name):
-        control = self.wait(name, lambda n: n.get_name() == name and n.get_role_name() in ("push button", "page tab")
+        # WebKitGTK exposes a button with aria-haspopup="dialog" as a combo box.
+        control = self.wait(name, lambda n: n.get_name() == name and n.get_role_name() in ("push button", "page tab", "combo box")
                             and n.get_state_set().contains(Atspi.StateType.ENABLED))
         if not control.grab_focus():
             raise RuntimeError(f"Could not focus {name}")
@@ -478,6 +479,8 @@ class Surface:
         cell("74041")
         progress("Verified the exact decimal twice, zero-length text and a SQL NULL after explicit Run")
 
+        self.exercise_estimate(focus, cell, clipboard)
+
         focus()
         self.keyboard.select_all()
         clipboard.set_text("SELECT :amount IS NULL;\nSELECT :amount::numeric;", -1)
@@ -492,6 +495,55 @@ class Surface:
         self.key_action("Close query-1.sql")
         self.key_action("Close editor")
         progress("An ambiguous parameter opened Messages with SQLSTATE 42P18 and stopped execution before statement 2")
+
+    def exercise_estimate(self, focus, cell, clipboard):
+        selected = ("SELECT sample_id FROM public.desktop_tls_sample WHERE sample_id=:sample_id::integer "
+                    "AND :trace::text IS NOT NULL;")
+        focus()
+        self.keyboard.select_all()
+        clipboard.set_text("SELECT 'unselected-estimate-marker';\n" + selected, -1)
+        self.keyboard.keys("ctrl+v")
+        self.keyboard.keys("ctrl+End")
+        self.keyboard.keys("Home")
+        self.keyboard.keys("shift+End")
+        self.wait("one selected SQL line", lambda n: visible_text(n, "Selection · line 2"))
+        self.key_action("Estimate")
+        self.field("Value for :sample_id", None, "74041")
+        self.field("Value for :trace", None, "ds-estimate-private-selection")
+        self.key_action("Estimate statement")
+        tree = self.wait("estimated PostgreSQL plan tree", lambda n: n.get_name() == "Estimated plan nodes")
+        self.wait("a PostgreSQL scan of desktop_tls_sample", lambda n: "Seq Scan" in n.get_name()
+                  and "desktop_tls_sample" in n.get_name(), tree)
+        if screenshot := os.environ.get("DATASTRATUM_ESTIMATE_SCREENSHOT"):
+            self.capture_window(screenshot)
+        progress("The Plan tab displayed the PostgreSQL scan of desktop_tls_sample")
+        self.key_action("Estimated statement")
+        dialog = self.wait("estimated statement dialog", lambda n: n.get_role_name() == "dialog"
+                           and n.get_name() == "Estimated statement")
+        text = self.wait("original selected query", lambda n: n.get_text_iface()
+                         and selected in n.get_text(0, 1024), dialog).get_text(0, 1024)
+        if "unselected-estimate-marker" in text or "ds-estimate-private-selection" in text:
+            raise RuntimeError("Estimated statement did not preserve just the original placeholder query")
+        self.keyboard.keys("Escape")
+        self.key_action("Results")
+        cell("74041")
+        cell("9007199254740993.0700")
+
+        focus()
+        self.keyboard.select_all()
+        clipboard.set_text("SELECT :estimate_integer::integer;", -1)
+        self.keyboard.keys("ctrl+v")
+        self.keyboard.keys("ctrl+End")
+        self.key_action("Estimate")
+        self.field("Value for :estimate_integer", None, "ds-estimate-private-invalid")
+        self.key_action("Estimate statement")
+        self.wait("visible failed planner SQLSTATE 22P02", lambda n:
+                  n.get_text_iface() and "22P02" in n.get_text(0, 512))
+        self.key_action("Results")
+        cell("74041")
+        cell("9007199254740993.0700")
+        progress("Estimated exactly the selected, bound reader query, inspected its PostgreSQL scan and original SQL, "
+                 "and retained both prior result cells after an independent 22P02 planning failure")
 
     def exercise_builder(self):
         self.key_action("public." + TABLE)

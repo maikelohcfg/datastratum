@@ -630,6 +630,8 @@ static void exerciseParameters(NSString *screenshotPath) {
     press(enabledButton(@"Keep editing"));
 }
 
+#include "macos-estimate-ui.m"
+
 static void exerciseBuilder(NSString *screenshotPath) {
     step(@"Opening the query builder from the orders Data tab");
     press(enabledButton(@"orders"));
@@ -982,10 +984,11 @@ int main(int argc, const char *argv[]) {
         BOOL exporting = argc >= 3 && [args[2] isEqualToString:@"--export"];
         BOOL builder = argc >= 3 && [args[2] isEqualToString:@"--builder"];
         BOOL parameters = argc >= 3 && [args[2] isEqualToString:@"--parameters"];
-        NSUInteger option = (table || exporting || builder || parameters) ? 3 : 2;
+        BOOL estimate = argc >= 3 && [args[2] isEqualToString:@"--estimate"];
+        NSUInteger option = (table || exporting || builder || parameters || estimate) ? 3 : 2;
         BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
         if (!inspect && args.count != option && !capture) {
-            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
@@ -997,6 +1000,7 @@ int main(int argc, const char *argv[]) {
             else if (exporting) exerciseExports(capture ? args.lastObject : nil);
             else if (builder) exerciseBuilder(capture ? args.lastObject : nil);
             else if (parameters) exerciseParameters(capture ? args.lastObject : nil);
+            else if (estimate) exerciseEstimate(capture ? args.lastObject : nil);
             else exercise(capture ? args.lastObject : nil);
         } @catch (NSException *error) {
             fprintf(stderr, "macOS workbench failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);

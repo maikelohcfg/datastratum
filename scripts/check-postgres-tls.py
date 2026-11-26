@@ -254,7 +254,7 @@ def verify_mac_table(executable, root, port, database, screenshot):
           "and committed the explicitly rebased deletion. PostgreSQL and the local journal confirmed both attempts.")
 
 
-def verify_linux_deb(package, password, root, database, profile_ui=None, screenshot=None):
+def verify_linux_deb(package, password, root, database, profile_ui=None, screenshot=None, estimate_screenshot=None):
     def reader_tls_sessions(role):
         result = run("docker", "logs", database, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return re.findall(rf"connection authorized: user={re.escape(role)} database=postgres [^\n]*"
@@ -286,11 +286,15 @@ def verify_linux_deb(package, password, root, database, profile_ui=None, screens
             def launch(mode, role, secret, expected):
                 previous = len(reader_tls_sessions(role))
                 capture = []
-                if mode == "session" and screenshot:
+                if mode == "session" and (screenshot or estimate_screenshot):
                     directory = root / "linux-capture"
                     directory.mkdir()
                     directory.chmod(0o777)  # writable by the unprivileged guest inside this private temporary directory
-                    capture = ["--mount", f"type=bind,src={directory},dst=/capture", "-e", "DATASTRATUM_UI_SCREENSHOT=/capture/parameters.png"]
+                    capture = ["--mount", f"type=bind,src={directory},dst=/capture"]
+                    if screenshot:
+                        capture.extend(["-e", "DATASTRATUM_UI_SCREENSHOT=/capture/parameters.png"])
+                    if estimate_screenshot:
+                        capture.extend(["-e", "DATASTRATUM_ESTIMATE_SCREENSHOT=/capture/estimate.png"])
                 run(*docker, *capture, "-e", f"PGUSER={role}", "datastratum-linux-smoke-env:1.96.1-amd64",
                     "/bin/bash", "/input/connected-deb.sh", mode, input=secret + "\n", text=True, timeout=420)
                 connections = reader_tls_sessions(role)[previous:]
@@ -300,7 +304,10 @@ def verify_linux_deb(package, password, root, database, profile_ui=None, screens
                 print(f"The {mode} check made {len(connections)} PostgreSQL {noun} authenticated as {role} "
                       f"using {', '.join(sorted(set(connections)))}.", flush=True)
                 if capture:
-                    shutil.copyfile(directory / "parameters.png", screenshot)
+                    if screenshot:
+                        shutil.copyfile(directory / "parameters.png", screenshot)
+                    if estimate_screenshot:
+                        shutil.copyfile(directory / "estimate.png", estimate_screenshot)
 
             launch("launcher", "ds_shell_reader", password, 1)
             if profile_ui in ("session", "both"):
@@ -444,6 +451,7 @@ def main():
     parser.add_argument("--mac-table-ui", action="store_true", help="exercise the packaged Data tab on disposable TLS tables")
     parser.add_argument("--mac-builder-ui", action="store_true", help="compose and run a query through the packaged macOS builder")
     parser.add_argument("--mac-parameters-ui", action="store_true", help="review and execute bound SQL through the packaged macOS inspector")
+    parser.add_argument("--mac-estimate-ui", action="store_true", help="verify a selected bound plan, PostgreSQL metrics and prior results through the packaged Mac window")
     parser.add_argument("--mac-export-ui", action="store_true",
                         help="exercise packaged Save As, CSV/JSON/Parquet and cancellation (requires PyArrow)")
     parser.add_argument("--mac-screenshot", type=Path, help="capture the selected macOS workspace check")
@@ -452,8 +460,9 @@ def main():
     parser.add_argument("--linux-profile-ui", nargs="?", const="both", choices=("session", "device", "both"),
                         help="with --linux-deb, drive the packaged GTK profile for session-only and/or persistent keyring storage")
     parser.add_argument("--linux-screenshot", type=Path, help="capture the Parameters review in the isolated Debian desktop")
+    parser.add_argument("--linux-estimate-screenshot", type=Path, help="capture the estimated plan in the isolated Debian desktop")
     args = parser.parse_args()
-    mac_checks = sum([args.mac_sql_ui, args.mac_table_ui, args.mac_export_ui, args.mac_builder_ui, args.mac_parameters_ui])
+    mac_checks = sum([args.mac_sql_ui, args.mac_table_ui, args.mac_export_ui, args.mac_builder_ui, args.mac_parameters_ui, args.mac_estimate_ui])
     if mac_checks and (sys.platform != "darwin" or not args.desktop):
         parser.error("macOS UI checks require macOS and --desktop")
     if args.mac_screenshot and mac_checks != 1:
@@ -466,8 +475,11 @@ def main():
         import mac_export_acceptance
     if args.linux_profile_ui and not args.linux_deb:
         parser.error("--linux-profile-ui requires --linux-deb")
-    if args.linux_screenshot and (args.linux_profile_ui not in ("session", "both") or args.linux_screenshot.suffix.lower() != ".png"):
-        parser.error("--linux-screenshot requires a PNG path and the session-only profile UI check")
+    for destination in (args.linux_screenshot, args.linux_estimate_screenshot):
+        if destination and (args.linux_profile_ui not in ("session", "both") or destination.suffix.lower() != ".png"):
+            parser.error("Linux screenshots require PNG paths and the session-only profile UI check")
+    if args.linux_screenshot and args.linux_estimate_screenshot and args.linux_screenshot.resolve() == args.linux_estimate_screenshot.resolve():
+        parser.error("Choose separate PNG paths for the parameter review and estimated plan")
     image = pinned_image("core", "postgres-dev", "postgres")
     with tempfile.TemporaryDirectory(prefix="datastratum-tls-") as work:
         root = Path(work)
@@ -516,11 +528,16 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                     if args.mac_builder_ui:
                         verify_mac_builder(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"], database,
                                            args.mac_screenshot)
+                    if args.mac_estimate_ui:
+                        import mac_estimate_acceptance
+                        mac_estimate_acceptance.verify(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
+                            database, args.mac_screenshot, run=run, repo=ROOT, host=DATABASE_HOST)
                     if args.mac_export_ui:
                         mac_export_acceptance.verify(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
                             database, args.mac_screenshot, run=run, output=output, repo=ROOT, host=DATABASE_HOST)
                     if args.linux_deb:
-                        verify_linux_deb(args.linux_deb, reader_password, root, database, args.linux_profile_ui, args.linux_screenshot)
+                        verify_linux_deb(args.linux_deb, reader_password, root, database, args.linux_profile_ui,
+                                         args.linux_screenshot, args.linux_estimate_screenshot)
                 if args.ssh:
                     verify_ssh(root, network, env, args.profiles)
         finally:

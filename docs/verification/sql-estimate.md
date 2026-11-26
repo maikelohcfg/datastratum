@@ -29,9 +29,9 @@ python3 scripts/fixtures/manage.py exec --target development --role owner -- car
 
 ## Desktop interaction checks
 
-Six scenarios exercised the production React and Monaco bundle with a controlled desktop bridge in Chromium 149.0.7827.55 on macOS arm64. They covered a bound selection, explicit confirmation, changing SQL or bindings, navigating a plan by keyboard and retaining a previous result after losing the editor session. They also checked cancellation, statement boundaries at the end of a document, late replies from earlier estimates and status recovery. A lost reply triggered a status lookup for the original request. The harness counted estimate requests and ordinary SQL starts independently. [Browser checks](../../apps/desktop/scripts/sql-estimate-browser.mjs)
+The full desktop browser suite passed, including six estimate scenarios that exercised the production React and Monaco bundle with a controlled desktop bridge in Chromium 149.0.7827.55 on macOS arm64. They covered a bound selection, explicit confirmation, changing SQL or bindings, navigating a plan by keyboard and retaining a previous result after losing the editor session. They also checked cancellation, statement boundaries at the end of a document, late replies from earlier estimates and status recovery. A lost reply triggered a status lookup for the original request. The harness counted estimate requests and ordinary SQL starts independently. [Browser checks](../../apps/desktop/scripts/sql-estimate-browser.mjs)
 
-The design review exercised the production bundle with the five-node order lookup below in Chromium 158.0.8127.88 at widths of 1440, 1100, 760 and 390 pixels. At 390 pixels users can read total cost and estimated rows in the tree, open node details to read startup cost and row width, and return keyboard focus to the same node. [Approved keyboard and layout behavior](../design/sql-estimate-v1/review.md#keyboard-and-verification)
+The design review exercised the production bundle with the five-node order lookup below in Chromium 158.0.8127.88. A check at widths of 1440, 1280, 1100, 760 and 390 pixels confirmed that the column headings fit with a wider system font and enlarged text. At 390 pixels users can read total cost and estimated rows in the tree, open node details to read startup cost and row width, and return keyboard focus to the same node. [Approved keyboard and layout behavior](../design/sql-estimate-v1/review.md#keyboard-and-verification)
 
 From the repository root, build the production renderer and run its workbench checks.
 
@@ -39,6 +39,27 @@ From the repository root, build the production renderer and run its workbench ch
 pnpm desktop:build
 pnpm desktop:test
 ```
+
+## Local development packages
+
+The packages contain implementation `e5490b8` and column-sizing correction `9dcd68c`. On macOS 27.2.1 arm64, the executable on the read-only mounted disk image matched the executable in the built app bundle byte for byte. The mounted app launched its WebView and rendered a catalog object using a restricted PostgreSQL login over verified TLS. The x64 Windows installer was cross-built on macOS. Installation and WebView2 interaction on Windows remain unverified.
+
+The macOS workbench retained the fixture value `74041` from a previous query while the tester selected a two-line count query, reviewed its bound values, dismissed the review and explicitly confirmed a fresh estimate. The displayed Aggregate had total cost `41.92`, one estimated row and width 8 bytes. Its child Seq Scan on `desktop_tls_sample` had total cost `41.88`, 13 estimated rows and width 0 bytes. Both matched an independent PostgreSQL 16.16 plan for that reader. The original-statement dialog kept the two placeholders. An invalid integer then produced SQLSTATE `22P02`, and the previous result was still readable. The journal recorded one ordinary query and two estimates on the same editor. [Mounted macOS screenshot](sql-estimate-macos.png) · [macOS accessibility check](../../scripts/macos-estimate-ui.m) · [Database and journal assertions](../../scripts/mac_estimate_acceptance.py)
+
+On Debian 12 amd64, the packaged WebKitGTK 2.50.6 workbench estimated a selected query that read `sample_id` with two bound parameters. Its Seq Scan on `desktop_tls_sample` showed total cost `41.88`, 13 estimated rows and width 4 bytes. The original-statement dialog contained just the selected SQL, including its placeholders. The previous result still contained `74041` and the exact decimal `9007199254740993.0700` after both a successful estimate and an independent planning failure with SQLSTATE `22P02`. The session-only profile workflow made six TLS 1.3 connections. Its private journal distinguished the two estimates from the eleven ordinary statements. Both estimates belonged to the editor that supplied the previous result. Their event records had no affected-row counts, and the stored activity files contained none of the fixture's private markers. [Packaged Debian screenshot](sql-estimate-linux.png) · [Debian accessibility check](../../infrastructure/linux-smoke/profile-ui.py)
+
+Run the packaged interaction check for the local platform from the repository root. The macOS accessibility check uses an unlocked desktop. The Debian runner uses an isolated Xvfb display in the local Docker environment.
+
+```sh
+python3 scripts/check-postgres-tls.py --desktop target/release/bundle/macos/DataStratum.app/Contents/MacOS/datastratum-desktop --mac-estimate-ui --mac-screenshot /tmp/datastratum-mac-plan.png
+python3 scripts/check-postgres-tls.py --linux-deb target/linux-x86_64/bundle/deb/DataStratum_0.1.0_amd64.deb --linux-profile-ui session --linux-estimate-screenshot /tmp/datastratum-debian-plan.png
+```
+
+| Package | Bytes | SHA-256 |
+| --- | ---: | --- |
+| macOS Apple Silicon DMG | 10,236,335 | `e36f385207875caff31b905227a9c87c38c043c0c4442638f030e07461614ea0` |
+| Debian amd64 DEB | 12,378,618 | `e06faf79695201bba6b8d77f3d06308a49f8e133f68640304179181157cccf63` |
+| Windows x64 NSIS | 6,479,120 | `b11c5960886d88588ef7483b5771cc0e7cafd8b3291a57c047ce65657aff1e08` |
 
 ## Reproduce the visual review example
 

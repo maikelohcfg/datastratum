@@ -34,6 +34,7 @@ esac
 node --disable-warning=ExperimentalWarning --input-type=module - "${1:-launcher}" <<'JS'
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
 const db = new DatabaseSync(join(process.env.DATASTRATUM_STATE_DIR, "activity.sqlite"), { readOnly: true });
 const { count } = db.prepare(
   "SELECT count(DISTINCT session_id) AS count FROM operation WHERE actor='desktop' AND action='metadata' AND state='completed'"
@@ -50,6 +51,28 @@ if (process.argv[2] === "session") {
   }
   if (JSON.stringify(db.prepare("SELECT * FROM operation").all()).includes("9007199254740993.0700"))
     throw new Error("The supplied decimal appeared in the activity journal.");
+  const estimates = db.prepare(`SELECT id, session_id, connection_id, revision, state
+                                FROM operation WHERE action='estimate' AND actor='desktop' ORDER BY rowid`).all();
+  const owner = db.prepare(`SELECT session_id, connection_id, revision FROM operation
+                            WHERE action='sql' AND actor='desktop' GROUP BY session_id HAVING count(*)=10`).get();
+  if (estimates.length !== 2 || estimates.map(row => row.state).join(",") !== "completed,failed"
+      || estimates.some(row => row.session_id !== owner.session_id || row.connection_id !== owner.connection_id
+                           || row.revision !== owner.revision))
+    throw new Error("The two estimate receipts did not belong to the original SQL editor.");
+  for (const record of estimates) {
+    const events = db.prepare("SELECT state,affected_rows FROM event WHERE operation_id=? ORDER BY rowid").all(record.id);
+    if (events.map(item => item.state).join(",") !== "queued,running," + record.state
+        || events.some(item => item.affected_rows !== null))
+      throw new Error("The estimate audit recorded unexpected events or affected rows.");
+  }
+  const directory = process.env.DATASTRATUM_STATE_DIR;
+  for (const file of readdirSync(directory).filter(name => /^activity\.sqlite(?:-(?:wal|shm|journal))?$/.test(name))) {
+    const contents = readFileSync(join(directory, file));
+    for (const word of ["ds-estimate-private-selection", "ds-estimate-private-invalid", "unselected-estimate-marker"]) {
+      if (contents.includes(Buffer.from(word))) throw new Error("The estimate SQL or supplied value appeared in activity storage.");
+    }
+  }
+  console.log("Verified separate completed and failed estimates on the same SQL session, with zero affected-row events and no submitted values in the journal.");
   console.log("Verified six plain and two bound successes, a failed statement and its skipped successor, and one separate builder execution.");
 }
 const dataSessions = process.argv[2] === "device" ? 2 : 1;
