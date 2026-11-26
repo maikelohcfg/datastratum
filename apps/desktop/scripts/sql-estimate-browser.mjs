@@ -159,7 +159,15 @@ async function treeNavigationAndNarrow(page) {
   assert.equal(await nodes.count(), 1);
   await button(page, "Expand all").click();
   assert.equal(await nodes.count(), 5);
-  await page.setViewportSize({ width: 390, height: 700 });
+  // A wider fallback font on Debian exposed clipped metric names in the packaged workbench.
+  const fallback = await page.addStyleTag({ content: ".sql-plan-grid-head { font: 600 13px monospace; }" });
+  for (const width of [1280, 1010, 390]) {
+    await page.setViewportSize({ width, height: 700 });
+    const clipped = await page.locator(".sql-plan-grid-head > span:visible").evaluateAll(headings =>
+      headings.filter(heading => heading.scrollWidth > heading.clientWidth + 1).map(heading => heading.textContent));
+    assert.deepEqual(clipped, [], `Plan column names must fit at ${width}px`);
+  }
+  await fallback.evaluate(style => style.remove());
   await button(page, "View node details").waitFor();
   await scan.focus();
   await page.keyboard.press("Enter");

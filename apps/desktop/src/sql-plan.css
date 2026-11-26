@@ -100,6 +100,9 @@
   color: var(--muted);
 }
 .sql-plan-tree-scroll {
+  --plan-cost: 84px;
+  --plan-rows: 80px;
+  --plan-width: 64px;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -108,8 +111,29 @@
 .sql-plan-grid-head,
 .sql-plan-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px 68px 66px;
+  grid-template-columns: minmax(0, 1fr) var(--plan-cost) var(--plan-rows) var(--plan-width);
   align-items: center;
+}
+/* Let the rendered column labels size the shared tracks across system fonts.
+   Long exact numeric values stay bounded in the tree and remain available in Node details. */
+@supports (grid-template-columns: subgrid) {
+  .sql-plan-tree-scroll {
+    display: grid;
+    align-content: start;
+    grid-template-columns:
+      minmax(0, 1fr) minmax(var(--plan-cost), max-content)
+      minmax(var(--plan-rows), max-content) minmax(var(--plan-width), max-content);
+  }
+  .sql-plan-grid-head,
+  .sql-plan-tree-scroll > [role="tree"],
+  .sql-plan-row {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
+  .sql-plan-metric {
+    contain: inline-size;
+  }
 }
 .sql-plan-grid-head {
   position: sticky;
@@ -392,9 +416,10 @@
   .sql-plan-body {
     grid-template-columns: minmax(0, 1fr) 215px;
   }
-  .sql-plan-grid-head,
-  .sql-plan-row {
-    grid-template-columns: minmax(0, 1fr) 65px 60px 52px;
+  .sql-plan-tree-scroll {
+    --plan-cost: 80px;
+    --plan-rows: 77px;
+    --plan-width: 55px;
   }
 }
 @container sql-plan (max-width: 740px) {
@@ -467,9 +492,10 @@
     min-height: 27px;
     padding: 0 7px;
   }
-  .sql-plan-grid-head,
-  .sql-plan-row {
-    grid-template-columns: minmax(0, 1fr) 63px 59px;
+  .sql-plan-tree-scroll {
+    --plan-cost: 72px;
+    --plan-rows: 69px;
+    --plan-width: 0px;
   }
   .sql-plan-grid-head {
     font-size: 10px;
