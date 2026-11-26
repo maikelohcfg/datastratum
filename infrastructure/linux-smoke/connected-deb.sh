@@ -55,6 +55,13 @@ if (process.argv[2] === "session") {
                                 FROM operation WHERE action='estimate' AND actor='desktop' ORDER BY rowid`).all();
   const owner = db.prepare(`SELECT session_id, connection_id, revision FROM operation
                             WHERE action='sql' AND actor='desktop' GROUP BY session_id HAVING count(*)=10`).get();
+  const history = new DatabaseSync(join(process.env.DATASTRATUM_STATE_DIR, "query-history.sqlite"), { readOnly: true });
+  const policies = history.prepare("SELECT connection, revision, enabled, days FROM policy").all();
+  const empty = history.prepare("SELECT (SELECT count(*) FROM entry) AS entries, (SELECT count(*) FROM template) AS templates").get();
+  history.close();
+  if (policies.length !== 1 || policies[0].connection !== owner.connection_id || policies[0].revision !== owner.revision
+      || policies[0].enabled !== 0 || policies[0].days !== 7 || empty.entries !== 0 || empty.templates !== 0)
+    throw new Error("The final private store did not clear and disable the original connection revision.");
   if (estimates.length !== 2 || estimates.map(row => row.state).join(",") !== "completed,failed"
       || estimates.some(row => row.session_id !== owner.session_id || row.connection_id !== owner.connection_id
                            || row.revision !== owner.revision))
@@ -86,8 +93,8 @@ if (process.argv[2] !== "launcher") {
   }
   console.log(`Verified ${data.completed} completed Data reads across ${data.sessions} Data session(s).`);
 }
-// The session-only workflow also records the builder's catalog work on the open Data tab.
-const metadataSessions = process.argv[2] === "launcher" ? 1 : 2;
+// Both normal paths reconnect after restart; the session fixture also reads builder metadata on the existing Data tab.
+const metadataSessions = { launcher: 1, device: 2, session: 3 }[process.argv[2]];
 if (process.argv[2] === "session") {
   const shared = db.prepare(`SELECT count(DISTINCT m.session_id) AS count FROM operation m JOIN operation t
                              ON t.session_id=m.session_id WHERE m.actor='desktop' AND m.action='metadata'

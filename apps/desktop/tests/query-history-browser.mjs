@@ -30,8 +30,8 @@ const dialog = page => page.getByRole("dialog");
 function fixture({ source, second, initiallyEnabled }) {
   const base = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
   let policy = { enabled: initiallyEnabled, retentionDays: 7 };
-  const time = Date.now(),
-    tickets = new Map();
+  const time = Date.now();
+  const tickets = new Map();
   // Synthetic summaries deliberately contain no source text.
   const bodies = new Map([
     ["A", source],
@@ -39,19 +39,26 @@ function fixture({ source, second, initiallyEnabled }) {
     ["C", null],
     ["D", "UPDATE public.orders SET status = :history_value_1 WHERE id = :id;"],
   ]);
-  const entries = ["A", "B", "C", "D"].map((id, i) => ({
-    id,
-    sessionId: "original-editor",
-    scope: i === 2 ? "all" : "statement",
-    ordinal: i === 2 ? 2 : 1,
-    statementCount: i === 2 ? 2 : 1,
-    kind: ["select", "select", "other", "update"][i],
-    state: ["completed", "failed", "not_run", "outcome_unknown"][i],
-    startedAtMs: time - i * 120000,
-    updatedAtMs: time - i * 120000 + 25,
-    affectedRows: null,
-    hasTemplate: bodies.get(id) !== null,
-  }));
+  const summaries = [
+    { id: "A", kind: "select", state: "completed" },
+    { id: "B", kind: "select", state: "failed" },
+    { id: "C", kind: "other", state: "not_run", scope: "all", ordinal: 2, statementCount: 2 },
+    { id: "D", kind: "update", state: "outcome_unknown" },
+  ];
+  const entries = summaries.map((summary, index) => {
+    const startedAtMs = time - index * 120000;
+    return {
+      sessionId: "original-editor",
+      scope: "statement",
+      ordinal: 1,
+      statementCount: 1,
+      ...summary,
+      startedAtMs,
+      updatedAtMs: startedAtMs + 25,
+      affectedRows: null,
+      hasTemplate: bodies.get(summary.id) !== null,
+    };
+  });
   window.historyRecords = initiallyEnabled ? entries.slice() : [];
   window.historySeed = () => {
     window.historyRecords = entries.slice();
@@ -70,20 +77,27 @@ function fixture({ source, second, initiallyEnabled }) {
   window.__TAURI_INTERNALS__.invoke = async (command, args) => {
     if (!command.startsWith("query_history_")) {
       const result = await base(command, args);
-      if (command === "editor_start" && window.warnHistory && result.batch)
+      if (command === "editor_start" && window.warnHistory && result.batch) {
         result.batch.historyWarning = "Local query history could not record this run.";
+      }
       return result;
     }
     window.historyRequests.push({ command, args: structuredClone(args) });
     if (args.sessionId !== "catalog-sql") {
-      if (command === "query_history_policy") return { enabled: false, retentionDays: 7 };
+      if (command === "query_history_policy") {
+        return { enabled: false, retentionDays: 7 };
+      }
       throw "Different fixture revision";
     }
-    const row = window.historyRecords.find(e => e.id === args.entryId);
-    if (command === "query_history_policy") return structuredClone(policy);
+    const row = window.historyRecords.find(entry => entry.id === args.entryId);
+    if (command === "query_history_policy") {
+      return structuredClone(policy);
+    }
     if (command === "query_history_set_policy") {
       policy = structuredClone(args.policy);
-      if (!policy.enabled) window.historyRecords = [];
+      if (!policy.enabled) {
+        window.historyRecords = [];
+      }
       if (window.loseMutation) {
         window.loseMutation = false;
         throw "Reply unavailable";
@@ -91,11 +105,11 @@ function fixture({ source, second, initiallyEnabled }) {
       return structuredClone(policy);
     }
     if (command === "query_history_list") {
-      const i = args.before === "older" ? 2 : 0,
-        rows = window.historyRecords;
+      const offset = args.before === "older" ? 2 : 0;
+      const rows = window.historyRecords;
       return {
-        entries: structuredClone(rows.slice(i, i + 2)),
-        next: i === 0 && rows.length > 2 ? "older" : null,
+        entries: structuredClone(rows.slice(offset, offset + 2)),
+        next: offset === 0 && rows.length > 2 ? "older" : null,
       };
     }
     if (command === "query_history_detail") {
@@ -108,19 +122,23 @@ function fixture({ source, second, initiallyEnabled }) {
       return !!row;
     }
     if (command === "query_history_clear") {
-      const n = window.historyRecords.length;
+      const count = window.historyRecords.length;
       window.historyRecords = [];
-      return String(n);
+      return String(count);
     }
     if (command === "query_history_open_draft") {
       let ticket = tickets.get(args.requestId);
-      if (ticket?.released || !row) throw "Released or erased";
+      if (ticket?.released || !row) {
+        throw "Released or erased";
+      }
       if (!ticket) {
-        const snap = await base("editor_open", { sessionId: args.sessionId });
-        ticket = { editor: snap, sql: bodies.get(row.id), id: row.id, adopted: false, released: false };
+        const editor = await base("editor_open", { sessionId: args.sessionId });
+        ticket = { editor, sql: bodies.get(row.id), id: row.id, adopted: false, released: false };
         tickets.set(args.requestId, ticket);
       }
-      if (ticket.id !== args.entryId) throw "Wrong receipt";
+      if (ticket.id !== args.entryId) {
+        throw "Wrong receipt";
+      }
       await hold("open");
       if (window.loseOpen) {
         window.loseOpen = false;
@@ -130,7 +148,9 @@ function fixture({ source, second, initiallyEnabled }) {
     }
     if (command === "query_history_adopt_draft") {
       const ticket = tickets.get(args.requestId);
-      if (!ticket || ticket.released || ticket.editor.editorId !== args.editorId) throw "Invalid adoption";
+      if (!ticket || ticket.released || ticket.editor.editorId !== args.editorId) {
+        throw "Invalid adoption";
+      }
       ticket.adopted = true;
       await hold("adopt");
       if (window.loseAdopt) {
@@ -141,7 +161,9 @@ function fixture({ source, second, initiallyEnabled }) {
     }
     if (command === "query_history_release_draft") {
       const ticket = tickets.get(args.requestId);
-      if (!ticket) tickets.set(args.requestId, { released: true });
+      if (!ticket) {
+        tickets.set(args.requestId, { released: true });
+      }
       if (ticket && !ticket.adopted && !ticket.released) {
         ticket.released = true;
         await base("editor_close", { sessionId: args.sessionId, editorId: ticket.editor.editorId });
@@ -154,12 +176,19 @@ function fixture({ source, second, initiallyEnabled }) {
 }
 
 const requests = (page, command) =>
-  page.evaluate(name => window.historyRequests.filter(c => c.command === name).map(c => c.args), command);
+  page.evaluate(
+    name => window.historyRequests.filter(call => call.command === name).map(call => call.args),
+    command,
+  );
+
 async function enterHistory(page, compact = false) {
   await button(page, "Queries").click();
-  if (!compact) await button(page, "Query history").click();
+  if (!compact) {
+    await button(page, "Query history").click();
+  }
   await historyTab(page).waitFor();
 }
+
 async function setup(page) {
   await enterHistory(page);
   await page.getByRole("heading", { name: "Query history is off" }).waitFor();
@@ -255,8 +284,8 @@ async function handoff(page) {
   await retry.click();
   const edit = editor(page);
   await edit.waitFor();
-  const openCalls = await requests(page, "query_history_open_draft"),
-    adoptCalls = await requests(page, "query_history_adopt_draft");
+  const openCalls = await requests(page, "query_history_open_draft");
+  const adoptCalls = await requests(page, "query_history_adopt_draft");
   assert.equal(openCalls.length, 2);
   assert.equal(adoptCalls.length, 2);
   const ids = [...new Set([...openCalls, ...adoptCalls].map(a => a.requestId))];
@@ -377,8 +406,8 @@ export async function verifyQueryHistory(browser, origin, watch) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { chromium } = await import("playwright-core"),
-    { preview } = await import("vite");
+  const { chromium } = await import("playwright-core");
+  const { preview } = await import("vite");
   const server = await preview({
     root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
@@ -391,19 +420,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
     await verifyQueryHistory(browser, origin, page => {
       page.on("pageerror", e => errors.push(e.message));
-      page.on("request", r => {
-        if (!r.url().startsWith(origin + "/")) errors.push("Unexpected external request");
+      page.on("request", request => {
+        if (!request.url().startsWith(origin + "/")) {
+          errors.push("Unexpected external request");
+        }
       });
     });
     assert.deepEqual(errors, []);
     console.log(
-      "Production renderer verified on " +
-        process.platform +
-        "/" +
-        process.arch +
-        ", Chromium " +
-        browser.version() +
-        ".",
+      `Production renderer verified on ${process.platform}/${process.arch}, Chromium ${browser.version()}.`,
     );
   } finally {
     await browser?.close();

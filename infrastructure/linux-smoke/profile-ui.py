@@ -103,6 +103,16 @@ def visible_text(node, expected):
     return text is not None and expected in text.get_text(0, 512)
 
 
+def state_database(name):
+    return sqlite3.connect((Path(os.environ["DATASTRATUM_STATE_DIR"]) / name).as_uri() + "?mode=ro", uri=True)
+
+
+def sql_receipts():
+    with state_database("activity.sqlite") as database:
+        return database.execute("SELECT id, connection_id, revision, session_id, state FROM operation "
+                                "WHERE actor='desktop' AND action='sql' ORDER BY id").fetchall()
+
+
 class Keyboard:
     """Use X11 key input in the Xvfb desktop; the protected value never enters a subprocess argv."""
 
@@ -246,6 +256,22 @@ class Surface:
         if not capture or not capture.savev(destination, "png", [], []):
             raise RuntimeError("Could not capture the packaged workbench window")
 
+    def copy_focused_sql(self):
+        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        self.keyboard.select_all()
+        sentinel = "desktop SQL clipboard check"
+        clipboard.set_text(sentinel, -1)
+        self.keyboard.keys("ctrl+c")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            while GLib.MainContext.default().iteration(False):
+                pass
+            text = clipboard.wait_for_text()
+            if text and text != sentinel:
+                return text
+            time.sleep(.08)
+        raise RuntimeError("The SQL editor did not copy its current draft")
+
     def enter_secret(self, secret, device):
         dialog = self.wait("native GTK credential dialog", lambda n: n.get_role_name() == "dialog"
                            and any(c.get_role_name() == "password text" for c in accessible_nodes(n)))
@@ -388,19 +414,7 @@ class Surface:
 
         def copy_document():
             focus()
-            self.keyboard.select_all()
-            sentinel = "desktop SQL clipboard check"
-            clipboard.set_text(sentinel, -1)
-            self.keyboard.keys("ctrl+c")
-            deadline = time.monotonic() + 8
-            while time.monotonic() < deadline:
-                while GLib.MainContext.default().iteration(False):
-                    pass
-                text = clipboard.wait_for_text()
-                if text and text != sentinel:
-                    return text
-                time.sleep(.08)
-            raise RuntimeError("The SQL editor did not copy its current draft")
+            return self.copy_focused_sql()
 
         focus()
         progress("Focused the packaged Monaco SQL document through AT-SPI")
@@ -453,7 +467,8 @@ class Surface:
 
         focus()
         self.keyboard.select_all()
-        clipboard.set_text("SELECT :amount::numeric AS exact_amount, :memo::text AS memo, $3::text AS note;\n"
+        clipboard.set_text("SELECT :amount::numeric AS exact_amount, :memo::text AS memo, $3::text AS note, "
+                           "'ds-history-private-literal'::text AS label /* ds-history-private-comment */;\n"
                            "SELECT :amount::text AS repeated_amount, sample_id FROM public.desktop_tls_sample;", -1)
         self.keyboard.keys("ctrl+v")
         self.key_action("Run all")
@@ -564,6 +579,115 @@ class Surface:
         self.key_action("Close editor")
         progress("Opened a query builder from Table Data and ran its editable SQL on an independent session")
 
+    def history_dialog(self, name):
+        return self.wait(name, lambda n: n.get_role_name() == "dialog" and n.get_name() == name)
+
+    def enable_history(self):
+        self.action("Queries")
+        self.action("Query history")
+        self.label("Query history is off")
+        self.action("Set up recording…")
+        setup = self.history_dialog("Set up query history")
+        self.wait("history retention selector", lambda n: n.get_name().startswith("Keep history for")
+                  and n.get_role_name() == "combo box", setup)
+        self.action("Turn on recording", setup)
+        self.label("No recorded statements")
+        with state_database("query-history.sqlite") as history:
+            if history.execute("SELECT enabled, days FROM policy").fetchall() != [(1, 7)]:
+                raise RuntimeError("Opt-in did not enable seven-day recording for this saved profile")
+        self.action("Explorer")
+        progress("Opted in to seven-day query history for the saved profile before running SQL")
+
+    def verify_saved_history(self, receipts):
+        if len(receipts) != 11 or sql_receipts() != receipts:
+            raise RuntimeError("The original editor receipts did not survive disconnect and restart")
+        with state_database("query-history.sqlite") as history:
+            originals = history.execute("SELECT id, connection, revision, session FROM entry ORDER BY id").fetchall()
+            if originals != [row[:4] for row in receipts]:
+                raise RuntimeError("Archived statements do not match the original SQL operations and session owners")
+            selected = history.execute(
+                "SELECT e.id, t.body FROM entry e JOIN template t ON e.id=t.id "
+                "WHERE e.scope='all' AND e.ordinal=1 AND e.statement_count=2 AND instr(t.body, ':memo')>0"
+            ).fetchall()
+        if len(selected) != 1:
+            raise RuntimeError("Expected one reusable template for the bound two-statement run")
+        entry_id, template = selected[0]
+        original_editor = next(row[3] for row in receipts if row[0] == entry_id)
+        keys = (":amount", ":memo", "$3", ":history_value_1")
+        if not all(key in template for key in keys):
+            raise RuntimeError("The saved template omitted an authored or generated parameter")
+
+        state = Path(os.environ["DATASTRATUM_STATE_DIR"])
+        markers = (b"9007199254740993.0700", b"ds-history-private-", b"scope-one", b"scope-three",
+                   b"ds-estimate-private-", b"unselected-estimate-marker")
+        for storage in ("activity.sqlite", "query-history.sqlite"):
+            for suffix in ("", "-wal", "-journal", "-shm"):
+                file = state / (storage + suffix)
+                if not file.is_file():
+                    continue
+                content = file.read_bytes()
+                if any(marker in content for marker in markers):
+                    raise RuntimeError("A private fixture literal, binding or comment appeared in " + storage)
+
+        self.action("Queries")
+        self.action("Query history")
+        listed = self.wait("restored history list", lambda n: n.get_name() == "History entries")
+        for outcome in ("Failed", "Not run"):
+            self.wait(outcome + " history receipt", lambda n: (n.get_name() or "").startswith("SELECT,")
+                      and (", " + outcome + ", ") in n.get_name(), listed)
+
+        def matches_receipt(node):
+            name = (node.get_name() or "").lower()
+            return name.startswith("select") and "completed" in name and "entire tab · 1 of 2" in name
+
+        receipt = self.wait("original completed bound statement in restored history", matches_receipt, listed)
+        if not receipt.grab_focus():
+            raise RuntimeError("Could not focus the saved history receipt")
+        self.keyboard.keys("Return")
+        self.wait("saved SQL template", lambda n: n.get_name() == "Saved SQL template")
+        details = self.wait("statement details", lambda n: n.get_name() == "Statement details")
+        self.label(original_editor, details)
+        self.label(":history_value_1")
+        if screenshot := os.environ.get("DATASTRATUM_HISTORY_SCREENSHOT"):
+            self.capture_window(screenshot)
+        self.action("Open as SQL draft")
+        draft = self.wait("fresh SQL history draft", lambda n: n.get_name().startswith("SQL editor query-1.sql")
+                          and n.get_state_set().contains(Atspi.StateType.EDITABLE))
+        self.label("No query results.")
+        if not draft.grab_focus() or self.copy_focused_sql() != template:
+            raise RuntimeError("The new editor did not contain the exact stored SQL template")
+        self.keyboard.keys("ctrl+Home")
+        parameters = self.wait("Parameters toolbar button", lambda n: n.get_name().startswith("Parameters")
+                               and n.get_role_name() == "push button" and n.get_state_set().contains(Atspi.StateType.ENABLED))
+        self.key_action(parameters.get_name())
+        self.label("0 of 4 supplied")
+        for key in keys:
+            self.wait("empty history draft parameter " + key, lambda n: n.get_name().startswith("Value for " + key)
+                      and n.get_state_set().contains(Atspi.StateType.EDITABLE) and n.get_text(0, 512) == "")
+        self.action("Close Parameters")
+        if sql_receipts() != receipts:
+            raise RuntimeError("Opening or inspecting a history draft submitted additional SQL")
+        self.key_action("Close query-1.sql")
+        self.key_action("Close editor")
+        self.action("Query history")
+        self.key_action("History settings")
+        self.action("Clear history…", self.history_dialog("History settings"))
+        self.action("Clear history", self.history_dialog("Clear this history?"))
+        self.label("No recorded statements")
+        self.key_action("History settings")
+        settings = self.history_dialog("History settings")
+        with state_database("query-history.sqlite") as history:
+            if history.execute("SELECT enabled, days, (SELECT count(*) FROM entry) FROM policy").fetchall() != [(1, 7, 0)]:
+                raise RuntimeError("Clear did not remove this revision's records while retaining its policy")
+        self.action("Turn off recording…", settings)
+        self.action("Turn off and clear history", self.history_dialog("Turn off query history?"))
+        self.label("Query history is off")
+        if sql_receipts() != receipts:
+            raise RuntimeError("Clearing history changed the underlying audit")
+        self.action("Explorer")
+        progress("Restored all 11 receipts after restart, reopened the exact template with four empty inputs, "
+                 "and cleared and disabled recording while preserving all SQL audit receipts")
+
     def disconnect_profile(self):
         self.action("Open profile " + PROFILE)
         self.action("Disconnect")
@@ -581,7 +705,8 @@ class Surface:
         progress("Filled the new profile through the WebView accessibility tree")
         self.action("Open native entry")
         self.enter_secret(secret, device=collection is not None)
-        secret[:] = bytes(len(secret))
+        if collection:
+            secret[:] = bytes(len(secret))
         self.label("Credential ready for this target")
         progress("The target-bound GTK password field accepted the selected storage")
         if collection and collection_property(collection, "Items"):
@@ -597,8 +722,10 @@ class Surface:
         if collection is None:
             self.filter_data()
             self.export_json()
+            self.enable_history()
             self.exercise_sql()
             self.exercise_builder()
+            receipts = sql_receipts()
         self.disconnect_profile()
         self.stop()
         self.launch()
@@ -610,7 +737,15 @@ class Surface:
             progress("Reconnected after process restart using the saved device credential without re-entering a password")
         else:
             self.label("No credential attached to this target.")
-            progress("Disconnected and reopened the saved profile after restart with its session-only credential absent")
+            self.action("Open native entry")
+            self.enter_secret(secret, device=False)
+            secret[:] = bytes(len(secret))
+            self.label("Credential status updated")
+            self.action("Connect")
+            self.label("Session connected")
+            self.action("Close connection setup")
+            self.verify_saved_history(receipts)
+            self.disconnect_profile()
 
 
 def main():
