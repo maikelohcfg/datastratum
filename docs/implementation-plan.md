@@ -143,6 +143,8 @@ The desktop implements MongoDB document editing revision 1, approved on November
 
 The desktop implements read-only aggregation revision 1, approved on November 26, 2026. An open collection can run a typed equality match, group count, sort and limit. The workspace keeps the editable pipeline and the pipeline that produced the results separately. Each explicit run has a fresh native session and bounded, typed output. [Approved aggregation workspace](design/mongodb-aggregation-v1/review.md) · [Verification](verification/mongodb-aggregation.md)
 
+The maintainer approved Redis/Valkey key browser revision 1 on November 26, 2026. It covers one server scan reply at a time, exact binary key identity, a bounded string preview, native type, observed TTL and permission feedback. The selected byte sequence and read behavior were checked independently against Redis 7.4.12 and Valkey 8.1.3. [Approved key browser](design/redis-key-browser-v1/review.md)
+
 ### M4 · Database engineering, transfer and analytics
 
 - **Schema and DBA tools.** Build deterministic, versioned PostgreSQL snapshots with native definitions and stable object identity. Reverse-engineer physical ER relationships, expose basic server/session/privilege metadata, and support basic table DDL with a SQL preview. Preserve properties the designer cannot edit. Distinguish estimated plans from execution with analysis.
