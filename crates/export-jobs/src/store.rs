@@ -39,6 +39,7 @@ impl Drop for Lease {
 pub struct Run {
     store: Store,
     id: Uuid,
+    written: Mutex<Option<(u64, u64)>>,
     _lease: Lease,
 }
 
@@ -328,6 +329,7 @@ impl Store {
             Ok(Admission::New(Run {
                 store: self.clone(),
                 id,
+                written: Mutex::new(None),
                 _lease: lease,
             }))
         })
@@ -447,6 +449,16 @@ impl Store {
 }
 
 impl Run {
+    /// The encoder reports only flushed rows and bytes. Keep the latest pair in
+    /// memory even if another process requests cancellation before a checkpoint.
+    pub fn record_written(&self, rows: u64, bytes: u64) {
+        *self.written.lock().expect("export encoder progress") = Some((rows, bytes));
+    }
+
+    pub fn last_written(&self) -> Option<(u64, u64)> {
+        *self.written.lock().expect("export encoder progress")
+    }
+
     fn record(&self) -> Result<Record, String> {
         let db = self.store.db.lock().map_err(|_| STORE)?;
         Store::record(&db, self.id)?.ok_or_else(|| MISSING.into())
@@ -503,6 +515,11 @@ impl Run {
                 );
             } else if active(r.job.phase) {
                 let cancelled = r.job.phase == Phase::Cancelling;
+                // The worker joins the encoder before recording a terminal phase.
+                if let Some((rows, bytes)) = self.last_written() {
+                    r.job.rows = rows.to_string();
+                    r.job.bytes = Some(bytes.to_string());
+                }
                 if !read_stopped {
                     r.unconfirmed_read = Some(error.clone());
                 }

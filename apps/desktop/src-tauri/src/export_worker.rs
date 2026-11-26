@@ -11,6 +11,9 @@ use std::{
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
+#[cfg(test)]
+mod counters;
+
 enum Input {
     Page(Vec<Row>),
     Complete,
@@ -57,30 +60,58 @@ fn encode(
     mut input: mpsc::Receiver<Input>,
 ) -> Result<Option<ExportProgress>, String> {
     let mut writer = ExportWriter::new(file, format, columns).map_err(|e| e.to_string())?;
-    let mut checkpoint = Instant::now();
+    let initial = writer.progress();
+    run.record_written(initial.rows, initial.bytes);
     while let Some(input) = input.blocking_recv() {
         match input {
             Input::Page(rows) => {
                 let progress = writer.write_page(&rows).map_err(|e| e.to_string())?;
-                if checkpoint.elapsed() >= Duration::from_millis(250) {
-                    run.progress(progress.rows, progress.bytes)?;
-                    checkpoint = Instant::now();
-                }
+                run.record_written(progress.rows, progress.bytes);
             }
-            Input::Complete => return writer.finish().map(Some).map_err(|e| e.to_string()),
+            Input::Complete => {
+                let final_counts = writer.finish().map_err(|e| e.to_string())?;
+                run.record_written(final_counts.rows, final_counts.bytes);
+                return Ok(Some(final_counts));
+            }
         }
     }
     Ok(None)
 }
 
+/// Checkpoint on the clock even when PostgreSQL stops sending pages. Unchanged
+/// counters do not take the SQLite writer lock.
+async fn report_progress(run: &Arc<Run>, interval: Duration) -> String {
+    let mut timer = tokio::time::interval(interval);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut reported = None;
+    loop {
+        timer.tick().await;
+        let current = run.last_written();
+        if current != reported
+            && let Some((rows, bytes)) = current
+        {
+            let owner = Arc::clone(run);
+            match tokio::task::spawn_blocking(move || owner.progress(rows, bytes)).await {
+                Ok(Ok(())) => reported = current,
+                Ok(Err(error)) => return error,
+                Err(_) => return "The export progress checkpoint stopped unexpectedly.".into(),
+            }
+        }
+    }
+}
+
 /// The watchdog also observes cancellation requested by another desktop process.
-async fn stopped(run: &Run, source: &TableExportSource) -> String {
+async fn stopped(run: &Arc<Run>, source: &TableExportSource) -> String {
     let mut revision = Instant::now();
     loop {
-        match run.stop_requested() {
-            Ok(false) => {}
-            Ok(true) => return "Cancellation requested.".into(),
-            Err(e) => return e,
+        // A checkpoint can own the local journal mutex while another desktop
+        // owns SQLite's writer lock. Keep both waits off the PostgreSQL task.
+        let owner = Arc::clone(run);
+        match tokio::task::spawn_blocking(move || owner.stop_requested()).await {
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => return "Cancellation requested.".into(),
+            Ok(Err(error)) => return error,
+            Err(_) => return "The export status check stopped unexpectedly.".into(),
         }
         if revision.elapsed() >= Duration::from_secs(2) {
             if let Err(e) = source.check_revision().await {
@@ -116,6 +147,7 @@ pub async fn write(
         tokio::select! {
             biased;
             error = &mut interrupted => stop_reason = Some(error),
+            error = report_progress(run, Duration::from_millis(250)) => stop_reason = Some(error),
             () = send.closed() => (),
         }
         discard.send_replace(true);
