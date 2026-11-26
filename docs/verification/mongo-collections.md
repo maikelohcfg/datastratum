@@ -19,6 +19,8 @@ A visible collection with a statistics privilege returned MongoDB error 13 on fi
 
 ## Desktop
 
+The packaged desktop implementation is recorded in local commit `9526659`.
+
 The live desktop IPC checks on 8.0.20 exercised the normal Tauri command permissions, target identity, tab generation and native page identifier. A secondary window could not open a collection. Replaying a Next request returned the same page, a delayed close left a newer read intact, and an expired page could no longer open its document. Native field inspection reported a literal marker-shaped object as Document and the corresponding numeric field as Int64.
 
 The production frontend passed the desktop browser suite on Chromium 149 on macOS arm64. The MongoDB checks exercised filter application, empty and denied reads, typed values, keyboard navigation, field pagination and stale replies after switching collections. Rust workspace tests, Clippy with all targets and features, formatting, and the generated TypeScript contract check passed. PostgreSQL CLI metadata and recovery checks also passed against its restricted fixture.
@@ -28,6 +30,12 @@ The production frontend passed the desktop browser suite on Chromium 149 on macO
 The packaged workbench ran from a read-only mount of the final DMG on macOS 27.2.1 arm64, using a restricted login over verified TLS to MongoDB 8.0.20. The accessibility driver read the exact Int64 `9007199254740993` from the field table, parsed the selected document’s canonical Extended JSON and checked the binary subtype, Decimal128 and date. Typing a filter opened zero reads until Apply. The same window exercised an empty collection, a permission denial with native code 13, both size boundaries, Next, Refresh, and the compact list/detail layout at 760 points. Thirteen desktop operations reached a terminal state. The server counted three `getMore` operations and all cursors closed on exit. [Screenshot from the mounted DMG](mongo-collections-macos.png)
 
 The DMG was 15,142,707 bytes with SHA-256 `f34828cd30dc620e61a7e8ebf81ad3b73939a8b2ef18335ad7b8e6e47c644992`. The native screenshot captures a 1280 × 800-point window at 2× scale.
+
+### Debian 12 amd64
+
+The Debian package ran as an unprivileged user with WebKitGTK 2.50.6-1~deb12u2 against MongoDB 8.0.20 over verified TLS. A cold launch displayed an authorized collection and recorded a completed metadata read. A second launch opened a document through the native accessibility interface, read `9007199254740993` from its Int64 field, and parsed its canonical Extended JSON to verify the ObjectId, Decimal128 scale and custom binary subtype. Next showed document 26 in the same session. A metadata-visible collection without a find grant displayed MongoDB error 13.
+
+The final package was rebuilt from 252 matching source inputs and passed an independent repeat of the complete Debian check. Its two launches generated six terminal desktop operations and two server `getMore` calls. The open-cursor count returned to baseline. The DEB was 17,730,896 bytes with SHA-256 `f020ce46cb34c2974baa67d89e4abe9d14630a63ed11fee4dea43de33d233949`.
 
 ### Windows x64
 
@@ -47,6 +55,13 @@ On macOS, mount the DMG and supply the executable inside the bundle. The native 
 
 ```sh
 python3 scripts/mac_mongo_acceptance.py /path/to/DataStratum.app/Contents/MacOS/datastratum-desktop --screenshot /tmp/mongo-collections.png
+```
+
+The Debian check builds the amd64 package, launches its WebKitGTK window as an unprivileged user and drives that window against a separate TLS fixture.
+
+```sh
+python3 infrastructure/linux-smoke/check.py --arch amd64
+python3 scripts/linux_mongo_acceptance.py target/linux-x86_64/bundle/deb/DataStratum_0.1.0_amd64.deb
 ```
 
 [Fixture checks](../../scripts/check-mongo-browse.py) · [CLI usage](../../README.md#browse-mongodb-collections)
