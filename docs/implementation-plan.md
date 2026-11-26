@@ -108,6 +108,8 @@ The PostgreSQL Data tab supports browsing, staged edits, conflict review, fresh-
 
 The approved PostgreSQL query builder opens from Table Data. It supports a declared relationship, typed filters, grouped aggregates, output-based sorting and a row limit. Each handoff opens an independent, editable SQL tab. The user controls execution through the ordinary SQL workspace. [Approved revision 1](design/query-builder-v1/review.md) · [Desktop guide](../apps/desktop/README.md#build-a-postgresql-query) · [Verification](verification/query-builder.md)
 
+PostgreSQL editor parameters now work through the native desktop commands. The editor checks the bindings for the full requested scope and sends them through the prepared-statement protocol. The per-tab Parameters inspector is in visual review. [Interactive revision 1](design/sql-parameters-v1/index.html) · [Native verification](verification/sql-parameters.md)
+
 ### M3 · Database families and conformance
 
 Exercise a real relational row, BSON document and key-value operation before stabilizing the driver SDK. Build the remaining adapters against the accepted version. Resolve capabilities against engine version, configuration and actual database privileges. Maintain a report for each engine/version/OS combination exercised.
