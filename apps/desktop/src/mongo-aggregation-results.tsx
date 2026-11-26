@@ -68,6 +68,11 @@ export function AggregateResults({ phase, capture, result, draftChanged, selecte
 }) {
   const grid = useRef<HTMLTableElement>(null);
   const rows = result?.rows ?? [], row = rows[selected], partial = result && result.end !== "complete" ? bounds[result.end] : "";
+  const draftNotice = draftChanged && capture
+    ? (result ? "Draft changed. These results belong to Run " : "The draft changed after Run ") + capture.number + "."
+    : "";
+  const notice = [draftNotice, cancellationRace && "MongoDB completed the run before cancellation took effect.",
+    partial, cancelMessage].filter(Boolean).join(" ");
   const denied = reason?.kind === "permission_denied";
   const label = { idle: "Not run", running: "Running", cancelling: "Cancelling", cancelled: "Cancelled", stale: "Session changed",
     completed: partial ? "Partial result" : "Completed", failed: "Failed" }[phase];
@@ -95,10 +100,8 @@ export function AggregateResults({ phase, capture, result, draftChanged, selecte
     <header className="agg-pane-head"><div className="agg-result-title"><h2 id="aggregation-results-title" tabIndex={-1}>Results</h2>
       <span className="agg-badge" role="status" data-tone={phase === "failed" ? "error" : partial || phase === "stale" || phase === "cancelled" ? "warn" : "info"}>{label}</span></div>
       {capture && <span className="agg-context" title={capture.id + (capture.sessionId ? " · " + capture.sessionId : "")}>Run {capture.number}{capture.sessionId && " · " + capture.sessionId}</span>}</header>
-    {(draftChanged || partial || cancellationRace || cancelMessage) && <div className="agg-notice" data-warning={!!partial} role="status">
-      <Icon name={partial ? "warning" : "message"} /><span>
-        {draftChanged && capture && (result ? "Draft changed. These results belong to Run " : "The draft changed after Run ") + capture.number + ". "}
-        {cancellationRace && "MongoDB completed the run before cancellation took effect. "}{partial}{cancelMessage}</span></div>}
+    {notice && <div className="agg-notice" data-warning={!!partial}>
+      <Icon name={partial ? "warning" : "message"} /><span role="status" aria-label={notice}>{notice}</span></div>}
     <div className="agg-result-body">
       {row ? <><div className="agg-grid"><table aria-label="Typed aggregation output" onKeyDown={keys} ref={grid}>
         <thead><tr><th scope="col">#</th><th scope="col">_id</th><th scope="col">count</th></tr></thead>

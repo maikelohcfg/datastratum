@@ -803,6 +803,8 @@ static void pickExport(NSString *directory, NSString *basename, BOOL replace, BO
 
 #include "macos-mongo-profile-ui.m"
 #include "macos-mongo-edit-ui.m"
+#include "macos-mongo-aggregation-ui.m"
+#include "macos-key-ui.m"
 
 static void exportRows(NSString *directory, NSString *format, NSString *basename, NSUInteger rows,
                        BOOL wholeWithFilter, BOOL cancelJob) {
@@ -917,12 +919,18 @@ static void dumpWindow(void) {
     }, NO);
 }
 
-static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOOL mongo) {
+static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOOL mongo, NSString *keyEngine) {
     require([binary.lastPathComponent isEqualToString:@"datastratum-desktop"] &&
             [binary containsString:@".app/Contents/MacOS/"] &&
             [NSFileManager.defaultManager isExecutableFileAtPath:binary], @"Expected a packaged DataStratum executable.");
     NSDictionary *env = NSProcessInfo.processInfo.environment;
-    if (mongo) {
+    if (keyEngine) {
+        require([env[@"DS_KEY_HOST"] isEqualToString:@"127.0.0.1"] && [env[@"DS_KEY_PORT"] integerValue] > 0 &&
+                [env[@"DS_KEY_USERNAME"] isEqualToString:@"ds_reader"] && [env[@"DATASTRATUM_STATE_DIR"] length] &&
+                [NSFileManager.defaultManager isReadableFileAtPath:env[@"DS_KEY_PASSWORD_FILE"]] &&
+                [NSFileManager.defaultManager isReadableFileAtPath:env[@"DS_KEY_CA_FILE"]],
+                @"Run against the private read-only Redis/Valkey TLS fixture.");
+    } else if (mongo) {
         require([env[@"DS_MONGO_HOST"] isEqualToString:@"127.0.0.1"] && [env[@"DS_MONGO_PORT"] integerValue] > 0 &&
                 [env[@"DS_MONGO_DATABASE"] isEqualToString:@"ds_collection_proof"] &&
                 [env[@"DS_MONGO_USERNAME"] isEqualToString:@"ds_find_only"] &&
@@ -948,12 +956,15 @@ static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOO
     config.createsNewApplicationInstance = YES;
     config.activates = YES;
     config.addsToRecentItems = NO;
-    config.arguments = inspect ? @[] : mongo ? @[@"--connect-env", @"--engine", @"mongodb"] : @[@"--connect-env"];
+    NSString *engine = keyEngine ?: (mongo ? @"mongodb" : nil);
+    config.arguments = inspect ? @[] : engine ? @[@"--connect-env", @"--engine", engine] : @[@"--connect-env"];
     NSMutableDictionary *fixtureEnvironment = [NSMutableDictionary dictionary];
     NSArray *keys = inspect ? @[@"DATASTRATUM_STATE_DIR"] :
         @[@"DATASTRATUM_STATE_DIR", @"PGHOST", @"PGHOSTADDR", @"PGPORT", @"PGUSER", @"PGDATABASE", @"PGSSLROOTCERT", @"PGPASSWORD"];
     if (mongo) keys = @[@"DATASTRATUM_STATE_DIR", @"DS_MONGO_HOST", @"DS_MONGO_PORT", @"DS_MONGO_DATABASE",
                         @"DS_MONGO_AUTH_DATABASE", @"DS_MONGO_USERNAME", @"DS_MONGO_PASSWORD_FILE", @"DS_MONGO_CA_FILE"];
+    if (keyEngine) keys = @[@"DATASTRATUM_STATE_DIR", @"DS_KEY_HOST", @"DS_KEY_PORT", @"DS_KEY_USERNAME",
+                            @"DS_KEY_PASSWORD_FILE", @"DS_KEY_CA_FILE"];
     for (NSString *name in keys) fixtureEnvironment[name] = env[name];
     config.environment = fixtureEnvironment;
     __block BOOL finished = NO;
@@ -1005,21 +1016,24 @@ int main(int argc, const char *argv[]) {
         BOOL history = argc >= 3 && [args[2] isEqualToString:@"--history"];
         BOOL draftsRestart = argc >= 3 && [args[2] isEqualToString:@"--drafts-restart"];
         BOOL drafts = draftsRestart || (argc >= 3 && [args[2] isEqualToString:@"--drafts"]);
-        BOOL mongo = argc >= 3 && [args[2] isEqualToString:@"--mongo"];
+        BOOL mongoAggregation = argc >= 3 && [args[2] isEqualToString:@"--mongo-aggregation"];
+        BOOL mongo = mongoAggregation || (argc >= 3 && [args[2] isEqualToString:@"--mongo"]);
+        NSString *keyEngine = argc >= 3 && [args[2] isEqualToString:@"--keys-redis"] ? @"redis"
+            : argc >= 3 && [args[2] isEqualToString:@"--keys-valkey"] ? @"valkey" : nil;
         BOOL mongoEdit = argc >= 3 && [args[2] isEqualToString:@"--mongo-edit"];
         BOOL profileRestart = argc >= 3 && [args[2] isEqualToString:@"--mongo-profile-reopen"];
         BOOL mongoProfile = profileRestart || (argc >= 3 && [args[2] isEqualToString:@"--mongo-profile-create"]);
         BOOL normalLaunch = inspect || mongoProfile || mongoEdit;
-        NSUInteger option = (table || exporting || builder || parameters || estimate || history || drafts || mongo || mongoProfile || mongoEdit) ? 3 : 2;
+        NSUInteger option = (table || exporting || builder || parameters || estimate || history || drafts || mongo || mongoProfile || mongoEdit || keyEngine) ? 3 : 2;
         BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
         if (!inspect && args.count != option && !capture) {
-            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart|--mongo|--mongo-profile-create|--mongo-profile-reopen|--mongo-edit] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart|--mongo|--mongo-aggregation|--mongo-profile-create|--mongo-profile-reopen|--mongo-edit|--keys-redis|--keys-valkey] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
             step(normalLaunch ? @"Opening disconnected test package" : @"Opening the verified-TLS test package");
-            launch(args[inspect ? 2 : 1], normalLaunch, table, builder, mongo);
-            if (!mongo) waitName(@"Find a command", nil, NO);
+            launch(args[inspect ? 2 : 1], normalLaunch, table, builder, mongo, keyEngine);
+            if (!mongo && !keyEngine) waitName(@"Find a command", nil, NO);
             if (inspect) dumpWindow();
             else if (table) exerciseTable(capture ? args.lastObject : nil);
             else if (exporting) exerciseExports(capture ? args.lastObject : nil);
@@ -1028,13 +1042,15 @@ int main(int argc, const char *argv[]) {
             else if (estimate) exerciseEstimate(capture ? args.lastObject : nil);
             else if (history) exerciseHistory(capture ? args.lastObject : nil);
             else if (drafts) exerciseTemporaryDraft(draftsRestart, capture ? args.lastObject : nil);
+            else if (mongoAggregation) exerciseMongoAggregation(capture ? args.lastObject : nil);
+            else if (keyEngine) exerciseKeyBrowser(capture ? args.lastObject : nil);
             else if (mongo) exerciseMongo(capture ? args.lastObject : nil);
             else if (mongoProfile) exerciseMongoProfile(profileRestart, capture ? args.lastObject : nil);
             else if (mongoEdit) exerciseMongoEdit(capture ? args.lastObject : nil);
             else exercise(capture ? args.lastObject : nil);
         } @catch (NSException *error) {
             fprintf(stderr, "macOS workbench failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
-            if (!inSystemPicker && !mongo && !mongoProfile && !mongoEdit) dumpWindow();
+            if (!inSystemPicker && !mongo && !mongoProfile && !mongoEdit && !keyEngine) dumpWindow();
             code = 1;
         } @finally { closeProduct(); }
         return code;

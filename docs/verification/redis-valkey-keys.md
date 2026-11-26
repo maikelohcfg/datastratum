@@ -22,6 +22,22 @@ When the fixture refused the terminal journal event for a completed scan, the wo
 
 The complete desktop browser suite passed on macOS arm64 with Chromium 149.0.7827.55. The key browser ran at seven viewport sizes, including keyboard navigation, compact inspector navigation, invalid UTF-8, partial command permissions, changes between reads and explicit reconnection.
 
+## Packaged desktop
+
+On macOS 27.2.1 arm64, the read-only DMG passed GUI acceptance against standalone Redis 7.4.12 and Valkey 8.1.3. In each run, the package waited for **Start scan**, showed the binary and empty keys, decoded the exact eight-byte value, bounded a long string, detected expiry, and reported per-command permission changes. The fixture disconnected the actual client and verified that opening a new session requested zero scan batches until the next click. Each run recorded 18 terminal operations across two private session leases. The binary fixture value remained intact. [Redis on macOS](key-browser-redis-macos.png) · [Valkey on macOS](key-browser-valkey-macos.png)
+
+The Debian 12.14 amd64 package passed the same two engine runs through WebKitGTK 2.50.6. The fixture independently checked nine points in each run, including the three requested SCAN calls for restarting, advancing and restarting again. GTK exposed the enabled **Scan next** action and announced that the cursor could continue. Each engine recorded 18 terminal operations across two sessions. Across both operating systems all four runs used the native environment launcher with verified TLS. [Redis on Debian](key-browser-redis-linux.png) · [Valkey on Debian](key-browser-valkey-linux.png)
+
+The Rust workspace passed 149 tests. Formatting, strict workspace Clippy, generated TypeScript contract verification and the production frontend build also passed.
+
+| Local package | Bytes | SHA-256 |
+| --- | ---: | --- |
+| macOS arm64 DMG | 15,958,933 | `705f74c630bf029a2a9f27fcf0b1a99685fcac0dca4dc51de6208c10b87ad43a` |
+| Debian amd64 DEB | 18,586,174 | `ea3857d7bc0d23919e25eb40f2294ebe88c21e177b6f29636e2f07da8bf220f0` |
+| Windows x64 NSIS | 9,885,199 | `cfaf2d102bda869fb971ec4559bc3bc92babfa1b337cff266127982348d7a139` |
+
+The unsigned Windows installer passed archive integrity checks. Its extracted AMD64 PE32+ GUI executable matched the linked executable after applying Tauri’s NSIS marker. It contained the verified production shell, key workbench JS/CSS and MongoDB workbench assets. Native Windows installation and execution remain unverified.
+
 ## Reproduce
 
 ```sh
@@ -30,6 +46,13 @@ python3 scripts/check-key-browser-native.py --engine redis
 python3 scripts/check-key-browser-native.py --engine valkey
 python3 scripts/check-key-browser-desktop.py redis
 python3 scripts/check-key-browser-desktop.py valkey
+```
+
+To run the GUI checks, pass a local DMG or DEB to the package runner. Select `--engine redis` and `--engine valkey` in separate runs.
+
+```sh
+python3 scripts/key_browser_acceptance.py target/release/bundle/dmg/DataStratum_0.1.0_aarch64.dmg --engine redis
+python3 scripts/key_browser_acceptance.py target/linux-x86_64/bundle/deb/DataStratum_0.1.0_amd64.deb --engine valkey
 ```
 
 The native and desktop fixture runners accept `--image` to select another pinned version. The additional images exercised were `redis:8.2@sha256:b0b01167ff47bc3868e56a967895a26be4230891a1f42a78ab61cdd227accc8d` and `valkey/valkey:9-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742`.

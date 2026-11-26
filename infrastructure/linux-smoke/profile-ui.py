@@ -107,6 +107,21 @@ def visible_text(node, expected):
     return text is not None and expected in text.get_text(0, 512)
 
 
+def text_runs(node, depth=0):
+    """Read complete renditions, including WebKit's inline child placeholders."""
+    if not node or depth > 24:
+        return ""
+    interface = node.get_text_iface()
+    text = interface.get_text(0, 8192) if interface is not None else ""
+    if text and "\ufffc" not in text:
+        return text
+    children = [text_runs(node.get_child_at_index(i), depth + 1) for i in range(node.get_child_count())]
+    if text and text.count("\ufffc") == len(children):
+        parts = text.split("\ufffc")
+        return parts[0] + "".join(child + tail for child, tail in zip(children, parts[1:]))
+    return "".join(children) or text or node.get_name() or ""
+
+
 def state_database(name):
     return sqlite3.connect((Path(os.environ["DATASTRATUM_STATE_DIR"]) / name).as_uri() + "?mode=ro", uri=True)
 
