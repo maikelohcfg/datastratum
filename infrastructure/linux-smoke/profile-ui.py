@@ -95,7 +95,7 @@ def visible_text(node, expected):
         return True
     if node.get_role_name() not in ("paragraph", "static", "text", "label", "heading", "unknown", "status bar",
                                    "section", "panel", "landmark", "scroll pane", "table cell",
-                                   "table column header", "table row header"):
+                                   "table column header", "table row header", "definition", "description value", "description term"):
         return False
     if node.get_state_set().contains(Atspi.StateType.EDITABLE):
         return False
@@ -204,8 +204,8 @@ class Surface:
         # WebKitGTK appends the placeholder or current value to a labelled entry's
         # accessible name. Its stable AT-SPI id also distinguishes Database and Database host.
         def matches(node):
-            return (node.get_role_name() == "entry" and (identifier is None or node.get_attributes().get("id") == identifier)
-                    and node.get_name().startswith(name))
+            return (node.get_role_name() in ("entry", "text") and node.get_state_set().contains(Atspi.StateType.EDITABLE)
+                    and (identifier is None or node.get_attributes().get("id") == identifier) and node.get_name().startswith(name))
 
         control = self.wait(name, matches)
         if not control.grab_focus():
@@ -220,6 +220,30 @@ class Surface:
         if not control.grab_focus():
             raise RuntimeError(f"Could not focus {name}")
         self.keyboard.keys("space")
+
+    def parameter_kind(self, key, expected):
+        name = "Value kind for " + key
+        selector = self.wait(name, lambda n: n.get_name().startswith(name)
+                             and n.get_state_set().contains(Atspi.StateType.FOCUSABLE))
+        if not selector.grab_focus():
+            raise RuntimeError(f"Could not focus {name}")
+        # The closed HTML select handles option type-ahead in the WebKit document.
+        # Opening it instead can transfer focus to a separate GTK popup.
+        self.keyboard.keys(expected[0].lower())
+        rendered = "Zero characters" if expected == "Empty text" else "SQL NULL"
+        self.wait(expected + " for " + key, lambda n: (n.get_name() or "").startswith("Value for " + key)
+                  and n.get_text_iface() and n.get_text(0, 64) == rendered)
+
+    def capture_window(self, destination):
+        window = self.wait("packaged workbench window", lambda n: n.get_role_name() in ("frame", "window"))
+        bounds = window.get_extents(Atspi.CoordType.SCREEN)
+        display = Gdk.get_default_root_window()
+        x, y = max(0, bounds.x), max(0, bounds.y)
+        width = min(display.get_width(), bounds.x + bounds.width) - x
+        height = min(display.get_height(), bounds.y + bounds.height) - y
+        capture = Gdk.pixbuf_get_from_window(display, x, y, width, height)
+        if not capture or not capture.savev(destination, "png", [], []):
+            raise RuntimeError("Could not capture the packaged workbench window")
 
     def enter_secret(self, secret, device):
         dialog = self.wait("native GTK credential dialog", lambda n: n.get_role_name() == "dialog"
@@ -424,9 +448,50 @@ class Surface:
         cell("scope-one")
         self.key_action("Statement 3, Completed")
         cell("scope-three")
+        progress("Ran two selected statements and all three tab statements, and inspected their real, exact results")
+
+        focus()
+        self.keyboard.select_all()
+        clipboard.set_text("SELECT :amount::numeric AS exact_amount, :memo::text AS memo, $3::text AS note;\n"
+                           "SELECT :amount::text AS repeated_amount, sample_id FROM public.desktop_tls_sample;", -1)
+        self.keyboard.keys("ctrl+v")
+        self.key_action("Run all")
+        self.label("Values required")
+        self.field("Value for :amount", None, "9007199254740993.0700")
+        self.parameter_kind(":memo", "Empty text")
+        self.parameter_kind("$3", "SQL NULL")
+        self.label("3 of 3 supplied")
+        self.key_action("Keep editing")
+        cell("scope-three")
+        self.key_action("Run all")
+        self.label("3 of 3 supplied")
+        if screenshot := os.environ.get("DATASTRATUM_UI_SCREENSHOT"):
+            self.capture_window(screenshot)
+        self.key_action("Run 2 statements")
+        self.label("Completed · 2 statements")
+        self.key_action("Statement 1, Completed")
+        cell("9007199254740993.0700")
+        cell("Empty text")
+        cell("NULL")
+        self.key_action("Statement 2, Completed")
+        cell("9007199254740993.0700")
+        cell("74041")
+        progress("Verified the exact decimal twice, zero-length text and a SQL NULL after explicit Run")
+
+        focus()
+        self.keyboard.select_all()
+        clipboard.set_text("SELECT :amount IS NULL;\nSELECT :amount::numeric;", -1)
+        self.keyboard.keys("ctrl+v")
+        self.key_action("Run all")
+        self.key_action("Run 2 statements")
+        self.label("Failed · 2 statements")
+        self.label("Statement 2, Not run")
+        self.wait("selected Messages tab", lambda n: n.get_name() == "Messages" and n.get_state_set().contains(Atspi.StateType.SELECTED))
+        output = self.wait("SQL output", lambda n: n.get_name() == "SQL output")
+        self.wait("SQLSTATE 42P18 from PostgreSQL", lambda n: n.get_text_iface() and "42P18" in n.get_text(0, 512), output)
         self.key_action("Close query-1.sql")
         self.key_action("Close editor")
-        progress("Ran two selected statements and all three tab statements, and inspected their real, exact results")
+        progress("An ambiguous parameter opened Messages with SQLSTATE 42P18 and stopped execution before statement 2")
 
     def exercise_builder(self):
         self.key_action("public." + TABLE)

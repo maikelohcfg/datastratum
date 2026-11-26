@@ -40,14 +40,17 @@ const { count } = db.prepare(
 ).get();
 if (process.argv[2] === "session") {
   const sql = db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE state = 'completed') AS completed,
+                             count(*) FILTER (WHERE state = 'failed') AS failed, count(*) FILTER (WHERE state = 'cancelled') AS cancelled,
                              count(DISTINCT session_id) AS sessions
                           FROM operation WHERE actor='desktop' AND action='sql'`).get();
   const perEditor = db.prepare(`SELECT count(*) AS runs FROM operation WHERE actor='desktop' AND action='sql'
                                 GROUP BY session_id ORDER BY runs`).all().map(row => row.runs);
-  if (sql.total !== 7 || sql.completed !== 7 || sql.sessions !== 2 || perEditor.join(",") !== "1,6") {
-    throw new Error(`Expected six workspace statements and one generated statement on separate editors. Saw ${JSON.stringify(sql)} with runs ${perEditor}.`);
+  if (sql.total !== 11 || sql.completed !== 9 || sql.failed !== 1 || sql.cancelled !== 1 || sql.sessions !== 2 || perEditor.join(",") !== "1,10") {
+    throw new Error(`Unexpected SQL journal states across the workspace and builder editors: ${JSON.stringify(sql)}, runs ${perEditor}.`);
   }
-  console.log("Verified six completed statements in the SQL workspace and one explicit run on the builder’s independent editor session.");
+  if (JSON.stringify(db.prepare("SELECT * FROM operation").all()).includes("9007199254740993.0700"))
+    throw new Error("The supplied decimal appeared in the activity journal.");
+  console.log("Verified six plain and two bound successes, a failed statement and its skipped successor, and one separate builder execution.");
 }
 const dataSessions = process.argv[2] === "device" ? 2 : 1;
 if (process.argv[2] !== "launcher") {

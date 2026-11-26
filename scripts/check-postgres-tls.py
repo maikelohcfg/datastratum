@@ -115,7 +115,7 @@ def prepare_desktop_reader(database, *, device_keyring=False):
     return password
 
 
-def verify_desktop(executable, password, root, port, mac_sql_ui=False, screenshot=None):
+def verify_desktop(executable, password, root, port, mac_sql_ui=False, screenshot=None, parameters=False):
     state = root / "desktop-state"
     env = dict(os.environ, PGHOST=DATABASE_HOST, PGHOSTADDR="127.0.0.1", PGPORT=port,
                PGUSER="ds_shell_reader", PGDATABASE="postgres", PGSSLROOTCERT=str(root / "ca.crt"),
@@ -141,6 +141,21 @@ def verify_desktop(executable, password, root, port, mac_sql_ui=False, screensho
             if events != (6, 1, 6):
                 raise RuntimeError(f"Expected six completed SQL statements in one editor session, observed {events}.")
         print("The macOS SQL workspace recorded exactly six completed statements in one editor session.")
+    if parameters:
+        state = root / "mac-parameters-state"
+        command = ["bash", "scripts/macos-sql-ui.sh", str(executable.resolve()), "--parameters"]
+        if screenshot:
+            command.extend(["--screenshot", str(screenshot.resolve())])
+        run(*command, cwd=ROOT, env=dict(env, DATASTRATUM_STATE_DIR=str(state)), timeout=240)
+        with sqlite3.connect(f"file:{state / 'activity.sqlite'}?mode=ro", uri=True) as journal:
+            events = journal.execute("SELECT count(*), count(DISTINCT session_id), "
+                                     "count(*) FILTER (WHERE state='completed') FROM operation "
+                                     "WHERE actor='desktop' AND action='sql'").fetchone()
+            if events != (2, 1, 2):
+                raise RuntimeError(f"Expected two reviewed statements on the original editor session, observed {events}.")
+            if any("9007199254740993.0700" in line for line in journal.iterdump()):
+                raise RuntimeError("A supplied parameter was retained in the activity journal.")
+        print("Verified exact numeric, empty and NULL results, two explicit statements, and fresh editor inputs in the macOS package.")
 
 
 def verify_mac_builder(executable, password, root, port, database, screenshot):
@@ -239,7 +254,7 @@ def verify_mac_table(executable, root, port, database, screenshot):
           "and committed the explicitly rebased deletion. PostgreSQL and the local journal confirmed both attempts.")
 
 
-def verify_linux_deb(package, password, root, database, profile_ui=None):
+def verify_linux_deb(package, password, root, database, profile_ui=None, screenshot=None):
     def reader_tls_sessions(role):
         result = run("docker", "logs", database, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return re.findall(rf"connection authorized: user={re.escape(role)} database=postgres [^\n]*"
@@ -270,7 +285,13 @@ def verify_linux_deb(package, password, root, database, profile_ui=None):
 
             def launch(mode, role, secret, expected):
                 previous = len(reader_tls_sessions(role))
-                run(*docker, "-e", f"PGUSER={role}", "datastratum-linux-smoke-env:1.96.1-amd64",
+                capture = []
+                if mode == "session" and screenshot:
+                    directory = root / "linux-capture"
+                    directory.mkdir()
+                    directory.chmod(0o777)  # writable by the unprivileged guest inside this private temporary directory
+                    capture = ["--mount", f"type=bind,src={directory},dst=/capture", "-e", "DATASTRATUM_UI_SCREENSHOT=/capture/parameters.png"]
+                run(*docker, *capture, "-e", f"PGUSER={role}", "datastratum-linux-smoke-env:1.96.1-amd64",
                     "/bin/bash", "/input/connected-deb.sh", mode, input=secret + "\n", text=True, timeout=420)
                 connections = reader_tls_sessions(role)[previous:]
                 if len(connections) != expected:
@@ -278,6 +299,8 @@ def verify_linux_deb(package, password, root, database, profile_ui=None):
                 noun = "connection" if len(connections) == 1 else "connections"
                 print(f"The {mode} check made {len(connections)} PostgreSQL {noun} authenticated as {role} "
                       f"using {', '.join(sorted(set(connections)))}.", flush=True)
+                if capture:
+                    shutil.copyfile(directory / "parameters.png", screenshot)
 
             launch("launcher", "ds_shell_reader", password, 1)
             if profile_ui in ("session", "both"):
@@ -420,6 +443,7 @@ def main():
                         help="drive the packaged macOS SQL workspace through Accessibility on the fixture connection")
     parser.add_argument("--mac-table-ui", action="store_true", help="exercise the packaged Data tab on disposable TLS tables")
     parser.add_argument("--mac-builder-ui", action="store_true", help="compose and run a query through the packaged macOS builder")
+    parser.add_argument("--mac-parameters-ui", action="store_true", help="review and execute bound SQL through the packaged macOS inspector")
     parser.add_argument("--mac-export-ui", action="store_true",
                         help="exercise packaged Save As, CSV/JSON/Parquet and cancellation (requires PyArrow)")
     parser.add_argument("--mac-screenshot", type=Path, help="capture the selected macOS workspace check")
@@ -427,8 +451,9 @@ def main():
                         help="also launch this amd64 DEB in the cached Debian desktop smoke image")
     parser.add_argument("--linux-profile-ui", nargs="?", const="both", choices=("session", "device", "both"),
                         help="with --linux-deb, drive the packaged GTK profile for session-only and/or persistent keyring storage")
+    parser.add_argument("--linux-screenshot", type=Path, help="capture the Parameters review in the isolated Debian desktop")
     args = parser.parse_args()
-    mac_checks = sum([args.mac_sql_ui, args.mac_table_ui, args.mac_export_ui, args.mac_builder_ui])
+    mac_checks = sum([args.mac_sql_ui, args.mac_table_ui, args.mac_export_ui, args.mac_builder_ui, args.mac_parameters_ui])
     if mac_checks and (sys.platform != "darwin" or not args.desktop):
         parser.error("macOS UI checks require macOS and --desktop")
     if args.mac_screenshot and mac_checks != 1:
@@ -441,6 +466,8 @@ def main():
         import mac_export_acceptance
     if args.linux_profile_ui and not args.linux_deb:
         parser.error("--linux-profile-ui requires --linux-deb")
+    if args.linux_screenshot and (args.linux_profile_ui not in ("session", "both") or args.linux_screenshot.suffix.lower() != ".png"):
+        parser.error("--linux-screenshot requires a PNG path and the session-only profile UI check")
     image = pinned_image("core", "postgres-dev", "postgres")
     with tempfile.TemporaryDirectory(prefix="datastratum-tls-") as work:
         root = Path(work)
@@ -483,7 +510,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                         profile_test("profile_fixture::saved_direct_profile_connects_and_disconnects", env)
                     if args.desktop:
                         verify_desktop(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
-                                       args.mac_sql_ui, args.mac_screenshot)
+                                       args.mac_sql_ui, args.mac_screenshot, args.mac_parameters_ui)
                     if args.mac_table_ui:
                         verify_mac_table(args.desktop, root, env["DS_TLS_FIXTURE_PORT"], database, args.mac_screenshot)
                     if args.mac_builder_ui:
@@ -493,7 +520,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                         mac_export_acceptance.verify(args.desktop, reader_password, root, env["DS_TLS_FIXTURE_PORT"],
                             database, args.mac_screenshot, run=run, output=output, repo=ROOT, host=DATABASE_HOST)
                     if args.linux_deb:
-                        verify_linux_deb(args.linux_deb, reader_password, root, database, args.linux_profile_ui)
+                        verify_linux_deb(args.linux_deb, reader_password, root, database, args.linux_profile_ui, args.linux_screenshot)
                 if args.ssh:
                     verify_ssh(root, network, env, args.profiles)
         finally:

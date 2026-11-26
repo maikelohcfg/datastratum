@@ -580,6 +580,56 @@ static void builderAlias(NSString *name) {
     key(36, 0); // Submit this output form.
 }
 
+static void exerciseParameters(NSString *screenshotPath) {
+    NSString *amount = @"9007199254740993.0700";
+    NSString *source = @"SELECT :amount::numeric AS amount,\n"
+                        "       :memo::text AS memo, $3::text AS note;\n"
+                        "SELECT :amount::text AS repeated_amount, sample_id\n"
+                        "FROM public.desktop_tls_sample;";
+    step(@"Opening two statements with named and positional parameters");
+    press(waitName(@"New SQL editor", @"AXButton", NO));
+    id editor = waitName(@"SQL editor query-1.sql", @"AXTextArea", YES);
+    fill(editor, source);
+    press(enabledButton(@"Run all"));
+    waitName(@"Values required", nil, NO);
+    waitName(@"No query results.", nil, NO);
+    focus(waitName(@"Value for :amount", @"AXTextArea", NO));
+    insertLine(amount);
+    builderChoice(@"Value kind for :memo", 2, @"Empty text");
+    builderChoice(@"Value kind for $3", 3, @"SQL NULL");
+    waitName(@"3 of 3 supplied", nil, NO);
+    press(enabledButton(@"Keep editing"));
+    waitName(@"No query results.", nil, NO);
+
+    step(@"Expiring a fully supplied review and executing only the revised SQL");
+    press(enabledButton(@"Run all"));
+    waitName(@"3 of 3 supplied", nil, NO);
+    fill(editor, [source stringByAppendingString:@"\n-- Checked on this session."]);
+    press(enabledButton(@"Review again"));
+    waitName(@"3 of 3 supplied", nil, NO);
+    id finalRun = enabledButton(@"Run 2 statements");
+    waitName(@"No query results.", nil, NO);
+    screenshot(screenshotPath);
+    press(finalRun);
+    completed(2);
+    waitName(amount, @"AXStaticText", NO);
+    waitName(@"Empty text", @"AXStaticText", NO);
+    waitName(@"NULL", @"AXStaticText", NO);
+    press(waitName(@"Statement 2, Completed", nil, NO));
+    waitName(amount, @"AXStaticText", NO);
+    waitName(@"74041", @"AXStaticText", NO);
+
+    step(@"Checking that a second SQL editor starts with unset parameters");
+    press(waitName(@"New SQL editor", @"AXButton", NO));
+    id second = waitName(@"SQL editor query-2.sql", @"AXTextArea", YES);
+    fill(second, @"SELECT :amount::numeric;");
+    press(enabledButton(@"Run all"));
+    waitName(@"0 of 1 supplied", nil, NO);
+    waitName(@"Values required", nil, NO);
+    waitName(@"No query results.", nil, NO);
+    press(enabledButton(@"Keep editing"));
+}
+
 static void exerciseBuilder(NSString *screenshotPath) {
     step(@"Opening the query builder from the orders Data tab");
     press(enabledButton(@"orders"));
@@ -922,14 +972,20 @@ int main(int argc, const char *argv[]) {
             printf("Accessibility available. Window capture %s.\n", CGPreflightScreenCaptureAccess() ? "available" : "unavailable");
             return 0;
         }
+        NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+        if ([session[@"CGSSessionScreenIsLocked"] boolValue]) {
+            fprintf(stderr, "The console is locked. Unlock the Mac to run the packaged workbench accessibility check.\n");
+            return 2;
+        }
         BOOL inspect = argc == 3 && [args[1] isEqualToString:@"--probe"];
         BOOL table = argc >= 3 && [args[2] isEqualToString:@"--table"];
         BOOL exporting = argc >= 3 && [args[2] isEqualToString:@"--export"];
         BOOL builder = argc >= 3 && [args[2] isEqualToString:@"--builder"];
-        NSUInteger option = (table || exporting || builder) ? 3 : 2;
+        BOOL parameters = argc >= 3 && [args[2] isEqualToString:@"--parameters"];
+        NSUInteger option = (table || exporting || builder || parameters) ? 3 : 2;
         BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
         if (!inspect && args.count != option && !capture) {
-            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
@@ -940,6 +996,7 @@ int main(int argc, const char *argv[]) {
             else if (table) exerciseTable(capture ? args.lastObject : nil);
             else if (exporting) exerciseExports(capture ? args.lastObject : nil);
             else if (builder) exerciseBuilder(capture ? args.lastObject : nil);
+            else if (parameters) exerciseParameters(capture ? args.lastObject : nil);
             else exercise(capture ? args.lastObject : nil);
         } @catch (NSException *error) {
             fprintf(stderr, "macOS workbench failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
