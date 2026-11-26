@@ -145,6 +145,8 @@ The desktop implements read-only aggregation revision 1, approved on November 26
 
 The desktop implements Redis/Valkey key browser revision 1, approved on November 26, 2026. From a standalone connection in database 0, users can scan one batch at a time, inspect the exact key bytes, read native type and TTL, and preview up to 4 KiB of a string. The account's permissions determine which observations succeed. The native driver passed on Redis 7.4.12 and 8.2.11 and Valkey 8.1.3 and 9.2.1. [Approved key browser](design/redis-key-browser-v1/review.md) · [Verification](verification/redis-valkey-keys.md)
 
+The next visual review covers saved standalone Redis and Valkey profiles. Revision 1 proposes engine selection, verified TLS, native credential entry, logical database selection, and separate Test, Save and Connect actions. It awaits maintainer approval. [Profile design and interactive review](design/redis-key-connection-v1/review.md)
+
 ### M4 · Database engineering, transfer and analytics
 
 - **Schema and DBA tools.** Build deterministic, versioned PostgreSQL snapshots with native definitions and stable object identity. Reverse-engineer physical ER relationships, expose basic server/session/privilege metadata, and support basic table DDL with a SQL preview. Preserve properties the designer cannot edit. Distinguish estimated plans from execution with analysis.
