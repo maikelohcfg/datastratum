@@ -308,6 +308,7 @@ impl Store {
                 path,
             };
             let r = Record {
+                unconfirmed_read: None,
                 job,
                 destination,
                 partial: None,
@@ -419,8 +420,7 @@ impl Store {
         };
         self.edit(id, |current| {
             if current.job.phase == r.job.phase {
-                current.job.phase = phase;
-                current.job.message = Some(message);
+                current.file_outcome(phase, message);
             }
             Ok(current.job.clone())
         })
@@ -435,14 +435,11 @@ impl Store {
                 return Err("Check the local files before removing a temporary file.".into());
             }
             match r.destination.remove(id, r.partial.as_ref()) {
-                Ok(()) => {
-                    r.job.phase = Phase::Cleaned;
-                    r.job.message = Some("The private temporary file was removed.".into());
-                }
-                Err(e) => {
-                    r.job.phase = Phase::Interrupted;
-                    r.job.message = Some(e);
-                }
+                Ok(()) => r.file_outcome(
+                    Phase::Cleaned,
+                    "The private temporary file was removed.".into(),
+                ),
+                Err(e) => r.file_outcome(Phase::Interrupted, e),
             }
             Ok(r.job.clone())
         })
@@ -487,7 +484,17 @@ impl Run {
         })
     }
 
+    /// Finish a failed job after its database read stopped or before it began.
     pub fn abort(&self, error: String) -> Result<(), String> {
+        self.record_abort(error, true)
+    }
+
+    /// File cleanup does not establish that the PostgreSQL backend stopped.
+    pub fn interrupt_unconfirmed_read(&self, error: String) -> Result<(), String> {
+        self.record_abort(error, false)
+    }
+
+    fn record_abort(&self, error: String, read_stopped: bool) -> Result<(), String> {
         self.store.edit(self.id, |r| {
             if r.job.phase == Phase::Publishing {
                 r.phase(
@@ -496,7 +503,11 @@ impl Run {
                 );
             } else if active(r.job.phase) {
                 let cancelled = r.job.phase == Phase::Cancelling;
+                if !read_stopped {
+                    r.unconfirmed_read = Some(error.clone());
+                }
                 match r.destination.remove(self.id, r.partial.as_ref()) {
+                    Ok(()) if !read_stopped => r.phase(Phase::Interrupted, Some(error)),
                     Ok(()) if cancelled => r.phase(
                         Phase::Cancelled,
                         Some("Cancellation confirmed. No output was published.".into()),

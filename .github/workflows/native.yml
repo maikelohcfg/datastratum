@@ -77,6 +77,7 @@ jobs:
           python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::table_tests -- --ignored
           python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::builder_tests -- --ignored
           python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::table_lifecycle_tests -- --ignored --test-threads=1
+          python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop export_commands::cancellation_fixture -- --ignored
       - name: Launch the application from the disk image
         if: runner.os == 'macOS'
         run: |

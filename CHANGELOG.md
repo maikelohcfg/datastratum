@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Cancelling a PostgreSQL export now stops its dedicated database read, including while it waits for a lock. The workbench reports **Interrupted** if PostgreSQL cannot confirm the stop. Checking the local file preserves that detail. [Desktop guide](apps/desktop/README.md#export-a-table)
+
 A saved PostgreSQL profile can keep an unfinished SQL tab privately on this device. Reconnect to resume the exact SQL in an unsent editor, compare conflicting edits or recover the text kept on an earlier connection revision. [Desktop guide](apps/desktop/README.md#keep-and-recover-private-sql-drafts)
 
 PostgreSQL Query history can retain statement outcomes for 1, 7 or 30 days on this device. Recording is opt-in per connection revision. A saved template opens in a new SQL tab with all values unset. [Desktop guide](apps/desktop/README.md#reopen-a-query-from-history)

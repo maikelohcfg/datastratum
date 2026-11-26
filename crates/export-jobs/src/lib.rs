@@ -23,6 +23,8 @@ struct Record {
     destination: Destination,
     partial: Option<Partial>,
     proof: Option<Proof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unconfirmed_read: Option<String>,
 }
 
 fn active(phase: ExportPhase) -> bool {
@@ -36,6 +38,14 @@ fn active(phase: ExportPhase) -> bool {
 }
 
 impl Record {
+    fn file_outcome(&mut self, phase: ExportPhase, message: String) {
+        self.job.phase = phase;
+        self.job.message = Some(match &self.unconfirmed_read {
+            Some(detail) => format!("{message} {detail}"),
+            None => message,
+        });
+    }
+
     fn phase(&mut self, phase: ExportPhase, message: Option<String>) {
         self.job.elapsed_ms = now_ms().saturating_sub(self.job.started_at_ms);
         self.job.phase = phase;

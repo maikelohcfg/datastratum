@@ -16,6 +16,9 @@ use std::{
 use tauri::State;
 use uuid::Uuid;
 
+#[cfg(all(test, feature = "fixtures"))]
+mod cancellation_fixture;
+
 struct Grant {
     catalog: Uuid,
     tab: Uuid,
@@ -308,7 +311,7 @@ pub async fn export_start(
                 if let Err(reason) =
                     crate::export_worker::write(&run, source, format, columns, query).await
                 {
-                    let _ = run.abort(reason);
+                    let _ = reason.record(&run);
                 }
             });
             Ok(exports.display(record))

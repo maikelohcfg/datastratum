@@ -48,6 +48,10 @@ pub enum TableError {
     StaleHandle,
     #[error("the export writer did not accept the PostgreSQL result page")]
     ExportSink,
+    #[error("the dedicated PostgreSQL export read stopped")]
+    ExportStopped,
+    #[error("PostgreSQL did not confirm that the dedicated export read stopped")]
+    ExportStopUnconfirmed(#[source] Option<Box<TableError>>),
     #[error(transparent)]
     Builder(#[from] BuilderError),
 }
@@ -56,6 +60,7 @@ impl TableError {
     pub fn sqlstate(&self) -> Option<&str> {
         match self {
             Self::Native(crate::Error::Database { sqlstate, .. }) => Some(sqlstate),
+            Self::ExportStopUnconfirmed(Some(cause)) => cause.sqlstate(),
             _ => None,
         }
     }

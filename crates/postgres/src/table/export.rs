@@ -1,7 +1,11 @@
 //! A job uses one prepared SELECT, one read-only PostgreSQL snapshot and one
 //! physical connection. Each writer acknowledgement gates the next native page.
 
-use std::future::Future;
+use std::{
+    future::Future,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use datastratum_core::{Row, TableQuery, Value};
 
@@ -17,13 +21,30 @@ impl Table {
 
     /// Stream the complete, committed scope through the fresh job connection.
     /// Rows are in visible_columns() order; NULL and native typed values never
-    /// cross an intermediate text representation. Dropping the future retires
-    /// the job connection and releases the snapshot. It cannot affect the tab.
+    /// cross an intermediate text representation.
     pub async fn stream_export<F, Fut>(
         &self,
         fresh: &mut Session,
         query: &TableQuery,
+        sink: F,
+    ) -> Result<u64, TableError>
+    where
+        F: FnMut(Vec<Row>) -> Fut,
+        Fut: Future<Output = Result<(), ()>>,
+    {
+        self.stream_export_until(fresh, query, sink, std::future::pending())
+            .await
+    }
+
+    /// Stop only this dedicated backend. A CancelRequest has no server reply.
+    /// Keep polling its original connection until PostgreSQL acknowledges the
+    /// snapshot rollback, and retire it before any late cancel can hit new work.
+    pub async fn stream_export_until<F, Fut>(
+        &self,
+        fresh: &mut Session,
+        query: &TableQuery,
         mut sink: F,
+        stop: impl Future<Output = ()>,
     ) -> Result<u64, TableError>
     where
         F: FnMut(Vec<Row>) -> Fut,
@@ -32,16 +53,76 @@ impl Table {
         if self.belongs_to(fresh) {
             return Err(TableError::WrongSession);
         }
-        let plan = ReadPlan::export(self, query)?;
-        let mut snapshot = ReadTransaction::snapshot(fresh).await?;
-        let result = async {
-            let source = catalog::describe(snapshot.session, &self.schema, &self.name).await?;
-            self.check_fresh_descriptor(&source, snapshot.session)?;
-            source.verify_locked(snapshot.session).await?;
-            stream(&source, &plan, snapshot.session, &mut sink).await
+        if fresh.transaction_status() != TransactionStatus::Idle {
+            return Err(TableError::Busy);
         }
-        .await;
-        snapshot.finish(result).await
+        let plan = ReadPlan::export(self, query)?;
+        let token = fresh
+            .client
+            .as_ref()
+            .ok_or(Error::SessionClosed)?
+            .cancel_token();
+        let transport = fresh.transport.clone();
+        let stopping = AtomicBool::new(false);
+        let settling = AtomicBool::new(false);
+        let check_stop = || {
+            if stopping.load(Ordering::Acquire) {
+                Err(TableError::ExportStopped)
+            } else {
+                Ok(())
+            }
+        };
+
+        let finished = {
+            let mut read = std::pin::pin!(async {
+                check_stop()?;
+                let mut snapshot = ReadTransaction::snapshot(fresh).await?;
+                let result = async {
+                    check_stop()?;
+                    let source =
+                        catalog::describe(snapshot.session, &self.schema, &self.name).await?;
+                    self.check_fresh_descriptor(&source, snapshot.session)?;
+                    check_stop()?;
+                    source.verify_locked(snapshot.session).await?;
+                    check_stop()?;
+                    stream(&source, &plan, snapshot.session, &mut sink).await
+                }
+                .await;
+                settling.store(true, Ordering::Release);
+                snapshot.finish(result).await
+            });
+            tokio::select! {
+                biased;
+                () = stop => stopping.store(true, Ordering::Release),
+                result = &mut read => return result,
+            }
+            let cancel = async {
+                loop {
+                    // A packet can arrive between catalog statements or before
+                    // a query enters its lock wait. Identity is fixed for this job.
+                    if !settling.load(Ordering::Acquire) {
+                        let _ = crate::cancel_backend(&token, &transport).await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                result = &mut read => Some(result),
+                () = tokio::time::sleep(Duration::from_secs(7)) => None,
+                () = cancel => unreachable!(),
+            }
+        };
+        let confirmed = finished.is_some() && fresh.transaction_status() == TransactionStatus::Idle;
+        fresh.retire();
+        Err(if confirmed {
+            TableError::ExportStopped
+        } else {
+            let cause = finished
+                .and_then(Result::err)
+                .filter(|error| !matches!(error, TableError::ExportStopped));
+            TableError::ExportStopUnconfirmed(cause.map(Box::new))
+        })
     }
 }
 
