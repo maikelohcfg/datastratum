@@ -1,3 +1,5 @@
+mod documents;
+
 use clap::{Args, Parser, Subcommand};
 use datastratum_activity::{Actor, Journal};
 use datastratum_application::connection::{ConnectionMode, connect_from_environment};
@@ -14,7 +16,7 @@ use uuid::Uuid;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Inspect database metadata using DataStratum's native application services"
+    about = "Browse PostgreSQL metadata and MongoDB documents with DataStratum"
 )]
 struct Cli {
     /// Directory for DataStratum's private local activity database.
@@ -33,6 +35,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Postgres(PostgresCommand),
+    /// Browse the selected MongoDB database using its native document types.
+    Documents {
+        #[command(subcommand)]
+        command: documents::Command,
+    },
+}
+
+#[derive(Subcommand)]
+enum PostgresCommand {
     /// Test connectivity and read accessible native metadata.
     Connections {
         #[command(subcommand)]
@@ -98,15 +111,17 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     };
     #[cfg(not(feature = "fixtures"))]
     let mode = ConnectionMode::VerifiedTls;
+    let connection = cli.connection_id.unwrap_or_else(Uuid::new_v4);
+    let activity = Activity::new(journal);
+    let command = match cli.command {
+        Command::Postgres(command) => command,
+        Command::Documents { command } => {
+            return documents::run(command, mode, connection, activity).await;
+        }
+    };
     let (native, _endpoint) = connect_from_environment(mode).await?;
-    let mut session = MetadataSession::new(
-        native,
-        cli.connection_id.unwrap_or_else(Uuid::new_v4),
-        1,
-        Activity::new(journal),
-    )
-    .await?;
-    let operation = metadata(&mut session, cli.command).await;
+    let mut session = MetadataSession::new(native, connection, 1, activity).await?;
+    let operation = metadata(&mut session, command).await;
     let closed = session.close().await;
     let output = operation?;
     closed?;
@@ -118,16 +133,16 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
 
 async fn metadata(
     session: &mut MetadataSession,
-    command: Command,
+    command: PostgresCommand,
 ) -> Result<serde_json::Value, Box<dyn Error>> {
     Ok(match command {
-        Command::Connections {
+        PostgresCommand::Connections {
             command: ConnectionCommand::Test,
         } => {
             let page = session.list(Actor::Cli, "pg_catalog", None, 1).await?;
             serde_json::json!({"connected":true,"context":page.context})
         }
-        Command::Schema {
+        PostgresCommand::Schema {
             command: SchemaCommand::Objects(req),
         } => serde_json::to_value(
             session

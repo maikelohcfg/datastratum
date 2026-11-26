@@ -135,6 +135,8 @@ Exercise a real relational row, BSON document and key-value operation before sta
 
 Use the foundation’s engine versions as certification candidates. Pin exact fixture images or files and record tested driver versions and OS architecture. A matrix entry identifies the operations exercised and any unavailable capabilities.
 
+MongoDB collection discovery, typed equality filters and bounded document browsing passed the native CLI conformance suite on 7.0.48 and 8.0.20. The approved Cobalt collection browser opens through an explicit native launcher connection. Document editing and aggregation remain M3 work. [Approved collection browser](design/mongodb-collections-v1/review.md) · [Desktop instructions](../apps/desktop/README.md#browse-a-mongodb-collection) · [MongoDB verification](verification/mongo-collections.md)
+
 ### M4 · Database engineering, transfer and analytics
 
 - **Schema and DBA tools.** Build deterministic, versioned PostgreSQL snapshots with native definitions and stable object identity. Reverse-engineer physical ER relationships, expose basic server/session/privilege metadata, and support basic table DDL with a SQL preview. Preserve properties the designer cannot edit. Distinguish estimated plans from execution with analysis.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The desktop can browse authorized MongoDB collections and inspect documents in ascending `_id` order. The BSON inspector shows native types and canonical Extended JSON. The desktop and CLI share typed equality filters and bounded reads. [Desktop instructions](apps/desktop/README.md#browse-a-mongodb-collection) · [CLI usage](README.md#browse-mongodb-collections)
+
 Cancelling a PostgreSQL export now stops its dedicated database read, including while it waits for a lock. The workbench keeps the last written row and byte counts. It reports **Interrupted** if PostgreSQL cannot confirm the stop, and checking the local file preserves that detail. [Desktop guide](apps/desktop/README.md#export-a-table)
 
 A saved PostgreSQL profile can keep an unfinished SQL tab privately on this device. Reconnect to resume the exact SQL in an unsent editor, compare conflicting edits or recover the text kept on an earlier connection revision. [Desktop guide](apps/desktop/README.md#keep-and-recover-private-sql-drafts)

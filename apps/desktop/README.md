@@ -166,3 +166,11 @@ python3 scripts/check-postgres-tls.py --linux-deb target/linux-x86_64/bundle/deb
 ```
 
 The smoke opens the app normally, creates a profile and enters the disposable reader’s password in the GTK protected control. It verifies Test, Save and Connect, opens the fixture table and runs the SQL workspace through its three execution scopes, formatting and Undo. The session-only run checks that the credential expires after restart. A separate desktop with a fresh GNOME keyring saves a device credential and reconnects after restart. PostgreSQL independently records the authenticated TLS sessions. [Focused Linux checks](../../infrastructure/linux-smoke/README.md) · [SQL workspace verification](../../docs/verification/sql-workspace.md)
+
+## Browse a MongoDB collection
+
+Launch the desktop executable with `--connect-env --engine mongodb`. Set `DS_MONGO_HOST`, `DS_MONGO_DATABASE`, `DS_MONGO_USERNAME` and `DS_MONGO_PASSWORD_FILE` in its environment. The password stays on the native side. The port defaults to 27017 and the authentication database defaults to the selected database. Override them with `DS_MONGO_PORT` and `DS_MONGO_AUTH_DATABASE`. Use `DS_MONGO_CA_FILE` for a private certificate authority. The driver verifies the server hostname and certificate. You can label the target with `DATASTRATUM_CONNECTION_NAME` and set `DATASTRATUM_ENVIRONMENT` to `Development`, `Staging` or `Production`.
+
+Choose a visible collection in **Explorer**. Select a document to see its fields, native BSON types and exact values. **Canonical Extended JSON** opens the textual projection. The **Fields** view uses the original BSON to distinguish a genuine Int64 from an embedded document containing a field named `$numberLong`.
+
+Choose **Filter…**, enter a literal top-level field name and an Extended JSON scalar, then apply the filter. For example, `{"$numberLong":"1"}` matches an Int64 of value 1. A scalar `null` matches a present BSON null. **Next page** continues in ascending `_id` order on the same read. **Refresh** starts from the beginning. A size or representation limit leaves preceding complete documents available for inspection. A session change requires reopening the read. [Approved workflow](../../docs/design/mongodb-collections-v1/review.md) · [Verification](../../docs/verification/mongo-collections.md)

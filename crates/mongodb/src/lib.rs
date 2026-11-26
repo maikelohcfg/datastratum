@@ -1,0 +1,183 @@
+//! Bounded native reads on an already authorized MongoDB database.
+
+mod document;
+mod filter;
+pub mod inspector;
+mod pages;
+#[cfg(test)]
+mod tests;
+
+use datastratum_core::{
+    Document, MongoCollectionPage, MongoDocumentPage, MongoEqualityFilter, MongoPageEnd,
+};
+use mongodb::{
+    Cursor, Database,
+    bson::{Document as BsonDocument, RawDocument, RawDocumentBuf, doc},
+    error::ErrorKind,
+    options::Collation,
+};
+use pages::{Pages, Record};
+use std::{error::Error as StdError, future::Future, time::Duration};
+
+const BATCH: u32 = 16;
+const SERVER_TIME: Duration = Duration::from_secs(8);
+const READ_TIME: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("The MongoDB page size must be between 1 and 100.")]
+    PageLimit,
+    #[error("The MongoDB collection name is invalid.")]
+    CollectionName,
+    #[error("The collection is unavailable for this database and role.")]
+    Unavailable,
+    #[error(
+        "The MongoDB equality filter requires one literal field and a supported canonical Extended JSON scalar."
+    )]
+    Filter,
+    #[error("MongoDB rejected the read (code {0}).")]
+    Server(i32),
+    #[error("MongoDB authentication failed.")]
+    Authentication,
+    #[error("The MongoDB read exceeded its time limit.")]
+    TimedOut,
+    #[error("The MongoDB cursor was interrupted. Open the collection or catalog again.")]
+    Interrupted,
+    #[error("MongoDB returned an invalid collection or document response.")]
+    InvalidResponse,
+    #[error("The native MongoDB read failed.")]
+    Read,
+}
+
+impl From<mongodb::error::Error> for Error {
+    fn from(error: mongodb::error::Error) -> Self {
+        let mut source = Some(&error);
+        let mut fallback = Self::Read;
+        while let Some(error) = source {
+            if let ErrorKind::Command(command) = error.kind.as_ref() {
+                return Self::Server(command.code);
+            }
+            if let Some(response) = error.server_response() {
+                if let Ok(code) = response.get_i32("code") {
+                    return Self::Server(code);
+                }
+                if let Ok(code) = response.get_i64("code")
+                    && let Ok(code) = i32::try_from(code)
+                {
+                    return Self::Server(code);
+                }
+            }
+            if matches!(error.kind.as_ref(), ErrorKind::Authentication { .. }) {
+                fallback = Self::Authentication;
+            }
+            source = error
+                .source()
+                .and_then(|cause| cause.downcast_ref::<mongodb::error::Error>());
+        }
+        fallback
+    }
+}
+
+async fn bounded<T>(read: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    tokio::time::timeout(READ_TIME, read)
+        .await
+        .map_err(|_| Error::TimedOut)?
+}
+
+fn valid_collection(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 255 && !name.contains('\0')
+}
+
+async fn catalog(db: &Database, name: Option<&str>) -> Result<Cursor<RawDocumentBuf>, Error> {
+    let mut filter = doc! { "type": "collection" };
+    if let Some(name) = name {
+        filter.insert("name", name);
+    }
+    // list_collection_names collects the entire catalog. The name-only
+    // command cursor also works for roles with grants on individual collections.
+    let command = doc! {
+        "listCollections": 1, "nameOnly": true, "authorizedCollections": true,
+        "filter": filter, "cursor": { "batchSize": BATCH as i32 },
+        "maxTimeMS": SERVER_TIME.as_millis() as i64,
+    };
+    Ok(db
+        .run_cursor_command(command)
+        .batch_size(BATCH)
+        .await?
+        .with_type())
+}
+
+fn collection_name(raw: &RawDocument) -> Result<&str, Error> {
+    let name = raw.get_str("name").map_err(|_| Error::InvalidResponse)?;
+    if raw.get_str("type") != Ok("collection") || !valid_collection(name) {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(name)
+}
+
+pub struct CollectionCursor(Pages<String>);
+
+impl CollectionCursor {
+    pub async fn open(database: &Database) -> Result<Self, Error> {
+        Ok(Self(Pages::new(bounded(catalog(database, None)).await?)))
+    }
+
+    /// MongoDB's native catalog order. The retained cursor owns continuation.
+    pub async fn page(&mut self, limit: u16) -> Result<MongoCollectionPage, Error> {
+        let (collections, end) = self
+            .0
+            .read(limit, |raw| {
+                let name = collection_name(raw)?;
+                let bytes = serde_json::to_string(name)
+                    .map_err(|_| Error::InvalidResponse)?
+                    .len();
+                Ok(Record::Value(name.to_owned(), bytes))
+            })
+            .await?;
+        Ok(MongoCollectionPage {
+            collections,
+            has_more: end == MongoPageEnd::More,
+        })
+    }
+}
+
+pub struct DocumentCursor(Pages<Document>);
+
+impl DocumentCursor {
+    pub async fn open(
+        database: &Database,
+        collection: &str,
+        equality: Option<&MongoEqualityFilter>,
+    ) -> Result<Self, Error> {
+        if !valid_collection(collection) {
+            return Err(Error::CollectionName);
+        }
+        let predicate: BsonDocument = equality
+            .map(filter::predicate)
+            .transpose()?
+            .unwrap_or_default();
+        bounded(async {
+            let mut names = catalog(database, Some(collection)).await?;
+            if !names.advance().await? || collection_name(names.current())? != collection {
+                return Err(Error::Unavailable);
+            }
+            drop(names);
+            let cursor = database
+                .collection::<RawDocumentBuf>(collection)
+                .find(predicate)
+                .sort(doc! { "_id": 1 })
+                .collation(Collation::builder().locale("simple").build())
+                .batch_size(BATCH)
+                .allow_disk_use(false)
+                .max_time(SERVER_TIME)
+                .await?;
+            Ok(Self(Pages::new(cursor)))
+        })
+        .await
+    }
+
+    pub async fn page(&mut self, limit: u16) -> Result<MongoDocumentPage, Error> {
+        let (documents, end) = self.0.read(limit, document::project).await?;
+        Ok(MongoDocumentPage { documents, end })
+    }
+}

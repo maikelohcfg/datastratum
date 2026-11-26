@@ -633,6 +633,7 @@ static void exerciseParameters(NSString *screenshotPath) {
 #include "macos-estimate-ui.m"
 #include "macos-history-ui.m"
 #include "macos-drafts-ui.m"
+#include "macos-mongo-ui.m"
 
 static void exerciseBuilder(NSString *screenshotPath) {
     step(@"Opening the query builder from the orders Data tab");
@@ -913,12 +914,21 @@ static void dumpWindow(void) {
     }, NO);
 }
 
-static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder) {
+static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOOL mongo) {
     require([binary.lastPathComponent isEqualToString:@"datastratum-desktop"] &&
             [binary containsString:@".app/Contents/MacOS/"] &&
             [NSFileManager.defaultManager isExecutableFileAtPath:binary], @"Expected a packaged DataStratum executable.");
     NSDictionary *env = NSProcessInfo.processInfo.environment;
-    if (!inspect) {
+    if (mongo) {
+        require([env[@"DS_MONGO_HOST"] isEqualToString:@"127.0.0.1"] && [env[@"DS_MONGO_PORT"] integerValue] > 0 &&
+                [env[@"DS_MONGO_DATABASE"] isEqualToString:@"ds_collection_proof"] &&
+                [env[@"DS_MONGO_USERNAME"] isEqualToString:@"ds_find_only"] &&
+                [env[@"DS_MONGO_AUTH_DATABASE"] isEqual:env[@"DS_MONGO_DATABASE"]] &&
+                [env[@"DATASTRATUM_STATE_DIR"] length] &&
+                [NSFileManager.defaultManager isReadableFileAtPath:env[@"DS_MONGO_PASSWORD_FILE"]] &&
+                [NSFileManager.defaultManager isReadableFileAtPath:env[@"DS_MONGO_CA_FILE"]],
+                @"Run through the project-owned collection-scoped MongoDB TLS fixture.");
+    } else if (!inspect) {
         require([env[@"PGHOST"] isEqualToString:@"postgres.datastratum.test"] &&
                 [env[@"PGHOSTADDR"] isEqualToString:@"127.0.0.1"] &&
                 [env[@"PGUSER"] isEqualToString:table ? @"ds_table_writer" : @"ds_shell_reader"] &&
@@ -935,10 +945,12 @@ static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder) {
     config.createsNewApplicationInstance = YES;
     config.activates = YES;
     config.addsToRecentItems = NO;
-    config.arguments = inspect ? @[] : @[@"--connect-env"];
+    config.arguments = inspect ? @[] : mongo ? @[@"--connect-env", @"--engine", @"mongodb"] : @[@"--connect-env"];
     NSMutableDictionary *fixtureEnvironment = [NSMutableDictionary dictionary];
     NSArray *keys = inspect ? @[@"DATASTRATUM_STATE_DIR"] :
         @[@"DATASTRATUM_STATE_DIR", @"PGHOST", @"PGHOSTADDR", @"PGPORT", @"PGUSER", @"PGDATABASE", @"PGSSLROOTCERT", @"PGPASSWORD"];
+    if (mongo) keys = @[@"DATASTRATUM_STATE_DIR", @"DS_MONGO_HOST", @"DS_MONGO_PORT", @"DS_MONGO_DATABASE",
+                        @"DS_MONGO_AUTH_DATABASE", @"DS_MONGO_USERNAME", @"DS_MONGO_PASSWORD_FILE", @"DS_MONGO_CA_FILE"];
     for (NSString *name in keys) fixtureEnvironment[name] = env[name];
     config.environment = fixtureEnvironment;
     __block BOOL finished = NO;
@@ -990,16 +1002,17 @@ int main(int argc, const char *argv[]) {
         BOOL history = argc >= 3 && [args[2] isEqualToString:@"--history"];
         BOOL draftsRestart = argc >= 3 && [args[2] isEqualToString:@"--drafts-restart"];
         BOOL drafts = draftsRestart || (argc >= 3 && [args[2] isEqualToString:@"--drafts"]);
-        NSUInteger option = (table || exporting || builder || parameters || estimate || history || drafts) ? 3 : 2;
+        BOOL mongo = argc >= 3 && [args[2] isEqualToString:@"--mongo"];
+        NSUInteger option = (table || exporting || builder || parameters || estimate || history || drafts || mongo) ? 3 : 2;
         BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
         if (!inspect && args.count != option && !capture) {
-            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart|--mongo] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
             step(inspect ? @"Opening disconnected test package" : @"Opening the verified-TLS test package");
-            launch(args[inspect ? 2 : 1], inspect, table, builder);
-            waitName(@"Find a command", nil, NO);
+            launch(args[inspect ? 2 : 1], inspect, table, builder, mongo);
+            if (!mongo) waitName(@"Find a command", nil, NO);
             if (inspect) dumpWindow();
             else if (table) exerciseTable(capture ? args.lastObject : nil);
             else if (exporting) exerciseExports(capture ? args.lastObject : nil);
@@ -1008,10 +1021,11 @@ int main(int argc, const char *argv[]) {
             else if (estimate) exerciseEstimate(capture ? args.lastObject : nil);
             else if (history) exerciseHistory(capture ? args.lastObject : nil);
             else if (drafts) exerciseTemporaryDraft(draftsRestart, capture ? args.lastObject : nil);
+            else if (mongo) exerciseMongo(capture ? args.lastObject : nil);
             else exercise(capture ? args.lastObject : nil);
         } @catch (NSException *error) {
             fprintf(stderr, "macOS workbench failed at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
-            if (!inSystemPicker) dumpWindow();
+            if (!inSystemPicker && !mongo) dumpWindow();
             code = 1;
         } @finally { closeProduct(); }
         return code;

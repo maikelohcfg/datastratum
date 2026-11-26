@@ -1,0 +1,130 @@
+use crate::{Document, OperationContext};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+pub const MONGO_MAX_PAGE_ROWS: u16 = 100;
+/// Compact JSON size of the documents array including its delimiters.
+pub const MONGO_MAX_PAGE_BYTES: usize = 1_048_576;
+pub const MONGO_MAX_DOCUMENT_BYTES: usize = 262_144;
+pub const MONGO_MAX_FILTER_BYTES: usize = 8_192;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MongoEqualityFilter {
+    pub field: String,
+    /// Canonical Extended JSON text keeps numeric and binary types intact.
+    pub value_ejson: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoCollectionPage {
+    pub collections: Vec<String>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MongoPageEnd {
+    More,
+    Exhausted,
+    DocumentTooLarge,
+    Unrepresentable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoDocumentPage {
+    pub documents: Vec<Document>,
+    /// A stopped page retains every complete document preceding the boundary.
+    pub end: MongoPageEnd,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(untagged)]
+pub enum MongoReadPage {
+    Collections(MongoCollectionPage),
+    Documents(MongoDocumentPage),
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoBrowseResponse {
+    pub context: OperationContext,
+    pub page: MongoReadPage,
+}
+
+/// Native desktop cursors retain one catalog page and one collection page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MongoSlot {
+    Catalog,
+    Collection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoDocumentSummary {
+    pub id: String,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MongoDesktopData {
+    Catalog {
+        collections: Vec<String>,
+        #[serde(rename = "hasMore")]
+        has_more: bool,
+    },
+    Documents {
+        documents: Vec<MongoDocumentSummary>,
+        end: MongoPageEnd,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoDesktopPage {
+    pub session_id: String,
+    pub generation: u32,
+    pub page_id: String,
+    pub data: MongoDesktopData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoField {
+    pub name: String,
+    pub native_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoInspection {
+    pub page_id: String,
+    pub index: u16,
+    pub canonical_extended_json: String,
+    pub fields: Vec<MongoField>,
+    pub field_count: u32,
+    pub field_offset: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MongoErrorKind {
+    InvalidFilter,
+    PermissionDenied,
+    Unavailable,
+    Stale,
+    Timeout,
+    Read,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoDesktopError {
+    pub kind: MongoErrorKind,
+    pub code: Option<i32>,
+    pub message: String,
+}

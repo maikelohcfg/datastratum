@@ -2,8 +2,10 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 
 const [binary, ...args] = process.argv.slice(2);
-if (!binary || (args.length && (args.length !== 1 || !["--fixture", "--connect-env"].includes(args[0])))) {
-  console.error("Pass the executable path and optionally --fixture or --connect-env.");
+const connected = ["--fixture", "--connect-env"].includes(args[0]);
+const mongo = connected && args.length === 3 && args[1] === "--engine" && args[2] === "mongodb";
+if (!binary || (args.length && !(connected && args.length === 1) && !mongo)) {
+  console.error("Pass the executable path and optionally --fixture or --connect-env, followed by --engine mongodb for MongoDB.");
   process.exit(1);
 }
 
@@ -24,9 +26,9 @@ child.once("error", (error) => {
 child.once("exit", (code, signal) => {
   clearTimeout(timeout);
   if (code === smokeReadyCode) {
-    console.log(args.length
-      ? "The workbench displayed a real PostgreSQL object and confirmed its native session."
-      : "The packaged WebView mounted React and signalled the Rust host.");
+    if (mongo) console.log("The workbench displayed a real MongoDB collection and confirmed its native session.");
+    else if (connected) console.log("The workbench displayed a real PostgreSQL object and confirmed its native session.");
+    else console.log("The packaged WebView mounted React and signalled the Rust host.");
     return;
   }
   console.error(`Native smoke failed (exit ${code}, signal ${signal}).`);

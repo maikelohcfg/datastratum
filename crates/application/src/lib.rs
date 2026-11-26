@@ -5,6 +5,8 @@ pub mod connection;
 pub mod drafts;
 pub mod editor;
 pub mod history;
+#[cfg(feature = "mongo")]
+pub mod mongo;
 pub mod table;
 
 use datastratum_activity::{Action, Actor, Journal, SessionLease};

@@ -69,6 +69,20 @@ cargo run --locked -p datastratum-engine-probes -- mongo redis valkey
 
 The [fixture guide](fixtures/README.md) covers supported profiles, ports, seed sizes, SSH, local files, teardown and data retention.
 
+## Browse MongoDB collections
+
+The desktop executable accepts `--connect-env --engine mongodb`. Open a collection from Explorer to inspect BSON fields, apply a typed filter or page through documents. [Desktop instructions](apps/desktop/README.md#browse-a-mongodb-collection)
+
+Set `DS_MONGO_HOST`, `DS_MONGO_DATABASE`, `DS_MONGO_USERNAME` and `DS_MONGO_PASSWORD_FILE` in the native launch environment. The password file contains one UTF-8 password. The direct connection verifies TLS and the server hostname. Use `DS_MONGO_CA_FILE` for a private CA, `DS_MONGO_AUTH_DATABASE` if the login was created in another database, and `DS_MONGO_PORT` for a port other than 27017.
+
+```sh
+cargo run --locked -p datastratum-cli -- documents collections
+cargo run --locked -p datastratum-cli -- documents find activity --limit 25 --pages 2
+printf '%s\n' '{"$numberLong":"1"}' | cargo run --locked -p datastratum-cli -- documents find activity --field customerId --value-stdin
+```
+
+Each output line contains a page and its activity receipt. A find returns each original BSON document alongside canonical Extended JSON. A new invocation starts a fresh cursor. The read stops at an oversized or unrepresentable document, emits the preceding complete documents and exits with a failure status. [Browse verification and reproduction](docs/verification/mongo-collections.md)
+
 ## Engineering checks
 
 ```sh

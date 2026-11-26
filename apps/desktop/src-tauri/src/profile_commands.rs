@@ -131,10 +131,14 @@ pub async fn profile_pin(
 pub async fn profile_connect(
     profiles: State<'_, Profiles>,
     workbench: State<'_, Workbench>,
+    mongo: State<'_, crate::mongo_browser::MongoBrowser>,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<WorkbenchContext, String> {
     let _action = profiles.actions.lock().await;
+    if mongo.enabled() {
+        return Err("This workbench was launched for MongoDB. Open a regular workbench for a saved PostgreSQL profile.".into());
+    }
     if workbench.has_active(None).await {
         return Err("Disconnect the active session before connecting to this profile.".into());
     }

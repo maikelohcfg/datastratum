@@ -7,6 +7,7 @@ use tauri::{App, WebviewWindow, WebviewWindowBuilder, webview::InvokeRequest};
 pub(super) fn host(workbench: Workbench) -> App<MockRuntime> {
     mock_builder()
         .manage(workbench)
+        .manage(crate::mongo_browser::MongoBrowser::new(None))
         .invoke_handler(tauri::generate_handler![
             crate::workbench_context,
             super::editor_draft_ticket,
@@ -38,7 +39,7 @@ pub(super) fn host(workbench: Workbench) -> App<MockRuntime> {
         .unwrap()
 }
 
-pub(super) fn invoke(
+pub(crate) fn invoke(
     window: &WebviewWindow<MockRuntime>,
     command: &str,
     args: Value,

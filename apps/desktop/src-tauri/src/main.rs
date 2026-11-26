@@ -6,6 +6,9 @@ mod export_commands;
 mod export_picker;
 mod export_worker;
 mod history_commands;
+mod mongo_browser;
+#[cfg(test)]
+mod mongo_ipc_tests;
 mod native_entry;
 mod profile_commands;
 #[cfg(test)]
@@ -18,6 +21,8 @@ mod workbench;
 
 use datastratum_application::connection::ConnectionMode;
 use datastratum_core::{MetadataPage, WorkbenchContext};
+use mongo_browser::MongoBrowser;
+use std::ffi::OsString;
 use tauri::Manager;
 use workbench::Workbench;
 
@@ -38,20 +43,23 @@ async fn shell_ready(
     app: tauri::AppHandle,
     mode: tauri::State<'_, LaunchMode>,
     workbench: tauri::State<'_, Workbench>,
+    mongo: tauri::State<'_, MongoBrowser>,
     session_id: Option<String>,
     first_object: Option<String>,
 ) -> Result<(), ()> {
     if !mode.smoke_test {
         return Ok(());
     }
-    if !mode.connected_smoke
-        || workbench
-            .confirms_rendered_object(
-                session_id.as_deref().unwrap_or_default(),
-                first_object.as_deref().unwrap_or_default(),
-            )
-            .await
-    {
+    let session = session_id.as_deref().unwrap_or_default();
+    let object = first_object.as_deref().unwrap_or_default();
+    let ready = if !mode.connected_smoke {
+        true
+    } else if mongo.enabled() {
+        mongo.confirms_rendered_object(session, object).await
+    } else {
+        workbench.confirms_rendered_object(session, object).await
+    };
+    if ready {
         app.exit(SMOKE_READY_EXIT_CODE);
     }
     Ok(())
@@ -60,9 +68,19 @@ async fn shell_ready(
 #[tauri::command]
 async fn workbench_context(
     workbench: tauri::State<'_, Workbench>,
+    mongo: tauri::State<'_, MongoBrowser>,
     retry: Option<bool>,
-) -> Result<WorkbenchContext, String> {
-    workbench.context(retry.unwrap_or(false)).await
+) -> Result<WorkbenchContext, serde_json::Value> {
+    if mongo.enabled() {
+        return mongo
+            .context(retry.unwrap_or(false))
+            .await
+            .map_err(|message| serde_json::json!({ "engine": "mongodb", "message": message }));
+    }
+    workbench
+        .context(retry.unwrap_or(false))
+        .await
+        .map_err(serde_json::Value::String)
 }
 
 #[tauri::command]
@@ -89,6 +107,35 @@ fn desktop_context<R: tauri::Runtime>() -> tauri::Context<R> {
     tauri::generate_context!()
 }
 
+fn mongo_launcher(args: &[OsString], has_connection: bool) -> Result<bool, &'static str> {
+    let mut selected = None;
+    let mut args = args.iter();
+    while let Some(argument) = args.next() {
+        let engine = if argument == "--engine" {
+            Some(
+                args.next()
+                    .and_then(|arg| arg.to_str())
+                    .ok_or("--engine requires postgresql or mongodb.")?,
+            )
+        } else {
+            argument
+                .to_str()
+                .and_then(|arg| arg.strip_prefix("--engine="))
+        };
+        if let Some(engine) = engine {
+            if selected.is_some() || !has_connection {
+                return Err("Select the engine once, with an explicit environment connection.");
+            }
+            selected = Some(match engine {
+                "postgresql" => false,
+                "mongodb" => true,
+                _ => return Err("--engine requires postgresql or mongodb."),
+            });
+        }
+    }
+    Ok(selected.unwrap_or(false))
+}
+
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
@@ -108,6 +155,10 @@ fn main() {
     } else {
         None
     };
+    let mongo_launch = mongo_launcher(&args, connection.is_some()).unwrap_or_else(|message| {
+        eprintln!("{message}");
+        std::process::exit(2);
+    });
     let mut context = desktop_context();
     if smoke_test {
         for window in &mut context.config_mut().app.windows {
@@ -135,13 +186,24 @@ fn main() {
             };
             app.manage(profiles::Profiles::new(directory.clone()));
             app.manage(export_commands::Exports::open(&directory));
-            app.manage(Workbench::new(connection.map(|mode| (mode, directory))));
+            let target = connection.map(|mode| (mode, directory));
+            let (postgres, mongo) = if mongo_launch {
+                (None, target)
+            } else {
+                (target, None)
+            };
+            app.manage(MongoBrowser::new(mongo));
+            app.manage(Workbench::new(postgres));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             shell_ready,
             workbench_context,
             schema_objects,
+            mongo_browser::mongo_open,
+            mongo_browser::mongo_next,
+            mongo_browser::mongo_close,
+            mongo_browser::mongo_inspect,
             export_commands::export_formats,
             export_commands::export_pick_destination,
             export_commands::export_release_destination,
@@ -234,6 +296,7 @@ fn main() {
                     let state = app.state::<Workbench>();
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), state.close())
                         .await;
+                    app.state::<MongoBrowser>().shutdown().await;
                 });
             }
         });

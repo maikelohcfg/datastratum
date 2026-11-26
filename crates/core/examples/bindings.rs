@@ -30,6 +30,12 @@ use datastratum_core::{
     HistoryDetail, HistoryEntry, HistoryPage, HistoryPolicy, HistoryStatementKind,
 };
 use datastratum_core::{
+    MONGO_MAX_DOCUMENT_BYTES, MONGO_MAX_FILTER_BYTES, MONGO_MAX_PAGE_BYTES, MONGO_MAX_PAGE_ROWS,
+    MongoBrowseResponse, MongoCollectionPage, MongoDesktopData, MongoDesktopError,
+    MongoDesktopPage, MongoDocumentPage, MongoDocumentSummary, MongoEqualityFilter, MongoErrorKind,
+    MongoField, MongoInspection, MongoPageEnd, MongoReadPage, MongoSlot,
+};
+use datastratum_core::{
     ProfileCheck, ProfileCheckStatus, ProfileDraft, ProfileEnvironment, ProfileFields,
     ProfileStorage, ProfileSummary, SshSettings,
 };
@@ -49,6 +55,20 @@ fn main() -> io::Result<()> {
         KeyMetadata::decl(&config),
         CapabilityStatus::decl(&config),
         OperationContext::decl(&config),
+        MongoEqualityFilter::decl(&config),
+        MongoCollectionPage::decl(&config),
+        MongoPageEnd::decl(&config),
+        MongoDocumentPage::decl(&config),
+        MongoReadPage::decl(&config),
+        MongoBrowseResponse::decl(&config),
+        MongoSlot::decl(&config),
+        MongoDocumentSummary::decl(&config),
+        MongoDesktopData::decl(&config),
+        MongoDesktopPage::decl(&config),
+        MongoField::decl(&config),
+        MongoInspection::decl(&config),
+        MongoErrorKind::decl(&config),
+        MongoDesktopError::decl(&config),
         ObjectSummary::decl(&config),
         MetadataPage::decl(&config),
         WorkbenchTarget::decl(&config),
@@ -138,7 +158,11 @@ fn main() -> io::Result<()> {
          export const MAX_EDITOR_BINDINGS = {MAX_EDITOR_BINDINGS} as const;\n\
          export const MAX_EDITOR_BINDING_BYTES = {MAX_EDITOR_BINDING_BYTES} as const;\n\
          export const MAX_EDITOR_BINDINGS_BYTES = {MAX_EDITOR_BINDINGS_BYTES} as const;\n\
-         export const MAX_PRIVATE_DRAFT_BYTES = {MAX_PRIVATE_DRAFT_BYTES} as const;\n"
+         export const MAX_PRIVATE_DRAFT_BYTES = {MAX_PRIVATE_DRAFT_BYTES} as const;\n\
+         export const MONGO_MAX_PAGE_ROWS = {MONGO_MAX_PAGE_ROWS} as const;\n\
+         export const MONGO_MAX_PAGE_BYTES = {MONGO_MAX_PAGE_BYTES} as const;\n\
+         export const MONGO_MAX_DOCUMENT_BYTES = {MONGO_MAX_DOCUMENT_BYTES} as const;\n\
+         export const MONGO_MAX_FILTER_BYTES = {MONGO_MAX_FILTER_BYTES} as const;\n"
     );
     for declaration in types {
         output.push_str("\nexport ");

@@ -13,12 +13,13 @@ fixtures = ["datastratum-application/fixtures"]
 
 [dependencies]
 datastratum-activity = { path = "../../../crates/activity" }
-datastratum-application = { path = "../../../crates/application" }
+datastratum-application = { path = "../../../crates/application", features = ["mongo"] }
 datastratum-core.workspace = true
 datastratum-export = { path = "../../../crates/export" }
 datastratum-export-jobs = { path = "../../../crates/export-jobs" }
 datastratum-credentials = { path = "../../../crates/credentials" }
 datastratum-profiles = { path = "../../../crates/profiles" }
+datastratum-mongodb = { path = "../../../crates/mongodb" }
 datastratum-postgres = { path = "../../../crates/postgres" }
 datastratum-sql-text = { path = "../../../crates/sql-text" }
 serde = { workspace = true, optional = true }

@@ -20,6 +20,7 @@
           "description": "The bundled workbench manages local profiles, native credential entry, authenticated metadata and SQL and Data sessions, reviewed table edits, and bounded results.",
           "windows": ["main"],
           "permissions": ["allow-shell-ready", "allow-workbench-context", "allow-schema-objects",
+            "allow-mongo-open", "allow-mongo-next", "allow-mongo-close", "allow-mongo-inspect",
             "allow-export-formats", "allow-export-pick-destination", "allow-export-release-destination",
             "allow-export-start", "allow-export-list", "allow-export-job", "allow-export-cancel", "allow-export-check", "allow-export-cleanup",
             "allow-builder-metadata", "allow-builder-preview", "allow-builder-open-editor", "allow-builder-adopt-editor", "allow-builder-release-editor",

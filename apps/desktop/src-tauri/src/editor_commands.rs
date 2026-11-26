@@ -15,6 +15,8 @@ mod estimate_tests;
 mod history_tests;
 #[cfg(test)]
 mod parameter_tests;
+#[cfg(test)]
+pub(crate) use parameter_tests::invoke as test_invoke;
 
 static TEXT_WORKERS: Semaphore = Semaphore::const_new(4);
 

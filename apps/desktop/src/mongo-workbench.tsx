@@ -1,0 +1,167 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { SideHeading } from "./catalog";
+import { Icon } from "./icons";
+import { CommandPalette, navigateTabs, type Command } from "./layout";
+import { ErrorState, MongoCollection, MongoIcon, MongoState } from "./mongo-collection";
+import { hasNext, useMongoRead } from "./mongo-read";
+import { signalReady, type Target } from "./native";
+import "./mongo-workbench.css";
+
+// Retain only the open tab name across a native reconnect in this WebView.
+// Data, filters, page tokens and selections always belong to the original session.
+let previousTab: { catalogKey: string; name: string } | null = null;
+
+export default function MongoWorkbench({ target, checkCurrent, sessionChanged = false }: {
+  target: Target; checkCurrent: () => void; sessionChanged?: boolean;
+}) {
+  const catalogKey = JSON.stringify([target.connectionId, target.connectionRevision, target.database]);
+  const retainedName = sessionChanged && previousTab?.catalogKey === catalogKey ? previousTab.name : null;
+  const [name, setName] = useState<string | null>(retainedName);
+  const [view, setView] = useState<"catalog" | "collection">(retainedName ? "collection" : "catalog");
+  const [hold, setHold] = useState(sessionChanged);
+  const [side, setSide] = useState(() => !matchMedia("(max-width: 980px)").matches);
+  const [serverExpanded, setServerExpanded] = useState(true), [dbExpanded, setDbExpanded] = useState(true);
+  const [palette, setPalette] = useState(false);
+  const focusTab = useRef(false);
+  const catalog = useMongoRead(target.sessionId, "catalog");
+  const { open, reset } = catalog;
+  const data = catalog.page?.data.kind === "catalog" ? catalog.page.data : null;
+  const names = data?.collections ?? [];
+  const first = names[0];
+  const readyName = useRef("");
+  const stale = useCallback(() => { setHold(true); checkCurrent(); }, [checkCurrent]);
+  useEffect(() => {
+    if (hold) reset(); else void open(100);
+  }, [hold, open, reset]);
+  useEffect(() => { if (catalog.error?.kind === "stale") stale(); }, [catalog.error, stale]);
+  useEffect(() => {
+    if (first && !hold && (view === "catalog" || side && serverExpanded && dbExpanded) && readyName.current !== target.sessionId) {
+      readyName.current = target.sessionId;
+      signalReady(target.sessionId, first);
+    }
+  }, [first, hold, side, serverExpanded, dbExpanded, target.sessionId, view]);
+  useEffect(() => {
+    const media = matchMedia("(max-width: 980px)");
+    const update = () => setSide(!media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    const shortcut = (event: globalThis.KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || document.querySelector("dialog[open]")) return;
+      if (event.key.toLowerCase() === "k") { event.preventDefault(); setPalette(true); }
+      if (event.key.toLowerCase() === "b") { event.preventDefault(); setSide(s => !s); }
+    };
+    document.addEventListener("keydown", shortcut);
+    return () => document.removeEventListener("keydown", shortcut);
+  }, []);
+  useLayoutEffect(() => {
+    if (focusTab.current) {
+      document.getElementById(view === "collection" ? "tab-collection" : "tab-catalog")?.focus();
+      focusTab.current = false;
+    }
+  }, [view, name]);
+  function showCollection(collection: string) {
+    if (hold) return;
+    previousTab = { catalogKey, name: collection };
+    focusTab.current = view !== "collection" || name !== collection;
+    setName(collection);
+    setView("collection");
+    if (matchMedia("(max-width: 980px)").matches) setSide(false);
+  }
+  const showCatalog = () => {
+    previousTab = null;
+    focusTab.current = view !== "catalog";
+    setView("catalog");
+    if (matchMedia("(max-width: 980px)").matches) setSide(false);
+  };
+  const refreshCatalog = () => { void open(100); };
+  const toggleSide = () => setSide(s => !s);
+  const reopen = () => { checkCurrent(); setHold(false); };
+  const commands: Command[] = [
+    { label: "Show collections", run: showCatalog },
+    { label: side ? "Hide side panel" : "Show side panel", run: toggleSide },
+  ];
+  if (hold) commands.push({ label: view === "collection" ? "Reopen collection" : "Reopen collections", run: reopen });
+  else {
+    commands.push({ label: "Refresh collection names", run: refreshCatalog });
+    names.forEach(collection => commands.push({ label: "Open " + collection + " collection", run: () => showCollection(collection) }));
+    if (view === "catalog" && hasNext(catalog.page) && !catalog.busy) commands.push({ label: "Next collection names", run: catalog.next });
+    if (view === "collection") for (const [id, label] of [["filter", "Filter documents"], ["refresh", "Refresh collection"], ["next", "Next page"]]) {
+      const button = document.getElementById(id);
+      if (button instanceof HTMLButtonElement && !button.disabled) commands.push({ label, run: () => button.click() });
+    }
+  }
+  const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+  const session = target.sessionId;
+  const environment = target.environment.charAt(0).toUpperCase() + target.environment.slice(1);
+  return <div className="workbench mg-shell" data-side={side}>
+    <nav className="rail" aria-label="Workbench areas">
+      <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b /><b /><b /></span></div>
+      <button className="rail-button" aria-pressed={side} onClick={toggleSide}><Icon name="database" />Explorer</button>
+      <button className="rail-button" disabled title="SQL editors are unavailable for this target"><Icon name="code" />Queries</button>
+      <button className="rail-button" disabled><Icon name="activity" />Activity</button>
+    </nav>
+    <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider" />
+      <span className="workspace-name"><Icon name="workspace" />Local workspace</span>
+      <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command"
+        onClick={() => setPalette(true)}><Icon name="search" /><span>Find a command</span><kbd>{shortcut}</kbd></button>
+        <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-pressed={side}
+          aria-controls="mg-side" onClick={toggleSide}><Icon name="side" /></button></div></div>
+    </header>
+    <aside id="mg-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>
+      <SideHeading name="Explorer"><button className="icon-button" aria-label="Refresh collection names" title="Refresh collection names"
+        disabled={hold || catalog.busy} onClick={refreshCatalog}><Icon name="refresh" /></button></SideHeading>
+      <h2 className="side-section">Connections</h2>
+      <ul className="catalog-tree"><li className="tree-connection">
+        <button className="tree-line connection-line" aria-expanded={serverExpanded} onClick={() => setServerExpanded(x => !x)}>
+          <Icon name="chevron" className="branch-arrow" /><span className="server-icon"><Icon name="database" /></span>
+          <span className="server-name"><strong title={target.connectionName}>{target.connectionName}</strong><small>MongoDB</small></span>
+          <span className="connection-dot" title="Connected" /></button>
+        <ul className="branch-children" hidden={!serverExpanded}><li>
+          <button className="tree-line" aria-expanded={dbExpanded} onClick={() => setDbExpanded(x => !x)}>
+            <Icon name="chevron" className="branch-arrow" /><Icon name="database" /><span className="tree-label" title={target.database}>{target.database}</span>
+          </button><ul className="branch-children" hidden={!dbExpanded}><li>
+            <button className="tree-item" aria-current={view === "catalog"} onClick={showCatalog}><Icon name="folder" /><span>Collections</span></button></li>
+            {names.map(collection => <li key={collection}><button className="tree-item mg-tree-collection" aria-current={view === "collection" && name === collection}
+              aria-label={collection + " collection"} onClick={() => showCollection(collection)}><MongoIcon name="collection" /><span>{collection}</span></button></li>)}
+          </ul></li></ul>
+      </li></ul>
+    </aside>
+    <main className="workspace-main">
+      <div className="editor-tabs" role="tablist" aria-label="Open documents" onKeyDown={navigateTabs}>
+        <button className="editor-tab" id="tab-catalog" role="tab" aria-controls="catalog-view" aria-selected={view === "catalog"}
+          tabIndex={view === "catalog" ? 0 : -1} onClick={showCatalog}><Icon name="folder" /><span>Collections</span></button>
+        {name !== null && <button className="editor-tab" id="tab-collection" role="tab" aria-controls="collection-view" aria-selected={view === "collection"}
+          tabIndex={view === "collection" ? 0 : -1} onClick={() => {
+            if (hold) setView("collection"); else showCollection(name);
+          }}><MongoIcon name="collection" /><span>{name}</span></button>}
+      </div>
+      <div className="target-bar" aria-label="Collection target"><span className="target-tag"><span className="connection-dot" />{environment}</span>
+        <strong className="target-connection" title={target.connectionName}>{target.connectionName}</strong><Icon name="database" />
+        <span className="target-database" title={target.database}>{target.database}</span><span className="mg-engine">MongoDB</span></div>
+      <section className="mg-panel" id="catalog-view" role="tabpanel" aria-labelledby="tab-catalog" hidden={view !== "catalog"}>
+        <header className="mg-heading"><div><h1>Collections</h1><p>Collections visible to this account in {target.database}.</p></div>
+          <button className="mg-button" disabled={catalog.busy || hold} onClick={refreshCatalog}><Icon name="refresh" />Refresh</button></header>
+        {hold ? <MongoState title="Catalog session changed" icon="session" body="Reopen collections to read from the start on the new session.">
+          <button className="mg-button mg-primary" onClick={reopen}><Icon name="folder" />Reopen collections</button></MongoState>
+          : catalog.error ? <ErrorState fault={catalog.error} catalog retry={refreshCatalog} />
+          : !data ? <MongoState title="Reading collections…" body="Waiting for collection names from this session." icon="folder" />
+          : !names.length ? <MongoState title="No visible collections" body="This account has no visible collections in this database." icon="folder" />
+          : <><div className="mg-catalog-list" aria-label="Visible collections">{names.map(collection => <button className="mg-catalog-row" key={collection}
+            aria-label={"Open " + collection + " collection"} onClick={() => showCollection(collection)}><MongoIcon name="collection" />
+            <strong>{collection}</strong><span>Open collection</span><Icon name="chevron" /></button>)}</div>
+          {(data.hasMore || catalog.number > 1) && <footer className="mg-catalog-pages"><span>Page {catalog.number} · {names.length} collections</span>
+            <button className="mg-button" disabled={!data.hasMore || catalog.busy} onClick={catalog.next}>Next collection names<Icon name="chevron" /></button></footer>}</>}
+      </section>
+      {name !== null && view === "collection" && <MongoCollection key={name} target={target} name={name}
+        hold={hold} reopen={reopen} stale={stale} back={showCatalog} />}
+    </main>
+    <footer className="status-bar"><span className="status-field"><Icon name="plug" /><strong>Connected</strong></span>
+      <span className="status-host" title={target.host + ":" + target.port}>{target.host}:{target.port}</span><span className="status-engine">MongoDB</span>
+      <span className="status-field session-status" title={session}><Icon name="session" /><span>{view === "collection" ? "Collection session" : "Catalog session"}</span>
+        <span className="session-id" title={session}>{session}</span></span>
+    </footer>
+    {palette && <CommandPalette commands={commands} dismiss={() => setPalette(false)} />}
+  </div>;
+}

@@ -20,6 +20,7 @@ const SOURCE: &str = "-- pedido 📦; conservar espacios  \r\nSELECT :customer::
 fn app(profiles: Profiles, host: Workbench) -> App<MockRuntime> {
     mock_builder()
         .manage(host)
+        .manage(crate::mongo_browser::MongoBrowser::new(None))
         .manage(profiles)
         .invoke_handler(tauri::generate_handler![
             crate::workbench_context,

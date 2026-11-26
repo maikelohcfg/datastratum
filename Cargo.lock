@@ -1044,9 +1044,12 @@ version = "0.1.0"
 dependencies = [
  "datastratum-activity",
  "datastratum-core",
+ "datastratum-mongodb",
  "datastratum-postgres",
  "datastratum-results",
  "datastratum-sql-text",
+ "libc",
+ "mongodb",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
@@ -1061,6 +1064,7 @@ dependencies = [
  "clap",
  "datastratum-activity",
  "datastratum-application",
+ "datastratum-core",
  "dirs 6.0.0",
  "rusqlite",
  "serde_json",
@@ -1108,6 +1112,7 @@ dependencies = [
  "datastratum-credentials",
  "datastratum-export",
  "datastratum-export-jobs",
+ "datastratum-mongodb",
  "datastratum-postgres",
  "datastratum-profiles",
  "datastratum-sql-text",
@@ -1166,6 +1171,18 @@ dependencies = [
  "tempfile",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "datastratum-mongodb"
+version = "0.1.0"
+dependencies = [
+ "datastratum-core",
+ "mongodb",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

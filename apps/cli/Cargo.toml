@@ -15,7 +15,8 @@ fixtures = ["datastratum-application/fixtures"]
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 datastratum-activity = { path = "../../crates/activity" }
-datastratum-application = { path = "../../crates/application" }
+datastratum-application = { path = "../../crates/application", features = ["mongo"] }
+datastratum-core.workspace = true
 dirs = "6"
 serde_json.workspace = true
 tokio = { version = "1", features = ["macros","rt-multi-thread"] }

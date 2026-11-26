@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { signalReady, useWorkbenchContext, type Target } from "./native";
 import { CloseReview, Workbench } from "./workbench";
@@ -9,8 +9,32 @@ import { useExportJobs } from "./use-export-jobs";
 import { ExportDetails } from "./export-jobs";
 import "./workbench.css";
 
+const MongoWorkbench = lazy(() => import("./mongo-workbench"));
+
 function Desktop() {
-  const { context, refresh, checkCurrent, accept } = useWorkbenchContext();
+  const workbench = useWorkbenchContext();
+  const { context, refresh, checkCurrent } = workbench;
+  const lastMongo = useRef<{session: string; changed: boolean} | null>(null);
+  useEffect(() => { signalReady(); }, []);
+  if (context.state === "connected" && context.target.engine === "MongoDB") {
+    const session = context.target.sessionId;
+    if (lastMongo.current?.session !== session) lastMongo.current = { session, changed: lastMongo.current !== null };
+    return <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
+      <MongoWorkbench key={session} target={context.target} checkCurrent={checkCurrent} sessionChanged={lastMongo.current.changed}/>
+    </Suspense>;
+  }
+  if (context.state === "unavailable" && (context.engine === "mongodb" || lastMongo.current)) {
+    return <main className="empty-workspace" aria-label="MongoDB connection">
+      <h2>MongoDB connection unavailable</h2><p role="status">{context.message ?? "The workbench could not verify this session."}</p>
+      <button className="text-action" onClick={refresh}>Try again</button>
+    </main>;
+  }
+  if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed") lastMongo.current = null;
+  return <RelationalDesktop workbench={workbench}/>;
+}
+
+function RelationalDesktop({ workbench }: { workbench: ReturnType<typeof useWorkbenchContext> }) {
+  const { context, refresh, checkCurrent, accept } = workbench;
   const profiles = useProfileList();
   const jobs = useExportJobs();
   const [sheet, setSheet] = useState<{ id: string | null } | null>(null);
@@ -38,7 +62,6 @@ function Desktop() {
     } finally { disconnecting.current = false; }
   }
   function finishDisconnect(allow: boolean) { disconnectReview?.resolve(allow); setDisconnectReview(null); }
-  useEffect(() => { signalReady(); }, []);
   useEffect(() => {
     if (context.state === "profile_closed") void profiles.reload();
   }, [context.state, profiles.reload]);

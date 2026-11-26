@@ -5,6 +5,10 @@ export const MAX_EDITOR_BINDINGS = 128 as const;
 export const MAX_EDITOR_BINDING_BYTES = 65536 as const;
 export const MAX_EDITOR_BINDINGS_BYTES = 262144 as const;
 export const MAX_PRIVATE_DRAFT_BYTES = 524288 as const;
+export const MONGO_MAX_PAGE_ROWS = 100 as const;
+export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
+export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
+export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
 export type Column = { name: string, nativeType: string, };
 
@@ -25,6 +29,42 @@ export type KeyMetadata = { key: Array<number>, nativeType: string, expiry: KeyE
 export type CapabilityStatus = { "state": "supported" } | { "state": "unsupported", "reason": string } | { "state": "permission_denied", "reason": string } | { "state": "configuration_required", "reason": string };
 
 export type OperationContext = { operationId: string, connectionId: string, connectionRevision: number, sessionId: string, };
+
+export type MongoEqualityFilter = { field: string,
+/**
+ * Canonical Extended JSON text keeps numeric and binary types intact.
+ */
+valueEjson: string, };
+
+export type MongoCollectionPage = { collections: Array<string>, hasMore: boolean, };
+
+export type MongoPageEnd = "more" | "exhausted" | "document_too_large" | "unrepresentable";
+
+export type MongoDocumentPage = { documents: Array<Document>,
+/**
+ * A stopped page retains every complete document preceding the boundary.
+ */
+end: MongoPageEnd, };
+
+export type MongoReadPage = MongoCollectionPage | MongoDocumentPage;
+
+export type MongoBrowseResponse = { context: OperationContext, page: MongoReadPage, };
+
+export type MongoSlot = "catalog" | "collection";
+
+export type MongoDocumentSummary = { id: string, preview: string, };
+
+export type MongoDesktopData = { "kind": "catalog", collections: Array<string>, hasMore: boolean, } | { "kind": "documents", documents: Array<MongoDocumentSummary>, end: MongoPageEnd, };
+
+export type MongoDesktopPage = { sessionId: string, generation: number, pageId: string, data: MongoDesktopData, };
+
+export type MongoField = { name: string, nativeType: string, };
+
+export type MongoInspection = { pageId: string, index: number, canonicalExtendedJson: string, fields: Array<MongoField>, fieldCount: number, fieldOffset: number, };
+
+export type MongoErrorKind = "invalid_filter" | "permission_denied" | "unavailable" | "stale" | "timeout" | "read";
+
+export type MongoDesktopError = { kind: MongoErrorKind, code: number | null, message: string, };
 
 export type ObjectSummary = { name: string, kind: string, };
 
