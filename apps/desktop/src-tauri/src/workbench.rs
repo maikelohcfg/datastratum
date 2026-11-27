@@ -8,6 +8,7 @@ mod editors;
 #[cfg(test)]
 mod history_tests;
 mod mysql;
+pub(crate) mod mysql_editors;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;
 #[cfg(all(test, feature = "fixtures"))]

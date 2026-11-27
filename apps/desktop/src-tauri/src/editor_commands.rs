@@ -32,7 +32,7 @@ pub async fn editor_draft_ticket(
         .to_string())
 }
 
-async fn local_text<T: Send + 'static>(
+pub(crate) async fn local_text<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let permit = TEXT_WORKERS
@@ -62,7 +62,7 @@ async fn scoped_statements(
     .await
 }
 
-fn text_scope(scope: EditorScope) -> Scope {
+pub(crate) fn text_scope(scope: EditorScope) -> Scope {
     match scope {
         EditorScope::All => Scope::All,
         EditorScope::Selection => Scope::Selection,
@@ -70,7 +70,7 @@ fn text_scope(scope: EditorScope) -> Scope {
     }
 }
 
-fn editor_range(statement: &Statement) -> EditorRange {
+pub(crate) fn editor_range(statement: &Statement) -> EditorRange {
     EditorRange {
         from: statement.from,
         to: statement.to,

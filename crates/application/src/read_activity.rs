@@ -61,6 +61,12 @@ impl ReadActivity {
             .await
     }
 
+    /// SQL can commit before its acknowledgement reaches the desktop.
+    pub async fn begin_sql(&mut self, statement: Uuid) -> Result<(), Error> {
+        self.admit(Action::Sql, statement, OperationState::OutcomeUnknown)
+            .await
+    }
+
     /// A review ID is a one-shot write identity. A lost worker cannot claim that
     /// a dispatched replacement failed without its EXEC result.
     pub async fn begin_key_edit(&mut self, review: Uuid) -> Result<(), Error> {

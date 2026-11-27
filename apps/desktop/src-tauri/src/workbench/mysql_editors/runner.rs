@@ -1,0 +1,406 @@
+use super::{
+    Runtime, Tab, editor_range,
+    results::{self, SavedSet},
+};
+use datastratum_core::{
+    EditorScope, EditorState, EditorTransaction, MysqlEditorBatch, MysqlEditorSnapshot,
+    MysqlEditorStatement, OperationState,
+};
+use datastratum_mysql::{EditorFailure, SessionState, StatementOutcome};
+use datastratum_sql_text::Statement;
+use std::sync::{Arc, atomic::Ordering};
+use uuid::Uuid;
+
+pub(super) struct View {
+    pub snapshot: MysqlEditorSnapshot,
+    pub results: Vec<Vec<SavedSet>>,
+    in_flight: Option<(usize, Uuid)>,
+    remaining: usize,
+}
+
+impl View {
+    pub(super) fn new(snapshot: MysqlEditorSnapshot) -> Self {
+        Self {
+            snapshot,
+            results: vec![],
+            in_flight: None,
+            remaining: results::BATCH_BYTES,
+        }
+    }
+
+    fn unavailable(&mut self) {
+        self.snapshot.available = false;
+        self.snapshot.autocommit = None;
+        self.snapshot.sql_mode = None;
+        self.snapshot.transaction = EditorTransaction::Unknown;
+    }
+
+    fn observed(&mut self, state: SessionState) {
+        self.snapshot.sql_mode = datastratum_sql_text::mysql::validate_mode(&state.sql_mode)
+            .is_ok()
+            .then_some(state.sql_mode);
+        self.snapshot.autocommit = Some(state.autocommit);
+        self.snapshot.transaction = if state.in_transaction {
+            EditorTransaction::Active
+        } else {
+            EditorTransaction::Idle
+        };
+    }
+
+    fn end(&mut self) {
+        self.in_flight = None;
+        if let Some(batch) = &mut self.snapshot.batch {
+            batch.active = false;
+            for statement in &mut batch.statements {
+                if statement.state == EditorState::Queued {
+                    statement.state = EditorState::NotRun;
+                }
+            }
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        !self.snapshot.available
+            || self
+                .snapshot
+                .batch
+                .as_ref()
+                .is_none_or(|b| !b.active || b.cancel_requested)
+    }
+
+    fn message(&mut self, index: usize, state: EditorState, message: impl Into<String>) {
+        if let Some(statement) = self
+            .snapshot
+            .batch
+            .as_mut()
+            .and_then(|b| b.statements.get_mut(index))
+        {
+            statement.state = state;
+            statement.message = Some(message.into());
+        }
+    }
+}
+
+impl Tab {
+    pub(super) fn start(
+        self: Arc<Self>,
+        statements: Vec<Statement>,
+        scope: EditorScope,
+        mode: String,
+        previous: Option<&str>,
+    ) -> Result<MysqlEditorSnapshot, String> {
+        let snapshot = {
+            let mut view = self.view();
+            if !view.snapshot.available
+                || self.retiring.load(Ordering::Acquire)
+                || view.snapshot.sql_mode.as_ref() != Some(&mode)
+            {
+                return Err(
+                    "The editor session or SQL mode changed. Check the current session.".into(),
+                );
+            }
+            if view.snapshot.batch.as_ref().is_some_and(|b| b.active)
+                || view.snapshot.batch.as_ref().map(|b| b.id.as_str()) != previous
+            {
+                return Err(
+                    "This editor has a different or active run. Check its current status.".into(),
+                );
+            }
+            let entries = statements
+                .iter()
+                .map(|s| MysqlEditorStatement {
+                    range: editor_range(s),
+                    state: EditorState::Queued,
+                    results: vec![],
+                    affected_rows: None,
+                    code: None,
+                    sqlstate: None,
+                    message: None,
+                })
+                .collect();
+            let batch = MysqlEditorBatch {
+                id: Uuid::new_v4().to_string(),
+                scope,
+                active: true,
+                cancel_requested: false,
+                cancel_message: None,
+                statements: entries,
+            };
+            view.results = (0..statements.len()).map(|_| vec![]).collect();
+            view.remaining = results::BATCH_BYTES;
+            view.snapshot.batch = Some(batch);
+            view.snapshot.clone()
+        };
+        tokio::spawn(async move {
+            self.run(statements, mode).await;
+        });
+        Ok(snapshot)
+    }
+
+    pub(super) fn retire(&self) {
+        self.retiring.store(true, Ordering::Release);
+        let mut view = self.view();
+        if let Some(b) = &mut view.snapshot.batch
+            && b.active
+        {
+            b.cancel_requested = true;
+        }
+    }
+
+    pub(super) async fn close(&self) -> Result<(), String> {
+        self.retire();
+        let mut receipt = self.closed.lock().await;
+        if let Some(done) = receipt.as_ref() {
+            return done.clone();
+        }
+        let active = self.view().in_flight;
+        if let Some((_, op)) = active {
+            let _ = self.cancel.request(op).await;
+        }
+        let runtime = self.runtime.lock().await.take();
+        let result = if let Some(runtime) = runtime {
+            release(runtime).await
+        } else {
+            Ok(())
+        };
+        *receipt = Some(result.clone());
+        result
+    }
+
+    pub(super) async fn request_cancel(&self, run: &str) -> Result<(), String> {
+        let active = {
+            let mut view = self.view();
+            let active = view.in_flight;
+            let batch = view
+                .snapshot
+                .batch
+                .as_mut()
+                .filter(|b| b.id == run)
+                .ok_or("That run is no longer current.")?;
+            if !batch.active || batch.cancel_requested {
+                return Ok(());
+            }
+            batch.cancel_requested = true;
+            if let Some((index, _)) = active {
+                batch.statements[index].state = EditorState::Cancelling;
+            }
+            active
+        };
+        if let Some((_, op)) = active
+            && let Err(error) = self.cancel.request(op).await
+        {
+            let mut view = self.view();
+            if let Some(batch) = &mut view.snapshot.batch
+                && batch.id == run
+            {
+                let mut message = error.to_string();
+                if let Some(code) = error.code {
+                    message.push_str(&format!(" ({code})"));
+                }
+                if let Some(state) = error.sqlstate {
+                    message.push_str(&format!(" · SQLSTATE {state}"));
+                }
+                batch.cancel_message = Some(message);
+            }
+        }
+        Ok(())
+    }
+
+    async fn run(&self, statements: Vec<Statement>, mode: String) {
+        let mut handle = self.runtime.lock().await;
+        let Some(runtime) = handle.as_mut() else {
+            self.view().end();
+            return;
+        };
+        for (index, statement) in statements.into_iter().enumerate() {
+            if self.retiring.load(Ordering::Acquire) || self.view().stopped() {
+                break;
+            }
+            if self.current_revision().await.is_err() {
+                let mut view = self.view();
+                view.unavailable();
+                view.message(
+                    index,
+                    EditorState::NotRun,
+                    "The saved profile revision could not be confirmed before dispatch.",
+                );
+                break;
+            }
+            let op = Uuid::new_v4();
+            if runtime.audit.begin_sql(op).await.is_err() {
+                self.view().message(
+                    index,
+                    EditorState::NotRun,
+                    "The local journal could not admit this statement.",
+                );
+                break;
+            }
+            // The journal admission can await I/O. Recheck ownership before arming the wire operation.
+            let current = self.current_revision().await.is_ok();
+            let armed = {
+                let mut view = self.view();
+                if !current {
+                    view.unavailable();
+                }
+                if self.retiring.load(Ordering::Acquire) || view.stopped() {
+                    false
+                } else if self.cancel.arm(op).is_err() {
+                    view.message(
+                        index,
+                        EditorState::NotRun,
+                        "The statement could not acquire this editor session.",
+                    );
+                    false
+                } else {
+                    view.in_flight = Some((index, op));
+                    view.message(
+                        index,
+                        EditorState::Running,
+                        "Running on this editor session.",
+                    );
+                    true
+                }
+            };
+            if !armed {
+                let _ = runtime.audit.finish(OperationState::Cancelled).await;
+                break;
+            }
+            let original = statement.sql();
+            let sql = datastratum_sql_text::mysql::transaction_control(original, &mode)
+                .unwrap_or(original);
+            let outcome = runtime.editor.execute(op, sql).await;
+            let state = terminal(&outcome);
+            let recorded = runtime
+                .audit
+                .finish_counted(operation_state(state), outcome.affected_rows)
+                .await;
+            let current =
+                self.current_revision().await.is_ok() && !self.retiring.load(Ordering::Acquire);
+            let mut view = self.view();
+            view.in_flight = None;
+            let same_mode = outcome.state.as_ref().is_some_and(|s| s.sql_mode == mode);
+            let keep_running = current && same_mode && recorded.is_ok() && outcome.error.is_none();
+            apply_outcome(&mut view, index, state, outcome, current);
+            if recorded.is_err() {
+                append_message(
+                    &mut view,
+                    index,
+                    "The local journal could not confirm recording this outcome.",
+                );
+                view.unavailable();
+            } else if current && !same_mode && view.snapshot.available {
+                append_message(
+                    &mut view,
+                    index,
+                    "The session SQL mode changed. Remaining statements were not dispatched.",
+                );
+            }
+            if !keep_running || view.stopped() {
+                break;
+            }
+        }
+        let retired = {
+            let mut view = self.view();
+            view.end();
+            !view.snapshot.available || self.retiring.load(Ordering::Acquire)
+        };
+        drop(handle);
+        if retired {
+            let _ = self.close().await;
+        }
+    }
+}
+
+async fn release(mut runtime: Runtime) -> Result<(), String> {
+    let (closed, journal) = tokio::join!(runtime.editor.close(), runtime.audit.close());
+    closed.map_err(|_| "The database did not confirm closing the editor session.")?;
+    journal.map_err(|_| "Could not release the local editor lease.".into())
+}
+
+fn terminal(out: &StatementOutcome) -> EditorState {
+    match out.error.as_ref().map(|e| e.kind) {
+        None | Some(EditorFailure::StateUnavailable) => EditorState::Completed,
+        Some(EditorFailure::Unknown) => EditorState::OutcomeUnknown,
+        Some(EditorFailure::Interrupted) => EditorState::Cancelled,
+        Some(EditorFailure::Rejected | EditorFailure::Database | EditorFailure::Control) => {
+            EditorState::Failed
+        }
+    }
+}
+fn operation_state(state: EditorState) -> OperationState {
+    match state {
+        EditorState::Completed => OperationState::Completed,
+        EditorState::Cancelled => OperationState::Cancelled,
+        EditorState::OutcomeUnknown => OperationState::OutcomeUnknown,
+        _ => OperationState::Failed,
+    }
+}
+fn append_message(view: &mut View, index: usize, text: &str) {
+    if let Some(statement) = view
+        .snapshot
+        .batch
+        .as_mut()
+        .and_then(|b| b.statements.get_mut(index))
+    {
+        let message = statement.message.get_or_insert_with(String::new);
+        if !message.is_empty() {
+            message.push(' ');
+        }
+        message.push_str(text);
+    }
+}
+fn apply_outcome(
+    view: &mut View,
+    index: usize,
+    state: EditorState,
+    out: StatementOutcome,
+    current: bool,
+) {
+    if current {
+        if let Some(observed) = out.state {
+            view.observed(observed);
+        } else {
+            view.unavailable();
+        }
+    } else {
+        view.unavailable();
+        for sets in &mut view.results {
+            sets.clear();
+        }
+        for s in &mut view.snapshot.batch.as_mut().unwrap().statements {
+            s.results.clear();
+        }
+    }
+    let statement = &mut view.snapshot.batch.as_mut().unwrap().statements[index];
+    statement.state = state;
+    statement.affected_rows = out.affected_rows.map(|n| n.to_string());
+    statement.message = Some(match &out.error {
+        Some(error) if error.kind == EditorFailure::StateUnavailable => {
+            "The server acknowledged the statement. Its subsequent session state could not be verified.".into()
+        }
+        Some(error) => error.to_string(),
+        None => "The server acknowledged the statement.".into(),
+    });
+    if let Some(error) = out.error {
+        statement.code = error.code;
+        statement.sqlstate = error.sqlstate;
+    }
+    let mut limited = out.limited;
+    if current {
+        for set in out.sets {
+            let (saved, summary) = results::retain(set, &mut view.remaining);
+            limited |= summary.limited;
+            view.results[index].push(saved);
+            statement.results.push(summary);
+        }
+        if limited {
+            append_message(view, index, "The result retention limit was reached.");
+        }
+    } else {
+        append_message(
+            view,
+            index,
+            "This source is no longer current. Its result data was withdrawn.",
+        );
+    }
+}

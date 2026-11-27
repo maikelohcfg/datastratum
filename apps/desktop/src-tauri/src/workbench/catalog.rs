@@ -56,7 +56,7 @@ fn driver_error(failure: CatalogError) -> MysqlCatalogError {
     }
 }
 
-fn source_matches(source: &MysqlCatalogSource, target: &WorkbenchTarget) -> bool {
+pub(super) fn source_matches(source: &MysqlCatalogSource, target: &WorkbenchTarget) -> bool {
     source.connection_id == target.connection_id
         && source.connection_revision == target.connection_revision
         && source.session_id == target.session_id

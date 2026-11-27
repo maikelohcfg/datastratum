@@ -140,6 +140,14 @@ export type MysqlCatalogErrorKind = "denied" | "read" | "limit" | "gone" | "stal
 
 export type MysqlCatalogError = { kind: MysqlCatalogErrorKind, message: string, code: number | null, sqlstate: string | null, };
 
+export type MysqlResultSummary = { rows: string, pages: number, limited: boolean, };
+
+export type MysqlEditorStatement = { range: EditorRange, state: EditorState, results: Array<MysqlResultSummary>, affectedRows: string | null, code: number | null, sqlstate: string | null, message: string | null, };
+
+export type MysqlEditorBatch = { id: string, scope: EditorScope, active: boolean, cancelRequested: boolean, cancelMessage: string | null, statements: Array<MysqlEditorStatement>, };
+
+export type MysqlEditorSnapshot = { source: MysqlCatalogSource, editorId: string, available: boolean, sqlMode: string | null, autocommit: boolean | null, transaction: EditorTransaction, batch: MysqlEditorBatch | null, };
+
 export type WorkbenchTarget = { connectionId: string, connectionRevision: number,
 /**
  * An environment launch creates a new connection identity on each launch.

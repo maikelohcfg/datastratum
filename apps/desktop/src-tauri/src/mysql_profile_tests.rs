@@ -29,6 +29,17 @@ pub(super) async fn draft(
     engine: ProfileEngine,
     other: bool,
 ) -> ProfileDraft {
+    draft_as(app, root, engine, other, "ds_profile_reader").await
+}
+
+pub(super) async fn draft_as(
+    app: &App<MockRuntime>,
+    root: &Path,
+    engine: ProfileEngine,
+    other: bool,
+    username: &str,
+) -> ProfileDraft {
+    let username = username.to_owned();
     let root = root.to_owned();
     app.state::<Profiles>()
         .run(move |r| {
@@ -47,7 +58,7 @@ pub(super) async fn draft(
                 .unwrap()
                 .parse()
                 .unwrap();
-            fields.username = "ds_profile_reader".into();
+            fields.username = username;
             fields.database = "datastratum_fixture".into();
             fields.storage = ProfileStorage::Session;
             let fields = r

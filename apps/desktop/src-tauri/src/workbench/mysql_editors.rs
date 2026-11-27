@@ -1,0 +1,429 @@
+//! Native SQL tabs attached to a verified MySQL-family catalog.
+mod results;
+mod runner;
+
+use super::{State, Workbench, catalog::source_matches, mysql::MysqlSession};
+use crate::{
+    activity::journal,
+    editor_commands::{editor_range, local_text, text_scope},
+    profiles::{Profiles, id},
+};
+use datastratum_application::read_activity::ReadActivity;
+use datastratum_core::{
+    EditorCloseError, EditorPage, EditorRange, EditorScope, EditorStartError, EditorTransaction,
+    MysqlCatalogSource, MysqlEditorSnapshot,
+};
+use datastratum_mysql::{EditorCancel, MysqlEditor};
+use datastratum_sql_text::{MAX_SQL_BYTES, Statement, mysql};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool},
+};
+use tokio::sync::Mutex as AsyncMutex;
+use uuid::Uuid;
+
+const MAX_EDITORS: usize = 8;
+const SOURCE_GONE: &str = "This SQL tab’s saved database session is no longer current.";
+const TAB_GONE: &str = "This SQL editor is no longer available.";
+const MODE_GONE: &str = "The editor could not confirm its SQL mode.";
+
+#[derive(Default)]
+pub(super) struct MysqlEditors {
+    open: HashMap<Uuid, Arc<Tab>>,
+    closed: VecDeque<CloseReceipt>,
+}
+
+struct CloseReceipt {
+    editor: Uuid,
+    opening: Uuid,
+    result: Result<(), String>,
+}
+
+struct Runtime {
+    editor: MysqlEditor,
+    audit: ReadActivity,
+}
+
+struct Tab {
+    request: Uuid,
+    owner: (Uuid, u32),
+    profiles: Profiles,
+    retiring: AtomicBool,
+    cancel: EditorCancel,
+    runtime: AsyncMutex<Option<Runtime>>,
+    view: Mutex<runner::View>,
+    closed: AsyncMutex<Option<Result<(), String>>>,
+}
+
+impl Tab {
+    fn view(&self) -> MutexGuard<'_, runner::View> {
+        self.view.lock().expect("SQL editor state mutex poisoned")
+    }
+
+    fn mode(&self) -> Result<String, String> {
+        self.view()
+            .snapshot
+            .sql_mode
+            .clone()
+            .ok_or_else(|| MODE_GONE.into())
+    }
+
+    async fn current_revision(&self) -> Result<(), String> {
+        let owner = self.owner;
+        self.profiles
+            .run(move |registry| registry.check_revision(owner))
+            .await
+    }
+}
+
+impl MysqlEditors {
+    pub(super) async fn close_all(self) -> Result<(), String> {
+        let mut closing = tokio::task::JoinSet::new();
+        for tab in self.open.into_values() {
+            tab.retire();
+            closing.spawn(async move { tab.close().await });
+        }
+        let mut error = None;
+        while let Some(done) = closing.join_next().await {
+            if let Err(cause) =
+                done.unwrap_or_else(|_| Err("An editor shutdown could not be confirmed.".into()))
+            {
+                error = Some(cause);
+            }
+        }
+        error.map_or(Ok(()), Err)
+    }
+}
+
+impl Workbench {
+    async fn mysql_source<'a>(
+        &self,
+        state: &'a mut State,
+        source: &MysqlCatalogSource,
+    ) -> Result<&'a mut MysqlSession, String> {
+        self.check_saved_source(state).await?;
+        match state {
+            State::Mysql(session) if source_matches(source, &session.target) => Ok(session),
+            _ => Err(SOURCE_GONE.into()),
+        }
+    }
+
+    async fn mysql_tab(
+        &self,
+        source: &MysqlCatalogSource,
+        editor: &str,
+    ) -> Result<Arc<Tab>, String> {
+        let editor = id(editor)?;
+        let mut state = self.state.lock().await;
+        self.mysql_source(&mut state, source)
+            .await?
+            .editors
+            .open
+            .get(&editor)
+            .cloned()
+            .ok_or_else(|| TAB_GONE.into())
+    }
+
+    async fn open_mysql_tab(
+        &self,
+        source: MysqlCatalogSource,
+        request: Uuid,
+    ) -> Result<MysqlEditorSnapshot, String> {
+        let mut state = self.state.lock().await;
+        let session = self.mysql_source(&mut state, &source).await?;
+        if let Some(tab) = session.editors.open.values().find(|t| t.request == request) {
+            return Ok(tab.view().snapshot.clone());
+        }
+        if session
+            .editors
+            .closed
+            .iter()
+            .any(|receipt| receipt.opening == request)
+        {
+            return Err("This open request belongs to a closed SQL tab.".into());
+        }
+        if session.editors.open.len() >= MAX_EDITORS {
+            return Err("A database workspace supports eight concurrent SQL tabs. Close a tab to open another.".into());
+        }
+        let owner = session.owner;
+        let profiles = session.profiles.clone();
+        let material = profiles
+            .run(move |registry| registry.saved_material(owner))
+            .await?;
+        let connection = material.connect_mysql_editor().await.map_err(|check| {
+            match (check.server_code, check.sqlstate) {
+                (Some(code), Some(state)) => {
+                    format!("{} ({code} · SQLSTATE {state})", check.message)
+                }
+                _ => check.message,
+            }
+        })?;
+        let editor = connection.into_editor().await.map_err(|error| {
+            match (&error.code, &error.sqlstate) {
+                (Some(code), Some(state)) => format!("{error} ({code} · SQLSTATE {state})"),
+                _ => error.to_string(),
+            }
+        })?;
+        let audit = async {
+            let activity = journal(profiles.directory()).await?;
+            ReadActivity::open(activity, owner.0, owner.1)
+                .await
+                .map_err(|_| String::from("Could not register the SQL session on this device."))
+        }
+        .await;
+        let audit = match audit {
+            Ok(audit) => audit,
+            Err(cause) => {
+                let _ = editor.close().await;
+                return Err(cause);
+            }
+        };
+        let editor_id = audit.session_id();
+        let snapshot = MysqlEditorSnapshot {
+            source: source.clone(),
+            editor_id: editor_id.to_string(),
+            available: true,
+            sql_mode: mysql::validate_mode(&editor.state().sql_mode)
+                .is_ok()
+                .then(|| editor.state().sql_mode.clone()),
+            autocommit: Some(editor.state().autocommit),
+            transaction: if editor.state().in_transaction {
+                EditorTransaction::Active
+            } else {
+                EditorTransaction::Idle
+            },
+            batch: None,
+        };
+        let tab = Arc::new(Tab {
+            request,
+            owner,
+            profiles,
+            retiring: AtomicBool::new(false),
+            cancel: editor.cancel_handle(),
+            runtime: AsyncMutex::new(Some(Runtime { editor, audit })),
+            view: Mutex::new(runner::View::new(snapshot.clone())),
+            closed: Default::default(),
+        });
+        match self.mysql_source(&mut state, &source).await {
+            Ok(session) => {
+                session.editors.open.insert(editor_id, tab);
+                Ok(snapshot)
+            }
+            Err(error) => {
+                let _ = tab.close().await;
+                Err(error)
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn mysql_editor_open(
+    workbench: tauri::State<'_, Workbench>,
+    source: MysqlCatalogSource,
+    request_id: String,
+) -> Result<MysqlEditorSnapshot, String> {
+    workbench.open_mysql_tab(source, id(&request_id)?).await
+}
+
+async fn plan(
+    sql: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+    mode: String,
+) -> Result<Vec<Statement>, String> {
+    if sql.len() > MAX_SQL_BYTES {
+        return Err("This SQL draft exceeds 512 KiB.".into());
+    }
+    local_text(move || {
+        mysql::plan(&sql, start, end, text_scope(scope), &mode).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn mysql_editor_preview(
+    workbench: tauri::State<'_, Workbench>,
+    source: MysqlCatalogSource,
+    editor_id: String,
+    sql: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+) -> Result<Vec<EditorRange>, String> {
+    let tab = workbench.mysql_tab(&source, &editor_id).await?;
+    let mode = tab.mode()?;
+    let statements = plan(sql, start, end, scope, mode).await?;
+    tab.current_revision().await?;
+    Ok(statements.iter().map(editor_range).collect())
+}
+
+fn byte_offset(text: &str, target: u32) -> Option<usize> {
+    let mut units = 0;
+    for (i, ch) in text.char_indices() {
+        if units == target {
+            return Some(i);
+        }
+        units += ch.len_utf16() as u32;
+        if units > target {
+            return None;
+        }
+    }
+    (units == target).then_some(text.len())
+}
+
+#[tauri::command]
+pub(crate) async fn mysql_editor_validate_format(
+    workbench: tauri::State<'_, Workbench>,
+    source: MysqlCatalogSource,
+    editor_id: String,
+    sql: String,
+    start: u32,
+    end: u32,
+    formatted: String,
+) -> Result<(), String> {
+    let mode = workbench.mysql_tab(&source, &editor_id).await?.mode()?;
+    if sql.len() > MAX_SQL_BYTES || formatted.len() > MAX_SQL_BYTES || start > end {
+        return Err("The format request exceeds its source bounds.".into());
+    }
+    local_text(move || {
+        let from = byte_offset(&sql, start).ok_or("Invalid format range.")?;
+        let to = byte_offset(&sql, end).ok_or("Invalid format range.")?;
+        let mut candidate = sql.clone();
+        if start != end {
+            mysql::plan(
+                &sql,
+                start,
+                end,
+                datastratum_sql_text::Scope::Selection,
+                &mode,
+            )
+            .map_err(|e| e.to_string())?;
+            candidate.replace_range(from..to, &formatted);
+        } else {
+            candidate = formatted;
+        }
+        mysql::validate_format(&sql, &candidate, &mode).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn mysql_editor_run(
+    workbench: tauri::State<'_, Workbench>,
+    source: MysqlCatalogSource,
+    editor_id: String,
+    sql: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+    previous_run_id: Option<String>,
+) -> Result<MysqlEditorSnapshot, EditorStartError> {
+    let rejected = |message: String| EditorStartError::Rejected { message };
+    let tab = workbench
+        .mysql_tab(&source, &editor_id)
+        .await
+        .map_err(rejected)?;
+    let mode = tab.mode().map_err(rejected)?;
+    let statements = plan(sql, start, end, scope, mode.clone())
+        .await
+        .map_err(rejected)?;
+    tab.current_revision().await.map_err(rejected)?;
+    tab.start(statements, scope, mode, previous_run_id.as_deref())
+        .map_err(rejected)
+}
+
+#[tauri::command]
+pub(crate) async fn mysql_editor_status(
+    workbench: tauri::State<'_, Workbench>,
+    source: MysqlCatalogSource,
+    editor_id: String,
+) -> Result<MysqlEditorSnapshot, String> {
+    Ok(workbench
+        .mysql_tab(&source, &editor_id)
+        .await?
+        .view()
+        .snapshot
+        .clone())
+}
+
+#[tauri::command]
+pub(crate) async fn mysql_editor_page(
+    workbench: tauri::State<'_, Workbench>,
+    source: MysqlCatalogSource,
+    editor_id: String,
+    run_id: String,
+    statement: usize,
+    result: usize,
+    page: usize,
+) -> Result<EditorPage, String> {
+    let tab = workbench.mysql_tab(&source, &editor_id).await?;
+    let view = tab.view();
+    if view.snapshot.batch.as_ref().is_none_or(|b| b.id != run_id) {
+        return Err("The result belongs to a previous run.".into());
+    }
+    view.results
+        .get(statement)
+        .and_then(|sets| sets.get(result))
+        .and_then(|set| set.page(page))
+        .ok_or_else(|| "This result page is unavailable.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn mysql_editor_cancel(
+    workbench: tauri::State<'_, Workbench>,
+    source: MysqlCatalogSource,
+    editor_id: String,
+    run_id: String,
+) -> Result<MysqlEditorSnapshot, String> {
+    let tab = workbench.mysql_tab(&source, &editor_id).await?;
+    tab.request_cancel(&run_id).await?;
+    Ok(tab.view().snapshot.clone())
+}
+
+#[tauri::command]
+pub(crate) async fn mysql_editor_close(
+    workbench: tauri::State<'_, Workbench>,
+    source: MysqlCatalogSource,
+    editor_id: String,
+) -> Result<(), EditorCloseError> {
+    let unconfirmed = |message| EditorCloseError::Unconfirmed { message };
+    let released = |message| EditorCloseError::Released { message };
+    let editor_id = id(&editor_id).map_err(unconfirmed)?;
+    let tab = {
+        let mut state = workbench.state.lock().await;
+        let registry = &workbench
+            .mysql_source(&mut state, &source)
+            .await
+            .map_err(unconfirmed)?
+            .editors;
+        if let Some(receipt) = registry.closed.iter().find(|r| r.editor == editor_id) {
+            return receipt.result.clone().map_err(released);
+        }
+        let tab = registry
+            .open
+            .get(&editor_id)
+            .cloned()
+            .ok_or_else(|| unconfirmed(TAB_GONE.into()))?;
+        tab.retire();
+        tab
+    };
+    let result = tab.close().await;
+    let mut state = workbench.state.lock().await;
+    if let State::Mysql(session) = &mut *state
+        && source_matches(&source, &session.target)
+        && session.editors.open.remove(&editor_id).is_some()
+    {
+        if session.editors.closed.len() == 512 {
+            session.editors.closed.pop_front();
+        }
+        session.editors.closed.push_back(CloseReceipt {
+            editor: editor_id,
+            opening: tab.request,
+            result: result.clone(),
+        });
+    }
+    result.map_err(released)
+}

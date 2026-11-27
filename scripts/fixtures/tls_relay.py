@@ -18,10 +18,11 @@ class Relay(socketserver.ThreadingTCPServer):
         self.reply_held = threading.Event()
         self.lock = threading.Lock()
         self.sockets = set()
+        self.held_sockets = set()
 
-    def cut(self):
+    def cut(self, *, held_only=False):
         with self.lock:
-            for stream in list(self.sockets):
+            for stream in list(self.held_sockets if held_only else self.sockets):
                 try:
                     stream.shutdown(socket.SHUT_RDWR)
                 except OSError:
@@ -40,9 +41,14 @@ class Forward(socketserver.BaseRequestHandler):
                 try:
                     while block := source.recv(65536):
                         if gated and not self.server.allow_replies.is_set():
-                            self.server.reply_held.set()
+                            with self.server.lock:
+                                self.server.held_sockets.update((source, destination))
+                                self.server.reply_held.set()
                         if gated and not self.server.allow_replies.wait(30):
                             break
+                        if gated:
+                            with self.server.lock:
+                                self.server.held_sockets.difference_update((source, destination))
                         destination.sendall(block)
                 except OSError:
                     pass
@@ -60,6 +66,7 @@ class Forward(socketserver.BaseRequestHandler):
             finally:
                 with self.server.lock:
                     self.server.sockets.difference_update((self.request, remote))
+                    self.server.held_sockets.difference_update((self.request, remote))
 
 
 @contextmanager

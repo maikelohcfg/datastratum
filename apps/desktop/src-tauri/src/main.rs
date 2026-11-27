@@ -29,6 +29,8 @@ mod mongo_profile_race_tests;
 mod mysql_catalog_ipc_tests;
 #[cfg(test)]
 mod mysql_profile_tests;
+#[cfg(test)]
+mod mysql_sql_ipc_tests;
 mod native_entry;
 mod profile_commands;
 #[cfg(test)]
@@ -253,6 +255,14 @@ fn main() {
             schema_objects,
             workbench::catalog::mysql_catalog_objects,
             workbench::catalog::mysql_catalog_columns,
+            workbench::mysql_editors::mysql_editor_open,
+            workbench::mysql_editors::mysql_editor_preview,
+            workbench::mysql_editors::mysql_editor_validate_format,
+            workbench::mysql_editors::mysql_editor_run,
+            workbench::mysql_editors::mysql_editor_status,
+            workbench::mysql_editors::mysql_editor_page,
+            workbench::mysql_editors::mysql_editor_cancel,
+            workbench::mysql_editors::mysql_editor_close,
             key_browser::key_scan_start,
             key_browser::key_scan_next,
             key_browser::key_inspect,

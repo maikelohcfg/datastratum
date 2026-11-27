@@ -1,0 +1,344 @@
+//! Saved-profile editor commands through the same IPC ACLs as the packaged main WebView.
+use crate::{
+    MongoBrowser, Workbench, desktop_context,
+    editor_commands::test_invoke as invoke,
+    mysql_profile_tests::draft_as,
+    profile_commands,
+    profiles::{Profiles, id},
+    workbench::mysql_editors,
+};
+use datastratum_core::ProfileEngine;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+use tauri::{
+    WebviewWindow, WebviewWindowBuilder,
+    async_runtime::block_on,
+    test::{MockRuntime, mock_builder},
+};
+use uuid::Uuid;
+
+struct Editor<'a> {
+    view: &'a WebviewWindow<MockRuntime>,
+    source: Value,
+    id: Value,
+    last: Value,
+}
+impl Editor<'_> {
+    fn call(&self, command: &str, extra: Value) -> Result<Value, Value> {
+        let mut args = json!({"source":self.source,"editorId":self.id});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        invoke(self.view, command, args)
+    }
+    fn run(&mut self, sql: &str, scope: &str, start: u32, end: u32) -> Value {
+        let snap = self
+            .call(
+                "mysql_editor_run",
+                json!({"sql":sql,"scope":scope,"start":start,"end":end,"previousRunId":self.last}),
+            )
+            .unwrap();
+        self.last = snap["batch"]["id"].clone();
+        snap
+    }
+    fn wait(&self) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(18);
+        loop {
+            let snap = self.call("mysql_editor_status", json!({})).unwrap();
+            if snap["batch"]["active"] == false {
+                return snap;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    fn all(&mut self, sql: &str) -> Value {
+        self.run(sql, "all", 0, 0);
+        self.wait()
+    }
+    fn page(&self, statement: usize, page: usize) -> Value {
+        self.call(
+            "mysql_editor_page",
+            json!({"runId":self.last,"statement":statement,"result":0,"page":page}),
+        )
+        .unwrap()
+    }
+}
+fn checkpoint(root: &Path, name: &str) {
+    fs::write(root.join(name), []).unwrap();
+    let timeout = Instant::now() + Duration::from_secs(24);
+    while !root.join(format!("{name}.ok")).exists() {
+        assert!(Instant::now() < timeout, "fixture checkpoint {name}");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
+#[ignore = "requires scripts/check-mysql-sql-desktop.py"]
+fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
+    let dir = std::path::PathBuf::from(std::env::var_os("DS_MYSQL_SQL_IPC").unwrap());
+    let family = fs::read_to_string(dir.join("family")).unwrap();
+    let engine = if family == "mysql" {
+        ProfileEngine::Mysql
+    } else {
+        ProfileEngine::Mariadb
+    };
+    let private = tempfile::tempdir().unwrap();
+    let profiles = Profiles::new(private.path().into());
+    let app = mock_builder()
+        .manage(profiles)
+        .manage(Workbench::new(None))
+        .manage(MongoBrowser::new(None))
+        .invoke_handler(tauri::generate_handler![
+            profile_commands::profile_save,
+            profile_commands::profile_connect,
+            crate::workbench_context,
+            mysql_editors::mysql_editor_open,
+            mysql_editors::mysql_editor_preview,
+            mysql_editors::mysql_editor_validate_format,
+            mysql_editors::mysql_editor_run,
+            mysql_editors::mysql_editor_status,
+            mysql_editors::mysql_editor_page,
+            mysql_editors::mysql_editor_cancel,
+            mysql_editors::mysql_editor_close
+        ])
+        .build(desktop_context())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let other = WebviewWindowBuilder::new(&app, "aux", Default::default())
+        .build()
+        .unwrap();
+    let d = block_on(draft_as(&app, &dir, engine, false, "ds_editor_writer"));
+    let args = json!({"draftId":d.draft_id,"fields":d.fields});
+    invoke(&main, "profile_save", args.clone()).unwrap();
+    let t = invoke(&main, "profile_connect", args).unwrap()["target"].clone();
+    let source = json!({"connectionId":t["connectionId"],"connectionRevision":t["connectionRevision"],"database":t["database"],"sessionId":t["sessionId"]});
+    let open = |req: Uuid| json!({"source":source,"requestId":req.to_string()});
+    let req = Uuid::new_v4();
+    assert!(invoke(&other, "mysql_editor_open", open(req)).is_err());
+    let mut wrong = open(req);
+    wrong["source"]["database"] = json!("other_database");
+    assert!(invoke(&main, "mysql_editor_open", wrong).is_err());
+    let a = invoke(&main, "mysql_editor_open", open(req)).unwrap();
+    assert_eq!(a, invoke(&main, "mysql_editor_open", open(req)).unwrap());
+    let b = invoke(&main, "mysql_editor_open", open(Uuid::new_v4())).unwrap();
+    assert_ne!(a["editorId"], b["editorId"]);
+    assert_ne!(a["editorId"], t["sessionId"]);
+    assert_eq!(a["transaction"], "idle");
+    assert_eq!(a["autocommit"], true);
+    assert!(a["batch"].is_null());
+    let mut first = Editor {
+        view: &main,
+        source: source.clone(),
+        id: a["editorId"].clone(),
+        last: Value::Null,
+    };
+    let mut second = Editor {
+        view: &main,
+        source: source.clone(),
+        id: b["editorId"].clone(),
+        last: Value::Null,
+    };
+    let script = "SELECT 'x;y';\nSELECT 27;\nSELECT 39;";
+    let pos = script.find("SELECT 27").unwrap() as u32;
+    let preview = first
+        .call(
+            "mysql_editor_preview",
+            json!({"sql":script,"scope":"selection","start":pos,"end":pos+9}),
+        )
+        .unwrap();
+    assert_eq!(preview.as_array().unwrap().len(), 1);
+    assert!(
+        first
+            .call(
+                "mysql_editor_preview",
+                json!({"sql":script,"scope":"selection","start":pos+2,"end":pos+9})
+            )
+            .is_err()
+    );
+    first
+        .call(
+            "mysql_editor_validate_format",
+            json!({"sql":"select 1;","formatted":"SELECT\n  1;","start":0,"end":0}),
+        )
+        .unwrap();
+    assert!(
+        first
+            .call(
+                "mysql_editor_validate_format",
+                json!({"sql":"SELECT 'x';","formatted":"SELECT 'y';","start":0,"end":0})
+            )
+            .is_err()
+    );
+    checkpoint(&dir, "unsent");
+    first.run(script, "selection", pos, pos + 9);
+    first.wait();
+    assert_eq!(first.page(0, 0)["page"]["rows"][0][0]["value"], "27");
+    first.run(script, "statement", 0, 0);
+    first.wait();
+    assert_eq!(first.page(0, 0)["page"]["rows"][0][0]["value"], "x;y");
+    let old_run = first.last.clone();
+    let rows = "SELECT id,unsigned_value,exact_value,binary_value,local_time,notes FROM fixture_type_samples ORDER BY id";
+    let snap = first.all(&format!(
+        "{rows}; SELECT ds_absent_column FROM fixture_type_samples LIMIT 0; SELECT 979979;"
+    ));
+    let steps = &snap["batch"]["statements"];
+    assert_eq!(steps[0]["state"], "completed");
+    assert_eq!(steps[1]["state"], "failed");
+    assert_eq!(steps[1]["code"], 1054);
+    assert_eq!(steps[1]["sqlstate"], "42S22");
+    assert_eq!(steps[2]["state"], "not_run");
+    assert!(
+        first
+            .call(
+                "mysql_editor_page",
+                json!({"runId":old_run,"statement":0,"result":0,"page":0})
+            )
+            .is_err()
+    );
+    assert!(
+        second
+            .call(
+                "mysql_editor_page",
+                json!({"runId":first.last,"statement":0,"result":0,"page":0})
+            )
+            .is_err()
+    );
+    let p = first.page(0, 0);
+    let data = &p["page"]["rows"];
+    assert_eq!(
+        data[0][1],
+        json!({"kind":"uint64","value":"18446744073709551615"})
+    );
+    assert_eq!(
+        data[0][2]["value"],
+        "12345678901234567890.123456789012345678"
+    );
+    assert_eq!(data[0][3]["value"], json!([0, 255, 171]));
+    assert_eq!(data[1][3]["value"], json!([]));
+    assert_eq!(data[0][4]["value"], "2024-11-03 01:30:00.123456");
+    assert_eq!(data[0][5]["kind"], "null");
+    assert_eq!(data[1][5]["value"], "");
+    assert_eq!(first.all("START TRANSACTION;")["transaction"], "active");
+    second.all("SELECT @@session.autocommit");
+    assert_eq!(
+        second.call("mysql_editor_status", json!({})).unwrap()["transaction"],
+        "idle"
+    );
+    assert_eq!(first.all("ROLLBACK;")["transaction"], "idle");
+    let snap = first.all("SELECT seq FROM fixture_numbers ORDER BY seq");
+    assert_eq!(snap["batch"]["statements"][0]["results"][0]["pages"], 20);
+    assert_eq!(
+        snap["batch"]["statements"][0]["results"][0]["limited"],
+        true
+    );
+    assert_eq!(first.page(0, 1)["firstRow"], "51");
+    first.run("SELECT SLEEP(10); SELECT 979979;", "all", 0, 0);
+    checkpoint(&dir, "sleeping");
+    assert!(first.call("mysql_editor_run",json!({"sql":"SELECT 979979","start":0,"end":0,"scope":"all","previousRunId":first.last})).is_err());
+    first
+        .call("mysql_editor_cancel", json!({"runId":first.last}))
+        .unwrap();
+    let scalar = first.wait();
+    assert_eq!(scalar["batch"]["statements"][1]["state"], "not_run");
+    if scalar["batch"]["statements"][0]["state"] == "completed" {
+        // A sole SLEEP expression can successfully return 1 when interrupted.
+        assert_eq!(first.page(0, 0)["page"]["rows"][0][0]["value"], "1");
+    } else {
+        assert_eq!(scalar["batch"]["statements"][0]["code"], 1317);
+    }
+    first.run(
+        "SELECT id FROM fixture_type_samples WHERE SLEEP(10)=0; SELECT 979979;",
+        "all",
+        0,
+        0,
+    );
+    checkpoint(&dir, "interrupt");
+    first
+        .call("mysql_editor_cancel", json!({"runId":first.last}))
+        .unwrap();
+    let cancel = first.wait();
+    assert_eq!(cancel["batch"]["statements"][0]["state"], "cancelled");
+    assert_eq!(cancel["batch"]["statements"][0]["code"], 1317);
+    assert_eq!(cancel["batch"]["statements"][1]["state"], "not_run");
+    assert_eq!(
+        first.all("SELECT 7")["batch"]["statements"][0]["state"],
+        "completed"
+    );
+    first.call("mysql_editor_close", json!({})).unwrap();
+    first.call("mysql_editor_close", json!({})).unwrap();
+    assert!(invoke(&main, "mysql_editor_open", open(req)).is_err());
+    let start_fresh = || {
+        let fresh = invoke(&main, "mysql_editor_open", open(Uuid::new_v4())).unwrap();
+        assert!(fresh["batch"].is_null());
+        Editor {
+            view: &main,
+            source: source.clone(),
+            id: fresh["editorId"].clone(),
+            last: Value::Null,
+        }
+    };
+    let mut writer = start_fresh();
+    let staged =
+        writer.all("START TRANSACTION; UPDATE editor_ledger SET amount=amount+7 WHERE id=1");
+    assert_eq!(staged["transaction"], "active");
+    checkpoint(&dir, "commit");
+    writer.run("COMMIT; SELECT 979979;", "all", 0, 0);
+    let unknown = writer.wait();
+    assert_eq!(unknown["available"], false);
+    assert_eq!(
+        unknown["batch"]["statements"][0]["state"],
+        "outcome_unknown"
+    );
+    assert_eq!(unknown["batch"]["statements"][1]["state"], "not_run");
+    assert!(
+        writer
+            .call(
+                "mysql_editor_run",
+                json!({"sql":"COMMIT","scope":"all","start":0,"end":0,"previousRunId":writer.last})
+            )
+            .is_err()
+    );
+    let mut fresh = start_fresh();
+    fresh.all("SELECT amount FROM editor_ledger WHERE id=1");
+    assert_eq!(fresh.page(0, 0)["page"]["rows"][0][0]["value"], "7");
+    fresh.call("mysql_editor_close", json!({})).unwrap();
+    // The failed acknowledgement only retired its own editor connection.
+    assert_eq!(
+        second.call("mysql_editor_status", json!({})).unwrap()["available"],
+        true
+    );
+    second.run("SELECT SLEEP(3.1); SELECT 979979;", "all", 0, 0);
+    checkpoint(&dir, "revise");
+    let peer = Profiles::new(private.path().into());
+    let profile = id(t["connectionId"].as_str().unwrap()).unwrap();
+    block_on(peer.run(move |r| {
+        let draft = r.open(Some(profile))?;
+        let mut fields = draft.fields;
+        fields.name = "Edited elsewhere".into();
+        r.save(id(&draft.draft_id)?, fields)
+    }))
+    .unwrap();
+    checkpoint(&dir, "revision-saved");
+    assert!(second.call("mysql_editor_status", json!({})).is_err());
+    assert!(
+        second
+            .call(
+                "mysql_editor_page",
+                json!({"runId":second.last,"statement":0,"result":0,"page":0})
+            )
+            .is_err()
+    );
+    let db = rusqlite::Connection::open(private.path().join("activity.sqlite")).unwrap();
+    let counts:(i64,i64)=db.query_row("SELECT COUNT(DISTINCT session_id), SUM(state IN ('queued','running','cancelling')) FROM operation WHERE action='sql'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(counts, (4, 0));
+    let unknown:i64=db.query_row("SELECT COUNT(*) FROM operation WHERE action='sql' AND state='outcome_unknown' AND session_id=?1",[writer.id.as_str().unwrap()],|r|r.get(0)).unwrap();
+    assert_eq!(unknown, 1);
+    checkpoint(&dir, "closed");
+}

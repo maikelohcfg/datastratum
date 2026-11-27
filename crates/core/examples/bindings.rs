@@ -56,6 +56,9 @@ use datastratum_core::{
     MysqlCatalogColumn, MysqlCatalogColumns, MysqlCatalogError, MysqlCatalogErrorKind,
     MysqlCatalogObject, MysqlCatalogObjects, MysqlCatalogSource,
 };
+use datastratum_core::{
+    MysqlEditorBatch, MysqlEditorSnapshot, MysqlEditorStatement, MysqlResultSummary,
+};
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
 
@@ -123,6 +126,10 @@ fn main() -> io::Result<()> {
         MysqlCatalogColumns::decl(&config),
         MysqlCatalogErrorKind::decl(&config),
         MysqlCatalogError::decl(&config),
+        MysqlResultSummary::decl(&config),
+        MysqlEditorStatement::decl(&config),
+        MysqlEditorBatch::decl(&config),
+        MysqlEditorSnapshot::decl(&config),
         WorkbenchTarget::decl(&config),
         WorkbenchContext::decl(&config),
         ProfileEnvironment::decl(&config),

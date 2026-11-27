@@ -1,0 +1,152 @@
+"""Exercise SQL scopes, editor ownership, execution and cancellation through the production Tauri commands."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+from fixtures.mysql_profile import DATABASE, start
+from fixtures.mysql_editor import WRITER, executions, seed
+from fixtures.tls_relay import relay
+
+TEST = "mysql_sql_ipc_tests::independent_editors_resolve_scopes_and_reconcile_native_outcomes"
+
+
+def wait_for(child, check, label):
+    deadline = time.monotonic() + 24
+    while not check():
+        if child.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("Editor fixture did not reach " + label)
+        time.sleep(0.025)
+
+
+def exercise(binary, fixture, forwarding):
+    root = fixture.root
+    (root / "port").write_text(str(forwarding.server_address[1]))
+    (root / "family").write_text(fixture.engine)
+    seed(fixture)
+    fixture._admin(
+        f"USE {DATABASE};\nCREATE TABLE fixture_numbers (seq INT PRIMARY KEY);\n"
+        "INSERT INTO fixture_numbers(seq) VALUES "
+        + ",".join(f"({n})" for n in range(1, 1061))
+    )
+    common = f"SUBSTRING_INDEX(user_host,'[',1)='{WRITER}' AND LOCATE('/*ds_editor_',argument)>0"
+    env = {**os.environ, "DS_MYSQL_SQL_IPC": str(root)}
+    with subprocess.Popen([binary, TEST, "--ignored", "--exact"], env=env) as child:
+        try:
+            for checkpoint in (
+                "unsent",
+                "sleeping",
+                "interrupt",
+                "commit",
+                "revise",
+                "revision-saved",
+                "closed",
+            ):
+                wait_for(child, (root / checkpoint).exists, checkpoint)
+                if checkpoint == "unsent":
+                    assert fixture._admin(
+                        f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}'"
+                    ) == ["3"], (
+                        "catalog and two editors must have distinct live connections"
+                    )
+                    assert fixture._admin(
+                        "SELECT COUNT(*) FROM mysql.general_log WHERE " + common
+                    ) == ["0"]
+                elif checkpoint in ("sleeping", "interrupt", "revise"):
+                    statement = {
+                        "sleeping": "SELECT SLEEP(10)",
+                        "interrupt": "WHERE SLEEP(10)=0",
+                        "revise": "SELECT SLEEP(3.1)",
+                    }[checkpoint]
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}' "
+                                f"AND INFO LIKE '%{statement}%'"
+                            )
+                            == ["1"]
+                        ),
+                        statement,
+                    )
+                    if checkpoint == "revise":
+                        forwarding.reply_held.clear()
+                        forwarding.allow_replies.clear()
+                elif checkpoint == "revision-saved":
+                    wait_for(
+                        child, forwarding.reply_held.is_set, "stale encrypted result"
+                    )
+                    forwarding.allow_replies.set()
+                elif checkpoint == "commit":
+                    forwarding.allow_replies.clear()
+                    (root / "commit.ok").touch()
+                    wait_for(
+                        child,
+                        forwarding.reply_held.is_set,
+                        "held COMMIT acknowledgement",
+                    )
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                f"SELECT amount FROM {DATABASE}.editor_ledger WHERE id=1"
+                            )
+                            == ["7"]
+                        ),
+                        "committed row on a separate connection",
+                    )
+                    forwarding.cut(held_only=True)
+                    continue
+                else:
+                    assert sum(sql == "COMMIT" for _, sql in executions(fixture)) == 1
+                    assert fixture._admin(
+                        f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}'"
+                    ) == ["0"], "retired editor or catalog session stayed connected"
+                    skipped = fixture._admin(
+                        "SELECT CONCAT(thread_id,' ',command_type) FROM mysql.general_log WHERE "
+                        + common
+                        + " AND command_type IN ('Query','Prepare','Execute') AND TRIM(SUBSTRING_INDEX(argument,'*/',-1))='SELECT 979979'"
+                    )
+                    assert not skipped, (
+                        f"a stopped, queued or rejected statement was sent: {skipped}"
+                    )
+                (root / (checkpoint + ".ok")).touch()
+            assert child.wait(timeout=15) == 0
+        finally:
+            forwarding.allow_replies.set()
+            if child.poll() is None:
+                child.terminate()
+    print(
+        f"{fixture.engine} {fixture.version} passed editor IPC and independent server checks.",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    built = subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--offline",
+            "-p",
+            "datastratum-desktop",
+            "--no-run",
+            "--message-format=json",
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    (binary,) = [
+        r["executable"]
+        for line in built.stdout.splitlines()
+        if (r := json.loads(line)).get("executable")
+        and r["target"]["name"] == "datastratum-desktop"
+    ]
+    for engine in ("mysql", "mariadb"):
+        with tempfile.TemporaryDirectory() as tmp, start(Path(tmp), engine) as fixture:
+            with relay(fixture.port) as forwarding:
+                exercise(binary, fixture, forwarding)

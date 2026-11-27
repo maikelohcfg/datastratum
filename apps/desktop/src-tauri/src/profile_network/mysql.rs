@@ -45,6 +45,14 @@ fn failure(error: Error) -> ProfileCheck {
 
 impl Material {
     pub(crate) async fn connect_mysql(self) -> Result<MysqlConnection, ProfileCheck> {
+        self.open_mysql(false).await
+    }
+
+    pub(crate) async fn connect_mysql_editor(self) -> Result<MysqlConnection, ProfileCheck> {
+        self.open_mysql(true).await
+    }
+
+    async fn open_mysql(self, editor: bool) -> Result<MysqlConnection, ProfileCheck> {
         let invalid = || {
             diagnostic(
                 ProfileCheckStatus::Error,
@@ -67,16 +75,32 @@ impl Material {
                     "Use native entry to attach a credential for this target.",
                 )
             })?;
-        MysqlConnection::connect(
-            family,
-            &host,
-            self.fields.port,
-            &self.fields.database,
-            &self.fields.username,
-            password.expose(),
-            self.ca.as_deref(),
-        )
-        .await
+        let fields = &self.fields;
+        let secret = password.expose();
+        let ca = self.ca.as_deref();
+        if editor {
+            MysqlConnection::connect_for_editor(
+                family,
+                &host,
+                fields.port,
+                &fields.database,
+                &fields.username,
+                secret,
+                ca,
+            )
+            .await
+        } else {
+            MysqlConnection::connect(
+                family,
+                &host,
+                fields.port,
+                &fields.database,
+                &fields.username,
+                secret,
+                ca,
+            )
+            .await
+        }
         .map_err(failure)
     }
 }
