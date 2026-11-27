@@ -404,4 +404,5 @@ fn writer_lock_is_retryable_and_a_read_session_holds_the_file() {
     assert_eq!(receipt, "WRITER_LOCKED");
 }
 
+mod analytics;
 mod editor;

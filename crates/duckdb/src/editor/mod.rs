@@ -2,8 +2,8 @@
 mod admit;
 mod syntax;
 use crate::{
-    Column, Engine, EnginePath, Error, Kind, Preview, Selection, Session, SourceKind, Table,
-    identifier, preview,
+    Column, Engine, EnginePath, Error, Kind, Preview, Selection, Session, Table, identifier,
+    preview,
 };
 use datastratum_core::{EditorRange, EditorScope};
 use std::{
@@ -135,60 +135,31 @@ impl Session {
     pub fn open_editor(&self, table: Option<&Table>) -> Result<Editor, Error> {
         self.status()?;
         let engine = self.engine.sibling()?;
-        let table = match (self.kind(), table) {
-            (SourceKind::Database, Some(t)) => Some(
-                self.tables
-                    .iter()
-                    .find(|issued| {
-                        Arc::ptr_eq(&self.owner, &t.owner)
-                            && t.id == issued.id
-                            && t.name == issued.name
-                    })
-                    .ok_or(Kind::Stale)?
-                    .clone(),
-            ),
-            (SourceKind::Parquet, None) => None,
-            _ => return Err(Kind::Stale.into()),
-        };
-        let relation = table.as_ref().map_or_else(
-            || "selected_file".into(),
-            |t| format!("main.{}", identifier(&t.name)),
-        );
-        let (columns, partial) = engine.timed(|| {
-            let (from, (columns, partial)) = if let Some(t) = &table {
-                (
-                    format!(
-                        "{}.main.{}",
-                        identifier(&self.database),
-                        identifier(&t.name)
-                    ),
-                    preview::table_columns(&engine, &self.database, t)?,
-                )
-            } else {
-                let path = self.native_path.path.to_str().ok_or(Kind::Invalid)?;
-                self.selection.file.check_parquet()?;
-                (
-                    preview::parquet(path),
-                    preview::parquet_columns(&engine, path)?,
-                )
-            };
+        let (table, columns, partial) = engine.timed(|| {
+            let source = self.resolve_relation(&engine, table)?;
             // The private projection excludes generated columns. Only this editor's
             // connection can resolve its temp schema and its file-scoped view.
-            let fields = columns
+            let fields = source
+                .columns
                 .iter()
                 .map(|c| format!("src.{}", identifier(&c.name)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let view = if table.is_some() {
+            let view = if source.table.is_some() {
                 "ds_editor_source"
             } else {
                 "selected_file"
             };
             engine.execute(&format!(
-                "CREATE TEMP VIEW {view} AS SELECT {fields} FROM {from} AS src"
+                "CREATE TEMP VIEW {view} AS SELECT {fields} FROM {} AS src",
+                source.from
             ))?;
-            Ok((columns, partial))
+            Ok((source.table.cloned(), source.columns, source.limited))
         })?;
+        let relation = table.as_ref().map_or_else(
+            || "selected_file".into(),
+            |t| format!("main.{}", identifier(&t.name)),
+        );
         self.status()?;
         Ok(Editor {
             engine,

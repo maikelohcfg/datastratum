@@ -64,7 +64,7 @@ fn fields(raw: crate::engine::Strings, limited: bool) -> Result<(Vec<Column>, bo
 }
 
 #[derive(Clone, Copy)]
-enum Format {
+pub(crate) enum Format {
     Bool,
     Int,
     UInt,
@@ -78,7 +78,7 @@ enum Format {
     Native,
 }
 impl Format {
-    fn parse(ty: &str) -> Result<Self> {
+    pub(crate) fn parse(ty: &str) -> Result<Self> {
         Ok(match ty {
             "BOOLEAN" => Self::Bool,
             "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" => Self::Int,
@@ -105,7 +105,7 @@ impl Format {
             _ => return Err(Kind::Limit.into()),
         })
     }
-    fn value(self, native: Option<String>) -> Result<Value> {
+    pub(crate) fn value(self, native: Option<String>) -> Result<Value> {
         let Some(value) = native else {
             return Ok(Value::Null);
         };
@@ -164,6 +164,14 @@ pub(super) fn sample(
     capture(engine, from, columns, clipped, limits, false)
 }
 pub(super) fn query_result(engine: &Engine, query: &str) -> Result<Preview> {
+    bounded_query_result(engine, query, 256, 512 * 1024)
+}
+pub(crate) fn bounded_query_result(
+    engine: &Engine,
+    query: &str,
+    rows: usize,
+    total: usize,
+) -> Result<Preview> {
     let describe = format!("SELECT column_name, column_type FROM (DESCRIBE {query}) LIMIT 65");
     let (columns, clipped) = columns(engine, &describe)?;
     if clipped {
@@ -175,8 +183,8 @@ pub(super) fn query_result(engine: &Engine, query: &str) -> Result<Preview> {
         columns,
         false,
         Limits {
-            rows: 256,
-            total: 512 * 1024,
+            rows,
+            total,
             row: 128 * 1024,
             cell: 64 * 1024,
         },

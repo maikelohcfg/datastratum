@@ -52,6 +52,26 @@ unsafe extern "C" {
     ) -> u64;
     pub fn duckdb_extract_statements_error(statements: Handle) -> *const c_char;
     pub fn duckdb_destroy_extracted(statements: *mut Handle);
+    pub fn duckdb_prepare(connection: Handle, sql: *const c_char, out: *mut Handle) -> u32;
+    pub fn duckdb_destroy_prepare(statement: *mut Handle);
+    pub fn duckdb_execute_prepared_streaming(statement: Handle, out: *mut QueryResult) -> u32;
+    pub fn duckdb_appender_create(
+        connection: Handle,
+        schema: *const c_char,
+        table: *const c_char,
+        out: *mut Handle,
+    ) -> u32;
+    pub fn duckdb_appender_close(appender: Handle) -> u32;
+    pub fn duckdb_appender_destroy(appender: *mut Handle) -> u32;
+    pub fn duckdb_appender_error_data(appender: Handle) -> Handle;
+    pub fn duckdb_error_data_error_type(error: Handle) -> u32;
+    pub fn duckdb_destroy_error_data(error: *mut Handle);
+    pub fn duckdb_append_data_chunk(appender: Handle, chunk: Handle) -> u32;
+    pub fn duckdb_column_logical_type(result: *mut QueryResult, col: u64) -> Handle;
+    pub fn duckdb_destroy_logical_type(ty: *mut Handle);
+    pub fn duckdb_create_data_chunk(types: *mut Handle, columns: u64) -> Handle;
+    pub fn duckdb_data_chunk_set_size(chunk: Handle, size: u64);
+    pub fn duckdb_vector_reference_vector(to: Handle, from: Handle);
     pub fn duckdb_query(connection: Handle, sql: *const c_char, result: *mut QueryResult) -> u32;
     pub fn duckdb_result_error_type(result: *mut QueryResult) -> u32;
     pub fn duckdb_destroy_result(result: *mut QueryResult);

@@ -1,4 +1,5 @@
 //! Explicitly selected, read-only DuckDB database and single-file Parquet sources.
+pub mod analytics;
 pub mod editor;
 mod engine;
 mod error;
@@ -132,6 +133,13 @@ pub struct Preview {
     pub limited: bool,
 }
 
+struct ResolvedRelation<'a> {
+    table: Option<&'a Table>,
+    from: String,
+    columns: Vec<Column>,
+    limited: bool,
+}
+
 pub struct Session {
     // Close DuckDB before dropping its path alias or selected descriptor.
     engine: Engine,
@@ -164,38 +172,57 @@ impl Session {
     pub fn status(&self) -> Result<()> {
         self.selection.file.ready(self.kind())
     }
+    fn resolve_relation(
+        &self,
+        engine: &Engine,
+        table: Option<&Table>,
+    ) -> Result<ResolvedRelation<'_>> {
+        let (table, from, (columns, limited)) = match (self.kind(), table) {
+            (SourceKind::Database, Some(token)) if Arc::ptr_eq(&self.owner, &token.owner) => {
+                // A public display name carried on a token cannot substitute another table.
+                let issued = self
+                    .tables
+                    .iter()
+                    .find(|t| t.id == token.id && t.name == token.name)
+                    .ok_or(Kind::Stale)?;
+                (
+                    Some(issued),
+                    format!(
+                        "{}.main.{}",
+                        identifier(&self.database),
+                        identifier(&issued.name)
+                    ),
+                    preview::table_columns(engine, &self.database, issued)?,
+                )
+            }
+            (SourceKind::Parquet, None) => {
+                self.selection.file.check_parquet()?;
+                let path = self.native_path.path.to_str().ok_or(Kind::Invalid)?;
+                (
+                    None,
+                    preview::parquet(path),
+                    preview::parquet_columns(engine, path)?,
+                )
+            }
+            _ => return Err(Kind::Stale.into()),
+        };
+        Ok(ResolvedRelation {
+            table,
+            from,
+            columns,
+            limited,
+        })
+    }
     pub fn preview(&mut self, table: Option<&Table>) -> Result<Preview> {
         self.status()?;
         let read = self.engine.read(|| {
-            let (from, columns, clipped) = match (self.kind(), table) {
-                (SourceKind::Database, Some(t)) if Arc::ptr_eq(&self.owner, &t.owner) => {
-                    // Callers cannot substitute another public display name on a previously issued table token.
-                    let issued = self
-                        .tables
-                        .iter()
-                        .find(|issued| issued.id == t.id && issued.name == t.name)
-                        .ok_or(Kind::Stale)?;
-                    let (columns, limited) =
-                        preview::table_columns(&self.engine, &self.database, issued)?;
-                    (
-                        format!(
-                            "{}.main.{}",
-                            identifier(&self.database),
-                            identifier(&issued.name)
-                        ),
-                        columns,
-                        limited,
-                    )
-                }
-                (SourceKind::Parquet, None) => {
-                    self.selection.file.check_parquet()?;
-                    let path = self.native_path.path.to_str().ok_or(Kind::Invalid)?;
-                    let (cols, limited) = preview::parquet_columns(&self.engine, path)?;
-                    (preview::parquet(path), cols, limited)
-                }
-                _ => return Err(Kind::Stale.into()),
-            };
-            preview::sample(&self.engine, &from, columns, clipped)
+            let relation = self.resolve_relation(&self.engine, table)?;
+            preview::sample(
+                &self.engine,
+                &relation.from,
+                relation.columns,
+                relation.limited,
+            )
         });
         // Withdraw even a successful result if a file moved during native execution.
         self.status()?;

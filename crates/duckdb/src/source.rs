@@ -267,13 +267,17 @@ impl Pinned {
         }
         protect(&self.state, &self.resolved)
     }
+    pub fn same_contents(&self) -> Result<()> {
+        let actual = self.pin.metadata()?;
+        if actual.len() != self.initial_size || actual.modified()? != self.initial_modified {
+            return Err(Kind::Changed.into());
+        }
+        Ok(())
+    }
     pub fn ready(&self, kind: SourceKind) -> Result<()> {
         self.verify()?;
         if kind == SourceKind::Parquet {
-            let actual = self.pin.metadata()?;
-            if actual.len() != self.initial_size || actual.modified()? != self.initial_modified {
-                return Err(Kind::Changed.into());
-            }
+            self.same_contents()?;
         }
         if kind == SourceKind::Database && old_wal(&self.resolved)? {
             return Err(Kind::Locked.into());

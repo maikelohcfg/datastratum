@@ -1,3 +1,4 @@
+mod transfer;
 use crate::{Error, Kind, Result, ffi};
 use std::{
     ffi::{CStr, CString},
@@ -206,8 +207,15 @@ impl Engine {
         })
     }
     pub fn read<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.read_for(Duration::from_secs(5), operation)
+    }
+    pub(crate) fn read_for<T>(
+        &self,
+        deadline: Duration,
+        operation: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         self.execute("BEGIN TRANSACTION READ ONLY")?;
-        let result = self.timed(operation);
+        let result = self.timed_for(deadline, operation);
         // Release the pinned catalog snapshot even if an interrupt stopped the query.
         self.execute("ROLLBACK")?;
         result
