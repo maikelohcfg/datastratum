@@ -8,6 +8,9 @@ import { classLabels, comparisonApi, kindLabels, objectId } from "./schema-compa
 export function objectLabel(o: ComparisonObject) {
   return o.kind === "table" ? identifier(o.table) : identifier(o.table) + "." + identifier(o.name);
 }
+function generated(expression: string | null) {
+  return expression !== null && /^GENERATED (ALWAYS|BY DEFAULT) AS /.test(expression);
+}
 function Side({ data, receipt, uncertain, referenceId, targetId, showPosition }: { data: ComparisonEvidence | null; receipt: SnapshotReceipt; uncertain: boolean; referenceId: string; targetId: string; showPosition: boolean }) {
   if (!data) return <p>{uncertain ? "Visibility unavailable" : "Absent from captured scope"}</p>;
   if (data.kind === "table") {
@@ -20,12 +23,13 @@ function Side({ data, receipt, uncertain, referenceId, targetId, showPosition }:
       </div>)}</div>;
   }
   if (data.kind === "key") return data.key.definition === null ? <p>Definition unavailable for this login</p> : <pre>{data.key.definition}</pre>;
-  let native: string;
-  if (data.kind === "column") {
-    const c = data.column;
-    native = c.nativeType + (c.nullable ? "" : " NOT NULL") + (c.defaultExpression === null ? "" : " DEFAULT " + c.defaultExpression);
-  } else native = data.index.definition;
-  return <><pre>{native}</pre>{showPosition && data.kind === "column" && <p className="cmp-position">Position {data.position}</p>}</>;
+  if (data.kind === "index") return <pre>{data.index.definition}</pre>;
+  const c = data.column;
+  return <dl className="cmp-column-facts"><dt>Type</dt><dd><code>{c.nativeType}</code></dd>
+    <dt>Nullable</dt><dd>{c.nullable ? "Yes" : "No"}</dd>
+    <dt>{generated(c.defaultExpression) ? "Generation" : "Default"}</dt><dd><code>{c.defaultExpression ?? "None"}</code></dd>
+    {showPosition && <><dt>Position</dt><dd>{data.position}</dd></>}
+  </dl>;
 }
 
 export function DifferenceEvidence({ reference, target, item }: {
@@ -37,7 +41,7 @@ export function DifferenceEvidence({ reference, target, item }: {
   const d = read.value;
   const columns = d?.reference?.kind === "column" && d.target?.kind === "column" ? [d.reference, d.target] : null;
   const properties = columns && [
-    { label: "Default", values: columns.map(c => c.column.defaultExpression) },
+    { label: columns.some(c => generated(c.column.defaultExpression)) ? "Column expression" : "Default", values: columns.map(c => c.column.defaultExpression) },
     { label: "Type", values: columns.map(c => c.column.nativeType) },
     { label: "Nullable", values: columns.map(c => c.column.nullable ? "Yes" : "No") },
     { label: "Position", values: columns.map(c => String(c.position)) },

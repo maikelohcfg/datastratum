@@ -39,7 +39,10 @@
 .cmp-evidence > section + section { border-left:1px solid var(--line); }
 .cmp-evidence h4 { color:var(--sub); font-weight:600; margin:0 0 8px; }
 .cmp-evidence pre { font:13px/1.6 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
-.cmp-evidence .cmp-position { margin-top:6px; color:var(--sub); font-size:12px; }
+.cmp-column-facts { margin:0; font-size:12px; }
+.cmp-column-facts dt { color:var(--sub); margin-top:6px; }
+.cmp-column-facts dt:first-child { margin-top:0; }
+.cmp-column-facts dd { margin:0; }
 .cmp-evidence .cmp-scalar { font-size:21px; font-weight:600; color:var(--emphasis); }
 .cmp-properties { table-layout:fixed; }
 .cmp-properties tbody th { background:var(--paper); border-top:1px solid var(--line); font-weight:500; }
