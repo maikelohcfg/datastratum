@@ -98,7 +98,7 @@ def visible_text(node, expected):
     if node.get_name() == expected:
         return True
     if node.get_role_name() not in ("paragraph", "static", "text", "label", "heading", "unknown", "status bar",
-                                   "section", "panel", "landmark", "scroll pane", "table cell",
+                                   "section", "panel", "landmark", "notification", "alert", "scroll pane", "table cell",
                                    "table column header", "table row header", "definition", "description value", "description term"):
         return False
     if node.get_state_set().contains(Atspi.StateType.EDITABLE):

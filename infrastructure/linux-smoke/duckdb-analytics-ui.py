@@ -29,9 +29,15 @@ class Analytics(sources.Sources):
         index = option.get_index_in_parent()
         if index < 0 or not combo.grab_focus():
             raise RuntimeError("Could not focus " + label)
-        self.keyboard.keys("Home")
-        for _ in range(index):
+        # The two fixture tables follow the empty placeholder. Reading a table
+        # disables the control, so navigate directly to the final option.
+        if name == "main.type_samples" and index == 2:
+            self.keyboard.keys("End")
+        elif name == "main.materialized_customers" and index == 1:
+            self.keyboard.keys("Home")
             self.keyboard.keys("Down")
+        else:
+            raise RuntimeError("The fixture table order changed")
 
     def run(self):
         self.launch()
