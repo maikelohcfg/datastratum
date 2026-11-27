@@ -7,6 +7,7 @@ The coordinator owns shared contracts and records evidence before a provisional 
 | ADR-001, ADR-002, ADR-003 | Local-first architecture, Tauri/React/Rust and shared-core dependency direction are adopted for M0. [Desktop architecture](0001-local-desktop.md) |
 | ADR-004, ADR-005, ADR-006, ADR-007 | Implemented initial contracts for three native data shapes, bounded result storage and PostgreSQL execution. Additional drivers and native IPC measurements will inform the SDK surface. [Native results and execution](0004-native-results.md) |
 | ADR-008 | Implemented native password entry, OS and session-only storage, revision-bound profiles and verified PostgreSQL TLS with optional pinned SSH forwarding. [Credentials and transport](0008-credentials-and-transport.md) |
+| ADR-015 | Implemented PostgreSQL schema snapshot format 1, scoped read-only collection, deterministic fingerprints and immutable local receipts. Migration planning and application remain open. [Schema verification](0015-schema-verification.md) |
 | ADR-018 | Adopted Apache-2.0, maintainer-led governance and DCO contributor sign-off. [Repository governance](../../GOVERNANCE.md) |
 
 The [implementation plan](../implementation-plan.md) assigns the other decisions to the milestones that exercise them.
