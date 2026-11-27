@@ -17,6 +17,19 @@ ROOT = Path("/shared")
 
 
 class ImportSurface(ui.Surface):
+    def press(self, name):
+        # The review heading and its action share the text “Append 2 rows”.
+        button = self.wait(
+            "enabled " + name,
+            lambda n: (
+                n.get_name() == name
+                and n.get_role_name()
+                in ("push button", "toggle button", "radio button")
+                and n.get_state_set().contains(ui.Atspi.StateType.ENABLED)
+            ),
+        )
+        self.action(name, button)
+
     def launch(self):
         if (
             os.environ["PGUSER"] != "ds_table_writer"
@@ -46,6 +59,11 @@ class ImportSurface(ui.Surface):
                 and n.get_role_name() in ("dialog", "file chooser")
             ),
         )
+        parent = dialog.get_parent()
+        while parent is not None:
+            if parent.get_role_name() == "document web":
+                raise RuntimeError("Expected the native GTK file chooser")
+            parent = parent.get_parent()
         self.keyboard.keys("ctrl+l")
         field = self.wait(
             "GTK location",
@@ -66,12 +84,56 @@ class ImportSurface(ui.Surface):
         self.action("Open", dialog)
         self.label(name)
 
+    def preview(self):
+        return self.wait(
+            "typed import preview", lambda n: n.get_name() == "Typed row preview"
+        )
+
+    def preview_value(self, expected):
+        accessible_name = (
+            "Empty text, zero characters" if expected == "Empty text" else expected
+        )
+        return self.wait(
+            "preview cell " + expected,
+            lambda n: (
+                n.get_role_name() in ("table cell", "cell")
+                and (
+                    n.get_name() == accessible_name
+                    or ui.text_runs(n).removesuffix("\n") == expected
+                )
+            ),
+            self.preview(),
+        )
+
+    def capture_preview(self):
+        if not self.preview().grab_focus():
+            raise RuntimeError("Could not focus the typed preview")
+        self.keyboard.keys("End")
+        footer = self.wait(
+            "review action",
+            lambda n: (
+                n.get_role_name() == "push button" and n.get_name() == "Review import"
+            ),
+        )
+
+        def visible_last_row(cell):
+            row = cell.get_extents(ui.Atspi.CoordType.SCREEN)
+            action = footer.get_extents(ui.Atspi.CoordType.SCREEN)
+            return row.y > 0 and row.height > 0 and row.y + row.height <= action.y
+
+        self.wait(
+            "both rows above the action footer",
+            visible_last_row,
+            self.preview_value("Empty text"),
+        )
+        self.capture_window(str(ROOT / "import.png"))
+
     def run(self):
         self.launch()
         for op, *args in json.loads((ROOT / "steps.json").read_text()):
             print("GTK import:", op, *args, flush=True)
             if op in ("press", "format"):
-                self.action(args[0])
+                self.press(args[0])
             elif op == "map":
                 label, target = args
                 combo = self.wait(
@@ -96,10 +158,12 @@ class ImportSurface(ui.Surface):
                 self.keyboard.keys("Down")
             elif op == "pick":
                 self.pick(args[0])
-            elif op in ("text", "contains"):
+            elif op == "text":
+                self.preview_value(args[0])
+            elif op == "contains":
                 self.label(args[0])
             elif op == "screenshot":
-                self.capture_window(str(ROOT / "import.png"))
+                self.capture_preview()
             elif op == "checkpoint":
                 name = args[0]
                 (ROOT / (name + ".request")).touch(exist_ok=False)

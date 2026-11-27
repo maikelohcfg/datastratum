@@ -297,7 +297,8 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_key_file=/run/ds/server.key 
             + f"\nCREATE ROLE ds_table_writer LOGIN PASSWORD '{writer}';"
             + """
 GRANT USAGE ON SCHEMA public TO ds_table_writer;
-GRANT SELECT, INSERT ON public.type_cases TO ds_table_writer;
+GRANT SELECT ON public.type_cases TO ds_table_writer;
+GRANT INSERT (id, big_value, exact_value, nullable_text) ON public.type_cases TO ds_table_writer;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 """
         )
@@ -316,18 +317,34 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
             capture_output=True,
             text=True,
         )
+        version, *permissions = tls.output(
+            "docker",
+            "exec",
+            db,
+            "psql",
+            "-XAt",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "postgres",
+            "-c",
+            """
+SELECT version();
+SELECT has_table_privilege('ds_table_writer', 'public.type_cases', 'SELECT'),
+       has_table_privilege('ds_table_writer', 'public.type_cases', 'INSERT');
+SELECT attname FROM pg_attribute
+WHERE attrelid = 'public.type_cases'::regclass AND attnum > 0 AND NOT attisdropped
+  AND has_column_privilege('ds_table_writer', attrelid, attnum, 'INSERT')
+ORDER BY attnum;
+""",
+        ).splitlines()
+        if permissions != ["t|f", *NAMES]:
+            raise RuntimeError(
+                "The fixture writer's PostgreSQL grants differed from the four reviewed columns"
+            )
+        print(version, flush=True)
         print(
-            tls.output(
-                "docker",
-                "exec",
-                db,
-                "psql",
-                "-XAt",
-                "-U",
-                "postgres",
-                "-c",
-                "SELECT version()",
-            ),
+            "Verified table SELECT and column-only INSERT on id, big_value, exact_value and nullable_text.",
             flush=True,
         )
         if linux:
