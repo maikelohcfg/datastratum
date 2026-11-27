@@ -15,6 +15,31 @@ ui = local_file.profile
 
 
 class TableData(local_file.LocalFile):
+    def capture_review(self):
+        dialog = self.wait(
+            "Review staged change",
+            lambda n: n.get_role_name() == "dialog" and n.get_name() == "Review staged change",
+        )
+        button = self.wait("Apply and commit", lambda n: n.get_name() == "Apply and commit", dialog)
+        # WebKitGTK can expose a modal to AT-SPI before X11 paints its first
+        # frame. Check a patch of the visible primary button at its native bounds.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            bounds = button.get_extents(ui.Atspi.CoordType.SCREEN)
+            if bounds.width > 16 and bounds.height > 12:
+                patch = ui.Gdk.pixbuf_get_from_window(
+                    ui.Gdk.get_default_root_window(),
+                    bounds.x + 5, bounds.y + bounds.height // 2, 4, 4,
+                )
+                if patch:
+                    samples = patch.get_pixels()
+                    channels = patch.get_n_channels()
+                    if all(samples[i+2] > samples[i]+64 for i in range(0, len(samples)-2, channels)):
+                        self.capture_window(str(self.root / "table.png"))
+                        return
+            time.sleep(0.08)
+        raise RuntimeError("The review dialog did not paint its Apply and commit button")
+
     def cell(self, label):
         grid = self.wait(
             "Table data rows",
@@ -82,7 +107,7 @@ class TableData(local_file.LocalFile):
                     )
                 time.sleep(0.08)
         elif op == "screenshot":
-            self.capture_window(str(self.root / "table.png"))
+            self.capture_review()
         else:
             raise ValueError("Unknown Table Data acceptance action")
 
