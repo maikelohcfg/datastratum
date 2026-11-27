@@ -12,19 +12,54 @@ static id snapshotControl(NSString *name) {
     });
 }
 
+static void chooseReceipt(NSString *label, NSArray<NSString *> *fields) {
+    press(waitName(label, @"AXPopUpButton", NO));
+    id item = await(@"unique saved capture option", ^id {
+        NSArray *choices = matches(^BOOL(AXUIElementRef e) {
+            if (![role(e) isEqualToString:@"AXMenuItem"]) return NO;
+            for (NSString *text in names(e)) {
+                BOOL match = YES;
+                for (NSString *field in fields) if (![text containsString:field]) match = NO;
+                if (match) return YES;
+            }
+            return NO;
+        }, NO);
+        return choices.count == 1 ? choices.firstObject : nil;
+    });
+    press(item);
+    await(@"saved capture menu dismissed", ^id { return lookup(label, @"AXPopUpButton", NO) && !lookup(@"", @"AXMenuItem", YES) ? @YES : nil; });
+    nap(.45);
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc != 3 || !AXIsProcessTrusted()) return 2;
         NSString *binary = @(argv[1]), *root = @(argv[2]);
         @try {
             require([root.lastPathComponent hasPrefix:@"ds-pg-snapshot-"], @"Use the disposable snapshot fixture.");
-            launch(binary, NO, NO, NO, NO, nil);
-            for (NSArray<NSString *> *action in keyRecipe(root, @"steps.json")) {
+            NSArray *actions = keyRecipe(root, @"steps.json");
+            if (![[actions.firstObject firstObject] isEqualToString:@"connect"]) launch(binary, NO, NO, NO, NO, nil);
+            for (NSArray<NSString *> *action in actions) {
                 NSString *op = action.firstObject, *name = action.count > 1 ? action[1] : nil;
                 step([action componentsJoinedByString:@" "]);
                 if ([op isEqualToString:@"press"]) press(snapshotControl(name));
                 else if ([op isEqualToString:@"contains"]) mongoMessage(name.lowercaseString);
                 else if ([op isEqualToString:@"select"]) chooseWorkbenchOption(name, action[2]);
+                else if ([op isEqualToString:@"receipt"]) chooseReceipt(name, [action subarrayWithRange:NSMakeRange(2, action.count - 2)]);
+                else if ([op isEqualToString:@"evidence"]) {
+                    await(@"value in selected comparison side", ^id {
+                        id scope = lookup(name, nil, NO);
+                        if (!scope) return nil;
+                        return within(@[scope], ^BOOL(AXUIElementRef e) { return named(e, action[2], NO); }, YES).firstObject;
+                    });
+                }
+                else if ([op isEqualToString:@"connect"]) {
+                    if (product) { closeProduct(); app = NULL; }
+                    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+                    env[@"PGDATABASE"] = name;
+                    env[@"PGUSER"] = action[2];
+                    launchWithEnvironment(binary, NO, NO, NO, NO, nil, env);
+                }
                 else if ([op isEqualToString:@"checkpoint"]) databaseCheckpoint(root, name);
                 else if ([op isEqualToString:@"screenshot"]) screenshot([root stringByAppendingPathComponent:@"snapshot.png"]);
                 else if ([op isEqualToString:@"offline"]) {

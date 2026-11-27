@@ -17,14 +17,21 @@ SHARED = Path("/shared")
 
 
 class SnapshotSurface(ui.Surface):
-    def open_connection(self):
-        if (
-            os.environ["PGUSER"] != "ds_shell_reader"
-            or os.environ["PGHOST"] != "postgres.datastratum.test"
-        ):
+    def open_connection(self, database="postgres", user="ds_shell_reader"):
+        if os.environ["PGHOST"] != "postgres.datastratum.test" or (
+            database,
+            user,
+        ) not in {
+            ("postgres", "ds_shell_reader"),
+            ("orders_dev", "ds_shell_reader"),
+            ("orders_staging", "ds_shell_reader"),
+            ("orders_staging", "ds_limited"),
+        }:
             raise ValueError("Expected the disposable read-only PostgreSQL login")
         self.process = subprocess.Popen(
-            [self.binary, "--connect-env"], stdin=subprocess.DEVNULL
+            [self.binary, "--connect-env"],
+            stdin=subprocess.DEVNULL,
+            env=dict(os.environ, PGDATABASE=database, PGUSER=user),
         )
         self.application = self.wait(
             "installed snapshot window",
@@ -46,18 +53,23 @@ class SnapshotSurface(ui.Surface):
         )
         self.action(name, button)
 
-    def select(self, name, value):
+    def select(self, name, value, fields=()):
         combo = self.wait(
             name,
             lambda n: (
                 n.get_role_name() == "combo box" and n.get_name().startswith(name)
             ),
         )
-        option = self.wait(
-            value,
-            lambda n: n.get_role_name() == "menu item" and n.get_name() == value,
-            combo,
-        )
+
+        def matches(n):
+            if n.get_role_name() != "menu item":
+                return False
+            label = n.get_name()
+            return all(field in label for field in fields) if fields else label == value
+
+        option = self.wait(value, matches, combo)
+        if fields and sum(matches(n) for n in ui.accessible_nodes(combo)) != 1:
+            raise RuntimeError("Ambiguous saved capture option")
         index = option.get_index_in_parent()
         if not 0 <= index < 50 or not combo.grab_focus():
             raise RuntimeError("Saved capture selector was unavailable")
@@ -92,13 +104,23 @@ class SnapshotSurface(ui.Surface):
         print("GTK verified the restricted definition and hidden target.", flush=True)
 
     def run(self):
-        self.open_connection()
-        for op, *args in json.loads((SHARED / "steps.json").read_text()):
+        actions = json.loads((SHARED / "steps.json").read_text())
+        if actions[0][0] != "connect":
+            self.open_connection()
+        for op, *args in actions:
             print("GTK snapshot:", op, *args, flush=True)
             if op == "press":
                 self.press(args[0])
             elif op == "select":
                 self.select(*args)
+            elif op == "receipt":
+                self.select(args[0], "saved capture", args[1:])
+            elif op == "connect":
+                self.stop()
+                self.open_connection(*args)
+            elif op == "evidence":
+                scope = self.wait(args[0], lambda n: n.get_name() == args[0])
+                self.label(args[1], scope)
             elif op == "contains":
                 self.contains(args[0])
             elif op == "screenshot":

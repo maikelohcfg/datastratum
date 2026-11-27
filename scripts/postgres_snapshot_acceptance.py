@@ -34,7 +34,7 @@ EXPECTED = json.loads(
 MARKER = "7912345678901234"
 
 
-def sql(db, statement):
+def sql(db, statement, database="postgres"):
     proc = tls.run(
         "docker",
         "exec",
@@ -47,7 +47,7 @@ def sql(db, statement):
         "-U",
         "postgres",
         "-d",
-        "postgres",
+        database,
         input=statement,
         text=True,
         capture_output=True,
@@ -146,8 +146,7 @@ def steps():
     ]
 
 
-def verify_walk(root, db, command, env, password=None):
-    recipe = steps()
+def drive_steps(root, recipe, command, env, password, checkpoint):
     (root / "steps.json").write_text(json.dumps(recipe))
     proc = subprocess.Popen(
         command, env=env, stdin=subprocess.PIPE if password else subprocess.DEVNULL
@@ -155,7 +154,6 @@ def verify_walk(root, db, command, env, password=None):
     if password:
         proc.stdin.write((password + "\n").encode())
         proc.stdin.close()
-    observed = []
     try:
         for op, *args in recipe:
             if op != "checkpoint":
@@ -166,37 +164,7 @@ def verify_walk(root, db, command, env, password=None):
                 if proc.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError("Packaged inspector stopped before " + stage)
                 time.sleep(0.12)
-            assert sql(db, "SELECT id FROM dispatch.orders;") == MARKER
-            if stage in ("baseline", "repeat", "changed", "limited"):
-                record = read_catalog(db)
-                digest = fixture.digest(record)
-                assert digest == EXPECTED["baseline" if stage == "repeat" else stage], (
-                    stage,
-                    digest,
-                )
-                observed.append(record)
-                print(stage, "PostgreSQL independently observed", digest, flush=True)
-            if stage == "origin_denied":
-                assert (
-                    sql(
-                        db,
-                        "SELECT has_table_privilege('ds_shell_reader','pg_catalog.pg_database','SELECT')",
-                    )
-                    == "f"
-                )
-                sql(db, "GRANT SELECT ON pg_catalog.pg_database TO ds_shell_reader;")
-            elif stage == "repeat":
-                sql(
-                    db,
-                    'ALTER TABLE dispatch."Order Lines" ALTER COLUMN quantity SET DEFAULT 2;',
-                )
-            elif stage == "changed":
-                sql(
-                    db,
-                    'REVOKE SELECT ON dispatch.orders,dispatch."Order Lines" FROM ds_shell_reader;',
-                )
-            elif stage == "limited":
-                sql(db, "REVOKE USAGE ON SCHEMA dispatch FROM ds_shell_reader;")
+            checkpoint(stage)
             (root / (stage + ".ok")).touch()
         if proc.wait(timeout=40):
             raise RuntimeError("Desktop snapshot walkthrough failed")
@@ -208,6 +176,46 @@ def verify_walk(root, db, command, env, password=None):
             except subprocess.TimeoutExpired:
                 proc.terminate()
                 proc.wait(timeout=10)
+
+
+def verify_walk(root, db, command, env, password=None):
+    recipe = steps()
+    observed = []
+
+    def checkpoint(stage):
+        assert sql(db, "SELECT id FROM dispatch.orders;") == MARKER
+        if stage in ("baseline", "repeat", "changed", "limited"):
+            record = read_catalog(db)
+            digest = fixture.digest(record)
+            assert digest == EXPECTED["baseline" if stage == "repeat" else stage], (
+                stage,
+                digest,
+            )
+            observed.append(record)
+            print(stage, "PostgreSQL independently observed", digest, flush=True)
+        if stage == "origin_denied":
+            assert (
+                sql(
+                    db,
+                    "SELECT has_table_privilege('ds_shell_reader','pg_catalog.pg_database','SELECT')",
+                )
+                == "f"
+            )
+            sql(db, "GRANT SELECT ON pg_catalog.pg_database TO ds_shell_reader;")
+        elif stage == "repeat":
+            sql(
+                db,
+                'ALTER TABLE dispatch."Order Lines" ALTER COLUMN quantity SET DEFAULT 2;',
+            )
+        elif stage == "changed":
+            sql(
+                db,
+                'REVOKE SELECT ON dispatch.orders,dispatch."Order Lines" FROM ds_shell_reader;',
+            )
+        elif stage == "limited":
+            sql(db, "REVOKE USAGE ON SCHEMA dispatch FROM ds_shell_reader;")
+
+    drive_steps(root, recipe, command, env, password, checkpoint)
     print(
         f"Completed {len(recipe)} desktop actions, four observed captures, two denied captures and process restart.",
         flush=True,
@@ -215,22 +223,24 @@ def verify_walk(root, db, command, env, password=None):
     return observed
 
 
-def check_storage(path, expected):
+def check_storage(path, expected, identities=None):
+    if identities is None:
+        identities = [("postgres", "ds_shell_reader")] * len(expected)
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         captures = db.execute("SELECT id,receipt FROM captures ORDER BY seq").fetchall()
         assert len(captures) == len(expected)
         prior = {}
-        for (capture, raw), native in zip(captures, expected, strict=True):
+        for (capture, raw), native, (database, role) in zip(
+            captures, expected, identities, strict=True
+        ):
             receipt = json.loads(raw)
-            assert (
-                receipt["role"] == "ds_shell_reader"
-                and receipt["database"] == "postgres"
-            )
+            assert receipt["role"] == role and receipt["database"] == database
             assert receipt["schema"] == "dispatch" and receipt[
                 "fingerprint"
             ] == fixture.digest(native)
-            previous = prior.get(receipt["coverage"])
+            origin = (receipt["connectionId"], database, role, receipt["coverage"])
+            previous = prior.get(origin)
             assert receipt["sequence"] == (previous["sequence"] + 1 if previous else 1)
             assert receipt["previousSequence"] == (
                 previous["sequence"] if previous else None
@@ -238,7 +248,7 @@ def check_storage(path, expected):
             assert receipt["previousFingerprint"] == (
                 previous["fingerprint"] if previous else None
             )
-            prior[receipt["coverage"]] = receipt
+            prior[origin] = receipt
             tables = db.execute(
                 "SELECT name FROM snapshot_tables WHERE capture=? ORDER BY ordinal",
                 (capture,),
@@ -278,20 +288,16 @@ def check_storage(path, expected):
                     assert values == t[section], (t["name"], section)
     assert MARKER.encode() not in path.read_bytes()
     print(
-        "Local SQLite matched every observed column, key and index of four captures. The denied attempt saved no capture.",
+        "Local SQLite matched every observed column, key and index, and contained exactly the expected captures.",
         flush=True,
     )
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("package", type=Path)
-    parser.add_argument("--screenshot", type=Path)
-    args = parser.parse_args()
-    package = args.package.resolve(strict=True)
+def exercise_package(package, screenshot, setup, walk, verify_storage):
+    package = package.resolve(strict=True)
     linux = package.suffix == ".deb"
     if not linux and package.suffix not in (".app", ".dmg"):
-        parser.error("Choose a packaged desktop app, DMG or DEB")
+        raise ValueError("Choose a packaged desktop app, DMG or DEB")
     with ExitStack() as stack:
         root = Path(
             stack.enter_context(tempfile.TemporaryDirectory(prefix="ds-pg-snapshot-"))
@@ -300,7 +306,7 @@ def main():
         state.mkdir(mode=0o700)
         shared = root
         db, network = stack.enter_context(database_fixture(root, linux))
-        password = set_up(db)
+        password = setup(db)
         print(sql(db, "SELECT version();"), flush=True)
         if linux:
             shared = root / "shared"
@@ -353,7 +359,7 @@ def main():
                 "bash",
                 "/input/postgres-snapshot-deb.sh",
             ]
-            observed = verify_walk(shared, db, cmd, os.environ, password)
+            observed = walk(shared, db, cmd, os.environ, password)
         else:
             executable = (
                 package / "Contents/MacOS/datastratum-desktop"
@@ -388,13 +394,23 @@ def main():
                 PGSSLROOTCERT=str(root / "ca.crt"),
                 DATASTRATUM_STATE_DIR=str(state),
             )
-            observed = verify_walk(root, db, [str(driver), str(binary), str(root)], env)
-        check_storage((shared if linux else state) / "snapshots.sqlite", observed)
-        if args.screenshot:
-            shutil.copyfile(shared / "snapshot.png", args.screenshot)
+            observed = walk(root, db, [str(driver), str(binary), str(root)], env)
+        verify_storage((shared if linux else state) / "snapshots.sqlite", observed)
+        if screenshot:
+            shutil.copyfile(shared / "snapshot.png", screenshot)
         if package.is_file():
             print("Package SHA-256", hashlib.sha256(package.read_bytes()).hexdigest())
 
 
+def arguments(description):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("--screenshot", type=Path)
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    main()
+    arguments_ = arguments(__doc__)
+    exercise_package(
+        arguments_.package, arguments_.screenshot, set_up, verify_walk, check_storage
+    )

@@ -932,11 +932,10 @@ static void dumpWindow(void) {
     }, NO);
 }
 
-static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOOL mongo, NSString *keyEngine) {
+static void launchWithEnvironment(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOOL mongo, NSString *keyEngine, NSDictionary *env) {
     require([binary.lastPathComponent isEqualToString:@"datastratum-desktop"] &&
             [binary containsString:@".app/Contents/MacOS/"] &&
             [NSFileManager.defaultManager isExecutableFileAtPath:binary], @"Expected a packaged DataStratum executable.");
-    NSDictionary *env = NSProcessInfo.processInfo.environment;
     if (keyEngine) {
         require([env[@"DS_KEY_HOST"] isEqualToString:@"127.0.0.1"] && [env[@"DS_KEY_PORT"] integerValue] > 0 &&
                 ([@[@"ds_reader", @"ds_noinfo"] containsObject:env[@"DS_KEY_USERNAME"]]) && [env[@"DATASTRATUM_STATE_DIR"] length] &&
@@ -953,10 +952,13 @@ static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOO
                 [NSFileManager.defaultManager isReadableFileAtPath:env[@"DS_MONGO_CA_FILE"]],
                 @"Run through the project-owned collection-scoped MongoDB TLS fixture.");
     } else if (!inspect) {
+        BOOL comparison = !table && !builder && [@[@"orders_dev", @"orders_staging"] containsObject:env[@"PGDATABASE"]] &&
+            ([env[@"PGUSER"] isEqualToString:@"ds_shell_reader"] ||
+             ([env[@"PGUSER"] isEqualToString:@"ds_limited"] && [env[@"PGDATABASE"] isEqualToString:@"orders_staging"]));
         require([env[@"PGHOST"] isEqualToString:@"postgres.datastratum.test"] &&
                 [env[@"PGHOSTADDR"] isEqualToString:@"127.0.0.1"] &&
-                [env[@"PGUSER"] isEqualToString:table ? @"ds_table_writer" : @"ds_shell_reader"] &&
-                [env[@"PGDATABASE"] isEqualToString:builder ? @"ds_builder_fixture" : @"postgres"] && [env[@"PGPORT"] integerValue] > 0 &&
+                (comparison || ([env[@"PGUSER"] isEqualToString:table ? @"ds_table_writer" : @"ds_shell_reader"] &&
+                [env[@"PGDATABASE"] isEqualToString:builder ? @"ds_builder_fixture" : @"postgres"])) && [env[@"PGPORT"] integerValue] > 0 &&
                 [env[@"PGPASSWORD"] length] && [env[@"DATASTRATUM_STATE_DIR"] length] &&
                 [NSFileManager.defaultManager isReadableFileAtPath:env[@"PGSSLROOTCERT"]],
                 @"Run through the project-owned restricted TLS fixture.");
@@ -995,6 +997,10 @@ static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOO
     raiseWorkbench();
     AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
     AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+}
+
+static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOOL mongo, NSString *keyEngine) {
+    launchWithEnvironment(binary, inspect, table, builder, mongo, keyEngine, NSProcessInfo.processInfo.environment);
 }
 
 static void closeProduct(void) {
