@@ -1,11 +1,12 @@
-import { formatDialect, postgresql } from "sql-formatter";
+import { formatDialect, mariadb, mysql, postgresql } from "sql-formatter";
 
-self.onmessage = (event: MessageEvent<string>) => {
+self.onmessage = (event: MessageEvent<{text:string; dialect:"mysql" | "mariadb" | "postgresql"}>) => {
   try {
-    self.postMessage({ candidate: formatDialect(event.data, {
-      dialect: postgresql,
+    const { text, dialect } = event.data;
+    self.postMessage({ candidate: formatDialect(text, {
+      dialect: {mysql, mariadb, postgresql}[dialect],
       tabWidth: 2,
-      paramTypes: { named: [":"] },
+      ...(dialect === "postgresql" ? {paramTypes: {named: [":"]}} : {keywordCase:"upper"}),
     }) });
   } catch {
     self.postMessage({ error: true });

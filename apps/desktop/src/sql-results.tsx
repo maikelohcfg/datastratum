@@ -1,82 +1,18 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
-import type { Column, EditorBatch, EditorPage, EditorSnapshot, EditorState, EditorStatement, Value } from "../../../packages/contracts/src/index";
+import { useEffect, useRef, useState } from "react";
+import type { EditorBatch, EditorPage, EditorSnapshot, EditorState, EditorStatement } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 import { navigateTabs, Splitter } from "./layout";
 import { editorApi, nativeMessage, rangeLabel, scopeNames, stateNames, transactionNames, type EditorKey } from "./sql-native";
+import { CellInspector, ResultGrid } from "./sql-result-grid";
 import { SqlPlan, planStatus, type SqlPlanProps } from "./sql-plan";
 
 export type OutputLayout = { visible: boolean; height: number; min: number; max: number; resize: (value: number) => void };
 
-function content(value: Value, complete: boolean): string {
-  switch (value.kind) {
-    case "null": return "NULL";
-    case "bytes": case "native_binary": {
-      if (!value.value.length) return "0 bytes";
-      const bytes = complete ? value.value : value.value.slice(0, 18);
-      return bytes.map(n => n.toString(16).padStart(2, "0").toUpperCase()).join(" ") + (bytes.length < value.value.length ? " …" : "");
-    }
-    case "bool": return String(value.value);
-    default: return value.value === "" ? "Empty text" : complete || value.value.length <= 180 ? value.value : value.value.slice(0, 180) + "…";
-  }
-}
-const numeric = (value: Value) => ["int64", "uint64", "decimal", "float"].includes(value.kind);
-function CellInspector({ value, column, row, close }: { value: Value; column: Column; row: string; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const previous = document.activeElement;
-    const modal = dialog.current!;
-    modal.showModal();
-    return () => { modal.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
-  }, []);
-  return <dialog ref={dialog} className="sql-dialog" aria-label="Inspect value" onCancel={event => { event.preventDefault(); close(); }}>
-    <header><strong>Inspect value</strong><button className="icon-button" aria-label="Close inspector" onClick={close}><Icon name="close" /></button></header>
-    <div className="inspect-detail">{column.name} · {column.nativeType} · row {row}</div>
-    <pre tabIndex={0} aria-label="Exact value">{value.kind === "text" || value.kind === "native_text" ? value.value : content(value, true)}</pre>
-    {(value.kind === "text" || value.kind === "native_text") && <small>{value.value === "" ? "Empty text" : "Text"} · {new TextEncoder().encode(value.value).length} UTF-8 bytes</small>}
-    {value.kind === "null" && <small>SQL NULL</small>}
-    {(value.kind === "bytes" || value.kind === "native_binary") && <small>{value.value.length} bytes · hexadecimal</small>}
-  </dialog>;
-}
 function summary(batch: EditorBatch): EditorState {
   if (batch.cancelRequested && batch.active) return "cancelling";
   if (batch.active) return batch.statements.find(s => s.state === "streaming" || s.state === "running")?.state ?? "queued";
   return batch.statements.find(s => ["outcome_unknown", "failed", "cancelled"].includes(s.state))?.state
     ?? (batch.statements.some(s => s.state === "not_run") ? "not_run" : "completed");
-}
-
-function ResultGrid({ page, first, select, selected, inspect, turn }: {
-  page: EditorPage; first: bigint; selected: [number, number]; select: (cell: [number, number]) => void;
-  inspect: () => void; turn: (direction: number) => void;
-}) {
-  const table = useRef<HTMLTableElement>(null);
-  function key(event: KeyboardEvent<HTMLTableCellElement>, row: number, col: number) {
-    if (event.key === "Enter") { event.preventDefault(); inspect(); return; }
-    if (event.key === "PageDown" || event.key === "PageUp") { event.preventDefault(); turn(event.key === "PageDown" ? 1 : -1); return; }
-    const moves: Record<string, [number, number]> = {
-      ArrowRight: [row, col + 1], ArrowLeft: [row, col - 1], ArrowUp: [row - 1, col], ArrowDown: [row + 1, col],
-      Home: [row, 0], End: [row, page.columns.length - 1],
-    };
-    if (!moves[event.key]) return;
-    event.preventDefault();
-    const [r, c] = moves[event.key];
-    const dest: [number, number] = [Math.max(0, Math.min(page.page.rows.length - 1, r)), Math.max(0, Math.min(page.columns.length - 1, c))];
-    select(dest);
-    table.current?.rows[dest[0] + 1]?.cells[dest[1] + 1]?.focus();
-  }
-  return <div className="sql-grid-scroll"><table className="sql-grid" ref={table} role="grid" aria-label="Read-only result" aria-readonly="true">
-    <thead><tr><th scope="col" className="row-number">#</th>{page.columns.map((column, col) =>
-      <th scope="col" key={col} title={column.nativeType}>{column.name}<small>{column.nativeType}</small></th>)}</tr></thead>
-    <tbody>{page.page.rows.map((cells, row) => <tr key={row}><th scope="row" className="row-number">{String(first + BigInt(row))}</th>
-      {cells.map((value, col) => {
-        const active = row === selected[0] && col === selected[1];
-        return <td role="gridcell" key={col} tabIndex={active ? 0 : -1} aria-selected={active}
-          className={numeric(value) ? "sql-numeric" : ""} onFocus={() => select([row, col])} onClick={() => select([row, col])}
-          onDoubleClick={inspect} onKeyDown={event => key(event, row, col)}>
-          <span className={value.kind === "null" ? "sql-null" : (("value" in value && value.value === "") || ((value.kind === "bytes" || value.kind === "native_binary") && !value.value.length)) ? "sql-empty" : undefined}>
-            {content(value, false)}</span></td>;
-      })}</tr>)}</tbody>
-  </table></div>;
 }
 
 function StoredResult({ owner, batchId, index, statement, visible }: {

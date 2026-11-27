@@ -217,7 +217,7 @@ export async function verifyMysqlProfiles(browser, origin, watch) {
     await text("workspace-configured","MariaDB");await text("workspace-identity","MariaDB "+mariaRaw[0]);
     await text("workspace-user","report_reader");await text("workspace-tls","reports.example.test");await text("workspace-revision","1");
     await page.waitForFunction(()=>window.mysqlProfiles.calls.some(c=>c.command==="shell_ready" && c.args.sessionId===window.mysqlProfiles.target.sessionId && c.args.firstObject==="database-connection"));
-    assert.ok(await button("Queries").isDisabled());assert.equal(await count("schema_objects"),0);
+    assert.ok(await button("Queries").isEnabled());assert.equal(await count("schema_objects"),0);assert.equal(await count("mysql_editor_run"),0);
     const original=await page.evaluate(()=>window.mysqlProfiles.target);
     await button("Connection profile").click();await text("identity-reported","MariaDB");assert.ok(await host.isDisabled());assert.ok(await test.isDisabled());await close();
 

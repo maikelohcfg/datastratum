@@ -107,7 +107,7 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
   return <>
     {mysql ? <Suspense fallback={<div className="empty-workspace" role="status">Opening database connection…</div>}>
       <MysqlWorkbench key={JSON.stringify([mysql.connectionId,mysql.connectionRevision,mysql.database,mysql.sessionId])}
-        target={mysql} profiles={explorerProfiles} status={mysqlStatus} checkCurrent={checkCurrent} onBrowse={() => { browsedMysql.current = mysql; }}/>
+        target={mysql} profiles={explorerProfiles} editorRisk={editorRisk} status={mysqlStatus} checkCurrent={checkCurrent} onBrowse={() => { browsedMysql.current = mysql; }}/>
     </Suspense> : keys ? <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
       <KeyWorkbench key={JSON.stringify([keys.connectionId, keys.connectionRevision, keys.host, keys.port, keys.database, keys.keyUsername, keyFamily(keys.engine)])}
         target={keys} adopt={target => accept({ state: "connected", target })} profiles={explorerProfiles}
@@ -121,7 +121,8 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
     {sheet && <ConnectionSheet profileId={sheet.id} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
       reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} />}
     {disconnectReview && <CloseReview title="Disconnect this session?" action="Disconnect"
-      body="Disconnecting closes this target’s tabs and discards temporary text, unconfirmed edits, staged changes and results. Confirmed private drafts stay on this device. PostgreSQL rolls back open transactions when those sessions end."
+      body={mysql ? "Disconnecting closes this profile’s query sessions and discards their temporary SQL and stored results. An open transaction may roll back. Verify changes whose acknowledgements are unavailable." :
+        "Disconnecting closes this target’s tabs and discards temporary text, unconfirmed edits, staged changes and results. Confirmed private drafts stay on this device. PostgreSQL rolls back open transactions when those sessions end."}
       dismiss={() => finishDisconnect(false)} apply={() => finishDisconnect(true)} />}
   </>;
 }

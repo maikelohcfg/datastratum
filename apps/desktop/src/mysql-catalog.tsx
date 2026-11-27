@@ -73,8 +73,9 @@ function Columns({ object, columns }: { object:MysqlCatalogObject; columns:Mysql
       : <span aria-label="No visible primary-key membership">—</span>}</td></tr>;
   })}</tbody></table>;
 }
-export function MysqlCatalog({ target, environment, catalog, visible, openProfile, checkCurrent }: {
+export function MysqlCatalog({ target, environment, catalog, visible, openProfile, checkCurrent, newQuery, canOpen }: {
   target:Target; environment:string; catalog:Catalog; visible:boolean; openProfile:()=>void; checkCurrent:()=>void;
+  newQuery:()=>void; canOpen:boolean;
 }) {
   const { data, status, refresh, retiredDiagnostic } = catalog;
   const [mobile, setMobile] = useState<"objects" | "detail">("objects");
@@ -105,7 +106,8 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
       <span className="mc-reported" id="catalog-reported" dir="auto">{active ? "" : "Previously reported · "}{target.engine}</span></div>
     <header className="mc-header"><div><span className="mysql-glyph"><Icon name="schema"/></span><div>
       <h1>Database catalog</h1><p>{subtitle}</p></div></div>
-      <button id="catalog-refresh" className="mc-button" disabled={!active || busy} onClick={browse}><Icon name="refresh"/>Refresh catalog</button></header>
+      <div className="mysql-catalog-actions"><button id="catalog-refresh" className="mc-button" disabled={!active || busy} onClick={browse}><Icon name="refresh"/>Refresh catalog</button>
+        <button id="mysql-catalog-query" className="mc-button primary" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button></div></header>
     <div className="mc-body"><section className="mc-objects" aria-labelledby="objects-heading">
       <header className="mc-list-head"><h2 id="objects-heading" tabIndex={-1}>Objects</h2>{active && objects.length > 0 &&
         <span className="mc-tally" aria-label={objects.length + " objects on this page"}>{objects.length}</span>}</header>
