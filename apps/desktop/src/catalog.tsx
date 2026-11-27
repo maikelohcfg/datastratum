@@ -3,6 +3,7 @@ import type { KeyboardEvent, ReactNode } from "react";
 import type { MetadataPage, ObjectSummary } from "../../../packages/contracts/src/index";
 import { Icon, type IconName } from "./icons";
 import { nativeSqlstate, schemaObjects, signalReady, type Target } from "./native";
+import { OtherSchemas } from "./snapshot-schema-choices";
 import { NewConnection, type ExplorerProfiles } from "./profiles";
 
 type Cursor = { after: string | null; previous: (string | null)[] };
@@ -13,14 +14,18 @@ export function SideHeading({ name, children }: { name: string; children?: React
   return <div className="side-heading"><h1>{name}</h1>{children}</div>;
 }
 
-function Branch({ name, open, toggle, icon, children, connection, caption, count }: {
+function Branch({ name, open, toggle, icon, children, connection, caption, count, inspect }: {
   name: string; open: boolean; toggle: () => void; icon: IconName; children: ReactNode;
-  connection?: boolean; caption?: string; count?: number;
+  connection?: boolean; caption?: string; count?: number; inspect?: () => void;
 }) {
   const id = useId();
   return (
     <li className={connection ? "tree-connection" : "tree-branch"}>
-      <button className={`tree-line ${connection ? "connection-line" : ""}`} aria-expanded={open}
+      {inspect ? <div className="schema-tree-line">
+        <button className="tree-line schema-disclosure" aria-expanded={open} aria-controls={id} aria-label={open ? "Collapse schema" : "Expand schema"}
+          onClick={toggle} data-tree-node><Icon name="chevron" className="branch-arrow" /></button>
+        <button className="tree-line" onClick={inspect} data-tree-node><Icon name={icon} /><span className="tree-label" title={name}>{name}</span></button>
+      </div> : <button className={`tree-line ${connection ? "connection-line" : ""}`} aria-expanded={open}
         aria-controls={id} onClick={toggle} data-tree-node>
         <Icon name="chevron" className="branch-arrow" />
         {connection ? <span className="server-icon"><Icon name={icon} /></span> : <Icon name={icon} />}
@@ -28,7 +33,7 @@ function Branch({ name, open, toggle, icon, children, connection, caption, count
           : <span className="tree-label" title={name}>{name}</span>}
         {connection && <span className="connection-dot" aria-hidden="true" />}
         {count !== undefined && <span className="tree-count" title="Objects on this page">{count}</span>}
-      </button>
+      </button>}
       <ul className="branch-children" id={id} hidden={!open}>{children}</ul>
     </li>
   );
@@ -50,7 +55,7 @@ function navigateTree(event: KeyboardEvent<HTMLUListElement>) {
     case "ArrowRight":
       if (current.getAttribute("aria-expanded") === "false") current.click();
       else if (current.getAttribute("aria-expanded") === "true") {
-        dest = current.nextElementSibling?.querySelector<HTMLButtonElement>("[data-tree-node]");
+        dest = document.getElementById(current.getAttribute("aria-controls") || "")?.querySelector<HTMLButtonElement>("[data-tree-node]");
       }
       break;
     case "ArrowLeft":
@@ -67,8 +72,8 @@ const categoryLabels = new Map([
   ["BASE TABLE", "Tables"], ["VIEW", "Views"], ["FOREIGN", "Foreign tables"], ["LOCAL TEMPORARY", "Temporary tables"],
 ]);
 
-export function CatalogExplorer({ target, visible, selected, inspect, onRead, checkCurrent, profiles }: {
-  target: Target; visible: boolean; selected: string | null; inspect: (object: ObjectSummary) => void;
+export function CatalogExplorer({ target, visible, selected, inspect, inspectSchema, onRead, checkCurrent, profiles }: {
+  target: Target; visible: boolean; inspectSchema: (schema: string) => void; selected: string | null; inspect: (object: ObjectSummary) => void;
   onRead: (read: CatalogRead) => void; checkCurrent: () => void; profiles: ExplorerProfiles;
 }) {
   const [visited, setVisited] = useState(visible);
@@ -118,7 +123,7 @@ export function CatalogExplorer({ target, visible, selected, inspect, onRead, ch
     if (group) group.push(object);
     else groups.set(object.kind, [object]);
   }
-  const branchKeys = ["connection", "database", "schema", ...Array.from(groups.keys(), key => "kind-" + key)];
+  const branchKeys = ["connection", "database", "schemas", "schema", ...Array.from(groups.keys(), key => "kind-" + key)];
   function branch(key: string) {
     return {
       open: !collapsed.has(key),
@@ -147,7 +152,8 @@ export function CatalogExplorer({ target, visible, selected, inspect, onRead, ch
       <ul className="catalog-tree" aria-label="Database objects" onKeyDown={navigateTree}>
         <Branch name={target.connectionName} icon="database" connection caption={target.engine} {...branch("connection")}>
           <Branch name={target.database} icon="database" {...branch("database")}>
-            <Branch name={target.schema} icon="schema" {...branch("schema")}>
+            <Branch name="Schemas" icon="folder" {...branch("schemas")}>
+            <Branch name={target.schema} icon="schema" inspect={() => inspectSchema(target.schema)} {...branch("schema")}>
               {Array.from(groups, ([kind, objects]) =>
                 <Branch key={kind} name={categoryLabels.get(kind) ?? kind} count={objects.length} icon="folder" {...branch("kind-" + kind)}>
                   {objects.map(object => <li key={object.name}><button className="tree-item" data-tree-node
@@ -159,6 +165,8 @@ export function CatalogExplorer({ target, visible, selected, inspect, onRead, ch
                 {failure.sqlstate && <small className="error-code">SQLSTATE {failure.sqlstate}</small>}</span>{" "}
                 <button className="text-action" onClick={() => setCursor({ ...cursor })}>Try again</button></li>}
               {page && !groups.size && <li className="tree-note" role="status">{term ? "No matches on this page." : "No visible objects."}</li>}
+            </Branch>
+            <OtherSchemas target={target} select={inspectSchema} />
             </Branch>
           </Branch>
         </Branch>

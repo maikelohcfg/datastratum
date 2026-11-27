@@ -246,3 +246,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .query-library-switch { display: flex; gap: 5px; padding: 3px 10px; background: var(--paper); border-bottom: 1px solid var(--line); }
 .query-library-switch button { padding: 4px 9px; border-radius: 4px; color: var(--sub); font-size: 12px; }
 .query-library-switch button[aria-current] { background: var(--soft); color: var(--emphasis); font-weight: 600; }
+
+.schema-tree-line { display:flex; align-items:center; }
+.schema-tree-line .schema-disclosure { flex:0 0 17px; width:17px; padding-left:6px; padding-right:1px; }
+.schema-tree-line .tree-line + .tree-line { min-width:0; padding-left:3px; }

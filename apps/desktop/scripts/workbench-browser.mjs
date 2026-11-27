@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
+import { verifySchemaSnapshots } from "../tests/schema-snapshot-browser.mjs";
 import {verifyPostgresImport} from "../tests/postgres-import-browser.mjs";
 import { verifyTableData } from "./table-data-browser.mjs";
 import { verifyExports } from "./export-browser.mjs";
@@ -287,6 +288,7 @@ try {
   await verifyPrivateDrafts(browser, origin, watch);
   await verifyTableData(browser, origin, watch);
   await verifyPostgresImport(browser, origin, watch);
+  await verifySchemaSnapshots(browser, origin, watch);
   await verifyExports(browser, origin, watch);
   await verifyQueryBuilder(browser, origin, watch);
   assert.deepEqual(errors, []);
