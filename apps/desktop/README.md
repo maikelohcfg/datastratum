@@ -342,3 +342,9 @@ Check the database, table, mapped fields and row count, then choose **Append**. 
 Select the current schema in Explorer, or choose **Browse schemas** to find a different one. Choose **Capture snapshot…**, check the database and schema, then choose **Capture snapshot**. Select a captured table to inspect its **Columns**, **Keys** or **Indexes**. The capture includes native definitions such as a composite foreign key, a descending index or a column default.
 
 **Capture again…** saves a new observation. The inspector reports whether comparable captures have the same fingerprint. Use **Saved captures** to revisit the earlier definitions and select the shortened SHA-256 value to see the full fingerprint. **Limited visibility** means the capture covers only the definitions the database role could inspect. You can reopen **Saved schema snapshots** from Explorer while disconnected. [Verification](../../docs/verification/postgres-schema-snapshots.md)
+
+### Compare two saved PostgreSQL schemas
+
+Open **Saved schema snapshots** in Explorer, select a capture, then choose **Compare captures…**. The selected capture is the reference. Choose a target with the same exact schema name. The captures may come from different databases, connections or roles. The comparison also works offline.
+
+Use **Show** to filter the observations. Select a column, key or index to see its definition on each side. For a table that appears on one side, open its saved columns, keys and indexes. **Uncertain** means the available permissions or definitions leave the answer open. Use **Change captures…** to pick a different pair or **Swap reference and target** to reverse the comparison. [Verification and platform checks](../../docs/verification/postgres-schema-comparison.md)
