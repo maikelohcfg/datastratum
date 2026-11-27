@@ -1,6 +1,7 @@
 // Drive the mounted desktop and its attached AppKit picker using the fixture writer.
 #define SQLITE_FILE_UI_ENTRY sharedSqliteFileEntry
 #include "macos-sqlite-file-ui.m"
+#include "macos-workbench-option.h"
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
@@ -14,6 +15,7 @@ int main(int argc, const char *argv[]) {
                 step([action componentsJoinedByString:@" "]);
                 if ([op isEqualToString:@"press"]) press(enabledButton(value));
                 else if ([op isEqualToString:@"format"]) press(waitName(value, @"AXCheckBox", NO));
+                else if ([op isEqualToString:@"map"]) chooseWorkbenchOption(value, action[2]);
                 else if ([op isEqualToString:@"pick"]) {
                     require([value isEqualToString:value.lastPathComponent], @"Choose a fixture basename.");
                     raiseWorkbench();

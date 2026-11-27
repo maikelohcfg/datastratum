@@ -72,6 +72,28 @@ class ImportSurface(ui.Surface):
             print("GTK import:", op, *args, flush=True)
             if op in ("press", "format"):
                 self.action(args[0])
+            elif op == "map":
+                label, target = args
+                combo = self.wait(
+                    label,
+                    lambda n: (
+                        n.get_role_name() == "combo box"
+                        and n.get_name().startswith(label)
+                    ),
+                )
+                option = self.wait(
+                    target,
+                    lambda n: (
+                        n.get_role_name() == "menu item" and n.get_name() == target
+                    ),
+                    combo,
+                )
+                if option.get_index_in_parent() != 1 or not combo.grab_focus():
+                    raise RuntimeError(
+                        "Expected the fixture primary key after Skip field"
+                    )
+                self.keyboard.keys("Home")
+                self.keyboard.keys("Down")
             elif op == "pick":
                 self.pick(args[0])
             elif op in ("text", "contains"):

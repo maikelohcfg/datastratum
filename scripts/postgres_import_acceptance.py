@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -46,7 +47,7 @@ def sources(directory):
     ]:
         rows = [(str(i), *values) for i, values in zip(ids, VALUES, strict=True)]
         kind = "csv" if group == "duplicate" else group
-        name = group + "." + kind
+        name = ("duplicate-keys" if group == "duplicate" else "type_cases") + "." + kind
         path = directory / name
         if kind == "csv":
             with path.open("w", newline="", encoding="utf-8") as file:
@@ -56,7 +57,11 @@ def sources(directory):
                         ",".join([key, large, dec, '""' if note == "" else ""]) + "\r\n"
                     )
         elif kind == "json":
-            path.write_text(json.dumps([dict(zip(NAMES, row)) for row in rows]))
+            path.write_text(
+                json.dumps(
+                    [dict(zip(["incoming_id", *NAMES[1:]], row)) for row in rows]
+                )
+            )
         else:
             schema = pa.schema(
                 [
@@ -92,6 +97,7 @@ def recipe(groups):
                 ],
                 ["pick", name],
                 ["press", "Map columns"],
+                *([["map", "Target for incoming_id", "id"]] if kind == "json" else []),
                 ["text", "9007199254740993"],
                 ["text", "-0.000000000000000001"],
                 ["text", "SQL NULL"],
@@ -175,6 +181,36 @@ def verify(directory, db, groups, command, env, secret=None):
                 proc.wait(timeout=8)
     print(
         f"Completed {len(steps)} desktop actions, eight independent PostgreSQL checks.",
+        flush=True,
+    )
+
+
+def check_journal(file):
+    with sqlite3.connect(file.resolve().as_uri() + "?mode=ro", uri=True) as db:
+        body = [r[0] for r in db.execute("SELECT body FROM job ORDER BY seq")]
+    jobs = [json.loads(row)["job"] for row in body]
+    assert [j["phase"] for j in jobs] == [
+        "committed",
+        "committed",
+        "committed",
+        "rolled_back",
+    ]
+    assert [j["format"] for j in jobs] == ["csv", "json", "parquet", "csv"]
+    assert len({j["id"] for j in jobs}) == 4 and all(j["rows"] == 2 for j in jobs)
+    assert (
+        jobs[-1]["problem"]["sqlstate"] == "23505" and jobs[-1]["problem"]["row"] == 2
+    )
+    assert not any(
+        marker in row
+        for marker in (
+            "9007199254740993",
+            "-0.000000000000000001",
+            "12345678901234567890.123456789012345678",
+        )
+        for row in body
+    )
+    print(
+        "Four durable job receipts confirmed, including row 2 / SQLSTATE 23505.",
         flush=True,
     )
 
@@ -346,7 +382,12 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
             )
             verify(shared, db, groups, cmd, os.environ, writer)
         else:
-            binary = stack.enter_context(package_executable(package))
+            executable = (
+                package / "Contents/MacOS/datastratum-desktop"
+                if package.suffix == ".app"
+                else package
+            )
+            binary = stack.enter_context(package_executable(executable))
             driver = work / "mac-import"
             tls.run(
                 "xcrun",
@@ -378,6 +419,7 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
         assert hashes == {
             p.name: hashlib.sha256(p.read_bytes()).digest() for p in inputs.iterdir()
         }
+        check_journal(shared / "imports.sqlite" if linux else state / "imports.sqlite")
         if args.screenshot:
             shutil.copyfile(shared / "import.png", args.screenshot)
         if package.is_file():

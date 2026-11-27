@@ -13,4 +13,5 @@ runuser --preserve-environment -u smoketest -- bash -c '
   XDG_RUNTIME_DIR=$(mktemp -d)
   export DATASTRATUM_STATE_DIR XDG_RUNTIME_DIR
   xvfb-run -a dbus-run-session -- python3 /input/postgres-import-ui.py /usr/bin/datastratum-desktop
+  cp "$DATASTRATUM_STATE_DIR/imports.sqlite" /shared/imports.sqlite
 '
