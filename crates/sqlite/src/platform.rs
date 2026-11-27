@@ -30,6 +30,15 @@ mod native {
         }
     }
 
+    // One lstat observes the entry type and link count on the same inode.
+    // In particular, no file is opened or re-statted while SQLite unlinks its journal.
+    pub fn regular_single_link(path: &Path) -> io::Result<bool> {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.is_file() && metadata.nlink() == 0 {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(metadata.is_file() && metadata.nlink() == 1)
+    }
     pub fn at_path(path: &Path) -> io::Result<Info> {
         fs::metadata(path).map(info)
     }
@@ -88,13 +97,17 @@ mod native {
     use super::*;
     use std::fs::OpenOptions;
     use std::mem::MaybeUninit;
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    };
     use windows_sys::Win32::{
         Foundation::HANDLE,
         Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO,
-            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
-            GetFileInformationByHandle, GetFileInformationByHandleEx,
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandle,
+            GetFileInformationByHandleEx,
         },
     };
 
@@ -143,6 +156,38 @@ mod native {
             .share_mode(share)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
+    }
+    pub fn regular_single_link(path: &Path) -> io::Result<bool> {
+        // Open the reparse point itself and share deletion with SQLite. All
+        // remaining observations refer to this handle even if the name vanishes.
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(false);
+        }
+        let mut standard =
+            MaybeUninit::<windows_sys::Win32::Storage::FileSystem::FILE_STANDARD_INFO>::uninit();
+        // SAFETY: the kernel writes FILE_STANDARD_INFO to its exact-size buffer.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                windows_sys::Win32::Storage::FileSystem::FileStandardInfo,
+                standard.as_mut_ptr().cast(),
+                std::mem::size_of_val(&standard) as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let standard = unsafe { standard.assume_init() };
+        if standard.DeletePending || standard.NumberOfLinks == 0 {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(standard.NumberOfLinks == 1)
     }
     pub fn at_path(path: &Path) -> io::Result<Info> {
         at_file(&attributes(

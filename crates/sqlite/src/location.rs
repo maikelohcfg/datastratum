@@ -1,7 +1,7 @@
 use crate::platform::{self, Id};
 use crate::{Error, Failure, Intent};
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 pub(crate) struct Location {
@@ -25,18 +25,44 @@ fn resolved_state(path: &Path) -> Result<PathBuf, Error> {
     }
 }
 
+// Journals and private session entries can disappear between enumeration and
+// inspection. Only absence is optional; other filesystem failures propagate.
+fn if_present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        #[cfg(windows)]
+        Err(e)
+            if e.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_DELETE_PENDING as i32) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 // A link outside the protected tree can still identify a private database,
 // journal, or other state. Only multiply-linked files need a tree walk.
 fn private_id(root: &Path, id: Id) -> Result<bool, Error> {
     let mut dirs = vec![root.to_owned()];
     while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let ty = entry.file_type()?;
+        let Some(entries) = if_present(fs::read_dir(dir))? else {
+            continue;
+        };
+        for entry in entries {
+            let Some(entry) = if_present(entry)? else {
+                continue;
+            };
+            let Some(ty) = if_present(entry.file_type())? else {
+                continue;
+            };
             if ty.is_dir() {
                 dirs.push(entry.path());
             }
-            if ty.is_file() && platform::at_path(&entry.path())?.id == id {
+            if ty.is_file()
+                && if_present(platform::at_path(&entry.path()))?.is_some_and(|file| file.id == id)
+            {
                 return Ok(true);
             }
         }
@@ -55,9 +81,14 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 // Private stores live at the root of the state directory. If one of those
 // entries is a symlink, its resolved database and SQLite sidecars are private too.
 fn private_target(state: &Path, path: &Path) -> Result<bool, Error> {
-    for entry in fs::read_dir(state)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_symlink() {
+    let Some(entries) = if_present(fs::read_dir(state))? else {
+        return Ok(false);
+    };
+    for entry in entries {
+        let Some(entry) = if_present(entry)? else {
+            continue;
+        };
+        if !if_present(entry.file_type())?.is_some_and(|ty| ty.is_symlink()) {
             continue;
         }
         let target = match fs::canonicalize(entry.path()) {
@@ -182,24 +213,17 @@ impl Location {
         for suffix in SIDECARS {
             let name = with_suffix(&self.target, suffix);
             let sidecar = name.as_path();
-            match fs::symlink_metadata(sidecar) {
-                Ok(m) => {
-                    if m.file_type().is_symlink() {
-                        if let Ok(destination) = fs::canonicalize(sidecar) {
-                            protect(&destination, &state)?;
-                        }
-                        return Err(Failure::Protected.into());
-                    }
-                    protect(sidecar, &state)?;
-                    if intent == Intent::Create {
-                        return Err(Failure::Occupied.into());
-                    }
-                    if !m.is_file() || platform::at_path(sidecar)?.links > 1 {
-                        return Err(Failure::Protected.into());
-                    }
-                }
-                Err(e) if e.kind() == ErrorKind::NotFound => (),
-                Err(e) => return Err(e.into()),
+            let Some(regular_single_link) = if_present(platform::regular_single_link(sidecar))?
+            else {
+                continue;
+            };
+            // The main file's parent was already checked. A sidecar can still
+            // be the target of a symlink from private storage or a linked file.
+            if !regular_single_link || private_target(&state, sidecar)? {
+                return Err(Failure::Protected.into());
+            }
+            if intent == Intent::Create {
+                return Err(Failure::Occupied.into());
             }
         }
         Ok(())

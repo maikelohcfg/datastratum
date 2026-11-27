@@ -359,3 +359,51 @@ fn unusable_utf16_destination_is_rejected_before_creation() {
     );
     assert!(!dest.exists());
 }
+
+#[test]
+fn ordinary_writer_journals_can_disappear_during_session_status() {
+    use std::sync::Barrier;
+    let f = Fixture::new();
+    fs::create_dir(f.path("state")).unwrap();
+    f.populate("churn.db");
+    f.populate("state/private.db");
+    let session = f
+        .select("churn.db", Intent::Open)
+        .unwrap()
+        .open(Access::ReadOnly)
+        .unwrap();
+    let public = Connection::open(f.path("churn.db")).unwrap();
+    let private = Connection::open(f.path("state/private.db")).unwrap();
+    for db in [&public, &private] {
+        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF")
+            .unwrap();
+    }
+    let start = Barrier::new(2);
+    std::thread::scope(|threads| {
+        let ready = &start;
+        let writer = threads.spawn(move || {
+            ready.wait();
+            for i in 0..400 {
+                for db in [&public, &private] {
+                    db.execute("UPDATE sample SET value = ?1", [i]).unwrap();
+                }
+            }
+        });
+        start.wait();
+        loop {
+            session.status().unwrap();
+            if writer.is_finished() {
+                break;
+            }
+        }
+        writer.join().unwrap();
+    });
+    session.status().unwrap();
+    assert_eq!(
+        session
+            .db
+            .query_row("SELECT value FROM sample", [], |r| r.get::<_, i32>(0))
+            .unwrap(),
+        399
+    );
+}
