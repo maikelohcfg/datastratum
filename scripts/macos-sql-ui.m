@@ -235,28 +235,36 @@ static void fill(id editor, NSString *source) {
         NSString *next = lines[index];
         if (index) {
             key(36, 0);
-            // Read the actual prefix inserted by Monaco. Its textarea may expose
-            // a window on the document, so use its own range and text together.
-            AXUIElementRef e = (__bridge AXUIElementRef)editor;
-            NSString *visible = string(attribute(e, kAXValueAttribute));
-            id axRange = attribute(e, kAXSelectedTextRangeAttribute);
-            CFRange caret;
-            if (axRange && AXValueGetValue((__bridge AXValueRef)axRange, kAXValueCFRangeType, &caret) &&
-                !caret.length && caret.location >= 0 && (NSUInteger)caret.location <= visible.length) {
-                NSString *before = [visible substringToIndex:(NSUInteger)caret.location];
-                NSString *prefix = [before componentsSeparatedByString:@"\n"].lastObject;
-                if (prefix.length && ![prefix stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length) {
-                    if ([next hasPrefix:prefix]) next = [next substringFromIndex:prefix.length];
-                    else for (NSUInteger i = 0; i < prefix.length; i++) key(123, kCGEventFlagMaskShift);
-                }
+            // Monaco can insert indentation on Return before WebKit publishes
+            // its updated text range. Select the generated prefix with the
+            // editor's own beginning-of-line command, then replace it exactly.
+            key(123, kCGEventFlagMaskCommand | kCGEventFlagMaskShift);
+            if (next.length == 0) {
+                AXUIElementRef e = (__bridge AXUIElementRef)editor;
+                if (string(attribute(e, kAXSelectedTextAttribute)).length) key(51, 0);
             }
         }
         insertLine(next);
     }
     NSString *readback = selectedSource(editor);
-    require([readback isEqualToString:source],
-            [NSString stringWithFormat:@"Native editor text readback differed (expected %lu UTF-16 units, read %lu).",
-             (unsigned long)source.length, (unsigned long)readback.length]);
+    // The selected-text notification may lag behind recent keyboard input.
+    // Re-select in the same control so a late native edit is covered too.
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (![readback isEqualToString:source] && deadline.timeIntervalSinceNow > 0) {
+        nap(.12);
+        readback = selectedSource(editor);
+    }
+    if (![readback isEqualToString:source]) {
+        NSUInteger common = 0;
+        while (common < MIN(source.length, readback.length) &&
+               [source characterAtIndex:common] == [readback characterAtIndex:common]) common++;
+        NSUInteger start = common > 12 ? common - 12 : 0;
+        NSString *expected = [source substringWithRange:NSMakeRange(start, MIN(32,source.length-start))];
+        NSString *observed = [readback substringWithRange:NSMakeRange(start, MIN(32,readback.length-start))];
+        require(NO, [NSString stringWithFormat:@"Native fixture editor differs at UTF-16 offset %lu (length %lu expected, %lu observed). Expected %@, observed %@.",
+            (unsigned long)common, (unsigned long)source.length, (unsigned long)readback.length,
+            @[expected], @[observed]]);
+    }
     key(126, kCGEventFlagMaskCommand); // Beginning of document, clear selection.
 }
 

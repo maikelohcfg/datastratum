@@ -46,11 +46,20 @@ static void localSqlAction(NSArray *action, NSString *root) {
         mongoControl(@"Run statement");
         focus(mysqlTextArea(action[1])); key(36,kCGEventFlagMaskCommand);
     } else if ([op isEqualToString:@"count"]) {
-        id list = waitName(@"Statement results",nil,NO);
-        NSArray *items = within(@[list], ^BOOL(AXUIElementRef element) {
-            return [@[@"AXRadioButton",@"AXTabButton"] containsObject:role(element)] && named(element,@"Statement ",YES);
-        },NO);
-        require(items.count == [action[1] unsignedIntegerValue], @"Submitted statement count differs from selected scope.");
+        NSUInteger expected = [action[1] unsignedIntegerValue];
+        await([NSString stringWithFormat:@"%lu completed statement receipts", (unsigned long)expected], ^id {
+            id list = lookup(@"Statement results",nil,NO);
+            if (!list) return nil;
+            NSArray *items = within(@[list], ^BOOL(AXUIElementRef element) {
+                return [@[@"AXRadioButton",@"AXTabButton"] containsObject:role(element)] && named(element,@"Statement ",YES);
+            },NO);
+            if (items.count != expected) return nil;
+            for (NSUInteger index=0; index<expected; index++) {
+                NSString *name = [NSString stringWithFormat:@"Statement %lu · Completed", (unsigned long)index+1];
+                if (!named((__bridge AXUIElementRef)items[index],name,NO)) return nil;
+            }
+            return @YES;
+        });
     } else if ([op isEqualToString:@"text"] || [op isEqualToString:@"named"]) {
         waitName(action[1],nil,NO);
     } else if ([op isEqualToString:@"press"] || [op isEqualToString:@"tab"]) {
