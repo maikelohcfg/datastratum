@@ -222,7 +222,56 @@ pub(crate) struct Pinned {
     initial_size: u64,
     initial_modified: std::time::SystemTime,
 }
+
+/// A user-selected local file, held independently of later path resolution.
+pub struct ReadOnlyFile(Pinned);
+
+impl ReadOnlyFile {
+    pub fn capture(path: &Path, private_state: &Path) -> Result<Self> {
+        Ok(Self(Pinned::capture(path, private_state)?))
+    }
+
+    pub fn identity(&self) -> (u64, u128) {
+        self.0.identity
+    }
+
+    pub fn read_bounded(&self, limit: usize) -> Result<Vec<u8>> {
+        self.0.verify_contents_identity()?;
+        let len = usize::try_from(self.0.initial_size).map_err(|_| Kind::Limit)?;
+        if len > limit {
+            return Err(Kind::Limit.into());
+        }
+        let mut bytes = vec![0; len];
+        read_at(&self.0.pin, &mut bytes, 0)?;
+        self.0.verify_contents_identity()?;
+        Ok(bytes)
+    }
+}
+
 impl Pinned {
+    fn verify_contents_identity(&self) -> Result<()> {
+        self.verify()?;
+        self.same_contents()
+    }
+
+    pub fn matches_bytes(&self, expected: &[u8]) -> Result<bool> {
+        self.verify_contents_identity()?;
+        if self.initial_size != expected.len() as u64 {
+            return Ok(false);
+        }
+        let mut buf = [0; 16 * 1024];
+        let mut offset = 0;
+        for chunk in expected.chunks(buf.len()) {
+            let target = &mut buf[..chunk.len()];
+            read_at(&self.pin, target, offset)?;
+            if target != chunk {
+                return Ok(false);
+            }
+            offset += chunk.len() as u64;
+        }
+        self.verify_contents_identity()?;
+        Ok(true)
+    }
     pub fn capture(path: &Path, state: &Path) -> Result<Self> {
         if !path.is_absolute() || !state.is_absolute() || path.to_str().is_none() {
             return Err(Kind::Invalid.into());

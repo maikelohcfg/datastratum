@@ -520,3 +520,25 @@ export type ExportDestination = { token: string, displayPath: string, };
 export type ExportPhase = "queued" | "streaming" | "cancelling" | "publishing" | "published" | "cancelled" | "failed" | "interrupted" | "partial_identified" | "cleaned" | "publication_unconfirmed";
 
 export type ExportJob = { id: string, format: ExportFormat, phase: ExportPhase, connectionId: string, connectionRevision: number, database: string, schema: string, table: string, role: string, sourceTabId: string, sessionId: string | null, scope: string, destination: string, rows: string, bytes: string | null, startedAtMs: number, elapsedMs: number, message: string | null, };
+
+export type ImportSourceField = { name: string, nativeType: string, };
+
+export type ImportTargetColumn = { number: number, name: string, nativeType: string, nullable: boolean, hasDefault: boolean, primary: boolean, canMap: boolean, };
+
+export type ImportSelection = { token: string, fileName: string, format: ExportFormat, rows: number, fields: Array<ImportSourceField>, targets: Array<ImportTargetColumn>, mapping: Array<number | null>, };
+
+export type ImportProblem = { row: number | null, field: string | null, message: string, sqlstate: string | null, };
+
+export type ImportReview = { reviewId: string | null, rows: number, columns: Array<Column>, preview: Array<Array<Value>>, keyPreview: Array<string>, problem: ImportProblem | null, };
+
+export type ImportPhase = "queued" | "inserting" | "cancelling" | "committing" | "committed" | "cancelled" | "rolled_back" | "rejected" | "commit_unknown" | "verification_pending" | "verified_match" | "verified_absent" | "verified_mixed";
+
+export type ImportObserved = "matched" | "absent" | "different";
+
+export type ImportObservation = { key: string, outcome: ImportObserved, };
+
+export type ImportJob = { id: string, format: ExportFormat, fileName: string, schema: string, table: string, connectionId: string, connectionRevision: number, rows: number, sent: number, phase: ImportPhase, problem: ImportProblem | null, requiresSource: boolean, matched: number, absent: number, different: number,
+/**
+ * Key labels are available only during a live verification.
+ */
+observations: Array<ImportObservation>, };

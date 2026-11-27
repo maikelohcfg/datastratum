@@ -8,6 +8,7 @@ const UNAVAILABLE: &str = "The system file dialog could not be opened.";
 
 enum Purpose {
     Export(String, ExportFormat),
+    Import(ExportFormat),
     Certificate,
     Duckdb(DuckdbSourceKind),
     Sqlite(SqliteFileIntent),
@@ -46,6 +47,10 @@ pub async fn choose(window: tauri::WebviewWindow, name: String, format: ExportFo
     choose_for(window, Purpose::Export(name, format)).await
 }
 
+pub async fn choose_import(window: tauri::WebviewWindow, format: ExportFormat) -> Choice {
+    choose_for(window, Purpose::Import(format)).await
+}
+
 pub async fn choose_sqlite(window: tauri::WebviewWindow, intent: SqliteFileIntent) -> Choice {
     choose_for(window, Purpose::Sqlite(intent)).await
 }
@@ -72,6 +77,12 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     use std::ffi::{CStr, CString, c_char, c_void};
     use std::os::unix::ffi::OsStrExt;
     unsafe extern "C" {
+        fn ds_import_file(
+            owner: *mut c_void,
+            extension: *const c_char,
+            ctx: *mut c_void,
+            callback: unsafe extern "C" fn(*mut c_void, *const c_char),
+        ) -> bool;
         fn ds_duckdb_file(
             owner: *mut c_void,
             parquet: bool,
@@ -112,6 +123,10 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     };
     let ctx = Box::into_raw(Box::new(reply)).cast();
     let opened = match purpose {
+        Purpose::Import(format) => {
+            let extension = CString::new(format.extension()).expect("Static format extension");
+            unsafe { ds_import_file(owner, extension.as_ptr(), ctx, finish) }
+        }
         Purpose::Duckdb(kind) => unsafe {
             ds_duckdb_file(owner, kind == DuckdbSourceKind::Parquet, ctx, finish)
         },
@@ -141,6 +156,7 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         return;
     };
     let (title, action, accept) = match &purpose {
+        Purpose::Import(_) => ("Choose import file", FileChooserAction::Open, "Open"),
         Purpose::Duckdb(DuckdbSourceKind::Database) => {
             ("Choose DuckDB database", FileChooserAction::Open, "Open")
         }
@@ -166,6 +182,13 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         Some("Cancel"),
     );
     dialog.set_local_only(true);
+    if let Purpose::Import(format) = &purpose {
+        let filter = FileFilter::new();
+        filter.set_name(Some(&format.extension().to_uppercase()));
+        filter.add_pattern(&format!("*.{}", format.extension()));
+        filter.add_pattern(&format!("*.{}", format.extension().to_uppercase()));
+        dialog.add_filter(filter);
+    }
     if matches!(purpose, Purpose::Sqlite(SqliteFileIntent::Create)) {
         dialog.set_current_name("database.sqlite3");
     }
@@ -199,9 +222,23 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     };
     let opening = matches!(
         purpose,
-        Purpose::Certificate | Purpose::Duckdb(_) | Purpose::Sqlite(SqliteFileIntent::Open)
+        Purpose::Certificate
+            | Purpose::Import(_)
+            | Purpose::Duckdb(_)
+            | Purpose::Sqlite(SqliteFileIntent::Open)
     );
     let (name, ext, filter, title, flags) = match purpose {
+        Purpose::Import(format) => (
+            String::new(),
+            format.extension(),
+            format!(
+                "{}\0*.{}\0All files\0*.*\0\0",
+                format.extension().to_uppercase(),
+                format.extension()
+            ),
+            "Choose import file",
+            OFN_FILEMUSTEXIST,
+        ),
         Purpose::Duckdb(kind) => (
             String::new(),
             "",

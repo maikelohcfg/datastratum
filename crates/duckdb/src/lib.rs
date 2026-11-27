@@ -11,6 +11,7 @@ pub use datastratum_core::{Column, DuckdbSourceKind as SourceKind, Value};
 use engine::Engine;
 use error::Result;
 pub use error::{Error, Kind};
+pub use source::ReadOnlyFile;
 use source::{EnginePath, Pinned};
 use std::{path::Path, sync::Arc};
 
@@ -31,6 +32,9 @@ impl Selection {
     }
     pub fn kind(&self) -> SourceKind {
         self.kind
+    }
+    pub fn matches_bytes(&self, expected: &[u8]) -> Result<bool> {
+        self.file.matches_bytes(expected)
     }
     pub fn open(&self) -> Result<Session> {
         let native_path = self.file.engine_path(self.kind)?;

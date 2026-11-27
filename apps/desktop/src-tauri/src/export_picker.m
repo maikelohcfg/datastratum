@@ -3,7 +3,7 @@
 #include <sys/stat.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-static bool ds_open_file(void *owner, NSString *title, NSString *message, void *ctx,
+static bool ds_open_file(void *owner, NSString *title, NSString *message, NSString *extension, void *ctx,
                          void (*finish)(void *, const char *)) {
     NSWindow *parent = (__bridge NSWindow *)owner;
     if (!parent || parent.attachedSheet) return false;
@@ -14,6 +14,17 @@ static bool ds_open_file(void *owner, NSString *title, NSString *message, void *
     panel.canChooseFiles = YES;
     panel.canChooseDirectories = NO;
     panel.allowsMultipleSelection = NO;
+    if (extension) {
+        if (@available(macOS 11.0, *)) {
+            UTType *type = [UTType typeWithFilenameExtension:extension];
+            if (type) panel.allowedContentTypes = @[type];
+        } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            panel.allowedFileTypes = @[extension];
+#pragma clang diagnostic pop
+        }
+    }
     [panel beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
         finish(ctx, response == NSModalResponseOK ? panel.URL.fileSystemRepresentation : NULL);
     }];
@@ -22,13 +33,20 @@ static bool ds_open_file(void *owner, NSString *title, NSString *message, void *
 
 bool ds_profile_certificate(void *owner, void *ctx, void (*finish)(void *, const char *)) {
     return ds_open_file(owner, @"Choose CA certificate",
-                        @"Choose the PEM certificate authority for this MongoDB connection.", ctx, finish);
+                        @"Choose the PEM certificate authority for this MongoDB connection.", nil, ctx, finish);
+}
+
+bool ds_import_file(void *owner, const char *extension, void *ctx, void (*finish)(void *, const char *)) {
+    NSString *suffix = [NSString stringWithUTF8String:extension];
+    if (!suffix) return false;
+    return ds_open_file(owner, @"Choose import file", @"Select the file to preview and map to this table.",
+                        suffix, ctx, finish);
 }
 
 bool ds_duckdb_file(void *owner, bool parquet, void *ctx, void (*finish)(void *, const char *)) {
     return ds_open_file(owner, parquet ? @"Choose Parquet file" : @"Choose DuckDB database",
                         parquet ? @"Choose one file for the temporary workspace." : @"Choose an existing database to open read-only.",
-                        ctx, finish);
+                        nil, ctx, finish);
 }
 
 bool ds_export_save(void *owner, const char *name, const char *extension, void *ctx,
