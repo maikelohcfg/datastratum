@@ -164,6 +164,16 @@ impl MetadataSession {
         })
     }
 
+    pub async fn snapshot_origin(
+        &mut self,
+    ) -> Result<datastratum_postgres::snapshot::CatalogOrigin, Error> {
+        self.inspect(Actor::Desktop, async |native| {
+            datastratum_postgres::snapshot::catalog_origin(native).await
+        })
+        .await
+        .map(|(_, origin)| origin)
+    }
+
     pub async fn snapshot_schemas(
         &mut self,
         after: Option<&str>,

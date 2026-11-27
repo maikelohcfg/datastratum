@@ -75,6 +75,43 @@ impl Drop for Dedicated<'_> {
     }
 }
 
+pub struct CatalogOrigin {
+    pub database_oid: u32,
+    pub role: String,
+    pub server: String,
+}
+
+/// Read provenance on the original Explorer session only when a capture is requested.
+pub async fn catalog_origin(session: &mut Session) -> Result<CatalogOrigin, Error> {
+    let sql = "SELECT current_user::pg_catalog.text,
+        CASE WHEN pg_catalog.inet_server_addr() IS NULL THEN 'local socket' ELSE pg_catalog.format('[%s]:%s', pg_catalog.host(pg_catalog.inet_server_addr()), pg_catalog.inet_server_port()) END,
+        d.oid::pg_catalog.int8 FROM pg_catalog.pg_database d
+        WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()";
+    let mut origin = None;
+    session
+        .operation()?
+        .run(sql, &[], crate::PageLimits::default(), |event| {
+            if let crate::Event::Page(page) = event
+                && let [row] = page.rows.as_slice()
+                && let [
+                    datastratum_core::Value::Text(role),
+                    datastratum_core::Value::Text(server),
+                    datastratum_core::Value::Int64(oid),
+                ] = row.as_slice()
+                && let Ok(database_oid) = oid.parse()
+            {
+                origin = Some(CatalogOrigin {
+                    database_oid,
+                    role: role.clone(),
+                    server: server.clone(),
+                });
+            }
+            std::future::ready(Ok(()))
+        })
+        .await?;
+    origin.ok_or(Error::InvalidValue("snapshot origin".into()))
+}
+
 /// Read one keyset page directly from the Explorer catalog session, including
 /// visible empty schemas. The last of 41 names is the lookahead for a 40-row page.
 pub async fn schemas(session: &mut Session, after: Option<&str>) -> Result<Vec<String>, Error> {

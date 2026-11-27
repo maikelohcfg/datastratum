@@ -65,6 +65,7 @@ def set_up(db):
         ddl
         + f"""
       ALTER ROLE ds_shell_reader LOGIN PASSWORD '{password}';
+      REVOKE SELECT ON pg_catalog.pg_database FROM PUBLIC;
       ALTER ROLE ds_shell_reader SET search_path = public;
       ALTER ROLE ds_shell_reader SET default_transaction_read_only = on;
       INSERT INTO dispatch.orders(id) VALUES ({MARKER});
@@ -99,6 +100,9 @@ def steps():
         ["press", "Browse schemas"],
         ["press", "dispatch"],
         *capture(True),
+        ["contains", "Schema access denied"],
+        ["checkpoint", "origin_denied"],
+        *capture(True),
         ["contains", hash_button("baseline")],
         ["press", '"Order Lines"'],
         ["contains", "numeric(18,2)"],
@@ -114,11 +118,11 @@ def steps():
         ["contains", EXPECTED["baseline"]],
         ["checkpoint", "baseline"],
         *capture(),
-        ["contains", "Same captured metadata as snapshot 01"],
+        ["contains", "Same captured metadata as snapshot"],
         ["checkpoint", "repeat"],
         *capture(),
         ["contains", hash_button("changed")],
-        ["contains", "Metadata changed since snapshot 02"],
+        ["contains", "Metadata changed since snapshot"],
         ["select", "Saved captures", "Snapshot 01"],
         ["contains", hash_button("baseline")],
         ["select", "Saved captures", "Snapshot 03"],
@@ -172,7 +176,16 @@ def verify_walk(root, db, command, env, password=None):
                 )
                 observed.append(record)
                 print(stage, "PostgreSQL independently observed", digest, flush=True)
-            if stage == "repeat":
+            if stage == "origin_denied":
+                assert (
+                    sql(
+                        db,
+                        "SELECT has_table_privilege('ds_shell_reader','pg_catalog.pg_database','SELECT')",
+                    )
+                    == "f"
+                )
+                sql(db, "GRANT SELECT ON pg_catalog.pg_database TO ds_shell_reader;")
+            elif stage == "repeat":
                 sql(
                     db,
                     'ALTER TABLE dispatch."Order Lines" ALTER COLUMN quantity SET DEFAULT 2;',
@@ -196,7 +209,7 @@ def verify_walk(root, db, command, env, password=None):
                 proc.terminate()
                 proc.wait(timeout=10)
     print(
-        f"Completed {len(recipe)} desktop actions, four observed captures, denied capture and process restart.",
+        f"Completed {len(recipe)} desktop actions, four observed captures, two denied captures and process restart.",
         flush=True,
     )
     return observed
@@ -207,6 +220,7 @@ def check_storage(path, expected):
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         captures = db.execute("SELECT id,receipt FROM captures ORDER BY seq").fetchall()
         assert len(captures) == len(expected)
+        prior = {}
         for (capture, raw), native in zip(captures, expected, strict=True):
             receipt = json.loads(raw)
             assert (
@@ -216,6 +230,15 @@ def check_storage(path, expected):
             assert receipt["schema"] == "dispatch" and receipt[
                 "fingerprint"
             ] == fixture.digest(native)
+            previous = prior.get(receipt["coverage"])
+            assert receipt["sequence"] == (previous["sequence"] + 1 if previous else 1)
+            assert receipt["previousSequence"] == (
+                previous["sequence"] if previous else None
+            )
+            assert receipt["previousFingerprint"] == (
+                previous["fingerprint"] if previous else None
+            )
+            prior[receipt["coverage"]] = receipt
             tables = db.execute(
                 "SELECT name FROM snapshot_tables WHERE capture=? ORDER BY ordinal",
                 (capture,),

@@ -78,7 +78,6 @@ enum State {
 struct Connected {
     target: WorkbenchTarget,
     metadata: MetadataSession,
-    snapshot_origin: snapshots::CatalogOrigin,
     smoke_objects: Vec<String>,
     _tunnel: Option<Tunnel>,
     editors: EditorRegistry,
@@ -412,8 +411,7 @@ impl Connected {
 
     async fn adopt(live: LiveDatabase, origin: Origin, directory: PathBuf) -> Result<Self, String> {
         let mut native = live.session;
-        let (database, schema, server_version, snapshot_origin) =
-            server_identity(&mut native).await?;
+        let (database, schema, server_version) = server_identity(&mut native).await?;
         let transaction = match native.transaction_status() {
             TransactionStatus::Idle => "Idle",
             TransactionStatus::Active => "Active",
@@ -461,7 +459,6 @@ impl Connected {
         Ok(Self {
             target,
             metadata,
-            snapshot_origin,
             smoke_objects: Vec::new(),
             _tunnel: live.tunnel,
             editors: EditorRegistry::new(
@@ -475,14 +472,10 @@ impl Connected {
     }
 }
 
-async fn server_identity(
-    native: &mut Session,
-) -> Result<(String, String, String, snapshots::CatalogOrigin), String> {
+async fn server_identity(native: &mut Session) -> Result<(String, String, String), String> {
     let mut identity = None;
-    let sql = "SELECT pg_catalog.current_database()::pg_catalog.text, coalesce(pg_catalog.current_schema()::pg_catalog.text, ''),
-        pg_catalog.split_part(pg_catalog.current_setting('server_version'), ' ', 1), current_user::pg_catalog.text,
-        CASE WHEN pg_catalog.inet_server_addr() IS NULL THEN 'local socket' ELSE pg_catalog.format('[%s]:%s', pg_catalog.host(pg_catalog.inet_server_addr()), pg_catalog.inet_server_port()) END,
-        (SELECT oid::pg_catalog.int8 FROM pg_catalog.pg_database WHERE datname OPERATOR(pg_catalog.=) pg_catalog.current_database())";
+    let sql = "SELECT pg_catalog.current_database()::pg_catalog.text, coalesce(pg_catalog.current_schema()::pg_catalog.text, ''), \
+               pg_catalog.split_part(pg_catalog.current_setting('server_version'), ' ', 1)";
     native
         .operation()
         .map_err(|e| e.to_string())?
@@ -493,22 +486,9 @@ async fn server_identity(
                     Value::Text(database),
                     Value::Text(schema),
                     Value::Text(version),
-                    Value::Text(role),
-                    Value::Text(server),
-                    Value::Int64(oid),
                 ] = row.as_slice()
-                && let Ok(database_oid) = oid.parse()
             {
-                identity = Some((
-                    database.clone(),
-                    schema.clone(),
-                    version.clone(),
-                    snapshots::CatalogOrigin {
-                        role: role.clone(),
-                        server: server.clone(),
-                        database_oid,
-                    },
-                ));
+                identity = Some((database.clone(), schema.clone(), version.clone()));
             }
             ready(Ok(()))
         })

@@ -70,16 +70,9 @@ fn identifier(s: &str) -> Result<()> {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct CatalogOrigin {
-    pub(super) database_oid: u32,
-    pub(super) role: String,
-    pub(super) server: String,
-}
-
 struct Source {
     target: WorkbenchTarget,
-    origin: CatalogOrigin,
+    origin: snapshot::CatalogOrigin,
     connector: EditorSource,
     catalog: Arc<Mutex<State>>,
     activity: Activity,
@@ -92,7 +85,7 @@ impl Source {
             .check_saved_source(&mut state)
             .await
             .map_err(|_| stale())?;
-        let State::Connected(c) = &*state else {
+        let State::Connected(c) = &mut *state else {
             return Err(stale());
         };
         if c.metadata.session_id() != session
@@ -105,7 +98,7 @@ impl Source {
                 schema: schema.to_owned(),
                 ..c.target.clone()
             },
-            origin: c.snapshot_origin.clone(),
+            origin: c.metadata.snapshot_origin().await.map_err(metadata_error)?,
             connector: c.editors.source.clone(),
             catalog: workbench.state.clone(),
             activity: c.editors.activity.clone(),
@@ -548,11 +541,15 @@ pub(crate) async fn snapshot_schemas(
     {
         return Err(stale());
     }
-    result.map_err(|e| match e {
+    result.map_err(metadata_error)
+}
+
+fn metadata_error(error: datastratum_application::Error) -> Error {
+    match error {
         datastratum_application::Error::Database(d)
         | datastratum_application::Error::DatabaseAndAudit(d) => {
             driver_error(SnapshotError::Database(d))
         }
         _ => storage(),
-    })
+    }
 }
