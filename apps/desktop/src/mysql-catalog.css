@@ -1,0 +1,130 @@
+.mysql-shell { --side-width:222px; }
+.mysql-shell .mc-tree { margin:0 8px 12px 24px; }
+.mysql-shell .mysql-space { flex:1; min-height:0; display:flex; flex-direction:column; }
+.mysql-shell .mysql-receipt-foot code { margin-left:0; }
+.mysql-shell .mysql-receipt-foot .mc-button { margin-left:auto; }
+.mc-revision { margin-left:auto; font:11px var(--mono); }
+.mc-button,.mc-page { display:inline-flex; align-items:center; justify-content:center; gap:6px; flex:none; min-height:30px; padding:4px 10px; border:1px solid #abb9cf; border-radius:5px; background:var(--paper); font:500 12px var(--sans); }
+.mc-button .icon { width:14px; height:14px; }
+.mc-button:enabled:hover,.mc-page:enabled:hover { background:var(--soft); }
+.mc-button.primary { background:var(--action); border-color:var(--action); color:white; }
+.mc-button.primary:enabled:hover { background:#173b96; }
+.mc-button:disabled,.mc-page:disabled { color:#78869a; background:#f4f6f9; border-color:#dce3ed; }
+#mysql-catalog { flex:1; min-height:0; display:flex; flex-direction:column; }
+.mysql-shell .mc-target { min-height:43px; padding:6px 19px; justify-content:space-between; gap:10px; background:#fbfcfe; }
+.mc-target > div,.mc-header,.mc-header > div,.mc-list-head,.mc-detail-title,.mc-columns > header,.mc-paging,.mc-paging > div { display:flex; align-items:center; }
+.mc-target > div { min-width:0; flex-wrap:wrap; gap:3px 8px; }
+.mc-target strong,.mc-target code,.mc-reported { overflow-wrap:anywhere; }
+.mc-target code,.mc-reported { font-size:11.5px; color:var(--sub); }
+.mc-target code,.mc-object-text bdi,.mc-field,.mc-type,.mc-facts dd { font-family:var(--mono); }
+.mc-reported { text-align:right; }
+.mc-header { flex:none; justify-content:space-between; gap:10px; padding:21px 23px; border-bottom:1px solid var(--line); }
+.mc-header > div { gap:12px; min-width:0; }
+.mc-header h1 { font-size:23px; letter-spacing:-.7px; line-height:1.2; }
+.mc-header p { margin-top:3px; font-size:12px; color:var(--muted); }
+.mc-body { flex:1; min-height:0; display:grid; grid-template-columns:minmax(215px,25%) minmax(0,1fr); }
+.mc-objects { min-height:0; min-width:0; display:flex; flex-direction:column; background:#f8fafd; border-right:1px solid var(--line); }
+.mc-list-head { flex:none; min-height:57px; padding:0 16px; gap:8px; }
+.mc-list-head h2,.mc-columns > header h3 { margin:0; font-size:15px; letter-spacing:-.2px; }
+.mc-tally { min-width:21px; text-align:center; padding:1px 5px; border:1px solid var(--line); border-radius:5px; color:var(--sub); font:600 11px/1.5 var(--mono); }
+.mc-object-content { flex:1; min-height:0; overflow:auto; padding:0 8px 10px; }
+.mc-object-row { display:flex; align-items:center; width:100%; gap:9px; padding:9px 8px; margin:1px 0 3px; text-align:left; border:1px solid transparent; border-radius:5px; }
+.mc-object-row:hover { background:var(--soft); }
+.mc-object-row[aria-current=true] { border-color:#b9cbed; background:var(--tint); box-shadow:inset 3px 0 var(--rule); }
+.mc-object-mark { flex:none; width:26px; height:29px; display:grid; place-items:center; color:var(--muted); }
+.mc-object-row[aria-current=true] .mc-object-mark { color:var(--action); }
+.mc-object-text { min-width:0; }
+.mc-object-text bdi { display:block; font-size:11.75px; font-weight:600; overflow-wrap:anywhere; }
+.mc-object-text small { display:block; margin-top:3px; font-size:11px; color:var(--muted); }
+.mc-paging { justify-content:space-between; flex:none; min-height:49px; padding:10px 14px; border-top:1px solid var(--line); color:var(--sub); font-size:11.5px; }
+.mc-paging > div { gap:5px; }
+.mc-page { width:27px; min-height:26px; padding:4px; }
+.mc-page .icon { width:12px; height:12px; }
+.mc-page.prev .icon,.mc-back .icon { transform:rotate(180deg); }
+.mc-detail { min-width:0; overflow:auto; padding:25px clamp(15px,2.5vw,38px); }
+.mc-back { display:none; }
+.mc-detail-title { gap:9px; }
+.mc-detail-title .icon { width:25px; height:25px; color:var(--action); }
+.mc-detail-title h2 { margin:0; font:600 clamp(18px,1.6vw,24px)/1.35 var(--mono); letter-spacing:-.8px; overflow-wrap:anywhere; }
+.mc-facts { display:flex; flex-wrap:wrap; gap:8px 24px; margin:13px 0 24px; }
+.mc-facts > div { display:flex; align-items:baseline; gap:7px; min-width:0; font-size:12px; }
+.mc-facts dt { color:var(--muted); }
+.mc-facts dd { overflow-wrap:anywhere; }
+.mc-columns { border:1px solid var(--line); border-radius:7px; overflow:hidden; }
+.mc-columns > header { min-height:47px; gap:8px; padding:10px 14px; }
+.mc-columns > header .icon { color:var(--emphasis); }
+.mc-columns > header small { margin-left:auto; font-size:11px; color:var(--muted); }
+.mc-columns table { width:100%; border-collapse:collapse; font-size:12px; }
+.mc-columns th { text-align:left; }
+.mc-columns thead th { background:var(--side); padding:8px 9px; border-block:1px solid var(--line); color:var(--sub); font-size:11px; font-weight:600; }
+.mc-columns tbody tr:nth-child(even) { background:#f9fbfe; }
+.mc-columns tbody :is(th,td) { padding:13px 9px; border-bottom:1px solid #e4eaf3; line-height:1.42; overflow-wrap:anywhere; }
+.mc-columns tbody tr:last-child > * { border-bottom:none; }
+.mc-columns table .mc-order { width:37px; padding-inline:12px 4px; color:var(--muted); font:11.5px var(--mono); }
+.mc-field { font-weight:570; }
+.mc-type { font-size:11.75px; color:#214f82; white-space:pre-wrap; }
+/* Quoted identifiers can differ only in their interior whitespace. */
+.mc-object-text bdi,.mc-detail-title bdi,.mc-field bdi,.mc-type bdi,.mc-facts dd,.mc-target code,
+.mysql-shell .mysql-receipt-target code,.mysql-shell .mysql-receipt-facts bdi,.mc-message p { white-space:break-spaces; overflow-wrap:anywhere; }
+.mc-key { display:inline-flex; align-items:center; gap:5px; color:#724c15; font:550 11px var(--sans); }
+.mc-key .icon { width:13px; height:13px; }
+.mc-compact-info { display:none; }
+.mc-message { padding:22px; border:1px dashed #c3d0e2; border-radius:7px; background:#f6f8fc; color:var(--sub); }
+.mc-message h2 { margin:0; color:var(--ink); font-size:15px; }
+.mc-message p { margin-top:5px; font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+.mc-message > .icon { color:var(--emphasis); margin-bottom:7px; }
+.mc-issue { background:#fdf9f0; border:1px solid #e5cfa7; }
+.mc-issue > .icon { color:#7e5015; }
+.mc-issue small { display:block; margin-top:9px; font:11px var(--mono); }
+.mc-issue button { margin-top:13px; }
+.mc-objects .mc-message { padding:14px; }
+.mc-announce { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+@media(max-width:1150px) {
+  .mysql-shell { --side-width:196px; }
+  .mc-body { grid-template-columns:205px minmax(0,1fr); }
+  .mc-detail { padding:20px 13px; }
+  .mc-columns tbody :is(th,td) { padding:11px 6px; }
+}
+@media(max-width:960px) {
+  .mysql-shell,.mysql-shell[data-side=false] { --side-width:0px; }
+  .mysql-shell .side-panel { grid-column:3; z-index:2; width:min(230px,100%); box-shadow:4px 0 13px #26375625; }
+}
+@media(max-width:690px) {
+  .mysql-shell { grid-template-columns:47px 0 minmax(0,1fr); grid-template-rows:43px minmax(0,1fr) 28px; }
+  .mysql-shell .rail-button { width:41px; min-height:46px; font-size:8px; }
+  .mysql-shell .brand { height:43px; margin-bottom:13px; }
+  .mysql-shell .editor-tabs { min-height:35px; padding-left:3px; }
+  .mysql-shell .editor-tab { padding:0 8px; gap:5px; font-size:11.5px; }
+  .mysql-shell .mc-target { display:block; padding:7px 10px; min-height:auto; }
+  .mc-target > div { gap:3px 5px; font-size:11.5px; }
+  .mc-target code { font-size:10.8px; }
+  .mc-reported { display:block; margin-top:4px; font-size:10.5px; text-align:left; }
+  .mc-header { padding:11px 10px; gap:5px; }
+  .mc-header h1 { font-size:17px; }
+  .mc-header p,.mc-header .mysql-glyph { display:none; }
+  .mc-header .mc-button { font-size:10.8px; padding:4px 6px; }
+  .mc-body { display:block; }
+  .mc-objects,.mc-detail { height:100%; border:0; }
+  #mysql-catalog[data-mobile=detail] .mc-objects,#mysql-catalog[data-mobile=objects] .mc-detail { display:none; }
+  .mc-detail { padding:9px 10px 15px; }
+  .mc-back { display:flex; align-items:center; min-height:26px; gap:3px; padding:2px 0; margin-bottom:5px; color:var(--emphasis); font-size:12px; }
+  .mc-back .icon { width:10px; height:10px; }
+  .mc-detail-title { gap:6px; }
+  .mc-detail-title h2 { font-size:17px; letter-spacing:-.6px; }
+  .mc-detail-title .icon { width:18px; height:18px; }
+  .mc-facts { margin:8px 0 12px; gap:4px 10px; }
+  .mc-facts > div { font-size:10.5px; }
+  .mc-columns > header { min-height:35px; padding:7px 9px; }
+  .mc-columns > header h3 { font-size:13px; }
+  .mc-columns > header small { font-size:10px; }
+  .mc-columns table .mc-order { width:21px; padding:8px 2px 8px 6px; font-size:10px; }
+  .mc-columns thead th { padding:6px; font-size:10px; }
+  .mc-columns tbody :is(th,td) { vertical-align:top; padding:8px 5px; }
+  .mc-field,.mc-type { font-size:10.75px; }
+  .mc-null,.mc-membership { display:none; }
+  .mc-compact-info { display:block; margin-top:2px; color:var(--muted); font:10px/1.5 var(--sans); }
+  .mc-compact-info .mc-key { font:inherit; }
+  .mc-paging { min-height:36px; padding:5px 9px; font-size:10.5px; }
+  .mysql-shell .status-bar { gap:6px; padding:0 7px; font-size:10px; }
+  .mc-revision { font-size:10px; }
+}

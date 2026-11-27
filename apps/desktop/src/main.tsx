@@ -5,6 +5,7 @@ import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
 import { ConnectionSheet } from "./connection-sheet";
 import { mysqlFamily } from "./mysql-profile";
+import type { SourceStatus } from "./mysql-catalog-data";
 import { nativeMessage } from "./sql-native";
 import { useExportJobs } from "./use-export-jobs";
 import { ExportDetails } from "./export-jobs";
@@ -60,6 +61,7 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
   const flushDrafts = useRef<(() => Promise<void>) | null>(null);
   const disconnecting = useRef(false);
   const currentTarget = useRef<Target | null>(null);
+  const browsedMysql = useRef<Target | null>(null);
   currentTarget.current = context.state === "connected" ? context.target : null;
   async function disconnect(target: Target) {
     if (disconnecting.current) return false;
@@ -68,7 +70,10 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
       await flushDrafts.current?.();
       if (editorRisk.current && !await new Promise<boolean>(resolve => setDisconnectReview({ resolve }))) return false;
       if (currentTarget.current?.sessionId !== target.sessionId) return false;
-      try { await profileApi.disconnect(target.connectionId, target.sessionId); }
+      try {
+        await profileApi.disconnect(target.connectionId, target.sessionId);
+        if (browsedMysql.current?.sessionId === target.sessionId) browsedMysql.current = null;
+      }
       catch (reason) {
         const message = nativeMessage(reason, "Native shutdown could not be confirmed. Verify outstanding work before retrying.");
         setSessionNotice(`${target.connectionName} · ${target.sessionId} · ${message}`);
@@ -92,10 +97,17 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
   const explorerProfiles = { ...profiles, open: (id: string | null) => setSheet({ id }) };
   const mongo = context.state === "connected" && context.target.engine === "MongoDB" ? context.target : null;
   const keys = context.state === "connected" && keyFamily(context.target.engine) ? context.target : null;
-  const mysql = context.state === "connected" && (context.target.mysqlIdentity || mysqlFamily(context.target.engine)) ? context.target : null;
+  const connectedMysql = context.state === "connected" && (context.target.mysqlIdentity || mysqlFamily(context.target.engine)) ? context.target : null;
+  if (context.state === "connected" && browsedMysql.current && (!connectedMysql
+    || connectedMysql.sessionId !== browsedMysql.current.sessionId || connectedMysql.connectionId !== browsedMysql.current.connectionId
+    || connectedMysql.connectionRevision !== browsedMysql.current.connectionRevision || connectedMysql.database !== browsedMysql.current.database)) browsedMysql.current = null;
+  const mysql = connectedMysql ?? browsedMysql.current;
+  const mysqlStatus: SourceStatus = connectedMysql ? "active" : context.state === "profile_closed" && context.changed ? "revised"
+    : context.state === "profile_closed" || context.state === "disconnected" ? "closed" : "unconfirmed";
   return <>
     {mysql ? <Suspense fallback={<div className="empty-workspace" role="status">Opening database connection…</div>}>
-      <MysqlWorkbench key={key} target={mysql} profiles={explorerProfiles}/>
+      <MysqlWorkbench key={JSON.stringify([mysql.connectionId,mysql.connectionRevision,mysql.database,mysql.sessionId])}
+        target={mysql} profiles={explorerProfiles} status={mysqlStatus} checkCurrent={checkCurrent} onBrowse={() => { browsedMysql.current = mysql; }}/>
     </Suspense> : keys ? <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
       <KeyWorkbench key={JSON.stringify([keys.connectionId, keys.connectionRevision, keys.host, keys.port, keys.database, keys.keyUsername, keyFamily(keys.engine)])}
         target={keys} adopt={target => accept({ state: "connected", target })} profiles={explorerProfiles}
