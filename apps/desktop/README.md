@@ -272,3 +272,11 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 3. On an eligible InnoDB table, select an existing non-nullable, non-key `DECIMAL(38,18)` cell and choose **Edit decimal** or press F2. Stage the replacement, then choose **Review change** to compare the original and proposed values, target and bound SQL parameters. Only **Apply 1 change** sends the reviewed update.
 4. If another session changes any captured column, the transaction rolls back. **Keep database values** discards the staged edit. **Use current row as base** lets you compare and review a new attempt. A confirmed commit is followed by an exact-key row read and a refresh of the displayed page.
 5. If the COMMIT reply is lost, choose **Verify on fresh session**. The new connection reads the row without issuing the change again. A match with the proposed value describes what is visible now. The original commit outcome stays unknown. [Approved design](../../docs/design/mysql-mariadb-table-data-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-table-data.md)
+
+## Open or create a SQLite file
+
+In **Explorer → New connection**, choose **SQLite** and use **Choose file…** to select an existing local database. **Open database** opens it read-only by default. Choose **Read and write** before opening when you need write access. If the operating system refuses write access, select **Read only** and open the file again.
+
+To create an empty database, choose **Create new → Choose location…**, review its path, then select **Create database**. An occupied destination requires a different name. If creation is interrupted, use **Open existing** to inspect the destination.
+
+The **Connection** tab shows the selected path, effective access, SQLite runtime, file size at open and local session ID. **Disconnect** closes the file. Opening it again starts with a new system selection. If the file moves or is replaced, the session closes and **Choose file again** starts a fresh selection. [Approved file workflow](../../docs/design/sqlite-file-v1/review.md)
