@@ -189,7 +189,7 @@ class Catalog(profile.Profile):
                 raise RuntimeError("Unknown catalog proof step")
 
 
-if __name__ == "__main__":
+def saved_profile_workflow(surface):
     if len(sys.argv) != 8 or os.geteuid() == 0:
         raise RuntimeError("Use an unprivileged package with private fixture input")
     _, binary, engine, version, comment, user, database, source = sys.argv
@@ -199,7 +199,7 @@ if __name__ == "__main__":
     secret[-1] = 0
     ring = ui.start_private_keyring()
     listener = ui.enable_accessibility()
-    app = Catalog(binary, engine, version, comment, user, database)
+    app = surface(binary, engine, version, comment, user, database)
     try:
         app.launch()
         app.new(app.family, app.name)
@@ -223,3 +223,7 @@ if __name__ == "__main__":
         app.keyboard.close()
         listener.deregister("object:children-changed")
         listener.deregister("object:state-changed")
+
+
+if __name__ == "__main__":
+    saved_profile_workflow(Catalog)
