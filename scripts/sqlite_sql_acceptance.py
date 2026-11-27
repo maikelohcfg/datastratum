@@ -1,21 +1,15 @@
 """Run the packaged SQLite SQL workspace through the real desktop and compare its effects with SQLite."""
 
-import argparse
 from contextlib import closing
 import hashlib
 import json
 import os
-from pathlib import Path
-import platform
-import plistlib
 import shutil
 import sqlite3
 import subprocess
-import sys
-import tempfile
 import time
 
-from sqlite_file_acceptance import ROOT, SMOKE, SQLITE_VERSION, descriptor_modes
+from sqlite_file_acceptance import SQLITE_VERSION, descriptor_modes
 from fixtures.local_files import sqlite_files, verify_sqlite
 
 
@@ -348,135 +342,7 @@ def exercise(binary, root, runner, screenshot):
     print("Packaged SQLite SQL checks passed.", flush=True)
 
 
-def linux(package, screenshot):
-    from debian_mysql_profile_acceptance import GUEST_IMAGE
-
-    with tempfile.TemporaryDirectory(prefix="ds-sqlite-sql-proof-") as directory:
-        bridge = Path(directory).resolve()
-        bridge.chmod(0o777)
-        mounts = [
-            (package, "app.deb"),
-            (Path(__file__).resolve(), "sqlite_sql_acceptance.py"),
-            (ROOT / "scripts/sqlite_file_acceptance.py", "sqlite_file_acceptance.py"),
-            (ROOT / "scripts/fixtures/local_files.py", "fixtures/local_files.py"),
-        ]
-        mounts.extend(
-            (SMOKE / name, name)
-            for name in (
-                "sqlite-sql-deb.sh",
-                "sqlite-sql-ui.py",
-                "sqlite-file-ui.py",
-                "profile-ui.py",
-            )
-        )
-        command = [
-            "docker",
-            "run",
-            "--rm",
-            "--init",
-            "--pull=never",
-            "--platform",
-            "linux/amd64",
-            "--user",
-            "root",
-            "--network",
-            "none",
-            "--shm-size=256m",
-            "--mount",
-            f"type=bind,src={bridge},dst=/capture",
-        ]
-        for source, name in mounts:
-            command.extend(
-                ["--mount", f"type=bind,src={source},dst=/proof/{name},readonly"]
-            )
-        subprocess.run(
-            [
-                *command,
-                GUEST_IMAGE,
-                "timeout",
-                "--kill-after=5s",
-                "650s",
-                "bash",
-                "/proof/sqlite-sql-deb.sh",
-            ],
-            check=True,
-        )
-        if screenshot:
-            shutil.copyfile(bridge / "sql.png", screenshot)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "package", type=Path, help="Release DMG, packaged .app executable or AMD64 DEB"
-    )
-    parser.add_argument("--screenshot", type=Path)
-    parser.add_argument("--inside-guest", action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args()
-    package = args.package.resolve(strict=True)
-    checksum = hashlib.sha256(package.read_bytes()).hexdigest()
-    if args.inside_guest:
-        with tempfile.TemporaryDirectory(prefix="ds-sqlite-sql-") as directory:
-            exercise(
-                package,
-                Path(directory),
-                [sys.executable, "/proof/sqlite-sql-ui.py"],
-                args.screenshot,
-            )
-    elif package.suffix == ".deb":
-        linux(package, args.screenshot)
-    elif sys.platform == "darwin":
-        from mac_mongo_acceptance import package_executable
-
-        with Path(
-            "/System/Library/Frameworks/WebKit.framework/Resources/Info.plist"
-        ).open("rb") as info:
-            print(
-                f"macOS {platform.mac_ver()[0]} {platform.machine()}, WebKit {plistlib.load(info)['CFBundleVersion']}",
-                flush=True,
-            )
-        with tempfile.TemporaryDirectory(
-            prefix="ds-sqlite-sql-", dir="/private/tmp"
-        ) as directory:
-            root = Path(directory)
-            runner = root / "sqlite-sql-ui"
-            subprocess.run(
-                [
-                    "xcrun",
-                    "clang",
-                    "-fobjc-arc",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-framework",
-                    "Cocoa",
-                    "-framework",
-                    "ApplicationServices",
-                    str(ROOT / "scripts/macos-sqlite-sql-ui.m"),
-                    "-o",
-                    str(runner),
-                ],
-                check=True,
-            )
-            with package_executable(package) as binary:
-                print(
-                    "Packaged executable SHA-256 "
-                    + hashlib.sha256(binary.read_bytes()).hexdigest(),
-                    flush=True,
-                )
-                exercise(binary, root, [str(runner)], args.screenshot)
-    else:
-        parser.error(
-            "Supply the native Mac package on macOS or a local Debian AMD64 package"
-        )
-    if hashlib.sha256(package.read_bytes()).hexdigest() != checksum:
-        raise RuntimeError("Package changed during SQL acceptance")
-    print(
-        ("Installed executable SHA-256 " if args.inside_guest else "Package SHA-256 ")
-        + checksum,
-        flush=True,
-    )
-
-
 if __name__ == "__main__":
-    main()
+    from sqlite_package_acceptance import run_package
+
+    run_package("sql", exercise, __doc__)
