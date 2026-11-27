@@ -88,7 +88,7 @@ pub(super) struct EditorRegistry {
     pub(super) source: EditorSource,
     connection: Uuid,
     revision: u32,
-    activity: Activity,
+    pub(super) activity: Activity,
     results: EditorResults,
     slots: Arc<Semaphore>,
 }

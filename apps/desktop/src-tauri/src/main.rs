@@ -250,6 +250,7 @@ fn main() {
             app.manage(profiles::Profiles::new(directory.clone()));
             app.manage(export_commands::Exports::open(&directory));
             app.manage(import_commands::Imports::open(&directory));
+            app.manage(workbench::snapshots::Snapshots::open(&directory));
             let target = connection.map(|mode| (mode, directory));
             let (workbench, mongo) = match engine {
                 LauncherEngine::Mongo => (Workbench::new(None), target),
@@ -269,6 +270,13 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             shell_ready,
             workbench_context,
+            workbench::snapshots::snapshot_schemas,
+            workbench::snapshots::snapshot_start,
+            workbench::snapshots::snapshot_status,
+            workbench::snapshots::snapshot_cancel,
+            workbench::snapshots::snapshot_list,
+            workbench::snapshots::snapshot_tables,
+            workbench::snapshots::snapshot_definitions,
             workbench::sqlite_tables::sqlite_table_open,
             workbench::sqlite_tables::sqlite_table_status,
             workbench::sqlite_tables::sqlite_table_page,

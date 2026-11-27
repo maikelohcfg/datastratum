@@ -104,6 +104,18 @@ impl Profiles {
     pub fn directory(&self) -> PathBuf {
         self.directory.clone()
     }
+    /// Recheck a live saved connection immediately before a native worker publishes its result.
+    pub(crate) fn check_open_revision(&self, owner: (Uuid, u32)) -> Result<(), String> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| "The native profile service stopped.")?;
+        state
+            .as_ref()
+            .ok_or("This saved connection is no longer available.")?
+            .check_revision(owner)
+    }
+
     pub async fn run<T: Send + 'static>(
         &self,
         action: impl FnOnce(&mut Registry) -> Result<T, String> + Send + 'static,

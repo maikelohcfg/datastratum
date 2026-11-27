@@ -138,35 +138,11 @@ impl MetadataSession {
         if !(1..=500).contains(&limit) {
             return Err(Error::InvalidLimit);
         }
-        self.flush_terminal().await?;
-        let context = OperationContext {
-            operation_id: Uuid::new_v4().to_string(),
-            connection_id: self.connection.to_string(),
-            connection_revision: self.revision,
-            session_id: self.session_id().to_string(),
-        };
-        let started = context.clone();
-        let lease = self.lease.clone();
-        let id = self
-            .activity
-            .record(move |log| log.begin_running(&lease, &started, actor, Action::Metadata))
+        let (context, mut relations) = self
+            .inspect(actor, async |native| {
+                native.relations(schema, after, limit + 1).await
+            })
             .await?;
-        let result = self.native.relations(schema, after, limit + 1).await;
-        let state = result
-            .as_ref()
-            .map_or_else(|e| e.operation_state(), |_| OperationState::Completed);
-        self.pending = Some(ObservedTerminal {
-            id,
-            state,
-            affected: None,
-        });
-        if self.flush_terminal().await.is_err() {
-            return Err(match result {
-                Err(error) => Error::DatabaseAndAudit(error),
-                Ok(_) => Error::FinalAudit,
-            });
-        }
-        let mut relations = result?;
         let more = relations.len() > usize::from(limit);
         relations.truncate(limit.into());
         let next_after = if more {
@@ -186,6 +162,62 @@ impl MetadataSession {
                 })
                 .collect(),
         })
+    }
+
+    pub async fn snapshot_schemas(
+        &mut self,
+        after: Option<&str>,
+    ) -> Result<datastratum_core::SnapshotSchemasPage, Error> {
+        let (ctx, mut names) = self
+            .inspect(Actor::Desktop, async |native| {
+                datastratum_postgres::snapshot::schemas(native, after).await
+            })
+            .await?;
+        let more = names.len() > 40;
+        names.truncate(40);
+        let next_after = if more { names.last().cloned() } else { None };
+        Ok(datastratum_core::SnapshotSchemasPage {
+            session_id: ctx.session_id,
+            after: after.map(str::to_owned),
+            names,
+            next_after,
+        })
+    }
+
+    async fn inspect<T>(
+        &mut self,
+        actor: Actor,
+        read: impl AsyncFnOnce(&mut Session) -> Result<T, datastratum_postgres::Error>,
+    ) -> Result<(OperationContext, T), Error> {
+        self.flush_terminal().await?;
+        let context = OperationContext {
+            operation_id: Uuid::new_v4().to_string(),
+            connection_id: self.connection.to_string(),
+            connection_revision: self.revision,
+            session_id: self.session_id().to_string(),
+        };
+        let started = context.clone();
+        let lease = self.lease.clone();
+        let id = self
+            .activity
+            .record(move |log| log.begin_running(&lease, &started, actor, Action::Metadata))
+            .await?;
+        let result = read(&mut self.native).await;
+        let state = result
+            .as_ref()
+            .map_or_else(|e| e.operation_state(), |_| OperationState::Completed);
+        self.pending = Some(ObservedTerminal {
+            id,
+            state,
+            affected: None,
+        });
+        if self.flush_terminal().await.is_err() {
+            return Err(match result {
+                Err(error) => Error::DatabaseAndAudit(error),
+                Ok(_) => Error::FinalAudit,
+            });
+        }
+        Ok((context, result?))
     }
 
     pub async fn close(self) -> Result<(), Error> {
