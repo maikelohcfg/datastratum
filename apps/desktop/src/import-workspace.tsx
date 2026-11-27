@@ -267,7 +267,7 @@ export default function ImportWorkspace({
     }
   };
   const label = job?.fileName ?? source?.fileName ?? null;
-  const verify = job?.phase === "commit_unknown" || job?.phase === "verification_pending";
+  const verify = !!job && heldImport(job.phase);
   const canAppend = stage === 2 && !!source && !!review?.reviewId && !review.problem && !locked && visible;
   const confirm = () => {
     if (canAppend && review?.reviewId) void jobs.append(review.reviewId);

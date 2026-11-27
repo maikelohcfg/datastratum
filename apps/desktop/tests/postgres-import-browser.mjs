@@ -72,7 +72,7 @@ function installBridge() {
   ];
   let saved = JSON.parse(sessionStorage.getItem("import-receipts") ?? "[]");
   for (const j of saved)
-    if (j.phase === "commit_unknown" || j.phase === "verification_pending") j.requiresSource = true;
+    if (["commit_unknown", "verification_pending", "verified_mixed"].includes(j.phase)) j.requiresSource = true;
   function save() {
     sessionStorage.setItem("import-receipts", JSON.stringify(saved));
   }
@@ -466,6 +466,16 @@ export async function verifyPostgresImport(browser, origin, watch) {
     await panel.getByRole("region", { name: "Observed primary keys" }).getByText("Mapped values differ").waitFor();
     assert.equal(await button("Choose another file").count(), 0);
     await button("Open Table Data").click();
+    await page.reload();
+    await open();
+    await receipt("Verification needs attention");
+    await button("Choose verification file…").click();
+    await page.evaluate(() => (window.importFixture.verify = "verified_match"));
+    await button("Verify in fresh session").click();
+    await receipt("All rows match");
+    assert.equal((await startCalls()).length, 0);
+    await button("Choose another file").click();
+    await panel.getByRole("heading", { name: "Source format" }).waitFor();
     console.log(
       "PostgreSQL import renderer passed source selection, exact mapping, seven viewports, explicit admissions, cancellation, duplicate rollback and recovered verification.",
     );

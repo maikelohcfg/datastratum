@@ -121,14 +121,7 @@ export function useImportJob(
       if (document.visibilityState === "hidden" || working.current) return;
       const c = current.current,
         id = c.job?.id ?? c.attempt?.id;
-      if (
-        id &&
-        (!c.job ||
-          liveImport(c.job.phase) ||
-          c.job.phase === "commit_unknown" ||
-          c.job.phase === "verification_pending")
-      )
-        void status(id);
+      if (id && (!c.job || liveImport(c.job.phase) || heldImport(c.job.phase))) void status(id);
       else if (!listed) void list();
     }
     window.addEventListener("focus", focus);
@@ -190,7 +183,7 @@ export function useImportJob(
     void action(job.id, () => importApi.cancel(owner, job.id));
   }
   async function verify(token: string | null) {
-    if (!job || !["commit_unknown", "verification_pending"].includes(job.phase)) return;
+    if (!job || !heldImport(job.phase)) return;
     await action(job.id, () => importApi.verify(owner, job.id, token));
   }
   function reset() {
