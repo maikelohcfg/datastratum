@@ -108,7 +108,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
           </header>
           {problem && <div className="sqlite-issue" role="alert"><strong>{problem.title}</strong><p>{problem.message}</p>{problem.nativeType && <code>{problem.nativeType}</code>}</div>}
           {message && <p className="duck-meta" role="status">{message}</p>}
-          <div className="duck-band"><b><i aria-hidden="true" data-live={live}/>{live ? database ? "User database" : "In-memory analytics" : status}</b><span>{access}</span></div>
+          <div className="duck-band" role="group" aria-label={access}><b><i aria-hidden="true" data-live={live}/>{live ? database ? "User database" : "In-memory analytics" : status}</b><span>{access}</span></div>
           <dl className="duck-facts">
             <div><dt>Selected file</dt><dd className="duck-path">{catalogText(receipt.path).text}</dd></div>
             <div><dt>Database</dt><dd>{catalogText(receipt.databaseName).text} <span>· {database ? "Opened from file" : "Temporary workspace"}</span></dd></div>
