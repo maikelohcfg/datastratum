@@ -38,6 +38,12 @@ A Data tab opens a dedicated session on the selected connection revision. Native
 
 The native review binds the target, physical session, versioned draft, parameterized statements and their values. Apply consumes that review once. The worker checks the saved profile revision before dispatch and before commit. A guarded row count other than one rolls back the group. Loss of the commit acknowledgement retires the writer. A fresh read can report current values for known keys and the journal retains the original unknown outcome. [Table Data verification](../verification/table-data.md)
 
+### PostgreSQL file imports
+
+The import worker owns its database connection and completes the reviewed batch in one transaction. A chunked commit would leave earlier chunks durable after a later constraint failure. One transaction gives a duplicate near the end the same rollback behavior as a duplicate in the first row. Revision 1 bounds the source at 32 MiB and 100,000 rows and validates its mapped values before enabling Append. It retains the reviewed values in native memory within a separate allocation limit. The desktop receives a typed preview and row count. [Input limits](../../crates/import/src/lib.rs) · [PostgreSQL mappings](../../crates/postgres/src/table/import/rows.rs)
+
+Recovery requires a supplied stable primary key for every row. The journal records the original PostgreSQL backend identity before insertion and persists a committing checkpoint before sending COMMIT. A replay of the same submission returns its job. After a lost acknowledgement, a fresh snapshot compares every reviewed key and mapped value once the writer has ended. That observation establishes current contents. Concurrent writers prevent it from establishing which transaction produced a matching row. [Native transaction](../../crates/postgres/src/table/import/transaction.rs) · [Desktop verification](../verification/postgres-import.md)
+
 ## PostgreSQL query builder
 
 The renderer describes fields by their source or joined relation and PostgreSQL column number. Rust resolves those references, functions, types and foreign-key pairs against the role's live catalog. The native compiler quotes the identifiers and emits a single editable SELECT. Using renderer-supplied SQL fragments here would leave catalog permissions, literal encoding and type inference up to each UI control. [Query model](../../crates/core/src/builder.rs) · [PostgreSQL compiler](../../crates/postgres/src/table/builder.rs)
