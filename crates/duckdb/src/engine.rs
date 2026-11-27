@@ -2,7 +2,7 @@ use crate::{Error, Kind, Result, ffi};
 use std::{
     ffi::{CStr, CString},
     ptr,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -15,6 +15,7 @@ fn native_error(code: u32) -> Error {
         9 => (Kind::Invalid, "SERIALIZATION"),
         11 => (Kind::Limit, "NOT_IMPLEMENTED"),
         13 => (Kind::Stale, "CATALOG"),
+        14 => (Kind::Invalid, "PARSER"),
         24 => (Kind::Invalid, "BINDER"),
         28 => (Kind::Invalid, "IO"),
         29 => (Kind::Limit, "INTERRUPT"),
@@ -41,6 +42,10 @@ impl Drop for Config {
     }
 }
 struct Database(ffi::Handle);
+// DuckDB supports distinct connections sharing one database instance. The final
+// Arc closes the database only after every connection has disconnected.
+unsafe impl Send for Database {}
+unsafe impl Sync for Database {}
 impl Drop for Database {
     fn drop(&mut self) {
         unsafe { ffi::duckdb_close(&mut self.0) }
@@ -49,7 +54,7 @@ impl Drop for Database {
 
 pub(crate) struct Engine {
     connection: ffi::Handle,
-    _database: Database,
+    database: Arc<Database>,
 }
 // Each Engine has one native owner. The only concurrent call is the documented duckdb_interrupt.
 unsafe impl Send for Engine {}
@@ -142,13 +147,19 @@ impl Engine {
                 native_type: Some("DUCKDB_OPEN_ERROR".into()),
             });
         }
+        Self::connect(Arc::new(db))
+    }
+    pub fn sibling(&self) -> Result<Self> {
+        Self::connect(self.database.clone())
+    }
+    fn connect(database: Arc<Database>) -> Result<Self> {
         let mut conn = ptr::null_mut();
-        if unsafe { ffi::duckdb_connect(db.0, &mut conn) } != 0 {
+        if unsafe { ffi::duckdb_connect(database.0, &mut conn) } != 0 {
             return Err(Kind::Unavailable.into());
         }
         Ok(Self {
             connection: conn,
-            _database: db,
+            database,
         })
     }
     pub fn version() -> &'static str {
@@ -200,6 +211,43 @@ impl Engine {
         // Release the pinned catalog snapshot even if an interrupt stopped the query.
         self.execute("ROLLBACK")?;
         result
+    }
+    pub fn statement_count(&self, sql: &str) -> Result<usize> {
+        let input = CString::new(sql).map_err(|_| Kind::Invalid)?;
+        let mut extracted = ptr::null_mut();
+        let count = unsafe {
+            ffi::duckdb_extract_statements(self.connection, input.as_ptr(), &mut extracted)
+        };
+        let failed = extracted.is_null()
+            || !unsafe { ffi::duckdb_extract_statements_error(extracted) }.is_null();
+        unsafe { ffi::duckdb_destroy_extracted(&mut extracted) };
+        if failed {
+            Err(native_error(14))
+        } else {
+            Ok(count as usize)
+        }
+    }
+    pub fn interruptible<T>(
+        &self,
+        requested: &std::sync::atomic::AtomicBool,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        let interrupt = Interrupt(self.connection);
+        std::thread::scope(|scope| {
+            let (done, wait) = mpsc::channel::<()>();
+            scope.spawn(move || {
+                while wait.recv_timeout(Duration::from_millis(4))
+                    == Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    if requested.load(std::sync::atomic::Ordering::Acquire) {
+                        interrupt.signal();
+                    }
+                }
+            });
+            let result = run();
+            drop(done);
+            result
+        })
     }
     pub fn description(&self, database: &str, table: &str) -> Result<Description> {
         let mut out = Description(ptr::null_mut());

@@ -370,9 +370,38 @@ fn writer_lock_is_retryable_and_a_read_session_holds_the_file() {
     let mut session = selection.open().unwrap();
     let t = session.tables()[0].clone();
     session.preview(Some(&t)).unwrap();
+    let mut first = session.open_editor(Some(&t)).unwrap();
+    let second = session.open_editor(Some(&t)).unwrap();
+    drop(second);
+    let (mut contender, receipt) = writer(&f.db);
+    drop(contender.stdin.take());
+    assert!(contender.wait().unwrap().success());
+    assert_eq!(receipt, "WRITER_BUSY");
+    session.close();
+    let unit = first
+        .plan(
+            "SELECT COUNT(*) FROM main.samples",
+            datastratum_core::EditorScope::All,
+            0,
+            0,
+        )
+        .unwrap();
+    assert_eq!(
+        first
+            .run(&unit[0], &crate::editor::Cancel::default(), || {})
+            .unwrap()
+            .rows[0][0],
+        Value::Int64("2".into())
+    );
     let (mut other, receipt) = writer(&f.db);
     drop(other.stdin.take());
     assert!(other.wait().unwrap().success());
     assert_eq!(receipt, "WRITER_BUSY");
-    session.close();
+    drop(first);
+    let (mut released, receipt) = writer(&f.db);
+    drop(released.stdin.take());
+    assert!(released.wait().unwrap().success());
+    assert_eq!(receipt, "WRITER_LOCKED");
 }
+
+mod editor;

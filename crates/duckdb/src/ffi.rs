@@ -45,6 +45,13 @@ unsafe extern "C" {
     pub fn duckdb_table_description_destroy(desc: *mut Handle);
     pub fn duckdb_column_has_default(desc: Handle, index: u64, out: *mut bool) -> u32;
     pub fn duckdb_library_version() -> *const c_char;
+    pub fn duckdb_extract_statements(
+        connection: Handle,
+        sql: *const c_char,
+        out: *mut Handle,
+    ) -> u64;
+    pub fn duckdb_extract_statements_error(statements: Handle) -> *const c_char;
+    pub fn duckdb_destroy_extracted(statements: *mut Handle);
     pub fn duckdb_query(connection: Handle, sql: *const c_char, result: *mut QueryResult) -> u32;
     pub fn duckdb_result_error_type(result: *mut QueryResult) -> u32;
     pub fn duckdb_destroy_result(result: *mut QueryResult);

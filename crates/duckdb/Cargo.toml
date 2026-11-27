@@ -4,12 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "File-scoped DuckDB and Parquet previews"
+description = "File-scoped DuckDB previews and read-only analytical SQL"
 
 [dependencies]
 datastratum-core.workspace = true
 datastratum-duckdb-native-sys = { path = "../duckdb-native-sys" }
-serde_json.workspace = true
+# Preserve native DOUBLE literals when rewriting DuckDB's serialized syntax tree.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]

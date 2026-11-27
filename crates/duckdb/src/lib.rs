@@ -1,4 +1,5 @@
 //! Explicitly selected, read-only DuckDB database and single-file Parquet sources.
+pub mod editor;
 mod engine;
 mod error;
 mod ffi;
@@ -71,7 +72,7 @@ impl Selection {
         let (database, owner, tables, limited) = context?;
         Ok(Session {
             engine,
-            native_path,
+            native_path: Arc::new(native_path),
             selection: self.clone(),
             database,
             owner,
@@ -134,7 +135,7 @@ pub struct Preview {
 pub struct Session {
     // Close DuckDB before dropping its path alias or selected descriptor.
     engine: Engine,
-    native_path: EnginePath,
+    native_path: Arc<EnginePath>,
     selection: Selection,
     database: String,
     tables: Vec<Table>,

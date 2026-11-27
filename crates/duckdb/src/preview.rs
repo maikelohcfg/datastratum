@@ -42,7 +42,7 @@ pub(super) fn table_columns(
     }
     fields(stored, limited)
 }
-fn columns(engine: &Engine, sql: &str) -> Result<(Vec<Column>, bool)> {
+pub(super) fn columns(engine: &Engine, sql: &str) -> Result<(Vec<Column>, bool)> {
     let (raw, limited) = engine.strings(sql, 2, COLUMNS, METADATA_BYTES)?;
     fields(raw, limited)
 }
@@ -142,26 +142,75 @@ impl Format {
         })
     }
 }
+struct Limits {
+    rows: usize,
+    total: usize,
+    row: usize,
+    cell: usize,
+}
+
 pub(super) fn sample(
     engine: &Engine,
     from: &str,
     columns: Vec<Column>,
     clipped: bool,
 ) -> Result<Preview> {
+    let limits = Limits {
+        rows: ROWS,
+        total: BYTES,
+        row: BYTES,
+        cell: BYTES,
+    };
+    capture(engine, from, columns, clipped, limits, false)
+}
+pub(super) fn query_result(engine: &Engine, query: &str) -> Result<Preview> {
+    let describe = format!("SELECT column_name, column_type FROM (DESCRIBE {query}) LIMIT 65");
+    let (columns, clipped) = columns(engine, &describe)?;
+    if clipped {
+        return Err(Kind::Limit.into());
+    }
+    capture(
+        engine,
+        &format!("({query})"),
+        columns,
+        false,
+        Limits {
+            rows: 256,
+            total: 512 * 1024,
+            row: 128 * 1024,
+            cell: 64 * 1024,
+        },
+        true,
+    )
+}
+fn capture(
+    engine: &Engine,
+    from: &str,
+    columns: Vec<Column>,
+    clipped: bool,
+    limits: Limits,
+    positional: bool,
+) -> Result<Preview> {
     let formats: Vec<_> = columns
         .iter()
         .map(|c| Format::parse(&c.native_type))
         .collect::<Result<_>>()?;
+    let row_bytes = limits.row;
+    let cell_bytes = limits.cell;
     let mut raw = Vec::with_capacity(columns.len());
     let mut sizes = Vec::with_capacity(columns.len());
     let mut kept = Vec::with_capacity(columns.len());
     for (i, (field, format)) in columns.iter().zip(&formats).enumerate() {
-        let col = format!("s.{}", identifier(&field.name));
+        let col = if positional {
+            format!("s.c{i}")
+        } else {
+            format!("s.{}", identifier(&field.name))
+        };
         let (text, len) = match format {
             Format::Blob => (
                 format!(
                     "CASE WHEN system.main.octet_length({col})<={} THEN system.main.hex({col}) END",
-                    BYTES / 2
+                    cell_bytes / 2
                 ),
                 format!("2*system.main.octet_length({col})"),
             ),
@@ -171,20 +220,44 @@ pub(super) fn sample(
             ),
         };
         raw.push(format!("{text} AS v{i}"));
-        sizes.push(format!("coalesce({len},0)::BIGINT"));
-        kept.push(format!("CASE WHEN total<={BYTES} THEN v{i} END"));
+        if cell_bytes == row_bytes {
+            sizes.push(format!("coalesce({len},0)::BIGINT"));
+        } else {
+            // A single over-budget cell discards the whole row, preserving its position.
+            sizes.push(format!(
+                "CASE WHEN {len}>{cell_bytes} THEN {} ELSE coalesce({len},0)::BIGINT END",
+                row_bytes + 1
+            ));
+        }
+        kept.push(format!("CASE WHEN total<={row_bytes} THEN v{i} END"));
     }
     // Emit a bounded row even for oversized source values. The extra row detects a truncated sample.
+    let aliases = if positional {
+        format!(
+            "({})",
+            (0..columns.len())
+                .map(|i| format!("c{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    } else {
+        String::new()
+    };
     let query = format!(
-        "SELECT CASE WHEN total>{BYTES} THEN '1' ELSE '0' END, {} FROM
-        (SELECT {}, ({}) AS total FROM {} AS s LIMIT {}) AS captured",
+        "SELECT CASE WHEN total>{row_bytes} THEN '1' ELSE '0' END, {} FROM
+        (SELECT {}, ({}) AS total FROM {} AS s{aliases} LIMIT {}) AS captured",
         kept.join(","),
         raw.join(","),
         sizes.join("+"),
         from,
-        ROWS + 1
+        limits.rows + 1
     );
-    let (rows, more) = engine.strings(&query, columns.len() + 1, ROWS, BYTES + ROWS)?;
+    let (rows, more) = engine.strings(
+        &query,
+        columns.len() + 1,
+        limits.rows,
+        limits.total + limits.rows,
+    )?;
     let mut used = 2; // JSON array delimiters.
     let mut preview = Preview {
         columns,
@@ -202,11 +275,11 @@ pub(super) fn sample(
             .zip(cells)
             .map(|(&f, v)| f.value(v))
             .collect::<Result<_>>()?;
-        used += serde_json::to_vec(&values)
+        let encoded = serde_json::to_vec(&values)
             .map_err(|_| Kind::Unavailable)?
-            .len()
-            + usize::from(!preview.rows.is_empty());
-        if used > BYTES {
+            .len();
+        used += encoded + usize::from(!preview.rows.is_empty());
+        if encoded > limits.row || used > limits.total {
             preview.limited = true;
             break;
         }
