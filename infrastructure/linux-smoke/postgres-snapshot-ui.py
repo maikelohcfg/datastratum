@@ -65,6 +65,32 @@ class SnapshotSurface(ui.Surface):
         for _ in range(index):
             self.keyboard.keys("Down")
 
+    def contains(self, expected):
+        if expected != "Definition unavailable for this login":
+            self.label(expected)
+            return
+        detail = self.wait(
+            "captured table definition",
+            lambda n: n.get_name() == "Captured table definition",
+        )
+        self.wait(expected, lambda n: ui.visible_text(n, expected), detail)
+        if "Order Lines" in ui.text_runs(detail):
+            raise RuntimeError("The accessible foreign key revealed its hidden target")
+
+        # Inspect WebKit's rendered text as well as its accessibility tree.
+        keys = self.wait(
+            "Keys",
+            lambda n: n.get_role_name() == "toggle button" and n.get_name() == "Keys",
+            detail,
+        )
+        if not keys.grab_focus():
+            raise RuntimeError("Could not focus the captured key definitions")
+        rendered = self.copy_focused_sql()
+        self.keyboard.keys("Escape")
+        if expected not in rendered or "Order Lines" in rendered:
+            raise RuntimeError("The visible foreign key did not mask its hidden target")
+        print("GTK verified the restricted definition and hidden target.", flush=True)
+
     def run(self):
         self.open_connection()
         for op, *args in json.loads((SHARED / "steps.json").read_text()):
@@ -74,7 +100,7 @@ class SnapshotSurface(ui.Surface):
             elif op == "select":
                 self.select(*args)
             elif op == "contains":
-                self.label(args[0])
+                self.contains(args[0])
             elif op == "screenshot":
                 self.capture_window(str(SHARED / "snapshot.png"))
             elif op == "offline":
@@ -100,3 +126,4 @@ if __name__ == "__main__":
         surface.run()
     finally:
         surface.stop()
+        surface.keyboard.close()
