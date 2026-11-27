@@ -16,7 +16,8 @@ const empty: Page = {objects:null, selected:null, columns:null, issue:null, pend
 function Pager({ label, offset, count, previous, next, move }: {
   label:"Objects" | "Columns"; offset:number; count:number; previous:boolean; next:boolean; move:(direction:SqliteCatalogDirection)=>void;
 }) {
-  return <div className="sc-pager"><span>{count ? label + " " + (offset+1) + "–" + (offset+count) : "0 " + label.toLowerCase()}</span><div>
+  const range = count ? label + " " + (offset+1) + "–" + (offset+count) : "0 " + label.toLowerCase();
+  return <div className="sc-pager" role="group" aria-label={range}><span>{range}</span><div>
     <button className="icon-button" aria-label={"Previous " + label.toLowerCase()} disabled={!previous} onClick={()=>move("previous")}><Icon name="chevron"/></button>
     <button className="icon-button" aria-label={"Next " + label.toLowerCase()} disabled={!next} onClick={()=>move("next")}><Icon name="chevron"/></button>
   </div></div>;

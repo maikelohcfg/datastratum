@@ -103,7 +103,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
         openReceipt={()=>visit("connection")} checkCurrent={checkCurrent} setVersion={setVersion}/>}
     </main>
     <footer className="status-bar" aria-label="Session status"><span className="status-field"><Icon name="plug"/>{status}</span>
-      {panel==="catalog" && confirmed && version!==null && <span className="sc-version">Schema version {version}</span>}
+      {panel==="catalog" && confirmed && version!==null && <span className="sc-version" role="status" aria-label={"Schema version " + version}>Schema version {version}</span>}
       <span className="status-field session-status">{retired ? "Session closed" : <><span className="session-id" title={receipt.sessionId}>{receipt.sessionId}</span> · {access}</>}</span></footer>
   </div>;
 }
