@@ -23,8 +23,8 @@ function Pager({ label, offset, count, previous, next, move }: {
   </div></div>;
 }
 
-export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceipt, checkCurrent, setVersion }: {
-  receipt:FileReceipt; visible:boolean; confirmed:boolean; retired:boolean; openReceipt:()=>void; checkCurrent:()=>void; setVersion:(version:number|null)=>void;
+export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceipt, checkCurrent, setVersion, newQuery, canOpen }: {
+  receipt:FileReceipt; visible:boolean; confirmed:boolean; retired:boolean; openReceipt:()=>void; checkCurrent:()=>void; setVersion:(version:number|null)=>void; newQuery:()=>void; canOpen:boolean;
 }) {
   const [page, setPage] = useState<Page>(empty);
   const [compactDetail,setCompactDetail] = useState(false);
@@ -145,7 +145,7 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
   return <section id="sqlite-catalog" role="tabpanel" aria-labelledby="sqlite-catalog-tab" className="sqlite-catalog" hidden={!visible}>
     <div className="sc-target"><Icon name="database"/><strong title={receipt.name}>{receipt.name}</strong><span>/</span><code>main</code><small>{access} · SQLite {receipt.sqliteVersion}</small></div>
     <header className="sc-header"><div className="sc-glyph"><Icon name="schema"/></div><div><h1>Database catalog</h1><p>Tables and views in the main schema</p></div>
-      <button className="sc-button" disabled={!confirmed || ended || page.pending} onClick={()=>readObjects("first")}><Icon name="refresh"/>Refresh catalog</button></header>
+      <button className="sc-button" disabled={!confirmed || ended || page.pending} onClick={()=>readObjects("first")}><Icon name="refresh"/>Refresh catalog</button><button className="sc-button sc-new-query" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button></header>
     {checking && <p className="sc-note" role="status">Checking catalog…</p>}
     <div className="sc-body" ref={contents} hidden={checking} data-detail={compactDetail && !problem}>
       <section className="sc-objects" aria-labelledby="sc-objects-heading"><header><h2 id="sc-objects-heading" ref={objectsHeading} tabIndex={-1}>Objects</h2>

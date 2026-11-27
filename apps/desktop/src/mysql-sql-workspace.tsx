@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "monaco-editor/languages/definitions/mysql/register.js";
-import type { ReactNode } from "react";
+import {SqlActionDialog} from "./sql-action-dialog";
 import type { EditorRange, EditorScope, MysqlEditorSnapshot } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 import { clamp, usePaneSize } from "./layout";
@@ -20,18 +20,6 @@ type Preview = {draft:Draft;mode:string|null;all:Scope;statement:Scope;selection
 function input(draft:Draft,scope:EditorScope):MysqlSqlInput {
   return {sql:draft.source,scope,start:scope==="statement" ? draft.caret : draft.from,end:scope==="statement" ? draft.caret : draft.to};
 }
-function ActionDialog({title,detail,close,children}:{title:string;detail:string;close:()=>void;children:ReactNode}) {
-  const element = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(()=>{
-    const modal=element.current!, previous=document.activeElement;
-    modal.showModal();modal.querySelector<HTMLButtonElement>("div button:not(:disabled)")?.focus();
-    return ()=>{modal.close();if(previous instanceof HTMLElement && previous.isConnected) previous.focus();};
-  },[]);
-  return <dialog ref={element} className="sql-dialog mysql-action-dialog" aria-label={title} onCancel={event=>{event.preventDefault();close();}}>
-    <header><strong>{title}</strong><button className="icon-button" aria-label="Close menu" onClick={close}><Icon name="close"/></button></header>
-    <p>{detail}</p><div>{children}</div></dialog>;
-}
-
 export default function MysqlSqlWorkspace({initial,target,environment,family,status,visible,name,closing,update,newQuery,openProfile,checkCurrent}:{
   initial:MysqlEditorSnapshot;target:Target;environment:string;family:"mysql"|"mariadb";status:SourceStatus;
   visible:boolean;name:string;closing:boolean;update:(id:string,state:MysqlQueryState)=>void;newQuery:()=>void;openProfile:()=>void;checkCurrent:()=>void;
@@ -192,12 +180,12 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
       <MysqlSqlResults snapshot={snapshot} owner={run.owner} sourceActive={available} visible={visible} name={name} submitted={run.submitted} cancelPending={run.cancelPending}
         layout={{visible:true,height:resultHeight,max,min,resize:setHeight}}/>
     </div>
-    {visible && menu && <ActionDialog title={menu==="tx"?"Editor transaction":"Run SQL"} detail={name+" · "+id+" · "+mysqlSessionStatus(snapshot)} close={()=>setMenu(null)}>
+    {visible && menu && <SqlActionDialog title={menu==="tx"?"Editor transaction":"Run SQL"} detail={name+" · "+id+" · "+mysqlSessionStatus(snapshot)} close={()=>setMenu(null)}>
       {menu==="run"?<><button disabled={!canRun("statement")} onClick={()=>execute("statement")}>Run current statement</button>
         <button disabled={!canRun("selection")} onClick={()=>execute("selection")}>Run selection</button><button disabled={!canRun("all")} onClick={()=>execute("all")}>Run all</button></>
         : <><button disabled={locked || snapshot.transaction!=="idle"} onClick={()=>transaction("START TRANSACTION")}>Start transaction</button>
           <button disabled={locked || snapshot.transaction!=="active"} onClick={()=>transaction("COMMIT")}>Commit transaction</button>
           <button disabled={locked || snapshot.transaction!=="active"} onClick={()=>transaction("ROLLBACK")}>Rollback transaction</button></>}
-    </ActionDialog>}
+    </SqlActionDialog>}
   </section>;
 }

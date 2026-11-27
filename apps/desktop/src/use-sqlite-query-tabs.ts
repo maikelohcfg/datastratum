@@ -1,0 +1,80 @@
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { EditorCloseError, SqliteEditorSnapshot, SqliteFileAccess } from "../../../packages/contracts/src/index";
+import { checkSqliteEditor, sqliteEditor } from "./sqlite-editor-native";
+import type { SqliteQueryState } from "./sqlite-sql-workspace";
+import { nativeMessage } from "./sql-native";
+
+type Query = SqliteQueryState & {initial:SqliteEditorSnapshot;name:string};
+function atRisk(doc:Query) {return doc.dirty || doc.busy || doc.snapshot.transaction!=="idle" || !!doc.snapshot.batch;}
+
+export function useSqliteQueryTabs(sessionId:string,access:SqliteFileAccess,available:boolean,retired:boolean) {
+  const [docs,setDocs]=useState<Query[]>([]), [panel,setPanel]=useState("connection");
+  const [opening,setOpening]=useState(false), [openError,setOpenError]=useState("");
+  const [review,setReview]=useState<Query|null>(null), [closing,setClosing]=useState(""), [closeError,setCloseError]=useState("");
+  const [closeWarning,setCloseWarning]=useState("");
+  const current=useRef(available), mounted=useRef(true), tab=useRef(panel), latest=useRef(docs);
+  current.current=available;tab.current=panel;latest.current=docs;
+  const openJob=useRef(false), openingId=useRef<string|null>(null), closingId=useRef(""), generation=useRef(0), serial=useRef(0);
+  const unsafe=docs.some(atRisk) || opening || !!closing;
+  useLayoutEffect(()=>{
+    mounted.current=true;
+    return ()=>{
+      mounted.current=false;generation.current++;
+      for(const doc of latest.current) void sqliteEditor.close({sessionId,editorId:doc.initial.editorId}).catch(()=>{});
+    };
+  },[sessionId]);
+  function show(next:string) {generation.current++;setPanel(next);}
+  async function open() {
+    if(!current.current || openJob.current) return;
+    if(latest.current.length>=8){setOpenError("Close a query to open another editor on this connection.");return;}
+    openJob.current=true;setOpening(true);setOpenError("");setCloseWarning("");
+    const issued=++generation.current, requestId=openingId.current??crypto.randomUUID();
+    openingId.current=requestId;
+    try {
+      const initial=checkSqliteEditor(await sqliteEditor.open(sessionId,requestId),sessionId,requestId,access);
+      openingId.current=null;
+      if(!mounted.current || !current.current || issued!==generation.current || document.querySelector("dialog[open]")){
+        await sqliteEditor.close({sessionId,editorId:initial.editorId});return;
+      }
+      if(!latest.current.some(doc=>doc.initial.editorId===initial.editorId)) {
+        const doc={name:"Query "+ ++serial.current,initial,snapshot:initial,busy:false,dirty:false};
+        setDocs(prev=>[...prev,doc]);
+      }
+      setPanel(initial.editorId);
+    } catch(reason) {
+      if(mounted.current && issued===generation.current) setOpenError(nativeMessage(reason,"The new query session could not be confirmed."));
+    } finally {openJob.current=false;if(mounted.current) setOpening(false);}
+  }
+  const update=useCallback((id:string,state:SqliteQueryState)=>{
+    setDocs(prev=>prev.map(doc=>doc.initial.editorId===id && (doc.snapshot!==state.snapshot || doc.dirty!==state.dirty || doc.busy!==state.busy)
+      ? {...doc,...state} : doc));
+  },[]);
+  async function close(doc:Query) {
+    setReview(null);
+    const id=doc.initial.editorId;
+    if(closingId.current) return;
+    closingId.current=id;setClosing(id);setCloseError("");setCloseWarning("");
+    function remove() {
+      const next=latest.current.filter(item=>item.initial.editorId!==id);
+      setDocs(next);if(tab.current===id) show(next.at(-1)?.initial.editorId??"connection");
+      setClosing("");setOpenError("");
+    }
+    try {
+      if(!retired) await sqliteEditor.close({sessionId,editorId:id});
+      if(mounted.current) remove();
+    } catch(reason) {
+      if(!mounted.current) return;
+      const failure=reason as Partial<EditorCloseError> | null;
+      if(failure?.kind==="released") {
+        setCloseWarning(nativeMessage(failure.message,"The local editor was released. Check any unconfirmed write from a fresh file session."));
+        remove();
+      } else setCloseError(nativeMessage(failure?.message??reason,"The native editor close is unconfirmed."));
+    } finally {closingId.current="";}
+  }
+  function askClose(doc:Query) {
+    if(closing) return;
+    if(atRisk(doc)) setReview(doc); else void close(doc);
+  }
+  function retryClose() {const doc=latest.current.find(d=>d.initial.editorId===closing);if(doc) void close(doc);}
+  return {unsafe,docs,panel,show,open,opening,openError,openingId:openingId.current,update,review,cancelReview:()=>setReview(null),close,closing,closeError,closeWarning,askClose,retryClose};
+}

@@ -1,12 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { SqliteFileError, WorkbenchContext } from "../../../packages/contracts/src/index";
-import { navigateTabs } from "./layout";
+import { CommandPalette, navigateTabs } from "./layout";
 import { SqliteCatalog } from "./sqlite-catalog";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import { sqliteApi, type FileReceipt } from "./sqlite-file-native";
+import { CloseReview } from "./workbench";
+import { sqliteSessionStatus } from "./sqlite-editor-native";
+import { useSqliteQueryTabs } from "./use-sqlite-query-tabs";
 import "./sqlite-file.css";
+import "./sqlite-query-shell.css";
+const SqliteSqlWorkspace = lazy(()=>import("./sqlite-sql-workspace"));
 
 export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept, checkCurrent, reselect }: {
   receipt: FileReceipt; retired: SqliteFileError | null; confirmed: boolean; profiles: ExplorerProfiles;
@@ -14,18 +19,28 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
 }) {
   const [side, setSide] = useState(() => !window.matchMedia("(max-width:680px)").matches);
   const [catalogOpen, setCatalogOpen] = useState(false);
-  const [panel, setPanel] = useState<"connection"|"catalog">("connection");
+  const [pending, setPending] = useState(false);
+  const [disconnectReview,setDisconnectReview] = useState(false);
+  const [palette,setPalette] = useState(false);
+  const queries = useSqliteQueryTabs(receipt.sessionId,receipt.access,confirmed && !pending,!!retired);
+  const {panel} = queries;
+  const currentQuery = queries.docs.find(doc=>doc.initial.editorId===panel);
+  const canOpen = confirmed && !pending && !queries.opening && !queries.closing;
+  function newQuery() {
+    if (!canOpen) return;
+    if (window.matchMedia("(max-width:960px)").matches) setSide(false);
+    void queries.open();
+  }
   const [version,setVersion] = useState<number|null>(null);
-  function visit(next:"connection"|"catalog") {
+  function visit(next:string) {
     if (next === "catalog") {
       if (!catalogOpen && !confirmed) return;
       setCatalogOpen(true);
     }
-    setPanel(next);
+    queries.show(next);
     if (window.matchMedia("(max-width:960px)").matches) setSide(false);
-    requestAnimationFrame(()=>document.getElementById("sqlite-"+next+"-tab")?.focus({preventScroll:true}));
+    if (next==="catalog" || next==="connection") requestAnimationFrame(()=>document.getElementById("sqlite-"+next+"-tab")?.focus({preventScroll:true}));
   }
-  const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const busy = useRef(false);
   const mounted = useRef(true);
@@ -42,7 +57,19 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
     compact.addEventListener("change", resize);
     return () => compact.removeEventListener("change", resize);
   }, []);
+  useEffect(()=>{
+    function key(event:KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="k" && !document.querySelector("dialog[open]")) {
+        event.preventDefault(); setPalette(true);
+      }
+    }
+    document.addEventListener("keydown",key); return ()=>document.removeEventListener("keydown",key);
+  },[]);
+  function requestDisconnect() {
+    if (queries.unsafe) setDisconnectReview(true); else void disconnect();
+  }
   async function disconnect() {
+    setDisconnectReview(false);
     if (!confirmed || busy.current) return;
     busy.current = true; setPending(true); setError("");
     try {
@@ -66,10 +93,12 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
     <nav className="rail" aria-label="Workbench areas">
       <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
       <button className="rail-button" aria-controls="sqlite-explorer" aria-pressed={side} onClick={() => setSide(value => !value)}><Icon name="database"/>Explorer</button>
-      <button className="rail-button" disabled><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
+      <button className="rail-button" disabled={!queries.docs.length && !canOpen} onClick={()=>queries.docs.length ? visit(queries.docs.at(-1)!.initial.editorId) : newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
     </nav>
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
-      <span className="workspace-name"><Icon name="workspace"/>Local workspace</span></header>
+      <span className="workspace-name"><Icon name="workspace"/>Local workspace</span><div className="header-actions">
+        <button id="open-commands" className="command-button" aria-label="Find a command" onClick={()=>setPalette(true)}><Icon name="search"/><span>Find a command</span></button>
+        <button className="icon-button" aria-label="Toggle side panel" aria-pressed={side} onClick={()=>setSide(old=>!old)}><Icon name="side"/></button></div></header>
     <aside className="side-panel" id="sqlite-explorer" hidden={!side} aria-label="Workspace navigation">
       <SideHeading name="Explorer"><NewConnection profiles={profiles}/></SideHeading><h2 className="side-section">Connections</h2>
       <div className="tree-line connection-line"><Icon name="database"/><div className="server-name">
@@ -77,6 +106,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       <div className="branch-children">
         <button className="tree-item" aria-current={panel==="connection" ? "page" : undefined} onClick={()=>visit("connection")}><Icon name="plug"/>Connection</button>
         {catalogOpen && <button className="tree-item" aria-current={panel==="catalog" ? "page" : undefined} onClick={()=>visit("catalog")}><Icon name="schema"/>Database catalog</button>}
+        <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button>
       </div>
       <SavedProfiles profiles={profiles}/>
     </aside>
@@ -84,7 +114,16 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       <div className="editor-tabs" role="tablist" aria-label="Open documents" onKeyDown={navigateTabs}><button role="tab" aria-selected={panel==="connection"} tabIndex={panel==="connection" ? 0 : -1} onClick={()=>visit("connection")}
         className="editor-tab" id="sqlite-connection-tab" aria-controls="sqlite-connection"><Icon name="plug"/>Connection</button>
         {catalogOpen && <button role="tab" aria-selected={panel==="catalog"} tabIndex={panel==="catalog" ? 0 : -1} onClick={()=>visit("catalog")}
-          className="editor-tab" id="sqlite-catalog-tab" aria-controls="sqlite-catalog"><Icon name="schema"/>Database catalog</button>}</div>
+          className="editor-tab" id="sqlite-catalog-tab" aria-controls="sqlite-catalog"><Icon name="schema"/>Database catalog</button>}
+        {queries.docs.map(doc=><span className="sqlite-query-tab" key={doc.initial.editorId}>
+          <button role="tab" className="editor-tab" id={"sqlite-tab-"+doc.initial.editorId} aria-label={doc.name} tabIndex={panel===doc.initial.editorId?0:-1}
+            aria-selected={panel===doc.initial.editorId} aria-controls={"sqlite-query-"+doc.initial.editorId} onClick={()=>visit(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
+          <button className="icon-button" aria-label={"Close "+doc.name} disabled={!!queries.closing || pending} onClick={()=>queries.askClose(doc)}><Icon name="close"/></button></span>)}
+        {queries.docs.length>0 && <button className="sqlite-new-tab" aria-label="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</div>
+      {(queries.opening || queries.openError || queries.closeError || queries.closeWarning) && <div className="sqlite-query-notice" role="status">
+        {queries.closeError || queries.closeWarning || queries.openError || "Opening query session…"}
+        {queries.closeError ? <button className="text-action" onClick={queries.retryClose}>Retry close</button> :
+          queries.openError && queries.openingId && canOpen && <button className="text-action" onClick={newQuery}>Check query opening</button>}</div>}
       <div className="sqlite-document" hidden={panel!=="connection"} role="tabpanel" id="sqlite-connection" aria-labelledby="sqlite-connection-tab"><section className="sqlite-receipt" aria-label="SQLite connection receipt">
         <header><span className="title-icon"><Icon name="database"/></span><div><small>SQLite · Local file</small>
           <h1 ref={heading} tabIndex={-1}>{receipt.name}</h1></div></header>
@@ -95,15 +134,29 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
           ["File size at open", bytes], ["Session", receipt.sessionId]].map(([label, value]) =>
           <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         {retired ? <button className="primary" onClick={reselect}>Choose file again</button> : confirmed ?
-          <div className="sqlite-receipt-actions"><button disabled={pending} onClick={disconnect}>Disconnect</button>
-          <button className="primary" disabled={pending} onClick={()=>visit("catalog")}>Browse objects<Icon name="chevron"/></button></div> : <button onClick={checkCurrent}>Check file session</button>}
+          <div className="sqlite-receipt-actions"><button disabled={pending} onClick={requestDisconnect}>Disconnect</button>
+          <button disabled={pending} onClick={()=>visit("catalog")}>Browse objects</button>
+          <button className="primary" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button></div> : <button onClick={checkCurrent}>Check file session</button>}
         {error && <p role="status">{error}</p>}
       </section></div>
       {catalogOpen && <SqliteCatalog receipt={receipt} visible={panel==="catalog"} confirmed={confirmed && !pending} retired={!!retired}
-        openReceipt={()=>visit("connection")} checkCurrent={checkCurrent} setVersion={setVersion}/>}
+        openReceipt={()=>visit("connection")} checkCurrent={checkCurrent} setVersion={setVersion} newQuery={newQuery} canOpen={!!canOpen}/>}
+      {queries.docs.map(doc=><Suspense key={doc.initial.editorId} fallback={panel===doc.initial.editorId ? <p role="status">Opening SQL editor…</p> : null}>
+        <SqliteSqlWorkspace initial={doc.initial} receipt={receipt} available={confirmed && !pending} retired={!!retired} visible={panel===doc.initial.editorId}
+          name={doc.name} closing={!!queries.closing && queries.closing===doc.initial.editorId} update={queries.update} newQuery={newQuery}
+          openReceipt={()=>visit("connection")} checkCurrent={checkCurrent}/></Suspense>)}
     </main>
     <footer className="status-bar" aria-label="Session status"><span className="status-field"><Icon name="plug"/>{status}</span>
       {panel==="catalog" && confirmed && version!==null && <span className="sc-version" role="status" aria-label={"Schema version " + version}>Schema version {version}</span>}
-      <span className="status-field session-status">{retired ? "Session closed" : <><span className="session-id" title={receipt.sessionId}>{receipt.sessionId}</span> · {access}</>}</span></footer>
+      {currentQuery && confirmed && <span className="sqlite-query-status" role="status" aria-label={sqliteSessionStatus(currentQuery.snapshot)}>{sqliteSessionStatus(currentQuery.snapshot)}</span>}
+      <span className="status-field session-status">{retired ? "Session closed" : <><span className="session-id" title={currentQuery?.initial.editorId ?? receipt.sessionId}>{currentQuery?.initial.editorId ?? receipt.sessionId}</span> · {access}</>}</span></footer>
+    {queries.review && <CloseReview title="Close query tab?" action="Close tab" body="Closing discards the SQL draft and results. SQLite rolls back any open transaction when the editor closes. Verify any unconfirmed write separately."
+      dismiss={queries.cancelReview} apply={()=>void queries.close(queries.review!)}/>}
+    {disconnectReview && <CloseReview title="Disconnect this file?" action="Disconnect" body="Disconnecting closes this file’s query tabs and discards their drafts and results. Open transactions roll back when their editors close. Verify any unconfirmed write separately."
+      dismiss={()=>setDisconnectReview(false)} apply={()=>void disconnect()}/>}
+    {palette && <CommandPalette dismiss={()=>setPalette(false)} commands={[
+      ...(canOpen ? [{label:"New query",run:newQuery}] : []), {label:"Open connection receipt",run:()=>visit("connection")},
+      ...(confirmed || catalogOpen ? [{label:"Browse objects",run:()=>visit("catalog")}] : []),
+      {label:"Toggle side panel",run:()=>setSide(old=>!old)}]}/>}
   </div>;
 }

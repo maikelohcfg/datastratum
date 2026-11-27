@@ -1,57 +1,14 @@
-import { useEffect, useState } from "react";
-import type { EditorPage, EditorRange, EditorState, MysqlEditorSnapshot, MysqlResultSummary } from "../../../packages/contracts/src/index";
+import { useCallback, useState } from "react";
+import type { EditorRange, EditorState, MysqlEditorSnapshot } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 import { navigateTabs, Splitter } from "./layout";
 import { mysqlEditor, mysqlSessionStatus, type MysqlEditorOwner } from "./mysql-sql-native";
-import { CellInspector, ResultGrid } from "./sql-result-grid";
-import { nativeMessage, rangeLabel, scopeNames, stateNames } from "./sql-native";
+import { EditorResultPages } from "./editor-result-pages";
+import { rangeLabel, scopeNames, stateNames } from "./sql-native";
 import type { OutputLayout } from "./sql-results";
 
 const title = (state:EditorState) => state === "cancelling" ? "Cancellation requested" : stateNames[state];
 function lines(range:EditorRange) { return rangeLabel(range.startLine,range.endLine); }
-
-function MysqlResultPages({owner,runId,statement,result,summary,visible,canRead,query}:{
-  owner:MysqlEditorOwner; runId:string; statement:number; result:number; summary:MysqlResultSummary; visible:boolean; canRead:boolean; query:string;
-}) {
-  const [wanted,setWanted] = useState(0), [retry,setRetry] = useState(0);
-  const [loaded,setLoaded] = useState<{index:number;data:EditorPage} | null>(null), [error,setError] = useState("");
-  const [selected,select] = useState<[number,number]>([0,0]), [inspecting,setInspecting] = useState(false);
-  useEffect(() => {
-    if (!visible || !canRead || wanted >= summary.pages || loaded?.index === wanted) return;
-    let current = true; setError("");
-    void mysqlEditor.page(owner,runId,statement,result,wanted).then(data => {
-      if (!current) return;
-      if (!/^[1-9]\d*$/.test(data.firstRow) || !Array.isArray(data.columns) || !Array.isArray(data.page?.rows)
-        || data.page.rows.some(row => !Array.isArray(row) || row.length !== data.columns.length)) {
-        setError("The returned result page was incomplete."); return;
-      }
-      setLoaded({index:wanted,data}); select([0,0]); setInspecting(false);
-    },reason => { if (current) setError(nativeMessage(reason,"The stored result page is unavailable.")); });
-    return () => { current = false; };
-  },[owner,runId,statement,result,wanted,loaded?.index,visible,canRead,summary.pages,retry]);
-  useEffect(()=>{if(!visible)setInspecting(false);},[visible]);
-  const pos = loaded?.index ?? 0, first = BigInt(loaded?.data.firstRow ?? "1"), count = loaded?.data.page.rows.length ?? 0;
-  const range = count ? "Rows " + String(first) + "–" + String(first + BigInt(count-1)) + " of " + summary.rows : summary.rows + " rows";
-  const pageLabel = summary.pages ? "Page " + (pos + 1) + " of " + summary.pages : "No retained pages";
-  const value = loaded?.data.page.rows[selected[0]]?.[selected[1]];
-  function turn(direction:number) {
-    const next = pos + direction;
-    if (canRead && next >= 0 && next < summary.pages) {setWanted(next);setInspecting(false);}
-  }
-  return <>
-    {error && <div className="sql-warning" role="status">{error} {loaded && "Showing " + pageLabel + "."}
-      <button className="text-action" onClick={() => setRetry(n=>n+1)}>Retry page fetch</button></div>}
-    {loaded && <ResultGrid mysql page={loaded.data} first={first} selected={selected} select={select} turn={turn} inspect={() => setInspecting(true)}/>}
-    {!count && <div className="sql-empty-output">{loaded || !summary.pages ? (summary.limited?"No rows retained.":"No rows.") : !canRead?"The previous session’s stored page is unavailable.":error?"Page unavailable.":"Reading result page…"}</div>}
-    <div className="sql-grid-footer" role="group" aria-label={range + (summary.limited ? " retained" : "") + " · " + pageLabel}>
-      <span className="readonly"><Icon name="lock"/>Read-only result</span><span>{range}{summary.limited && " retained"}</span>
-      <span className="sql-page-actions"><button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search"/>Inspect value</button>
-        <button aria-label="Previous result page" disabled={!canRead || pos===0} onClick={()=>turn(-1)}>‹</button><span>{pageLabel}</span>
-        <button aria-label="Next result page" disabled={!canRead || pos+1>=summary.pages} onClick={()=>turn(1)}>›</button></span></div>
-    {visible && inspecting && loaded && value && <CellInspector query={query + " · Statement " + (statement+1)}
-      value={value} column={loaded.data.columns[selected[1]]} row={String(first+BigInt(selected[0]))} close={()=>setInspecting(false)}/>}
-  </>;
-}
 
 export function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name,submitted,cancelPending}:{
   snapshot:MysqlEditorSnapshot; owner:MysqlEditorOwner; visible:boolean; sourceActive:boolean; layout:OutputLayout; name:string; submitted?:string; cancelPending:boolean;
@@ -70,6 +27,7 @@ export function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name
   const view = tab?.id===key && tab.step===step ? tab.tab : failed ? "Messages" : "Results";
   const result = resultChoice?.id===key && resultChoice.step===step ? resultChoice.result : 0;
   const summary = selected?.results[result];
+  const readPage = useCallback((page:number)=>mysqlEditor.page(owner,key,step,result,page),[owner,key,step,result]);
   const summaryLabel = batch?.active && (batch.cancelRequested || cancelPending) ? "Cancellation requested" : !batch ? "Ready" :
     current>=0 ? title(steps[current].state) : title(steps[terminal]?.state ?? "queued");
   const code = [selected?.code,selected?.sqlstate && "SQLSTATE " + selected.sqlstate].filter(v=>v!==null && v!==undefined && v!=="").join(" · ");
@@ -103,7 +61,7 @@ export function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name
       : <>{selected && selected.results.length>1 && <label className="mysql-result-sets">Result set
         <select aria-label="Result set" value={result} onChange={event=>setResult({id:key,step,result:event.target.selectedIndex})}>
           {selected.results.map((_,index)=><option key={index} value={index}>{index+1} of {selected.results.length}</option>)}</select></label>}
-        {batch && selected && summary ? <MysqlResultPages key={JSON.stringify([key,step,result])} owner={owner} runId={key} statement={step} result={result}
+        {batch && selected && summary ? <EditorResultPages key={JSON.stringify([key,step,result])} readPage={readPage} statement={step}
           summary={summary} visible={visible} canRead={sourceActive} query={name}/>
           : <div className="sql-empty-output">{selected ? <><strong>{selected.state==="completed" ? "Statement acknowledged" : title(selected.state)}</strong>
             {code && <small>{code}</small>}{selected.message && <small>{selected.message}</small>}

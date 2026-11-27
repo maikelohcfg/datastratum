@@ -28,6 +28,14 @@ export type SqliteCatalogErrorKind = "closed" | "changed" | "stale" | "limit" | 
 
 export type SqliteCatalogError = { kind: SqliteCatalogErrorKind, message: string, code: number | null, symbol: string | null, };
 
+export type SqliteEditorResult = { rows: string, pages: number, limited: boolean, };
+
+export type SqliteEditorStatement = { range: EditorRange, state: EditorState, result: SqliteEditorResult | null, affectedRows: string | null, code: number | null, message: string | null, };
+
+export type SqliteEditorBatch = { id: string, scope: EditorScope, active: boolean, cancelRequested: boolean, statements: Array<SqliteEditorStatement>, };
+
+export type SqliteEditorSnapshot = { sessionId: string, requestId: string, editorId: string, access: SqliteFileAccess, available: boolean, autocommit: boolean | null, transaction: EditorTransaction, batch: SqliteEditorBatch | null, };
+
 export type SqliteFileIntent = "open" | "create";
 
 export type SqliteFileAccess = "read_only" | "read_write";

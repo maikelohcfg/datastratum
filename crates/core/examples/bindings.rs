@@ -69,6 +69,9 @@ use datastratum_core::{
     SqliteObjectKind,
 };
 use datastratum_core::{
+    SqliteEditorBatch, SqliteEditorResult, SqliteEditorSnapshot, SqliteEditorStatement,
+};
+use datastratum_core::{
     SqliteFileAccess, SqliteFileChoice, SqliteFileError, SqliteFileErrorKind, SqliteFileIntent,
     SqliteFileReceipt,
 };
@@ -89,6 +92,10 @@ fn main() -> io::Result<()> {
         SqliteCatalogColumns::decl(&config),
         SqliteCatalogErrorKind::decl(&config),
         SqliteCatalogError::decl(&config),
+        SqliteEditorResult::decl(&config),
+        SqliteEditorStatement::decl(&config),
+        SqliteEditorBatch::decl(&config),
+        SqliteEditorSnapshot::decl(&config),
         SqliteFileIntent::decl(&config),
         SqliteFileAccess::decl(&config),
         SqliteFileChoice::decl(&config),

@@ -84,7 +84,7 @@ export async function verifySqliteFiles(browser, origin, watch) {
     assert(attempts.every(x => Object.keys(x).sort().join() === "access,requestId,selectionId" && /^[\da-f-]{36}$/.test(x.requestId)));
     assert.deepEqual(attempts.map(x => x.access),["read_write","read_only"]);
     assert.equal(attempts[0].selectionId,attempts[1].selectionId); assert.notEqual(attempts[0].requestId,attempts[1].requestId);
-    assert.equal(await page.getByRole("button",{name:/New query|Browse schema/}).count(),0);
+    assert(await receipt.getByRole("button",{name:"New query",exact:true}).isEnabled());
     await set({contextFails:true}); await page.evaluate(() => dispatchEvent(new Event("focus")));
     await receipt.getByRole("heading",{name:"File session unconfirmed"}).waitFor(); assert.equal(await button("Disconnect").count(),0);
     await set({contextFails:false}); await button("Check file session").click(); await receipt.getByRole("heading",{name:"Session open"}).waitFor();

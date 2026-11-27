@@ -53,14 +53,14 @@ export function markEditorScope(editor: ReturnType<typeof createEditor>, stateme
 }
 
 export function createEditor(host: HTMLElement, name: string, id: string, initialSql: string, catalog: () => CatalogRead | null, inform: (note: string) => void,
-  changed: () => void, language: "sql" | "mysql" = "sql") {
-  const model = monaco.editor.createModel(initialSql, language, monaco.Uri.from({ scheme: "inmemory", path: `/${id}/${name}` }));
+  changed: () => void, language: "sql" | "mysql" | "sqlite" = "sql") {
+  const model = monaco.editor.createModel(initialSql, language === "sqlite" ? "sql" : language, monaco.Uri.from({ scheme: "inmemory", path: `/${id}/${name}` }));
   const view = monaco.editor.create(host, {
     model, theme: "datastratum", ariaLabel: `SQL editor ${name}`, automaticLayout: true, minimap: { enabled: false },
     fontFamily: '"IBM Plex Mono", SFMono-Regular, Menlo, Consolas, monospace', fontSize: 14, lineHeight: 24,
     lineNumbersMinChars: 3, lineDecorationsWidth: 12, padding: { top: 14, bottom: 12 }, scrollBeyondLastLine: false,
     tabSize: 2, tabFocusMode: true, wordWrap: "off", renderLineHighlight: "all", folding: false,
-    ...(language === "mysql" ? {autoIndentOnPaste:false,formatOnPaste:false} : {}),
+    ...(language !== "sql" ? {autoIndentOnPaste:false,formatOnPaste:false} : {}),
     glyphMargin: false, overviewRulerLanes: 0, fixedOverflowWidgets: true, contextmenu: false,
     editContext: false, wordBasedSuggestions: "off", links: false, stickyScroll: { enabled: false },
   });
