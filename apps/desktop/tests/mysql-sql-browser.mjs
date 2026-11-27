@@ -14,6 +14,7 @@ export function installSqlHost() {
     [val("int64","2"),val("uint64","9007199254740993"),val("decimal","-0.000000000000000001"),val("bytes",[]),val("temporal","2024-11-03 01:30:00.123456"),val("text","")],
   ];
   let opened=0, runs=0;
+  const runSql=new Map();
   const clone=structuredClone;
   function preview({sql,start,end,scope},e) {
     if(!e.available||e.sqlMode===null) throw "SQL mode unavailable.";
@@ -54,7 +55,7 @@ export function installSqlHost() {
   f.finish=(id,outcome)=>{
     const e=f.editors[id], batch=e.batch, running=batch.statements.find(s=>s.state==="running" || s.state==="cancelling");
     if(outcome==="cancelled") Object.assign(running,{state:"cancelled",code:1317,sqlstate:"70100",message:"Query execution was interrupted."});
-    else finish(e,running,f.lastSql);
+    else finish(e,running,runSql.get(id));
     for(const step of batch.statements) if(step.state==="queued")step.state="not_run";
     batch.active=false;
   };
@@ -93,7 +94,7 @@ export function installSqlHost() {
       if(args.previousRunId!==(e.batch?.id??null))throw {kind:"rejected",message:"Previous run changed."};
       const ranges=preview(args,e), steps=ranges.map(range=>({range,state:"queued",results:[],affectedRows:null,code:null,sqlstate:null,message:null}));
       const batch=e.batch={id:"run-"+ ++runs,scope:args.scope,active:false,cancelRequested:false,cancelMessage:null,statements:steps};
-      f.lastSql=args.sql;
+      runSql.set(e.editorId,args.sql);
       let stopped=false;
       for(const step of steps){
         if(stopped){step.state="not_run";continue;}
@@ -116,7 +117,7 @@ export function installSqlHost() {
       const batch=e.batch, step=batch?.statements[args.statement], set=step?.results[args.result];
       if(batch?.id!==args.runId || !set || args.page<0 || args.page>=set.pages)throw "This stored result ended.";
       if(f.pageError){f.pageError=false;throw "Stored result temporarily unavailable.";}
-      const doc=f.calls.filter(c=>c.command==="mysql_editor_run" && c.args.editorId===e.editorId).at(-1).args.sql;
+      const doc=runSql.get(e.editorId);
       const sample=doc.slice(step.range.from,step.range.to).includes("fixture_type_samples");
       const data=sample ? [rows[args.page]]:[[val("int64",String(args.result+1))]];
       const result={columns:sample?columns:[{name:"sample",nativeType:"BIGINT"}],firstRow:String(args.page+1),
@@ -152,10 +153,12 @@ async function exercise(browser,origin,watch,family) {
     const note=label=>page.getByText(label,{exact:true});
     const sample="SELECT id, unsigned_value, exact_value, binary_value, local_time, notes FROM fixture_type_samples ORDER BY id";
     const statements=["SELECT @@autocommit AS autocommit",sample],script=statements.join(";\n\n")+";";
-    await button("Browse objects").click();await button("Inspect table fixture_type_samples").waitFor();assert.deepEqual(await starts(),[]);
-    if(family==="MariaDB")await page.locator("#mysql-catalog-query").click();
-    else {await tab("Connection").click();await page.locator("#mysql-new-query").click();}
+    if(family==="MariaDB"){
+      await button("Browse objects").click();await button("Inspect table fixture_type_samples").waitFor();assert.deepEqual(await starts(),[]);
+      await page.locator("#mysql-catalog-query").click();
+    }else await page.locator("#mysql-new-query").click();
     await editor(1).waitFor();assert.equal(await button("Run statement").isDisabled(),true);assert.deepEqual(await starts(),[]);
+    if(family==="MySQL")assert.deepEqual(await page.evaluate(()=>window.mysqlCatalog.calls),[],"A query can open on the saved receipt before any catalog read.");
     await declare(script,statements);await setText(1,script);await run();assert.equal((await starts())[0].sql,script);
     await grid.waitFor();
     await by("unsigned_value","1, 18446744073709551615").waitFor();
@@ -165,9 +168,11 @@ async function exercise(browser,origin,watch,family) {
     await dialog("Inspect value").getByText("3 bytes · hexadecimal",{exact:true}).waitFor();await button("Close inspector").click();
     await by("local_time","1, 2024-11-03 01:30:00.123456").waitFor();await by("notes","1, NULL").waitFor();
     await set({pageError:true});await button("Next result page").click();await button("Retry page fetch").click();
-    await by("binary_value","2, 0 bytes").waitFor();await by("notes","2, Empty string").waitFor();await button("Previous result page").click();
+    await by("binary_value","2, 0 bytes").waitFor();await by("notes","2, Empty string").waitFor();await button("Previous result page").click();await by("notes","1, NULL").waitFor();
     assert.equal((await starts()).length,1);
+    await set({defer:"mysql_editor_page"});await button("Next result page").click();await page.waitForFunction(()=>!!window.mysqlSql.release);
     await tab("Statement 1 · Completed").click();await by("sample","1, 1").waitFor();
+    await page.evaluate(()=>window.mysqlSql.release());assert.equal(await by("notes","2, Empty string").count(),0);
     await tab("Statement 2 · Completed").click();await grid.waitFor();
     for(const [width,height] of [[1440,900],[1100,760],[820,640],[690,500],[390,844],[360,640]]) {
       await page.setViewportSize({width,height});
@@ -234,6 +239,9 @@ async function exercise(browser,origin,watch,family) {
     await set({limit:false});await setText(1,"CALL multiple_sets();");await run();await page.getByLabel("Result set",{exact:true}).selectOption("1");await by("sample","1, 2").waitFor();
     const slow=["SELECT 1","SELECT SLEEP(8)","SELECT 3"],sleep=slow.join(";\n")+";";await declare(sleep,slow);await setText(1,sleep);
     await run();await tab("Statement 2 · Running").waitFor();
+    await tab("Query 2").click();await setText(2,"SELECT 246;");await run();await by("sample","1, 1").waitFor();
+    assert.equal((await starts()).at(-1).editorId,"mysql-sql-2");await tab("Query 1").click();await tab("Statement 2 · Running").waitFor();
+    assert.ok(await button("Run all").isDisabled(),"The first editor keeps its own active execution.");
     await tab("Statement 1 · Completed").click();await by("sample","1, 1").waitFor();
     await button("Cancel").click();await tab("Statement 2 · Cancellation requested").waitFor();
     assert.ok(await button("Run all").isDisabled());await page.evaluate(()=>window.mysqlSql.finish("mysql-sql-1","cancelled"));
