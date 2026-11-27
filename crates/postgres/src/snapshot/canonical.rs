@@ -22,7 +22,8 @@ struct Table<'a> {
     name: &'a str,
 }
 
-pub(super) fn fingerprint(content: &SnapshotContent) -> Result<String, SnapshotError> {
+/// Format 1 digest shared by capture and saved-content verification.
+pub fn fingerprint(content: &SnapshotContent) -> Result<String, SnapshotError> {
     let data = Canonical {
         coverage: match content.coverage {
             SnapshotCoverage::CapturedScope => "Captured scope",

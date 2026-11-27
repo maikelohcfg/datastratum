@@ -2,6 +2,8 @@
 mod canonical;
 mod catalog;
 
+pub use canonical::fingerprint;
+
 use crate::{Error, Session, TransactionStatus, table::quote};
 use datastratum_core::{
     SnapshotColumn, SnapshotContent, SnapshotCoverage, SnapshotIndex, SnapshotKey, SnapshotKeyKind,
@@ -15,10 +17,10 @@ use std::{
 };
 use tokio_postgres::{Client, Row};
 
-const TABLE_LIMIT: usize = 500;
-const ENTRY_LIMIT: usize = 10_000;
-const BYTE_LIMIT: usize = 8 * 1024 * 1024;
-const FIELD_LIMIT: i32 = 64 * 1024;
+pub const TABLE_LIMIT: usize = 500;
+pub const ENTRY_LIMIT: usize = 10_000;
+pub const BYTE_LIMIT: usize = 8 * 1024 * 1024;
+pub const FIELD_LIMIT: i32 = 64 * 1024;
 
 #[derive(Debug)]
 pub struct CapturedSchema {

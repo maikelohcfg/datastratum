@@ -21,7 +21,7 @@ use uuid::Uuid;
 const APP: u32 = 0x4453534e;
 const FORMAT: u32 = 1;
 const ENTRIES: usize = 10_000;
-const ENTRY_BYTES: usize = 512 * 1024;
+pub(super) const ENTRY_BYTES: usize = 512 * 1024;
 const RECEIPT_BYTES: usize = 8 * 1024;
 const PAGE_BYTES: usize = 1024 * 1024 - 1024;
 const PAGE_ROWS: usize = 32;
@@ -147,7 +147,7 @@ fn receipt(body: String, id: &str) -> Result<SnapshotReceipt> {
         return Err(storage());
     }
     let value: SnapshotReceipt = serde_json::from_str(&body).map_err(|_| storage())?;
-    if value.id != id || value.format_version != FORMAT {
+    if value.id != id || value.format_version == 0 {
         return Err(storage());
     }
     Ok(value)
@@ -350,18 +350,28 @@ pub(super) fn list(
     })
 }
 
-pub(super) fn tables(db: &Connection, id: Uuid, offset: u32) -> Result<SnapshotTablesPage> {
-    let snapshot_id = id.to_string();
-    let exists: bool = db
+fn require_format(db: &Connection, id: &str) -> Result<()> {
+    let version: Option<u32> = db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM captures WHERE id=?1)",
-            [&snapshot_id],
+            "SELECT json_extract(receipt,'$.formatVersion') FROM captures WHERE id=?1",
+            [id],
             |r| r.get(0),
         )
+        .optional()
         .map_err(|_| storage())?;
-    if !exists {
-        return Err(stale());
+    match version {
+        Some(FORMAT) => Ok(()),
+        Some(_) => Err(super::error(
+            super::Kind::Invalid,
+            "Choose a PostgreSQL format v1 capture.",
+        )),
+        None => Err(stale()),
     }
+}
+
+pub(super) fn tables(db: &Connection, id: Uuid, offset: u32) -> Result<SnapshotTablesPage> {
+    let snapshot_id = id.to_string();
+    require_format(db, &snapshot_id)?;
     let mut sql=db.prepare("SELECT name,columns,key_count,indexes FROM snapshot_tables WHERE capture=?1 AND ordinal>=?2 ORDER BY ordinal LIMIT ?3").map_err(|_|storage())?;
     let mut items = sql
         .query_map(params![snapshot_id, offset, PAGE_ROWS as u32 + 1], |r| {
@@ -401,6 +411,7 @@ pub(super) fn definitions(
     offset: u32,
 ) -> Result<SnapshotDefinitionsPage> {
     let snapshot_id = id.to_string();
+    require_format(db, &snapshot_id)?;
     let exists: bool = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM snapshot_tables WHERE capture=?1 AND name=?2)",

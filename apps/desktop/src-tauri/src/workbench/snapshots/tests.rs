@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use std::sync::Barrier;
 use tempfile::tempdir;
 
-fn target() -> WorkbenchTarget {
+pub(super) fn target() -> WorkbenchTarget {
     WorkbenchTarget {
         connection_id: Uuid::new_v4().to_string(),
         connection_revision: 3,
@@ -264,7 +264,9 @@ mod fixture {
                     snapshot_cancel,
                     snapshot_list,
                     snapshot_tables,
-                    snapshot_definitions
+                    snapshot_definitions,
+                    comparison::snapshot_compare_page,
+                    comparison::snapshot_compare_detail
                 ])
                 .build(crate::desktop_context())
                 .unwrap();
@@ -449,6 +451,22 @@ mod fixture {
             let cols=reopened.invoke("snapshot_definitions",json!({"snapshotId":receipt["id"],"table":"Order Lines","section":"columns","offset":0})).unwrap();
             assert_eq!(cols["columns"][1]["defaultExpression"], expected);
         }
+        let pair = json!({"referenceId":first["id"], "targetId":changed["id"], "filter": null, "offset":0});
+        let differences = reopened.invoke("snapshot_compare_page", pair).unwrap();
+        assert_eq!(
+            differences["counts"],
+            json!({"changed":1, "referenceOnly":0, "targetOnly":0, "uncertain":0})
+        );
+        let object = &differences["items"][0]["object"];
+        assert_eq!(object["table"], "Order Lines");
+        let detail = reopened
+            .invoke(
+                "snapshot_compare_detail",
+                json!({"referenceId":first["id"],"targetId":changed["id"],"object":object}),
+            )
+            .unwrap();
+        assert_eq!(detail["reference"]["column"]["defaultExpression"], "1");
+        assert_eq!(detail["target"]["column"]["defaultExpression"], "2");
         block_on(reopened.app.state::<Workbench>().close());
     }
 }

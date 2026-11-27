@@ -1,4 +1,5 @@
 //! Scoped, read-only PostgreSQL capture jobs and their immutable local observations.
+pub(crate) mod comparison;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -220,12 +221,14 @@ struct Ticket {
 #[derive(Clone)]
 pub(crate) struct Snapshots {
     local: Result<store::Store>,
+    comparison: Arc<std::sync::Mutex<Option<comparison::Cached>>>,
     tickets: Arc<Mutex<HashMap<Uuid, Ticket>>>,
 }
 impl Snapshots {
     pub(crate) fn open(dir: &Path) -> Self {
         Self {
             local: store::Store::open(dir),
+            comparison: Default::default(),
             tickets: Default::default(),
         }
     }
@@ -502,9 +505,43 @@ pub(crate) async fn snapshot_definitions(
     table: String,
     section: SnapshotSection,
     offset: u32,
+    comparison_reference_id: Option<String>,
+    comparison_target_id: Option<String>,
 ) -> Result<SnapshotDefinitionsPage> {
     let id = uuid(&snapshot_id)?;
     identifier(&table)?;
+    match (comparison_reference_id, comparison_target_id) {
+        (Some(reference), Some(target)) => {
+            return snapshots
+                .with_comparison(reference, target, move |pair, db| {
+                    let object = datastratum_core::ComparisonObject {
+                        table: table.clone(),
+                        kind: datastratum_core::ComparisonKind::Table,
+                        name: table.clone(),
+                    };
+                    let authorized = pair.detail(&object).is_some_and(|d| {
+                        (d.reference_id == snapshot_id && d.reference.is_some())
+                            || (d.target_id == snapshot_id && d.target.is_some())
+                    });
+                    if !authorized {
+                        return Err(error(
+                            Kind::Invalid,
+                            "That table is not an observed one-sided table in this capture pair.",
+                        ));
+                    }
+                    // The verified pair and the detail page share the same SQLite read transaction.
+                    store::definitions(db, id, table, section, offset)
+                })
+                .await;
+        }
+        (None, None) => (),
+        _ => {
+            return Err(error(
+                Kind::Invalid,
+                "Both saved capture identities are required for a comparison.",
+            ));
+        }
+    }
     snapshots
         .local()?
         .call(move |db| store::definitions(db, id, table, section, offset))

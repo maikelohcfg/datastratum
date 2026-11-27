@@ -90,6 +90,8 @@ fn main() {
         "snapshot_list",
         "snapshot_tables",
         "snapshot_definitions",
+        "snapshot_compare_page",
+        "snapshot_compare_detail",
         "mysql_catalog_objects",
         "mysql_catalog_columns",
         "mysql_table_open",
