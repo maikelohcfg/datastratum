@@ -61,14 +61,30 @@ impl Target {
     }
     async fn recheck(&self, session: &mut Session, writing: bool) -> Result<(), TableError> {
         if writing {
-            command(
-                session,
-                &format!(
-                    "LOCK TABLE ONLY {} IN ROW EXCLUSIVE MODE",
-                    self.table.qualified_name()
-                ),
-            )
-            .await?;
+            // Protocol Parse/Describe acquires the INSERT relation lock until
+            // this transaction ends. Never bind or execute this statement.
+            // Explicit LOCK TABLE would require a table-wide write privilege.
+            let key = self
+                .table
+                .key
+                .as_ref()
+                .and_then(|key| key.columns.first())
+                .and_then(|n| self.table.column(*n))
+                .ok_or(TableError::Unsupported)?;
+            let sql = format!(
+                "INSERT INTO {} AS reviewed ({}) VALUES ({}) RETURNING reviewed.tableoid",
+                self.table.qualified_name(),
+                key.quoted_name(),
+                key.bind_text(1)
+            );
+            let client = session.client.as_ref().ok_or(crate::Error::SessionClosed)?;
+            let statement = client
+                .prepare(&sql)
+                .await
+                .map_err(|e| session.error(e, false))?;
+            if statement.columns().first().and_then(|c| c.table_oid()) != Some(self.table.oid) {
+                return Err(TableError::Changed);
+            }
         }
         let fresh = catalog::describe(session, &self.table.schema, &self.table.name).await?;
         fresh.verify_locked(session).await?;

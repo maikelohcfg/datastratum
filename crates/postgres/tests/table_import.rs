@@ -220,3 +220,77 @@ async fn verification_checks_all_rows_and_limits_sampled_keys() {
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn column_insert_grant_locks_target_before_writing_only_the_mapped_key() {
+    with_schema(|schema| async move {
+        let mut owner = session().await;
+        let table = format!("{schema}.items");
+        let sequence = format!("{schema}.default_counter");
+        rows(&mut owner, &format!("CREATE SEQUENCE {sequence}")).await;
+        let ddl = format!(
+            "CREATE TABLE {table} (id bigint PRIMARY KEY, optional text,
+             generated_value bigint DEFAULT nextval('{sequence}'))"
+        );
+        rows(&mut owner, &ddl).await;
+        for grant in [
+            format!("GRANT USAGE ON SEQUENCE {sequence} TO ds_writer"),
+            format!("GRANT USAGE ON SCHEMA {schema} TO ds_writer"),
+            format!("GRANT SELECT, INSERT(id) ON {table} TO ds_writer"),
+        ] {
+            rows(&mut owner, &grant).await;
+        }
+
+        let mut writer = session().await;
+        let pid = Original::capture(&mut writer).await.unwrap().pid;
+        rows(&mut writer, "SET ROLE ds_writer").await;
+        let source = Table::describe(&mut writer, &schema, "items")
+            .await
+            .unwrap();
+        let target = Target::inspect(&mut writer, &source).await.unwrap();
+        let data = decode(ExportFormat::Csv, b"id\n17\n").unwrap();
+        let prepared = target.prepare(&data, &[Some(1)]).unwrap();
+
+        let probe_sql = format!(
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE pid={pid} AND relation='{table}'::regclass
+                AND mode='RowExclusiveLock' AND granted),
+             NOT EXISTS(SELECT FROM {table}), (SELECT is_called FROM {sequence})"
+        );
+        let mut started = false;
+        let mut checked = false;
+        let outcome = import::append(&mut writer, &target, &prepared, |phase| {
+            let before_row = started && !checked && phase == (Phase::Inserting { done: 0 });
+            started = true;
+            checked |= before_row;
+            let probe_sql = &probe_sql;
+            async move {
+                if before_row {
+                    let mut probe = session().await;
+                    assert_eq!(
+                        rows(&mut probe, probe_sql).await,
+                        [vec![
+                            Value::Bool(true),
+                            Value::Bool(true),
+                            Value::Bool(false)
+                        ]]
+                    );
+                }
+                true
+            }
+        })
+        .await;
+        assert_eq!(outcome, Outcome::Committed);
+        assert!(checked);
+        let contents = format!("SELECT id, optional, generated_value FROM {table}");
+        assert_eq!(
+            rows(&mut owner, &contents).await,
+            [vec![
+                Value::Int64("17".into()),
+                Value::Null,
+                Value::Int64("1".into())
+            ]]
+        );
+    })
+    .await;
+}
