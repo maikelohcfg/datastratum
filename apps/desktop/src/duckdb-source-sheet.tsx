@@ -1,0 +1,100 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import type { DuckdbSourceChoice } from "../../../packages/contracts/src/index";
+import { duckdbSource, sourceLabel, sourceProblem, type DuckdbSourceKind, type DuckdbSourceReceipt } from "./duckdb-source-native";
+import { Icon } from "./icons";
+import { catalogText } from "./catalog-identifier";
+import "./duckdb-source.css";
+
+export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: {
+  startKind: DuckdbSourceKind; occupied: boolean; opened: (receipt: DuckdbSourceReceipt) => void; close: () => void; back: () => void;
+}) {
+  const [kind, setKind] = useState(startKind);
+  const [selection, setSelection] = useState<DuckdbSourceChoice | null>(null);
+  const [issue, setIssue] = useState<ReturnType<typeof sourceProblem> | null>(null);
+  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState(false);
+  const working = useRef(false);
+  const mounted = useRef(false);
+  const lease = useRef<DuckdbSourceChoice | null>(null);
+  const picker = useRef<HTMLButtonElement>(null);
+  const openButton = useRef<HTMLButtonElement>(null);
+  function release() {
+    const previous = lease.current;
+    lease.current = null;
+    if (previous) void duckdbSource.release(previous.selectionId).catch(() => {});
+  }
+  useLayoutEffect(() => {
+    mounted.current = true;
+    document.getElementById("duck-source-" + startKind)?.focus();
+    return () => { mounted.current = false; release(); };
+  }, [startKind]);
+  function chooseKind(value: DuckdbSourceKind) {
+    if (working.current || value === kind) return;
+    release();
+    setKind(value); setSelection(null); setIssue(null); setMessage("");
+  }
+  async function selectFile() {
+    if (working.current) return;
+    working.current = true; setPending(true); setMessage("");
+    let picked = false;
+    try {
+      const next = await duckdbSource.pick(kind);
+      if (!mounted.current) {
+        if (next) await duckdbSource.release(next.selectionId);
+        return;
+      }
+      if (!next) { setMessage("File selection cancelled."); return; }
+      release(); lease.current = next; picked = true;
+      setSelection(next); setIssue(null);
+    } catch (reason) {
+      if (mounted.current) { release(); setSelection(null); setIssue(sourceProblem(reason, kind)); }
+    } finally {
+      working.current = false;
+      if (mounted.current) {
+        setPending(false);
+        requestAnimationFrame(() => (picked && !occupied ? openButton : picker).current?.focus());
+      }
+    }
+  }
+  async function open() {
+    if (!selection || occupied || working.current || issue && issue.kind !== "busy") return;
+    working.current = true; setPending(true); setIssue(null); setMessage("");
+    try {
+      const receipt = await duckdbSource.open(selection, crypto.randomUUID());
+      lease.current = null;
+      if (mounted.current) opened(receipt);
+      else await duckdbSource.disconnect(receipt.sessionId);
+    } catch (reason) {
+      if (mounted.current) setIssue(sourceProblem(reason, kind));
+    } finally {
+      working.current = false;
+      if (mounted.current) setPending(false);
+    }
+  }
+  return <>
+    <header className="sheet-head"><span className="title-icon"><Icon name="database"/></span>
+      <div><small>DuckDB</small><h1 id="sheet-title">Open local source</h1></div>
+      <button id="close-profile" className="icon-button" disabled={pending} aria-label="Close dialog" onClick={close}><Icon name="close"/></button>
+    </header>
+    <div className="sqlite-sheet-body">
+      <fieldset className="duck-source-options" disabled={pending}><legend>Source</legend>
+        {(["database","parquet"] as const).map(value => <label key={value}><input id={"duck-source-" + value} aria-label={sourceLabel[value]}
+          type="radio" name="duck-source" checked={kind === value} onChange={() => chooseKind(value)}/>
+          <span><strong>{sourceLabel[value]}</strong><small>{value === "database" ? "Open an existing local database read-only."
+            : "Read one selected file in a temporary DuckDB workspace."}</small></span></label>)}
+      </fieldset>
+      <strong className="sqlite-label">{kind === "database" ? "Database file" : "Parquet file"}</strong>
+      <div className="sqlite-selection"><span className="sqlite-file-icon"><Icon name="folder"/></span>
+        <div>{selection ? <><strong>{catalogText(selection.name).text}</strong><div className="sqlite-path">{catalogText(selection.path).text}</div></> : "No file selected"}</div>
+        <button className="btn small" ref={picker} disabled={pending} onClick={selectFile}>{selection ? "Choose another…" : "Choose file…"}</button>
+      </div>
+      {issue && <div className="sqlite-issue" role="alert"><strong>{issue.title}</strong><p>{issue.message}</p>{issue.nativeType && <code>{issue.nativeType}</code>}</div>}
+      {occupied && <p className="duck-form-note">Disconnect the current session before opening a local source.</p>}
+      <p className="duck-form-note" role="status">{message}</p>
+    </div>
+    <footer className="sheet-foot"><button className="sqlite-back" disabled={pending} onClick={back}>‹ Engines</button>
+      <button className="btn" disabled={pending} onClick={close}>Cancel</button>
+      <button className="btn primary" ref={openButton} disabled={!selection || pending || occupied || !!issue && issue.kind !== "busy"} onClick={open}>
+        {kind === "database" ? "Open database" : "Open Parquet"}</button></footer>
+  </>;
+}

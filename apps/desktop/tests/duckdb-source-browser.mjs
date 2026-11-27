@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+
+function sourceHost() {
+  window.isTauri = true;
+  const state = window.duck = { current: {state:"disconnected"}, calls:[], pick:"analytics.duckdb", error:null,
+    limited:false, loseOpen:false, loseClose:false, offline:false, held:null, wrongPreview:false };
+  const grants = new Map();
+  const id = () => crypto.randomUUID();
+  const sql = (kind,value) => ({kind,value});
+  const tables = [{tableId:id(),name:"type_samples"},{tableId:id(),name:"materialized_customers"}];
+  const columns = ["id","exact_integer","amount","notes"].map((name,i) => ({name,nativeType:["INTEGER","BIGINT","DECIMAL(30,8)","VARCHAR"][i]}));
+  const values = [
+    [sql("int64","1"),sql("int64","9007199254740993"),sql("decimal","123456789012345.12345678"),{kind:"null"}],
+    [sql("int64","2"),sql("int64","-9007199254740993"),sql("decimal","-0.00000001"),sql("text","")],
+  ];
+  window.__TAURI_INTERNALS__ = { async invoke(cmd,args={}) {
+    state.calls.push([cmd,structuredClone(args)]);
+    switch(cmd) {
+      case "shell_ready": return;
+      case "profiles_list": case "export_list": return [];
+      case "workbench_context":
+        if (state.offline) throw "Unavailable";
+        return structuredClone(state.current);
+      case "duckdb_source_select": {
+        if (!state.pick) return null;
+        if (typeof state.pick === "object") throw state.pick;
+        const choice = {selectionId:id(),kind:args.kind,name:state.pick,path:"/fixture/local/" + state.pick};
+        grants.set(choice.selectionId, choice);
+        return structuredClone(choice);
+      }
+      case "duckdb_source_release": grants.delete(args.selectionId); return;
+      case "duckdb_source_open": {
+        const choice = grants.get(args.selectionId);
+        if (!choice || state.current.state === "duckdb") throw {kind:"stale",message:"Choose this file again."};
+        if (state.error) throw state.error;
+        const receipt = {...choice,requestId:args.requestId,sessionId:id(),duckdbVersion:"1.4.2",
+          databaseName:choice.kind === "database"?"analytics":"memory",tables:choice.kind === "database"?tables:[],tablesLimited:false};
+        state.current = {state:"duckdb",receipt}; grants.delete(choice.selectionId);
+        if (state.loseOpen) throw "Lost reply";
+        return structuredClone(state.current);
+      }
+      case "duckdb_source_status":
+        if (state.offline || args.sessionId !== state.current.receipt?.sessionId) throw "Unavailable";
+        if (state.held === "status") await new Promise(resolve => {state.resumeStatus=resolve;});
+        return structuredClone(state.current);
+      case "duckdb_source_preview": {
+        const { receipt }=state.current;
+        if (!receipt || args.sessionId !== receipt.sessionId || state.current.state !== "duckdb") throw {kind:"stale",message:"Session ended."};
+        if (receipt.kind === "database" ? !tables.some(t => t.tableId===args.tableId) : args.tableId!==null) throw "Wrong table";
+        const customers = args.tableId === tables[1].tableId;
+        const answer={sessionId:receipt.sessionId,tableId:state.wrongPreview?"foreign-table":args.tableId,columns:customers?[{name:"region",nativeType:"VARCHAR"}]:columns,
+          rows:customers?[[sql("text","north")]]:values,limited:state.limited};
+        if (state.held === "preview") await new Promise(resolve => {state.resumePreview=resolve;});
+        return structuredClone(answer);
+      }
+      case "workbench_disconnect":
+        if (args.sessionId !== state.current.receipt?.sessionId) throw "Wrong session";
+        state.current = {state:"disconnected"};
+        if (state.loseClose) throw "Lost reply";
+        return structuredClone(state.current);
+      default: throw new Error("Unexpected DuckDB command " + cmd);
+    }
+  }};
+}
+
+export async function verifyDuckdbSources(browser, origin, watch) {
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  watch(page);
+  const button = name => page.getByRole("button",{name,exact:true});
+  const radio = name => page.getByRole("radio",{name,exact:true});
+  const dlg=page.getByRole("dialog"), receipt=page.getByRole("region",{name:"DuckDB connection receipt"});
+  const cell = label => page.getByRole("cell",{name:label,exact:true});
+  const exact = "exact_integer, row 1, BIGINT · 9007199254740993";
+  const set = value => page.evaluate(v=>Object.assign(window.duck,v),value);
+  const calls = cmd => page.evaluate(c=>window.duck.calls.filter(([name])=>name===c).map(([,args])=>args),cmd);
+  const focus = () => page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+  const choose = async (label,file) => {await set({pick:file});await button(label).click();};
+  const start = async () => {await button("New connection").click();await button("DuckDB").click();await dlg.getByRole("heading",{name:"Open local source"}).waitFor();};
+  const sizes=[[1440,900],[1100,780],[850,650],[720,520],[680,500],[390,844],[360,640]];
+  try {
+    await page.addInitScript(sourceHost);await page.goto(origin);await start();
+    assert(await radio("DuckDB database").isChecked());
+    assert(await button("Open database").isDisabled());
+    assert.equal(await dlg.getByRole("textbox").count(),0);
+    await choose("Choose file…","original.duckdb");await choose("Choose another…",null);
+    await dlg.getByText("File selection cancelled.").waitFor();assert(await button("Open database").isEnabled());
+    await radio("DuckDB database").focus();await page.keyboard.press("ArrowDown");
+    assert(await radio("Parquet file").isChecked());assert(await button("Open Parquet").isDisabled());
+    assert.equal((await calls("duckdb_source_release")).length,1);
+    await choose("Choose file…","very-long-filename-for-compact-preview-🗄️-<local-source>.parquet");
+    for (const [width,height] of sizes) {
+      await page.setViewportSize({width,height});
+      assert(await dlg.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+      const box=await button("Open Parquet").boundingBox();
+      assert(box && box.x>=0 && box.x+box.width<=width+1 && box.y+box.height<=height+1);
+    }
+    await set({error:{kind:"invalid",message:"Choose a valid Parquet file.",nativeType:"Invalid Input"}});
+    await button("Open Parquet").click();await dlg.getByText("Invalid Parquet file",{exact:true}).waitFor();
+    assert(await button("Open Parquet").isDisabled());await set({error:null,loseOpen:true});
+    await choose("Choose another…","samples.parquet");await button("Open Parquet").click();
+    await receipt.getByText("Selected Parquet file only").waitFor();await receipt.getByText("In-memory analytics",{exact:true}).waitFor();
+    assert.equal((await calls("duckdb_source_preview")).length,0);assert.equal(await page.getByRole("combobox").count(),0);
+    await button("Preview rows").click();await receipt.getByText("2 rows · 4 columns").waitFor();
+    for (const [width,height] of sizes) {
+      await page.setViewportSize({width,height});
+      assert(await receipt.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+      if(width>680) {
+        await cell(exact).waitFor();
+        await cell("amount, row 1, DECIMAL(30,8) · 123456789012345.12345678").waitFor();
+        await cell("notes, row 1, VARCHAR · NULL").waitFor();
+        await cell("notes, row 2, VARCHAR · Empty text").waitFor();
+      } else {
+        const compact = receipt.getByRole("region",{name:"Selected preview row"});
+        await button("Row 2").click();await compact.getByText("-9007199254740993",{exact:true}).waitFor();
+        await compact.getByText("Empty text",{exact:true}).waitFor();
+      }
+    }
+    await page.setViewportSize({width:1440,height:900});
+    await set({limited:true});await button("Refresh preview").click();await receipt.getByText(/Preview limit reached/).waitFor();
+    await set({held:"status"});await focus();await page.waitForFunction(()=>typeof window.duck.resumeStatus==="function");
+    assert(!await cell(exact).isVisible());
+    await page.evaluate(()=>{window.duck.held=null;window.duck.resumeStatus();});await cell(exact).waitFor();
+    await set({offline:true});await focus();await button("Check source session").waitFor();
+    assert(!await cell(exact).isVisible());await set({offline:false,loseClose:true});await button("Check source session").click();
+    await button("Disconnect").click();await page.getByText("No active connections.").waitFor();
+    await start();await choose("Choose file…","analytics.duckdb");
+    await set({error:{kind:"busy",message:"Close the conflicting writer.",nativeType:"IO Error"},limited:false});
+    await button("Open database").click();await dlg.getByText("Database is locked").waitFor();
+    assert(await button("Open database").isEnabled());await set({error:null});await button("Open database").click();
+    await receipt.getByText("Selected database only").waitFor();const table=page.getByRole("combobox",{name:"Table to preview"});
+    const options=await table.locator("option").evaluateAll(values=>values.map(v=>v.value));
+    await set({held:"preview"});await button("Preview rows").click();await page.waitForFunction(()=>typeof window.duck.resumePreview==="function");
+    await table.selectOption(options[1]);await page.evaluate(()=>{window.duck.held=null;window.duck.resumePreview();});
+    assert(!await cell(exact).isVisible());await button("Preview rows").click();await cell("region, row 1, VARCHAR · north").waitFor();
+    await table.selectOption(options[0]);assert(!await cell("region, row 1, VARCHAR · north").isVisible());
+    await set({wrongPreview:true});await button("Preview rows").click();await receipt.getByRole("alert").waitFor();
+    assert(!await cell(exact).isVisible());await set({wrongPreview:false});await button("Preview rows").click();await cell(exact).waitFor();
+    await page.evaluate(()=>{const old=window.duck.current.receipt;
+      window.duck.current={state:"duckdb",receipt:{...old,sessionId:crypto.randomUUID(),requestId:crypto.randomUUID(),name:"reopened.duckdb",path:"/fixture/local/reopened.duckdb"}};
+      window.dispatchEvent(new Event("focus"));
+    });
+    await receipt.getByRole("heading",{name:"reopened.duckdb"}).waitFor();assert(!await cell(exact).isVisible());
+    await page.evaluate(()=>{window.duck.current={...window.duck.current,state:"duckdb_closed",error:{kind:"replaced",message:"Choose the replacement again.",nativeType:null}};window.dispatchEvent(new Event("focus"));});
+    await receipt.getByText("Source file changed").waitFor();assert(!await cell(exact).isVisible());assert(!await table.isVisible());
+    await button("Choose file again").click();assert(await radio("DuckDB database").isChecked());
+    assert(await button("Open database").isDisabled());await choose("Choose file…","new.duckdb");await page.keyboard.press("Escape");
+    assert.equal(await dlg.count(),0);
+    for(const args of await calls("duckdb_source_open"))assert.deepEqual(Object.keys(args).sort(),["requestId","selectionId"]);
+    for(const args of await calls("duckdb_source_preview"))assert.deepEqual(Object.keys(args).sort(),["sessionId","tableId"]);
+    assert.equal((await calls("profile_open")).length,0);
+    assert(!await page.evaluate(()=>/\.duckdb|\.parquet/.test(JSON.stringify(localStorage)+JSON.stringify(sessionStorage))));
+    console.log("DuckDB sources passed · file grants, lock retry, explicit typed previews, retired sessions, delayed replies and seven viewport sizes.");
+  } finally {await page.close();}
+}

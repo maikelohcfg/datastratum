@@ -19,6 +19,7 @@ import { verifyKeyProfiles } from "../tests/key-profile-browser.mjs";
 import { verifySqliteSql } from "../tests/sqlite-sql-browser.mjs";
 import {verifySqliteTable} from "../tests/sqlite-table-browser.mjs";
 import { verifySqliteCatalog } from "../tests/sqlite-catalog-browser.mjs";
+import { verifyDuckdbSources } from "../tests/duckdb-source-browser.mjs";
 import { verifySqliteFiles } from "../tests/sqlite-file-browser.mjs";
 import { verifyMysqlProfiles } from "../tests/mysql-profile-browser.mjs";
 import { verifyMysqlCatalog } from "../tests/mysql-catalog-browser.mjs";
@@ -265,6 +266,7 @@ try {
   await verifyKeyProfiles(browser, origin, watch);
   await verifyMysqlProfiles(browser, origin, watch);
   await verifySqliteFiles(browser, origin, watch);
+  await verifyDuckdbSources(browser, origin, watch);
   await verifySqliteCatalog(browser, origin, watch);
   await verifySqliteSql(browser, origin, watch);
   await verifySqliteTable(browser,origin,watch);

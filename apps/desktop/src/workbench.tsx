@@ -98,6 +98,8 @@ function EmptyWorkspace({ context }: { context: SessionContext }) {
   const detail = {
     connected: "Select an object in Explorer to inspect its metadata.",
     disconnected: "Database objects appear here when a session is connected.",
+    duckdb: "DuckDB source open.",
+    duckdb_closed: "DuckDB source session closed.",
     sqlite: "SQLite file open.",
     sqlite_closed: "SQLite file session closed.",
     profile_closed: context.state === "profile_closed" ? closedProfileMessage(context.changed) : "",

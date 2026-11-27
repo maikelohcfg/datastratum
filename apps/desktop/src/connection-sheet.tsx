@@ -4,6 +4,8 @@ import { ConnectionPath, ProfilePanel, TransportPanel, validateFields, type Sett
 import { DirectTransportPanel } from "./direct-profile-fields";
 import { keyFailure, keyTestNote, type ProfileNote as Note } from "./key-profile";
 import { admittedMysqlIdentity, isMysqlDiagnostic, mysqlFamily, mysqlNote, showMysqlIdentity } from "./mysql-profile";
+import { DuckdbSourceSheet } from "./duckdb-source-sheet";
+import type { DuckdbSourceKind } from "./duckdb-source-native";
 import { SqliteFileSheet } from "./sqlite-file-sheet";
 import { Icon } from "./icons";
 import { navigateTabs } from "./layout";
@@ -13,7 +15,7 @@ import "./connection-sheet.css";
 import "./mysql-profile.css";
 
 type SheetProps = {
-  profileId: string | null; startSqlite?: boolean; context: SessionContext; close: () => void; reload: () => Promise<void>;
+  profileId: string | null; startSqlite?: boolean; startDuckdb?: DuckdbSourceKind; context: SessionContext; close: () => void; reload: () => Promise<void>;
   accept: (context: WorkbenchContext) => void; disconnect: (target: Target) => Promise<boolean>;
 };
 const safeMessage = (error: unknown) => typeof error === "string" ? error : "The native operation could not be completed.";
@@ -70,7 +72,7 @@ function checkNote(result: ProfileCheck, pin: boolean): Note {
   }
 }
 
-export function ConnectionSheet({ profileId, startSqlite = false, close, ...props }: SheetProps) {
+export function ConnectionSheet({ profileId, startSqlite = false, startDuckdb, close, ...props }: SheetProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const lease = useRef<string | null>(null);
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
@@ -78,13 +80,15 @@ export function ConnectionSheet({ profileId, startSqlite = false, close, ...prop
   const [attempt, setAttempt] = useState(0);
   const [selection, setSelection] = useState<{ id: string | null; engine?: ProfileEngine }>({ id: profileId });
   const [sqlite, setSqlite] = useState(startSqlite);
-  const choosing = !sqlite && !selection.id && !selection.engine;
+  const [duckdb, setDuckdb] = useState<DuckdbSourceKind | undefined>(startDuckdb);
+  const occupied = ["connected","sqlite","duckdb","loading","unavailable"].includes(props.context.state);
+  const choosing = !sqlite && !duckdb && !selection.id && !selection.engine;
 
   useLayoutEffect(() => {
     const previous = document.activeElement;
     const panel = dialog.current!;
     panel.showModal();
-    document.getElementById(startSqlite ? "sqlite-pick" : "close-profile")?.focus();
+    document.getElementById(startSqlite ? "sqlite-pick" : startDuckdb ? "duck-source-" + startDuckdb : "close-profile")?.focus();
     return () => {
       panel.close();
       if (previous instanceof HTMLElement && previous.isConnected && previous.getClientRects().length) previous.focus();
@@ -92,7 +96,7 @@ export function ConnectionSheet({ profileId, startSqlite = false, close, ...prop
     };
   }, []);
   useEffect(() => {
-    if (choosing || sqlite) return;
+    if (choosing || sqlite || duckdb) return;
     let current = true;
     setError(null);
     void profileApi.open(selection.id, selection.engine).then(value => {
@@ -110,7 +114,7 @@ export function ConnectionSheet({ profileId, startSqlite = false, close, ...prop
       current = false;
       if (lease.current) { void profileApi.discard(lease.current).catch(() => {}); lease.current = null; }
     };
-  }, [selection, choosing, sqlite, attempt]);
+  }, [selection, choosing, sqlite, duckdb, attempt]);
 
   async function release() {
     if (lease.current) { await profileApi.discard(lease.current); lease.current = null; }
@@ -123,7 +127,7 @@ export function ConnectionSheet({ profileId, startSqlite = false, close, ...prop
   const engine = draft ? profileEngine(draft.fields) : selection.engine;
   const mysql = engine === "mysql" || engine === "mariadb";
   const direct = !!engine && engine !== "postgresql";
-  return <dialog className={`profile-sheet${sqlite ? " sqlite-sheet" : ""}${choosing ? " engine-chooser" : direct ? " direct-profile" : ""}${mysql ? " mysql-profile" : engine === "redis" || engine === "valkey" ? " key-profile" : ""}`}
+  return <dialog className={`profile-sheet${sqlite || duckdb ? " sqlite-sheet" : ""}${choosing ? " engine-chooser" : direct ? " direct-profile" : ""}${mysql ? " mysql-profile" : engine === "redis" || engine === "valkey" ? " key-profile" : ""}`}
     ref={dialog} aria-labelledby="sheet-title"
     onCancel={event => { event.preventDefault(); document.getElementById("close-profile")?.click(); }}>
     {choosing ? <>
@@ -138,8 +142,12 @@ export function ConnectionSheet({ profileId, startSqlite = false, close, ...prop
         <button id="sqlite-engine" className="engine-card" aria-label="SQLite" aria-describedby="sqlite-description" onClick={() => setSqlite(true)}>
           <span className="engine-icon"><Icon name="database"/></span><span><strong>SQLite</strong><small id="sqlite-description">Local file database</small></span><Icon name="chevron"/>
         </button>
-      </div></> : sqlite ? <SqliteFileSheet close={close} back={() => setSqlite(false)}
-        occupied={props.context.state === "connected" || props.context.state === "sqlite" || props.context.state === "loading" || props.context.state === "unavailable"}
+        <button id="duckdb-engine" className="engine-card" aria-label="DuckDB" aria-describedby="duckdb-description" onClick={() => setDuckdb("database")}>
+          <span className="engine-icon"><Icon name="database"/></span><span><strong>DuckDB</strong><small id="duckdb-description">Local database or Parquet file</small></span><Icon name="chevron"/>
+        </button>
+      </div></> : duckdb ? <DuckdbSourceSheet startKind={duckdb} close={close} back={() => setDuckdb(undefined)} occupied={occupied}
+        opened={receipt => { props.accept({ state: "duckdb", receipt }); close(); }}/> : sqlite ? <SqliteFileSheet close={close} back={() => setSqlite(false)}
+        occupied={occupied}
         opened={receipt => { props.accept({ state: "sqlite", receipt }); close(); }}/> : draft ? <SheetContents key={draft.draftId} initial={draft} {...props}
       close={async () => { await release(); close(); }} select={openSelection} /> : <>
       <header className="sheet-head"><div className="title-icon"><Icon name="database" /></div>
@@ -185,7 +193,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const active = sameProfile && !anotherRevision && (!fields.mysql || confirmsTarget(activeTarget, draft, savedFields));
   const stale = revisionRejected || anotherRevision;
   const unknown = context.state === "loading" || context.state === "unavailable";
-  const differentActive = context.state === "sqlite" || !!activeTarget && !active;
+  const differentActive = context.state === "sqlite" || context.state === "duckdb" || !!activeTarget && !active;
   const locked = active || stale || !!busy || (unknown && !!draft.profileId);
   const fieldsEdited = JSON.stringify(savedFields) !== JSON.stringify(fields);
   const dirty = draft.credentialPending || fieldsEdited;

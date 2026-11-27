@@ -10,9 +10,11 @@ import { nativeMessage } from "./sql-native";
 import { useExportJobs } from "./use-export-jobs";
 import { ExportDetails } from "./export-jobs";
 import { SqliteWorkbench } from "./sqlite-workbench";
+import type { DuckdbSourceReceipt, DuckdbSourceKind } from "./duckdb-source-native";
 import type { FileReceipt } from "./sqlite-file-native";
 import "./workbench.css";
 
+const DuckdbWorkbench = lazy(() => import("./duckdb-workbench"));
 const MongoWorkbench = lazy(() => import("./mongo-workbench"));
 const KeyWorkbench = lazy(() => import("./key-workbench"));
 const MysqlWorkbench = lazy(() => import("./mysql-workbench"));
@@ -25,7 +27,7 @@ function Desktop() {
   useEffect(() => { signalReady(); }, []);
   const key = context.state === "connected" && context.target.environmentLaunched && keyFamily(context.target.engine) ? context.target : null;
   if (key) { lastKey.current = key; lastMongo.current = null; }
-  else if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed") lastKey.current = null;
+  else if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastKey.current = null;
   if (key) return <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
     <KeyWorkbench key={JSON.stringify([key.connectionId, key.connectionRevision, key.host, key.port, key.database, key.keyUsername, keyFamily(key.engine)])}
       target={key} adopt={target => workbench.accept({ state: "connected", target })}/>
@@ -48,7 +50,7 @@ function Desktop() {
       <button className="text-action" onClick={refresh}>Try again</button>
     </main>;
   }
-  if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed") lastMongo.current = null;
+  if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastMongo.current = null;
   return <ProfileDesktop workbench={workbench}/>;
 }
 
@@ -56,7 +58,7 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
   const { context, refresh, checkCurrent, accept } = workbench;
   const profiles = useProfileList();
   const jobs = useExportJobs();
-  const [sheet, setSheet] = useState<{ id: string | null; sqlite?: boolean } | null>(null);
+  const [sheet, setSheet] = useState<{ id: string | null; sqlite?: boolean; duckdb?: DuckdbSourceKind } | null>(null);
   const [sessionNotice, setSessionNotice] = useState("");
   const [disconnectReview, setDisconnectReview] = useState<{ resolve: (allow: boolean) => void } | null>(null);
   const editorRisk = useRef(false);
@@ -67,6 +69,10 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
   if (context.state === "sqlite" || context.state === "sqlite_closed") lastFile.current = context.receipt;
   else if (context.state !== "unavailable" && context.state !== "loading") lastFile.current = null;
   const file = lastFile.current;
+  const lastDuck = useRef<DuckdbSourceReceipt | null>(null);
+  if (context.state === "duckdb" || context.state === "duckdb_closed") lastDuck.current = context.receipt;
+  else if (context.state !== "unavailable" && context.state !== "loading") lastDuck.current = null;
+  const duck = lastDuck.current;
   const browsedMysql = useRef<Target | null>(null);
   currentTarget.current = context.state === "connected" ? context.target : null;
   async function disconnect(target: Target) {
@@ -107,12 +113,15 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
   if (context.state === "connected" && browsedMysql.current && (!connectedMysql
     || connectedMysql.sessionId !== browsedMysql.current.sessionId || connectedMysql.connectionId !== browsedMysql.current.connectionId
     || connectedMysql.connectionRevision !== browsedMysql.current.connectionRevision || connectedMysql.database !== browsedMysql.current.database)) browsedMysql.current = null;
-  if (file) browsedMysql.current = null;
+  if (file || duck) browsedMysql.current = null;
   const mysql = connectedMysql ?? browsedMysql.current;
   const mysqlStatus: SourceStatus = connectedMysql ? "active" : context.state === "profile_closed" && context.changed ? "revised"
     : context.state === "profile_closed" || context.state === "disconnected" ? "closed" : "unconfirmed";
   return <>
-    {file ? <SqliteWorkbench key={file.sessionId} receipt={file} retired={context.state === "sqlite_closed" ? context.error : null}
+    {duck ? <Suspense fallback={<div className="empty-workspace" role="status">Opening local source…</div>}>
+      <DuckdbWorkbench key={duck.sessionId} receipt={duck} confirmed={context.state === "duckdb"} accept={accept}
+        retired={context.state === "duckdb_closed" ? context.error : null} reselect={() => setSheet({ id: null, duckdb: duck.kind })}/>
+    </Suspense> : file ? <SqliteWorkbench key={file.sessionId} receipt={file} retired={context.state === "sqlite_closed" ? context.error : null}
       confirmed={context.state === "sqlite"} profiles={explorerProfiles} accept={accept} checkCurrent={checkCurrent}
       reselect={() => setSheet({ id: null, sqlite: true })}/> : mysql ? <Suspense fallback={<div className="empty-workspace" role="status">Opening database connection…</div>}>
       <MysqlWorkbench key={JSON.stringify([mysql.connectionId,mysql.connectionRevision,mysql.database,mysql.sessionId])}
@@ -127,7 +136,7 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
       profiles={explorerProfiles} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
       sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />}
     {jobs.detailsId && <ExportDetails store={jobs}/>}
-    {sheet && <ConnectionSheet profileId={sheet.id} startSqlite={sheet.sqlite} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
+    {sheet && <ConnectionSheet profileId={sheet.id} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
       reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} />}
     {disconnectReview && <CloseReview title="Disconnect this session?" action="Disconnect"
       body={mysql ? "Disconnecting closes this profile’s query and Table Data sessions. Unsent SQL, stored results and staged edits will be discarded. An open transaction may roll back. Verify changes whose acknowledgements are unavailable." :
