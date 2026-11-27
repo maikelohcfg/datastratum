@@ -10,6 +10,21 @@ type Catalog = ReturnType<typeof useMysqlCatalog>;
 const kind = (object: MysqlCatalogObject) => object.objectType === "VIEW" ? "view" : "table";
 const diagnosticCode = (error: MysqlCatalogError) => [error.code, error.sqlstate && "SQLSTATE " + error.sqlstate].filter(item => item != null && item !== "").join(" · ");
 
+const whitespaceNames: Record<string, string> = { " ": "space", "\t": "tab", "\n": "line feed", "\r": "carriage return", "\u00a0": "nonbreaking space" };
+
+// Accessibility APIs can collapse the whitespace of distinct quoted identifiers.
+function accessibleIdentifier(name: string): string | undefined {
+  const details: string[] = [];
+  for (const match of name.matchAll(/(\s)\1*/gu)) {
+    const [run, character] = match, start = match.index;
+    if (run === " " && /\S/u.test(name[start - 1] ?? "") && /\S/u.test(name[start + 1] ?? "")) continue;
+    const whitespace = whitespaceNames[character] ?? "U+" + character.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + " space";
+    const position = Array.from(name.slice(0, start)).length + 1;
+    details.push((run.length === 1 ? whitespace : run.length + " " + whitespace + "s") + " at character " + position);
+  }
+  return details.length ? name + " · " + details.join(", ") : undefined;
+}
+
 function Message({ title, body, detail, issue, code, children }: {
   title:string; body:string; detail?:boolean; issue?:boolean; code?:string; children?:ReactNode;
 }) {
@@ -45,14 +60,17 @@ function PrimaryKey({ position, compact }: { position:number; compact?:boolean }
   return <span className="mc-key" role="img" title={label} aria-label={label}>{!compact && <Icon name="key"/>}Primary</span>;
 }
 function Columns({ object, columns }: { object:MysqlCatalogObject; columns:MysqlCatalogColumn[] }) {
-  return <table aria-label={"Column structure of " + object.name}><thead><tr><th scope="col" className="mc-order" aria-label="Ordinal">#</th>
+  return <table aria-label={"Column structure of " + (accessibleIdentifier(object.name) ?? object.name)}><thead><tr><th scope="col" className="mc-order" aria-label="Ordinal">#</th>
     <th scope="col">Column</th><th scope="col">Native type</th><th scope="col" className="mc-null">Nullable</th><th scope="col" className="mc-membership">Key</th>
-  </tr></thead><tbody>{columns.map(column => <tr key={column.ordinal}><td className="mc-order">{column.ordinal}</td>
-    <th scope="row" className="mc-field"><bdi>{column.name}</bdi><small className="mc-compact-info">
+  </tr></thead><tbody>{columns.map(column => {
+    const label = accessibleIdentifier(column.name), flags = "mc-field-flags-" + column.ordinal;
+    return <tr key={column.ordinal}><td className="mc-order">{column.ordinal}</td>
+    <th scope="row" className="mc-field" aria-label={label} aria-describedby={label ? flags : undefined}><bdi>{column.name}</bdi><small className="mc-compact-info" id={flags}>
       {column.primaryKeyOrdinal !== null && <><PrimaryKey compact position={column.primaryKeyOrdinal}/> · </>}{column.nullable ? "Nullable" : "NOT NULL"}</small></th>
     <td className="mc-type"><bdi>{column.nativeType}</bdi></td><td className="mc-null">{column.nullable ? "Yes" : "No"}</td>
     <td className="mc-membership">{column.primaryKeyOrdinal !== null ? <PrimaryKey position={column.primaryKeyOrdinal}/>
-      : <span aria-label="No visible primary-key membership">—</span>}</td></tr>)}</tbody></table>;
+      : <span aria-label="No visible primary-key membership">—</span>}</td></tr>;
+  })}</tbody></table>;
 }
 export function MysqlCatalog({ target, environment, catalog, visible, openProfile, checkCurrent }: {
   target:Target; environment:string; catalog:Catalog; visible:boolean; openProfile:()=>void; checkCurrent:()=>void;
@@ -100,7 +118,7 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
         : !data.listing ? <Message title="Read the catalog" body="Refresh the catalog to request its first page."/>
         : !objects.length ? <Message title="No visible objects" body={"No tables or views were returned for " + target.database + " and account " + target.mysqlUsername + "."}/>
         : objects.map(object => <button key={object.name} className="mc-object-row" aria-current={data.selected?.name === object.name ? "true" : undefined}
-          aria-label={"Inspect " + kind(object) + " " + object.name} onClick={() => choose(object)}><span className="mc-object-mark"><Icon name={kind(object)}/></span>
+          aria-label={"Inspect " + kind(object) + " " + (accessibleIdentifier(object.name) ?? object.name)} onClick={() => choose(object)}><span className="mc-object-mark"><Icon name={kind(object)}/></span>
           <span className="mc-object-text"><bdi>{object.name}</bdi><small>{object.objectType === "VIEW" ? "View" : "Table"}</small></span></button>)}</div>
       {active && data.listing && (objects.length > 0 || data.objectsCursor.page > 1) && <Pager area="objects" count={objects.length} page={data.objectsCursor.page}
         previous={!!data.objectsCursor.previous.length} next={data.listing.nextAfter !== null} change={forward => { setMobile("objects"); catalog.objectsPage(forward); }} busy={busy}/>}
@@ -111,7 +129,7 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
         : data.pending === "columns" ? <Message detail title="Reading columns…" body={"Requesting visible column definitions for " + data.selected?.name + "."}/>
         : data.detailError ? <ReadIssue error={data.detailError} area="columns" reload={browse}/>
         : !detail ? <Message detail title="Select an object" body="Choose a visible table or view to inspect its column definitions."/>
-        : <><header className="mc-detail-title"><Icon name={kind(detail.object)}/><h2 id="detail-title" tabIndex={-1}><bdi>{detail.object.name}</bdi></h2></header>
+        : <><header className="mc-detail-title"><Icon name={kind(detail.object)}/><h2 id="detail-title" tabIndex={-1} aria-label={accessibleIdentifier(detail.object.name)}><bdi>{detail.object.name}</bdi></h2></header>
           <dl id="object-facts" className="mc-facts"><div><dt>Object type</dt><dd>{detail.object.objectType}</dd></div>
             <div><dt>Storage engine</dt><dd><bdi>{detail.object.engine ?? "Not reported"}</bdi></dd></div></dl>
           <section className="mc-columns" aria-label="Visible columns"><header><Icon name="columns"/><h3>Columns</h3><small>Ordinal order</small></header>

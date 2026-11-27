@@ -13,7 +13,7 @@ function catalogHost() {
   function objects() {
     const table = name => ({name,objectType:"BASE TABLE",engine:"InnoDB"});
     if (fixture.list === "empty") return [];
-    if (fixture.list === "spaces") return [table("sales  totals"),table("sales totals")];
+    if (fixture.list === "spaces") return ["sales  totals","sales totals","tax\t rate","tax\trate"].map(table);
     if (fixture.list === "pages") return [...Array.from({length:26},(_,index) => table("sim_account_" + String(index+1).padStart(2,"0"))),
       {name:"sim_visible_totals",objectType:"VIEW",engine:null}];
     return [table("fixture_type_samples")];
@@ -167,19 +167,29 @@ async function exercise(browser, origin, watch, family) {
     }
     await set({list:"empty",columnError:null}); await refresh.click();await heading("No visible objects").waitFor();assert.equal(await page.locator(".mc-object-row").count(),0);
     await set({list:"spaces"});await refresh.click();
-    const spacedRow=list.locator('button[aria-label="Inspect table sales  totals"]');
+    const spacedRow=button(/^Inspect table sales\s+totals · 2 spaces at character 6$/), ordinaryRow=button("Inspect table sales totals");
     await spacedRow.waitFor();
+    assert.equal(await ordinaryRow.count(),1,"The ordinary one-space action has its own accessible name");
+    assert.equal(await spacedRow.count(),1,"The two-space action can be selected by its accessible name alone");
+    await button(/^Inspect table tax\s+rate · tab at character 4, space at character 5$/).waitFor();
+    await button(/^Inspect table tax\s+rate · tab at character 4$/).waitFor();
     const widths = locator => locator.evaluateAll(nodes => nodes.map(node => {
       const range=document.createRange();range.selectNodeContents(node);return range.getBoundingClientRect().width;
     }));
     const names=await widths(list.locator("bdi"));assert.ok(names[0]>names[1],"Two spaces remain visible in a listed object name");
-    await spacedRow.click();await page.locator('table[aria-label="Column structure of sales  totals"]').waitFor();
+    await spacedRow.click();
+    await heading(/^sales\s+totals · 2 spaces at character 6$/).waitFor();
+    const spacedTable=page.getByRole("table",{name:/^Column structure of sales\s+totals · 2 spaces at character 6$/});
+    await spacedTable.getByRole("rowheader",{name:/^unit\s+price · 2 spaces at character 5$/}).waitFor();
+    assert.equal(await spacedTable.getByRole("rowheader",{name:"unit price",exact:true}).count(),1);
     const fields=await widths(page.locator("tbody .mc-field bdi"));assert.ok(fields[0]>fields[1],"Two spaces remain visible in a column name");
     const spaceWidths=await page.locator("#detail-title bdi").evaluate(node=>{
       const text=node.firstChild, start=text.textContent.indexOf("  ");
       return [start,start+1].map(offset=>{const range=document.createRange();range.setStart(text,offset);range.setEnd(text,offset+1);return range.getBoundingClientRect().width;});
     });assert.ok(spaceWidths.every(width=>width>0),"The structure heading preserves both spaces");
     assert.equal((await calls()).at(-1).args.objectName,"sales  totals");
+    await ordinaryRow.click();await heading("sales totals").waitFor();await table("sales totals").waitFor();
+    assert.equal((await calls()).at(-1).args.objectName,"sales totals");
     await set({listError:fault("denied",1142,"42000")});await refresh.click();await heading("Metadata request denied").waitFor();await page.getByText("1142 · SQLSTATE 42000",{exact:true}).waitFor();
     await set({listError:fault("limit")});await refresh.click();await heading("Object metadata exceeds the limit").waitFor();
     await set({list:"fixture",listError:null,defer:"mysql_catalog_objects"});const beforeRead=(await calls()).length;
