@@ -1,0 +1,89 @@
+.pi-workspace { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.pi-scroll { min-height: 0; flex: 1; overflow: auto; scrollbar-gutter: stable; }
+.pi-content { width: 100%; max-width: 1240px; margin: auto; padding: 18px 32px 24px; }
+.pi-content h1 { font-size: 28px; font-weight: 680; letter-spacing: -1.1px; }
+.pi-content h2 { font-size: 18px; font-weight: 650; letter-spacing: -.5px; }
+.pi-content h3 { font-size: 14px; margin: 0; }
+.pi-crumb { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.pi-crumb span { padding: 0 5px; }
+.pi-stages { display: flex; border-bottom: 1px solid var(--line); gap: 25px; margin: 10px 0 14px; overflow: auto; }
+.pi-stages button { white-space: nowrap; padding: 10px 0 9px; font-size: 13px; color: var(--sub); border-bottom: 2px solid transparent; }
+.pi-stages button[aria-current=step] { font-weight: 650; color: var(--emphasis); border-color: var(--rule); }
+.pi-path { display: grid; grid-template-columns: minmax(0,1fr) 36px minmax(0,1fr); align-items: center; border: 1px solid var(--line); border-radius: 7px; background: var(--side); padding: 10px 16px; gap: 5px; margin-bottom: 18px; }
+.pi-path > div, .pi-file, .pi-heading, .pi-formats, .pi-footer, .pi-footer > div { display: flex; align-items: center; gap: 11px; }
+.pi-path > div, .pi-file > div { min-width: 0; overflow-wrap: anywhere; }
+.pi-path .icon { width: 32px; height: 32px; padding: 7px; background: var(--paper); border: 1px solid var(--line); color: var(--emphasis); border-radius: 6px; }
+.pi-path bdi { font-size: 13px; font-weight: 620; }
+.pi-path small, .pi-file small, .pi-grid small { display: block; font-size: 11px; color: var(--muted); }
+.pi-arrow { color: var(--emphasis); font-size: 21px; }
+.pi-heading, .pi-file, .pi-footer { justify-content: space-between; }
+.pi-heading { align-items: baseline; margin-bottom: 9px; }
+.pi-heading small, .pi-muted, .pi-footnote { font-size: 12px; color: var(--muted); }
+.pi-muted { margin: 8px 0 12px; }
+.pi-workspace code { font: 12px/1.4 var(--mono); }
+.pi-block, .pi-grid { border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
+.pi-block { padding: 17px; margin: 12px 0; overflow-wrap: anywhere; }
+.pi-file { background: var(--side); }
+.pi-block p { margin-top: 6px; font-size: 13px; color: var(--sub); }
+.pi-formats { flex-wrap: wrap; gap: 6px; margin: 14px 0; }
+.pi-formats button, .pi-button { border: 1px solid #a9b9d0; background: var(--paper); color: var(--sub); border-radius: 5px; min-height: 32px; font-size: 12px; font-weight: 580; padding: 7px 13px; }
+.pi-formats button { padding-inline: 17px; }
+.pi-formats button[aria-pressed=true] { border-color: var(--rule); background: var(--tint); color: var(--emphasis); }
+.pi-button.primary { background: var(--action); color: white; border-color: var(--action); }
+.pi-button:hover:enabled, .pi-formats button:hover:enabled { filter: brightness(.96); }
+.pi-workspace :is(.pi-button,.pi-formats button):disabled { opacity: .55; }
+.pi-grid { overflow: auto; }
+.pi-grid table { border-collapse: collapse; width: 100%; text-align: left; }
+.pi-grid :is(th,td) { padding: 7px 13px; font-size: 12px; }
+.pi-grid thead th { font-size: 11px; font-weight: 630; background: var(--side); color: var(--sub); border-bottom: 1px solid var(--line); }
+.pi-grid tbody tr + tr { border-top: 1px solid var(--line); }
+.pi-grid th[scope=row] { font-weight: 550; }
+.pi-grid td em { color: var(--muted); }
+.pi-grid select,.pi-switch-job select { font: 12px var(--mono); color: var(--ink); border: 1px solid var(--line); border-radius: 4px; background: var(--paper); padding: 5px 8px; min-width: 120px; }
+.pi-workspace select:focus-visible { outline: 2px solid var(--rule); outline-offset: -2px; }
+.pi-grid small.pi-compact-value { display: none; }
+.pi-preview { margin-top: 16px; }
+.pi-preview td { white-space: pre; }
+.pi-footer { flex: none; padding: 11px 32px; border-top: 1px solid var(--line); background: var(--paper); }
+.pi-footer > div { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.pi-footnote { overflow-wrap: anywhere; }
+.pi-notice { background: var(--tint); border-left: 3px solid var(--rule); border-radius: 3px; padding: 12px 15px; font-size: 13px; margin: 14px 0; overflow-wrap: anywhere; }
+.pi-notice p { margin-top: 4px; }
+.pi-notice.warn { border-color: #a1661a; background: #fffaee; color: #64471f; }
+.pi-content dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 9px 24px; margin: 12px 0 2px; font-size: 13px; }
+.pi-content dt { color: var(--muted); }
+.pi-content dd { overflow-wrap: anywhere; }
+.pi-switch-job { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.pi-switch-job select { max-width: 100%; }
+.pi-history { color: var(--sub); margin: 16px 0; font-size: 13px; }
+.pi-history summary { cursor: pointer; }
+.pi-receipt-link { display: block; text-align: left; color: var(--emphasis); overflow-wrap: anywhere; padding: 5px 0; }
+@media (max-width: 1000px) {
+  .pi-content { padding: 18px 20px; }
+  .pi-footer { padding: 10px 20px; }
+  .pi-stages { gap: 18px; }
+}
+@media (max-width: 760px) {
+  .pi-content { padding: 14px; }
+  .pi-content h1 { font-size: 23px; }
+  .pi-stages { gap: 13px; margin: 9px 0 13px; }
+  .pi-path { grid-template-columns: minmax(0,1fr) 18px minmax(0,1fr); padding: 10px; }
+  .pi-path .icon { display: none; }
+  .pi-grid :is(th,td) { padding: 5px 7px; }
+  .pi-footer { padding: 9px 12px; }
+}
+@media (max-width: 540px) {
+  .pi-content { padding: 12px; }
+  .pi-stages { gap: 6px; justify-content: space-between; }
+  .pi-stages button { font-size: 12px; }
+  .pi-grid .pi-representation { display: none; }
+  .pi-grid small.pi-compact-value { display: block; }
+  .pi-map select { width: 100%; min-width: 95px; font-size: 11px; }
+  .pi-map code { font-size: 11px; }
+  .pi-content dl { gap: 8px 12px; }
+  .pi-file { align-items: flex-start; flex-direction: column; }
+  .pi-footnote { max-width: 37%; font-size: 11px; }
+  .pi-footer { gap: 6px; }
+  .pi-button { padding: 6px 9px; }
+  .pi-heading small { font-size: 10px; }
+}

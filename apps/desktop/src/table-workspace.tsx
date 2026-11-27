@@ -20,12 +20,14 @@ type Props = {
   target: Target;
   table: TableDataInfo;
   initialQuery?: TableQuery;
+  importRefresh?: string;
   active: boolean;
   onFollow: (rowId: string, fk: number) => Promise<void>;
   onBack?: () => void;
   onReopen?: () => void;
   onExport: (source: ExportSource) => void;
   onBuilder: () => void;
+  onImport: () => void;
   onRisk: (dirty: boolean) => void;
   onSessionState?: (state: string) => void;
 };
@@ -44,12 +46,14 @@ function TableDocument({
   target,
   table,
   initialQuery,
+  importRefresh,
   active,
   onFollow,
   onBack,
   onReopen,
   onExport,
   onBuilder,
+  onImport,
   onRisk,
   onSessionState,
 }: Props) {
@@ -121,6 +125,13 @@ function TableDocument({
             : reading
               ? "Reading"
               : "Idle";
+  const refreshedImport = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (active && importRefresh && refreshedImport.current !== importRefresh && !busy && !locked && !risk && !panel && !conflict) {
+      refreshedImport.current = importRefresh;
+      controller.first();
+    }
+  }, [active, importRefresh, busy, locked, risk, panel, conflict, controller]);
   const callbacks = useRef({ onRisk, onSessionState });
   callbacks.current = { onRisk, onSessionState };
   useEffect(() => {
@@ -459,6 +470,8 @@ function TableDocument({
               <button id={"table-builder-"+table.tabId} disabled={!active || busy || locked} onClick={onBuilder}>
                 <Icon name="schema" />Query builder
               </button>
+              <button id={"table-import-"+table.tabId} aria-label="Import…" disabled={!active || busy || locked || table.kind!=="table"}
+                onClick={onImport}><Icon name="folder"/>Import…</button>
               <button id={"table-export-"+table.tabId} className="td-export" aria-label="Export…" disabled={!active || busy || locked || controller.pageProblem || !page}
                 onClick={() => onExport({ target, table, query:structuredClone(query) })}><Icon name="export"/>Export…</button>
             </div>
