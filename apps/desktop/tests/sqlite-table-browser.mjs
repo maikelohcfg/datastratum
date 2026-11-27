@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import {fileHost} from "./sqlite-file-browser.mjs";
+import {catalogHost} from "./sqlite-catalog-browser.mjs";
+
+function tableHost(){
+  const upstream=window.__TAURI_INTERNALS__.invoke,files=new Map(),opens=new Map(),copy=structuredClone;
+  const f=window.tableFixture={calls:[],mode:"committed",verify:"proposed",lose:false,hold:null,release:null,stale:false,bytesKey:false,verifyClosed:false};
+  const i=value=>({kind:"int64",value}),t=value=>({kind:"text",value}),nil={kind:"null"};
+  const capture=[[t("north"),i("1"),i("9007199254740993"),nil,{kind:"bytes",value:[]}],
+    [t("south"),i("2"),{kind:"float",value:"3.5"},t(""),{kind:"native_binary",value:[192,255]}],
+    [t("west"),i("3"),i("12"),null,{kind:"bytes",value:[0,255]}]];
+  const columns=["warehouse","id","sequence","label","payload"].map((name,c)=>({name,declaredType:["TEXT","INTEGER","NUMERIC","TEXT","BLOB"][c],editable:c>=2}));
+  let seq=0;
+  const rows=(db,page)=>db.slice(page===1?0:2,page===1?2:3).map((values,index)=>({rowId:"r"+ ++seq+"-"+index,values:copy(values),readOnlyReason:values.includes(null)?"The complete row exceeds the capture limit.":null}));
+  window.__TAURI_INTERNALS__.invoke=async(cmd,a)=>{
+    if(!cmd.startsWith("sqlite_table_"))return upstream(cmd,a);
+    f.calls.push({cmd,args:copy(a)});
+    const op=cmd.slice(13);
+    if(f.hold===op){f.hold=null;await new Promise(resolve=>{f.release=()=>{f.release=null;resolve();};});}
+    if(op==="open"){
+      if(opens.has(a.requestId))return copy(opens.get(a.requestId).s);
+      const view=a.objectId.endsWith("-object-1"),db=copy(capture);
+      if(f.bytesKey)db[0][0]={kind:"native_binary",value:[255,0]};
+      const s={
+        sessionId:a.sessionId,requestId:a.requestId,dataId:"data-"+ ++seq,objectName:view?"summary":"orders",objectKind:view?"view":"table",
+        schemaVersion:window.catalog.version,access:window.files.current.receipt.access,version:1,page:1,
+        columns,keyColumns:view?[]:[0,1],rows:rows(db,1),hasNext:!view,hasPrevious:false,limited:false,readOnlyReason:view?"Views expose an unordered sample.":null,
+        readError:null,draft:null,receipt:null};
+      const handle={s,db};files.set(s.dataId,handle);opens.set(a.requestId,handle);return copy(s);
+    }
+    const h=files.get(a.dataId);if(!h || h.s.sessionId!==a.sessionId)throw "Unknown table session.";
+    const {s,db}=h;
+    if(a.version!=null && a.version!==s.version)throw "Obsolete version.";
+    if(op==="close"){files.delete(a.dataId);return;}
+    if(op==="status"){
+      if(f.stale){s.rows=[];s.readError={kind:"changed",message:"Schema changed. Return to the catalog.",code:17,symbol:"SQLITE_SCHEMA"};}
+      return copy(s);
+    }
+    if(s.receipt?.state==="outcome_unknown" && op!=="verify")throw "Session retired.";
+    if(op==="page"){
+      s.page=a.direction==="next"?2:a.direction==="previous"?1:s.page;s.rows=rows(db,s.page);
+      s.hasNext=s.page===1 && !!s.keyColumns.length;s.hasPrevious=s.page===2;
+    }else if(op==="stage"){
+      const row=s.rows.find(r=>r.rowId===a.rowId);if(!row || row.values[a.column].kind!=="int64")throw "Wrong row or column.";
+      s.draft={row:copy(row.values),column:a.column,integer:a.integer,reviewId:null,sql:null,bindings:[]};s.receipt=null;
+    }else if(op==="review"){
+      const d=s.draft;
+      d.reviewId="review-"+ ++seq;d.sql='UPDATE "main"."orders" SET "sequence" = ?1 WHERE "warehouse" = ?2 AND "id" = ?3';
+      d.bindings=[i(d.integer),...d.row.slice(0,2)];s.receipt=null;
+    }else if(op==="apply"){
+      const d=s.draft;if(a.reviewId!==d.reviewId)throw "Obsolete review.";
+      s.receipt={state:f.mode,reviewId:a.reviewId,message:{conflict:"Captured row changed. Rolled back.",rolled_back:"SQLite confirmed rollback. Review again.",
+        committed:"SQLite confirmed the commit.",outcome_unknown:"The commit acknowledgement was lost."}[f.mode],code:null,current:null,verification:null,verificationSession:null};
+      if(f.mode==="conflict"){db[0][3]=t("");s.receipt.current=copy(db[0]);d.reviewId=null;}
+      if(f.mode==="rolled_back"){s.receipt.code=5;d.reviewId=null;}
+      if(f.mode==="outcome_unknown"){s.rows=[];s.hasPrevious=false;s.hasNext=false;}
+      if(f.mode==="committed"){db[0][2]=i(d.integer);s.draft=null;s.rows=rows(db,s.page);}
+      if(f.lose){f.lose=false;s.version++;throw "The Table Data reply was lost.";}
+    }else if(op==="resolve"){
+      if(a.resolution==="discard"){s.draft=null;}else{s.draft.row=copy(s.receipt.current);s.draft.reviewId=null;}
+      s.receipt=null;s.rows=rows(db,s.page);
+    }else if(op==="verify"){
+      const d=s.draft,r=s.receipt;r.verificationSession="fresh-read-"+ ++seq;r.verification=f.verify;
+      r.current=["missing","unavailable"].includes(f.verify)?null:copy(d.row);
+      if(f.verify==="proposed")r.current[d.column]=i(d.integer);
+      if(f.verify==="different")r.current[0]=t("changed");
+      if(f.verifyClosed)s.readError={kind:"changed",message:"File schema changed before fresh verification.",code:17,symbol:"SQLITE_SCHEMA"};
+      r.message=f.verify==="unavailable"?"Fresh read blocked · SQLITE_BUSY (5).":"The original commit outcome remains unknown.";
+    }else throw "Unknown operation "+cmd;
+    s.version++;return copy(s);
+  };
+}
+export async function verifySqliteTable(browser,origin,watch){
+  const page=await browser.newPage({viewport:{width:1440,height:900}});watch(page);
+  const b=name=>page.getByRole("button",{name,exact:true}),tab=name=>page.getByRole("tab",{name,exact:true});
+  const text=name=>page.getByText(name,{exact:true}),dialog=name=>page.getByRole("dialog",{name,exact:true});
+  const cell=(column,row=1)=>page.getByRole("gridcell",{name:new RegExp("^"+column+", row "+row+",")});
+  const set=patch=>page.evaluate(patch=>Object.assign(window.tableFixture,patch),patch);
+  const calls=op=>page.evaluate(op=>window.tableFixture.calls.filter(c=>c.cmd==="sqlite_table_"+op).map(c=>c.args),op);
+  const held=()=>page.waitForFunction(()=>typeof window.tableFixture.release==="function");
+  const release=()=>page.evaluate(()=>window.tableFixture.release());
+  async function start(write){
+    await b("New connection").click();await b("SQLite").click();await b("Choose file…").click();
+    if(write)await page.getByRole("radio",{name:"Read and write"}).check();
+    await b("Open database").click();await b("Browse objects").click();
+  }
+  async function open(name="table orders"){await b("Inspect "+name).click();await b("Browse data").click();await cell("warehouse").waitFor();}
+  async function stage(integer){
+    await cell("sequence").focus();await page.keyboard.press("F2");await page.getByRole("textbox",{name:"Proposed integer"}).fill(integer);await b("Stage change").click();
+    await dialog("Edit integer").waitFor({state:"hidden"});
+  }
+  async function review(){await b("Review change").click();await dialog("Review staged change").waitFor();}
+  try{
+    await page.addInitScript({content:`(${fileHost.toString()})();(${catalogHost.toString()})();(${tableHost.toString()})();`});
+    await page.goto(origin);await start(true);
+    await b("Inspect virtual table search").click();await text("Virtual tables are catalog-only.").waitFor();assert(await b("Browse data").isDisabled());
+    await b("Inspect table orders").click();await set({hold:"open"});await b("Browse data").click();await held();
+    await b("Inspect view summary").click();await b("Browse data").waitFor();await release();
+    await page.waitForFunction(()=>window.tableFixture.calls.some(c=>c.cmd==="sqlite_table_close"));assert.equal(await tab("Table Data").count(),0);
+    await open("view summary");await text("Unordered sample").waitFor();assert(await b("Next row page").isDisabled());assert(await b("Edit integer").isDisabled());
+    await b("Close Table Data").click();await open();
+    const data=page.getByRole("tabpanel",{name:"Table Data",exact:true});await cell("warehouse").focus();await page.keyboard.press("ArrowRight");assert(await b("Edit integer").isDisabled());
+    await page.keyboard.press("ArrowRight");await page.keyboard.press("Enter");await dialog("Inspect value").getByText("9007199254740993").waitFor();
+    await text("NUMERIC").filter({visible:true}).first().waitFor();await page.keyboard.press("Escape");
+    await set({hold:"status"});await page.evaluate(()=>dispatchEvent(new Event("focus")));await held();
+    assert.equal(await cell("sequence").count(),0);assert(await b("Edit integer").isDisabled());await release();await cell("sequence").waitFor();
+    await cell("sequence",2).click();assert(await b("Edit integer").isDisabled());await text("Only existing INTEGER values can be edited.").waitFor();
+    await cell("payload",2).dblclick();await dialog("Inspect value").getByText("0xC0FF").waitFor();await text("2 · hexadecimal · invalid UTF-8 TEXT").waitFor();await b("Done").click();
+    await cell("sequence").press("F2");await page.getByRole("textbox",{name:"Proposed integer"}).fill("9223372036854775808");assert(await b("Stage change").isDisabled());
+    await page.getByRole("textbox",{name:"Proposed integer"}).fill("9223372036854775807");await b("Stage change").click();
+    await b("Next row page").click();await text("Page 2 · 1 row").waitFor();await cell("sequence").click();
+    await text("The complete row exceeds the capture limit.").waitFor();assert(await b("Edit integer").isDisabled());await b("Previous row page").click();await b("Refresh rows").click();
+    await set({hold:"review"});await b("Review change").click();await held();await tab("Connection").click();
+    await release();await tab("Table Data").click();await cell("sequence").waitFor();assert.equal(await dialog("Review staged change").count(),0);
+    await tab("Connection").click();await b("Disconnect").click();await dialog("Disconnect this file?").waitFor();await b("Keep editing").click();
+    await tab("Table Data").click();await b("Close Table Data").click();await dialog("Close Table Data?").waitFor();await b("Keep editing").click();
+    for(const [width,height] of [[360,640],[390,650],[568,350],[690,580],[800,600],[1024,768],[1440,900]]){
+      await page.setViewportSize({width,height});assert(await data.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await data.getByRole("region",{name:"Staged changes"}).getByText("9223372036854775807").waitFor();
+      if(width<=650){const point=page.getByRole("button",{name:/^sequence, row 1,/});await point.click();await b("Inspect value").click();await dialog("Inspect value").waitFor();await b("Done").click();}
+    }
+    await page.keyboard.press("Alt+r");await dialog("Review staged change").waitFor();await text("Transaction and bound values").click();
+    await text('?1 · INTEGER · 9223372036854775807').waitFor();await text('?2 · TEXT · north').waitFor();
+    await set({mode:"conflict"});await b("Apply and commit").click();await dialog("Row changed").waitFor();
+    await page.getByRole("table",{name:"Captured and current row"}).getByRole("row",{name:/label NULL · NULL TEXT · Empty text/}).waitFor();
+    await b("Use current row as base").click();await review();await set({mode:"rolled_back"});await b("Apply and commit").click();
+    await text("SQLITE_BUSY · 5").waitFor();await review();await set({mode:"committed"});await b("Apply and commit").click();await text("SQLite confirmed the commit.").waitFor();
+    const first=await calls("apply");assert.equal(new Set(first.map(a=>a.reviewId)).size,3);
+    await tab("Connection").click();await b("Disconnect").click();await text("No active connections.").waitFor();
+    assert.equal(await dialog("Disconnect this file?").count(),0);
+    await set({bytesKey:true});await start(true);await open();
+    await stage("-9223372036854775808");await data.getByRole("gridcell",{name:/^sequence, row 1,.*staged -9223372036854775808/}).waitFor();
+    await text("warehouse = TEXT bytes 0xFF00 · id = 1").filter({visible:true}).first().waitFor();await review();await set({mode:"outcome_unknown",lose:true});await b("Apply and commit").click();
+    await b("Check change status").click();await b("View unknown outcome").click();await dialog("Commit outcome unknown").waitFor();assert.equal(await cell("warehouse").count(),0);
+    await set({verify:"unavailable"});await b("Verify on fresh session").click();await text("Verification unavailable").waitFor();await set({verify:"proposed"});await b("Retry read").click();
+    await dialog("Fresh-session verification").getByText("Current row matches the proposed values").waitFor();await text("Original COMMIT · Outcome unknown").waitFor();
+    await b("Back to data").click();assert(await b("Refresh rows").isDisabled());assert(await b("Edit integer").isDisabled());assert.equal((await calls("apply")).length,4);
+    assert.deepEqual((await calls("verify")).map(a=>a.reviewId),[(await calls("apply")).at(-1).reviewId,(await calls("apply")).at(-1).reviewId]);
+    await b("View verification").click();await b("Close Data tab").click();
+    for(const [verification,title] of [["original","Current row matches the original values"],["different","Current row differs"],["missing","No row at this key"],["unavailable","Verification unavailable"]]){
+      await b("Browse data").click();await cell("warehouse").waitFor();await stage("11");await review();await b("Apply and commit").click();
+      await set({verify:verification,verifyClosed:verification==="unavailable"});await b("Verify on fresh session").click();
+      await dialog("Fresh-session verification").getByText(title,{exact:true}).waitFor();
+      assert.equal(await b("Retry read").count(),0);assert.equal(await b("Apply and commit").count(),0);
+      if(verification==="unavailable"){
+        await b("Back to data").click();await b("View verification").click();
+        await page.evaluate(()=>{window.files.current={...window.files.current,state:"sqlite_closed",error:{kind:"replaced",message:"The file was replaced."}};dispatchEvent(new Event("focus"));});
+        await b("View verification").click();await dialog("Fresh-session verification").getByText("Original COMMIT · Outcome unknown").waitFor();
+        await b("Back to data").click();await b("Open connection receipt").click();await b("Choose file again").click();await page.keyboard.press("Escape");
+        await start(true);await set({verifyClosed:false});await open();await b("Close Table Data").click();
+      }else await b("Close Data tab").click();
+    }
+    await tab("Database catalog").waitFor();await b("Browse data").click();await cell("warehouse").waitFor();await set({stale:true});
+    await page.evaluate(()=>dispatchEvent(new Event("focus")));await b("Return to catalog").waitFor();assert.equal(await cell("warehouse").count(),0);
+    await b("Return to catalog").click();await b("Close Table Data").click();await tab("Connection").click();await b("Disconnect").click();
+    await set({stale:false});await start(false);await open();await cell("sequence").click();assert(await b("Edit integer").isDisabled());await text("Read-only file access.").waitFor();
+    assert((await calls("open")).every(a=>Object.keys(a).sort().join()==="objectId,pageId,requestId,sessionId"));
+    assert((await calls("stage")).every(a=>Object.keys(a).sort().join()==="column,dataId,integer,rowId,sessionId,version" && typeof a.integer==="string"));
+    assert((await calls("apply")).every(a=>Object.keys(a).sort().join()==="dataId,reviewId,sessionId"));
+    console.log("SQLite Table Data passed · catalog entry, native cell classes, seven layouts, keyed pages, staged exact integers, conflict, rollback, lost receipt, fresh verification and read-only files.");
+  }finally{await page.close();}
+}

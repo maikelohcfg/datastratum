@@ -17,6 +17,7 @@ import { verifyMongoAggregation } from "../tests/mongo-aggregation-browser.mjs";
 import { verifyKeyBrowser } from "../tests/key-browser.mjs";
 import { verifyKeyProfiles } from "../tests/key-profile-browser.mjs";
 import { verifySqliteSql } from "../tests/sqlite-sql-browser.mjs";
+import {verifySqliteTable} from "../tests/sqlite-table-browser.mjs";
 import { verifySqliteCatalog } from "../tests/sqlite-catalog-browser.mjs";
 import { verifySqliteFiles } from "../tests/sqlite-file-browser.mjs";
 import { verifyMysqlProfiles } from "../tests/mysql-profile-browser.mjs";
@@ -266,6 +267,7 @@ try {
   await verifySqliteFiles(browser, origin, watch);
   await verifySqliteCatalog(browser, origin, watch);
   await verifySqliteSql(browser, origin, watch);
+  await verifySqliteTable(browser,origin,watch);
   await verifyMysqlCatalog(browser, origin, watch);
   await verifyMysqlSql(browser, origin, watch);
   await verifyMysqlTable(browser, origin, watch);

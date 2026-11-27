@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fileHost } from "./sqlite-file-browser.mjs";
 
-function catalogHost() {
+export function catalogHost() {
   const native = window.__TAURI_INTERNALS__.invoke;
   let sequence = 0;
   const state = window.catalog = {version:11, calls:[], failure:null, hold:false, resolve:null, empty:false, mismatch:false};
