@@ -93,6 +93,14 @@ struct PickedFile {
 #[derive(Default)]
 pub(super) struct Choices(VecDeque<PickedFile>);
 
+impl Choices {
+    pub(super) fn release_pins(&mut self) {
+        // Create reservations have no open source file and can still report an
+        // occupied destination if another open/create wins while they are pending.
+        self.0.retain(|f| f.choice.intent == Intent::Create);
+    }
+}
+
 pub(super) struct LocalSession {
     pub(super) receipt: Box<SqliteFileReceipt>,
     pub(super) file: Arc<Mutex<driver::Session>>,
@@ -166,19 +174,28 @@ impl Workbench {
         private_dir: PathBuf,
         intent: Intent,
     ) -> Result<SqliteFileChoice, SqliteFileError> {
-        let selection = tokio::task::spawn_blocking(move || {
-            driver::Selection::capture(
-                &path,
-                &std::path::absolute(private_dir).map_err(driver::Error::from)?,
-                match intent {
-                    Intent::Open => driver::Intent::Open,
-                    Intent::Create => driver::Intent::Create,
-                },
-            )
+        let state = self.state.clone().lock_owned().await;
+        if matches!(*state, State::Sqlite(_) | State::Duckdb(_)) {
+            return Err(busy());
+        }
+        let (selection, _state) = tokio::task::spawn_blocking(move || {
+            let selected = std::path::absolute(private_dir)
+                .map_err(driver::Error::from)
+                .and_then(|private| {
+                    driver::Selection::capture(
+                        &path,
+                        &private,
+                        match intent {
+                            Intent::Open => driver::Intent::Open,
+                            Intent::Create => driver::Intent::Create,
+                        },
+                    )
+                });
+            (selected, state)
         })
         .await
-        .map_err(|_| unavailable())?
-        .map_err(from_driver)?;
+        .map_err(|_| unavailable())?;
+        let selection = selection.map_err(from_driver)?;
         let path = selection.path();
         let choice = SqliteFileChoice {
             selection_id: Uuid::new_v4().to_string(),
@@ -204,7 +221,7 @@ impl Workbench {
         request_id: String,
     ) -> Result<WorkbenchContext, SqliteFileError> {
         Uuid::parse_str(&request_id).map_err(|_| stale())?;
-        let mut state = self.state.lock().await;
+        let mut state = self.state.clone().lock_owned().await;
         if let Some(receipt) = match &*state {
             State::Sqlite(c) => Some(&c.receipt),
             State::SqliteClosed(receipt, _) => Some(receipt),
@@ -244,8 +261,12 @@ impl Workbench {
             Access::ReadOnly => driver::Access::ReadOnly,
             Access::ReadWrite => driver::Access::ReadWrite,
         };
-        let (opened, picked) = tokio::task::spawn_blocking(move || {
-            (picked.selection.open(native_access), picked)
+        // Dropping another grant to this inode after SQLite starts can release
+        // process-owned POSIX locks. Revoke every other pin before native open.
+        choices.release_pins();
+        self.duck_choices.lock().await.reset();
+        let (opened, picked, mut state) = tokio::task::spawn_blocking(move || {
+            (picked.selection.open(native_access), picked, state)
         }).await.map_err(|_| if created {
             error(Kind::Uncertain, "Inspect the destination through Open existing to check whether the database was created.")
         } else { unavailable() })?;
@@ -273,7 +294,6 @@ impl Workbench {
             size_bytes: file.size_at_open().to_string(),
             created,
         });
-        self.duck_choices.lock().await.reset();
         *state = State::Sqlite(Box::new(LocalSession {
             receipt: receipt.clone(),
             file: Arc::new(Mutex::new(file)),
@@ -292,6 +312,13 @@ pub(crate) async fn sqlite_file_pick(
     profiles: tauri::State<'_, Profiles>,
     intent: Intent,
 ) -> Result<Option<SqliteFileChoice>, SqliteFileError> {
+    let _action = profiles.actions.lock().await;
+    if matches!(
+        *workbench.state.lock().await,
+        State::Sqlite(_) | State::Duckdb(_)
+    ) {
+        return Err(busy());
+    }
     match export_picker::choose_sqlite(window, intent)
         .await
         .map_err(|s| error(Kind::Unavailable, &s))?

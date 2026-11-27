@@ -304,6 +304,16 @@ fn switching_engines_revokes_pending_duckdb_picker_grants() {
     )
     .unwrap();
     assert_eq!(open(&desktop, args(&old)).unwrap_err()["kind"], "busy");
+    let late = tauri::async_runtime::block_on(host.capture_duck_source(
+        dir.path().join("other.sqlite"),
+        desktop.private.path().to_owned(),
+        Kind::Database,
+        stamp,
+    ));
+    assert_eq!(
+        late.unwrap_err().kind,
+        datastratum_core::DuckdbSourceErrorKind::Busy
+    );
     desktop.close(&ctx["receipt"]["sessionId"]).unwrap();
     assert_eq!(open(&desktop, args(&old)).unwrap_err()["kind"], "stale");
     let result = tauri::async_runtime::block_on(host.capture_duck_source(
@@ -318,18 +328,13 @@ fn switching_engines_revokes_pending_duckdb_picker_grants() {
     );
 }
 
-#[test]
-#[ignore = "requires the generated project DuckDB files and pinned local runtime"]
-fn native_writer_lock_preserves_the_original_selection_for_explicit_retry() {
+/// The helper runs in a separate OS process, so reading a test assertion cannot
+/// release the writer's process-owned POSIX file locks.
+fn native_writer(path: &Path) -> (std::process::Child, bool) {
     use std::{
         io::{BufRead, BufReader},
         process::{Command, Stdio},
     };
-    let desktop = Desktop::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = copy_fixture(dir.path(), "analytics.duckdb");
-    let token = capture(&desktop, &path, Kind::Database);
-    let job = args(&token);
     let runtime = match std::env::consts::OS {
         "windows" => "windows/duckdb.dll",
         "macos" => "macos/libduckdb.dylib",
@@ -339,8 +344,6 @@ fn native_writer_lock_preserves_the_original_selection_for_explicit_retry() {
     let library = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target/duckdb-runtime")
         .join(runtime);
-    // Open a genuine writable DuckDB handle in a separate OS process. Closing the
-    // pipe releases it even if an IPC assertion unwinds this test.
     let mut writer = Command::new(if cfg!(windows) { "python" } else { "python3" })
         .arg("-c")
         .arg(
@@ -350,34 +353,93 @@ lib = c.CDLL(sys.argv[1])
 db = c.c_void_p()
 lib.duckdb_open.argtypes = [c.c_char_p, c.POINTER(c.c_void_p)]
 lib.duckdb_close.argtypes = [c.POINTER(c.c_void_p)]
-assert lib.duckdb_open(os.fsencode(sys.argv[2]), c.byref(db)) == 0
-print("ready", flush=True)
-sys.stdin.readline()
-lib.duckdb_close(c.byref(db))
+if lib.duckdb_open(os.fsencode(sys.argv[2]), c.byref(db)) == 0:
+    print("opened", flush=True)
+    sys.stdin.readline()
+    lib.duckdb_close(c.byref(db))
+else:
+    print("denied", flush=True)
 "#,
         )
         .arg(library)
-        .arg(&path)
+        .arg(path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut ready = String::new();
+    let mut outcome = String::new();
     BufReader::new(writer.stdout.take().unwrap())
-        .read_line(&mut ready)
+        .read_line(&mut outcome)
         .unwrap();
-    assert_eq!(ready.trim(), "ready");
+    assert!(matches!(outcome.trim(), "opened" | "denied"));
+    (writer, outcome.trim() == "opened")
+}
+
+fn release_writer(mut child: std::process::Child) {
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn local_picker_grants_preserve_the_database_lock_until_disconnect() {
+    let desktop = Desktop::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("disposable.duckdb");
+    // Create the disposable fixture directly with the pinned runtime.
+    let (initial, created) = native_writer(&path);
+    assert!(created);
+    release_writer(initial);
+    let sqlite_grant = desktop.capture(&path, datastratum_core::SqliteFileIntent::Open);
+    let token = capture(&desktop, &path, Kind::Database);
+    let host = desktop.app.state::<Workbench>();
+    let stamp = tauri::async_runtime::block_on(host.duck_picker_generation());
+    let job = args(&token);
+    let (writer, opened) = native_writer(&path);
+    assert!(opened);
     let failure = open(&desktop, job.clone()).unwrap_err();
     assert_eq!(failure["kind"], "busy");
     assert_eq!(desktop.context()["state"], "disconnected");
-    drop(writer.stdin.take());
-    assert!(writer.wait().unwrap().success());
+    release_writer(writer);
     let opened = open(&desktop, job).unwrap();
     assert_eq!(opened["receipt"]["selectionId"], token);
+    // A late DuckDB picker and a different engine's picker must both be rejected
+    // before capturing a descriptor to this file. Forgetting an old grant cannot
+    // drop a descriptor on the now-live database either.
+    let late = tauri::async_runtime::block_on(host.capture_duck_source(
+        path.clone(),
+        desktop.private.path().to_owned(),
+        Kind::Database,
+        stamp,
+    ));
+    assert_eq!(
+        late.unwrap_err().kind,
+        datastratum_core::DuckdbSourceErrorKind::Busy
+    );
+    let other = tauri::async_runtime::block_on(host.capture_sqlite_file(
+        path.clone(),
+        desktop.private.path().to_owned(),
+        datastratum_core::SqliteFileIntent::Open,
+    ));
+    assert_eq!(
+        other.unwrap_err().kind,
+        datastratum_core::SqliteFileErrorKind::Busy
+    );
+    invoke(
+        &desktop.main,
+        "sqlite_file_forget",
+        json!({"selectionId":sqlite_grant}),
+    )
+    .unwrap();
+    let (contender, was_allowed) = native_writer(&path);
+    assert!(!was_allowed, "The active DuckDB read lock was lost");
+    release_writer(contender);
     invoke(
         &desktop.main,
         "workbench_disconnect",
         json!({"sessionId":opened["receipt"]["sessionId"]}),
     )
     .unwrap();
+    let (final_writer, released) = native_writer(&path);
+    assert!(released);
+    release_writer(final_writer);
 }

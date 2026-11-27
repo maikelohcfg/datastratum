@@ -212,12 +212,27 @@ impl Workbench {
         kind: SourceKind,
         generation: Uuid,
     ) -> Result<DuckdbSourceChoice> {
-        let selection = tokio::task::spawn_blocking(move || {
-            let private = std::path::absolute(private_dir).map_err(|_| worker())?;
-            driver::Selection::capture(&path, &private, kind).map_err(native)
+        // Validate routes and tokens before opening a descriptor. Hold the state
+        // guard through the blocking work even if the caller loses the reply.
+        let state = self.state.clone().lock_owned().await;
+        if matches!(*state, State::Sqlite(_) | State::Duckdb(_)) {
+            return Err(busy());
+        }
+        let mut registry = self.duck_choices.lock().await;
+        if registry.generation != generation {
+            return Err(stale());
+        }
+        let (result, _state) = tokio::task::spawn_blocking(move || {
+            let selected = std::path::absolute(private_dir)
+                .map_err(|_| worker())
+                .and_then(|private| {
+                    driver::Selection::capture(&path, &private, kind).map_err(native)
+                });
+            (selected, state)
         })
         .await
-        .map_err(|_| worker())??;
+        .map_err(|_| worker())?;
+        let selection = result?;
         let path = selection.path();
         let choice = DuckdbSourceChoice {
             selection_id: Uuid::new_v4().to_string(),
@@ -225,10 +240,6 @@ impl Workbench {
             name: display_name(path.file_name().ok_or_else(stale)?),
             path: display_name(path.as_os_str()),
         };
-        let mut registry = self.duck_choices.lock().await;
-        if registry.generation != generation {
-            return Err(stale());
-        }
         registry.reset();
         registry.file = Some(Picked {
             choice: choice.clone(),
@@ -245,7 +256,7 @@ impl Workbench {
     ) -> Result<WorkbenchContext> {
         Uuid::parse_str(&request_id).map_err(|_| stale())?;
         let selection_key = Uuid::parse_str(&selection_id).map_err(|_| stale())?;
-        let mut state = self.state.lock().await;
+        let mut state = self.state.clone().lock_owned().await;
         if let Some(receipt) = receipt(&state)
             && receipt.request_id == request_id
         {
@@ -274,8 +285,10 @@ impl Workbench {
             return Err(stale());
         }
         let picked = registry.file.take().ok_or_else(stale)?;
-        let (opened, picked) =
-            tokio::task::spawn_blocking(move || (picked.selection.open(), picked))
+        // Revoke SQLite grants while no DuckDB read lock exists on this file.
+        self.file_choices.lock().await.release_pins();
+        let (opened, picked, mut state) =
+            tokio::task::spawn_blocking(move || (picked.selection.open(), picked, state))
                 .await
                 .map_err(|_| worker())?;
         let client = match opened {
@@ -337,8 +350,8 @@ pub(crate) async fn duckdb_source_select(
     mongo: tauri::State<'_, MongoBrowser>,
     kind: SourceKind,
 ) -> Result<Option<DuckdbSourceChoice>> {
+    let _action = profiles.actions.lock().await;
     let generation = {
-        let _action = profiles.actions.lock().await;
         let _route = mongo.route.lock().await;
         if workbench.has_active(None).await || mongo.has_active(None).await {
             return Err(busy());
@@ -348,6 +361,10 @@ pub(crate) async fn duckdb_source_select(
     let path = export_picker::choose_duckdb(window, kind)
         .await
         .map_err(|s| error(Kind::Unavailable, &s))?;
+    let _route = mongo.route.lock().await;
+    if workbench.has_active(None).await || mongo.has_active(None).await {
+        return Err(busy());
+    }
     match path {
         None => Ok(None),
         Some(path) => workbench

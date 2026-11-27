@@ -41,7 +41,7 @@ use uuid::Uuid;
 pub struct Workbench {
     pub(crate) keys: crate::key_browser::KeyBrowser,
     launch: Option<(ConnectionMode, PathBuf)>,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
     file_choices: Mutex<sqlite_files::Choices>,
     duck_choices: Mutex<duckdb_sources::Choices>,
     handles: EditorHandles,
@@ -103,7 +103,7 @@ impl Workbench {
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
             draft_handoffs: builder::Handoffs::default(),
-            state: Mutex::new(state),
+            state: Arc::new(Mutex::new(state)),
         }
     }
 
