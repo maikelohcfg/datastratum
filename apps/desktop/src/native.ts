@@ -52,7 +52,7 @@ export function useWorkbenchContext() {
 
   const checkCurrent = useCallback(() => read(false, false), [read]);
   useEffect(() => {
-    if (context.state !== "connected") return;
+    if (context.state !== "connected" && context.state !== "sqlite") return;
     function checkVisible() { if (document.visibilityState === "visible") checkCurrent(); }
     window.addEventListener("focus", checkVisible);
     document.addEventListener("visibilitychange", checkVisible);
