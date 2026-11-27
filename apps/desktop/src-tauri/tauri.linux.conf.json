@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": { "files": { "/usr/lib/datastratum/libduckdb.so": "../../../target/duckdb-runtime/linux/libduckdb.so" } }
+    }
+  }
+}

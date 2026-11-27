@@ -13,6 +13,10 @@ use datastratum_core::{
     PrivateDraftErrorKind, PrivateDraftSummary,
 };
 use datastratum_core::{
+    DuckdbSourceChoice, DuckdbSourceError, DuckdbSourceErrorKind, DuckdbSourceKind,
+    DuckdbSourcePreview, DuckdbSourceReceipt, DuckdbSourceTable,
+};
+use datastratum_core::{
     EditorBatch, EditorBinding, EditorCloseError, EditorPage, EditorParameterOccurrence,
     EditorParameterStatement, EditorPlanNode, EditorPlanSnapshot, EditorPlanState, EditorRange,
     EditorScope, EditorSnapshot, EditorStartError, EditorState, EditorStatement, EditorTransaction,
@@ -110,6 +114,13 @@ fn main() -> io::Result<()> {
         SqliteTableSnapshot::decl(&config),
         SqliteTableDirection::decl(&config),
         SqliteTableResolution::decl(&config),
+        DuckdbSourceKind::decl(&config),
+        DuckdbSourceChoice::decl(&config),
+        DuckdbSourceTable::decl(&config),
+        DuckdbSourceReceipt::decl(&config),
+        DuckdbSourcePreview::decl(&config),
+        DuckdbSourceErrorKind::decl(&config),
+        DuckdbSourceError::decl(&config),
         SqliteFileIntent::decl(&config),
         SqliteFileAccess::decl(&config),
         SqliteFileChoice::decl(&config),

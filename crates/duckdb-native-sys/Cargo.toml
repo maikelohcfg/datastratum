@@ -1,0 +1,8 @@
+[package]
+name = "datastratum-duckdb-native-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+links = "duckdb"

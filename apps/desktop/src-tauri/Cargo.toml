@@ -12,6 +12,7 @@ ipc-benchmark = ["dep:serde", "tauri/custom-protocol"]
 fixtures = ["datastratum-application/fixtures", "datastratum-keyvalue/fixtures"]
 
 [dependencies]
+datastratum-duckdb = { path = "../../../crates/duckdb" }
 datastratum-activity = { path = "../../../crates/activity" }
 datastratum-application = { path = "../../../crates/application", features = ["mongo"] }
 datastratum-core.workspace = true

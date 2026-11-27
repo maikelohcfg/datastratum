@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "resources": { "../../../target/duckdb-runtime/windows/duckdb.dll": "duckdb.dll" }
+  }
+}

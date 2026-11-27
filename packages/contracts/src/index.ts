@@ -58,6 +58,20 @@ export type SqliteTableDirection = "refresh" | "next" | "previous";
 
 export type SqliteTableResolution = "discard" | "rebase";
 
+export type DuckdbSourceKind = "database" | "parquet";
+
+export type DuckdbSourceChoice = { selectionId: string, kind: DuckdbSourceKind, name: string, path: string, };
+
+export type DuckdbSourceTable = { tableId: string, name: string, };
+
+export type DuckdbSourceReceipt = { sessionId: string, selectionId: string, requestId: string, kind: DuckdbSourceKind, name: string, path: string, databaseName: string, duckdbVersion: string, tables: Array<DuckdbSourceTable>, tablesLimited: boolean, };
+
+export type DuckdbSourcePreview = { sessionId: string, tableId: string | null, columns: Array<Column>, rows: Array<Array<Value>>, limited: boolean, };
+
+export type DuckdbSourceErrorKind = "missing" | "replaced" | "protected" | "invalid" | "permission" | "stale" | "busy" | "limit" | "unavailable";
+
+export type DuckdbSourceError = { kind: DuckdbSourceErrorKind, message: string, nativeType: string | null, };
+
 export type SqliteFileIntent = "open" | "create";
 
 export type SqliteFileAccess = "read_only" | "read_write";
@@ -234,7 +248,7 @@ export type WorkbenchTarget = { connectionId: string, connectionRevision: number
  */
 environmentLaunched: boolean, keyUsername?: string | null, mysqlIdentity?: MysqlProfileIdentity | null, mysqlUsername?: string | null, sessionId: string, connectionName: string, environment: string, database: string, schema: string, host: string, port: number, engine: string, transaction: string, };
 
-export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile_closed", changed: boolean, } | { "state": "sqlite", receipt: SqliteFileReceipt, } | { "state": "sqlite_closed", receipt: SqliteFileReceipt, error: SqliteFileError, } | { "state": "connected", target: WorkbenchTarget, };
+export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile_closed", changed: boolean, } | { "state": "duckdb", receipt: DuckdbSourceReceipt, } | { "state": "duckdb_closed", receipt: DuckdbSourceReceipt, error: DuckdbSourceError, } | { "state": "sqlite", receipt: SqliteFileReceipt, } | { "state": "sqlite_closed", receipt: SqliteFileReceipt, error: SqliteFileError, } | { "state": "connected", target: WorkbenchTarget, };
 
 export type ProfileEnvironment = "development" | "staging" | "production";
 

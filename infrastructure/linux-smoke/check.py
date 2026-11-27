@@ -16,9 +16,10 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 ROOT_INPUTS = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "package.json",
-               "pnpm-lock.yaml", "pnpm-workspace.yaml", "LICENSE", "NOTICE"}
+               "pnpm-lock.yaml", "pnpm-workspace.yaml", "LICENSE", "NOTICE", "scripts/prepare_duckdb.py",
+               "crates/duckdb-native-sys/THIRD-PARTY-NOTICES.txt"}
 DESKTOP_INPUTS = {"package.json", "index.html", "tsconfig.json", "vite.config.ts", "src-tauri/build.rs",
-                  "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json", "scripts/native-smoke.mjs"}
+                  "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json", "src-tauri/tauri.linux.conf.json", "scripts/native-smoke.mjs"}
 
 
 def run(*args, **kwargs):
@@ -74,6 +75,9 @@ def main():
     evidence = output / "runs" / run_id
     evidence.mkdir(parents=True)
     snapshot(evidence)
+    run(sys.executable, str(ROOT / "scripts/prepare_duckdb.py"), "--target", label + "-unknown-linux-gnu")
+    native_asset = f"linux-{args.arch}/libduckdb-linux-{args.arch}.zip"
+    native_archive = ROOT / "target/duckdb-native" / native_asset
     image = f"datastratum-linux-smoke-env:1.96.1-{args.arch}"
     platform = f"linux/{args.arch}"
     run("docker", "buildx", "build", "--load", "--pull=false", "--platform", platform, "-t", image, str(HERE))
@@ -82,6 +86,7 @@ def main():
     name = f"datastratum-linux-{args.arch}-{run_id}"
     container = run(
         "docker", "run", "--detach", "--name", name, "--platform", platform,
+        "--mount", f"type=bind,src={native_archive},dst=/work/target/duckdb-native/{native_asset},readonly",
         "--label", "org.datastratum.test=linux-package", "--cpus=4", "--memory=9g", "--memory-swap=9g",
         "--shm-size=256m", "-e", "CARGO_BUILD_JOBS=1", "-e", "CI=true",
         "--mount", f"type=bind,src={evidence / 'source.tar'},dst=/input/source.tar,readonly",

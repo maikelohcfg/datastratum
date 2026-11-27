@@ -72,6 +72,13 @@ pub enum WorkbenchContext {
     ProfileClosed {
         changed: bool,
     },
+    Duckdb {
+        receipt: Box<crate::DuckdbSourceReceipt>,
+    },
+    DuckdbClosed {
+        receipt: Box<crate::DuckdbSourceReceipt>,
+        error: crate::DuckdbSourceError,
+    },
     Sqlite {
         receipt: Box<crate::SqliteFileReceipt>,
     },

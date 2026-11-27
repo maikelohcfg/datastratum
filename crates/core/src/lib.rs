@@ -2,6 +2,7 @@
 
 mod builder;
 mod drafts;
+mod duckdb_source;
 mod editor;
 mod execution;
 mod export;
@@ -21,6 +22,7 @@ mod table;
 
 pub use builder::*;
 pub use drafts::*;
+pub use duckdb_source::*;
 pub use editor::*;
 pub use execution::*;
 pub use export::*;

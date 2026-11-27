@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "macOS": { "frameworks": ["../../../target/duckdb-runtime/macos/libduckdb.dylib"] }
+  }
+}
