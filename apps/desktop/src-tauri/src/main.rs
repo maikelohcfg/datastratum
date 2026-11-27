@@ -45,6 +45,8 @@ mod sqlite_catalog_ipc_tests;
 mod sqlite_editor_ipc_tests;
 #[cfg(test)]
 mod sqlite_file_ipc_tests;
+#[cfg(test)]
+mod sqlite_table_ipc_tests;
 mod table_commands;
 mod tunnel;
 mod workbench;
@@ -260,6 +262,15 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             shell_ready,
             workbench_context,
+            workbench::sqlite_tables::sqlite_table_open,
+            workbench::sqlite_tables::sqlite_table_status,
+            workbench::sqlite_tables::sqlite_table_page,
+            workbench::sqlite_tables::sqlite_table_stage,
+            workbench::sqlite_tables::sqlite_table_review,
+            workbench::sqlite_tables::sqlite_table_apply,
+            workbench::sqlite_tables::sqlite_table_resolve,
+            workbench::sqlite_tables::sqlite_table_verify,
+            workbench::sqlite_tables::sqlite_table_close,
             workbench::sqlite_catalog::sqlite_catalog_objects,
             workbench::sqlite_catalog::sqlite_catalog_columns,
             workbench::sqlite_editors::sqlite_editor_open,

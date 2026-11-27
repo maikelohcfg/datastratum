@@ -1,0 +1,479 @@
+//! An opaque catalog grant opens a Data tab with its own SQLite connection.
+mod data;
+mod edit;
+
+use super::{
+    State, Workbench,
+    sqlite_files::{self, LocalSession},
+};
+use crate::{activity::journal, profiles::Profiles};
+use data::Data;
+use datastratum_activity::Action;
+use datastratum_application::read_activity::ReadActivity;
+use datastratum_core::{
+    EditorCloseError, OperationState, SqliteCatalogError as Error, SqliteCatalogErrorKind as Kind,
+    SqliteObjectKind, SqliteTableDirection as Direction, SqliteTableResolution as Resolution,
+    SqliteTableSnapshot as Snapshot,
+};
+use datastratum_sqlite::{Session, catalog, table};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::sync::Mutex as AsyncMutex;
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, Error>;
+fn error(kind: Kind, message: impl Into<String>) -> Error {
+    Error {
+        kind,
+        message: message.into(),
+        code: None,
+        symbol: None,
+    }
+}
+fn stale() -> Error {
+    error(
+        Kind::Stale,
+        "This Table Data snapshot has changed. Check its current state.",
+    )
+}
+fn closed() -> Error {
+    error(
+        Kind::Closed,
+        "This file or Data session has ended. Return to its connection receipt.",
+    )
+}
+fn journal_error() -> Error {
+    error(
+        Kind::Unavailable,
+        "The local Table Data activity journal is unavailable.",
+    )
+}
+fn worker_error() -> Error {
+    error(
+        Kind::Unavailable,
+        "The native Table Data worker could not complete the request.",
+    )
+}
+fn native(e: table::Error) -> Error {
+    use table::Failure;
+    let kind = match e.kind {
+        Failure::Invalid => Kind::Stale,
+        Failure::Denied | Failure::Unavailable => Kind::Unavailable,
+        Failure::Changed => Kind::Changed,
+        Failure::Limit => Kind::Limit,
+        Failure::Busy => Kind::Busy,
+        Failure::File => Kind::Closed,
+    };
+    let symbol = e.code.and_then(|code| {
+        Some(
+            match code & 255 {
+                5 => "SQLITE_BUSY",
+                6 => "SQLITE_LOCKED",
+                8 => "SQLITE_READONLY",
+                19 => "SQLITE_CONSTRAINT",
+                23 => "SQLITE_AUTH",
+                _ => return None,
+            }
+            .into(),
+        )
+    });
+    Error {
+        kind,
+        message: e.to_string(),
+        code: e.code,
+        symbol,
+    }
+}
+
+type File = Arc<Mutex<Session>>;
+struct Tab {
+    opening: Uuid,
+    origin: (String, String),
+    file: Weak<Mutex<Session>>,
+    retired: AtomicBool,
+    data: AsyncMutex<Data>,
+    #[cfg(test)]
+    lose_commit: AtomicBool,
+}
+impl Tab {
+    fn active(&self) -> Result<()> {
+        if self.retired.load(Ordering::Acquire) {
+            Err(closed())
+        } else {
+            Ok(())
+        }
+    }
+    async fn snapshot(&self) -> Result<Snapshot> {
+        let mut data = self.data.lock().await;
+        self.active()?;
+        data.validate().await;
+        Ok(data.snapshot.clone())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Tables {
+    open: HashMap<Uuid, Arc<Tab>>,
+    closed: VecDeque<ClosedTab>,
+}
+struct ClosedTab {
+    id: Uuid,
+    opening: Uuid,
+    result: Result<()>,
+}
+impl Tables {
+    pub(super) fn retire(&self) {
+        for tab in self.open.values() {
+            tab.retired.store(true, Ordering::Release);
+        }
+    }
+    pub(super) async fn close_all(self) -> std::result::Result<(), String> {
+        let mut result = Ok(());
+        for tab in self.open.into_values() {
+            if let Err(e) = tab.data.lock().await.close().await {
+                result = Err(e.message);
+            }
+        }
+        result
+    }
+}
+
+async fn source<'a>(state: &'a mut State, session_id: &str) -> Result<&'a mut LocalSession> {
+    if matches!(&*state, State::Sqlite(s) if s.receipt.session_id == session_id) {
+        sqlite_files::context(state).await;
+        if let State::Sqlite(s) = state {
+            return Ok(s);
+        }
+    }
+    Err(closed())
+}
+fn id(text: &str) -> Result<Uuid> {
+    Uuid::parse_str(text).map_err(|_| stale())
+}
+
+impl Workbench {
+    // A verifier must retain the historical receipt long enough to report a
+    // changed file. The new native handle independently validates the grant.
+    async fn sqlite_verifier(&self, session_id: &str, data_id: &str) -> Result<Arc<Tab>> {
+        let key = id(data_id)?;
+        let state = self.state.lock().await;
+        match &*state {
+            State::Sqlite(s) if s.receipt.session_id == session_id => {
+                s.tables.open.get(&key).cloned().ok_or_else(closed)
+            }
+            _ => Err(closed()),
+        }
+    }
+    async fn sqlite_data(&self, session_id: &str, data_id: &str) -> Result<Arc<Tab>> {
+        let key = id(data_id)?;
+        let mut state = self.state.lock().await;
+        source(&mut state, session_id)
+            .await?
+            .tables
+            .open
+            .get(&key)
+            .cloned()
+            .ok_or_else(closed)
+    }
+    async fn open_sqlite_data(
+        &self,
+        profiles: &Profiles,
+        session_id: String,
+        origin: (String, String),
+        request: Uuid,
+    ) -> Result<Snapshot> {
+        let mut state = self.state.lock().await;
+        let session = source(&mut state, &session_id).await?;
+        if let Some(tab) = session.tables.open.values().find(|t| t.opening == request) {
+            if tab.origin != origin {
+                return Err(stale());
+            }
+            return tab.snapshot().await;
+        }
+        if session.tables.closed.iter().any(|r| r.opening == request) {
+            return Err(closed());
+        }
+        if session.tables.open.len() >= 8 {
+            return Err(error(
+                Kind::Limit,
+                "Close a Data tab before opening another.",
+            ));
+        }
+        let listed = session
+            .catalog
+            .as_ref()
+            .map(|p| &p.objects)
+            .filter(|p| p.page_id == origin.0)
+            .ok_or_else(stale)?;
+        let object = listed
+            .objects
+            .iter()
+            .find(|o| o.object_id == origin.1)
+            .ok_or_else(stale)?;
+        if object.kind == SqliteObjectKind::Virtual {
+            return Err(error(
+                Kind::Unavailable,
+                "Virtual tables are available in the catalog.",
+            ));
+        }
+        let version = listed.schema_version;
+        let native_object = catalog::Object {
+            name: object.name.clone(),
+            strict: object.strict,
+            without_rowid: object.without_rowid,
+            column_count: object.column_count,
+            kind: match object.kind {
+                SqliteObjectKind::Table => catalog::ObjectKind::Table,
+                SqliteObjectKind::View => catalog::ObjectKind::View,
+                SqliteObjectKind::Virtual => unreachable!(),
+            },
+        };
+        let file = session.file.clone();
+        let client = tokio::task::spawn_blocking(move || {
+            file.lock()
+                .map_err(|_| closed())?
+                .open_table(version, &native_object)
+                .map_err(native)
+        })
+        .await
+        .map_err(|_| worker_error())??;
+        let activity = journal(profiles.directory())
+            .await
+            .map_err(|_| journal_error())?;
+        let selection = id(&session.receipt.selection_id)?;
+        let audit = ReadActivity::open(activity, selection, 1)
+            .await
+            .map_err(|_| journal_error())?;
+        let data_id = audit.session_id();
+        let snapshot = Snapshot {
+            session_id: session_id.clone(),
+            request_id: request.to_string(),
+            data_id: data_id.to_string(),
+            object_name: object.name.clone(),
+            object_kind: object.kind,
+            schema_version: version,
+            access: session.receipt.access,
+            version: 0,
+            columns: vec![],
+            key_columns: vec![],
+            rows: vec![],
+            page: 1,
+            has_next: false,
+            has_previous: false,
+            limited: false,
+            read_only_reason: None,
+            draft: None,
+            receipt: None,
+            read_error: None,
+        };
+        let mut data = Data::new(snapshot, client, audit, selection);
+        if let Err(e) = data.read(Direction::Refresh).await {
+            let _ = data.close().await;
+            return Err(e);
+        }
+        let file = Arc::downgrade(&session.file);
+        let snapshot = data.snapshot.clone();
+        match source(&mut state, &session_id).await {
+            Ok(session) => {
+                session.tables.open.insert(
+                    data_id,
+                    Arc::new(Tab {
+                        opening: request,
+                        origin,
+                        file,
+                        retired: Default::default(),
+                        data: AsyncMutex::new(data),
+                        #[cfg(test)]
+                        lose_commit: Default::default(),
+                    }),
+                );
+                Ok(snapshot)
+            }
+            Err(e) => {
+                let _ = data.close().await;
+                Err(e)
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(crate) async fn lose_table_commit_reply(&self, session: &str, data: &str) {
+        self.sqlite_data(session, data)
+            .await
+            .unwrap()
+            .lose_commit
+            .store(true, Ordering::Release);
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn sqlite_table_open(
+    workbench: tauri::State<'_, Workbench>,
+    profiles: tauri::State<'_, Profiles>,
+    session_id: String,
+    page_id: String,
+    object_id: String,
+    request_id: String,
+) -> Result<Snapshot> {
+    workbench
+        .open_sqlite_data(
+            &profiles,
+            session_id,
+            (page_id, object_id),
+            id(&request_id)?,
+        )
+        .await
+}
+#[tauri::command]
+pub(crate) async fn sqlite_table_status(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    data_id: String,
+) -> Result<Snapshot> {
+    workbench
+        .sqlite_data(&session_id, &data_id)
+        .await?
+        .snapshot()
+        .await
+}
+#[tauri::command]
+pub(crate) async fn sqlite_table_page(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    data_id: String,
+    version: u32,
+    direction: Direction,
+) -> Result<Snapshot> {
+    let tab = workbench.sqlite_data(&session_id, &data_id).await?;
+    let mut data = tab.data.lock().await;
+    tab.active()?;
+    data.check(version)?;
+    data.read(direction).await?;
+    Ok(data.snapshot.clone())
+}
+#[tauri::command]
+pub(crate) async fn sqlite_table_stage(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    data_id: String,
+    version: u32,
+    row_id: String,
+    column: usize,
+    integer: String,
+) -> Result<Snapshot> {
+    let tab = workbench.sqlite_data(&session_id, &data_id).await?;
+    let mut data = tab.data.lock().await;
+    tab.active()?;
+    data.check(version)?;
+    data.stage(&row_id, column, &integer).await?;
+    Ok(data.snapshot.clone())
+}
+#[tauri::command]
+pub(crate) async fn sqlite_table_review(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    data_id: String,
+    version: u32,
+) -> Result<Snapshot> {
+    let tab = workbench.sqlite_data(&session_id, &data_id).await?;
+    let mut data = tab.data.lock().await;
+    tab.active()?;
+    data.check(version)?;
+    data.prepare().await?;
+    Ok(data.snapshot.clone())
+}
+
+#[tauri::command]
+pub(crate) async fn sqlite_table_apply(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    data_id: String,
+    review_id: String,
+) -> Result<Snapshot> {
+    let review_id = id(&review_id)?;
+    let tab = workbench.sqlite_data(&session_id, &data_id).await?;
+    // Once admitted, the worker owns completion even if the invoke reply disappears.
+    tokio::spawn(async move {
+        let mut data = tab.data.lock().await;
+        tab.active()?;
+        data.apply(&tab, review_id).await?;
+        Ok(data.snapshot.clone())
+    })
+    .await
+    .map_err(|_| worker_error())?
+}
+#[tauri::command]
+pub(crate) async fn sqlite_table_resolve(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    data_id: String,
+    version: u32,
+    resolution: Resolution,
+) -> Result<Snapshot> {
+    let tab = workbench.sqlite_data(&session_id, &data_id).await?;
+    let mut data = tab.data.lock().await;
+    tab.active()?;
+    data.check(version)?;
+    data.resolve(resolution).await?;
+    Ok(data.snapshot.clone())
+}
+#[tauri::command]
+pub(crate) async fn sqlite_table_verify(
+    workbench: tauri::State<'_, Workbench>,
+    profiles: tauri::State<'_, Profiles>,
+    session_id: String,
+    data_id: String,
+    review_id: String,
+) -> Result<Snapshot> {
+    let tab = workbench.sqlite_verifier(&session_id, &data_id).await?;
+    let review = id(&review_id)?;
+    let profiles = profiles.inner().clone();
+    tokio::spawn(async move {
+        let mut data = tab.data.lock().await;
+        tab.active()?;
+        let file = tab.file.upgrade().ok_or_else(closed)?;
+        data.verify(&profiles, file, review).await?;
+        Ok(data.snapshot.clone())
+    })
+    .await
+    .map_err(|_| worker_error())?
+}
+
+#[tauri::command]
+pub(crate) async fn sqlite_table_close(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    data_id: String,
+) -> std::result::Result<(), EditorCloseError> {
+    let unconfirmed = |e: Error| EditorCloseError::Unconfirmed { message: e.message };
+    let released = |e: Error| EditorCloseError::Released { message: e.message };
+    let key = id(&data_id).map_err(unconfirmed)?;
+    let mut state = workbench.state.lock().await;
+    let file = source(&mut state, &session_id).await.map_err(unconfirmed)?;
+    if let Some(r) = file.tables.closed.iter().find(|r| r.id == key) {
+        return r.result.clone().map_err(released);
+    }
+    let tab = file
+        .tables
+        .open
+        .get(&key)
+        .cloned()
+        .ok_or_else(closed)
+        .map_err(unconfirmed)?;
+    tab.retired.store(true, Ordering::Release);
+    let result = tab.data.lock().await.close().await;
+    file.tables.open.remove(&key);
+    if file.tables.closed.len() == 512 {
+        file.tables.closed.pop_front();
+    }
+    file.tables.closed.push_back(ClosedTab {
+        id: key,
+        opening: tab.opening,
+        result: result.clone(),
+    });
+    result.map_err(released)
+}

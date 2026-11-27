@@ -14,6 +14,7 @@ mod row_pages;
 pub(crate) mod sqlite_catalog;
 pub(crate) mod sqlite_editors;
 pub(crate) mod sqlite_files;
+pub(crate) mod sqlite_tables;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;
 #[cfg(all(test, feature = "fixtures"))]

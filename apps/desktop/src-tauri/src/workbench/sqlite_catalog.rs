@@ -11,7 +11,7 @@ use datastratum_sqlite::{Session, catalog};
 use uuid::Uuid;
 
 pub(super) struct Listed {
-    objects: SqliteCatalogObjects,
+    pub(super) objects: SqliteCatalogObjects,
     columns: Option<SqliteCatalogColumns>,
 }
 

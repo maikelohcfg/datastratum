@@ -1,0 +1,436 @@
+use crate::{
+    Workbench,
+    editor_commands::test_invoke as invoke,
+    sqlite_file_ipc_tests::{Desktop, request},
+};
+use datastratum_core::SqliteFileIntent;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use tauri::{Manager, WebviewWindowBuilder};
+use uuid::Uuid;
+
+struct Fixture {
+    desktop: Desktop,
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+    session: Value,
+}
+impl Fixture {
+    fn new(access: &str) -> Self {
+        let desktop = Desktop::new();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("table-data.sqlite3");
+        Connection::open(&path).unwrap().execute_batch(
+            "CREATE TABLE events(id INTEGER PRIMARY KEY, n, payload, notes);
+             WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<58)
+             INSERT INTO events SELECT x,CASE x WHEN 1 THEN 9007199254740993 ELSE x END,X'00FF',NULL FROM c;
+             CREATE VIEW observed AS SELECT * FROM events;"
+        ).unwrap();
+        let selection = desktop.capture(&path, SqliteFileIntent::Open);
+        let session = invoke(
+            &desktop.main,
+            "sqlite_file_admit",
+            request(&selection, access),
+        )
+        .unwrap()["receipt"]["sessionId"]
+            .clone();
+        Self {
+            desktop,
+            _dir: dir,
+            path,
+            session,
+        }
+    }
+    fn opening(&self, name: &str) -> Value {
+        let page = invoke(
+            &self.desktop.main,
+            "sqlite_catalog_objects",
+            json!({"sessionId":self.session,"direction":"first"}),
+        )
+        .unwrap();
+        let object = page["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["name"] == name)
+            .unwrap();
+        json!({"sessionId":self.session,"pageId":page["pageId"],"objectId":object["objectId"],"requestId":Uuid::new_v4().to_string()})
+    }
+    fn open(&self, name: &str) -> Value {
+        invoke(&self.desktop.main, "sqlite_table_open", self.opening(name)).unwrap()
+    }
+    fn args(&self, snap: &Value, mut args: Value) -> Value {
+        args["sessionId"] = self.session.clone();
+        args["dataId"] = snap["dataId"].clone();
+        args["version"] = snap["version"].clone();
+        args
+    }
+    fn call(&self, snap: &Value, cmd: &str, args: Value) -> Result<Value, Value> {
+        invoke(
+            &self.desktop.main,
+            &format!("sqlite_table_{cmd}"),
+            self.args(snap, args),
+        )
+    }
+    fn stage(&self, snap: &Value) -> Value {
+        self.call(
+            snap,
+            "stage",
+            json!({"rowId":snap["rows"][0]["rowId"],"column":1,"integer":"9007199254740994"}),
+        )
+        .unwrap()
+    }
+    fn review(&self, snap: &Value) -> Value {
+        self.call(snap, "review", json!({})).unwrap()
+    }
+    fn apply(&self, snap: &Value) -> Value {
+        self.call(snap, "apply", json!({"reviewId":snap["draft"]["reviewId"]}))
+            .unwrap()
+    }
+    fn lose_acknowledgement(&self, reviewed: &Value) -> Value {
+        tauri::async_runtime::block_on(
+            self.desktop
+                .app
+                .state::<Workbench>()
+                .lose_table_commit_reply(
+                    self.session.as_str().unwrap(),
+                    reviewed["dataId"].as_str().unwrap(),
+                ),
+        );
+        self.apply(reviewed)
+    }
+    fn readonly_value(&self) -> i64 {
+        Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("SELECT n FROM main.events WHERE id=1", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+#[test]
+fn open_row_and_page_grants_are_bound_to_the_file_session() {
+    let f = Fixture::new("read_write");
+    let args = f.opening("events");
+    let other = WebviewWindowBuilder::new(&f.desktop.app, "other", Default::default())
+        .build()
+        .unwrap();
+    assert!(invoke(&other, "sqlite_table_open", args.clone()).is_err());
+    let mut named = args.clone();
+    named["objectId"] = json!("events");
+    assert!(invoke(&f.desktop.main, "sqlite_table_open", named).is_err());
+    let first = invoke(&f.desktop.main, "sqlite_table_open", args.clone()).unwrap();
+    assert_eq!(
+        invoke(&f.desktop.main, "sqlite_table_open", args.clone()).unwrap(),
+        first
+    );
+    assert_eq!(first["rows"].as_array().unwrap().len(), 25);
+    assert_eq!(
+        first["rows"][0]["values"][1],
+        json!({"kind":"int64","value":"9007199254740993"})
+    );
+    assert_eq!(
+        first["rows"][0]["values"][2],
+        json!({"kind":"bytes","value":[0,255]})
+    );
+    assert_eq!(first["rows"][0]["values"][3], json!({"kind":"null"}));
+    assert_eq!(first["keyColumns"], json!([0]));
+    let another = f.open("events");
+    assert!(
+        f.call(
+            &another,
+            "stage",
+            json!({"rowId":first["rows"][0]["rowId"],"column":1,"integer":"13"})
+        )
+        .is_err()
+    );
+    assert!(
+        f.call(
+            &first,
+            "stage",
+            json!({"rowId":first["rows"][0]["rowId"],"column":0,"integer":"13"})
+        )
+        .is_err()
+    );
+    assert!(
+        f.call(
+            &first,
+            "stage",
+            json!({"rowId":first["rows"][0]["rowId"],"column":1,"integer":"9223372036854775808"})
+        )
+        .is_err()
+    );
+    let staged = f.stage(&first);
+    assert!(f.call(&first, "review", json!({})).is_err());
+    let next = f
+        .call(&staged, "page", json!({"direction":"next"}))
+        .unwrap();
+    assert_eq!(next["draft"], staged["draft"]);
+    assert_eq!(next["rows"][0]["values"][0]["value"], "26");
+    let back = f
+        .call(&next, "page", json!({"direction":"previous"}))
+        .unwrap();
+    assert_ne!(back["rows"][0]["rowId"], first["rows"][0]["rowId"]);
+    assert_eq!(back["rows"][0]["values"], first["rows"][0]["values"]);
+    f.call(&back, "close", json!({})).unwrap();
+    f.call(&back, "close", json!({})).unwrap();
+    assert!(invoke(&f.desktop.main, "sqlite_table_open", args).is_err());
+    f.desktop.close(&f.session).unwrap();
+    assert!(f.call(&another, "status", json!({})).is_err());
+}
+
+#[test]
+fn concurrent_replies_commit_one_review_once_and_keep_journal_private() {
+    let f = Fixture::new("read_write");
+    let tab = f.open("events");
+    let staged = f.stage(&tab);
+    assert_eq!(f.readonly_value(), 9007199254740993);
+    let reviewed = f.review(&staged);
+    assert_eq!(
+        reviewed["draft"]["bindings"][0],
+        json!({"kind":"int64","value":"9007199254740994"})
+    );
+    let barrier = std::sync::Barrier::new(2);
+    let main = &f.desktop.main;
+    let args = f.args(&reviewed, json!({"reviewId":reviewed["draft"]["reviewId"]}));
+    let submit = || {
+        barrier.wait();
+        invoke(main, "sqlite_table_apply", args.clone()).unwrap()
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let other = s.spawn(submit);
+        (submit(), other.join().unwrap())
+    });
+    assert_eq!(a, b);
+    assert_eq!(a["receipt"]["state"], "committed");
+    assert!(a["draft"].is_null());
+    assert_eq!(a["rows"][0]["values"][1]["value"], "9007199254740994");
+    assert_eq!(f.readonly_value(), 9007199254740994);
+    assert_eq!(f.apply(&reviewed), a);
+    let journal = Connection::open(f.desktop.private.path().join("activity.sqlite")).unwrap();
+    let count: i64 = journal.query_row(
+        "SELECT count(*) FROM operation WHERE action='table_apply' AND state='completed' AND id=?1",
+        [reviewed["draft"]["reviewId"].as_str().unwrap()],
+        |r| r.get(0),
+    ).unwrap();
+    assert_eq!(count, 1);
+    drop(journal);
+    f.desktop.close(&f.session).unwrap();
+    for entry in std::fs::read_dir(f.desktop.private.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(path).unwrap();
+            assert!(!bytes.windows(16).any(|w| w == b"9007199254740994"));
+        }
+    }
+}
+
+#[test]
+fn whole_row_conflict_rebase_and_busy_commit_confirmed_rollback() {
+    let f = Fixture::new("read_write");
+    let reviewed = f.review(&f.stage(&f.open("events")));
+    let writer = Connection::open(&f.path).unwrap();
+    writer
+        .execute("UPDATE events SET notes='' WHERE id=1", [])
+        .unwrap();
+    let conflict = f.apply(&reviewed);
+    assert_eq!(conflict["receipt"]["state"], "conflict");
+    assert_eq!(
+        conflict["receipt"]["current"][3],
+        json!({"kind":"text","value":""})
+    );
+    assert_eq!(f.readonly_value(), 9007199254740993);
+    let rebase = f
+        .call(&conflict, "resolve", json!({"resolution":"rebase"}))
+        .unwrap();
+    assert!(rebase["draft"]["reviewId"].is_null());
+    assert!(
+        f.call(
+            &rebase,
+            "apply",
+            json!({"reviewId":reviewed["draft"]["reviewId"]})
+        )
+        .is_err()
+    );
+    let second = f.review(&rebase);
+    assert_ne!(second["draft"]["reviewId"], reviewed["draft"]["reviewId"]);
+    writer
+        .execute_batch("BEGIN; SELECT * FROM events;")
+        .unwrap();
+    let busy = f.apply(&second);
+    assert_eq!(busy["receipt"]["state"], "rolled_back");
+    assert_eq!(busy["receipt"]["code"], 5);
+    assert_eq!(busy["draft"]["integer"], "9007199254740994");
+    assert!(busy["draft"]["reviewId"].is_null());
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(f.readonly_value(), 9007199254740993);
+    assert_eq!(f.apply(&second), busy);
+    let third = f.review(&busy);
+    assert_eq!(f.apply(&third)["receipt"]["state"], "committed");
+    assert_eq!(f.readonly_value(), 9007199254740994);
+    f.desktop.close(&f.session).unwrap();
+}
+
+#[test]
+fn lost_commit_verifies_the_full_row_on_a_separate_session_and_keeps_unknown_outcome() {
+    let f = Fixture::new("read_write");
+    let original = f.open("events");
+    let review = f.review(&f.stage(&original));
+    let lost = f.lose_acknowledgement(&review);
+    assert_eq!(lost["receipt"]["state"], "outcome_unknown");
+    assert_eq!(f.readonly_value(), 9007199254740994);
+    assert!(lost["rows"].as_array().unwrap().is_empty());
+    assert_eq!(f.apply(&review), lost);
+    let read = json!({"reviewId":review["draft"]["reviewId"]});
+    assert!(
+        f.call(&lost, "page", json!({"direction":"refresh"}))
+            .is_err()
+    );
+    assert!(
+        f.call(&lost, "resolve", json!({"resolution":"discard"}))
+            .is_err()
+    );
+    assert!(
+        f.call(
+            &lost,
+            "verify",
+            json!({"reviewId":Uuid::new_v4().to_string()})
+        )
+        .is_err()
+    );
+    let locker = Connection::open(&f.path).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let busy = f.call(&lost, "verify", read.clone()).unwrap();
+    assert_eq!(busy["receipt"]["verification"], "unavailable");
+    locker.execute_batch("ROLLBACK").unwrap();
+    let observed = f.call(&busy, "verify", read.clone()).unwrap();
+    assert_eq!(observed["receipt"]["state"], "outcome_unknown");
+    assert_eq!(observed["receipt"]["verification"], "proposed");
+    assert_ne!(
+        observed["receipt"]["verificationSession"],
+        original["dataId"]
+    );
+    let journal = Connection::open(f.desktop.private.path().join("activity.sqlite")).unwrap();
+    let unknown: i64 = journal
+        .query_row(
+            "SELECT count(*) FROM operation WHERE action='table_apply' AND state='outcome_unknown'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unknown, 1);
+    locker.execute("DELETE FROM events WHERE id=1", []).unwrap();
+    assert_eq!(f.call(&observed, "verify", read).unwrap(), observed);
+    f.desktop.close(&f.session).unwrap();
+}
+
+#[test]
+fn fresh_read_identifies_original_different_missing_and_changed_schema() {
+    for (external, expected) in [
+        (
+            "UPDATE events SET n=9007199254740993 WHERE id=1",
+            "original",
+        ),
+        ("UPDATE events SET notes='' WHERE id=1", "different"),
+        ("DELETE FROM events WHERE id=1", "missing"),
+        ("CREATE INDEX ix ON events(n)", "unavailable"),
+    ] {
+        let f = Fixture::new("read_write");
+        let review = f.review(&f.stage(&f.open("events")));
+        let lost = f.lose_acknowledgement(&review);
+        Connection::open(&f.path)
+            .unwrap()
+            .execute_batch(external)
+            .unwrap();
+        let read = json!({"reviewId":review["draft"]["reviewId"]});
+        let observed = f.call(&lost, "verify", read.clone()).unwrap();
+        assert_eq!(observed["receipt"]["verification"], expected);
+        assert_eq!(observed["receipt"]["state"], "outcome_unknown");
+        assert_eq!(f.call(&observed, "verify", read).unwrap(), observed);
+        if expected == "unavailable" {
+            assert_eq!(observed["readError"]["kind"], "changed");
+        }
+        f.desktop.close(&f.session).unwrap();
+    }
+}
+
+#[test]
+fn editing_requires_writable_file_and_current_schema() {
+    let read = Fixture::new("read_only");
+    let first = read.open("events");
+    assert!(first["readOnlyReason"].is_string());
+    assert!(
+        read.call(
+            &first,
+            "stage",
+            json!({"rowId":first["rows"][0]["rowId"],"column":1,"integer":"0"})
+        )
+        .is_err()
+    );
+    let view = read.open("observed");
+    assert!(view["readOnlyReason"].is_string());
+    assert!(view["keyColumns"].as_array().unwrap().is_empty());
+    read.desktop.close(&read.session).unwrap();
+
+    let f = Fixture::new("read_write");
+    let tab = f.open("events");
+    let reviewed = f.review(&f.stage(&tab));
+    Connection::open(&f.path)
+        .unwrap()
+        .execute_batch("ALTER TABLE events ADD COLUMN extra")
+        .unwrap();
+    let seen = f.call(&reviewed, "status", json!({})).unwrap();
+    assert_eq!(seen["readError"]["kind"], "changed");
+    assert_eq!(seen["rows"], json!([]));
+    assert!(seen["draft"]["reviewId"].is_null());
+    assert!(
+        f.call(
+            &seen,
+            "apply",
+            json!({"reviewId":reviewed["draft"]["reviewId"]})
+        )
+        .is_err()
+    );
+    assert_eq!(f.readonly_value(), 9007199254740993);
+    f.desktop.close(&f.session).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_the_main_file_retires_every_child_without_writing_the_replacement() {
+    let f = Fixture::new("read_write");
+    let reviewed = f.review(&f.stage(&f.open("events")));
+    let another = f.open("events");
+    let lost = f.lose_acknowledgement(&f.review(&f.stage(&another)));
+    std::fs::rename(&f.path, f.path.with_extension("old")).unwrap();
+    Connection::open(&f.path)
+        .unwrap()
+        .execute_batch("CREATE TABLE evidence(n);INSERT INTO evidence VALUES(72)")
+        .unwrap();
+    let stopped = f
+        .call(
+            &lost,
+            "verify",
+            json!({"reviewId":lost["draft"]["reviewId"]}),
+        )
+        .unwrap();
+    assert_eq!(stopped["readError"]["kind"], "closed");
+    assert_eq!(stopped["receipt"]["state"], "outcome_unknown");
+    assert_eq!(stopped["receipt"]["verification"], "unavailable");
+    assert!(
+        f.call(
+            &reviewed,
+            "apply",
+            json!({"reviewId":reviewed["draft"]["reviewId"]})
+        )
+        .is_err()
+    );
+    assert_eq!(f.desktop.context()["state"], "sqlite_closed");
+    assert_eq!(
+        Connection::open(&f.path)
+            .unwrap()
+            .query_row("SELECT n FROM evidence", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        72
+    );
+    f.desktop.close(&f.session).unwrap();
+}

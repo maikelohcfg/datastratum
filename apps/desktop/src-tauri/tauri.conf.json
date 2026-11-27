@@ -21,6 +21,7 @@
           "windows": ["main"],
           "permissions": ["allow-shell-ready", "allow-workbench-context", "allow-schema-objects",
             "allow-sqlite-editor-open", "allow-sqlite-editor-status", "allow-sqlite-editor-preview", "allow-sqlite-editor-format", "allow-sqlite-editor-run", "allow-sqlite-editor-page", "allow-sqlite-editor-cancel", "allow-sqlite-editor-close",
+            "allow-sqlite-table-open", "allow-sqlite-table-status", "allow-sqlite-table-page", "allow-sqlite-table-stage", "allow-sqlite-table-review", "allow-sqlite-table-apply", "allow-sqlite-table-resolve", "allow-sqlite-table-verify", "allow-sqlite-table-close",
             "allow-sqlite-catalog-objects", "allow-sqlite-catalog-columns", "allow-sqlite-catalog-validate",
             "allow-sqlite-file-pick", "allow-sqlite-file-admit", "allow-sqlite-file-forget", "allow-sqlite-file-disconnect",
             "allow-mysql-catalog-objects", "allow-mysql-catalog-columns",
