@@ -46,6 +46,8 @@ pub struct KeyInspection {
     pub index: u16,
     #[ts(optional = nullable)]
     pub capture_id: Option<String>,
+    #[ts(optional = nullable)]
+    pub hash_capture_id: Option<String>,
     pub edit_denied: bool,
     #[ts(optional = nullable)]
     pub edit_capture_error: Option<String>,
@@ -126,4 +128,51 @@ pub struct KeyEditObservation {
     pub ttl: KeyObservation,
     pub value: KeyStringPreview,
     pub capture_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyHashSource {
+    pub hash_id: String,
+    pub target: crate::WorkbenchTarget,
+    pub key: Vec<u8>,
+    pub verified_tls: bool,
+    pub dedicated_reads: bool,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyHashPage {
+    pub session_id: String,
+    pub hash_id: String,
+    pub generation: u32,
+    pub page_id: String,
+    pub batch: u32,
+    pub fields: Vec<Vec<u8>>,
+    pub end: KeyScanEnd,
+    pub session_ended: bool,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KeyHashValue {
+    Bytes {
+        bytes: Vec<u8>,
+    },
+    Nil,
+    /// Decimal RESP bulk length, including lengths outside JavaScript's safe integer range.
+    Oversize {
+        length: String,
+    },
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyHashRead {
+    pub session_id: String,
+    pub hash_id: String,
+    pub page_id: String,
+    pub index: u16,
+    pub value: KeyHashValue,
+    pub session_ended: bool,
 }

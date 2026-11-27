@@ -39,6 +39,8 @@ pub enum Action {
     DocumentAggregate,
     KeyScan,
     KeyInspect,
+    KeyHashScan,
+    KeyHashRead,
     KeyEditApply,
     KeyEditVerify,
 }
@@ -285,6 +287,8 @@ impl Journal {
             Action::DocumentAggregate => "document_aggregate",
             Action::KeyScan => "key_scan",
             Action::KeyInspect => "key_inspect",
+            Action::KeyHashScan => "key_hash_scan",
+            Action::KeyHashRead => "key_hash_read",
             Action::KeyEditApply => "key_edit_apply",
             Action::KeyEditVerify => "key_edit_verify",
         };

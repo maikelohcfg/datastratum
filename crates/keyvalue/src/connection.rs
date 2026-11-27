@@ -26,6 +26,8 @@ use zeroize::Zeroizing;
 
 mod edit;
 pub use edit::{StringConflict, StringEditOutcome};
+mod hash;
+pub use hash::HashValue;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Transport {
@@ -294,7 +296,7 @@ impl Session {
             finished: false,
         })
     }
-    fn end(&self) {
+    pub(super) fn end(&self) {
         self.0.store(true, Ordering::Release);
     }
 }
@@ -467,13 +469,19 @@ impl KeyConnection {
                 self.session.clone(),
             )));
         }
-        let opened = self.endpoint.open().await.and_then(|(wire, identity)| {
-            if identity != self.identity {
-                return Err(Error::IdentityChanged);
-            }
-            Ok(KeyScan::new(wire, self.session.clone()))
-        });
+        let opened = self
+            .same_server_socket()
+            .await
+            .map(|wire| KeyScan::new(wire, self.session.clone()));
         flight.finish(opened)
+    }
+
+    async fn same_server_socket(&self) -> Result<Wire, Error> {
+        let (wire, identity) = self.endpoint.open().await?;
+        if identity != self.identity {
+            return Err(Error::IdentityChanged);
+        }
+        Ok(wire)
     }
 
     pub async fn inspect(&mut self, key: &[u8]) -> Result<Inspection, Error> {

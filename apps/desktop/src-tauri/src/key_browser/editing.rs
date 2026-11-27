@@ -322,8 +322,7 @@ async fn apply(
             .deny(&review.wire.key, receipt.code.as_deref());
     }
     if session.client.is_ended() {
-        session.ended = true;
-        session.retire_scan();
+        session.retire();
     }
     let (state, affected) = match receipt.status {
         KeyEditStatus::Applied => (OperationState::Completed, Some(1)),

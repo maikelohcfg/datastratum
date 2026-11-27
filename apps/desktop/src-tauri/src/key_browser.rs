@@ -1,4 +1,5 @@
 pub(crate) mod editing;
+pub(crate) mod hash;
 use crate::{activity::journal, profiles::Profiles, workbench::Workbench};
 use datastratum_activity::Action;
 use datastratum_application::{connection::ConnectionMode, read_activity::ReadActivity};
@@ -93,19 +94,26 @@ struct Session {
     page: Option<Page>,
     ended: bool,
     edits: editing::InspectionState,
+    hash: hash::HashBrowser,
 }
 
 impl Session {
     fn retire_scan(&mut self) {
         self.scan = None;
         self.page = None;
+        self.hash.clear_capture();
         self.edits.clear_capture();
+    }
+
+    fn retire(&mut self) {
+        self.ended = true;
+        self.retire_scan();
+        self.hash.retire();
     }
 
     fn native_error(&mut self, error: Error) -> KeyBrowserError {
         let kind = if error.session_lost() {
-            self.ended = true;
-            self.retire_scan();
+            self.retire();
             KeyErrorKind::SessionEnded
         } else if matches!(&error, Error::Server{code,..} if code=="NOPERM") {
             KeyErrorKind::Denied
@@ -157,6 +165,7 @@ impl Session {
         };
         self.source.begin(&mut self.audit, Action::KeyScan).await?;
         self.edits.clear_capture();
+        self.hash.clear_capture();
         if from.is_none() {
             self.retire_scan();
             self.generation = generation;
@@ -224,6 +233,7 @@ impl Session {
             .get(usize::from(index))
             .ok_or_else(stale)?;
         self.edits.clear_capture();
+        self.hash.clear_capture();
         self.source
             .begin(&mut self.audit, Action::KeyInspect)
             .await?;
@@ -269,6 +279,7 @@ impl Session {
                     page_id,
                     index,
                     capture_id,
+                    hash_capture_id: self.hash.capture(key, &data.key_type),
                     edit_denied,
                     edit_capture_error: capture_error,
                     key_type: data.key_type,
@@ -309,8 +320,7 @@ impl State {
     async fn finish_retirement(&mut self) -> Result<(), KeyBrowserError> {
         if self.retirement.is_some() {
             if let Some(session) = &mut self.session {
-                session.ended = true;
-                session.retire_scan();
+                session.retire();
                 session.audit.close().await.map_err(audit_fault)?;
             }
             self.session = None;
@@ -416,6 +426,7 @@ impl KeyBrowser {
             page: None,
             ended: false,
             edits: editing::InspectionState::default(),
+            hash: hash::HashBrowser::default(),
         })
     }
 
@@ -559,8 +570,7 @@ impl KeyBrowser {
         })
         .map_err(|_| ended())?;
         if session.ended || session.client.is_ended() {
-            session.ended = true;
-            session.retire_scan();
+            session.retire();
             return Err(ended());
         }
         Ok(session)
@@ -584,8 +594,7 @@ impl KeyBrowser {
             .as_mut()
             .filter(|s| s.target.session_id == id)
             .ok_or_else(ended)?;
-        old.ended = true;
-        old.retire_scan();
+        old.retire();
         old.audit.flush().await.map_err(audit_fault)?;
         let source = old.source.clone();
         let client = if let Some(profiles) = &source.profiles {
@@ -615,9 +624,10 @@ impl KeyBrowser {
             old.client.reopen().await.map_err(|e| old.native_error(e))?
         };
         old.audit.close().await.map_err(audit_fault)?;
-        let next = Self::session(client, source)
+        let mut next = Self::session(client, source)
             .await
             .map_err(|message| fault(KeyErrorKind::Read, message))?;
+        next.hash.inherit(&old.hash);
         let target = next.target.clone();
         state.replaced = Some(id);
         state.session = Some(next);

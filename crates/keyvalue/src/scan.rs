@@ -17,6 +17,7 @@ pub struct KeyScan {
     next: Option<Vec<u8>>,
     session: Session,
     shares_inspector: bool,
+    hash_key: Option<Vec<u8>>,
 }
 impl KeyScan {
     pub(super) fn new(wire: Wire, session: Session) -> Self {
@@ -25,6 +26,7 @@ impl KeyScan {
             next: Some(b"0".to_vec()),
             session,
             shares_inspector: false,
+            hash_key: None,
         }
     }
     pub(super) fn shared(wire: SharedWire, session: Session) -> Self {
@@ -33,7 +35,12 @@ impl KeyScan {
             next: Some(b"0".to_vec()),
             session,
             shares_inspector: true,
+            hash_key: None,
         }
+    }
+    pub(super) fn for_hash(mut self, key: &[u8]) -> Self {
+        self.hash_key = Some(key.to_vec());
+        self
     }
     pub async fn next(&mut self) -> Result<ScanBatch, Error> {
         let Some(cursor) = self.next.take() else {
@@ -43,9 +50,14 @@ impl KeyScan {
         let reply = timeout(IO_DEADLINE, async {
             let mut socket = self.wire.lock().await;
             let mut wire = socket.take().ok_or(Error::SessionEnded)?;
-            let result = one(&mut wire, &cursor, self.shares_inspector).await;
+            let align = self.shares_inspector && self.hash_key.is_none();
+            let result = one(&mut wire, &cursor, self.hash_key.as_deref(), align).await;
             let reusable = match &result {
-                Ok((batch, _)) => self.shares_inspector || batch.end == KeyScanEnd::More,
+                Ok((batch, _)) => {
+                    align
+                        || batch.end == KeyScanEnd::More
+                        || (self.shares_inspector && batch.end == KeyScanEnd::Complete)
+                }
                 Err(error) => self.shares_inspector && !error.session_lost(),
             };
             if reusable {
@@ -58,6 +70,13 @@ impl KeyScan {
         let (batch, cursor) = flight.finish(reply)?;
         if batch.end == KeyScanEnd::More {
             self.next = Some(cursor);
+        } else if self.shares_inspector
+            && self.hash_key.is_some()
+            && batch.end != KeyScanEnd::Complete
+        {
+            // This exact prefix is still displayable. The unread field reply
+            // occupied our only authenticated socket, so its handles expire.
+            self.session.end();
         }
         // A budget stop may have an unread bulk or array tail. Dropping this
         // dedicated socket immediately preserves inspection on the other socket.
@@ -65,12 +84,26 @@ impl KeyScan {
     }
 }
 
-async fn one(wire: &mut Wire, cursor: &[u8], align: bool) -> Result<(ScanBatch, Vec<u8>), Error> {
-    if !matches!(
-        wire.reply("SCAN", &[b"SCAN", cursor, b"COUNT", b"50"])
-            .await?,
-        Header::Array(2)
-    ) {
+async fn one(
+    wire: &mut Wire,
+    cursor: &[u8],
+    hash_key: Option<&[u8]>,
+    align: bool,
+) -> Result<(ScanBatch, Vec<u8>), Error> {
+    let header = match hash_key {
+        Some(key) => {
+            wire.reply(
+                "HSCAN",
+                &[b"HSCAN", key, cursor, b"COUNT", b"50", b"NOVALUES"],
+            )
+            .await?
+        }
+        None => {
+            wire.reply("SCAN", &[b"SCAN", cursor, b"COUNT", b"50"])
+                .await?
+        }
+    };
+    if !matches!(header, Header::Array(2)) {
         return Err(Error::Protocol);
     }
     let Header::Bulk(length) = wire.header().await? else {

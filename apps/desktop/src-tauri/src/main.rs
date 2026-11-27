@@ -11,7 +11,11 @@ mod key_browser;
 #[cfg(test)]
 mod key_edit_ipc_tests;
 #[cfg(test)]
+mod key_hash_ipc_tests;
+#[cfg(test)]
 mod key_ipc_tests;
+#[cfg(test)]
+mod key_test_window;
 #[cfg(test)]
 mod mongo_aggregation_ipc_tests;
 mod mongo_browser;
@@ -246,6 +250,11 @@ fn main() {
             key_browser::key_scan_start,
             key_browser::key_scan_next,
             key_browser::key_inspect,
+            key_browser::hash::key_hash_open,
+            key_browser::hash::key_hash_resume,
+            key_browser::hash::key_hash_start,
+            key_browser::hash::key_hash_next,
+            key_browser::hash::key_hash_read,
             key_browser::key_reopen,
             key_browser::editing::key_edit_stage,
             key_browser::editing::key_edit_apply,

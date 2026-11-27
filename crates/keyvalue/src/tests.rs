@@ -125,3 +125,117 @@ async fn native_errors_preserve_the_code_and_drop_free_text() {
     assert!(!error.session_lost());
     assert!(session.start().unwrap().finish(Ok(())).is_ok());
 }
+
+async fn hash_request(server: &mut DuplexStream, cursor: &str) {
+    let frame = format!(
+        "*6\r\n$5\r\nHSCAN\r\n$2\r\nk:\r\n${}\r\n{cursor}\r\n$5\r\nCOUNT\r\n$2\r\n50\r\n$8\r\nNOVALUES\r\n",
+        cursor.len()
+    );
+    let mut actual = vec![0; frame.len()];
+    server.read_exact(&mut actual).await.unwrap();
+    assert_eq!(actual, frame.as_bytes());
+}
+
+#[tokio::test]
+async fn hash_scan_keeps_empty_nonfinal_batches_and_repeated_and_zero_byte_field_names() {
+    let (client, mut server) = tokio::io::duplex(512);
+    let scripted = tokio::spawn(async move {
+        hash_request(&mut server, "0").await;
+        server
+            .write_all(b"*2\r\n$20\r\n18446744073709551615\r\n*0\r\n")
+            .await
+            .unwrap();
+        hash_request(&mut server, "18446744073709551615").await;
+        server
+            .write_all(b"*2\r\n$1\r\n0\r\n*3\r\n$2\r\n\x00\xff\r\n$0\r\n\r\n$2\r\n\x00\xff\r\n")
+            .await
+            .unwrap();
+    });
+    let mut scan = KeyScan::new(Wire::new(client), Session::default()).for_hash(b"k:");
+    assert_eq!(
+        scan.next().await.unwrap(),
+        ScanBatch {
+            keys: vec![],
+            end: KeyScanEnd::More
+        }
+    );
+    assert_eq!(
+        scan.next().await.unwrap(),
+        ScanBatch {
+            keys: vec![vec![0, 255], vec![], vec![0, 255]],
+            end: KeyScanEnd::Complete
+        }
+    );
+    assert_eq!(scan.next().await, Err(Error::ScanEnded));
+    scripted.await.unwrap();
+}
+
+#[tokio::test]
+async fn hash_limit_delivers_the_prefix_without_waiting_for_the_unread_field() {
+    for shared in [false, true] {
+        let (client, mut server) = tokio::io::duplex(512);
+        let scripted = tokio::spawn(async move {
+            hash_request(&mut server, "0").await;
+            server
+                .write_all(b"*2\r\n$1\r\n9\r\n*3\r\n$1\r\na\r\n$4097\r\n")
+                .await
+                .unwrap();
+            assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+        });
+        let session = Session::default();
+        let wire = Wire::new(client);
+        let mut scan = if shared {
+            KeyScan::shared(
+                std::sync::Arc::new(tokio::sync::Mutex::new(Some(wire))),
+                session.clone(),
+            )
+        } else {
+            KeyScan::new(wire, session.clone())
+        }
+        .for_hash(b"k:");
+        let batch = tokio::time::timeout(std::time::Duration::from_secs(1), scan.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            batch,
+            ScanBatch {
+                keys: vec![b"a".to_vec()],
+                end: KeyScanEnd::KeyLimit
+            }
+        );
+        assert_eq!(
+            session
+                .start()
+                .and_then(|flight| flight.finish(Ok(())))
+                .is_err(),
+            shared
+        );
+        scripted.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn hash_scan_rejection_retains_the_native_code_and_sends_no_value_returning_fallback() {
+    let (client, mut server) = tokio::io::duplex(512);
+    let scripted = tokio::spawn(async move {
+        hash_request(&mut server, "0").await;
+        server
+            .write_all(b"-ERR field-only mode rejected\r\n")
+            .await
+            .unwrap();
+        assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+    });
+    let session = Session::default();
+    let mut scan = KeyScan::new(Wire::new(client), session.clone()).for_hash(b"k:");
+    assert_eq!(
+        scan.next().await,
+        Err(Error::Server {
+            command: "HSCAN",
+            code: "ERR".into()
+        })
+    );
+    assert_eq!(scan.next().await, Err(Error::ScanEnded));
+    session.start().unwrap().finish(Ok(())).unwrap();
+    scripted.await.unwrap();
+}

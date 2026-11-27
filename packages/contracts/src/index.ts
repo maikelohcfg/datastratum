@@ -34,7 +34,15 @@ export type KeyObservation = { "kind": "value", value: string, } | { "kind": "er
 
 export type KeyStringPreview = { "kind": "bytes", bytes: Array<number>, more: boolean, } | { "kind": "error", code: string, } | { "kind": "skipped" };
 
-export type KeyInspection = { sessionId: string, generation: number, pageId: string, index: number, captureId?: string | null, editDenied: boolean, editCaptureError?: string | null, keyType: KeyObservation, ttl: KeyObservation, value: KeyStringPreview, };
+export type KeyInspection = { sessionId: string, generation: number, pageId: string, index: number, captureId?: string | null, hashCaptureId?: string | null, editDenied: boolean, editCaptureError?: string | null, keyType: KeyObservation, ttl: KeyObservation, value: KeyStringPreview, };
+
+export type KeyHashSource = { hashId: string, target: WorkbenchTarget, key: Array<number>, verifiedTls: boolean, dedicatedReads: boolean, };
+
+export type KeyHashPage = { sessionId: string, hashId: string, generation: number, pageId: string, batch: number, fields: Array<Array<number>>, end: KeyScanEnd, sessionEnded: boolean, };
+
+export type KeyHashValue = { "kind": "bytes", bytes: Array<number>, } | { "kind": "nil" } | { "kind": "oversize", length: string, };
+
+export type KeyHashRead = { sessionId: string, hashId: string, pageId: string, index: number, value: KeyHashValue, sessionEnded: boolean, };
 
 export type KeyEditReview = { reviewId: string, captureId: string, sessionId: string, key: Array<number>, original: Array<number>, proposed: Array<number>, target: WorkbenchTarget, verifiedTls: boolean, };
 

@@ -31,8 +31,8 @@ use datastratum_core::{
 };
 use datastratum_core::{
     KeyBrowserError, KeyEditIdentity, KeyEditObservation, KeyEditReceipt, KeyEditReview,
-    KeyEditStatus, KeyErrorKind, KeyInspection, KeyObservation, KeyScanEnd, KeyScanPage,
-    KeyStringPreview,
+    KeyEditStatus, KeyErrorKind, KeyHashPage, KeyHashRead, KeyHashSource, KeyHashValue,
+    KeyInspection, KeyObservation, KeyScanEnd, KeyScanPage, KeyStringPreview,
 };
 use datastratum_core::{
     KeyProfileEngine, KeyProfileIdentity, KeyProfileSettings, MongoProfileSettings,
@@ -70,6 +70,10 @@ fn main() -> io::Result<()> {
         KeyObservation::decl(&config),
         KeyStringPreview::decl(&config),
         KeyInspection::decl(&config),
+        KeyHashSource::decl(&config),
+        KeyHashPage::decl(&config),
+        KeyHashValue::decl(&config),
+        KeyHashRead::decl(&config),
         KeyEditReview::decl(&config),
         KeyEditStatus::decl(&config),
         KeyEditReceipt::decl(&config),
