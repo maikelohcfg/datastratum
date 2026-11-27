@@ -280,3 +280,9 @@ In **Explorer → New connection**, choose **SQLite** and use **Choose file…**
 To create an empty database, choose **Create new → Choose location…**, review its path, then select **Create database**. An occupied destination requires a different name. If creation is interrupted, use **Open existing** to inspect the destination.
 
 The **Connection** tab shows the selected path, effective access, SQLite runtime, file size at open and local session ID. **Disconnect** closes the file. Opening it again starts with a new system selection. If the file moves or is replaced, the session closes and **Choose file again** starts a fresh selection. [Approved file workflow](../../docs/design/sqlite-file-v1/review.md)
+
+## Browse a SQLite database catalog
+
+Open a SQLite file and select **Browse objects** on its **Connection** tab. The **Database catalog** lists tables, views and virtual tables in `main`. Select an object to inspect its declared column types, NOT NULL flags, primary-key positions and hidden or generated columns. Ordinary tables also show STRICT and WITHOUT ROWID. Use the separate paging controls for objects and columns. **Refresh catalog** starts the list again.
+
+If another connection changes the schema, **Reload objects** reads its current definitions. If the file has moved or been replaced, return to its receipt and choose the file again. A busy database can be retried after its lock is released. [Approved catalog design](../../docs/design/sqlite-catalog-v1/review.md)
