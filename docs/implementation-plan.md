@@ -159,7 +159,9 @@ The desktop implements MySQL and MariaDB SQL workspace revision 1, approved on N
 
 The desktop implements MySQL and MariaDB Table Data revision 1, approved on November 26, 2026. A dedicated Data tab browses typed rows, stages one existing decimal edit and checks the complete captured row before committing. A fresh read-only session verifies an uncertain commit. The native driver passed on MySQL 8.0 and 8.4 and MariaDB 10.11 and 11.4. [Verification](verification/mysql-mariadb-table-data.md) · [Approved design](design/mysql-mariadb-table-data-v1/review.md)
 
-The maintainer approved SQLite local file revision 1 on November 26, 2026. The first SQLite surface opens an existing file read-only by default, allows explicit read/write access or exclusive creation, and identifies the opened file in a connection receipt. [Interactive concept](design/sqlite-file-v1/index.html) · [Review notes](design/sqlite-file-v1/review.md)
+The desktop implements SQLite local file revision 1, approved on November 26, 2026. Explorer opens a selected local database read-only by default, supports explicit read/write access and exclusive creation, and shows the opened file and effective access in its connection receipt. A changed identity retires the session. [File handling and verification](verification/sqlite-local-files.md) · [Approved design](design/sqlite-file-v1/review.md)
+
+The maintainer approved SQLite database catalog revision 1 on November 26, 2026. Its scope includes paged objects in the open file’s main schema, native column definitions and recovery after a schema or session change. [Approved design](design/sqlite-catalog-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 
