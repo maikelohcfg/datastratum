@@ -304,3 +304,11 @@ Select a table or view in **Database catalog**, then choose **Browse data**. Eac
 In a read/write file session, select an existing non-key INTEGER in an eligible row and choose **Edit integer**. **Stage change** keeps the proposal in that Data tab. **Review change** shows the file, key, original and proposed values, and the SQL with its bindings. **Apply and commit** checks the complete row while holding the write lock.
 
 If another connection has changed the row, inspect the comparison and choose **Use current row as base** or **Discard change**. A confirmed rollback lets you review the proposal again. If the commit acknowledgement is lost, **Verify on fresh session** compares the expected rows with an independent read of the same file. The receipt keeps the original outcome unknown. [Approved SQLite Table Data design](../../docs/design/sqlite-table-data-v1/review.md)
+
+## Preview DuckDB databases and Parquet files
+
+Choose **Explorer → New connection → DuckDB**. Select **DuckDB database** or **Parquet file**, choose the local file and confirm **Open database** or **Open Parquet**. Cancelling the picker keeps the previous selection. If another process holds the database write lock, close its connection and retry the same selection.
+
+The **Connection** receipt shows the selected file, access, DuckDB version and session. For a database, choose a base table in the main schema and select **Preview rows**. For Parquet, **Preview rows** reads the one selected file in a temporary in-memory workspace. The preview retains up to 25 rows and 128 KiB of encoded values, preserving exact BIGINTs, decimal scale, NULL and empty text. Changing tables clears the previous sample. If the file moves or is replaced, return to the picker with **Choose file again**. **Disconnect** releases the source and its preview. [Approved DuckDB workflow](../../docs/design/duckdb-local-sources-v1/review.md)
+
+The build prepares the checksum-pinned DuckDB 1.4.2 C runtime for the target OS. To prime a build without network access, run `python3 scripts/prepare_duckdb.py` once while connected. For a cross-build, pass the Rust target triple with `--target`. The desktop package includes the runtime and its notices. [Build preparation](../../scripts/prepare_duckdb.py)

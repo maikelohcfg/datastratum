@@ -167,7 +167,9 @@ The desktop implements SQLite SQL workspace revision 1, approved on November 26,
 
 The desktop implements SQLite Table Data revision 1, approved on November 26, 2026. From the database catalog, a Data tab browses typed rows, stages an exact INTEGER edit, compares the complete captured row before committing and verifies an uncertain commit through a fresh read-only connection. [Verification](verification/sqlite-table-data.md) · [Approved design](design/sqlite-table-data-v1/review.md)
 
-The maintainer approved DuckDB local sources revision 1 for desktop implementation. The approved workflow covers opening a selected database read-only or reading one selected Parquet file in a temporary in-memory workspace, with a connection receipt and an explicitly requested typed preview. [Interactive concept](design/duckdb-local-sources-v1/index.html) · [Review and fixture evidence](design/duckdb-local-sources-v1/review.md)
+The desktop implements DuckDB local sources revision 1. Explorer opens a selected DuckDB database read-only or a single Parquet file in an isolated in-memory database. The connection receipt offers a bounded typed preview, preserves exact integers and decimals, and withdraws rows when the selected file changes. [Desktop verification](verification/duckdb-local-sources.md) · [Approved design](design/duckdb-local-sources-v1/review.md)
+
+DuckDB SQL workspace revision 1 is ready for maintainer review. The proposed editor opens an unsent query against a table or the selected Parquet file. It supports running the current statement, a complete selection or the whole tab, formatting with undo, and cancellation with per-statement outcomes. [Interactive design](design/duckdb-sql-v1/index.html) · [Proposed SQL scope and fixture evidence](design/duckdb-sql-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 
