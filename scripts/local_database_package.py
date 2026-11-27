@@ -1,4 +1,4 @@
-"""Launch a SQLite workspace acceptance recipe against an installed DEB or mounted DMG."""
+"""Launch a local database workspace acceptance recipe against an installed DEB or mounted DMG."""
 
 import argparse
 import hashlib
@@ -13,29 +13,37 @@ import tempfile
 from sqlite_file_acceptance import ROOT, SMOKE
 
 
-def linux(package, screenshot, workspace):
+def linux(package, screenshot, workspace, engine):
     from debian_mysql_profile_acceptance import GUEST_IMAGE
 
     with tempfile.TemporaryDirectory(
-        prefix=f"ds-sqlite-{workspace}-proof-"
+        prefix=f"ds-{engine}-{workspace}-proof-"
     ) as directory:
         bridge = Path(directory).resolve()
         bridge.chmod(0o777)
         mounts = [
             (package, "app.deb"),
-            (Path(__file__).resolve(), "sqlite_package_acceptance.py"),
+            (Path(__file__).resolve(), "local_database_package.py"),
             (
-                ROOT / f"scripts/sqlite_{workspace}_acceptance.py",
-                f"sqlite_{workspace}_acceptance.py",
+                ROOT / f"scripts/{engine}_{workspace}_acceptance.py",
+                f"{engine}_{workspace}_acceptance.py",
             ),
             (ROOT / "scripts/sqlite_file_acceptance.py", "sqlite_file_acceptance.py"),
             (ROOT / "scripts/fixtures/local_files.py", "fixtures/local_files.py"),
         ]
+        if engine == "duckdb":
+            for filename in ("analytics.duckdb", "samples.parquet"):
+                mounts.append(
+                    (
+                        ROOT / "fixtures/.local/files-duckdb" / filename,
+                        "duckdb-fixtures/" + filename,
+                    )
+                )
         mounts.extend(
             (SMOKE / name, name)
             for name in (
-                "sqlite-workspace-deb.sh",
-                f"sqlite-{workspace}-ui.py",
+                "local-database-deb.sh",
+                f"{engine}-{workspace}-ui.py",
                 "sqlite-file-ui.py",
                 "profile-ui.py",
             )
@@ -68,7 +76,8 @@ def linux(package, screenshot, workspace):
                 "--kill-after=5s",
                 "650s",
                 "bash",
-                "/proof/sqlite-workspace-deb.sh",
+                "/proof/local-database-deb.sh",
+                engine,
                 workspace,
             ],
             check=True,
@@ -77,7 +86,7 @@ def linux(package, screenshot, workspace):
             shutil.copyfile(bridge / f"{workspace}.png", screenshot)
 
 
-def run_package(workspace, exercise, description):
+def run_package(workspace, exercise, description, *, engine="sqlite"):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
         "package", type=Path, help="Release DMG, packaged .app executable or AMD64 DEB"
@@ -88,15 +97,17 @@ def run_package(workspace, exercise, description):
     package = args.package.resolve(strict=True)
     checksum = hashlib.sha256(package.read_bytes()).hexdigest()
     if args.inside_guest:
-        with tempfile.TemporaryDirectory(prefix=f"ds-sqlite-{workspace}-") as directory:
+        with tempfile.TemporaryDirectory(
+            prefix=f"ds-{engine}-{workspace}-"
+        ) as directory:
             exercise(
                 package,
                 Path(directory),
-                [sys.executable, f"/proof/sqlite-{workspace}-ui.py"],
+                [sys.executable, f"/proof/{engine}-{workspace}-ui.py"],
                 args.screenshot,
             )
     elif package.suffix == ".deb":
-        linux(package, args.screenshot, workspace)
+        linux(package, args.screenshot, workspace, engine)
     elif sys.platform == "darwin":
         from mac_mongo_acceptance import package_executable
 
@@ -108,10 +119,10 @@ def run_package(workspace, exercise, description):
                 flush=True,
             )
         with tempfile.TemporaryDirectory(
-            prefix=f"ds-sqlite-{workspace}-", dir="/private/tmp"
+            prefix=f"ds-{engine}-{workspace}-", dir="/private/tmp"
         ) as directory:
             root = Path(directory)
-            runner = root / f"sqlite-{workspace}-ui"
+            runner = root / f"{engine}-{workspace}-ui"
             subprocess.run(
                 [
                     "xcrun",
@@ -124,7 +135,7 @@ def run_package(workspace, exercise, description):
                     "Cocoa",
                     "-framework",
                     "ApplicationServices",
-                    str(ROOT / f"scripts/macos-sqlite-{workspace}-ui.m"),
+                    str(ROOT / f"scripts/macos-{engine}-{workspace}-ui.m"),
                     "-o",
                     str(runner),
                 ],
@@ -142,7 +153,7 @@ def run_package(workspace, exercise, description):
             "Supply the native Mac package on macOS or a local Debian AMD64 package"
         )
     if hashlib.sha256(package.read_bytes()).hexdigest() != checksum:
-        raise RuntimeError("Package changed during SQLite workspace acceptance")
+        raise RuntimeError("Package changed during local database acceptance")
     print(
         ("Installed executable SHA-256 " if args.inside_guest else "Package SHA-256 ")
         + checksum,

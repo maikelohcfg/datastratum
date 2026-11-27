@@ -200,6 +200,6 @@ def exercise(binary, root, runner, screenshot):
 
 
 if __name__ == "__main__":
-    from sqlite_package_acceptance import run_package
+    from local_database_package import run_package
 
     run_package("table", exercise, __doc__)

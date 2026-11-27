@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-workspace=${1:?expected sql or table}
-[[ $workspace == sql || $workspace == table ]]
-shift
+engine=${1:?expected local database engine}
+workspace=${2:?expected workspace}
+case "$engine/$workspace" in sqlite/sql|sqlite/table|duckdb/source) ;; *) exit 2 ;; esac
+shift 2
 if [[ $# == 0 ]]; then
     [[ $(id -u) == 0 && $(dpkg-deb --field /proof/app.deb Architecture) == amd64 ]]
     package=$(dpkg-deb --field /proof/app.deb Package)
@@ -10,7 +11,7 @@ if [[ $# == 0 ]]; then
     [[ $(dpkg-query -W -f='${Status}' "$package") == 'install ok installed' ]]
     [[ $(dpkg-query --search /usr/bin/datastratum-desktop) == "$package: /usr/bin/datastratum-desktop" ]]
     dpkg-query -W -f='${binary:Package} ${Version} ${Status}\n' "$package"
-    exec runuser -u smoketest -- bash /proof/sqlite-workspace-deb.sh "$workspace" --run-ui
+    exec runuser -u smoketest -- bash /proof/local-database-deb.sh "$engine" "$workspace" --run-ui
 fi
 
 [[ $# == 1 && $1 == --run-ui && $(id -un) == smoketest && $(id -u) != 0 ]]
@@ -26,6 +27,6 @@ id -un
 dpkg-query -W libwebkit2gtk-4.1-0
 sha256sum /usr/bin/datastratum-desktop
 xvfb-run -a --server-args="-screen 0 1440x900x24" dbus-run-session -- /usr/bin/python3 \
-    "/proof/sqlite_${workspace}_acceptance.py" /usr/bin/datastratum-desktop --inside-guest --screenshot "/capture/$workspace.png"
+    "/proof/${engine}_${workspace}_acceptance.py" /usr/bin/datastratum-desktop --inside-guest --screenshot "/capture/$workspace.png"
 chmod 0644 "/capture/$workspace.png"
 sha256sum /proof/app.deb
