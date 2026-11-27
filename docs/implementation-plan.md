@@ -165,6 +165,8 @@ The desktop implements SQLite database catalog revision 1, approved on November 
 
 The desktop implements SQLite SQL workspace revision 1, approved on November 26, 2026. Each query tab opens its own connection to the selected file. Users can run the current statement, a complete selection or the whole tab, format and undo supported SELECT text, inspect per-cell storage classes and control that tab’s transaction. An uncertain write can be checked from a fresh editor. [Verification](verification/sqlite-sql.md) · [Approved design](design/sqlite-sql-v1/review.md)
 
+The maintainer approved SQLite Table Data revision 1 on November 26, 2026, including storage-class-aware browsing, an exact staged INTEGER edit, whole-row conflict handling and independent verification of an uncertain commit. [Approved design](design/sqlite-table-data-v1/review.md)
+
 ### M4 · Database engineering, transfer and analytics
 
 - **Schema and DBA tools.** Build deterministic, versioned PostgreSQL snapshots with native definitions and stable object identity. Reverse-engineer physical ER relationships, expose basic server/session/privilege metadata, and support basic table DDL with a SQL preview. Preserve properties the designer cannot edit. Distinguish estimated plans from execution with analysis.
