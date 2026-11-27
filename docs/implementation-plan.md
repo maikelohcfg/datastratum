@@ -151,7 +151,9 @@ The desktop implements Redis and Valkey string editing revision 1, approved on N
 
 The desktop implements Redis and Valkey hash field browser revision 1, approved on November 26, 2026. A tab stays pinned to one binary hash key while the user scans field names and independently reads selected values. The driver passed 88 cases on four server versions. [Desktop verification](verification/redis-valkey-hash-browser.md) [Interactive review](design/redis-hash-browser-v1/index.html) · [Review notes and fixture evidence](design/redis-hash-browser-v1/review.md)
 
-The maintainer approved MySQL and MariaDB saved connection profiles revision 1 on November 26, 2026, for M3. The proposal separates the configured family from the server observation, tests the selected database through verified TLS, and opens a session on an explicit Connect. [Interactive design](design/mysql-mariadb-connection-v1/index.html) · [Review notes](design/mysql-mariadb-connection-v1/review.md)
+The desktop implements MySQL and MariaDB saved connection profiles revision 1, approved on November 26, 2026. Test verifies the configured family and database over TLS and closes the temporary socket. Connect repeats the checks on a fresh session bound to the saved revision. The native profiles passed on MySQL 8.0 and 8.4 and MariaDB 10.11 and 11.4. [Verification](verification/mysql-mariadb-profiles.md) [Interactive design](design/mysql-mariadb-connection-v1/index.html) · [Review notes](design/mysql-mariadb-connection-v1/review.md)
+
+The next M3 visual review is the read-only MySQL and MariaDB database catalog. It covers browsing visible tables and views in the admitted database and inspecting native column types and primary-key membership. Revision 1 awaits maintainer approval. [Interactive concept](design/mysql-mariadb-catalog-v1/index.html) · [Review notes](design/mysql-mariadb-catalog-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 

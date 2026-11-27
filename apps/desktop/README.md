@@ -241,3 +241,11 @@ Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRAN
 4. Values over 4,096 bytes show the declared size. With a verified server identity, the list stays usable after the oversized value's dedicated connection closes. If the account could not establish server identity, an oversized reply closes the shared session. **Reopen key session** restores the pinned key and waits for **Start field scan**.
 
 A server must accept `HSCAN … NOVALUES` for field discovery. The account needs `HGET` to read a selected value. Both permissions are evaluated at the time of the request. [Approved visual design](../../docs/design/redis-hash-browser-v1/review.md) · [Verification](../../docs/verification/redis-valkey-hash-browser.md)
+
+## Use a saved MySQL or MariaDB profile
+
+1. In **Explorer → New connection**, choose **MySQL** or **MariaDB**. Enter the logical hostname, port, target database and database user. The default port is 3306.
+2. Open **Transport & trust** to use public certificate authorities or select a PEM file of private trust roots. Check the displayed filename and SHA-256 fingerprint. DataStratum saves those certificate bytes locally with the profile.
+3. Choose **Open native entry** and verify the family, endpoint, database and account in the protected prompt. Choose device storage or **This session only**. A session credential expires when you quit the app.
+4. **Test connection** opens a temporary TLS connection. Expand **Identity details** to inspect the server’s version, distribution comment and selected database. Unknown or conflicting software identity, another database family, or a different selected database blocks admission. The diagnostic includes the native database code and SQLSTATE when available.
+5. **Save profile** stores the settings locally. **Connect** opens a fresh session and repeats the checks. The connection receipt shows the server-reported software, verified hostname, account and saved revision. Choose **Connection profile → Disconnect** to close the session. [Approved visual design](../../docs/design/mysql-mariadb-connection-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-profiles.md)
