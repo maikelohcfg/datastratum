@@ -1139,6 +1139,7 @@ dependencies = [
  "datastratum-core",
  "datastratum-credentials",
  "datastratum-duckdb",
+ "datastratum-duckdb-native-sys",
  "datastratum-export",
  "datastratum-export-jobs",
  "datastratum-keyvalue",
