@@ -66,7 +66,7 @@ function catalogHost() {
     return structuredClone(result);
   };
 }
-export async function openMysqlCatalogSession(page, origin, family) {
+export async function openMysqlCatalogSession(page, origin, family, user = "ds_profile_reader") {
   await page.addInitScript({content:"("+mysqlProfileHost.toString()+")();("+catalogHost.toString()+")();"});
   await page.goto(origin);
   const button=name=>page.getByRole("button",{name,exact:true});
@@ -74,7 +74,7 @@ export async function openMysqlCatalogSession(page, origin, family) {
   await page.getByLabel("Profile name",{exact:true}).fill("Fixture development");
   await page.getByLabel("Database host",{exact:true}).fill("fixture.local");
   await page.getByLabel("Target database",{exact:true}).fill("datastratum_fixture");
-  await page.getByLabel("Database user",{exact:true}).fill("ds_profile_reader");
+  await page.getByLabel("Database user",{exact:true}).fill(user);
   await button("Open native entry").click();
   await page.getByText("Credential ready for this draft",{exact:true}).waitFor();
   await button("Save profile").click(); await button("Connect").click();

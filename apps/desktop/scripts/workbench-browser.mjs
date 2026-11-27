@@ -18,6 +18,7 @@ import { verifyKeyBrowser } from "../tests/key-browser.mjs";
 import { verifyKeyProfiles } from "../tests/key-profile-browser.mjs";
 import { verifyMysqlProfiles } from "../tests/mysql-profile-browser.mjs";
 import { verifyMysqlCatalog } from "../tests/mysql-catalog-browser.mjs";
+import { verifyMysqlTable } from "../tests/mysql-table-browser.mjs";
 import { verifyMysqlSql } from "../tests/mysql-sql-browser.mjs";
 import { verifyKeyEditing } from "../tests/key-edit-browser.mjs";
 import { verifyHashBrowser } from "../tests/hash-browser.mjs";
@@ -261,6 +262,7 @@ try {
   await verifyMysqlProfiles(browser, origin, watch);
   await verifyMysqlCatalog(browser, origin, watch);
   await verifyMysqlSql(browser, origin, watch);
+  await verifyMysqlTable(browser, origin, watch);
   await verifyKeyEditing(browser, origin, watch);
   await verifyHashBrowser(browser, origin, watch);
   await verifySqlWorkspace(browser, origin, watch);
