@@ -1,0 +1,169 @@
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import type { KeyHashSource } from "../../../packages/contracts/src/index";
+import { base64, escapedKey, hex } from "./key-bytes";
+import { ByteViews, KeyName, KeyState } from "./key-inspector";
+import { Icon, type IconName } from "./icons";
+import type { HashRead, HashView } from "./hash-read";
+import "./hash-browser.css";
+
+const limits={entry_limit:"The reply exceeded 256 field names.",key_limit:"The next field name exceeded 4 KiB.",byte_limit:"The next field name exceeded the 128 KiB batch budget."};
+const fieldLabel=(bytes:number[]) => bytes.length ? escapedKey(bytes) : "Empty field name";
+function byteCount(length:number | string) {
+  const exact=BigInt(length);
+  return exact.toLocaleString("en-US") + (exact === 1n ? " byte" : " bytes");
+}
+function contents(s:HashView) {
+  const p=s.page,n=p?.fields.length ?? 0,limit=p && p.end in limits ? limits[p.end as keyof typeof limits] : "";
+  if (s.ended) return {status:"Session ended",batch:s.batch ? "Batch " + s.batch + " · Earlier session" : "Earlier session",
+    count:n + (n === 1 ? " earlier field name" : " earlier field names"),title:s.error?.code === "IDENTITY_CHANGED" ? "Server identity changed" : limit ? "Field scan stopped" : !n ? "Earlier session ended" : "",
+    text:limit ? limit + (s.source?.dedicatedReads === false ? " Earlier complete names are shown. The shared socket closed with the rest of the reply unread." : " Earlier complete names are shown.")
+      : s.error?.message ?? "Open a new session for this pinned source.",icon:"warning" as IconName,warning:true};
+  if (s.phase === "opening" || s.phase === "scan") return {status:"Scanning fields…",batch:"Requesting batch " + (s.batch || 1),count:s.phase === "opening" ? "Checking the selected hash" : "Waiting for HSCAN",
+    title:"Reading field names",text:s.phase === "opening" ? "Connecting this tab to the inspected key." : "Waiting for the next field-only reply.",icon:"clock" as IconName};
+  if (s.phase === "ready") return {status:"Ready to scan",batch:"HSCAN NOVALUES",count:"Starts at cursor 0",title:"Start a fresh field scan",
+    text:"Request field names for the pinned hash in this session.",icon:"scan" as IconName};
+  if (s.error) {
+    const e=s.error, code=e.code ?? "";
+    if (!s.source) return {status:"Hash source unavailable",batch:"Selected key",count:code,title:"Hash source unavailable",text:e.message + " Inspect this key again from Keys.",icon:"warning" as IconName,warning:true};
+    const denied=code === "NOPERM", wrong=code === "WRONGTYPE", unsupported=code === "ERR";
+    return {status:denied ? "Field scan denied" : wrong ? "Field scan rejected" : "Field-only scan unavailable",batch:"Field-only HSCAN",count:code,
+      title:(denied ? "Field scan denied" : wrong ? "Hash type unavailable" : "Field-only scan unavailable") + (code ? " · " + code : ""),
+      text:denied ? "The server denied HSCAN. This request returned no field names." : wrong ? "The server rejected HSCAN for the current key type."
+        : unsupported ? "The endpoint rejected HSCAN NOVALUES. This browser requires a field-only reply." : e.message,icon:(denied ? "shield" : "warning") as IconName,warning:true};
+  }
+  return {status:limit ? "Scan stopped" : p?.end === "more" ? "Cursor available" : "Scan complete",
+    batch:"Batch " + s.batch + " · " + (s.earlier ? "Earlier field names" : "Server return order"),
+    count:n + (n === 1 ? " field entry " : " field entries ") + (limit ? "retained" : "returned"),
+    title:limit ? "Field scan stopped" : n ? "" : p?.end === "more" ? "Empty field batch" : "No field names returned",
+    text:limit ? limit + " Earlier complete field names remain available. Restart from cursor 0." : p?.end === "more"
+      ? "The server returned a continuation. Scan next to request another batch." : "The server returned cursor 0. This reply alone cannot establish whether the key still exists.",
+    icon:(limit ? "warning" : p?.end === "more" ? "scan" : "check") as IconName,warning:!!limit};
+}
+function Facts({items,className}:{items:[string,string,string?][];className?:string}) {
+  return <dl className={className}>{items.map(([label,text,id]) => <div key={label} role="group" aria-label={label+" · "+text}><dt>{label}</dt><dd id={id}>{text}</dd></div>)}</dl>;
+}
+function SourceDialog({source,ended,close}:{source:KeyHashSource;ended:boolean;close:() => void}) {
+  const ref=useRef<HTMLDialogElement>(null),t=source.target, host=t.host.includes(":") && !t.host.startsWith("[") ? "[" + t.host + "]" : t.host;
+  useLayoutEffect(() => {
+    const d=ref.current!, origin=document.activeElement; d.showModal(); d.querySelector("button")?.focus();
+    return () => { d.close(); if (origin instanceof HTMLElement && origin.isConnected && origin.getClientRects().length) origin.focus(); };
+  },[]);
+  const identity=t.engine.endsWith(" (configured)") ? t.engine.replace(" (configured)"," · configured only") : t.engine + " · reported";
+  return <dialog className="kh-source" ref={ref} aria-labelledby="hash-source-title" onCancel={e=>{e.preventDefault();close();}}>
+    <h2 id="hash-source-title">Hash source</h2><p>Field scans and reads use the exact key and logical database shown here.</p>
+    <Facts className="kh-facts" items={[
+      ["Profile",t.connectionName+" · revision "+t.connectionRevision],["Environment",t.environment.charAt(0).toUpperCase()+t.environment.slice(1)],
+      [source.verifiedTls ? "TLS endpoint" : "Endpoint",host+":"+t.port],["Server identity",identity],["Logical database","DB "+t.database],
+      ["Field scan","HSCAN NOVALUES · COUNT 50 hint"],["ACL user",t.keyUsername ?? "Unavailable"],
+      ["Key session",(ended ? "Ended session " : "Session ")+t.sessionId],["Key · escaped bytes",escapedKey(source.key)],
+      ["Key · Hex",source.key.length ? hex(source.key) : "0 bytes","hash-source-key-hex"],["Key · Base64",source.key.length ? base64(source.key) : "0 bytes"],
+    ]}/><footer><button className="kb-button" onClick={close}>Close</button></footer></dialog>;
+}
+function Notice({title,body,icon="info",warning=false,children}:{title:string;body:string;icon?:IconName;warning?:boolean;children?:ReactNode}) {
+  return <div className="kh-notice" data-warning={warning} role="group" aria-label={title+". "+body}>
+    <h3><Icon name={icon}/>{title}</h3><p>{body}</p>{children}</div>;
+}
+function FieldDetail({s,reopen}:{s:HashView;reopen:() => void}) {
+  const detail=s.detail, bytes=detail && s.page?.fields[detail.index], src=s.source;
+  const retry=s.ended && src && <button className="kb-button" disabled={s.reopening} onClick={reopen}>{s.reopening ? "Reopening…" : "Reopen key session"}</button>;
+  if (!detail || !bytes || !src) return s.ended
+    ? <Notice title="Key session ended" body="This field scan belonged to the previous authenticated session." icon="plug" warning>{retry}</Notice>
+    : <Notice title="Select a field" body="Choose a returned name to request its value with HGET." icon="table"/>;
+  const value=detail.receipt?.value,e=detail.error, target=src.target;
+  let display:ReactNode;
+  if (detail.reading) display=<Notice title="Reading field value" body="Waiting for the selected field’s HGET reply." icon="clock"/>;
+  else if (e) {
+    const title=e.code === "IDENTITY_CHANGED" ? "Server identity changed" : e.code === "WRONGTYPE" ? "Key type changed · WRONGTYPE" : e.code === "NOPERM"
+      ? "Field value denied · NOPERM" : e.kind === "session_ended" ? "Key session ended" : "Field value unavailable" + (e.code ? " · "+e.code : "");
+    const body=e.code === "IDENTITY_CHANGED" ? "The read connection did not match the original server run ID. No field value was accepted." : e.code === "WRONGTYPE"
+      ? "This key was observed as a hash. The server rejected HGET because its current type does not accept that command." : e.code === "NOPERM"
+      ? "The account can browse field names. The server denied HGET for this read." : e.message;
+    display=<Notice title={title} body={body} icon={e.code === "NOPERM" ? "shield" : "warning"} warning>{retry}</Notice>;
+  } else if (value?.kind === "nil") display=<Notice title="No value returned · nil" body="HGET found no value for this name. The field or its parent hash may have disappeared."/>;
+  else if (value?.kind === "oversize") display=<Notice title="Value exceeds the preview limit" icon="warning" warning body={src.dedicatedReads
+    ? "The dedicated read connection closed before accepting the value. " + (s.ended ? "Open a new session to scan or read again." : "Choose another field from the current list.")
+    : "The oversized reply closed the shared authenticated connection. Open a new session to scan or read again."}>
+    <Facts className="kh-lengths" items={[["Declared reply length",byteCount(value.length),"hash-declared-length"],["Preview limit","4,096 bytes","hash-preview-limit"]]}/>{retry}</Notice>;
+  else if (value?.kind === "bytes") display=<section className="kb-value kh-value" aria-label="Returned field value">
+    <header><div><h3>Field value</h3><p id="hash-value-caption">{byteCount(value.bytes.length)} returned · RESP bulk string</p></div><span className="kb-range">HGET</span></header>
+    <ByteViews bytes={value.bytes} field/></section>;
+  else if (s.ended) display=<Notice title="Key session ended" body="Open a new session for this pinned source." icon="plug" warning>{retry}</Notice>;
+  const context=["Key session "+target.sessionId,"ACL user "+(target.keyUsername ?? "Unavailable"),"DB "+target.database];
+  return <><div className="kb-identity kh-identity"><p className="kb-identity-caption"><Icon name="table"/>Selected field<span>{byteCount(bytes.length)}</span></p>
+    <h3 id="hash-field-name"><KeyName label={fieldLabel(bytes)} empty={!bytes.length} emptyLabel="Empty field name"/></h3>
+    <details><summary>Field name bytes<Icon name="chevron"/></summary><Facts className="kh-facts" items={[
+      ["Hex",bytes.length ? hex(bytes) : "0 bytes","hash-field-hex"],["Base64",bytes.length ? base64(bytes) : "0 bytes","hash-field-base64"],
+    ]}/></details></div><div className="kh-context" role="group" aria-label={"Read source · "+context.join(" · ")}><Icon name="session"/>
+      {context.map(c=><span key={c}>{c}</span>)}</div>{display}
+    {!s.ended && !detail.reading && <p className="kb-observation"><Icon name="info"/>Field names and values are read separately.</p>}</>;
+}
+export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
+  const s=hash.state!, p=s.page, info=contents(s), [sourceOpen,setSourceOpen]=useState(false);
+  const [focused,setFocused]=useState(0),[face,setFace]=useState(false);
+  const options=useRef<HTMLDivElement>(null),h=useRef<HTMLHeadingElement>(null),scroll=useRef<HTMLDivElement>(null);
+  const masterFocus=useRef(true), detailFocus=useRef(false), returnFocus=useRef(false);
+  const labels=useMemo(()=>p?.fields.map(fieldLabel) ?? [],[p]);
+  const locked=s.ended || !!s.reopening, pending=s.phase === "opening" || s.phase === "scan";
+  function focusRow(i:number) {
+    const row=options.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[i];
+    (row ?? document.querySelector<HTMLElement>("#hash-next:enabled, #hash-restart:enabled"))?.focus({preventScroll:true});
+    row?.scrollIntoView({block:"nearest"});
+  }
+  useLayoutEffect(()=>{
+    if (!active) return;
+    if (s.phase === "scan" || s.phase === "opening" || s.phase === "ready") { setFace(false); setFocused(0); }
+    if (s.phase === "opening") masterFocus.current=true;
+    if (masterFocus.current && !pending) {
+      masterFocus.current=false;
+      if (!document.querySelector("dialog[open]") && ["","kb-browse-fields","hash-restart","hash-next","hash-read-again"].includes(document.activeElement?.id ?? "")) focusRow(0);
+    }
+  },[s.phase,p,active]);
+  useLayoutEffect(()=>{
+    if (!active) return;
+    if (detailFocus.current && face && s.detail) { detailFocus.current=false; scroll.current?.scrollTo(0,0); h.current?.focus({preventScroll:true}); }
+    if (returnFocus.current && !face) { returnFocus.current=false; focusRow(focused); }
+  },[face,s.detail,active]);
+  function back(){ returnFocus.current=true; setFace(false); if(!face){returnFocus.current=false;focusRow(focused);} }
+  function choose(index:number) {
+    if(locked || pending || !p?.fields[index]) return;
+    detailFocus.current=true; setFocused(index); setFace(true); void hash.inspect(index);
+  }
+  function move(event:KeyboardEvent<HTMLDivElement>) {
+    if(!labels.length) return;
+    const i=event.key === "Home" ? 0 : event.key === "End" ? labels.length-1 : event.key === "ArrowDown" ? Math.min(labels.length-1,focused+1)
+      : event.key === "ArrowUp" ? Math.max(0,focused-1) : null;
+    if(i!==null) {event.preventDefault();setFocused(i);focusRow(i);}
+  }
+  function scan(next:boolean) { masterFocus.current=true;detailFocus.current=false;setFace(false);setFocused(0);void hash.scan(next); }
+  function reopen() { if (!s.reopening) { masterFocus.current=true; void hash.reopen(); } }
+  const initial=s.phase === "ready";
+  const announcement=s.detail?.receipt?.value.kind === "bytes" ? byteCount(s.detail.receipt.value.bytes.length)+" returned."
+    : s.detail?.error ? s.detail.error.message : info.status+". "+info.count;
+  return <section id="hash-work" role="tabpanel" aria-labelledby="hash-tab" hidden={!active}>
+    <header className="kb-heading kh-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="table"/></span>
+      <div><h1>Hash fields</h1><p id="hash-path"><Icon name="key"/><KeyName label={escapedKey(s.entry.key)} empty={!s.entry.key.length}/></p></div></div>
+      <div className="kb-heading-actions"><span className="kb-read-only"><Icon name="shield"/>Read only</span><button className="kb-button" disabled={!s.source} onClick={()=>setSourceOpen(true)} aria-haspopup="dialog"><Icon name="route"/>Source</button></div></header>
+    <div className="kb-body" data-view={face && s.detail ? "detail" : "keys"}><section className="kb-master" aria-labelledby="hash-list-title">
+      <header className="kb-pane-heading"><div><h2 id="hash-list-title">Returned fields</h2><p id="hash-batch-label">{info.batch}</p></div>
+        <button id="hash-restart" className="kb-button" disabled={s.reopening || !s.source || !s.ended && (pending || initial)} onClick={()=>s.ended ? reopen() : scan(false)}>
+          <Icon name={s.ended ? "plug" : "refresh"}/>{s.ended ? "Reopen session" : "Restart scan"}</button></header>
+      {!!labels.length && <div className="kb-captions" aria-hidden="true"><span>Field <small>· escaped bytes</small></span><span>Bytes</span></div>}
+      <div className="kb-list-scroll"><div ref={options} id="hash-field-list" role="listbox" aria-label="Returned fields" aria-describedby="hash-keys-help" onKeyDown={move}>
+        {p && labels.map((label,i)=><button key={i} className="kb-row" role="option" tabIndex={i === focused ? 0 : -1}
+          aria-disabled={locked} aria-selected={s.detail?.index === i} aria-label={label+", "+byteCount(p.fields[i].length)} onFocus={()=>setFocused(i)} onClick={()=>choose(i)}>
+          <span><Icon name="table"/><code><KeyName label={label} empty={!p.fields[i].length} emptyLabel="Empty field name"/></code></span><small>{p.fields[i].length}</small></button>)}</div>
+        {info.title && <KeyState title={info.title} body={info.text} icon={info.icon} warning={info.warning}/>}
+        {s.reopenError && <Notice title="Hash session unavailable" body={s.reopenError+" Inspect the key again in Keys to open a new field browser."} warning/>}</div>
+      <footer className="kb-page"><div><strong><Icon name={info.icon}/><span id="hash-cursor-label">{info.status}</span></strong><span id="hash-page-count">{info.count}</span>
+        <small className="kh-command">HSCAN NOVALUES · COUNT 50 hint</small></div><button id="hash-next" className="kb-button kb-primary"
+          disabled={locked || pending || !s.source || !initial && p?.end !== "more"} onClick={()=>scan(!initial)}>{initial ? "Start field scan" : "Scan next"}<Icon name="arrowRight"/></button></footer>
+    </section><section className="kb-inspector" aria-labelledby="hash-inspector-title" onKeyDown={e=>{if(e.key === "Escape"){e.preventDefault();back();}}}>
+      <button className="kb-back" onClick={back}><Icon name="arrowLeft"/>Back to fields</button>
+      <div className="kb-inspector-scroll" ref={scroll}><header className="kb-pane-heading kb-detail-heading">
+        <h2 id="hash-inspector-title" tabIndex={-1} ref={h}>Field inspector</h2><button id="hash-read-again" className="kb-button" disabled={locked || !s.detail || s.detail.reading}
+          onClick={()=>{if(s.detail) choose(s.detail.index);}}><Icon name="refresh"/>Read again</button></header>
+        <FieldDetail s={s} reopen={reopen}/></div></section></div>
+    <span id="hash-keys-help" className="kb-sr">Use Up, Down, Home or End to choose a field. Enter requests its value. Escape returns to the field list.</span>
+    <span className="kb-sr" role="status" aria-live="polite">{announcement}</span>
+    {sourceOpen && active && s.source && <SourceDialog source={s.source} ended={s.ended} close={()=>setSourceOpen(false)}/>}</section>;
+}

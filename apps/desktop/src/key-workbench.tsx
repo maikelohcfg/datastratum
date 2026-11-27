@@ -5,6 +5,8 @@ import { KeyInspector, KeyName, KeyState } from "./key-inspector";
 import { byteCount, escapedKey } from "./key-bytes";
 import { useKeyEdit } from "./key-edit";
 import { EditConfirmation, KeyEditPane, receiptLabels } from "./key-edit-pane";
+import { HashBrowser } from "./hash-browser";
+import { useHashRead } from "./hash-read";
 import { useKeyRead, type KeyRead } from "./key-read";
 import { keyFamily, type Target } from "./native";
 import { connectedKeyIdentity } from "./key-profile";
@@ -42,6 +44,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
 }) {
   const read = useKeyRead(target, adopt), { owner, ended, scan, detail } = read;
   const editing = useKeyEdit(target,read), change = editing.view;
+  const hash=useHashRead(target,read), [hashTab,setHashTab]=useState(false), hashActive=hashTab && !!hash.state;
   const profiles = list && {...list,open:(id:string | null) => editing.beforeLeave(() => list.open(id),true)};
   const [side, setSide] = useState(() => !matchMedia("(max-width: 980px)").matches), [commands, setCommands] = useState(false);
   const [serverExpanded, setServerExpanded] = useState(true), [dbExpanded, setDbExpanded] = useState(true);
@@ -119,17 +122,35 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
       : event.key === "ArrowDown" ? Math.min(focused + 1, labels.length - 1) : null;
     if (index !== null) { event.preventDefault(); setFocused(index); focusRow(index); }
   }
-  const actions = [
+  const selected=detail && page?.keys[detail.index], evidence=detail?.evidence;
+  const browse=!ended && selected && evidence?.keyType.kind === "value" && evidence.keyType.value === "hash" && evidence.hashCaptureId
+    ? () => { setHashTab(true); void hash.open(evidence.hashCaptureId!,selected); } : undefined;
+  function showTab(fields:boolean, focus=false) {
+    setHashTab(fields);
+    if (focus) document.getElementById(fields ? "hash-tab" : "key-tab")?.focus({preventScroll:true});
+  }
+  function tabKeys(e:KeyboardEvent<HTMLDivElement>) {
+    if (!hash.state || !["Home","End","ArrowLeft","ArrowRight"].includes(e.key)) return;
+    e.preventDefault();showTab(e.key === "Home" ? false : e.key === "End" ? true : !hashActive,true);
+  }
+  const actions = [...(hashActive ? [
+    ...(hash.state?.ended && hash.state.source ? [{label:"Reopen session",run:()=>{void hash.reopen();}}] : []),
+    ...(hash.state?.source && !hash.state.ended && !["opening","scan"].includes(hash.state.phase)
+      ? [{label:hash.state.phase === "ready" ? "Start field scan" : "Restart field scan",run:()=>{void hash.scan(false);}}] : []),
+  ] : [
     ...(ready || advance ? [{ label: ready ? "Start scan" : "Scan next", run: () => askScan(advance) }] : []),
     ...(restart ? [{ label: "Restart scan", run: () => askScan(false) }] : []),
     ...(inspectable && detail && !change ? [{ label: "Inspect again", run: () => inspect(detail.index, true) }] : []),
     ...(change ? [{label:"View current change",run:() => setShowDetail(true)}] : []),
     ...editing.archives.map((a,i) => ({label:"View unknown outcome " + (i + 1) + " · " + escapedKey(a.source.key),
       run:() => { editing.recall(a.review!.reviewId); setShowDetail(true); }})),
+    ...(browse ? [{label:"Browse fields",run:browse}] : []),
+  ]),
     ...(profiles?.available ? [{ label: "New connection", run: () => profiles.open(null) },
       { label: "Open connection profile", run: () => profiles.open(owner.connectionId) }] : []),
   ];
-  const environment = owner.environment.charAt(0).toUpperCase() + owner.environment.slice(1);
+  const shown=hashActive ? hash.state!.entry.target : owner, shownEnded=hashActive ? hash.state!.ended || ended : ended;
+  const environment = shown.environment.charAt(0).toUpperCase() + shown.environment.slice(1);
   const badge = change?.busy === "apply" ? "Applying change" : change?.receipt ? receiptLabels[change.receipt.status] : change?.phase === "lost"
     ? "Session ended" : change?.review ? "1 staged edit" : change ? "Editing string" : null;
   const previousUnknown = editing.archives.at(-1);
@@ -149,13 +170,15 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
         <span className="server-name"><strong title={owner.connectionName}>{owner.connectionName}</strong><small>{keyFamily(owner.engine)}</small></span>{!ended && <span className="connection-dot" title="Connected"/>}</button>
         <ul className="branch-children" hidden={!serverExpanded}><li><button className="tree-line" aria-expanded={dbExpanded} onClick={() => setDbExpanded(v => !v)}>
           <Icon name="chevron" className="branch-arrow"/><Icon name="database"/><span className="tree-label">Database {owner.database}</span></button>
-          <ul className="branch-children" hidden={!dbExpanded}><li><button className="tree-item" aria-current="true" onClick={back}><Icon name="key"/><span>Keys</span></button></li></ul></li></ul></li></ul>
+          <ul className="branch-children" hidden={!dbExpanded}><li><button className="tree-item" aria-current="true" onClick={()=>{showTab(false);back();}}><Icon name="key"/><span>Keys</span></button></li></ul></li></ul></li></ul>
       {profiles && <SavedProfiles profiles={profiles} activeId={owner.connectionId}/>}</aside>
-    <main className="workspace-main"><div className="editor-tabs" role="tablist" aria-label="Open documents"><button className="editor-tab" id="key-tab" role="tab" aria-selected="true" aria-controls="kb-work" onClick={back}><Icon name="key"/>Keys</button></div>
-      <div className="target-bar" aria-label="Key browser target"><span className="target-tag">{!ended && <span className="connection-dot"/>}{environment}</span>
-        <strong className="target-connection" title={owner.connectionName}>{owner.connectionName}</strong><Icon name="database"/><span className="kb-db">DB {owner.database}</span>
-        <span className="kb-engine">{owner.engine}</span></div>
-      <section id="kb-work" role="tabpanel" aria-labelledby="key-tab"><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
+    <main className="workspace-main"><div className="editor-tabs" role="tablist" aria-label="Open documents" onKeyDown={tabKeys}><button className="editor-tab" id="key-tab" role="tab"
+      tabIndex={hashActive ? -1 : 0} aria-selected={!hashActive} aria-controls="kb-work" onClick={()=>{if(hashActive) showTab(false); else back();}}><Icon name="key"/>Keys</button>
+      {hash.state && <button className="editor-tab" id="hash-tab" role="tab" aria-selected={hashActive} tabIndex={hashActive ? 0 : -1} aria-controls="hash-work" onClick={()=>showTab(true)}><Icon name="table"/>Hash fields</button>}</div>
+      <div className="target-bar" aria-label="Key browser target"><span className="target-tag">{!shownEnded && <span className="connection-dot"/>}{environment}</span>
+        <strong className="target-connection" title={shown.connectionName}>{shown.connectionName}</strong><Icon name="database"/><span className="kb-db">DB {shown.database}</span>
+        <span className="kb-engine">{shown.engine}</span></div>
+      <section id="kb-work" role="tabpanel" aria-labelledby="key-tab" hidden={hashActive}><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
         <div><h1 id="key-workbench-title" ref={heading} tabIndex={-1}>Key browser</h1><p>Cursor scan <span>·</span> <code>COUNT 50</code> hint</p></div></div><div className="kb-heading-actions">
           {badge && <button className="ks-badge" data-warning={change?.phase === "lost" || !!change?.receipt && change.receipt.status !== "applied"} onClick={() => setShowDetail(true)}>{badge}</button>}
           {!badge && previousUnknown?.review && <button className="ks-badge" data-warning="true"
@@ -177,12 +200,13 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
               {read.openError && <p role="status">{read.openError}</p>}</>}</KeyState>}</div>
           <footer className="kb-page"><div><strong><Icon name={state.icon}/><span id="cursor-label">{state.status}</span></strong><span id="page-count">{state.count}</span></div>
             <button id="kb-next" className="kb-button kb-primary" disabled={!ready && !advance} onClick={() => askScan(advance)}>{ready ? "Start scan" : "Scan next"}<Icon name="arrowRight"/></button></footer></section>
-          {change ? <KeyEditPane edit={editing} back={back}/> : <KeyInspector read={read} edit={editing} back={back} region={region} again={() => { if (detail) inspect(detail.index, true); }}/>}</div></section></main>
-    <footer className="status-bar"><span className="status-field"><Icon name="plug"/><strong>{ended ? "Session ended" : "Connected"}</strong></span>
-      <span className="status-host" title={owner.host + ":" + owner.port}>{owner.host}:{owner.port}</span><span className="status-engine">{owner.engine}</span>
-      <span className="status-field session-status" title={owner.sessionId}><Icon name="session"/><span>{ended ? "Ended session" : "Key session"}</span><span className="session-id" title={owner.sessionId}>{owner.sessionId}</span></span></footer>
+          {change ? <KeyEditPane edit={editing} back={back}/> : <KeyInspector read={read} edit={editing} browse={browse} back={back} region={region} again={() => { if (detail) inspect(detail.index, true); }}/>}</div></section>
+      {hash.state && <HashBrowser hash={hash} active={hashActive}/>}</main>
+    <footer className="status-bar"><span className="status-field"><Icon name="plug"/><strong>{shownEnded ? "Session ended" : "Connected"}</strong></span>
+      <span className="status-host" title={shown.host + ":" + shown.port}>{shown.host}:{shown.port}</span><span className="status-engine">{shown.engine}</span>
+      <span className="status-field session-status" title={shown.sessionId}><Icon name="session"/><span>{shownEnded ? "Ended session" : "Key session"}</span><span className="session-id" title={shown.sessionId}>{shown.sessionId}</span></span></footer>
     <span id="kb-keys-help" className="kb-sr">Use Up, Down, Home or End to choose a key. Press Enter to inspect the selected bytes. Escape returns to this list.</span>
-    <span className="kb-sr" role="status" aria-live="polite">{announcement}</span>
+    <span className="kb-sr" role="status" aria-live="polite" hidden={hashActive}>{announcement}</span>
     {commands && <KeyCommands actions={actions} close={() => setCommands(false)}/>}
     {editing.confirmation && <EditConfirmation edit={editing}/>}</div>;
 }

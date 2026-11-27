@@ -1,0 +1,59 @@
+#hash-work { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.kh-heading { padding-block: 17px; }
+.kh-heading .kb-heading-copy > div { min-width: 0; }
+.kh-heading .kb-heading-actions { flex: none; }
+.kh-heading #hash-path { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: 12px/1.45 var(--mono); color: var(--sub); white-space: pre-wrap; overflow-wrap: anywhere; }
+#hash-path .icon { width: 12px; height: 12px; margin-right: 5px; vertical-align: -1px; }
+#hash-field-list { display: flex; flex-direction: column; }
+#hash-field-list [aria-disabled=true] { cursor: default; }
+#hash-field-list [aria-disabled=true]:hover { background-color: inherit; }
+#hash-inspector-title:focus { outline: none; }
+.kh-identity #hash-field-name { margin: 5px 0 8px; font: 600 clamp(16px,1.4vw,21px)/1.45 var(--mono); letter-spacing: -.4px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.kh-identity summary { display: flex; align-items: center; gap: 4px; width: fit-content; min-height: 22px; color: var(--emphasis); font: 600 11.2px var(--sans); cursor: pointer; }
+.kh-identity summary::-webkit-details-marker { display: none; }
+.kh-identity summary .icon { width: 10px; height: 10px; }
+.kh-identity details[open] summary .icon { transform: rotate(90deg); }
+.kh-context { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin: 13px 0 17px; padding-bottom: 12px; color: var(--sub); border-bottom: 1px solid var(--line); font: 11px var(--sans); overflow-wrap: anywhere; }
+.kh-context .icon { width: 13px; height: 13px; }
+.kh-context span + span::before { content: "·"; margin-right: 6px; color: var(--muted); }
+.kh-entry { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 13px; margin-top: 15px; border: 1px solid var(--line); border-radius: 5px; background: var(--kb-surface); }
+.kh-entry h3, .kh-notice h3 { font: 625 13px var(--sans); }
+.kb-shell .kh-entry p { margin-top: 3px; color: var(--muted); font-size: 11.5px; }
+.kh-notice { padding: 12px 14px; margin-top: 13px; border: 1px solid var(--line); border-radius: 5px; background: var(--kb-surface); color: var(--sub); }
+.kh-notice[data-warning=true] { color: var(--kb-warning); background: var(--kb-warning-bg); border-color: var(--kb-warning-line); }
+.kh-notice h3 { display: flex; align-items: center; gap: 6px; }
+.kh-notice h3 .icon { width: 14px; height: 14px; }
+.kb-shell .kh-notice p { margin-top: 5px; font-size: 12px; line-height: 1.5; }
+.kh-notice button { margin-top: 10px; }
+.kh-facts, .kh-lengths { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 5px 12px; margin: 6px 0 0; font-size: 11.3px; }
+.kh-facts > div, .kh-lengths > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+.kh-facts dt { color: var(--muted); }
+.kh-facts dd, .kh-lengths dd { margin: 0; font: 11.4px/1.5 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.kh-lengths { margin-top: 8px; gap: 6px 12px; }
+.kh-command { color: var(--muted); font: 10px/1.32 var(--mono); }
+#hash-page-count { font-size: 11px; color: var(--muted); }
+.kh-source { width: min(420px,91vw); max-height: 82dvh; padding: 19px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); box-shadow: 0 13px 50px #17223a36; }
+.kh-source::backdrop { background: #17223a52; }
+.kh-source h2 { font-size: 18px; letter-spacing: -.4px; }
+.kb-shell .kh-source p { margin-top: 5px; color: var(--muted); font-size: 12px; }
+.kh-source .kh-facts { margin: 15px 0 18px; gap: 7px 14px; }
+.kh-source dd { font-size: 12px; }
+.kh-source footer { display: flex; justify-content: flex-end; margin-top: 14px; }
+@media(max-width: 1150px) {
+  .kh-heading #hash-path { font-size: 11.4px; }
+  .kh-identity #hash-field-name { font-size: 16px; }
+  .kh-context { gap: 4px; margin: 10px 0 12px; }
+}
+@media(max-width: 740px) {
+  .kh-heading { padding-block: 10px; }
+  .kh-heading #hash-path { font-size: 10.5px; }
+  .kh-heading .kb-read-only { display: none; }
+  .kh-heading .kb-button { font-size: 10.6px; min-height: 25px; padding: 3px 6px; }
+  .kh-identity #hash-field-name { font-size: 15px; }
+  .kh-context { gap: 3px 6px; font-size: 10.2px; }
+  .kh-notice { padding: 9px 10px; }
+  .kb-shell .kh-notice p { font-size: 11.2px; }
+  .kh-entry { align-items: flex-start; flex-wrap: wrap; }
+  .kh-source dd { font-size: 11px; }
+  .kh-command { font-size: 9.3px; }
+}

@@ -87,7 +87,7 @@
 .kb-byte-tabs button { min-height: 32px; padding: 4px 3px 6px; border-bottom: 2px solid transparent; color: var(--muted); font-size: 12px; font-weight: 550; }
 .kb-byte-tabs button[aria-selected=true] { color: var(--emphasis); border-color: var(--rule); font-weight: 650; }
 .kb-byte-tabs button:disabled { color: var(--sub); opacity: .55; }
-#bytes-panel { margin: 12px 0 8px; min-width: 0; max-height: 225px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: var(--kb-surface); scrollbar-width: thin; }
+.kb-byte-panel { margin: 12px 0 8px; min-width: 0; max-height: 225px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: var(--kb-surface); scrollbar-width: thin; }
 .kb-hex { width: 100%; border-spacing: 0; text-align: left; }
 .kb-hex :is(th, td) { text-align: left; padding: 9px 12px; white-space: pre; font: 11.5px/1.4 var(--mono); }
 .kb-hex th { position: sticky; top: 0; z-index: 1; font: 600 10.5px var(--sans); color: var(--sub); background: var(--soft); border-bottom: 1px solid var(--line); }

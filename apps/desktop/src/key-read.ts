@@ -19,7 +19,7 @@ function nextGeneration(session: string) {
   try { sessionStorage.setItem(key, String(lastGeneration.n)); } catch { /* Storage is optional. */ }
   return lastGeneration.n;
 }
-function fault(value: unknown): KeyBrowserError {
+export function keyFault(value: unknown): KeyBrowserError {
   if (value && typeof value === "object" && "kind" in value && "message" in value && typeof value.message === "string"
     && ["stale", "session_ended", "denied", "read"].includes(String(value.kind))) {
     return { kind: value.kind as KeyBrowserError["kind"], message: value.message, code: "code" in value && typeof value.code === "string" ? value.code : null };
@@ -84,7 +84,7 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
       if (scanOp.current !== op) return;
       if (!validPage(p, owner.sessionId, generation, batch, previous)) throw { kind: "read", code: null, message: "The native reply does not match the requested key scan." };
       setScan({ phase: "page", page: p, batch }); scanOp.current = null;
-    } catch (e) { if (scanOp.current === op) stop(fault(e)); }
+    } catch (e) { if (scanOp.current === op) stop(keyFault(e)); }
   }
   async function inspect(index: number) {
     const page = scan.page;
@@ -97,7 +97,7 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
       setDetail({ index, reading: false, evidence: r });
     } catch (e) {
       if (readOp.current !== op) return;
-      const error = fault(e);
+      const error = keyFault(e);
       if (error.kind === "stale" || error.kind === "session_ended") stop(error);
       else setDetail({ index, reading: false, error });
     } finally { if (readOp.current === op) readOp.current = null; }
@@ -114,10 +114,10 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
       }
       setOwner(next); setClosed(false); setEndedCode(null); setScan(initial); setDetail(null); adopt(next);
       return next;
-    } catch (e) { if (openOp.current === op) setOpenError(fault(e).message); }
+    } catch (e) { if (openOp.current === op) setOpenError(keyFault(e).message); }
     finally { if (openOp.current === op) { setOpening(false); openOp.current = null; } }
   }
-  function endSession() { stop({ kind:"session_ended", code:null, message:"The key session ended." }); }
+  function endSession(code: string | null = null) { stop({ kind:"session_ended", code, message:"The key session ended." }); }
   return { owner, ended, endedCode, opening, openError, reopen, endSession, scan: ended ? initial : scan, detail: ended ? null : detail, inspect, request };
 }
 export type KeyRead = ReturnType<typeof useKeyRead>;
