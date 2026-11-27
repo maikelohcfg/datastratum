@@ -36,7 +36,7 @@ static void aggregateGroups(NSArray *documents) {
     }
 }
 
-static void aggregateCheckpoint(NSString *directory, NSString *phase) {
+static void databaseCheckpoint(NSString *directory, NSString *phase) {
     NSString *stem = [directory stringByAppendingPathComponent:phase];
     require([NSFileManager.defaultManager createFileAtPath:[stem stringByAppendingPathExtension:@"request"]
         contents:NSData.data attributes:nil], @"Could not create the private fixture checkpoint.");
@@ -44,10 +44,10 @@ static void aggregateCheckpoint(NSString *directory, NSString *phase) {
     while (![NSFileManager.defaultManager fileExistsAtPath:[stem stringByAppendingPathExtension:@"ok"]]) {
         require(deadline.timeIntervalSinceNow > 0 && ![NSFileManager.defaultManager
             fileExistsAtPath:[directory stringByAppendingPathComponent:@"abort"]],
-            @"No independent MongoDB observation at the fixture checkpoint.");
+            @"No independent database observation at the fixture checkpoint.");
         nap(.1);
     }
-    step([@"Verified independent MongoDB checkpoint " stringByAppendingString:phase]);
+    step([@"Verified independent database checkpoint " stringByAppendingString:phase]);
 }
 
 static void exerciseMongoAggregation(NSString *shot) {
@@ -78,7 +78,7 @@ static void exerciseMongoAggregation(NSString *shot) {
         } else if ([op isEqualToString:@"no-groups"]) {
             require(!lookup(@"Typed aggregation output", @"AXTable", NO), @"A terminal result kept earlier groups.");
         } else if ([op isEqualToString:@"checkpoint"]) {
-            aggregateCheckpoint(directory, action[1]);
+            databaseCheckpoint(directory, action[1]);
         } else {
             require(NO, @"Unexpected aggregation acceptance action.");
         }

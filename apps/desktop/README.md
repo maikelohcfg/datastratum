@@ -249,3 +249,10 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 3. Choose **Open native entry** and verify the family, endpoint, database and account in the protected prompt. Choose device storage or **This session only**. A session credential expires when you quit the app.
 4. **Test connection** opens a temporary TLS connection. Expand **Identity details** to inspect the server’s version, distribution comment and selected database. Unknown or conflicting software identity, another database family, or a different selected database blocks admission. The diagnostic includes the native database code and SQLSTATE when available.
 5. **Save profile** stores the settings locally. **Connect** opens a fresh session and repeats the checks. The connection receipt shows the server-reported software, verified hostname, account and saved revision. Choose **Connection profile → Disconnect** to close the session. [Approved visual design](../../docs/design/mysql-mariadb-connection-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-profiles.md)
+
+## Browse the MySQL or MariaDB database catalog
+
+1. Connect a saved MySQL or MariaDB profile. On the connection receipt choose **Browse objects** to list tables and views visible to your account in that database.
+2. Select an object to inspect its structure. The columns show ordinal position, native type spelling, nullability and visible primary-key membership. On a narrow window use **Objects** above the selected table to return to the list.
+3. Use the independent object and column pagers to read more. A page contains up to 25 objects or 50 columns. Switching back to the connection receipt keeps your place. **Refresh catalog** clears the selection and reloads the first object page.
+4. If an object disappears or its permissions change, refresh the list. If the session closes or the saved revision changes, reopen the saved profile and explicitly connect again. [Approved design](../../docs/design/mysql-mariadb-catalog-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-catalog.md)

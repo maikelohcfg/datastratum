@@ -1,5 +1,5 @@
 // Ordinary disconnected launch, using the native CA picker and protected password field.
-static void exerciseMysqlProfile(BOOL reopen, NSString *capture) {
+static void connectMysqlProfile(BOOL reopen) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     NSString *family = env[@"DS_PROOF_FAMILY"], *source = env[@"DS_PROOF_CA_SOURCE"];
     NSString *profile = [family stringByAppendingString:@" saved fixture"];
@@ -43,6 +43,10 @@ static void exerciseMysqlProfile(BOOL reopen, NSString *capture) {
     waitName([NSString stringWithFormat:@"%@ %@",family,env[@"DS_PROOF_VERSION"]],nil,NO);
     waitName(@"ds_profile_reader",nil,NO);
     waitName(@"datastratum_fixture",nil,NO);
+}
+
+static void exerciseMysqlProfile(BOOL reopen, NSString *capture) {
+    connectMysqlProfile(reopen);
     if (capture) screenshot(capture);
     press(mongoControl(@"Connection profile"));
     press(mongoControl(@"Disconnect"));
