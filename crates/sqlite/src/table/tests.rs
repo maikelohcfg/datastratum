@@ -1,0 +1,359 @@
+use super::*;
+use crate::{Intent, Selection};
+use rusqlite::{Connection, params};
+use std::path::PathBuf;
+use tempfile::TempDir;
+
+struct Fixture {
+    dir: TempDir,
+    path: PathBuf,
+}
+impl Fixture {
+    fn new(sql: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("table-fixture.sqlite");
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        Self { dir, path }
+    }
+    fn session(&self, access: Access) -> Session {
+        Selection::capture(&self.path, &self.dir.path().join("private"), Intent::Open)
+            .unwrap()
+            .open(access)
+            .unwrap()
+    }
+    fn db(&self) -> Connection {
+        Connection::open(&self.path).unwrap()
+    }
+}
+fn listed(s: &mut Session, name: &str) -> (i32, catalog::Object) {
+    let page = s.catalog_objects(None, 0).unwrap();
+    (
+        page.version,
+        page.items.into_iter().find(|o| o.name == name).unwrap(),
+    )
+}
+fn table(s: &mut Session, name: &str) -> Table {
+    let (v, obj) = listed(s, name);
+    s.open_table(v, &obj).unwrap()
+}
+fn initial() -> Fixture {
+    Fixture::new(
+        "CREATE TABLE events(id INTEGER PRIMARY KEY, v, note TEXT, data BLOB); INSERT INTO events VALUES(42,9007199254740993,NULL,X''),(43,'00013','',X'00FF'),(44,1.25,CAST(X'FF00' AS TEXT),X'FF00');",
+    )
+}
+#[test]
+fn mixed_storage_classes_and_whole_row_verification() {
+    let f = initial();
+    let mut s = f.session(Access::ReadWrite);
+    let mut t = table(&mut s, "events");
+    let p = t.page(None).unwrap();
+    assert_eq!(p.key, [0]);
+    assert!(p.read_only.is_none());
+    assert_eq!(
+        p.rows[0],
+        vec![
+            Some(Value::Int64("42".into())),
+            Some(Value::Int64("9007199254740993".into())),
+            Some(Value::Null),
+            Some(Value::Bytes(vec![]))
+        ]
+    );
+    assert_eq!(p.rows[1][1], Some(Value::Text("00013".into())));
+    assert_eq!(p.rows[2][1], Some(Value::Float("1.25".into())));
+    assert_eq!(p.rows[2][2], Some(Value::NativeBinary(vec![255, 0])));
+    assert_eq!(p.rows[2][3], Some(Value::Bytes(vec![255, 0])));
+    for bad in [
+        "",
+        " ",
+        "+2",
+        " 2",
+        "009007199254740994",
+        "1.0",
+        "9223372036854775808",
+        "-9223372036854775809",
+        "9007199254740993",
+    ] {
+        assert!(p.review(0, 1, bad).is_err(), "{bad}");
+    }
+    for (r, c) in [(0, 0), (1, 1), (2, 1), (0, 2), (0, 3)] {
+        assert!(p.review(r, c, "3").is_err());
+    }
+    let review = p.review(0, 1, "9007199254740994").unwrap();
+    assert_eq!(
+        review.bindings(),
+        [
+            Value::Int64("9007199254740994".into()),
+            Value::Int64("42".into())
+        ]
+    );
+    assert_eq!(
+        review.sql(),
+        "UPDATE OR ABORT main.\"events\" SET \"v\" = ? WHERE (\"id\" COLLATE BINARY) = (?)"
+    );
+    assert!(matches!(t.apply(&review).unwrap(), Apply::Committed));
+    assert_eq!(
+        s.verify_table(&review).unwrap().as_deref(),
+        Some(review.proposed())
+    );
+    t.close().unwrap();
+}
+#[test]
+fn different_storage_class_competes_on_an_untouched_field_and_requires_new_base() {
+    let f = initial();
+    let mut s = f.session(Access::ReadWrite);
+    let mut t = table(&mut s, "events");
+    let r = t
+        .page(None)
+        .unwrap()
+        .review(0, 1, "-9223372036854775808")
+        .unwrap();
+    f.db()
+        .execute_batch("UPDATE events SET note='' WHERE id=42;")
+        .unwrap();
+    let Apply::Conflict(Some(now)) = t.apply(&r).unwrap() else {
+        panic!("whole row comparison expected")
+    };
+    assert_eq!(now[2], Value::Text("".into()));
+    assert_eq!(now[1], r.original()[1]);
+    let r = r.rebase(now).unwrap();
+    assert!(matches!(t.apply(&r).unwrap(), Apply::Committed));
+    f.db()
+        .execute_batch("UPDATE events SET note=CAST(X'FF' AS TEXT) WHERE id=42")
+        .unwrap();
+    let r = t.page(None).unwrap().review(0, 1, "2").unwrap();
+    f.db()
+        .execute_batch("UPDATE events SET note=X'FF' WHERE id=42")
+        .unwrap();
+    assert!(matches!(t.apply(&r).unwrap(), Apply::Conflict(Some(_))));
+    f.db()
+        .execute_batch("DELETE FROM events WHERE id=42")
+        .unwrap();
+    assert!(matches!(t.apply(&r).unwrap(), Apply::Conflict(None)));
+    assert!(s.verify_table(&r).unwrap().is_none());
+}
+#[test]
+fn composite_keyset_uses_ordered_binary_parts_and_the_owning_tab() {
+    let f=Fixture::new("CREATE TABLE devices(site TEXT COLLATE NOCASE, device INTEGER, pulses INTEGER, PRIMARY KEY(site COLLATE BINARY,device)) WITHOUT ROWID;
+      WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<27) INSERT INTO devices SELECT 'a',x,7 FROM n;
+      INSERT INTO devices VALUES('A',1,10);");
+    let mut s = f.session(Access::ReadWrite);
+    let mut t = table(&mut s, "devices");
+    let p = t.page(None).unwrap();
+    assert_eq!(p.key, [0, 1]);
+    assert_eq!(p.rows.len(), 25);
+    assert_eq!(p.rows[0][0], Some(Value::Text("A".into())));
+    let cursor = p.next.as_ref().unwrap();
+    assert!(cursor.byte_len() > 0);
+    let next = t.page(Some(cursor)).unwrap();
+    assert_eq!(next.rows.len(), 3);
+    assert_eq!(next.rows[0][1], Some(Value::Int64("25".into())));
+    let mut other = table(&mut s, "devices");
+    assert!(matches!(other.page(Some(cursor)),Err(e) if e.kind==Failure::Invalid));
+    let r = p.review(0, 2, "11").unwrap();
+    assert!(matches!(other.apply(&r),Err(e) if e.kind==Failure::Invalid));
+    assert!(
+        matches!(f.session(Access::ReadOnly).verify_table(&r),Err(e) if e.kind==Failure::Invalid)
+    );
+    assert!(matches!(t.apply(&r).unwrap(), Apply::Committed));
+    let now: i64 = f
+        .db()
+        .query_row(
+            "SELECT pulses FROM devices WHERE site COLLATE BINARY='a' AND device=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(now, 7);
+}
+
+#[test]
+fn unsupported_shapes_offer_reads_and_primary_key_alias_is_metadata_verified() {
+    let f=Fixture::new("CREATE TABLE shadowed(rowid TEXT,_rowid_ TEXT,oid TEXT,v INTEGER);
+      CREATE TABLE nullable(id TEXT PRIMARY KEY,v INTEGER); CREATE TABLE descending(id INTEGER PRIMARY KEY DESC,v INTEGER);
+      CREATE TABLE nocase(id TEXT COLLATE NOCASE NOT NULL PRIMARY KEY,v INTEGER);
+      CREATE TABLE generated(id INTEGER PRIMARY KEY,v INTEGER, total AS (v+1)); INSERT INTO generated(id,v) VALUES(1,9);
+      CREATE TABLE triggered(id INTEGER PRIMARY KEY,v INTEGER); CREATE TRIGGER update_hook AFTER UPDATE ON triggered BEGIN SELECT 1; END;
+      CREATE VIEW report AS SELECT * FROM generated; CREATE VIRTUAL TABLE search USING fts5(q);
+      CREATE TABLE strict_key(id TEXT PRIMARY KEY,v INTEGER) STRICT; INSERT INTO strict_key VALUES('x',1);
+      CREATE TABLE wide(id INTEGER PRIMARY KEY,v INTEGER,b BLOB); INSERT INTO wide VALUES(1,1,zeroblob(65537));");
+    let mut s = f.session(Access::ReadWrite);
+    for name in [
+        "shadowed",
+        "nullable",
+        "descending",
+        "nocase",
+        "generated",
+        "triggered",
+        "report",
+    ] {
+        let mut t = table(&mut s, name);
+        let p = t.page(None).unwrap();
+        assert!(p.read_only.is_some(), "{name}");
+        assert!(p.next.is_none());
+        assert!(p.review(0, 1, "9").is_err());
+    }
+    let (v, o) = listed(&mut s, "search");
+    assert!(matches!(s.open_table(v,&o),Err(e) if e.kind==Failure::Denied));
+    let mut t = table(&mut s, "strict_key");
+    let p = t.page(None).unwrap();
+    assert!(p.review(0, 1, "4").is_ok());
+    let mut t = table(&mut s, "wide");
+    let p = t.page(None).unwrap();
+    assert!(p.limited && p.rows[0][2].is_none());
+    assert!(p.row_reason(0).is_some());
+    assert!(p.review(0, 1, "2").is_err());
+    let mut ro = f.session(Access::ReadOnly);
+    let mut t = table(&mut ro, "strict_key");
+    let p = t.page(None).unwrap();
+    assert!(p.read_only.is_some());
+    assert!(p.review(0, 1, "4").is_err());
+}
+
+#[test]
+fn rejects_expanding_foreign_key_updates_and_replacement_of_another_row() {
+    let f=Fixture::new("CREATE TABLE parent(id INTEGER PRIMARY KEY,v INTEGER UNIQUE ON CONFLICT REPLACE,ref INTEGER UNIQUE,q INTEGER);
+       CREATE TABLE child(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES parent(ref) ON UPDATE CASCADE);
+       INSERT INTO parent VALUES(1,10,100,1),(2,20,200,1); INSERT INTO child VALUES(3,100);");
+    let mut s = f.session(Access::ReadWrite);
+    let mut t = table(&mut s, "parent");
+    let p = t.page(None).unwrap();
+    assert!(!p.columns[2].editable);
+    assert!(p.review(0, 2, "101").is_err());
+    let conflict = p.review(0, 1, "20").unwrap();
+    assert!(
+        matches!(t.apply(&conflict).unwrap(),Apply::RolledBack(e) if e.code==Some(ffi::SQLITE_CONSTRAINT_UNIQUE))
+    );
+    assert_eq!(
+        s.verify_table(&conflict).unwrap().as_deref(),
+        Some(conflict.original())
+    );
+    assert_eq!(
+        f.db()
+            .query_row("SELECT count(*) FROM parent", [], |r| r.get::<_, u32>(0))
+            .unwrap(),
+        2
+    );
+    let permitted = p.review(0, 3, "2").unwrap();
+    assert!(matches!(t.apply(&permitted).unwrap(), Apply::Committed));
+}
+
+#[test]
+fn busy_commit_rolls_back_and_a_lost_acknowledgement_is_verified_on_a_fresh_handle() {
+    let f = initial();
+    let mut s = f.session(Access::ReadWrite);
+    let mut t = table(&mut s, "events");
+    let r = t.page(None).unwrap().review(0, 1, "16").unwrap();
+    let reader = f.db();
+    reader
+        .execute_batch("BEGIN; SELECT * FROM events;")
+        .unwrap();
+    assert!(
+        matches!(t.apply(&r).unwrap(),Apply::RolledBack(e) if e.kind==Failure::Busy && e.code==Some(5))
+    );
+    assert_eq!(s.verify_table(&r).unwrap().as_deref(), Some(r.original()));
+    reader.execute_batch("ROLLBACK").unwrap();
+    let result = t
+        .apply_with(&r, |db| {
+            db.execute_batch("COMMIT")?;
+            Err(Failure::Unavailable.into())
+        })
+        .unwrap();
+    assert!(matches!(result, Apply::Unknown(_)));
+    assert!(t.apply(&r).is_err());
+    assert!(t.page(None).is_err());
+    t.close().unwrap();
+    assert_eq!(s.verify_table(&r).unwrap().as_deref(), Some(r.proposed()));
+    f.db()
+        .execute_batch("UPDATE events SET v=18 WHERE id=42;")
+        .unwrap();
+    assert_ne!(s.verify_table(&r).unwrap().as_deref(), Some(r.proposed()));
+}
+#[test]
+fn schema_file_and_session_are_rechecked_before_commit_and_verification() {
+    let f = initial();
+    let mut s = f.session(Access::ReadWrite);
+    let mut t = table(&mut s, "events");
+    let r = t.page(None).unwrap().review(0, 1, "20").unwrap();
+    f.db()
+        .execute_batch("CREATE INDEX ix ON events(note)")
+        .unwrap();
+    assert!(matches!(t.page(None),Err(e) if e.kind==Failure::Changed));
+    assert!(matches!(t.apply(&r).unwrap(),Apply::RolledBack(e) if e.kind==Failure::Changed));
+    assert!(matches!(s.verify_table(&r),Err(e) if e.kind==Failure::Changed));
+    #[cfg(unix)]
+    {
+        std::fs::rename(&f.path, f.path.with_extension("old")).unwrap();
+        Connection::open(&f.path)
+            .unwrap()
+            .execute_batch("CREATE TABLE events(id INTEGER PRIMARY KEY,v)")
+            .unwrap();
+        assert!(matches!(s.verify_table(&r),Err(e) if e.kind==Failure::File));
+        assert!(matches!(t.apply(&r),Err(e) if e.kind==Failure::File));
+    }
+}
+#[test]
+fn authorizes_quoted_identifiers_actual_key_types_and_invalid_text_key_bytes() {
+    let f = Fixture::new(
+        "CREATE TABLE \" table \"(\"Key\"\" \" TEXT NOT NULL PRIMARY KEY,\"count$\" INTEGER); INSERT INTO \" table \" VALUES(CAST(X'FF00' AS TEXT),9), (X'AA',10);",
+    );
+    let mut s = f.session(Access::ReadWrite);
+    let mut t = table(&mut s, " table ");
+    let p = t.page(None).unwrap();
+    assert!(matches!(&p.rows[0][0],Some(Value::NativeBinary(b)) if b==&vec![255,0]));
+    assert!(p.row_reason(1).is_some());
+    assert!(p.review(1, 1, "17").is_err());
+    let r = p.review(0, 1, "17").unwrap();
+    assert!(matches!(t.apply(&r).unwrap(), Apply::Committed));
+    assert_eq!(s.verify_table(&r).unwrap().as_deref(), Some(r.proposed()));
+}
+#[test]
+fn utf16_keys_round_trip_and_malformed_native_text_withholds_edits() {
+    let f = Fixture::new(
+        "PRAGMA encoding='UTF-16be'; CREATE TABLE t(k TEXT PRIMARY KEY NOT NULL,v INTEGER,notes TEXT);",
+    );
+    f.db()
+        .execute("INSERT INTO t VALUES(?,?,?)", params!["猫🌲", 1, "δ"])
+        .unwrap();
+    let mut s = f.session(Access::ReadWrite);
+    let mut t = table(&mut s, "t");
+    let p = t.page(None).unwrap();
+    let r = p.review(0, 1, "44").unwrap();
+    assert!(matches!(t.apply(&r).unwrap(), Apply::Committed));
+    f.db()
+        .execute_batch("UPDATE t SET notes=CAST(X'D800' AS TEXT)")
+        .unwrap();
+    let p = t.page(None).unwrap();
+    assert!(p.rows[0][2].is_none());
+    assert!(p.review(0, 1, "3").is_err());
+}
+
+#[test]
+#[ignore = "requires the generated project SQLite fixture"]
+fn project_fixture_copy_commits_and_verifies_exact_integer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy.sqlite");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/.local/files-sqlite/ecommerce.sqlite3");
+    std::fs::copy(&fixture, &path).unwrap();
+    let fixture_bytes = std::fs::read(&fixture).unwrap();
+    let f = Fixture { dir, path };
+    let mut session = f.session(Access::ReadWrite);
+    let mut table = table(&mut session, "type_samples");
+    let page = table.page(None).unwrap();
+    let value = page
+        .columns
+        .iter()
+        .position(|c| c.name == "exact_integer")
+        .unwrap();
+    assert_eq!(
+        page.rows[0][value],
+        Some(Value::Int64("9007199254740993".into()))
+    );
+    let review = page.review(0, value, "9007199254740994").unwrap();
+    assert!(matches!(table.apply(&review).unwrap(), Apply::Committed));
+    assert_eq!(
+        session.verify_table(&review).unwrap().as_deref(),
+        Some(review.proposed())
+    );
+    assert_eq!(std::fs::read(&fixture).unwrap(), fixture_bytes);
+}

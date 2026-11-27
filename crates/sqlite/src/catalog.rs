@@ -208,7 +208,7 @@ impl Drop for ReadBudget<'_> {
     }
 }
 
-fn check_schema_size(tx: &Transaction<'_>) -> Result<(), Error> {
+pub(super) fn check_schema_size(tx: &Connection) -> Result<(), Error> {
     // octet_length on a stored column uses SQLite's record header. The host
     // never copies untrusted SQL definitions or default expressions from rows.
     const SUMMARY: &str = "SELECT count(*),

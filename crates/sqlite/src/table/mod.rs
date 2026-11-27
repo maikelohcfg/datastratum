@@ -1,0 +1,490 @@
+//! Scoped browsing and reviewed INTEGER changes on independently admitted SQLite connections.
+mod rows;
+mod schema;
+use crate::{Access, Session, catalog};
+use datastratum_core::Value;
+use rusqlite::{
+    Connection,
+    config::DbConfig,
+    ffi,
+    hooks::{AuthAction, AuthContext, Authorization},
+    limits::Limit,
+    params_from_iter,
+};
+use schema::{Shape, quote};
+use std::{
+    fmt,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Invalid,
+    Denied,
+    Changed,
+    Limit,
+    Busy,
+    File,
+    Unavailable,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub kind: Failure,
+    pub code: Option<i32>,
+}
+impl From<Failure> for Error {
+    fn from(kind: Failure) -> Self {
+        Self { kind, code: None }
+    }
+}
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        let code = e.sqlite_error().map(|v| v.extended_code);
+        let kind = match code.map(|n| n & 255) {
+            Some(ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED) => Failure::Busy,
+            Some(ffi::SQLITE_AUTH | ffi::SQLITE_PERM | ffi::SQLITE_READONLY) => Failure::Denied,
+            Some(ffi::SQLITE_TOOBIG | ffi::SQLITE_NOMEM | ffi::SQLITE_INTERRUPT) => Failure::Limit,
+            Some(ffi::SQLITE_SCHEMA) => Failure::Changed,
+            _ => Failure::Unavailable,
+        };
+        Self { kind, code }
+    }
+}
+impl From<crate::Error> for Error {
+    fn from(e: crate::Error) -> Self {
+        Self {
+            kind: match e.code.map(|n| n & 255) {
+                Some(ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED) => Failure::Busy,
+                _ => Failure::File,
+            },
+            code: e.code,
+        }
+    }
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.kind {
+            Failure::Invalid => {
+                "The row, integer value or Data session does not match this review."
+            }
+            Failure::Denied => "This object or value cannot be edited through this Data session.",
+            Failure::Changed => {
+                "The SQLite schema or object definition changed. Reopen it from the catalog."
+            }
+            Failure::Limit => "The SQLite Data operation reached a size or execution limit.",
+            Failure::Busy => "The SQLite database is busy or locked.",
+            Failure::File => "The selected SQLite file identity could not be confirmed.",
+            Failure::Unavailable => "SQLite could not complete the Data operation.",
+        })
+    }
+}
+impl std::error::Error for Error {}
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Column {
+    pub name: String,
+    pub declared_type: String,
+    pub editable: bool,
+}
+
+struct Owner {
+    loc: Arc<crate::Location>,
+    id: crate::Id,
+    shape: Shape,
+    access: Access,
+}
+#[derive(Clone)]
+pub struct Cursor {
+    owner: Arc<Owner>,
+    values: Vec<Value>,
+}
+#[derive(Clone)]
+pub struct Page {
+    pub columns: Vec<Column>,
+    pub rows: Vec<Vec<Option<Value>>>,
+    pub key: Vec<usize>,
+    pub next: Option<Cursor>,
+    pub read_only: Option<String>,
+    pub limited: bool,
+    owner: Arc<Owner>,
+}
+impl Page {
+    pub fn row_reason(&self, row: usize) -> Option<&'static str> {
+        let row = self.rows.get(row)?;
+        if row.len() != self.owner.shape.columns.len() || row.iter().any(Option::is_none) {
+            return Some("A full row could not be retained.");
+        }
+        self.owner
+            .shape
+            .key
+            .iter()
+            .find(|&&i| !self.owner.shape.key_type(i, row[i].as_ref().unwrap()))
+            .map(|_| "The stored key has an unsupported storage class.")
+    }
+    pub fn review(&self, row: usize, column: usize, value: &str) -> Result<Review> {
+        if self.read_only.is_some()
+            || self.row_reason(row).is_some()
+            || self.owner.access != Access::ReadWrite
+        {
+            return Err(Failure::Denied.into());
+        }
+        let original: Vec<Value> = self
+            .rows
+            .get(row)
+            .ok_or(Failure::Invalid)?
+            .iter()
+            .cloned()
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Failure::Limit)?;
+        let sql = self.owner.shape.update_sql(column)?;
+        let mut review = Review {
+            owner: self.owner.clone(),
+            column,
+            original: original.clone(),
+            proposed: original,
+            sql,
+        };
+        review.proposed[column] = parse_integer(value)?;
+        review.check()?;
+        Ok(review)
+    }
+    pub fn matches_review(&self, review: &Review) -> bool {
+        Arc::ptr_eq(&self.owner, &review.owner)
+    }
+}
+
+fn parse_integer(s: &str) -> Result<Value> {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    if digits.is_empty()
+        || digits.len() > 19
+        || (digits.len() > 1 && digits.starts_with('0'))
+        || !digits.bytes().all(|d| d.is_ascii_digit())
+    {
+        return Err(Failure::Invalid.into());
+    }
+    s.parse::<i64>()
+        .map(|n| Value::Int64(n.to_string()))
+        .map_err(|_| Failure::Invalid.into())
+}
+
+#[derive(Clone)]
+pub struct Review {
+    owner: Arc<Owner>,
+    column: usize,
+    original: Vec<Value>,
+    proposed: Vec<Value>,
+    sql: String,
+}
+impl Review {
+    pub fn key(&self) -> &[usize] {
+        &self.owner.shape.key
+    }
+    pub fn column(&self) -> usize {
+        self.column
+    }
+    pub fn original(&self) -> &[Value] {
+        &self.original
+    }
+    pub fn proposed(&self) -> &[Value] {
+        &self.proposed
+    }
+    pub fn sql(&self) -> &str {
+        &self.sql
+    }
+    pub fn bindings(&self) -> Vec<Value> {
+        std::iter::once(self.proposed[self.column].clone())
+            .chain(self.key_values())
+            .collect()
+    }
+    fn key_values(&self) -> Vec<Value> {
+        self.key()
+            .iter()
+            .map(|&i| self.original[i].clone())
+            .collect()
+    }
+    fn check(&self) -> Result<()> {
+        if self.original.len() != self.owner.shape.columns.len()
+            || self.proposed.len() != self.original.len()
+            || !self
+                .owner
+                .shape
+                .columns
+                .get(self.column)
+                .is_some_and(|c| c.editable)
+            || !matches!(self.original[self.column], Value::Int64(_))
+            || self.original[self.column] == self.proposed[self.column]
+            || !self
+                .key()
+                .iter()
+                .all(|&i| self.owner.shape.key_type(i, &self.original[i]))
+        {
+            return Err(Failure::Invalid.into());
+        }
+        Ok(())
+    }
+    pub fn rebase(&self, current: Vec<Value>) -> Result<Self> {
+        if current.len() != self.original.len()
+            || self.key().iter().any(|&i| current[i] != self.original[i])
+        {
+            return Err(Failure::Invalid.into());
+        }
+        let mut next = self.clone();
+        next.original = current.clone();
+        next.proposed = current;
+        next.proposed[self.column] = self.proposed[self.column].clone();
+        next.check()?;
+        Ok(next)
+    }
+}
+#[derive(Debug, Clone)]
+pub enum Apply {
+    Committed,
+    Conflict(Option<Vec<Value>>),
+    RolledBack(Error),
+    Unknown(Error),
+}
+pub struct Table {
+    file: Session,
+    owner: Arc<Owner>,
+    retired: bool,
+}
+
+fn setup(file: &mut Session) -> Result<()> {
+    file.db
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    file.db.busy_timeout(Duration::from_millis(150))?;
+    file.db
+        .execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY")?;
+    if file.access == Access::ReadOnly {
+        file.db.execute_batch("PRAGMA query_only=ON")?
+    }
+    for (limit, max) in [
+        (Limit::SQLITE_LIMIT_LENGTH, 8 * 1024 * 1024),
+        (Limit::SQLITE_LIMIT_SQL_LENGTH, 512 * 1024),
+        (Limit::SQLITE_LIMIT_VDBE_OP, 200_000),
+        (Limit::SQLITE_LIMIT_SCHEMA, 2049),
+    ] {
+        file.db.set_limit(limit, max)?;
+    }
+    Ok(())
+}
+const MAX_TIME: Duration = Duration::from_millis(750);
+fn budget(db: &mut Connection) -> Result<Instant> {
+    let started = Instant::now();
+    let mut intervals = 0;
+    db.progress_handler(
+        1000,
+        Some(move || {
+            intervals += 1;
+            intervals >= 1000 || started.elapsed() >= MAX_TIME
+        }),
+    )?;
+    Ok(started)
+}
+fn clear(db: &mut Connection) -> Result<()> {
+    db.progress_handler(0, None::<fn() -> bool>)?;
+    Ok(())
+}
+fn rollback(db: &Connection) -> Result<()> {
+    if !db.is_autocommit() {
+        db.execute_batch("ROLLBACK")?;
+    }
+    if db.is_autocommit() {
+        Ok(())
+    } else {
+        Err(Failure::Unavailable.into())
+    }
+}
+fn read<T>(file: &mut Session, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    file.status()?;
+    if !file.db.is_autocommit() {
+        return Err(Failure::Unavailable.into());
+    }
+    let started = budget(&mut file.db)?;
+    let result = (|| {
+        file.db.execute_batch("BEGIN")?;
+        op(&file.db)
+    })();
+    let cleanup = clear(&mut file.db);
+    rollback(&file.db)?;
+    cleanup?;
+    file.status()?;
+    if result.is_ok() && started.elapsed() >= MAX_TIME {
+        return Err(Failure::Limit.into());
+    }
+    result
+}
+impl Session {
+    pub fn open_table(&self, version: i32, object: &catalog::Object) -> Result<Table> {
+        self.status()?;
+        let mut file = Session::admit(self.loc.clone(), self.id, self.access)?;
+        setup(&mut file)?;
+        let shape = read(&mut file, |db| Shape::load(db, version, object))?;
+        self.status()?;
+        let owner = Arc::new(Owner {
+            loc: self.loc.clone(),
+            id: self.id,
+            shape,
+            access: self.access,
+        });
+        Ok(Table {
+            file,
+            owner,
+            retired: false,
+        })
+    }
+    pub fn verify_table(&self, review: &Review) -> Result<Option<Vec<Value>>> {
+        if !Arc::ptr_eq(&self.loc, &review.owner.loc) || self.id != review.owner.id {
+            return Err(Failure::Invalid.into());
+        }
+        self.status()?;
+        let mut file = Session::admit(self.loc.clone(), self.id, Access::ReadOnly)?;
+        setup(&mut file)?;
+        let result = read(&mut file, |db| {
+            review.owner.shape.validate(db)?;
+            rows::lookup(db, review)
+        })?;
+        file.close()?;
+        self.status()?;
+        Ok(result)
+    }
+}
+impl Table {
+    pub fn validate(&mut self) -> Result<()> {
+        self.active()?;
+        read(&mut self.file, |db| self.owner.shape.validate(db))
+    }
+    fn active(&self) -> Result<()> {
+        if self.retired {
+            Err(Failure::File.into())
+        } else {
+            Ok(())
+        }
+    }
+    pub fn page(&mut self, after: Option<&Cursor>) -> Result<Page> {
+        self.active()?;
+        if after.is_some_and(|c| !Arc::ptr_eq(&self.owner, &c.owner)) {
+            return Err(Failure::Invalid.into());
+        }
+        read(&mut self.file, |db| {
+            self.owner.shape.validate(db)?;
+            rows::page(db, &self.owner, after)
+        })
+    }
+    pub fn close(self) -> Result<()> {
+        self.file.close()?;
+        Ok(())
+    }
+    pub fn apply(&mut self, review: &Review) -> Result<Apply> {
+        self.apply_with(review, |db| {
+            db.execute_batch("COMMIT")?;
+            Ok(())
+        })
+    }
+    fn apply_with(
+        &mut self,
+        review: &Review,
+        commit: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<Apply> {
+        self.active()?;
+        if !Arc::ptr_eq(&self.owner, &review.owner) {
+            return Err(Failure::Invalid.into());
+        }
+        if self.file.access != Access::ReadWrite || self.owner.shape.read_only.is_some() {
+            return Err(Failure::Denied.into());
+        }
+        review.check()?;
+        self.file.status()?;
+        if !self.file.db.is_autocommit() {
+            return Err(Failure::Unavailable.into());
+        }
+        let started = budget(&mut self.file.db)?;
+        let attempt = (|| {
+            self.file.db.execute_batch("BEGIN IMMEDIATE")?;
+            self.owner.shape.validate(&self.file.db)?;
+            let before = rows::lookup(&self.file.db, review)?;
+            if before.as_deref() != Some(review.original()) {
+                return Ok(Some(before));
+            }
+            self.file.status()?;
+            update(&mut self.file.db, review)?;
+            if rows::lookup(&self.file.db, review)?.as_deref() != Some(review.proposed()) {
+                return Err(Failure::Unavailable.into());
+            }
+            self.file.status()?;
+            if started.elapsed() >= MAX_TIME {
+                return Err(Failure::Limit.into());
+            }
+            Ok(None)
+        })();
+        // The progress budget must never interrupt cleanup after a failed write.
+        let cleared = clear(&mut self.file.db);
+        match attempt.and_then(|before| cleared.map(|()| before)) {
+            Ok(None) => {
+                let acknowledgement = commit(&self.file.db);
+                match acknowledgement {
+                    Ok(()) if self.file.db.is_autocommit() && self.file.status().is_ok() => {
+                        Ok(Apply::Committed)
+                    }
+                    Err(error)
+                        if !self.file.db.is_autocommit() && rollback(&self.file.db).is_ok() =>
+                    {
+                        Ok(Apply::RolledBack(error))
+                    }
+                    result => {
+                        self.retired = true;
+                        Ok(Apply::Unknown(result.err().unwrap_or(Failure::File.into())))
+                    }
+                }
+            }
+            result => {
+                if let Err(error) = rollback(&self.file.db) {
+                    self.retired = true;
+                    return Ok(Apply::Unknown(error));
+                }
+                self.file.status()?;
+                Ok(match result {
+                    Ok(Some(current)) => Apply::Conflict(current),
+                    Err(e) => Apply::RolledBack(e),
+                    _ => unreachable!(),
+                })
+            }
+        }
+    }
+}
+fn update(db: &mut Connection, review: &Review) -> Result<()> {
+    let table = review.owner.shape.object.name.clone();
+    let column = review.owner.shape.columns[review.column].name.clone();
+    db.authorizer(Some(move |ctx: AuthContext<'_>| {
+        let allow = match ctx.action {
+            AuthAction::Update {
+                table_name,
+                column_name,
+            } => {
+                ctx.database_name == Some("main")
+                    && ctx.accessor.is_none()
+                    && table_name == table
+                    && column_name == column
+            }
+            AuthAction::Read { .. } | AuthAction::Select | AuthAction::Function { .. } => true,
+            _ => false,
+        };
+        if allow {
+            Authorization::Allow
+        } else {
+            Authorization::Deny
+        }
+    }))?;
+    let bindings = review.bindings();
+    let count = rows::params(&bindings)
+        .and_then(|params| Ok(db.execute(review.sql(), params_from_iter(params))?));
+    db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+    if count? != 1 {
+        return Err(Failure::Unavailable.into());
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests;
