@@ -56,7 +56,7 @@ function Definitions({ id, table, section, compact = false }: { id: string; tabl
       </table></div>}
     {section === "keys" && keys.map(k => <div className="snap-definition" key={k.name}><div>{k.kind === "primary" ? "Primary key" : "Foreign key"}
       {!compact && <small><code>{identifier(k.name)}</code></small>}</div>
-      {k.definition == null ? <span>Definition unavailable for this login</span> : <code>{k.definition}</code>}</div>)}
+      {k.definition == null ? <p>Definition unavailable for this login</p> : <code>{k.definition}</code>}</div>)}
     {section === "indexes" && indexes.map(i => <div className="snap-definition" key={i.name}><div>Index<small><code>{identifier(i.name)}</code></small></div><code>{i.definition}</code></div>)}
     {!page.value[section].length && <p className="snap-muted">None in this capture.</p>}
     <PageNav label={labels[section] + " pages"} cursor={cursor} next={page.value.nextOffset} />
