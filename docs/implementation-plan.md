@@ -163,7 +163,7 @@ The desktop implements SQLite local file revision 1, approved on November 26, 20
 
 The desktop implements SQLite database catalog revision 1, approved on November 26, 2026. The open file receipt leads to paged tables, views and virtual tables in the main schema, with native column definitions, schema-change detection and session retirement. [Catalog verification](verification/sqlite-catalog.md) · [Approved design](design/sqlite-catalog-v1/review.md)
 
-The maintainer approved SQLite SQL workspace revision 1 on November 26, 2026. Its scope includes statement, selection and whole-tab execution, reversible SQL formatting, per-cell storage classes, editor-owned transactions and cancellation. [Approved design](design/sqlite-sql-v1/review.md)
+The desktop implements SQLite SQL workspace revision 1, approved on November 26, 2026. Each query tab opens its own connection to the selected file. Users can run the current statement, a complete selection or the whole tab, format and undo supported SELECT text, inspect per-cell storage classes and control that tab’s transaction. An uncertain write can be checked from a fresh editor. [Verification](verification/sqlite-sql.md) · [Approved design](design/sqlite-sql-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 
