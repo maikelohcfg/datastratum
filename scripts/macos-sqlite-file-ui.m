@@ -67,7 +67,8 @@ static void chooseFixture(NSString *trigger, NSString *path, NSString *kind, NSS
             });
         }
         if (panelShown()) pressPickerButton(accept, ^BOOL { return !panelShown(); });
-        waitName([kind isEqualToString:@"protected"] ? @"Private DataStratum file" : path, nil, NO);
+        waitName([kind isEqualToString:@"protected"] ? @"Private DataStratum file" :
+                 [kind isEqualToString:@"import"] ? path.lastPathComponent : path, nil, NO);
     }
     inSystemPicker = NO;
 }
