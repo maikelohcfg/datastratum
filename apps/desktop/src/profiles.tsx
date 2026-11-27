@@ -51,9 +51,9 @@ export function useProfileList() {
 
 export type ExplorerProfiles = ReturnType<typeof useProfileList> & { open: (id: string | null) => void };
 export const environmentLabels = { development: "Development", staging: "Staging", production: "Production" };
-export const engineLabels = { postgresql: "PostgreSQL", mongodb: "MongoDB", redis: "Redis", valkey: "Valkey" } as const;
+export const engineLabels = { postgresql: "PostgreSQL", mysql: "MySQL", mariadb: "MariaDB", mongodb: "MongoDB", redis: "Redis", valkey: "Valkey" } as const;
 export function profileEngine(fields: ProfileFields): ProfileEngine {
-  return fields.key?.engine ?? (fields.mongo ? "mongodb" : "postgresql");
+  return fields.key?.engine ?? fields.mysql?.engine ?? (fields.mongo ? "mongodb" : "postgresql");
 }
 
 export function NewConnection({ profiles }: { profiles: ExplorerProfiles }) {
@@ -70,7 +70,7 @@ export function SavedProfiles({ profiles, activeId }: { profiles: ExplorerProfil
     {profiles.list.map(profile => <button className="saved-profile" key={profile.id}
       aria-label={`Open profile ${profile.fields.name}`} title={`Open profile ${profile.fields.name}`} onClick={() => profiles.open(profile.id)}>
       <span className="server-icon"><Icon name={profile.fields.key ? "stack" : profile.fields.mongo ? "collection" : "database"} /></span>
-      <span className="server-name"><strong>{profile.fields.name}</strong><small>{profile.fields.key || profile.fields.mongo ? engineLabels[profileEngine(profile.fields)] + " · " : ""}{environmentLabels[profile.fields.environment]}
+      <span className="server-name"><strong>{profile.fields.name}</strong><small>{profile.fields.key || profile.fields.mongo || profile.fields.mysql ? engineLabels[profileEngine(profile.fields)] + " · " : ""}{environmentLabels[profile.fields.environment]}
         {profile.id === activeId ? " · Connected" : ""}</small></span><Icon name="edit" />
     </button>)}
     {profiles.after && <button className="text-action more-profiles" disabled={profiles.loading} onClick={profiles.more}>Load more profiles</button>}

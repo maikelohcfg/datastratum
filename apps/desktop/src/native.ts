@@ -56,7 +56,7 @@ export function useWorkbenchContext() {
     function checkVisible() { if (document.visibilityState === "visible") checkCurrent(); }
     window.addEventListener("focus", checkVisible);
     document.addEventListener("visibilitychange", checkVisible);
-    // This reads native session state. The driver does not issue a SQL ping or reconnect.
+    // MySQL and MariaDB also ping the existing session. Polling never opens a new saved connection.
     const timer = window.setInterval(checkVisible, 30_000);
     return () => {
       window.removeEventListener("focus", checkVisible);

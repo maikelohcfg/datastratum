@@ -2,6 +2,7 @@ import type { ProfileCheck, ProfileDraft, ProfileFields } from "../../../package
 import { Icon } from "./icons";
 import { DirectCredentialCard } from "./direct-profile-fields";
 import { checkedKeyIdentity, connectedKeyIdentity } from "./key-profile";
+import { MysqlIdentityCard } from "./mysql-profile";
 import { keyFamily, type Target } from "./native";
 import { engineLabels, environmentLabels, profileEngine } from "./profiles";
 
@@ -24,8 +25,9 @@ function standaloneHost(input: string) {
 export function validateFields(fields: ProfileFields): FieldIssue | undefined {
   const port = (value: number) => Number.isInteger(value) && value >= 1 && value <= 65535;
   const host = (value: string) => !!value.trim() && value === value.trim() && !/[\s/@\\?#]/.test(value);
-  if (!fields.name.trim() || fields.key && (fields.name.trim() !== fields.name || /[\u0000-\u001f\u007f]/.test(fields.name))) return { tab: "profile", id: "profile-name", message: "Enter a profile name." };
-  if (fields.key ? !standaloneHost(fields.host) : !host(fields.host)) return { tab: "profile", id: "db-host", message: "Enter one database hostname or IP address." };
+  const cleanText = (text: string) => text.length > 0 && text.trim() === text && !/[\u0000-\u001f\u007f-\u009f]/.test(text);
+  if (!fields.name.trim() || (fields.key || fields.mysql) && !cleanText(fields.name)) return { tab: "profile", id: "profile-name", message: "Enter a profile name." };
+  if (fields.key || fields.mysql ? !standaloneHost(fields.host) : !host(fields.host)) return { tab: "profile", id: "db-host", message: "Enter one database hostname or IP address." };
   if (!port(fields.port)) return { tab: "profile", id: "db-port", message: "Enter a database port from 1 to 65535." };
   if (fields.key) {
     if (!/^(?:0|[1-9]\d{0,9})$/.test(fields.database) || fields.database.length === 10 && fields.database > "2147483647") {
@@ -34,6 +36,10 @@ export function validateFields(fields: ProfileFields): FieldIssue | undefined {
     if (!fields.username || fields.username.trim() !== fields.username || /[\u0000-\u001f\u007f]/.test(fields.username)) {
       return { tab: "profile", id: "db-user", message: "Enter the ACL username." };
     }
+  } else if (fields.mysql) {
+    if (!cleanText(fields.database) || Array.from(fields.database).length > 64) return { tab: "profile", id: "db-name", message: "Enter a database name of up to 64 characters." };
+    const limit = fields.mysql.engine === "mysql" ? 32 : 128;
+    if (!cleanText(fields.username) || Array.from(fields.username).length > limit) return { tab: "profile", id: "db-user", message: "Enter a database user of up to " + limit + " characters." };
   } else {
     if (!fields.database.trim()) return { tab: "profile", id: "db-name", message: "Enter a database name." };
     if (!fields.username.trim()) return { tab: "profile", id: "db-user", message: "Enter the database user." };
@@ -86,7 +92,7 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
     <div className="section-title"><h2>Profile details</h2></div>
     <div className="fields identity-fields">
       <Field {...entry} label="Profile name" id="profile-name" value={fields.name} change={name => change({ ...fields, name })}
-        maxLength={70} placeholder={fields.key ? "Commerce cache" : "e.g. Commerce staging"} mono={false} />
+        maxLength={70} placeholder={fields.key ? "Commerce cache" : fields.mysql ? "Commerce reporting" : "e.g. Commerce staging"} mono={false} />
       <label>Environment<select aria-label="Environment" value={fields.environment} disabled={locked}
         onChange={event => change({ ...fields, environment: event.target.value as ProfileFields["environment"] })}>
         {Object.entries(environmentLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
@@ -94,7 +100,7 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
     <div className="section-title ruled"><h2>{fields.key ? "Standalone endpoint" : fields.mongo ? "MongoDB endpoint" : "Database endpoint"}</h2></div>
     <div className="fields endpoint-fields">
       <Field {...entry} label="Database host" id="db-host" value={fields.host} change={host => change({ ...fields, host })}
-        host maxLength={253} placeholder={fields.key ? "cache.example.test" : fields.mongo ? "mongo.example.test" : "db.example.test"} />
+        host maxLength={253} placeholder={fields.key ? "cache.example.test" : fields.mongo ? "mongo.example.test" : fields.mysql ? "reports.example.test" : "db.example.test"} />
       <Field {...entry} label="Port" id="db-port" value={fields.port} change={value => change({ ...fields, port: Number(value) })} />
     </div>
     {fields.key ? <><div className="fields account-fields">
@@ -103,8 +109,8 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
         change={value => change({ ...fields, database: /^\d+$/.test(value) ? value.replace(/^0+(?=\d)/, "") : value })} placeholder="0" />
     </div><p className="db-help" id="db-help">{fields.database === "0" ? "DB 0 is the default on a fresh connection."
       : "Test and Connect request SELECT for the specified database."}</p></> : <div className="fields">
-      <Field {...entry} label="Database" id="db-name" value={fields.database} change={database => change({ ...fields, database })} placeholder="Database name" />
-      <Field {...entry} label="Database user" id="db-user" value={fields.username} change={username => change({ ...fields, username })} placeholder={fields.mongo ? "Database user" : "Role name"} />
+      <Field {...entry} label={fields.mysql ? "Target database" : "Database"} id="db-name" value={fields.database} change={database => change({ ...fields, database })} placeholder={fields.mysql ? "datastratum_fixture" : "Database name"} />
+      <Field {...entry} label="Database user" id="db-user" value={fields.username} change={username => change({ ...fields, username })} placeholder={fields.mysql ? "report_reader" : fields.mongo ? "Database user" : "Role name"} />
     </div>}
     {fields.mongo && <div className="auth-row">
       <Field {...entry} label="Authentication database" id="auth-db" value={fields.mongo.authDatabase ?? fields.database}
@@ -112,9 +118,9 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
       <label className="same-database"><input type="checkbox" id="same-auth" disabled={locked} checked={fields.mongo.authDatabase === null}
         onChange={event => change({ ...fields, mongo: { ...fields.mongo!, authDatabase: event.target.checked ? null : fields.database } })} />Same as database</label>
     </div>}
-    <div className="section-title ruled"><h2>{fields.key || fields.mongo ? "Credential" : "Database credential"}</h2></div>
-    {fields.key || fields.mongo ? <DirectCredentialCard attached={attached} previous={previousCredential} pending={credentialPending}
-      keyProfile={!!fields.key} session={session || sessionOverride} locked={locked || unconfirmed} open={credential} /> : <>
+    <div className="section-title ruled"><h2>{fields.key || fields.mongo || fields.mysql ? "Credential" : "Database credential"}</h2></div>
+    {fields.key || fields.mongo || fields.mysql ? <DirectCredentialCard attached={attached} previous={previousCredential} pending={credentialPending}
+      kind={fields.key ? "key" : fields.mysql ? "mysql" : "mongo"} session={session || sessionOverride} locked={locked || unconfirmed} open={credential} /> : <>
     <div className="credential-card"><span className="credential-icon"><Icon name="key" /></span>
       <div><strong>{sessionOverride ? "Session-only override" : missing ? "System keychain unavailable" : session ? "Session only" : "System keychain"}</strong>
         <p className="caption">{unconfirmed ? "Credential update awaiting confirmation." : sessionOverride ? "The temporary credential expires at app exit."
@@ -185,7 +191,7 @@ export function ConnectionPath({ fields, active, activeTarget, anotherRevision, 
   const pinnedTarget = activeTarget && (keyFamily(activeTarget.engine) ? "DB " : "") + activeTarget.database + " · revision " + activeTarget.connectionRevision;
   return <aside className="summary" aria-label="Connection path">
     <div className="summary-heading"><Icon name="route" /><h2>Connection path</h2></div>
-    <div className="profile-target-name">{fields.name.trim() || (fields.key || fields.mongo ? "Untitled connection" : "Untitled profile")}</div>
+    <div className="profile-target-name">{fields.name.trim() || (fields.key || fields.mongo || fields.mysql ? "Untitled connection" : "Untitled profile")}</div>
     <div className="profile-target-tag" data-environment={fields.environment}>
       <Icon name={fields.environment === "production" ? "shield" : "flag"} />{environmentLabels[fields.environment]}</div>
     <ol className="route-list">
@@ -194,7 +200,7 @@ export function ConnectionPath({ fields, active, activeTarget, anotherRevision, 
         <code>{fields.ssh.host || "Enter bastion host"}</code><small>{check?.status === "changed_host_key" ? "Host key mismatch"
           : pinned ? "Pinned SSH host key" : "Host key trust required"}</small></div></li>}
       <li><span className="route-point end"><Icon name={fields.key ? "stack" : fields.mongo ? "collection" : "database"} /></span><div><strong>{engineLabels[profileEngine(fields)]}</strong>
-        <code>{fields.host ? address + ":" + (fields.port || "…") : "Enter database host"}</code><small>{fields.key || fields.mongo ? "Direct · Verified TLS" : "Verify certificate & hostname"}</small></div></li>
+        <code>{fields.host ? address + ":" + (fields.port || "…") : "Enter database host"}</code><small>{fields.key || fields.mongo || fields.mysql ? "Direct · Verified TLS" : "Verify certificate & hostname"}</small></div></li>
     </ol>
     {fields.mongo && <dl className="mongo-target-summary">
       <dt>Database</dt><dd><bdi>{fields.database || "—"}</bdi></dd>
@@ -202,10 +208,15 @@ export function ConnectionPath({ fields, active, activeTarget, anotherRevision, 
       <dt>Database user</dt><dd><bdi>{fields.username || "—"}</bdi></dd></dl>}
     {keyIdentity && <dl className="key-target-summary"><dt>Logical database</dt><dd><bdi>{fields.database ? "DB " + fields.database : "—"}</bdi></dd>
       <dt>ACL user</dt><dd><bdi>{fields.username || "—"}</bdi></dd><dt>Server identity</dt><dd id="summary-identity" data-state={keyIdentity.state}>{keyIdentity.text}</dd></dl>}
+    {fields.mysql && <>
+      <dl className="key-target-summary mysql-target-summary"><dt>Target database</dt><dd id="summary-db"><bdi>{fields.database || "—"}</bdi></dd>
+        <dt>Database user</dt><dd id="summary-user"><bdi>{fields.username || "—"}</bdi></dd></dl>
+      <MysqlIdentityCard engine={fields.mysql.engine} identity={active ? activeTarget?.mysqlIdentity : check?.mysqlIdentity} />
+    </>}
     <div className="session-card"><span className="session-icon"><Icon name="plug" /></span><div>
-      <strong>{active ? "Connected" : unknown ? "Session unavailable" : anotherRevision ? "Another revision is connected" : fields.key && activeTarget ? "Another profile is connected" : "Disconnected"}</strong><p className="caption">
-        {unknown ? "The current session could not be confirmed." : fields.key ? active ? pinnedTarget + ". Disconnect to edit this profile." : activeTarget
-          ? activeTarget.connectionName + " · " + pinnedTarget + ". Disconnect that session before connecting here." : "Test closes its temporary connection."
+      <strong>{active ? "Connected" : unknown ? "Session unavailable" : anotherRevision ? "Another revision is connected" : (fields.key || fields.mysql) && activeTarget ? "Another profile is connected" : "Disconnected"}</strong><p className="caption">
+        {unknown ? "The current session could not be confirmed." : fields.key || fields.mysql ? active ? pinnedTarget + ". Disconnect to edit this profile." : activeTarget
+          ? activeTarget.connectionName + " · " + pinnedTarget + ". Disconnect that session before connecting here." : fields.mysql ? "No active workspace session." : "Test closes its temporary connection."
           : active ? "Disconnect to edit this profile." : tested ? "Last test passed. Test session closed." : fields.mongo ? "A test closes its temporary session." : "No active session for this profile."}</p></div></div>
   </aside>;
 }

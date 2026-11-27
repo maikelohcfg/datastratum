@@ -21,6 +21,7 @@ const paths = {
   message: "M3 4h18v12H9l-4 4v-4H3zM7 8h10M7 12h7",
   plug: "M8 3v5M16 3v5M6 8h12v3c0 4-3 6-6 6s-6-2-6-6zM12 17v4",
   session: "M3 5h18v14H3zM7 10l2 2-2 2M12 14h4",
+  identity: "M3 5h18v14H3zM7 9h5M7 13h4m3 0 2 2 3-4",
   check: "M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M8.5 12l2.5 2.5 4.5-5",
   close: "M6 6l12 12M18 6L6 18",
   plus: "M12 4v16M4 12h16",

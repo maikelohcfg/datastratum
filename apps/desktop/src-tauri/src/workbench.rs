@@ -91,10 +91,10 @@ impl Workbench {
             self.end_closed_session(&mut state, false).await;
         }
         if let State::Mysql(connection) = &mut *state {
-            if connection.client.ping().await.is_err() {
+            let closed = connection.client.ping().await.is_err();
+            self.check_saved_source(&mut state).await?;
+            if closed && matches!(*state, State::Mysql(_)) {
                 self.end_closed_session(&mut state, false).await;
-            } else {
-                self.check_saved_source(&mut state).await?;
             }
         }
         if let Some((mode, directory)) = &self.launch

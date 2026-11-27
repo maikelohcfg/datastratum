@@ -4,6 +4,7 @@ import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./nati
 import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
 import { ConnectionSheet } from "./connection-sheet";
+import { mysqlFamily } from "./mysql-profile";
 import { nativeMessage } from "./sql-native";
 import { useExportJobs } from "./use-export-jobs";
 import { ExportDetails } from "./export-jobs";
@@ -11,6 +12,7 @@ import "./workbench.css";
 
 const MongoWorkbench = lazy(() => import("./mongo-workbench"));
 const KeyWorkbench = lazy(() => import("./key-workbench"));
+const MysqlWorkbench = lazy(() => import("./mysql-workbench"));
 
 function Desktop() {
   const workbench = useWorkbenchContext();
@@ -90,8 +92,11 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
   const explorerProfiles = { ...profiles, open: (id: string | null) => setSheet({ id }) };
   const mongo = context.state === "connected" && context.target.engine === "MongoDB" ? context.target : null;
   const keys = context.state === "connected" && keyFamily(context.target.engine) ? context.target : null;
+  const mysql = context.state === "connected" && (context.target.mysqlIdentity || mysqlFamily(context.target.engine)) ? context.target : null;
   return <>
-    {keys ? <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
+    {mysql ? <Suspense fallback={<div className="empty-workspace" role="status">Opening database connection…</div>}>
+      <MysqlWorkbench key={key} target={mysql} profiles={explorerProfiles}/>
+    </Suspense> : keys ? <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
       <KeyWorkbench key={JSON.stringify([keys.connectionId, keys.connectionRevision, keys.host, keys.port, keys.database, keys.keyUsername, keyFamily(keys.engine)])}
         target={keys} adopt={target => accept({ state: "connected", target })} profiles={explorerProfiles}
         checkCurrent={checkCurrent} />

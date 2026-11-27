@@ -3,11 +3,13 @@ import type { ProfileCaIdentity, ProfileCheck, ProfileDraft, ProfileEngine, Prof
 import { ConnectionPath, ProfilePanel, TransportPanel, validateFields, type SettingsTab } from "./connection-fields";
 import { DirectTransportPanel } from "./direct-profile-fields";
 import { keyFailure, keyTestNote, type ProfileNote as Note } from "./key-profile";
+import { admittedMysqlIdentity, isMysqlDiagnostic, mysqlFamily, mysqlNote, showMysqlIdentity } from "./mysql-profile";
 import { Icon } from "./icons";
 import { navigateTabs } from "./layout";
 import { closedProfileMessage, keyFamily, type SessionContext, type Target } from "./native";
 import { engineLabels, profileApi, profileEngine } from "./profiles";
 import "./connection-sheet.css";
+import "./mysql-profile.css";
 
 type SheetProps = {
   profileId: string | null; context: SessionContext; close: () => void; reload: () => Promise<void>;
@@ -24,15 +26,21 @@ function hostIdentity(host: string) {
 }
 const sshScope = (v: ProfileFields) => v.ssh ? JSON.stringify([hostIdentity(v.ssh.host), v.ssh.port, v.ssh.username]) : null;
 const credentialScope = (v: ProfileFields) => JSON.stringify([hostIdentity(v.host), v.port, v.database, v.username, v.storage, sshScope(v),
-  profileEngine(v), v.mongo ? v.mongo.authDatabase ?? v.database : null, v.key?.ca?.sha256 ?? v.mongo?.ca?.sha256 ?? null]);
+  profileEngine(v), v.mongo ? v.mongo.authDatabase ?? v.database : null, caFor(v)?.sha256 ?? null]);
 function withCa(fields: ProfileFields, ca: ProfileCaIdentity | null): ProfileFields {
   if (fields.key) return { ...fields, key: { ...fields.key, ca } };
+  if (fields.mysql) return { ...fields, mysql: { ...fields.mysql, ca } };
   if (fields.mongo) return { ...fields, mongo: { ...fields.mongo, ca } };
   return fields;
 }
-const caFor = (fields: ProfileFields) => fields.key?.ca ?? fields.mongo?.ca ?? null;
+const caFor = (fields: ProfileFields) => fields.key?.ca ?? fields.mysql?.ca ?? fields.mongo?.ca ?? null;
 function confirmsTarget(target: Target, draft: ProfileDraft, fields: ProfileFields) {
   if (target.connectionId !== draft.profileId || target.connectionRevision !== draft.revision || !target.sessionId) return false;
+  if (fields.mysql) return !target.environmentLaunched && mysqlFamily(target.engine) === fields.mysql.engine
+    && target.engine === engineLabels[fields.mysql.engine] + " " + target.mysqlIdentity?.version
+    && admittedMysqlIdentity(target.mysqlIdentity, fields.mysql.engine, fields.database)
+    && target.database === fields.database && target.mysqlUsername === fields.username && hostIdentity(target.host) === hostIdentity(fields.host)
+    && target.port === fields.port;
   if (fields.key) return !target.environmentLaunched && keyFamily(target.engine) === engineLabels[fields.key.engine]
     && target.database === fields.database && target.keyUsername === fields.username && hostIdentity(target.host) === hostIdentity(fields.host)
     && target.port === fields.port;
@@ -40,6 +48,8 @@ function confirmsTarget(target: Target, draft: ProfileDraft, fields: ProfileFiel
 }
 const engines = [
   { engine: "postgresql", id: "postgres-engine", icon: "table", description: "Relational database" },
+  { engine: "mysql", id: "mysql-engine", icon: "table", description: "Relational database" },
+  { engine: "mariadb", id: "mariadb-engine", icon: "table", description: "Relational database" },
   { engine: "mongodb", id: "mongo-engine", icon: "collection", description: "Document database" },
   { engine: "redis", id: "redis-engine", icon: "stack", description: "Key-value database" },
   { engine: "valkey", id: "valkey-engine", icon: "stack", description: "Key-value database" },
@@ -85,7 +95,8 @@ export function ConnectionSheet({ profileId, close, ...props }: SheetProps) {
     setError(null);
     void profileApi.open(selection.id, selection.engine).then(value => {
       if (!current) { void profileApi.discard(value.draftId).catch(() => {}); return; }
-      if (value.profileId !== selection.id || value.fields.key && value.fields.mongo || (selection.engine && profileEngine(value.fields) !== selection.engine)) {
+      if (value.profileId !== selection.id || [value.fields.key, value.fields.mongo, value.fields.mysql].filter(Boolean).length > 1
+        || (value.fields.mysql && value.fields.ssh) || (selection.engine && profileEngine(value.fields) !== selection.engine)) {
         void profileApi.discard(value.draftId).catch(() => {});
         setError("The native draft belongs to a different profile.");
         return;
@@ -108,8 +119,9 @@ export function ConnectionSheet({ profileId, close, ...props }: SheetProps) {
   }
   useLayoutEffect(() => { if (choosing) document.getElementById("postgres-engine")?.focus(); }, [choosing]);
   const engine = draft ? profileEngine(draft.fields) : selection.engine;
-  const direct = engine === "mongodb" || engine === "redis" || engine === "valkey";
-  return <dialog className={`profile-sheet${choosing ? " engine-chooser" : direct ? " direct-profile" : ""}${engine === "redis" || engine === "valkey" ? " key-profile" : ""}`}
+  const mysql = engine === "mysql" || engine === "mariadb";
+  const direct = !!engine && engine !== "postgresql";
+  return <dialog className={`profile-sheet${choosing ? " engine-chooser" : direct ? " direct-profile" : ""}${mysql ? " mysql-profile" : engine === "redis" || engine === "valkey" ? " key-profile" : ""}`}
     ref={dialog} aria-labelledby="sheet-title"
     onCancel={event => { event.preventDefault(); document.getElementById("close-profile")?.click(); }}>
     {choosing ? <>
@@ -159,9 +171,11 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const scroller = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const activeTarget = context.state === "connected" ? context.target : null;
+  const latestContext = useRef(context);
+  latestContext.current = context;
   const sameProfile = !!draft.profileId && activeTarget?.connectionId === draft.profileId;
-  const anotherRevision = !!(fields.key && sameProfile && activeTarget.connectionRevision !== draft.revision);
-  const active = sameProfile && !anotherRevision;
+  const anotherRevision = !!((fields.key || fields.mysql) && sameProfile && activeTarget.connectionRevision !== draft.revision);
+  const active = sameProfile && !anotherRevision && (!fields.mysql || confirmsTarget(activeTarget, draft, savedFields));
   const stale = revisionRejected || anotherRevision;
   const unknown = context.state === "loading" || context.state === "unavailable";
   const differentActive = !!activeTarget && !active;
@@ -171,7 +185,9 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const needsSave = !draft.profileId || dirty;
   const mongo = !!fields.mongo;
   const keyProfile = !!fields.key;
-  const direct = mongo || keyProfile;
+  const mysql = fields.mysql;
+  const freshConnect = keyProfile || !!mysql;
+  const direct = mongo || freshConnect;
   const matchesDraft = credentialScope(draft.fields) === credentialScope(fields);
   const matchesSaved = !!draft.profileId && credentialScope(savedFields) === credentialScope(fields);
   const attached = matchesDraft ? draft.credentialAttached : matchesSaved && savedCredential.attached;
@@ -186,7 +202,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const unconfirmed = draft.credentialOutcomeUnconfirmed;
 
   useLayoutEffect(() => {
-    document.getElementById(initial.fields.mongo || initial.fields.key ? initial.profileId ? "tab-profile" : "profile-name" : "close-profile")?.focus();
+    document.getElementById(initial.fields.mongo || initial.fields.key || initial.fields.mysql ? initial.profileId ? "tab-profile" : "profile-name" : "close-profile")?.focus();
   }, [initial]);
   useLayoutEffect(() => {
     if (confirmation && !confirm.current?.open) confirm.current?.showModal();
@@ -204,8 +220,8 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
     if (!recoverConnection || busy || context.state === "loading") return;
     setRecoverConnection(false);
     if (context.state === "connected" && confirmsTarget(context.target, draft, fields)) {
-      void close().then(() => document.getElementById("key-workbench-title")?.focus({ preventScroll:true }),
-        () => setNote({ title:"Session connected", message:"Close the profile to return to its key workspace.", tone:"pass" }));
+      void close().then(() => document.getElementById(fields.mysql ? "workspace-title" : "key-workbench-title")?.focus({ preventScroll:true }),
+        () => setNote({ title:"Session connected", message:"Close the profile to return to its workspace.", tone:"pass" }));
     }
   }, [recoverConnection, busy, context, close, draft, fields]);
   useEffect(() => {
@@ -236,12 +252,14 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   }
   async function perform(label: string, operation: () => Promise<void>) {
     if (working.current) return;
-    if (keyProfile && document.activeElement instanceof HTMLButtonElement) returnFocus.current = document.activeElement;
+    if (freshConnect && document.activeElement instanceof HTMLButtonElement) returnFocus.current = document.activeElement;
     working.current = true; setBusy(label);
     try { await operation(); } catch (reason) {
       const message = safeMessage(reason);
       if (draft.profileId && /profile changed|profile revision changed/i.test(message)) {
         setStale(true); setCheck(null); setNote(null);
+      } else if (mysql && (label === "Connect" || label === "Test connection") && isMysqlDiagnostic(reason)) {
+        setCheck(reason); setNote(mysqlNote(reason, mysql.engine, fields.database));
       } else if (keyProfile && (label === "Connect" || label === "Test connection")) {
         const result: ProfileCheck = { status: "error", sqlstate: null, presentedFingerprint: null, pinnedFingerprint: null, message };
         setCheck(result); setNote(keyFailure(message, fields) ?? { title: label + " could not complete", message, tone: "error" });
@@ -260,16 +278,17 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   }
   function test() {
     if (locked || !valid() || !requireCredential()) return;
-    if (keyProfile) { setCheck(null); setNote(null); }
+    if (freshConnect) { setCheck(null); setNote(null); }
     void perform("Test connection", async () => {
       const result = await profileApi.test(draft.draftId, fields);
-      setCheck(result); rememberCheck(result); setNote(keyProfile ? keyTestNote(result, fields) : checkNote(result, false));
+      setCheck(result); rememberCheck(result);
+      setNote(mysql ? mysqlNote(result, mysql.engine, fields.database) : keyProfile ? keyTestNote(result, fields) : checkNote(result, false));
     });
   }
   function requireCredential() {
     if (!direct || attached) return true;
     setNote({ title: "Credential required", message: keyProfile ? "Enter a credential for this engine, endpoint, logical database and ACL user."
-      : "Enter a credential for the current MongoDB target.", tone: "warn", action: "credential" });
+      : mysql ? "Enter a credential for this endpoint, database, account and trust settings." : "Enter a credential for the current MongoDB target.", tone: "warn", action: "credential" });
     return false;
   }
   function selectCa() {
@@ -362,7 +381,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
       void perform("Save profile", async () => {
         const next = await profileApi.save(draft.draftId, fields);
         if (next.draftId !== draft.draftId || (!next.profileId && !next.credentialOutcomeUnconfirmed) || (draft.profileId && next.profileId !== draft.profileId)
-          || keyProfile && credentialScope(next.fields) !== credentialScope(fields)) {
+          || freshConnect && credentialScope(next.fields) !== credentialScope(fields)) {
           await reload();
           setNote({ title: "Save result unavailable", message: "Reopen this profile to verify its saved revision.", tone: "error" });
           return;
@@ -372,23 +391,26 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
         setSavedFields(next.fields);
         setSavedCredential({ attached: next.credentialAttached, override: next.credentialSessionOverride });
         await reload();
-        setNote(keyProfile ? { title: "Profile saved", message: "Revision " + next.revision + " is saved on this device. "
-          + (differentActive ? "The existing workspace session remains active." : "Connect to open a key workspace."), tone: "pass" }
+        setNote(freshConnect ? { title: "Profile saved", message: "Revision " + next.revision + " is saved on this device. "
+          + (differentActive ? "The existing workspace session remains active." : mysql ? "Connect to verify its target and open a session." : "Connect to open a key workspace."), tone: "pass" }
           : { title: "Profile saved on this device", message: differentActive ? "Disconnect the active session before connecting this profile."
           : failedCheck || trustBlocked || noVault ? "Resolve the connection issue and test again." : "Choose Connect to open a database session.", tone: "info" });
       });
-    } else if (!needsSave && !unconfirmed && !unknown && !differentActive && (keyProfile || !failedCheck) && !trustBlocked && !noVault) {
+    } else if (!needsSave && !unconfirmed && !unknown && !differentActive && (freshConnect || !failedCheck) && !trustBlocked && !noVault) {
       if (!requireCredential()) return;
-      if (keyProfile) { setCheck(null); setNote(null); }
+      if (freshConnect) { setCheck(null); setNote(null); }
       void perform("Connect", async () => {
         let next: WorkbenchContext;
         try { next = await profileApi.connect(draft.draftId, fields); }
         catch (reason) {
           // A lost bridge reply can follow a successful native connection.
-          if (keyProfile) { await reload(); setRecoverConnection(true); }
+          if (keyProfile || mysql && !isMysqlDiagnostic(reason)) { await reload(); setRecoverConnection(true); }
           throw reason;
         }
-        if (next.state === "connected" && confirmsTarget(next.target, draft, fields)) {
+        const current = latestContext.current;
+        if (mysql && current.state === "connected" && next.state === "connected" && current.target.sessionId !== next.target.sessionId) {
+          setNote({ title: "Another session is active", message: "The current workspace session changed while the profile was connecting.", tone: "warn" });
+        } else if (next.state === "connected" && confirmsTarget(next.target, draft, fields)) {
           if (direct) {
             try { await close(); } finally { accept(next); }
           } else {
@@ -407,7 +429,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
       ? "The endpoint, database, ACL user or trust identity changed. Enter a credential for this target."
       : "Enter a credential for these authentication and trust settings before testing or connecting.", tone: "warn", action: "credential" } : null);
   const primaryText = active ? "Disconnect" : needsSave ? "Save profile" : "Connect";
-  const preventsConnect = !needsSave && !active && (differentActive || unknown || !keyProfile && failedCheck || trustBlocked || noVault);
+  const preventsConnect = !needsSave && !active && (differentActive || unknown || !freshConnect && failedCheck || trustBlocked || noVault);
   return <>
     <header className="sheet-head"><div className="title-icon"><Icon name={keyProfile ? "stack" : mongo ? "collection" : "database"} /></div>
       <div><div className="eyebrow">{engineLabels[profileEngine(fields)]}</div><h1 id="sheet-title">{draft.profileId ? "Edit connection" : "New connection"}</h1></div>
@@ -427,22 +449,23 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
         {direct ? <DirectTransportPanel fields={fields} locked={locked} pick={selectCa} reset={() => change(withCa(fields, null))} />
           : <TransportPanel {...shared} pinned={pinned} check={observation} expected={expected} setExpected={setExpected} pin={pin} />}</section>
     </div><ConnectionPath fields={fields} active={active} activeTarget={activeTarget} anotherRevision={anotherRevision}
-      unknown={unknown} tested={check?.status === "ok"} pinned={pinned} check={keyProfile ? stale ? null : check : observation} /></div>
+      unknown={unknown} tested={check?.status === "ok"} pinned={pinned} check={freshConnect ? stale ? null : check : observation} /></div>
     {unconfirmed && <div className="profile-feedback" data-tone="warn" role="status"><Icon name="warning" /><div>
       <strong>Credential outcome unconfirmed</strong><p>Check the original native item to confirm the outcome before another credential update.</p></div>
       <button className="text-button" disabled={locked} onClick={() => credential(true)}>Check status</button></div>}
     {(feedback || !unconfirmed && (differentActive || noVault)) && <div className="profile-feedback" data-tone={feedback?.tone ?? "warn"} role="status">
       <Icon name={feedback?.tone === "pass" ? "check" : feedback?.tone === "info" ? "info" : "warning"} /><div>
-        <strong>{feedback?.title ?? (noVault ? "System keychain unavailable" : "Another session is active")}</strong>
+        <strong id="feedback-title">{feedback?.title ?? (noVault ? "System keychain unavailable" : "Another session is active")}</strong>
         <p id="profile-note-message">{feedback?.message ?? (noVault ? "Choose session-only storage in native entry or restore access to the system keychain."
           : "Disconnect the active session before connecting this profile.")}{feedback?.code && <span className="error-code">{feedback.code}</span>}</p></div>
       {stale ? <button className="text-button" disabled={!!busy} onClick={() => setConfirmation("reload")}>Reload revision</button> :
         feedback?.action && <button className="text-button" disabled={locked} onClick={() => {
           const action = feedback.action;
-          if (action === "endpoint" || action === "database") showTab("profile", action === "endpoint" ? "db-host" : "db-name");
+          if (action === "identity") showMysqlIdentity();
+          else if (action === "endpoint" || action === "database") showTab("profile", action === "endpoint" ? "db-host" : "db-name");
           else if (action === "credential" || mongo && action === "profile") credential();
           else if (action) showTab(action, "tab-" + action);
-        }}>{keyProfile ? feedback.action === "trust" ? "Review trust" : feedback.action === "endpoint" ? "Review endpoint"
+        }}>{feedback.action === "identity" ? "Identity details" : freshConnect ? feedback.action === "trust" ? "Review trust" : feedback.action === "endpoint" ? "Review endpoint"
           : feedback.action === "database" ? "Review database" : "Open native entry"
           : feedback.action === "trust" ? "Inspect transport" : mongo ? "Enter credential" : "Inspect credential"}</button>}
     </div>}

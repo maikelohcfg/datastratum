@@ -2,7 +2,7 @@ import type { KeyProfileEngine, ProfileCheck, ProfileFields } from "../../../pac
 import { engineLabels } from "./profiles";
 
 export type ProfileNote = { title: string; message: string; tone: "info" | "pass" | "warn" | "error"; code?: string;
-  action?: "profile" | "trust" | "credential" | "endpoint" | "database" };
+  action?: "profile" | "trust" | "credential" | "endpoint" | "database" | "identity" };
 type Identity = { text: string; state: "unchecked" | "reported" | "limited" | "mismatch" };
 const unchecked: Identity = { text: "Not checked", state: "unchecked" };
 const limited: Identity = { text: "Configured only · INFO denied", state: "limited" };
