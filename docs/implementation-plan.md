@@ -151,7 +151,7 @@ The desktop implements Redis and Valkey string editing revision 1, approved on N
 
 The desktop implements Redis and Valkey hash field browser revision 1, approved on November 26, 2026. A tab stays pinned to one binary hash key while the user scans field names and independently reads selected values. The driver passed 88 cases on four server versions. [Desktop verification](verification/redis-valkey-hash-browser.md) [Interactive review](design/redis-hash-browser-v1/index.html) · [Review notes and fixture evidence](design/redis-hash-browser-v1/review.md)
 
-The next design awaiting maintainer approval is MySQL and MariaDB saved connection profiles revision 1, the next relational family work in M3. The proposal separates the configured family from the server observation, tests the selected database through verified TLS, and opens a session on an explicit Connect. [Interactive design](design/mysql-mariadb-connection-v1/index.html) · [Review notes](design/mysql-mariadb-connection-v1/review.md)
+The maintainer approved MySQL and MariaDB saved connection profiles revision 1 on November 26, 2026, for M3. The proposal separates the configured family from the server observation, tests the selected database through verified TLS, and opens a session on an explicit Connect. [Interactive design](design/mysql-mariadb-connection-v1/index.html) · [Review notes](design/mysql-mariadb-connection-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 
