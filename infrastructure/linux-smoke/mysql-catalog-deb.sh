@@ -3,7 +3,7 @@ set -euo pipefail
 [[ $(id -u) != 0 && $(dpkg-deb --field /proof/app.deb Architecture) == amd64 ]]
 [[ ( $# == 5 || $# == 6 ) && ( $1 == mysql || $1 == mariadb ) ]]
 workflow=${6:-catalog}
-[[ $workflow == catalog || $workflow == sql ]]
+[[ $workflow == catalog || $workflow == sql || $workflow == table ]]
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

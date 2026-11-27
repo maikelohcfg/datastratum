@@ -142,8 +142,8 @@ def private_receipts(state, fixture):
                 raise RuntimeError("The activity journal contained a database identifier, definition or endpoint")
 
 
-def debian(package, fixture, bridge, *, workflow="catalog", observe=server_checks):
-    if workflow not in ("catalog", "sql"):
+def debian(package, fixture, bridge, *, workflow="catalog", observe=server_checks, user=USER):
+    if workflow not in ("catalog", "sql", "table"):
         raise ValueError("Unknown relational desktop proof")
     name = f"ds-mysql-{workflow}-ui-" + uuid4().hex
     command = ["docker", "run", "--rm", "--init", "--pull=never", "-i", "--name", name, "--platform", "linux/amd64",
@@ -152,12 +152,13 @@ def debian(package, fixture, bridge, *, workflow="catalog", observe=server_check
     mounts = [(package, "app.deb"), (fixture.root / "ca.crt", "ca.crt")]
     for script in ("mysql-catalog-deb.sh", "mysql-catalog-ui.py", "mysql-profile-ui.py", "profile-ui.py", "mongo-profile-ui.py", "mongo-ui.py"):
         mounts.append((SMOKE / script, script))
-    if workflow == "sql":
-        mounts.append((SMOKE / "mysql-sql-ui.py", "mysql-sql-ui.py"))
+    if workflow != "catalog":
+        script = f"mysql-{workflow}-ui.py"
+        mounts.append((SMOKE / script, script))
     for source, dest in mounts:
         command.extend(["--mount", f"type=bind,src={source},dst=/proof/{dest},readonly"])
     command.extend([GUEST_IMAGE, "timeout", "--kill-after=5s", "430s", "bash", "/proof/mysql-catalog-deb.sh",
-                    fixture.engine, fixture.version, fixture.comment, USER, DATABASE, workflow])
+                    fixture.engine, fixture.version, fixture.comment, user, DATABASE, workflow])
     with (fixture.root / "reader").open("rb") as secret:
         child = subprocess.Popen(command, cwd=ROOT, stdin=secret)
     try:
@@ -172,8 +173,8 @@ def debian(package, fixture, bridge, *, workflow="catalog", observe=server_check
     return bridge / "state"
 
 
-def macos(executable, fixture, bridge, *, workflow="catalog", observe=server_checks, before_restart=reads):
-    if workflow not in ("catalog", "sql"):
+def macos(executable, fixture, bridge, *, workflow="catalog", observe=server_checks, before_restart=reads, user=USER):
+    if workflow not in ("catalog", "sql", "table"):
         raise ValueError("Unknown relational desktop proof")
     info = Path("/System/Library/Frameworks/WebKit.framework/Resources/Info.plist")
     with info.open("rb") as source:
@@ -187,10 +188,11 @@ def macos(executable, fixture, bridge, *, workflow="catalog", observe=server_che
            "DS_PROOF_FAMILY": {"mysql":"MySQL", "mariadb":"MariaDB"}[fixture.engine],
            "DS_PROOF_VERSION": fixture.version, "DS_PROOF_COMMENT": fixture.comment, "DS_PROOF_PORT": str(fixture.port),
            "DS_PROOF_PASSWORD_FILE": str(fixture.root / "reader"), "DS_PROOF_CA_SOURCE": str(selected),
+           "DS_PROOF_SQL_USER": user,
            "DS_PROOF_CA_DIGEST": hashlib.sha256(pem).hexdigest(), "DS_PROOF_CATALOG_DIRECTORY": str(bridge)}
     runner = ["bash", "scripts/macos-sql-ui.sh", str(executable)]
     subprocess.run([*runner, "--mysql-profile-create"], cwd=ROOT, env=env, check=True, timeout=215)
-    if before_restart(fixture) or fixture.sessions():
+    if before_restart(fixture) or fixture.sessions(user):
         raise RuntimeError("The first ordinary profile workflow executed a user operation or left a connection before restart")
     selected.rename(fixture.root / "moved-ca.pem")
     child = subprocess.Popen([*runner, f"--mysql-{workflow}", "--screenshot", str(bridge / (workflow + ".png"))], cwd=ROOT, env=env)

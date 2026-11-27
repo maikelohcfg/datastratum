@@ -809,6 +809,7 @@ static void pickExport(NSString *directory, NSString *basename, BOOL replace, BO
 #include "macos-mysql-profile-ui.m"
 #include "macos-mysql-catalog-ui.m"
 #include "macos-mysql-editor-ui.m"
+#include "macos-mysql-table-ui.m"
 
 static void exportRows(NSString *directory, NSString *format, NSString *basename, NSUInteger rows,
                        BOOL wholeWithFilter, BOOL cancelJob) {
@@ -1032,12 +1033,13 @@ int main(int argc, const char *argv[]) {
         BOOL mysqlProfileRestart = argc >= 3 && [args[2] isEqualToString:@"--mysql-profile-reopen"];
         BOOL mysqlCatalog = argc >= 3 && [args[2] isEqualToString:@"--mysql-catalog"];
         BOOL mysqlSql = argc >= 3 && [args[2] isEqualToString:@"--mysql-sql"];
-        BOOL mysqlProfile = mysqlSql || mysqlCatalog || mysqlProfileRestart || (argc >= 3 && [args[2] isEqualToString:@"--mysql-profile-create"]);
+        BOOL mysqlTable = argc >= 3 && [args[2] isEqualToString:@"--mysql-table"];
+        BOOL mysqlProfile = mysqlTable || mysqlSql || mysqlCatalog || mysqlProfileRestart || (argc >= 3 && [args[2] isEqualToString:@"--mysql-profile-create"]);
         BOOL normalLaunch = mysqlProfile || inspect || mongoProfile || mongoEdit || keyProfile;
         NSUInteger option = (table || exporting || builder || parameters || estimate || history || drafts || mongo || mongoProfile || mongoEdit || keyEngine || keyProfile || mysqlProfile) ? 3 : 2;
         BOOL capture = args.count == option + 2 && [args[option] isEqualToString:@"--screenshot"];
         if (!inspect && args.count != option && !capture) {
-            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart|--mongo|--mongo-aggregation|--mongo-profile-create|--mongo-profile-reopen|--mongo-edit|--keys-redis|--keys-valkey|--key-profile-create|--key-profile-reopen|--mysql-profile-create|--mysql-profile-reopen|--mysql-catalog|--mysql-sql] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
+            fprintf(stderr, "Usage: %s packaged-executable [--table|--export|--builder|--parameters|--estimate|--history|--drafts|--drafts-restart|--mongo|--mongo-aggregation|--mongo-profile-create|--mongo-profile-reopen|--mongo-edit|--keys-redis|--keys-valkey|--key-profile-create|--key-profile-reopen|--mysql-profile-create|--mysql-profile-reopen|--mysql-catalog|--mysql-sql|--mysql-table] [--screenshot /absolute/path.png]\n", argv[0]); return 2;
         }
         int code = 0;
         @try {
@@ -1053,6 +1055,7 @@ int main(int argc, const char *argv[]) {
             else if (history) exerciseHistory(capture ? args.lastObject : nil);
             else if (drafts) exerciseTemporaryDraft(draftsRestart, capture ? args.lastObject : nil);
             else if (mongoAggregation) exerciseMongoAggregation(capture ? args.lastObject : nil);
+            else if (mysqlTable) exerciseMysqlTable(capture ? args.lastObject : nil);
             else if (mysqlSql) exerciseMysqlSql(capture ? args.lastObject : nil);
             else if (mysqlCatalog) exerciseMysqlCatalog(capture ? args.lastObject : nil);
             else if (mysqlProfile) exerciseMysqlProfile(mysqlProfileRestart, capture ? args.lastObject : nil);

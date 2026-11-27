@@ -3,6 +3,7 @@ static void connectMysqlProfile(BOOL reopen) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     NSString *family = env[@"DS_PROOF_FAMILY"], *source = env[@"DS_PROOF_CA_SOURCE"];
     NSString *profile = [family stringByAppendingString:@" saved fixture"];
+    NSString *user = env[@"DS_PROOF_SQL_USER"] ?: @"ds_profile_reader";
     NSString *port = env[@"DS_PROOF_PORT"], *digest = env[@"DS_PROOF_CA_DIGEST"];
     require(([@[@"MySQL", @"MariaDB"] containsObject:family]) && port.integerValue > 0
         && port.integerValue <= 65535 && digest.length == 64
@@ -16,7 +17,7 @@ static void connectMysqlProfile(BOOL reopen) {
         profileText(@"Database host", @"db-host", @"127.0.0.1");
         profileText(@"Port", @"db-port", port);
         profileText(@"Target database", @"db-name", @"datastratum_fixture");
-        profileText(@"Database user", @"db-user", @"ds_profile_reader");
+        profileText(@"Database user", @"db-user", user);
         step(@"Importing the private CA through the native file picker");
         profilePickCA(source,digest);
     } else {
@@ -26,7 +27,7 @@ static void connectMysqlProfile(BOOL reopen) {
     }
     step(@"Entering the target-bound session credential");
     protectedSessionEntry(@[profile,family,[@"127.0.0.1:" stringByAppendingString:port],
-        @"ds_profile_reader", @"datastratum_fixture", digest],env[@"DS_PROOF_PASSWORD_FILE"]);
+        user, @"datastratum_fixture", digest],env[@"DS_PROOF_PASSWORD_FILE"]);
     step(@"Testing the temporary connection and inspecting its server observations");
     press(mongoControl(@"Test connection"));
     waitName([@"Test passed · " stringByAppendingString:family],nil,NO);
@@ -41,7 +42,7 @@ static void connectMysqlProfile(BOOL reopen) {
     press(mongoControl(@"Connect"));
     waitName(@"Session open",nil,NO);
     waitName([NSString stringWithFormat:@"%@ %@",family,env[@"DS_PROOF_VERSION"]],nil,NO);
-    waitName(@"ds_profile_reader",nil,NO);
+    waitName(user,nil,NO);
     waitName(@"datastratum_fixture",nil,NO);
 }
 

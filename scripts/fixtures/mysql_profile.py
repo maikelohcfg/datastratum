@@ -54,14 +54,14 @@ class Fixture:
             raise RuntimeError("Disposable database administration command was rejected")
         return result.stdout.splitlines()
 
-    def sessions(self):
+    def sessions(self, user=USER):
         return [int(row) for row in self._admin(
-            f"SELECT ID FROM information_schema.PROCESSLIST WHERE USER='{USER}' ORDER BY ID")]
+            f"SELECT ID FROM information_schema.PROCESSLIST WHERE BINARY USER=0x{user.encode().hex()} ORDER BY ID")]
 
-    def observations(self):
+    def observations(self, user=USER):
         return [int(row) for row in self._admin(
             "SELECT thread_id FROM mysql.general_log WHERE command_type='Query' "
-            f"AND SUBSTRING_INDEX(user_host,'[',1)='{USER}' "
+            f"AND BINARY SUBSTRING_INDEX(user_host,'[',1)=0x{user.encode().hex()} "
             "AND argument='SELECT VERSION(), @@version_comment, DATABASE()' "
             "ORDER BY event_time,thread_id")]
 
