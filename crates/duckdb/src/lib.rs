@@ -1,6 +1,8 @@
 //! Explicitly selected, read-only DuckDB database and single-file Parquet sources.
 pub mod analytics;
 pub mod editor;
+mod import;
+pub use import::read_import_parquet;
 mod engine;
 mod error;
 mod ffi;

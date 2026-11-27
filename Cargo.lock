@@ -1142,6 +1142,7 @@ dependencies = [
  "datastratum-duckdb-native-sys",
  "datastratum-export",
  "datastratum-export-jobs",
+ "datastratum-import",
  "datastratum-keyvalue",
  "datastratum-mongodb",
  "datastratum-mysql",
@@ -1223,6 +1224,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "datastratum-import"
+version = "0.1.0"
+dependencies = [
+ "datastratum-core",
+ "datastratum-duckdb",
+ "datastratum-export",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "datastratum-keyvalue"
 version = "0.1.0"
 dependencies = [
@@ -1265,6 +1278,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "datastratum-core",
+ "datastratum-import",
  "datastratum-sql-text",
  "futures-util",
  "log",
@@ -1272,6 +1286,7 @@ dependencies = [
  "postgres-native-tls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "time",
  "tokio",

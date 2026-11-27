@@ -5,6 +5,7 @@ mod builder;
 mod catalog;
 pub mod changes;
 mod export;
+pub mod import;
 
 pub use browse::{
     ForeignTarget, PageCursor, RowIdentity, RowVersion, TablePage, TableRow, VerificationKey,
@@ -381,11 +382,19 @@ async fn catalog_rows(
     params: &[&(dyn ToSql + Sync)],
     limit: usize,
 ) -> Result<Vec<Row>, TableError> {
+    bounded_rows(session.operation()?, sql, params, limit).await
+}
+
+async fn bounded_rows(
+    operation: crate::Operation<'_>,
+    sql: &str,
+    params: &[&(dyn ToSql + Sync)],
+    limit: usize,
+) -> Result<Vec<Row>, TableError> {
     let mut result = Vec::new();
     let mut bytes = 0;
     let mut exceeded = false;
-    session
-        .operation()?
+    operation
         .run(sql, params, PageLimits::default(), |event| {
             if let Event::Page(page) = event {
                 bytes += page.encoded_bytes;

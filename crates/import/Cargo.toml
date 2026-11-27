@@ -1,0 +1,19 @@
+[package]
+name = "datastratum-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+parquet = ["dep:datastratum-duckdb"]
+
+[dependencies]
+datastratum-core.workspace = true
+datastratum-duckdb = { path = "../duckdb", optional = true }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+
+[dev-dependencies]
+datastratum-export = { path = "../export" }
+tempfile = "3"

@@ -1,0 +1,222 @@
+//! Exercises the native import adapter on the project-owned PostgreSQL development fixture.
+#![cfg(feature = "fixtures")]
+
+use datastratum_core::{ExportFormat, Value};
+use datastratum_import::decode;
+use datastratum_postgres::Session;
+use datastratum_postgres::table::{
+    Table, TableError,
+    import::{self, Original, Outcome, Phase, RowState, Target},
+};
+use std::future::ready;
+use tokio::net::TcpListener;
+#[path = "support/commit_reply.rs"]
+mod commit_reply;
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+use table_fixture::{config, fixture_port, rows, session, with_schema};
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn appends_exact_reviewed_rows_and_distinguishes_all_fresh_session_outcomes() {
+    with_schema(|schema| async move {
+        let mut tab=session().await;
+        let mut job=session().await;
+        let table_name=format!(r#"{schema}."Import rows""#);
+        rows(&mut tab,&format!("CREATE TABLE {table_name} (tenant text, id bigint, amount numeric(38,18), note text, by_server text NOT NULL DEFAULT 'from server', PRIMARY KEY(tenant,id))")).await;
+        let table=Table::describe(&mut tab,&schema,"Import rows").await.unwrap();
+        let target=Target::inspect(&mut job,&table).await.unwrap();
+        assert_eq!(Target::inspect(&mut tab,&table).await.unwrap().fingerprint(),target.fingerprint());
+        let input=decode(ExportFormat::Csv,b"id,tenant,amount,note\n9007199254740993,Z,12345678901234567890.123456789012345678,\n-9223372036854775808,Z,0.1,\"\"").unwrap();
+        let mapping=[Some(2),Some(1),Some(3),Some(4)];
+        let prepared=target.prepare(&input,&mapping).unwrap();
+        assert_eq!(prepared.preview[0][1],Value::Int64("9007199254740993".into()));
+        assert_eq!(prepared.preview[0][3],Value::Null);
+        assert_eq!(prepared.preview[1][3],Value::Text(String::new()));
+        for wrong in [[Some(2),Some(1),Some(1),None],[Some(2),None,None,None]] {
+            assert!(target.prepare(&input,&wrong).is_err());
+        }
+        let repeated=decode(ExportFormat::Csv,b"id,tenant\n01,Z\n1,Z").unwrap();
+        assert_eq!(target.prepare(&repeated,&[Some(2),Some(1)]).err().unwrap().row,Some(2));
+        let bad=decode(ExportFormat::Json,br#"[{"id":"1","tenant":"a","amount":"0"},{"id":"2","tenant":"a","amount":"0.0000000000000000001"}]"#).unwrap();
+        let problem=target.prepare(&bad,&mapping[..3]).err().unwrap();
+        assert_eq!((problem.row,problem.field.as_deref()),(Some(2),Some("amount")));
+        let original=Original::capture(&mut job).await.unwrap();
+        let pending=import::verify(&mut tab,&target,&prepared,&original).await.unwrap();
+        assert!(pending.original_active && pending.observations.is_empty());
+        let mut phases=vec![];
+        let outcome=import::append(&mut job,&target,&prepared,|p|{phases.push(p);ready(true)}).await;
+        assert_eq!(outcome,Outcome::Committed);
+        assert_eq!(phases.last(),Some(&Phase::Committing));
+        job.close().await.unwrap();
+        let receipt=import::verify(&mut tab,&target,&prepared,&original).await.unwrap();
+        assert_eq!((receipt.matched,receipt.absent,receipt.different),(2,0,0));
+        assert_eq!(receipt.observations[0].state,RowState::Matched);
+        let defaults=rows(&mut tab,&format!("SELECT DISTINCT by_server FROM {table_name}")).await;
+        assert_eq!(defaults, [vec![Value::Text("from server".into())]]);
+        rows(&mut tab,&format!("DELETE FROM {table_name} WHERE id < 0")).await;
+        rows(&mut tab,&format!("UPDATE {table_name} SET note=''")).await;
+        let receipt=import::verify(&mut tab,&target,&prepared,&original).await.unwrap();
+        assert_eq!((receipt.matched,receipt.absent,receipt.different),(0,1,1));
+        assert_eq!(receipt.observations[0].state,RowState::Different);
+        assert_eq!(receipt.observations[1].state,RowState::Absent);
+        rows(&mut tab,&format!("DELETE FROM {table_name}")).await;
+        assert_eq!(import::verify(&mut tab,&target,&prepared,&original).await.unwrap().absent,2);
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn rejects_at_admission_or_rolls_back_the_full_batch_and_retains_row_and_sqlstate() {
+    with_schema(|schema| async move {
+        let mut tab=session().await;
+        let q=format!("{schema}.r");
+        rows(&mut tab,&format!("CREATE TABLE {q} (id bigint PRIMARY KEY)")).await;
+        let table=Table::describe(&mut tab,&schema,"r").await.unwrap();
+        let mut job=session().await;
+        let target=Target::inspect(&mut job,&table).await.unwrap();
+        let prepared=target.prepare(&decode(ExportFormat::Csv,b"id\n10\n11").unwrap(),&[Some(1)]).unwrap();
+        let outcome=import::append(&mut job,&target,&prepared,|_|ready(false)).await;
+        assert!(matches!(outcome,Outcome::Rejected(_)));
+        for stop in [Phase::Inserting{done:1},Phase::Committing] {
+            let outcome=import::append(&mut job,&target,&prepared,|p|ready(p!=stop)).await;
+            assert!(matches!(outcome,Outcome::RolledBack(_)),"{outcome:?}");
+            assert!(rows(&mut tab,&format!("SELECT id FROM {q}")).await.is_empty());
+        }
+        rows(&mut tab,&format!("INSERT INTO {q} VALUES (11)")).await;
+        let outcome=import::append(&mut job,&target,&prepared,|_|ready(true)).await;
+        let Outcome::RolledBack(problem)=outcome else {panic!("{outcome:?}")};
+        assert_eq!((problem.row,problem.sqlstate.as_deref()),(Some(2),Some("23505")));
+        assert_eq!(rows(&mut tab,&format!("SELECT id FROM {q}")).await,[vec![Value::Int64("11".into())]]);
+        rows(&mut tab,&format!("ALTER TABLE {q} ADD COLUMN optional text")).await;
+        assert!(matches!(Target::inspect(&mut job,&table).await,Err(TableError::Changed)));
+        assert!(matches!(import::append(&mut job,&target,&prepared,|_|ready(true)).await,Outcome::RolledBack(_)));
+        rows(&mut tab,&format!("CREATE FUNCTION {schema}.pass() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'")).await;
+        rows(&mut tab,&format!("CREATE TRIGGER pass BEFORE INSERT ON {q} FOR EACH ROW EXECUTE FUNCTION {schema}.pass()")).await;
+        let current=Table::describe(&mut tab,&schema,"r").await.unwrap();
+        assert!(matches!(Target::inspect(&mut job,&current).await,Err(TableError::Unsupported)));
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn missing_native_commit_reply_requires_fresh_session_value_comparison() {
+    with_schema(|schema| async move {
+        let mut tab = session().await;
+        rows(
+            &mut tab,
+            &format!("CREATE TABLE {schema}.r (id bigint PRIMARY KEY, note text)"),
+        )
+        .await;
+        let table = Table::describe(&mut tab, &schema, "r").await.unwrap();
+        let target = Target::inspect(&mut tab, &table).await.unwrap();
+        let data = target
+            .prepare(
+                &decode(ExportFormat::Csv, b"id,note\n1,abc\n2,\"\"").unwrap(),
+                &[Some(1), Some(2)],
+            )
+            .unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let proxy = tokio::spawn(commit_reply::drop_commit_reply(listener, fixture_port()));
+        let mut job = Session::connect_loopback_fixture(config(port))
+            .await
+            .unwrap();
+        let original = Original::capture(&mut job).await.unwrap();
+        let outcome = import::append(&mut job, &target, &data, |_| ready(true)).await;
+        assert!(matches!(outcome, Outcome::CommitUnknown(_)), "{outcome:?}");
+        proxy.await.unwrap().unwrap();
+        let receipt = import::verify(&mut tab, &target, &data, &original)
+            .await
+            .unwrap();
+        assert!(!receipt.original_active);
+        assert_eq!(receipt.matched, 2);
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn cancelling_an_inflight_key_lock_confirms_rollback_of_earlier_rows() {
+    with_schema(|schema| async move {
+        let mut blocker = session().await;
+        let mut job = session().await;
+        let q = format!("{schema}.blocked");
+        rows(
+            &mut blocker,
+            &format!("CREATE TABLE {q} (id bigint PRIMARY KEY)"),
+        )
+        .await;
+        let table = Table::describe(&mut blocker, &schema, "blocked")
+            .await
+            .unwrap();
+        let target = Target::inspect(&mut job, &table).await.unwrap();
+        let data = target
+            .prepare(&decode(ExportFormat::Csv, b"id\n1\n2").unwrap(), &[Some(1)])
+            .unwrap();
+        rows(&mut blocker, "BEGIN").await;
+        rows(&mut blocker, &format!("INSERT INTO {q} VALUES (2)")).await;
+        let mut polls = 0;
+        let outcome = import::append(&mut job, &target, &data, |phase| {
+            if matches!(phase, Phase::Inserting { done: 1 }) {
+                polls += 1;
+            }
+            ready(polls < 2)
+        })
+        .await;
+        assert!(matches!(outcome, Outcome::RolledBack(_)), "{outcome:?}");
+        rows(&mut blocker, "ROLLBACK").await;
+        assert!(
+            rows(&mut blocker, &format!("SELECT id FROM {q}"))
+                .await
+                .is_empty()
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn verification_checks_all_rows_and_limits_sampled_keys() {
+    with_schema(|schema| async move {
+        let mut tab = session().await;
+        let mut job = session().await;
+        let q = format!("{schema}.many");
+        rows(
+            &mut tab,
+            &format!("CREATE TABLE {q} (id bigint PRIMARY KEY, note text)"),
+        )
+        .await;
+        let table = Table::describe(&mut tab, &schema, "many").await.unwrap();
+        let target = Target::inspect(&mut job, &table).await.unwrap();
+        let mut csv = String::from("id,note\n");
+        for i in 1..=260 {
+            csv.push_str(&format!("{i},same\n"));
+        }
+        let prepared = target
+            .prepare(
+                &decode(ExportFormat::Csv, csv.as_bytes()).unwrap(),
+                &[Some(1), Some(2)],
+            )
+            .unwrap();
+        assert_eq!((prepared.preview.len(), prepared.row_count), (20, 260));
+        let original = Original::capture(&mut job).await.unwrap();
+        job.close().await.unwrap();
+        rows(
+            &mut tab,
+            &format!("INSERT INTO {q} SELECT i,'same' FROM generate_series(1,259) AS i"),
+        )
+        .await;
+        rows(&mut tab, &format!("UPDATE {q} SET note=NULL WHERE id=258")).await;
+        let receipt = import::verify(&mut tab, &target, &prepared, &original)
+            .await
+            .unwrap();
+        assert_eq!(
+            (receipt.matched, receipt.absent, receipt.different),
+            (258, 1, 1)
+        );
+        assert_eq!(receipt.observations.len(), 20);
+        assert_eq!(receipt.observations[19].key, "20");
+    })
+    .await
+}

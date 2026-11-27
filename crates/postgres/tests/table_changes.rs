@@ -1,83 +1,20 @@
 //! Run against the project-owned, disposable PostgreSQL development fixture.
 #![cfg(feature = "fixtures")]
 
-use datastratum_core::{Row, TableQuery, Value};
+use datastratum_core::{TableQuery, Value};
 use datastratum_postgres::table::changes::{
     ApplyOutcome, Change, FieldEdit, GuardPoint, MAX_VALUE_BYTES, MutationError, MutationErrorKind,
     apply, prepare,
 };
 use datastratum_postgres::table::{RowIdentity, Table};
-use datastratum_postgres::{Config, Event, PageLimits, Session, TransactionStatus};
-use futures_util::FutureExt;
-use std::env;
-use std::future::{Future, ready};
-use std::panic::{AssertUnwindSafe, resume_unwind};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use datastratum_postgres::{Session, TransactionStatus};
+use std::future::ready;
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+use table_fixture::{config, fixture_port, rows, session, with_schema};
 #[path = "support/commit_reply.rs"]
 mod commit_reply;
 use tokio::net::TcpListener;
-
-fn config(port: u16) -> Config {
-    assert_eq!(env::var("PGDATABASE").unwrap(), "datastratum_fixture");
-    let mut config = Config::new();
-    config
-        .host(env::var("PGHOST").unwrap())
-        .port(port)
-        .dbname("datastratum_fixture")
-        .user(env::var("PGUSER").unwrap())
-        .password(env::var("PGPASSWORD").unwrap())
-        .connect_timeout(Duration::from_secs(3));
-    config
-}
-
-fn fixture_port() -> u16 {
-    env::var("PGPORT").unwrap().parse().unwrap()
-}
-
-async fn session() -> Session {
-    Session::connect_loopback_fixture(config(fixture_port()))
-        .await
-        .unwrap()
-}
-
-async fn rows(session: &mut Session, sql: &str) -> Vec<Row> {
-    let mut rows = Vec::new();
-    session
-        .operation()
-        .unwrap()
-        .run(sql, &[], PageLimits::default(), |event| {
-            if let Event::Page(page) = event {
-                rows.extend(page.rows);
-            }
-            ready(Ok(()))
-        })
-        .await
-        .unwrap();
-    rows
-}
-
-async fn with_schema<Fut: Future<Output = ()>>(case: impl FnOnce(String) -> Fut) {
-    static NEXT_SCHEMA: AtomicU32 = AtomicU32::new(0);
-    let mut owner = session().await;
-    let target = rows(&mut owner, "SELECT target FROM ds_fixture_control.identity").await;
-    assert_eq!(target, [vec![Value::Text("development".into())]]);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let schema = format!(
-        "ds_change_{}_{stamp}_{}",
-        std::process::id(),
-        NEXT_SCHEMA.fetch_add(1, Ordering::Relaxed)
-    );
-    rows(&mut owner, &format!("CREATE SCHEMA {schema}")).await;
-    let result = AssertUnwindSafe(case(schema.clone())).catch_unwind().await;
-    rows(&mut owner, &format!("DROP SCHEMA {schema} CASCADE")).await;
-    if let Err(panic) = result {
-        resume_unwind(panic);
-    }
-}
 
 fn field(column: &str, value: Option<&str>) -> FieldEdit {
     FieldEdit {

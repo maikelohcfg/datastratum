@@ -12,6 +12,8 @@ fixtures = []
 [dependencies]
 bytes = "1"
 datastratum-core.workspace = true
+datastratum-import = { path = "../import" }
+sha2 = "0.10"
 datastratum-sql-text = { path = "../sql-text" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 native-tls = "0.2"

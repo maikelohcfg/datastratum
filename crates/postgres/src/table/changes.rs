@@ -75,7 +75,7 @@ pub struct MutationError {
 }
 
 impl MutationError {
-    fn new(kind: MutationErrorKind) -> Self {
+    pub(super) fn new(kind: MutationErrorKind) -> Self {
         Self {
             kind,
             index: None,
@@ -574,9 +574,9 @@ async fn execute_row(
 
 /// An interrupted task never returns a physical session with an open write
 /// transaction to its caller. Before commit, disconnection aborts that transaction.
-struct ActiveBatch<'a> {
-    session: &'a mut Session,
-    settled: bool,
+pub(super) struct ActiveBatch<'a> {
+    pub(super) session: &'a mut Session,
+    pub(super) settled: bool,
 }
 
 impl Drop for ActiveBatch<'_> {
@@ -588,7 +588,7 @@ impl Drop for ActiveBatch<'_> {
 }
 
 impl ActiveBatch<'_> {
-    async fn rollback(mut self, problem: MutationError) -> ApplyOutcome {
+    pub(super) async fn rollback(mut self, problem: MutationError) -> ApplyOutcome {
         if matches!(timeout(ROLLBACK_DEADLINE, execute(self.session, "ROLLBACK", &[])).await,
             Ok(Ok(c)) if c.command_tag.as_deref() == Some("ROLLBACK") && c.transaction == TransactionStatus::Idle)
         {
@@ -599,7 +599,7 @@ impl ActiveBatch<'_> {
         }
     }
 
-    async fn commit(mut self, affected: Vec<u64>, deadline: Instant) -> ApplyOutcome {
+    pub(super) async fn commit(mut self, affected: Vec<u64>, deadline: Instant) -> ApplyOutcome {
         let problem = match timeout_at(deadline, execute(self.session, "COMMIT", &[])).await {
             Ok(Ok(c))
                 if c.command_tag.as_deref() == Some("COMMIT")
