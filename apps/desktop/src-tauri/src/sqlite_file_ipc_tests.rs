@@ -27,6 +27,16 @@ impl Desktop {
             .manage(Workbench::new(None))
             .invoke_handler(tauri::generate_handler![
                 crate::workbench_context,
+                crate::workbench::analytics::analytics_open,
+                crate::workbench::analytics::analytics_status,
+                crate::workbench::analytics::sources::analytics_review,
+                crate::workbench::analytics::sources::analytics_release,
+                crate::workbench::analytics::analytics_copy,
+                crate::workbench::analytics::analytics_join,
+                crate::workbench::analytics::analytics_cancel,
+                crate::workbench::analytics::analytics_close,
+                crate::workbench::analytics::analytics_definitions,
+                crate::workbench::analytics::analytics_save,
                 crate::workbench::duckdb_editors::duckdb_editor_open,
                 crate::workbench::duckdb_editors::duckdb_editor_status,
                 crate::workbench::duckdb_editors::duckdb_editor_preview,

@@ -175,7 +175,10 @@ impl Workbench {
         intent: Intent,
     ) -> Result<SqliteFileChoice, SqliteFileError> {
         let state = self.state.clone().lock_owned().await;
-        if matches!(*state, State::Sqlite(_) | State::Duckdb(_)) {
+        if matches!(
+            *state,
+            State::Sqlite(_) | State::Duckdb(_) | State::Analytics(_)
+        ) {
             return Err(busy());
         }
         let (selection, _state) = tokio::task::spawn_blocking(move || {
@@ -237,6 +240,7 @@ impl Workbench {
             *state,
             State::Sqlite(_)
                 | State::Duckdb(_)
+                | State::Analytics(_)
                 | State::Pending
                 | State::Connected(_)
                 | State::Mysql(_)
@@ -315,7 +319,7 @@ pub(crate) async fn sqlite_file_pick(
     let _action = profiles.actions.lock().await;
     if matches!(
         *workbench.state.lock().await,
-        State::Sqlite(_) | State::Duckdb(_)
+        State::Sqlite(_) | State::Duckdb(_) | State::Analytics(_)
     ) {
         return Err(busy());
     }

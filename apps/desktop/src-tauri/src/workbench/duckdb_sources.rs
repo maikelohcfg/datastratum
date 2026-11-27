@@ -57,7 +57,7 @@ fn journal_error() -> Error {
     )
 }
 
-fn native(e: driver::Error) -> Error {
+pub(super) fn native(e: driver::Error) -> Error {
     let message = e.to_string();
     let kind = match e.kind {
         driver::Kind::Missing => Kind::Missing,
@@ -236,7 +236,10 @@ impl Workbench {
         // Validate routes and tokens before opening a descriptor. Hold the state
         // guard through the blocking work even if the caller loses the reply.
         let state = self.state.clone().lock_owned().await;
-        if matches!(*state, State::Sqlite(_) | State::Duckdb(_)) {
+        if matches!(
+            *state,
+            State::Sqlite(_) | State::Duckdb(_) | State::Analytics(_)
+        ) {
             return Err(busy());
         }
         let mut registry = self.duck_choices.lock().await;
@@ -293,6 +296,7 @@ impl Workbench {
                 | State::Mysql(_)
                 | State::Sqlite(_)
                 | State::Duckdb(_)
+                | State::Analytics(_)
         ) {
             return Err(busy());
         }

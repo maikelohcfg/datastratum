@@ -1,3 +1,4 @@
+pub(crate) mod analytics;
 mod builder;
 #[cfg(all(test, feature = "fixtures"))]
 mod builder_tests;
@@ -35,7 +36,7 @@ use datastratum_core::{
     MetadataPage, ProfileEnvironment, ProfileFields, Value, WorkbenchContext, WorkbenchTarget,
 };
 use datastratum_postgres::{Event, PageLimits, Session, TransactionStatus};
-use std::{fs, future::ready, path::PathBuf, sync::Arc};
+use std::{collections::HashSet, fs, future::ready, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -45,6 +46,7 @@ pub struct Workbench {
     state: Arc<Mutex<State>>,
     file_choices: Mutex<sqlite_files::Choices>,
     duck_choices: Mutex<duckdb_sources::Choices>,
+    analytics_opens: Mutex<HashSet<Uuid>>,
     handles: EditorHandles,
     tables: tables::TableHandles,
     draft_handoffs: builder::Handoffs,
@@ -55,6 +57,7 @@ enum State {
     Pending,
     Connected(Box<Connected>),
     Mysql(Box<mysql::MysqlSession>),
+    Analytics(Box<analytics::Local>),
     Duckdb(Box<duckdb_sources::LocalSource>),
     DuckdbClosed(
         Box<datastratum_core::DuckdbSourceReceipt>,
@@ -101,6 +104,7 @@ impl Workbench {
             keys: Default::default(),
             file_choices: Default::default(),
             duck_choices: Default::default(),
+            analytics_opens: Default::default(),
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
             draft_handoffs: builder::Handoffs::default(),
@@ -143,6 +147,9 @@ impl Workbench {
             }),
             State::Mysql(c) => Ok(WorkbenchContext::Connected {
                 target: Box::new(c.target.clone()),
+            }),
+            State::Analytics(local) => Ok(WorkbenchContext::Analytics {
+                workspace_id: local.id().to_owned(),
             }),
             State::Failed(message) => Err(message.clone()),
             State::ProfileClosed { changed } => {
@@ -209,6 +216,9 @@ impl Workbench {
     pub async fn close(&self) {
         let mut state = self.state.lock().await;
         match std::mem::replace(&mut *state, State::Disconnected) {
+            State::Analytics(mut local) => {
+                let _ = local.close().await;
+            }
             State::Duckdb(c) => {
                 let _ = c.close().await;
             }
@@ -240,7 +250,9 @@ impl Workbench {
             State::Connected(c) => {
                 profile.is_none_or(|id| c.target.connection_id == id.to_string())
             }
-            State::Pending | State::Sqlite(_) | State::Duckdb(_) => profile.is_none(),
+            State::Pending | State::Sqlite(_) | State::Duckdb(_) | State::Analytics(_) => {
+                profile.is_none()
+            }
             _ => false,
         }
     }
@@ -279,6 +291,7 @@ impl Workbench {
                 | State::Mysql(_)
                 | State::Sqlite(_)
                 | State::Duckdb(_)
+                | State::Analytics(_)
         ) {
             return Err("Disconnect the active database session first.".into());
         }

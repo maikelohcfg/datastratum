@@ -1,0 +1,383 @@
+use super::definitions::valid_alias;
+use super::{Error, ErrorKind, Local, Result, busy, error, stale, unavailable};
+use crate::workbench::duckdb_sources::native;
+use datastratum_activity::Action;
+use datastratum_core::{
+    AnalyticsConfig, AnalyticsDataset, AnalyticsJob, AnalyticsJobState as JobState,
+    AnalyticsOperation as Op, AnalyticsOutput, AnalyticsReview, AnalyticsSnapshot,
+    DuckdbSourceKind, OperationState,
+};
+use datastratum_duckdb::{
+    Session, Table,
+    analytics::{JoinSpec, Workspace},
+};
+use sha2::{Digest, Sha256};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+pub(super) enum Intent {
+    Copy { review_id: String, alias: String },
+    Join(AnalyticsConfig),
+}
+impl Intent {
+    fn digest(&self) -> [u8; 32] {
+        let bytes = match self {
+            Self::Copy { review_id, alias } => serde_json::to_vec(&("copy", review_id, alias)),
+            Self::Join(config) => serde_json::to_vec(&("join", config)),
+        }
+        .expect("analytics request fields are JSON strings");
+        Sha256::digest(bytes).into()
+    }
+}
+
+enum Work {
+    Copy {
+        source: Box<Session>,
+        table: Option<Table>,
+        review: AnalyticsReview,
+        alias: String,
+    },
+    Join(AnalyticsConfig),
+}
+enum Product {
+    Dataset(AnalyticsDataset),
+    Output(AnalyticsOutput),
+}
+struct Finished {
+    native: Option<Workspace>,
+    outcome: Result<Product>,
+    logged: bool,
+}
+
+pub(super) struct Worker {
+    signal: Arc<AtomicBool>,
+    task: JoinHandle<Finished>,
+}
+#[cfg(test)]
+pub(crate) struct Gate {
+    pub(crate) before: bool,
+    pub(crate) entered: tokio::sync::oneshot::Sender<()>,
+    pub(crate) release: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl Work {
+    fn kind(&self) -> Option<DuckdbSourceKind> {
+        match self {
+            Self::Copy { review, .. } => Some(review.kind),
+            Self::Join(_) => None,
+        }
+    }
+    fn execute(self, workspace: &mut Workspace, cancel: &AtomicBool) -> Result<Product> {
+        match self {
+            Self::Copy {
+                source,
+                table,
+                review,
+                alias,
+            } => {
+                let copy = workspace
+                    .copy(&source, table.as_ref(), &alias, &review.columns, cancel)
+                    .map_err(native)?;
+                Ok(Product::Dataset(AnalyticsDataset {
+                    kind: copy.kind,
+                    alias: copy.alias,
+                    columns: copy.columns,
+                    rows: copy.rows as u32,
+                    encoded_bytes: copy.encoded_bytes as u32,
+                    name: review.name,
+                    path: review.path,
+                    table: review.table,
+                }))
+            }
+            Self::Join(config) => {
+                let spec = JoinSpec {
+                    left_key: config.left_key.clone(),
+                    right_key: config.right_key.clone(),
+                    group: config.group.clone(),
+                    measure: config.measure.clone(),
+                };
+                let output = workspace.join(&spec, cancel).map_err(native)?;
+                Ok(Product::Output(AnalyticsOutput {
+                    config,
+                    joined_columns: output.joined.columns,
+                    joined_rows: output.joined.rows,
+                    chart_columns: output.chart.columns,
+                    chart_rows: output.chart.rows,
+                    joined_sql: output.joined_sql,
+                    chart_sql: output.chart_sql,
+                }))
+            }
+        }
+    }
+}
+
+fn interrupted(error: &Error, requested: bool) -> bool {
+    requested && error.native_type.as_deref() == Some("DUCKDB_ERROR_INTERRUPT")
+}
+
+impl Local {
+    pub(super) async fn start(
+        &mut self,
+        request: Uuid,
+        intent: Intent,
+    ) -> Result<AnalyticsSnapshot> {
+        self.settle(false).await;
+        let digest = intent.digest();
+        if let Some(prior) = self.requests.get(&request) {
+            return if prior == &digest
+                && self
+                    .snapshot
+                    .job
+                    .as_ref()
+                    .is_some_and(|j| j.id == request.to_string())
+            {
+                Ok(self.snapshot.clone())
+            } else {
+                Err(stale())
+            };
+        }
+        self.ready()?;
+        if self.requests.len() >= 4096 {
+            return Err(error(
+                ErrorKind::Limit,
+                "Open a new workspace to start more analytics jobs.",
+            ));
+        }
+        let work = match intent {
+            Intent::Copy { review_id, alias } => {
+                let (review, _) = self
+                    .picked
+                    .as_ref()
+                    .and_then(|p| p.review.as_ref())
+                    .filter(|(r, _)| r.review_id == review_id)
+                    .ok_or_else(stale)?;
+                if !review.schema_matches {
+                    return Err(error(
+                        ErrorKind::Invalid,
+                        "Choose a source that matches the saved schema.",
+                    ));
+                }
+                if !valid_alias(&alias)
+                    || self
+                        .snapshot
+                        .datasets
+                        .iter()
+                        .any(|d| d.alias.eq_ignore_ascii_case(&alias) || d.kind == review.kind)
+                {
+                    return Err(error(
+                        ErrorKind::Invalid,
+                        "Use a unique SQL name of 1–32 letters, digits or underscores, starting with a letter or underscore.",
+                    ));
+                }
+                if self
+                    .snapshot
+                    .definition
+                    .as_ref()
+                    .and_then(|d| d.inputs.iter().find(|i| i.kind == review.kind))
+                    .is_some_and(|i| i.alias != alias)
+                {
+                    return Err(error(
+                        ErrorKind::Invalid,
+                        "Use the saved dataset alias when reopening this definition.",
+                    ));
+                }
+                let picked = self.picked.take().expect("checked choice");
+                let (review, table) = picked.review.expect("checked review");
+                Work::Copy {
+                    source: Box::new(picked.source),
+                    table,
+                    review,
+                    alias,
+                }
+            }
+            Intent::Join(config) => {
+                if self.snapshot.datasets.len() != 2 {
+                    return Err(error(
+                        ErrorKind::Invalid,
+                        "Copy both inputs before joining them.",
+                    ));
+                }
+                if [
+                    &config.left_key,
+                    &config.right_key,
+                    &config.group,
+                    &config.measure,
+                ]
+                .iter()
+                .any(|v| v.is_empty() || v.len() > 4096)
+                {
+                    return Err(error(
+                        ErrorKind::Invalid,
+                        "Choose join and chart columns from the copied datasets.",
+                    ));
+                }
+                Work::Join(config)
+            }
+        };
+        self.bump_picker();
+        let kind = work.kind();
+        let (op, action) = if kind.is_some() {
+            (Op::Copy, Action::AnalyticsCopy)
+        } else {
+            (Op::Join, Action::AnalyticsJoin)
+        };
+        let mut workspace = self.native.take().ok_or_else(busy)?;
+        let signal = Arc::new(AtomicBool::new(false));
+        let cancel = signal.clone();
+        let journal = self.audit.clone();
+        #[cfg(test)]
+        let mut gate = self.receipt_gate.take();
+        let task = tokio::spawn(async move {
+            let mut journal = journal.lock().await;
+            if journal.begin_read(action, request).await.is_err() {
+                return Finished {
+                    native: Some(workspace),
+                    outcome: Err(error(
+                        ErrorKind::Unavailable,
+                        "The activity journal could not start the job.",
+                    )),
+                    logged: false,
+                };
+            }
+            #[cfg(test)]
+            if gate.as_ref().is_some_and(|g| g.before)
+                && let Some(gate) = gate.take()
+            {
+                let _ = gate.entered.send(());
+                let _ = gate.release.await;
+            }
+            let flag = cancel.clone();
+            let observed = tokio::task::spawn_blocking(move || {
+                let result = work.execute(&mut workspace, &flag);
+                (workspace, result)
+            })
+            .await;
+            let (engine, outcome, state) = match observed {
+                Ok((workspace, result)) => {
+                    let state = match &result {
+                        Ok(_) => OperationState::Completed,
+                        Err(e) if interrupted(e, cancel.load(Ordering::Acquire)) => {
+                            OperationState::Cancelled
+                        }
+                        Err(_) => OperationState::Failed,
+                    };
+                    (Some(workspace), result, state)
+                }
+                Err(_) => (None, Err(unavailable()), OperationState::OutcomeUnknown),
+            };
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.entered.send(());
+                let _ = gate.release.await;
+            }
+            let logged = journal.finish(state).await.is_ok();
+            Finished {
+                native: engine,
+                outcome,
+                logged,
+            }
+        });
+        self.snapshot.job = Some(AnalyticsJob {
+            id: request.to_string(),
+            operation: op,
+            state: JobState::Running,
+            kind,
+            message: None,
+        });
+        self.snapshot.output = None;
+        self.requests.insert(request, digest);
+        self.worker = Some(Worker { signal, task });
+        self.changed();
+        Ok(self.snapshot.clone())
+    }
+
+    pub(super) fn request_cancel(&mut self) {
+        let Some(worker) = &self.worker else { return };
+        let job = self.snapshot.job.as_mut().expect("running analytics job");
+        if !worker.signal.swap(true, Ordering::AcqRel) {
+            job.state = JobState::Cancelling;
+            self.changed();
+        }
+    }
+
+    pub(super) async fn settle(&mut self, wait: bool) {
+        let Some(worker) = self.worker.as_mut() else {
+            return;
+        };
+        if !wait && !worker.task.is_finished() {
+            return;
+        }
+        let result = (&mut worker.task).await;
+        let requested = worker.signal.load(Ordering::Acquire);
+        self.worker = None;
+        let job = self.snapshot.job.as_mut().expect("active analytics job");
+        let Finished {
+            native,
+            outcome,
+            logged,
+        } = result.unwrap_or_else(|_| Finished {
+            native: None,
+            outcome: Err(unavailable()),
+            logged: false,
+        });
+        self.native = native;
+        match outcome {
+            Ok(product) => {
+                match product {
+                    Product::Output(a) => self.snapshot.output = Some(a),
+                    Product::Dataset(d) => self.snapshot.datasets.push(d),
+                }
+                job.state = JobState::Completed;
+                if requested {
+                    job.message =
+                        Some("The operation completed before cancellation took effect.".into());
+                }
+            }
+            Err(e) if interrupted(&e, requested) => {
+                job.state = JobState::Cancelled;
+                job.message = Some(
+                    "Operation cancelled. Previously completed dataset copies are available."
+                        .into(),
+                );
+            }
+            Err(e) => {
+                job.state = JobState::Failed;
+                let message = if self.native.is_none() {
+                    self.snapshot.datasets.clear();
+                    self.snapshot.output = None;
+                    "The temporary workspace was lost. Close it, then open a new workspace and choose the source files again."
+                } else {
+                    match (e.kind, job.operation) {
+                        (ErrorKind::Limit, Op::Copy) => {
+                            "The copy exceeded an input, type or execution limit. Each input allows up to 100,000 rows and 16 MiB. The pending copy was discarded."
+                        }
+                        (ErrorKind::Limit, Op::Join) => {
+                            "The join exceeded a result, type or execution limit. Joined output allows up to 1,000 rows and 512 KiB. Both copies remain available."
+                        }
+                        (ErrorKind::Invalid, Op::Join) => {
+                            "Choose matching join key types and an exact numeric measure from the two dataset copies."
+                        }
+                        (ErrorKind::Replaced | ErrorKind::Missing | ErrorKind::Stale, Op::Copy) => {
+                            "The selected source changed before the copy finished. The pending copy was discarded. Choose the file again."
+                        }
+                        _ => &e.message,
+                    }
+                };
+                job.message = Some(match e.native_type {
+                    Some(native_type) => format!("{message} ({native_type})"),
+                    None => message.to_owned(),
+                });
+            }
+        }
+        if !logged {
+            job.message
+                .get_or_insert_with(String::new)
+                .push_str(" The local activity journal could not confirm this receipt.");
+        }
+        self.changed();
+    }
+}

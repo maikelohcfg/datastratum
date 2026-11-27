@@ -28,6 +28,7 @@ datastratum-sqlite = { path = "../../../crates/sqlite" }
 datastratum-sql-text = { path = "../../../crates/sql-text" }
 serde = { workspace = true, optional = true }
 serde_json.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
 tauri = { version = "=2.12.7", features = [] }
 tempfile = "3"
@@ -35,7 +36,6 @@ tokio = { version = "1", features = ["sync", "rt", "time", "process", "net", "io
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-rusqlite = { version = "0.41", features = ["bundled"] }
 tauri = { version = "=2.12.7", default-features = false, features = ["test"] }
 tokio = { version = "1", features = ["macros"] }
 

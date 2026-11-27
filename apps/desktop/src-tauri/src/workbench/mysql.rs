@@ -45,6 +45,7 @@ impl Workbench {
                 | State::Mysql(_)
                 | State::Sqlite(_)
                 | State::Duckdb(_)
+                | State::Analytics(_)
                 | State::Pending
         ) {
             let _ = client.close().await;
