@@ -27,6 +27,11 @@ impl Desktop {
             .manage(Workbench::new(None))
             .invoke_handler(tauri::generate_handler![
                 crate::workbench_context,
+                crate::workbench::duckdb_sources::duckdb_source_release,
+                crate::workbench::duckdb_sources::duckdb_source_open,
+                crate::workbench::duckdb_sources::duckdb_source_status,
+                crate::workbench::duckdb_sources::duckdb_source_preview,
+                crate::workbench::duckdb_sources::workbench_disconnect,
                 crate::workbench::sqlite_editors::sqlite_editor_close,
                 crate::workbench::sqlite_editors::sqlite_editor_cancel,
                 crate::workbench::sqlite_editors::sqlite_editor_format,

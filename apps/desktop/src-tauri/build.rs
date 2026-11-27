@@ -1,5 +1,10 @@
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if target_os == "linux" {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib/datastratum");
+    }
+    if target_os == "macos" {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
         let source = "src/native_entry/sheet.m";
         println!("cargo:rerun-if-changed={source}");
         cc::Build::new()
@@ -48,6 +53,12 @@ fn main() {
         "sqlite_editor_cancel",
         "sqlite_editor_close",
         "sqlite_catalog_validate",
+        "duckdb_source_select",
+        "duckdb_source_release",
+        "duckdb_source_open",
+        "duckdb_source_status",
+        "duckdb_source_preview",
+        "workbench_disconnect",
         "sqlite_file_pick",
         "sqlite_file_admit",
         "sqlite_file_forget",

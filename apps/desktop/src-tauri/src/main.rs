@@ -2,6 +2,8 @@
 
 mod activity;
 mod draft_commands;
+#[cfg(test)]
+mod duckdb_source_ipc_tests;
 mod editor_commands;
 mod export_commands;
 mod export_picker;
@@ -282,6 +284,12 @@ fn main() {
             workbench::sqlite_editors::sqlite_editor_cancel,
             workbench::sqlite_editors::sqlite_editor_close,
             workbench::sqlite_catalog::sqlite_catalog_validate,
+            workbench::duckdb_sources::duckdb_source_select,
+            workbench::duckdb_sources::duckdb_source_release,
+            workbench::duckdb_sources::duckdb_source_open,
+            workbench::duckdb_sources::duckdb_source_status,
+            workbench::duckdb_sources::duckdb_source_preview,
+            workbench::duckdb_sources::workbench_disconnect,
             workbench::sqlite_files::sqlite_file_pick,
             workbench::sqlite_files::sqlite_file_admit,
             workbench::sqlite_files::sqlite_file_forget,

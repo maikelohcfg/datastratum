@@ -3,12 +3,13 @@
 #include <sys/stat.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-bool ds_profile_certificate(void *owner, void *ctx, void (*finish)(void *, const char *)) {
+static bool ds_open_file(void *owner, NSString *title, NSString *message, void *ctx,
+                         void (*finish)(void *, const char *)) {
     NSWindow *parent = (__bridge NSWindow *)owner;
     if (!parent || parent.attachedSheet) return false;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.title = @"Choose CA certificate";
-    panel.message = @"Choose the PEM certificate authority for this MongoDB connection.";
+    panel.title = title;
+    panel.message = message;
     panel.prompt = @"Open";
     panel.canChooseFiles = YES;
     panel.canChooseDirectories = NO;
@@ -17,6 +18,17 @@ bool ds_profile_certificate(void *owner, void *ctx, void (*finish)(void *, const
         finish(ctx, response == NSModalResponseOK ? panel.URL.fileSystemRepresentation : NULL);
     }];
     return true;
+}
+
+bool ds_profile_certificate(void *owner, void *ctx, void (*finish)(void *, const char *)) {
+    return ds_open_file(owner, @"Choose CA certificate",
+                        @"Choose the PEM certificate authority for this MongoDB connection.", ctx, finish);
+}
+
+bool ds_duckdb_file(void *owner, bool parquet, void *ctx, void (*finish)(void *, const char *)) {
+    return ds_open_file(owner, parquet ? @"Choose Parquet file" : @"Choose DuckDB database",
+                        parquet ? @"Choose one file for the temporary workspace." : @"Choose an existing database to open read-only.",
+                        ctx, finish);
 }
 
 bool ds_export_save(void *owner, const char *name, const char *extension, void *ctx,

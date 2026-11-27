@@ -41,7 +41,11 @@ impl Workbench {
         let mut state = self.state.lock().await;
         if matches!(
             *state,
-            State::Connected(_) | State::Mysql(_) | State::Sqlite(_) | State::Pending
+            State::Connected(_)
+                | State::Mysql(_)
+                | State::Sqlite(_)
+                | State::Duckdb(_)
+                | State::Pending
         ) {
             let _ = client.close().await;
             return Err("Disconnect the active database session first.".into());
@@ -105,6 +109,7 @@ impl Workbench {
             let _ = session.close().await;
             return Err(stale);
         }
+        self.duck_choices.lock().await.reset();
         *state = State::Mysql(Box::new(session));
         Ok(WorkbenchContext::Connected {
             target: Box::new(target),

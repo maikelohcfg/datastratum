@@ -1,4 +1,4 @@
-use datastratum_core::{ExportFormat, SqliteFileIntent};
+use datastratum_core::{DuckdbSourceKind, ExportFormat, SqliteFileIntent};
 use std::path::PathBuf;
 use tokio::sync::oneshot;
 
@@ -9,6 +9,7 @@ const UNAVAILABLE: &str = "The system file dialog could not be opened.";
 enum Purpose {
     Export(String, ExportFormat),
     Certificate,
+    Duckdb(DuckdbSourceKind),
     Sqlite(SqliteFileIntent),
 }
 
@@ -49,6 +50,10 @@ pub async fn choose_sqlite(window: tauri::WebviewWindow, intent: SqliteFileInten
     choose_for(window, Purpose::Sqlite(intent)).await
 }
 
+pub async fn choose_duckdb(window: tauri::WebviewWindow, kind: DuckdbSourceKind) -> Choice {
+    choose_for(window, Purpose::Duckdb(kind)).await
+}
+
 pub async fn choose_ca(window: tauri::WebviewWindow) -> Choice {
     choose_for(window, Purpose::Certificate).await
 }
@@ -67,6 +72,12 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     use std::ffi::{CStr, CString, c_char, c_void};
     use std::os::unix::ffi::OsStrExt;
     unsafe extern "C" {
+        fn ds_duckdb_file(
+            owner: *mut c_void,
+            parquet: bool,
+            ctx: *mut c_void,
+            callback: unsafe extern "C" fn(*mut c_void, *const c_char),
+        ) -> bool;
         fn ds_sqlite_file(
             owner: *mut c_void,
             create: bool,
@@ -101,6 +112,9 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     };
     let ctx = Box::into_raw(Box::new(reply)).cast();
     let opened = match purpose {
+        Purpose::Duckdb(kind) => unsafe {
+            ds_duckdb_file(owner, kind == DuckdbSourceKind::Parquet, ctx, finish)
+        },
         Purpose::Sqlite(intent) => unsafe {
             ds_sqlite_file(owner, intent == SqliteFileIntent::Create, ctx, finish)
         },
@@ -127,6 +141,12 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         return;
     };
     let (title, action, accept) = match &purpose {
+        Purpose::Duckdb(DuckdbSourceKind::Database) => {
+            ("Choose DuckDB database", FileChooserAction::Open, "Open")
+        }
+        Purpose::Duckdb(DuckdbSourceKind::Parquet) => {
+            ("Choose Parquet file", FileChooserAction::Open, "Open")
+        }
         Purpose::Sqlite(SqliteFileIntent::Open) => {
             ("Choose SQLite database", FileChooserAction::Open, "Open")
         }
@@ -179,9 +199,20 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     };
     let opening = matches!(
         purpose,
-        Purpose::Certificate | Purpose::Sqlite(SqliteFileIntent::Open)
+        Purpose::Certificate | Purpose::Duckdb(_) | Purpose::Sqlite(SqliteFileIntent::Open)
     );
     let (name, ext, filter, title, flags) = match purpose {
+        Purpose::Duckdb(kind) => (
+            String::new(),
+            "",
+            "All files\0*.*\0\0".into(),
+            if kind == DuckdbSourceKind::Parquet {
+                "Choose Parquet file"
+            } else {
+                "Choose DuckDB database"
+            },
+            OFN_FILEMUSTEXIST,
+        ),
         Purpose::Sqlite(intent) => (
             if opening {
                 String::new()

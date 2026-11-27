@@ -4,6 +4,7 @@ mod builder_tests;
 pub(crate) mod catalog;
 #[cfg(test)]
 mod draft_tests;
+pub(crate) mod duckdb_sources;
 mod editors;
 #[cfg(test)]
 mod history_tests;
@@ -42,6 +43,7 @@ pub struct Workbench {
     launch: Option<(ConnectionMode, PathBuf)>,
     state: Mutex<State>,
     file_choices: Mutex<sqlite_files::Choices>,
+    duck_choices: Mutex<duckdb_sources::Choices>,
     handles: EditorHandles,
     tables: tables::TableHandles,
     draft_handoffs: builder::Handoffs,
@@ -52,6 +54,11 @@ enum State {
     Pending,
     Connected(Box<Connected>),
     Mysql(Box<mysql::MysqlSession>),
+    Duckdb(Box<duckdb_sources::LocalSource>),
+    DuckdbClosed(
+        Box<datastratum_core::DuckdbSourceReceipt>,
+        datastratum_core::DuckdbSourceError,
+    ),
     Sqlite(Box<sqlite_files::LocalSession>),
     SqliteClosed(
         Box<datastratum_core::SqliteFileReceipt>,
@@ -92,6 +99,7 @@ impl Workbench {
             launch: pending,
             keys: Default::default(),
             file_choices: Default::default(),
+            duck_choices: Default::default(),
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
             draft_handoffs: builder::Handoffs::default(),
@@ -101,6 +109,9 @@ impl Workbench {
 
     pub async fn context(&self, retry: bool) -> Result<WorkbenchContext, String> {
         let mut state = self.state.lock().await;
+        if let Some(context) = duckdb_sources::context(&mut state).await {
+            return Ok(context);
+        }
         if let Some(context) = sqlite_files::context(&mut state).await {
             return Ok(context);
         }
@@ -197,6 +208,9 @@ impl Workbench {
     pub async fn close(&self) {
         let mut state = self.state.lock().await;
         match std::mem::replace(&mut *state, State::Disconnected) {
+            State::Duckdb(c) => {
+                let _ = c.close().await;
+            }
             State::Sqlite(c) => {
                 let _ = c.close().await;
             }
@@ -208,6 +222,7 @@ impl Workbench {
             }
             _ => {}
         }
+        self.duck_choices.lock().await.reset();
         let _ = self.tables.close_all(None).await;
     }
 
@@ -224,7 +239,7 @@ impl Workbench {
             State::Connected(c) => {
                 profile.is_none_or(|id| c.target.connection_id == id.to_string())
             }
-            State::Pending | State::Sqlite(_) => profile.is_none(),
+            State::Pending | State::Sqlite(_) | State::Duckdb(_) => profile.is_none(),
             _ => false,
         }
     }
@@ -258,7 +273,11 @@ impl Workbench {
         let mut state = self.state.lock().await;
         if matches!(
             *state,
-            State::Pending | State::Connected(_) | State::Mysql(_) | State::Sqlite(_)
+            State::Pending
+                | State::Connected(_)
+                | State::Mysql(_)
+                | State::Sqlite(_)
+                | State::Duckdb(_)
         ) {
             return Err("Disconnect the active database session first.".into());
         }
@@ -282,6 +301,7 @@ impl Workbench {
         let context = WorkbenchContext::Connected {
             target: Box::new(connected.target.clone()),
         };
+        self.duck_choices.lock().await.reset();
         *state = State::Connected(Box::new(connected));
         Ok(context)
     }

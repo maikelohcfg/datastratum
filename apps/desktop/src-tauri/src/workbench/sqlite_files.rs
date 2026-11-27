@@ -76,7 +76,7 @@ pub(super) fn from_driver(cause: driver::Error) -> SqliteFileError {
 
 // Ordinary picker names are displayed verbatim. Quoted OS strings preserve
 // otherwise unrepresentable bytes or code units and escape literal quotes.
-fn display_name(name: &OsStr) -> String {
+pub(super) fn display_name(name: &OsStr) -> String {
     match name.to_str() {
         Some(text) if !text.starts_with('"') && !text.chars().any(char::is_control) => {
             text.to_owned()
@@ -218,7 +218,11 @@ impl Workbench {
         }
         if matches!(
             *state,
-            State::Sqlite(_) | State::Pending | State::Connected(_) | State::Mysql(_)
+            State::Sqlite(_)
+                | State::Duckdb(_)
+                | State::Pending
+                | State::Connected(_)
+                | State::Mysql(_)
         ) {
             return Err(busy());
         }
@@ -269,6 +273,7 @@ impl Workbench {
             size_bytes: file.size_at_open().to_string(),
             created,
         });
+        self.duck_choices.lock().await.reset();
         *state = State::Sqlite(Box::new(LocalSession {
             receipt: receipt.clone(),
             file: Arc::new(Mutex::new(file)),
