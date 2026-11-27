@@ -49,11 +49,12 @@ function Pager({ area, count, page, previous, next, change, busy }: {
   area:"objects" | "columns"; count:number; page:number; previous:boolean; next:boolean; change:(forward:boolean)=>void; busy:boolean;
 }) {
   const id = area === "objects" ? "object" : "column";
-  const text = (area === "columns" ? "visible column" : "object") + (count === 1 ? "" : "s");
-  return <footer className="mc-paging"><span id={id + "-count"}>{count} {text} · Page {page}</span><div>
-    <button className="mc-page prev" id={id + "-prev"} aria-label={"Previous " + area} disabled={busy || !previous} onClick={() => change(false)}><Icon name="chevron"/></button>
-    <button className="mc-page" id={id + "-next"} aria-label={"Next " + area} disabled={busy || !next} onClick={() => change(true)}><Icon name="chevron"/></button>
-  </div></footer>;
+  const countId = id + "-count";
+  const label = count + " " + (area === "columns" ? "visible column" : "object") + (count === 1 ? "" : "s") + " · Page " + page;
+  return <div className="mc-paging" role="group" aria-label={label}><span id={countId}>{label}</span><div>
+    <button className="mc-page prev" id={id + "-prev"} aria-label={"Previous " + area} aria-describedby={countId} disabled={busy || !previous} onClick={() => change(false)}><Icon name="chevron"/></button>
+    <button className="mc-page" id={id + "-next"} aria-label={"Next " + area} aria-describedby={countId} disabled={busy || !next} onClick={() => change(true)}><Icon name="chevron"/></button>
+  </div></div>;
 }
 function PrimaryKey({ position, compact }: { position:number; compact?:boolean }) {
   const label = "PRIMARY KEY · position " + position;

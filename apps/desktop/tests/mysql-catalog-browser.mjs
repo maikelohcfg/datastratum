@@ -87,6 +87,7 @@ async function exercise(browser, origin, watch, family) {
     await openMysqlCatalogSession(page,origin,family);
     const button=name=>page.getByRole("button",{name,exact:true}), tab=name=>page.getByRole("tab",{name,exact:true});
     const heading=name=>page.getByRole("heading",{name,exact:true});
+    const pagerButton=(group,name)=>page.getByRole("group",{name:group,exact:true}).getByRole("button",{name,exact:true});
     const text=(id,value)=>page.waitForFunction(([id,value])=>document.getElementById(id)?.textContent===value,[id,value]);
     const focus=id=>page.waitForFunction(id=>document.activeElement.id===id,id);
     const set=value=>page.evaluate(value=>Object.assign(window.mysqlCatalog,value),value);
@@ -141,10 +142,10 @@ async function exercise(browser, origin, watch, family) {
     assert.deepEqual([await list.evaluate(el=>el.scrollTop),await detail.evaluate(el=>el.scrollTop)],scroll);
     await tab("Database catalog").press("ArrowLeft"); await tab("Connection").press("ArrowRight"); await table("sim_account_01").waitFor();
     assert.equal((await calls()).length,beforeTabs);
-    await button("Next columns").click();await text("column-count","3 visible columns · Page 2");assert.equal(await page.locator("tbody .mc-order").first().textContent(),"51");
-    assert.ok(await button("Next columns").isDisabled());await button("Previous columns").click();await text("column-count","50 visible columns · Page 1");
-    await button("Next objects").click();await text("object-count","2 objects · Page 2");await text("detail-title","Select an object");
-    assert.ok(await button("Next objects").isDisabled());await button("Inspect view sim_visible_totals").click();await table("sim_visible_totals").waitFor();
+    await pagerButton("50 visible columns · Page 1","Next columns").click();await text("column-count","3 visible columns · Page 2");assert.equal(await page.locator("tbody .mc-order").first().textContent(),"51");
+    assert.ok(await pagerButton("3 visible columns · Page 2","Next columns").isDisabled());await button("Previous columns").click();await text("column-count","50 visible columns · Page 1");
+    await pagerButton("25 objects · Page 1","Next objects").click();await text("object-count","2 objects · Page 2");await text("detail-title","Select an object");
+    assert.ok(await pagerButton("2 objects · Page 2","Next objects").isDisabled());await button("Inspect view sim_visible_totals").click();await table("sim_visible_totals").waitFor();
     assert.deepEqual(await page.locator("#object-facts dd").allTextContents(),["VIEW","Not reported"]);
     await button("Previous objects").click();await text("object-count","25 objects · Page 1");assert.equal(await page.locator("tbody").count(),0);
     const held=()=>page.waitForFunction(()=>!!window.mysqlCatalog.release);
