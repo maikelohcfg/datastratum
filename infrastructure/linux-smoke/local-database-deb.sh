@@ -2,7 +2,7 @@
 set -euo pipefail
 engine=${1:?expected local database engine}
 workspace=${2:?expected workspace}
-case "$engine/$workspace" in sqlite/sql|sqlite/table|duckdb/source|duckdb/sql) ;; *) exit 2 ;; esac
+case "$engine/$workspace" in sqlite/sql|sqlite/table|duckdb/source|duckdb/sql|duckdb/analytics) ;; *) exit 2 ;; esac
 shift 2
 if [[ $# == 0 ]]; then
     [[ $(id -u) == 0 && $(dpkg-deb --field /proof/app.deb Architecture) == amd64 ]]

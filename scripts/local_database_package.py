@@ -39,9 +39,10 @@ def linux(package, screenshot, workspace, engine):
                         "duckdb-fixtures/" + filename,
                     )
                 )
-        if engine == "duckdb" and workspace == "sql":
-            for name in ("duckdb-source-ui.py", "sqlite-sql-ui.py"):
-                mounts.append((SMOKE / name, name))
+        if engine == "duckdb" and workspace in ("sql", "analytics"):
+            mounts.append((SMOKE / "duckdb-source-ui.py", "duckdb-source-ui.py"))
+            if workspace == "sql":
+                mounts.append((SMOKE / "sqlite-sql-ui.py", "sqlite-sql-ui.py"))
         mounts.extend(
             (SMOKE / name, name)
             for name in (
