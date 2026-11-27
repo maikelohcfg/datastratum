@@ -10,6 +10,24 @@ export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
 export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
+export type SqliteCatalogDirection = "first" | "previous" | "next";
+
+export type SqliteObjectKind = "table" | "view" | "virtual";
+
+export type SqliteColumnKind = "ordinary" | "hidden" | "generated_virtual" | "generated_stored";
+
+export type SqliteCatalogObject = { objectId: string, name: string, kind: SqliteObjectKind, strict: boolean, withoutRowid: boolean, columnCount: number, };
+
+export type SqliteCatalogColumn = { cid: number, name: string, declaredType: string, notNull: boolean, pkPosition: number, kind: SqliteColumnKind, };
+
+export type SqliteCatalogObjects = { sessionId: string, pageId: string, schemaVersion: number, offset: number, hasPrevious: boolean, hasNext: boolean, objects: Array<SqliteCatalogObject>, };
+
+export type SqliteCatalogColumns = { sessionId: string, pageId: string, objectId: string, columnsPageId: string, schemaVersion: number, offset: number, hasPrevious: boolean, hasNext: boolean, columns: Array<SqliteCatalogColumn>, };
+
+export type SqliteCatalogErrorKind = "closed" | "changed" | "stale" | "limit" | "busy" | "unavailable";
+
+export type SqliteCatalogError = { kind: SqliteCatalogErrorKind, message: string, code: number | null, symbol: string | null, };
+
 export type SqliteFileIntent = "open" | "create";
 
 export type SqliteFileAccess = "read_only" | "read_write";

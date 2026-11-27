@@ -64,6 +64,11 @@ use datastratum_core::{
     MysqlTableOutcome, MysqlTableReceipt, MysqlTableResolution, MysqlTableSnapshot,
 };
 use datastratum_core::{
+    SqliteCatalogColumn, SqliteCatalogColumns, SqliteCatalogDirection, SqliteCatalogError,
+    SqliteCatalogErrorKind, SqliteCatalogObject, SqliteCatalogObjects, SqliteColumnKind,
+    SqliteObjectKind,
+};
+use datastratum_core::{
     SqliteFileAccess, SqliteFileChoice, SqliteFileError, SqliteFileErrorKind, SqliteFileIntent,
     SqliteFileReceipt,
 };
@@ -75,6 +80,15 @@ fn main() -> io::Result<()> {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/contracts/src/index.ts");
     let config = Config::new();
     let types = [
+        SqliteCatalogDirection::decl(&config),
+        SqliteObjectKind::decl(&config),
+        SqliteColumnKind::decl(&config),
+        SqliteCatalogObject::decl(&config),
+        SqliteCatalogColumn::decl(&config),
+        SqliteCatalogObjects::decl(&config),
+        SqliteCatalogColumns::decl(&config),
+        SqliteCatalogErrorKind::decl(&config),
+        SqliteCatalogError::decl(&config),
         SqliteFileIntent::decl(&config),
         SqliteFileAccess::decl(&config),
         SqliteFileChoice::decl(&config),

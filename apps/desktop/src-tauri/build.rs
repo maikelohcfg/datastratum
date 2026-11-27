@@ -28,6 +28,8 @@ fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "shell_ready",
         "workbench_context",
+        "sqlite_catalog_objects",
+        "sqlite_catalog_columns",
         "sqlite_file_pick",
         "sqlite_file_admit",
         "sqlite_file_forget",

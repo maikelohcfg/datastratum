@@ -1,4 +1,5 @@
 //! Native, session-scoped SQLite files. The caller obtains paths from a system picker.
+pub mod catalog;
 mod location;
 mod platform;
 
@@ -205,6 +206,7 @@ impl Session {
     ) -> Result<Self, Error> {
         platform::verify_database(&db, &loc.target, id)?;
         loc.verify(Intent::Open)?;
+        catalog::configure(&db)?;
         // Force SQLite to parse the schema. sqlite3_open_v2 alone admits text files.
         db.prepare("SELECT 1 FROM main.sqlite_schema LIMIT 1")?
             .exists([])?;

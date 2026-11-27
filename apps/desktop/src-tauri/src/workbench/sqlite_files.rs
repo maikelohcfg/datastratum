@@ -39,7 +39,7 @@ fn unavailable() -> SqliteFileError {
         "The native SQLite worker could not complete this request.",
     )
 }
-fn from_driver(cause: driver::Error) -> SqliteFileError {
+pub(super) fn from_driver(cause: driver::Error) -> SqliteFileError {
     use driver::Failure;
     let kind = match cause.kind {
         Failure::Changed => Kind::Replaced,
@@ -94,8 +94,9 @@ struct PickedFile {
 pub(super) struct Choices(VecDeque<PickedFile>);
 
 pub(super) struct LocalSession {
-    receipt: Box<SqliteFileReceipt>,
-    file: Arc<Mutex<driver::Session>>,
+    pub(super) receipt: Box<SqliteFileReceipt>,
+    pub(super) file: Arc<Mutex<driver::Session>>,
+    pub(super) catalog: Option<super::sqlite_catalog::Listed>,
 }
 
 impl LocalSession {
@@ -263,6 +264,7 @@ impl Workbench {
         *state = State::Sqlite(Box::new(LocalSession {
             receipt: receipt.clone(),
             file: Arc::new(Mutex::new(file)),
+            catalog: None,
         }));
         Ok(WorkbenchContext::Sqlite { receipt })
     }

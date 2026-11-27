@@ -12,14 +12,14 @@ use tauri::{
 };
 use uuid::Uuid;
 
-struct Desktop {
+pub(super) struct Desktop {
     private: tempfile::TempDir,
-    app: App<MockRuntime>,
-    main: WebviewWindow<MockRuntime>,
+    pub(super) app: App<MockRuntime>,
+    pub(super) main: WebviewWindow<MockRuntime>,
 }
 
 impl Desktop {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let private = tempfile::tempdir().unwrap();
         let app = mock_builder()
             .manage(Profiles::new(private.path().to_owned()))
@@ -32,6 +32,8 @@ impl Desktop {
                 sqlite_files::sqlite_file_forget,
                 sqlite_files::sqlite_file_admit,
                 sqlite_files::sqlite_file_disconnect,
+                crate::workbench::sqlite_catalog::sqlite_catalog_objects,
+                crate::workbench::sqlite_catalog::sqlite_catalog_columns,
             ])
             .build(desktop_context())
             .unwrap();
@@ -40,7 +42,7 @@ impl Desktop {
             .unwrap();
         Self { private, app, main }
     }
-    fn capture(&self, path: &Path, intent: Intent) -> String {
+    pub(super) fn capture(&self, path: &Path, intent: Intent) -> String {
         tauri::async_runtime::block_on(self.app.state::<Workbench>().capture_sqlite_file(
             path.to_owned(),
             self.private.path().to_owned(),
@@ -49,10 +51,10 @@ impl Desktop {
         .unwrap()
         .selection_id
     }
-    fn context(&self) -> Value {
+    pub(super) fn context(&self) -> Value {
         invoke(&self.main, "workbench_context", json!({})).unwrap()
     }
-    fn close(&self, session: &Value) -> Result<Value, Value> {
+    pub(super) fn close(&self, session: &Value) -> Result<Value, Value> {
         invoke(
             &self.main,
             "sqlite_file_disconnect",
@@ -60,7 +62,7 @@ impl Desktop {
         )
     }
 }
-fn request(selection: &str, access: &str) -> Value {
+pub(super) fn request(selection: &str, access: &str) -> Value {
     json!({"selectionId":selection,"requestId":Uuid::new_v4().to_string(),"access":access})
 }
 

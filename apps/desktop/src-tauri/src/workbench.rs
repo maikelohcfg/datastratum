@@ -10,6 +10,7 @@ mod history_tests;
 mod mysql;
 pub(crate) mod mysql_editors;
 pub(crate) mod mysql_tables;
+pub(crate) mod sqlite_catalog;
 pub(crate) mod sqlite_files;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;

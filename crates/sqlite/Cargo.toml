@@ -7,7 +7,7 @@ license.workspace = true
 description = "Native, file-bound SQLite desktop sessions"
 
 [dependencies]
-rusqlite = { version = "=0.41.1", features = ["bundled", "serialize"] }
+rusqlite = { version = "=0.41.1", features = ["bundled", "serialize", "hooks", "limits"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
