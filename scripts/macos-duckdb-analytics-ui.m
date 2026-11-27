@@ -5,7 +5,12 @@
 
 static void analyticsAction(NSArray *action, NSString *root, NSString *binary) {
     NSString *op = action[0], *name = action.count > 1 ? action[1] : nil;
-    if ([op isEqualToString:@"press"]) press(mongoControl(name));
+    if ([op isEqualToString:@"press"]) {
+        // WebKit exposes buttons with aria-pressed as checkboxes in the AX tree.
+        if ([@[@"Chart", @"Chart data", @"Joined rows", @"SQL"] containsObject:name])
+            press(waitName(name, @"AXCheckBox", NO));
+        else press(mongoControl(name));
+    }
     else if ([op isEqualToString:@"enabled"]) mongoControl(name);
     else if ([op isEqualToString:@"disabled"]) {
         if ([name isEqualToString:@"Run join"]) mongoControl(@"Choose Parquet file");

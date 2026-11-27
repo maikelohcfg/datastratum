@@ -4,7 +4,7 @@ function analyticsHost() {
   window.isTauri=true;
   const fixture=window.analysisFixture={calls:[],cancellable:false,completionWins:false,lose:null,nextError:"",cancelPicker:false,statusOffline:false,holdStatus:false,release:null};
   const uid=()=>crypto.randomUUID(), clone=structuredClone;
-  let workspace=null,picked=null,review=null,finish=null;
+  let workspace=null,picked=null,review=null,finish=null,openRequest=null;
   const definitions=[],column=(name,nativeType)=>({name,nativeType}),val=(kind,value)=>({kind,value});
   const pg=[column("id","INTEGER"),column("exact_integer","BIGINT"),column("amount","DECIMAL(30,8)"),column("notes","VARCHAR")];
   const db=[column("id","INTEGER"),column("region","VARCHAR")];
@@ -24,6 +24,9 @@ function analyticsHost() {
     if(!fixture.cancellable)finish();
   }
   fixture.settle=()=>finish?.();
+  const newWorkspace = definition => ({workspaceId:uid(),duckdbVersion:"1.4.2",revision:0,datasets:[],definition,job:null,output:null});
+  fixture.openElsewhere = () => {workspace=newWorkspace(null);openRequest=uid();};
+  fixture.closeElsewhere = () => {workspace=null;openRequest=null;};
   window.__TAURI_INTERNALS__={async invoke(cmd,args={}) {
     fixture.calls.push({cmd,args:clone(args)});
     if(cmd==="shell_ready")return;
@@ -31,8 +34,9 @@ function analyticsHost() {
     if(cmd==="workbench_context")return workspace?{state:"analytics",workspaceId:workspace.workspaceId}:{state:"disconnected"};
     if(cmd==="analytics_definitions")return clone(definitions);
     if(cmd==="analytics_open"){
-      if(workspace)throw Error("Already open");
-      workspace={workspaceId:uid(),duckdbVersion:"1.4.2",revision:0,datasets:[],definition:definitions.find(d=>d.id===args.definitionId)??null,job:null,output:null};
+      if(workspace && (openRequest!==args.requestId || (workspace.definition?.id??null)!==args.definitionId))throw Error("Another workspace is open.");
+      if(!workspace){workspace=newWorkspace(definitions.find(d=>d.id===args.definitionId)??null);openRequest=args.requestId;}
+      if(fixture.lose===cmd){fixture.lose=null;throw Error("Reply lost");}
       return clone(workspace);
     }
     if(!workspace || args.workspaceId!==workspace.workspaceId)throw {kind:"stale",message:"Workspace closed."};
@@ -105,7 +109,13 @@ export async function verifyAnalytics(browser,origin,watch) {
   const close=async()=>{await button("Close workspace").click();await button("Close workspace",dlg("Close analytics workspace?")).click();await button("New analytics workspace").waitFor();};
   try{
     await page.addInitScript(analyticsHost);await page.goto(origin);
-    await button("Local analytics").click();await button("New analytics workspace").click();await button("Choose Parquet file").waitFor();
+    await button("Local analytics").click();await button("New analytics workspace").waitFor();
+    await page.evaluate(()=>window.analysisFixture.openElsewhere());
+    await button("New analytics workspace").click();await page.getByText("Another workspace is open.",{exact:true}).waitFor();
+    assert.equal((await calls("analytics_status")).length,0);
+    await page.evaluate(()=>window.analysisFixture.closeElsewhere());
+    await set({lose:"analytics_open"});await button("New analytics workspace").click();await button("Choose Parquet file").waitFor();
+    const attempts=await calls("analytics_open");assert.equal(attempts.at(-1).requestId,attempts.at(-2).requestId);
     assert.equal((await calls("analytics_select")).length,0);
     await set({cancelPicker:true});await button("Choose Parquet file").click();await page.getByText("File selection cancelled.").waitFor();
     await begin("database");assert(await button("Copy dataset",review).isDisabled());

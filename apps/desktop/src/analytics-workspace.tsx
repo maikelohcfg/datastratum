@@ -59,11 +59,13 @@ export default function AnalyticsWorkbench({workspaceId,opened,closed,exit}:Prop
       openAttempt.current={id:request,definitionId};
       let s:AnalyticsSnapshot;
       try {s=await analytics.open(request,definitionId);}
-      catch(e) {
-        // A lost response can follow a successful admission. Adopt only the workspace that the host confirms.
-        const native=await analytics.context();
-        if(native.state!=="analytics")throw e;
-        s=await analytics.status(native.workspaceId);
+      catch(error) {
+        if (error && typeof error === "object" && "kind" in error) throw error;
+        const current = await analytics.context();
+        if (current.state !== "analytics") throw error;
+        // Replay the same admission so the host verifies both the request and the definition.
+        s = await analytics.open(request, definitionId);
+        if (s.workspaceId !== current.workspaceId) throw Error("The open analytics workspace changed.");
       }
       if(!s.workspaceId || !live.current)return;
       openAttempt.current=null;opened(s.workspaceId);if(isCompact())setSide(false);
