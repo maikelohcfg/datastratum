@@ -1,0 +1,322 @@
+use crate::{Error, Kind, Result, SourceKind};
+use std::{
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+};
+
+#[cfg(unix)]
+mod platform {
+    use super::*;
+    use std::os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawFd,
+    };
+    pub type Id = (u64, u128);
+    fn info(m: fs::Metadata) -> (Id, u64) {
+        ((m.dev(), u128::from(m.ino())), m.nlink())
+    }
+    pub fn identity(file: &File) -> io::Result<(Id, u64)> {
+        file.metadata().map(info)
+    }
+    pub fn entry(path: &Path) -> io::Result<(Id, u64)> {
+        fs::metadata(path).map(info)
+    }
+    pub fn pin(path: &Path) -> io::Result<File> {
+        // A concurrently substituted FIFO cannot block admission.
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)
+    }
+    pub struct EnginePath {
+        pub path: PathBuf,
+        _aliases: Option<tempfile::TempDir>,
+    }
+    impl EnginePath {
+        pub fn new(pin: &File, original: &Path, kind: SourceKind) -> Result<Self> {
+            // Resolve via the held descriptor even if the directory entry is replaced mid-query.
+            let dir = if cfg!(target_os = "linux") {
+                "/proc/self/fd"
+            } else {
+                "/dev/fd"
+            };
+            let descriptor = Path::new(dir).join(pin.as_raw_fd().to_string());
+            if kind == SourceKind::Parquet {
+                return Ok(Self {
+                    path: descriptor,
+                    _aliases: None,
+                });
+            }
+            // Preserve the selected database's catalog name. Only this private alias is created.
+            let aliases = tempfile::Builder::new()
+                .prefix("datastratum-duckdb-")
+                .tempdir()?;
+            let path = aliases
+                .path()
+                .join(original.file_name().ok_or(Kind::Invalid)?);
+            std::os::unix::fs::symlink(descriptor, &path)?;
+            Ok(Self {
+                path,
+                _aliases: Some(aliases),
+            })
+        }
+    }
+}
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    pub type Id = (u64, u128);
+    pub fn identity(file: &File) -> io::Result<(Id, u64)> {
+        // Resolve identity on the held handle, including ReFS's 128-bit file ID.
+        let handle = file.as_raw_handle();
+        let mut legacy = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        if unsafe { GetFileInformationByHandle(handle, legacy.as_mut_ptr()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let legacy = unsafe { legacy.assume_init() };
+        let mut extended = std::mem::MaybeUninit::<FILE_ID_INFO>::uninit();
+        let id = if unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileIdInfo,
+                extended.as_mut_ptr().cast(),
+                std::mem::size_of_val(&extended) as u32,
+            )
+        } != 0
+        {
+            let ext = unsafe { extended.assume_init() };
+            (
+                ext.VolumeSerialNumber,
+                u128::from_le_bytes(ext.FileId.Identifier),
+            )
+        } else {
+            (
+                u64::from(legacy.dwVolumeSerialNumber),
+                u128::from(
+                    (u64::from(legacy.nFileIndexHigh) << 32) | u64::from(legacy.nFileIndexLow),
+                ),
+            )
+        };
+        if id.1 == 0 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok((id, u64::from(legacy.nNumberOfLinks)))
+    }
+    fn attributes(path: &Path, share: u32) -> io::Result<File> {
+        fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(share)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+    }
+    pub fn entry(path: &Path) -> io::Result<(Id, u64)> {
+        identity(&attributes(
+            path,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        )?)
+    }
+    pub fn pin(path: &Path) -> io::Result<File> {
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(path)
+    }
+    pub struct EnginePath {
+        pub path: PathBuf,
+        _directories: Vec<File>,
+    }
+    impl EnginePath {
+        pub fn new(_pin: &File, original: &Path, _kind: SourceKind) -> Result<Self> {
+            // Hold every resolved directory without delete sharing. The source file pin has the same policy.
+            let directories = original
+                .ancestors()
+                .skip(1)
+                .map(|p| attributes(p, FILE_SHARE_READ | FILE_SHARE_WRITE))
+                .collect::<io::Result<_>>()?;
+            Ok(Self {
+                path: original.into(),
+                _directories: directories,
+            })
+        }
+    }
+}
+fn old_wal(path: &Path) -> Result<bool> {
+    let mut sidecar = path.as_os_str().to_os_string();
+    sidecar.push(".wal");
+    match fs::symlink_metadata(sidecar) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(crate) use platform::EnginePath;
+
+fn canonical_or_absent(path: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(resolved) => Ok(resolved),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            Ok(canonical_or_absent(parent)?.join(name))
+        }
+        Err(e) => Err(e),
+    }
+}
+fn protect(root: &Path, source: &Path) -> Result<()> {
+    let protected = canonical_or_absent(root)?;
+    if source.starts_with(&protected) {
+        return Err(Kind::Protected.into());
+    }
+    let entries = match fs::read_dir(&protected) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let root_id = platform::entry(&protected)?.0;
+    if source
+        .ancestors()
+        .skip(1)
+        .map(platform::entry)
+        .collect::<io::Result<Vec<_>>>()?
+        .iter()
+        .any(|e| e.0 == root_id)
+    {
+        return Err(Kind::Protected.into());
+    }
+    // Private state can point outside its directory. Respect those targets and their journal files.
+    for (n, item) in entries.enumerate() {
+        if n >= 4096 {
+            return Err(Kind::Limit.into());
+        }
+        let item = item?;
+        if !item.file_type()?.is_symlink() {
+            continue;
+        }
+        let target = match fs::canonicalize(item.path()) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if source.starts_with(&target)
+            || ["-shm", "-wal", "-journal", ".wal"].iter().any(|suffix| {
+                let mut sidecar = target.as_os_str().to_owned();
+                sidecar.push(suffix);
+                Path::new(&sidecar) == source
+            })
+        {
+            return Err(Kind::Protected.into());
+        }
+    }
+    Ok(())
+}
+pub(crate) struct Pinned {
+    pub path: PathBuf,
+    resolved: PathBuf,
+    state: PathBuf,
+    pin: File,
+    identity: platform::Id,
+    initial_size: u64,
+    initial_modified: std::time::SystemTime,
+}
+impl Pinned {
+    pub fn capture(path: &Path, state: &Path) -> Result<Self> {
+        if !path.is_absolute() || !state.is_absolute() || path.to_str().is_none() {
+            return Err(Kind::Invalid.into());
+        }
+        #[cfg(windows)]
+        if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)|std::path::Prefix::VerbatimDisk(_)))
+            || path
+                .components()
+                .skip(1)
+                .any(|p| p.as_os_str().to_string_lossy().contains(':'))
+        {
+            return Err(Kind::Protected.into());
+        }
+        let resolved = fs::canonicalize(path)?;
+        let st = fs::metadata(&resolved)?;
+        if !st.is_file() {
+            return Err(Kind::Invalid.into());
+        }
+        protect(state, &resolved)?;
+        let file = platform::pin(&resolved)?;
+        let (id, links) = platform::identity(&file)?;
+        if links != 1 || !file.metadata()?.is_file() {
+            return Err(Kind::Protected.into());
+        }
+        let captured = Self {
+            path: path.into(),
+            resolved,
+            state: state.into(),
+            initial_size: file.metadata()?.len(),
+            initial_modified: file.metadata()?.modified()?,
+            pin: file,
+            identity: id,
+        };
+        captured.verify()?;
+        Ok(captured)
+    }
+    pub fn verify(&self) -> Result<()> {
+        if fs::canonicalize(&self.path)? != self.resolved
+            || platform::entry(&self.resolved)? != (self.identity, 1)
+        {
+            return Err(Kind::Changed.into());
+        }
+        protect(&self.state, &self.resolved)
+    }
+    pub fn ready(&self, kind: SourceKind) -> Result<()> {
+        self.verify()?;
+        if kind == SourceKind::Parquet {
+            let actual = self.pin.metadata()?;
+            if actual.len() != self.initial_size || actual.modified()? != self.initial_modified {
+                return Err(Kind::Changed.into());
+            }
+        }
+        if kind == SourceKind::Database && old_wal(&self.resolved)? {
+            return Err(Kind::Locked.into());
+        }
+        Ok(())
+    }
+    pub fn engine_path(&self, kind: SourceKind) -> Result<EnginePath> {
+        self.ready(kind)?;
+        EnginePath::new(&self.pin, &self.resolved, kind)
+    }
+    pub fn check_parquet(&self) -> Result<()> {
+        let len = self.pin.metadata()?.len();
+        if len < 12 {
+            return Err(Kind::Invalid.into());
+        }
+        let mut first = [0u8; 4];
+        let mut tail = [0u8; 8];
+        read_at(&self.pin, &mut first, 0)?;
+        read_at(&self.pin, &mut tail, len - 8)?;
+        if &first != b"PAR1" || &tail[4..] != b"PAR1" {
+            return Err(Kind::Invalid.into());
+        }
+        let footer = u32::from_le_bytes(tail[..4].try_into().unwrap()) as u64;
+        if footer == 0 || footer > len - 12 {
+            return Err(Kind::Invalid.into());
+        }
+        if footer > 8 * 1024 * 1024 {
+            return Err(Kind::Limit.into());
+        }
+        Ok(())
+    }
+}
+fn read_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> Result<()> {
+    while !buf.is_empty() {
+        #[cfg(unix)]
+        let read = std::os::unix::fs::FileExt::read_at(file, buf, offset)?;
+        #[cfg(windows)]
+        let read = std::os::windows::fs::FileExt::seek_read(file, buf, offset)?;
+        if read == 0 {
+            return Err(Error::from(Kind::Invalid));
+        }
+        offset += read as u64;
+        buf = &mut buf[read..];
+    }
+    Ok(())
+}
