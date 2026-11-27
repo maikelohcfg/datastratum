@@ -36,6 +36,8 @@ export type SnapshotJob = { requestId: string, sessionId: string, phase: Snapsho
 
 export type SnapshotReceiptPage = { offset: number, items: Array<SnapshotReceipt>, nextOffset: number | null, };
 
+export type SnapshotSchemasPage = { sessionId: string, after: string | null, names: Array<string>, nextAfter: string | null, };
+
 export type SnapshotTableSummary = { name: string, columnCount: number, keyCount: number, indexCount: number, };
 
 export type SnapshotTablesPage = { snapshotId: string, offset: number, items: Array<SnapshotTableSummary>, nextOffset: number | null, };

@@ -65,7 +65,7 @@ def set_up(db):
         ddl
         + f"""
       ALTER ROLE ds_shell_reader LOGIN PASSWORD '{password}';
-      ALTER ROLE ds_shell_reader SET search_path = dispatch;
+      ALTER ROLE ds_shell_reader SET search_path = public;
       ALTER ROLE ds_shell_reader SET default_transaction_read_only = on;
       INSERT INTO dispatch.orders(id) VALUES ({MARKER});
     """,
@@ -96,6 +96,7 @@ def steps():
         return "SHA-256 " + EXPECTED[kind][:12] + "…"
 
     return [
+        ["press", "Browse schemas"],
         ["press", "dispatch"],
         *capture(True),
         ["contains", hash_button("baseline")],

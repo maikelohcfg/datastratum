@@ -83,8 +83,8 @@ use datastratum_core::{
 use datastratum_core::{
     SnapshotColumn, SnapshotCoverage, SnapshotDefinitionsPage, SnapshotErrorInfo,
     SnapshotErrorKind, SnapshotIndex, SnapshotJob, SnapshotKey, SnapshotKeyKind, SnapshotPhase,
-    SnapshotReceipt, SnapshotReceiptPage, SnapshotSection, SnapshotTableSummary,
-    SnapshotTablesPage,
+    SnapshotReceipt, SnapshotReceiptPage, SnapshotSchemasPage, SnapshotSection,
+    SnapshotTableSummary, SnapshotTablesPage,
 };
 use datastratum_core::{
     SqliteCatalogColumn, SqliteCatalogColumns, SqliteCatalogDirection, SqliteCatalogError,
@@ -122,6 +122,7 @@ fn main() -> io::Result<()> {
         SnapshotPhase::decl(&config),
         SnapshotJob::decl(&config),
         SnapshotReceiptPage::decl(&config),
+        SnapshotSchemasPage::decl(&config),
         SnapshotTableSummary::decl(&config),
         SnapshotTablesPage::decl(&config),
         SnapshotSection::decl(&config),

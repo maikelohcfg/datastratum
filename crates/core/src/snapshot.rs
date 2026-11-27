@@ -166,3 +166,13 @@ pub struct SnapshotDefinitionsPage {
     pub indexes: Vec<SnapshotIndex>,
     pub next_offset: Option<u32>,
 }
+
+/// Keyset page of schema names available for capture on the active PostgreSQL session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotSchemasPage {
+    pub session_id: String,
+    pub after: Option<String>,
+    pub names: Vec<String>,
+    pub next_after: Option<String>,
+}
