@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+import ctypes
 import os
 from pathlib import Path
 import sys
@@ -108,6 +109,28 @@ class Profile(saved.Profile):
             self.label(expected, card)
         return card
 
+    def capture_identity(self, card):
+        receipt = self.label("Test passed · " + self.family)
+        value = self.label(self.database, card)
+        pointer = self.label("@@version_comment", card).get_extents(ui.Atspi.CoordType.SCREEN)
+        lib, handle = self.keyboard.lib, self.keyboard.handle
+        lib.xdo_move_mouse.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        lib.xdo_click_window.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int]
+        # A real wheel scroll waits for WebKit's compositor to paint the last observation above the fixed receipt.
+        check(lib.xdo_move_mouse(handle, pointer.x + 30, pointer.y - 35, 0) == 0, "Could not reach the identity card")
+        for _ in range(5):
+            check(lib.xdo_click_window(handle, 0, 5) == 0, "Could not scroll the profile observations")
+        time.sleep(.5)
+
+        def above_receipt(node):
+            if node != value:
+                return False
+            line = node.get_extents(ui.Atspi.CoordType.SCREEN)
+            return line.height > 0 and 0 < line.y and line.y + line.height <= receipt.get_extents(ui.Atspi.CoordType.SCREEN).y
+
+        self.wait("the observed database name visible above the receipt", above_receipt, card)
+        self.capture_window(str(BRIDGE / "identity.png"))
+
     def create(self, secret, good, wrong_ca, denied, absent, keyring):
         self.launch()
         other = "MariaDB" if self.engine == "mysql" else "MySQL"
@@ -142,11 +165,7 @@ class Profile(saved.Profile):
         check(not saved.profiles() and not ui.collection_property(keyring, "Items") and not active_leases(),
               "Test left a saved profile, device credential or workspace lease")
         observe("tested")
-        # Bring the last expanded observation into the sidebar's visible area above the fixed receipt.
-        db_value = self.label("DATABASE()", card)
-        db_value.scroll_to(ui.Atspi.ScrollType.BOTTOM_EDGE)
-        self.keyboard.keys("End")
-        self.capture_window(str(BRIDGE / "identity.png"))
+        self.capture_identity(card)
         self.action("Save profile")
         self.label("Profile saved")
         self.label("Profile revision 1")
