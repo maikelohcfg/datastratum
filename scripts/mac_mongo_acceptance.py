@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 from fixtures.mongo_browse import AUTH_DATABASE, DATABASE, HIDDEN, MARKER, READER, REPO, start
 
@@ -127,7 +128,13 @@ def package_executable(package):
             raise RuntimeError("No DataStratum application was found in the mounted volume")
         yield executable
     finally:
-        subprocess.run(["hdiutil", "detach", disks[0]], check=True, timeout=45, stdout=subprocess.DEVNULL)
+        # WebKit can hold the read-only image briefly after its app window exits.
+        for attempt in range(5):
+            detached = subprocess.run(["hdiutil", "detach", disks[0]], timeout=45, stdout=subprocess.DEVNULL)
+            if detached.returncode != 16 or attempt == 4:
+                detached.check_returncode()
+                break
+            time.sleep(1)
     print(f"Verified and detached read-only DMG, SHA-256 {checksum}.")
 
 

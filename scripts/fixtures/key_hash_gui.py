@@ -20,6 +20,7 @@ LARGE = b"oversize"
 LARGE_VALUE = (b"native-hash-value-private-proof!" * 140)[:4097]
 FIELDS = {FIELD: VALUE, b"": b"", b"message": UTF8, TRANSIENT: b"before removal", LARGE: LARGE_VALUE}
 PAGE_FIELDS = [f"batch-{i:03d}".encode() for i in range(145)]
+LIMIT_FIELDS = [f"compact-{i:03d}".encode() for i in range(257)]
 _BACKUP = b"ds:private:hash-backup"
 _FIELDS_ONLY = {"hscan", "hget"}
 _FORBIDDEN = {"hlen", "hgetall", "hkeys", "hvals", "hstrlen", "httl", "hpttl", "hexpiretime", "hpexpiretime"}
@@ -79,6 +80,14 @@ def mutate(fixture, phase, role):
         elif phase == "continued":
             pairs = [item for field in PAGE_FIELDS for item in (field, b"unread page value")]
             assert admin("HSET", KEY, *pairs) == len(PAGE_FIELDS)
+        elif phase == "pages":
+            # Compact hashes on both engines can return 257 names in a single
+            # HSCAN even with a COUNT 50 hint. Preserve the earlier fixture.
+            assert admin("RENAME", KEY, _BACKUP) == b"OK"
+            pairs = [item for field in LIMIT_FIELDS for item in (field, b"v")]
+            assert admin("HSET", KEY, *pairs) == len(LIMIT_FIELDS)
+        elif phase == "name-limit":
+            assert admin("RENAME", _BACKUP, KEY) == b"OK"
 
 
 def totals(fixture):

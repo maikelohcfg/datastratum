@@ -149,7 +149,9 @@ The desktop implements saved standalone Redis and Valkey profiles revision 1, ap
 
 The desktop implements Redis and Valkey string editing revision 1, approved on November 26, 2026. Users can stage exact bytes, compare the captured and proposed values, and apply a guarded replacement that preserves expiry. A lost acknowledgement retains an unknown outcome, with independent verification on a fresh connection. The native matrix passed 34 cases per version on Redis 7.4.12 and 8.2.11 and Valkey 8.1.3 and 9.2.1. [Approved string editor](design/redis-string-edit-v1/review.md) · [Desktop verification](verification/redis-valkey-string-edit.md)
 
-The maintainer approved Redis and Valkey hash field browser revision 1 on November 26, 2026. The design covers scanning field names on demand and reading a selected field’s binary value independently. [Interactive review](design/redis-hash-browser-v1/index.html) · [Review notes and fixture evidence](design/redis-hash-browser-v1/review.md)
+The desktop implements Redis and Valkey hash field browser revision 1, approved on November 26, 2026. A tab stays pinned to one binary hash key while the user scans field names and independently reads selected values. The driver passed 88 cases on four server versions. [Desktop verification](verification/redis-valkey-hash-browser.md) [Interactive review](design/redis-hash-browser-v1/index.html) · [Review notes and fixture evidence](design/redis-hash-browser-v1/review.md)
+
+The next design awaiting maintainer approval is MySQL and MariaDB saved connection profiles revision 1, the next relational family work in M3. The proposal separates the configured family from the server observation, tests the selected database through verified TLS, and opens a session on an explicit Connect. [Interactive design](design/mysql-mariadb-connection-v1/index.html) · [Review notes](design/mysql-mariadb-connection-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 
