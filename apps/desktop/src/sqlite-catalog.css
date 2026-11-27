@@ -1,0 +1,80 @@
+.sqlite-receipt-actions { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.sqlite-receipt-actions button { display:inline-flex; align-items:center; gap:5px; }
+.sqlite-catalog { display:flex; flex-direction:column; flex:1; min-height:0; }
+.sc-target { display:flex; align-items:center; gap:8px; padding:8px 19px; border-bottom:1px solid var(--line); color:var(--sub); font-size:12px; }
+.sc-target strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink); }
+.sc-target small { margin-left:auto; flex:none; }
+.sc-target .icon,.sc-header .icon,.sc-list .icon { color:var(--emphasis); }
+.sc-header { display:flex; align-items:center; gap:12px; padding:18px 21px; border-bottom:1px solid var(--line); }
+.sc-glyph { flex:none; width:38px; height:38px; display:grid; place-items:center; color:var(--action); background:var(--tint); border:1px solid var(--tint-line); border-radius:7px; }
+.sc-glyph .icon { width:21px; height:21px; }
+.sc-header h1 { font-size:21px; letter-spacing:-.65px; line-height:1.15; }
+.sc-header p,.sc-placeholder p,.sc-note p { color:var(--muted); margin-top:4px; font-size:12px; }
+.sc-button { display:inline-flex; justify-content:center; align-items:center; gap:6px; align-self:center; border:1px solid #b4c2d8; border-radius:5px; padding:7px 11px; font-size:12px; font-weight:600; color:var(--sub); background:white; }
+.sc-button:hover:not(:disabled) { background:var(--soft); }
+.sc-button:disabled { opacity:.55; }
+.sc-header .sc-button { margin-left:auto; }
+.sc-body { min-height:0; display:grid; flex:1; grid-template-columns:clamp(175px,18vw,260px) minmax(0,1fr); }
+.sc-objects,.sc-detail { min-height:0; overflow:auto; }
+.sc-objects { border-right:1px solid var(--line); background:#fafbfd; padding:12px 10px; }
+.sc-objects>header,.sc-columns>header { display:flex; gap:8px; align-items:center; }
+.sc-objects>header { padding:4px 7px 10px; justify-content:space-between; }
+.sc-objects h2,.sc-columns h3 { margin:0; font-size:14px; }
+.sc-objects>header small { font:11px var(--mono); color:var(--muted); }
+.sc-list button { display:flex; align-items:center; gap:9px; width:100%; min-width:0; padding:8px; border:1px solid transparent; border-radius:5px; text-align:left; }
+.sc-list button:hover { background:var(--soft); }
+.sc-list button[aria-current=true] { background:var(--tint); border-color:var(--tint-line); }
+.sc-list button span { min-width:0; }
+.sc-list strong { display:block; overflow-wrap:anywhere; font:600 12px var(--mono); }
+.sc-list small { color:var(--muted); font-size:10.5px; }
+.sc-pager { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:6px 8px; border-top:1px solid var(--line); color:var(--muted); font-size:11px; }
+.sc-pager>div { display:flex; gap:3px; }
+.sc-pager button,.sc-back { display:inline-flex; align-items:center; justify-content:center; }
+.sc-pager button:first-child .icon,.sc-back .icon { transform:rotate(180deg); }
+.sc-back { display:none; }
+.sc-detail { padding:22px clamp(13px,2.1vw,34px); }
+.sc-schema { color:var(--muted); font:12px var(--mono); }
+.sc-detail-title { display:flex; align-items:center; gap:11px; margin:5px 0 11px; }
+.sc-detail-title h2 { font:650 22px/1.2 var(--mono); overflow-wrap:anywhere; }
+.sc-facts { display:flex; flex-wrap:wrap; gap:6px 18px; padding:0 0 14px; border-bottom:1px solid var(--line); margin-bottom:18px; }
+.sc-facts div { display:flex; gap:4px; font-size:11.5px; }
+.sc-facts dt,.sc-columns header small { color:var(--muted); }
+.sc-facts dd { font-weight:600; }
+.sc-columns { border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+.sc-columns>header { padding:10px 12px; }
+.sc-columns header small { margin-left:auto; font:11px var(--mono); }
+.sc-columns table { width:100%; border-collapse:collapse; table-layout:fixed; }
+.sc-columns th,.sc-columns td { overflow-wrap:anywhere; padding:10px 7px; text-align:left; border-top:1px solid var(--line); font-size:11.5px; }
+.sc-columns thead th { color:var(--sub); background:var(--side); font-size:10.5px; }
+.sc-columns th:first-child,.sc-columns td:first-child { width:30px; color:var(--muted); }
+.sc-columns th:nth-child(2) { width:25%; }
+.sc-columns tbody th,.sc-columns td:nth-child(3) { font-family:var(--mono); }
+.sc-columns tbody small { display:none; }
+.sc-footnote { display:flex; align-items:flex-start; gap:7px; margin-top:12px; font-size:11.5px; color:var(--muted); }
+.sc-placeholder,.sc-note,.sc-issue { padding:15px 9px; overflow-wrap:anywhere; }
+.sc-placeholder { text-align:center; padding:clamp(25px,7vh,90px) 14px; }
+.sc-issue { background:#fff7e9; border:1px solid #efdbc1; border-radius:5px; color:#684916; }
+.sc-issue h3,.sc-note h3,.sc-placeholder h2 { margin:4px 0; font-size:14px; }
+.sc-issue p,.sc-issue code { display:block; font-size:12px; }
+.sc-issue .sc-button { margin-top:11px; }
+.sqlite-shell .sc-version { color:var(--muted); }
+@media(min-width:691px) and (max-width:1140px) {
+  .sc-body { grid-template-columns:170px minmax(0,1fr); }
+  .sc-detail { padding:16px 10px; }
+  .sc-columns th,.sc-columns td { padding:8px 4px; }
+}
+@media(max-width:690px) {
+  .sc-body { display:flex; }.sc-objects,.sc-detail { flex:1; }
+  .sc-body[data-detail=true] .sc-objects,.sc-body[data-detail=false] .sc-detail { display:none; }
+  .sc-header { gap:8px; padding:10px; }.sc-header h1 { font-size:16px; }.sc-header p { font-size:10.5px; }
+  .sc-glyph { width:28px; height:28px; }.sc-glyph .icon { width:16px; height:16px; }
+  .sc-header .sc-button { font-size:11px; padding:6px; gap:3px; }
+  .sc-target { gap:4px; padding:6px 10px; }.sc-target small { font-size:9px; }
+  .sc-detail { padding:7px 10px 16px; }.sc-detail-title h2 { font-size:17px; }
+  .sc-back { display:flex; gap:3px; color:var(--action); margin-bottom:6px; font-size:12px; }
+  .sc-columns th:nth-child(n+4),.sc-columns td:nth-child(n+4) { display:none; }
+  .sc-columns th:nth-child(2) { width:50%; }
+  .sc-columns tbody small { display:block; color:var(--muted); margin-top:4px; font:10.5px/1.4 var(--sans); }
+  .sc-facts { margin-bottom:10px; }
+  .sc-footnote { font-size:10.5px; }.sqlite-shell .sc-version { font-size:9px; }
+}

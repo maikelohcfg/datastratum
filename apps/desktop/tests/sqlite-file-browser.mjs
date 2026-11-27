@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-function fileHost() {
+export function fileHost() {
   window.isTauri = true;
   const state = window.files = { current: { state: "disconnected" }, calls: [], pick: "fixture.sqlite3", failure: null,
     loseOpen: false, loseClose: false, wrongReceipt: false, contextFails: false };

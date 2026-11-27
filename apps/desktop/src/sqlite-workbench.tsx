@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SqliteFileError, WorkbenchContext } from "../../../packages/contracts/src/index";
+import { navigateTabs } from "./layout";
+import { SqliteCatalog } from "./sqlite-catalog";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
@@ -11,6 +13,18 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   accept: (value: WorkbenchContext) => void; checkCurrent: () => void; reselect: () => void;
 }) {
   const [side, setSide] = useState(() => !window.matchMedia("(max-width:680px)").matches);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [panel, setPanel] = useState<"connection"|"catalog">("connection");
+  const [version,setVersion] = useState<number|null>(null);
+  function visit(next:"connection"|"catalog") {
+    if (next === "catalog") {
+      if (!catalogOpen && !confirmed) return;
+      setCatalogOpen(true);
+    }
+    setPanel(next);
+    if (window.matchMedia("(max-width:960px)").matches) setSide(false);
+    requestAnimationFrame(()=>document.getElementById("sqlite-"+next+"-tab")?.focus({preventScroll:true}));
+  }
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const busy = useRef(false);
@@ -60,12 +74,18 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       <SideHeading name="Explorer"><NewConnection profiles={profiles}/></SideHeading><h2 className="side-section">Connections</h2>
       <div className="tree-line connection-line"><Icon name="database"/><div className="server-name">
         <strong title={receipt.name}>{receipt.name}</strong><small>SQLite · {retired ? "Closed" : confirmed ? access : "Unconfirmed"}</small></div></div>
+      <div className="branch-children">
+        <button className="tree-item" aria-current={panel==="connection" ? "page" : undefined} onClick={()=>visit("connection")}><Icon name="plug"/>Connection</button>
+        {catalogOpen && <button className="tree-item" aria-current={panel==="catalog" ? "page" : undefined} onClick={()=>visit("catalog")}><Icon name="schema"/>Database catalog</button>}
+      </div>
       <SavedProfiles profiles={profiles}/>
     </aside>
     <main className="workspace-main" aria-label="SQLite workspace">
-      <div className="editor-tabs" role="tablist" aria-label="Open documents"><button role="tab" aria-selected="true"
-        className="editor-tab" id="sqlite-connection-tab" aria-controls="sqlite-connection"><Icon name="plug"/>Connection</button></div>
-      <div className="sqlite-document" role="tabpanel" id="sqlite-connection" aria-labelledby="sqlite-connection-tab"><section className="sqlite-receipt" aria-label="SQLite connection receipt">
+      <div className="editor-tabs" role="tablist" aria-label="Open documents" onKeyDown={navigateTabs}><button role="tab" aria-selected={panel==="connection"} tabIndex={panel==="connection" ? 0 : -1} onClick={()=>visit("connection")}
+        className="editor-tab" id="sqlite-connection-tab" aria-controls="sqlite-connection"><Icon name="plug"/>Connection</button>
+        {catalogOpen && <button role="tab" aria-selected={panel==="catalog"} tabIndex={panel==="catalog" ? 0 : -1} onClick={()=>visit("catalog")}
+          className="editor-tab" id="sqlite-catalog-tab" aria-controls="sqlite-catalog"><Icon name="schema"/>Database catalog</button>}</div>
+      <div className="sqlite-document" hidden={panel!=="connection"} role="tabpanel" id="sqlite-connection" aria-labelledby="sqlite-connection-tab"><section className="sqlite-receipt" aria-label="SQLite connection receipt">
         <header><span className="title-icon"><Icon name="database"/></span><div><small>SQLite · Local file</small>
           <h1 ref={heading} tabIndex={-1}>{receipt.name}</h1></div></header>
         <h2>{title}</h2>
@@ -75,11 +95,15 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
           ["File size at open", bytes], ["Session", receipt.sessionId]].map(([label, value]) =>
           <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         {retired ? <button className="primary" onClick={reselect}>Choose file again</button> : confirmed ?
-          <button disabled={pending} onClick={disconnect}>Disconnect</button> : <button onClick={checkCurrent}>Check file session</button>}
+          <div className="sqlite-receipt-actions"><button disabled={pending} onClick={disconnect}>Disconnect</button>
+          <button className="primary" disabled={pending} onClick={()=>visit("catalog")}>Browse objects<Icon name="chevron"/></button></div> : <button onClick={checkCurrent}>Check file session</button>}
         {error && <p role="status">{error}</p>}
       </section></div>
+      {catalogOpen && <SqliteCatalog receipt={receipt} visible={panel==="catalog"} confirmed={confirmed && !pending} retired={!!retired}
+        openReceipt={()=>visit("connection")} checkCurrent={checkCurrent} setVersion={setVersion}/>}
     </main>
     <footer className="status-bar" aria-label="Session status"><span className="status-field"><Icon name="plug"/>{status}</span>
+      {panel==="catalog" && confirmed && version!==null && <span className="sc-version">Schema version {version}</span>}
       <span className="status-field session-status">{retired ? "Session closed" : <><span className="session-id" title={receipt.sessionId}>{receipt.sessionId}</span> · {access}</>}</span></footer>
   </div>;
 }
