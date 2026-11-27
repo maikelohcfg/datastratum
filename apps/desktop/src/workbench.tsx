@@ -98,6 +98,7 @@ function EmptyWorkspace({ context }: { context: SessionContext }) {
   const detail = {
     connected: "Select an object in Explorer to inspect its metadata.",
     disconnected: "Database objects appear here when a session is connected.",
+    analytics: "Local analytics workspace open.",
     duckdb: "DuckDB source open.",
     duckdb_closed: "DuckDB source session closed.",
     sqlite: "SQLite file open.",
@@ -124,9 +125,9 @@ function ObjectDetails({ object, target, close }: { object: ObjectSummary; targe
   </div>;
 }
 
-export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disconnect, editorRisk, flushDrafts, sessionNotice, setSessionNotice }: {
+export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disconnect, editorRisk, flushDrafts, sessionNotice, setSessionNotice, openAnalytics }: {
   context: SessionContext; refresh: () => void; checkCurrent: () => void; profiles: ExplorerProfiles;
-  jobs: ExportJobs;
+  jobs: ExportJobs; openAnalytics: () => void;
   disconnect: (target: Target) => Promise<boolean>; editorRisk: RefObject<boolean>; flushDrafts: RefObject<(() => Promise<void>) | null>; sessionNotice: string; setSessionNotice: (text: string) => void;
 }) {
   const target = context.state === "connected" ? context.target : null;
@@ -424,6 +425,9 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
           {context.state === "unavailable" && <button className="text-action side-retry" onClick={refresh}>Try again</button>}
         </>}
         {area === "Explorer" && <SavedProfiles profiles={profiles} activeId={target?.connectionId} />}
+        {area==="Explorer" && (context.state==="disconnected" || context.state==="profile_closed") && <section aria-label="Analytics">
+          <h2 className="side-section">Analytics</h2><button className="tree-item history-nav" onClick={openAnalytics}><Icon name="activity"/>Local analytics</button>
+        </section>}
         {area === "Queries" && <><SideHeading name="Queries">{target && <button className="icon-button" aria-label="Open new SQL editor" disabled={opening}
             onClick={() => void newQuery()}><Icon name="plus" /></button>}</SideHeading>
           {target && <><h2 className="side-section">Current connection</h2>

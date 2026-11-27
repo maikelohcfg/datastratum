@@ -14,6 +14,7 @@ import type { DuckdbSourceReceipt, DuckdbSourceKind } from "./duckdb-source-nati
 import type { FileReceipt } from "./sqlite-file-native";
 import "./workbench.css";
 
+const AnalyticsWorkbench = lazy(() => import("./analytics-workspace"));
 const DuckdbWorkbench = lazy(() => import("./duckdb-workbench"));
 const MongoWorkbench = lazy(() => import("./mongo-workbench"));
 const KeyWorkbench = lazy(() => import("./key-workbench"));
@@ -21,6 +22,7 @@ const MysqlWorkbench = lazy(() => import("./mysql-workbench"));
 
 function Desktop() {
   const workbench = useWorkbenchContext();
+  const [analyticsLobby,setAnalyticsLobby]=useState(false);
   const { context, refresh, checkCurrent } = workbench;
   const lastMongo = useRef<{session: string; changed: boolean} | null>(null);
   const lastKey = useRef<Target | null>(null);
@@ -28,6 +30,14 @@ function Desktop() {
   const key = context.state === "connected" && context.target.environmentLaunched && keyFamily(context.target.engine) ? context.target : null;
   if (key) { lastKey.current = key; lastMongo.current = null; }
   else if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastKey.current = null;
+  if (context.state==="analytics" || (analyticsLobby && (context.state==="disconnected" || context.state==="profile_closed"))) {
+    return <Suspense fallback={<div className="empty-workspace" role="status">Opening local analytics…</div>}>
+      <AnalyticsWorkbench workspaceId={context.state==="analytics"?context.workspaceId:null}
+        opened={id=>{setAnalyticsLobby(true);workbench.accept({state:"analytics",workspaceId:id});}}
+        closed={()=>{setAnalyticsLobby(true);workbench.accept({state:"disconnected"});}}
+        exit={()=>setAnalyticsLobby(false)}/>
+    </Suspense>;
+  }
   if (key) return <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
     <KeyWorkbench key={JSON.stringify([key.connectionId, key.connectionRevision, key.host, key.port, key.database, key.keyUsername, keyFamily(key.engine)])}
       target={key} adopt={target => workbench.accept({ state: "connected", target })}/>
@@ -51,10 +61,10 @@ function Desktop() {
     </main>;
   }
   if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastMongo.current = null;
-  return <ProfileDesktop workbench={workbench}/>;
+  return <ProfileDesktop workbench={workbench} openAnalytics={()=>setAnalyticsLobby(true)}/>;
 }
 
-function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkbenchContext> }) {
+function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void }) {
   const { context, refresh, checkCurrent, accept } = workbench;
   const profiles = useProfileList();
   const jobs = useExportJobs();
@@ -133,7 +143,7 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
     </Suspense> : mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
       <MongoWorkbench key={key} target={mongo} checkCurrent={checkCurrent} profiles={explorerProfiles} />
     </Suspense> : <Workbench key={key} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
-      profiles={explorerProfiles} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
+      profiles={explorerProfiles} openAnalytics={openAnalytics} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
       sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />}
     {jobs.detailsId && <ExportDetails store={jobs}/>}
     {sheet && <ConnectionSheet profileId={sheet.id} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
