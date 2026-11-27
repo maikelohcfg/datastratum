@@ -177,6 +177,17 @@ pub(crate) fn bounded_query_result(
     if clipped {
         return Err(Kind::Limit.into());
     }
+    bounded_projection(engine, query, columns, rows, total)
+}
+
+/// Capture a generated projection with a schema already known to the caller.
+pub(crate) fn bounded_projection(
+    engine: &Engine,
+    query: &str,
+    columns: Vec<Column>,
+    rows: usize,
+    total: usize,
+) -> Result<Preview> {
     capture(
         engine,
         &format!("({query})"),

@@ -425,3 +425,52 @@ fn exported_parquet_matches_the_approved_analytics_example() {
         ]
     );
 }
+
+#[test]
+fn full_width_parquet_joins_all_64_columns_and_the_group() {
+    let f = Fixture::new();
+    let writer = Engine::open(None).unwrap();
+    writer.execute("LOAD parquet").unwrap();
+    let extra = (1..64)
+        .map(|i| format!("{i}::INTEGER AS v{i}"))
+        .collect::<Vec<_>>();
+    let projection = format!("1::INTEGER AS id, {}", extra.join(", "));
+    writer
+        .execute(&format!(
+            "COPY (SELECT {projection}) TO {} (FORMAT PARQUET)",
+            literal(f.pq.to_str().unwrap())
+        ))
+        .unwrap();
+    let oversized = f.root.path().join("over-width.parquet");
+    writer
+        .execute(&format!(
+            "COPY (SELECT {projection}, 65 AS too_wide) TO {} (FORMAT PARQUET)",
+            literal(oversized.to_str().unwrap())
+        ))
+        .unwrap();
+    drop(writer);
+    let state = f.root.path().join("state");
+    let over = Selection::capture(&oversized, &state, SourceKind::Parquet)
+        .unwrap()
+        .open()
+        .unwrap();
+    assert_eq!(over.analytics_columns(None).unwrap_err().kind, Kind::Limit);
+    let pq = f.select(SourceKind::Parquet).open().unwrap();
+    let db = f.select(SourceKind::Database).open().unwrap();
+    let mut ws = Workspace::new().unwrap();
+    assert_eq!(copy(&mut ws, &pq, None, "wide").unwrap().columns.len(), 64);
+    copy(&mut ws, &db, db.tables().first(), "lookup").unwrap();
+    let result = ws
+        .join(&spec("note", "v63"), &AtomicBool::new(false))
+        .unwrap();
+    let row = &result.joined.rows[0];
+    assert_eq!((result.joined.columns.len(), row.len()), (65, 65));
+    assert_eq!(result.joined.columns[2].name, "note");
+    assert_eq!(row[2], Value::Null);
+    assert_eq!(result.joined.columns[64].name, "v63");
+    assert_eq!(row[64], Value::Int64("63".into()));
+    assert_eq!(
+        result.chart.rows,
+        vec![vec![Value::Null, Value::NativeText("63".into())]]
+    );
+}

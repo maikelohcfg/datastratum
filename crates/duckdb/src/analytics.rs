@@ -283,20 +283,29 @@ impl Workspace {
                     return Err(Kind::Limit.into());
                 }
                 active(cancel)?;
-                let get = |sql: &str| -> Result<Preview> {
-                    let out =
-                        preview::bounded_query_result(&self.engine, sql, JOIN_ROWS, JOIN_BYTES)?;
-                    if out.limited {
-                        return Err(Kind::Limit.into());
-                    }
-                    Ok(out)
-                };
-                let joined = get(&plans.joined)?;
-                if joined.rows.len() != count {
+                // The projection contains each admitted left column plus the group from
+                // the right. A full-width input legitimately produces one extra column.
+                let joined = preview::bounded_projection(
+                    &self.engine,
+                    &plans.joined,
+                    plans.joined_columns,
+                    JOIN_ROWS,
+                    JOIN_BYTES,
+                )?;
+                if joined.limited || joined.rows.len() != count {
                     return Err(Kind::Limit.into());
                 }
                 active(cancel)?;
-                let chart = get(&plans.chart)?;
+                // DuckDB supplies the native SUM type, including its decimal scale.
+                let chart = preview::bounded_query_result(
+                    &self.engine,
+                    &plans.chart,
+                    JOIN_ROWS,
+                    JOIN_BYTES,
+                )?;
+                if chart.limited {
+                    return Err(Kind::Limit.into());
+                }
                 Ok(Joined {
                     joined,
                     chart,
@@ -339,6 +348,7 @@ fn copy_select(columns: &[Column], from: &str) -> String {
 struct JoinQueries {
     from: String,
     joined: String,
+    joined_columns: Vec<Column>,
     chart: String,
 }
 impl JoinQueries {
@@ -379,7 +389,16 @@ impl JoinQueries {
             .iter()
             .map(|c| format!("s.{}", identifier(&c.name)))
             .collect::<Vec<_>>();
-        fields.insert(2.min(fields.len()), label.clone());
+        let group_index = 2.min(fields.len());
+        fields.insert(group_index, label.clone());
+        let mut joined_columns = left.columns.clone();
+        joined_columns.insert(
+            group_index,
+            Column {
+                name: group_name,
+                native_type: group.native_type.clone(),
+            },
+        );
         let joined = format!(
             "SELECT {}\n{from}\nORDER BY s.{}, {category}",
             fields.join(", "),
@@ -392,6 +411,7 @@ impl JoinQueries {
         Ok(Self {
             from,
             joined,
+            joined_columns,
             chart,
         })
     }
