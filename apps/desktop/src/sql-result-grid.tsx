@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import type { Column, EditorPage, Value } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 
-function content(value: Value, complete: boolean, mysql: boolean): string {
+export function sqlValueText(value: Value, complete: boolean, mysql: boolean): string {
   switch (value.kind) {
     case "null": return "NULL";
     case "bytes": case "native_binary": {
@@ -27,7 +27,7 @@ export function CellInspector({ value, column, row, close, query }: { value: Val
   return <dialog ref={dialog} className="sql-dialog" aria-label="Inspect value" onCancel={event => { event.preventDefault(); close(); }}>
     <header><strong>Inspect value</strong><button className="icon-button" aria-label="Close inspector" onClick={close}><Icon name="close" /></button></header>
     <div className="inspect-detail">{query && query + " · "}{column.name} · {column.nativeType} · row {row}</div>
-    <pre tabIndex={0} aria-label="Exact value">{!query && (value.kind === "text" || value.kind === "native_text") ? value.value : content(value, true, !!query)}</pre>
+    <pre tabIndex={0} aria-label="Exact value">{!query && (value.kind === "text" || value.kind === "native_text") ? value.value : sqlValueText(value, true, !!query)}</pre>
     {(value.kind === "text" || value.kind === "native_text") && <small>{value.value === "" ? "Empty text" : "Text"} · {new TextEncoder().encode(value.value).length} UTF-8 bytes</small>}
     {value.kind === "null" && <small>SQL NULL</small>}
     {query && ["int64","uint64","decimal"].includes(value.kind) && <small>{value.kind === "decimal" ? "Exact decimal" : "Exact integer"}</small>}
@@ -59,7 +59,7 @@ export function ResultGrid({ page, first, select, selected, inspect, turn, mysql
     <tbody>{page.page.rows.map((cells, row) => <tr key={row}><th scope="row" className="row-number">{String(first + BigInt(row))}</th>
       {cells.map((value, col) => {
         const active = row === selected[0] && col === selected[1];
-        const display = content(value, false, mysql);
+        const display = sqlValueText(value, false, mysql);
         return <td role="gridcell" key={col} tabIndex={active ? 0 : -1} aria-selected={active}
           aria-label={mysql ? page.columns[col].name + ", row " + String(first + BigInt(row)) + ", " + display : undefined}
           className={numeric(value) ? "sql-numeric" : ""} onFocus={() => select([row, col])} onClick={() => select([row, col])}

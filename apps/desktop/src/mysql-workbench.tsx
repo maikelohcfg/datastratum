@@ -9,9 +9,11 @@ import { signalReady, type Target } from "./native";
 import { engineLabels, environmentLabels, NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import { mysqlSessionStatus } from "./mysql-sql-native";
 import { useMysqlQueryTabs } from "./use-mysql-query-tabs";
+import { useMysqlTableTabs } from "./use-mysql-table-tabs";
 import { CloseReview } from "./workbench";
 import "./mysql-sql.css";
 
+const MysqlTableWorkspace = lazy(()=>import("./mysql-table-workspace"));
 const MysqlSqlWorkspace = lazy(()=>import("./mysql-sql-workspace"));
 
 export default function MysqlWorkbench({ target, profiles, status, checkCurrent, onBrowse, editorRisk }: {
@@ -30,8 +32,14 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   const catalog = useMysqlCatalog(target,confirmed ? status : "unconfirmed",checkCurrent);
   const active = confirmed && catalog.status === "active";
   const source = useMemo(()=>catalogOwner(target),[target.connectionId,target.connectionRevision,target.database,target.sessionId]);
-  const queries = useMysqlQueryTabs(source,catalog.status,editorRisk,onBrowse);
+  const queries = useMysqlQueryTabs(source,catalog.status,onBrowse);
   const panel = queries.panel, selectedQuery=queries.docs.find(d=>d.initial.editorId===panel);
+  const tables = useMysqlTableTabs(source,catalog.status,panel,queries.show,catalog.data.listing?.pageId,catalog.data.selected?.name);
+  const selectedTable = tables.documents.find(d=>d.snapshot.dataId===panel);
+  useLayoutEffect(()=>{
+    editorRisk.current=queries.unsafe || tables.atRisk;
+    return ()=>{editorRisk.current=false;};
+  },[editorRisk,queries.unsafe,tables.atRisk]);
   const canOpen = active && !queries.opening;
   const newQuery = () => {if(window.matchMedia("(max-width:960px)").matches)setSide(false);void queries.open();};
   const environment = environmentLabels[target.environment.toLowerCase() as keyof typeof environmentLabels] ?? target.environment;
@@ -81,6 +89,8 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <div className="branch-children mc-tree" id="mysql-tree" hidden={!branch}>
         <button className="tree-item" aria-current={panel === "connection"} onClick={() => showPanel("connection")}><Icon name="plug"/>Connection</button>
         <button className="tree-item" aria-current={panel === "catalog"} disabled={!active && !opened} onClick={() => showPanel("catalog")}><Icon name="schema"/>Database catalog</button>
+        {tables.documents.map(({snapshot})=><button className="tree-item" key={snapshot.dataId}
+          aria-current={panel===snapshot.dataId} title={snapshot.objectName} onClick={()=>showPanel(snapshot.dataId)}><Icon name="table"/>Table Data · {snapshot.objectName}</button>)}
         <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button>
       </div>
       <SavedProfiles profiles={profiles} activeId={active ? target.connectionId : undefined}/>
@@ -91,6 +101,13 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
           onClick={() => showPanel("connection")}><Icon name="plug"/>Connection</button>
         {opened && <button className="editor-tab" id="tab-catalog" role="tab" aria-selected={panel === "catalog"} aria-controls="mysql-catalog" tabIndex={panel === "catalog" ? 0 : -1}
           onClick={() => showPanel("catalog")}><Icon name="schema"/>Database catalog</button>}
+        {tables.documents.map((doc,i)=>{
+          const {dataId,objectName}=doc.snapshot, label=tables.documents.length===1?"Table Data":"Table Data "+(i+1)+" · "+objectName;
+          return <span className="mysql-query-tab" key={dataId}><button className="editor-tab" id={"mysql-tab-"+dataId} role="tab"
+            title={objectName} aria-selected={panel===dataId} aria-controls={"mysql-data-"+dataId} tabIndex={panel===dataId?0:-1}
+            onClick={()=>showPanel(dataId)}><Icon name="table"/>{label}</button>
+            <button className="icon-button" aria-label={"Close "+label} disabled={tables.busy} onClick={()=>tables.askClose(doc)}><Icon name="close"/></button></span>;
+        })}
         {queries.docs.map(doc=><span className="mysql-query-tab" key={doc.initial.editorId}>
           <button className="editor-tab" id={"mysql-tab-"+doc.initial.editorId} role="tab" aria-label={doc.name} aria-selected={panel===doc.initial.editorId}
             aria-controls={"mysql-query-"+doc.initial.editorId} tabIndex={panel===doc.initial.editorId?0:-1} onClick={()=>showPanel(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
@@ -100,6 +117,8 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
         <span>{queries.closeError || queries.closeWarning || queries.openError || "Opening query session…"}</span>
         {queries.closeError ? <button className="text-action" onClick={queries.retryClose}>Retry close</button> :
           queries.openError && queries.openingId && active && <button className="text-action" onClick={newQuery}>Check query opening</button>}</div>}
+      {(tables.busy || tables.error) && <div className="mysql-query-notice" role="status">
+        {tables.error || "Updating Table Data session…"}{tables.retry && active && <button className="text-action" onClick={tables.retry}>Check Table Data opening</button>}</div>}
       <section id="mysql-connection" className="mysql-space" role="tabpanel" aria-labelledby="tab-connection" hidden={panel !== "connection"}>
       <section className="mysql-receipt" aria-labelledby="workspace-title">
         <header className="mysql-receipt-head"><span className="mysql-glyph"><Icon name="database"/></span><div>
@@ -120,12 +139,19 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
           {active && <><span>·</span><code><bdi>{endpoint}</bdi></code></>}<button id="mysql-browse" className="mc-button" disabled={!active}
             onClick={() => showPanel("catalog")}>Browse objects</button><button id="mysql-new-query" className="mc-button primary" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button></footer>
       </section></section>
-      {opened && <MysqlCatalog target={target} environment={environment} catalog={catalog} visible={panel === "catalog"} openProfile={open} checkCurrent={checkCurrent} newQuery={newQuery} canOpen={canOpen}/>}
+      {opened && <MysqlCatalog target={target} environment={environment} catalog={catalog} visible={panel === "catalog"} openProfile={open} checkCurrent={checkCurrent} newQuery={newQuery} canOpen={canOpen}
+        openingData={tables.busy} openData={(pageId,name)=>{onBrowse();void tables.open(pageId,name);}}/>}
+      {tables.documents.map(({snapshot})=><Suspense key={snapshot.dataId} fallback={panel===snapshot.dataId?<div role="status">Opening Table Data…</div>:null}>
+        <MysqlTableWorkspace initial={snapshot} target={target} name="Table Data" status={catalog.status} visible={panel===snapshot.dataId}
+          update={tables.update} fresh={tables.fresh} openProfile={open} checkCurrent={checkCurrent}/></Suspense>)}
       {engine && queries.docs.map(doc=><Suspense key={doc.initial.editorId} fallback={panel===doc.initial.editorId ? <div className="mysql-query-notice" role="status">Opening SQL editor…</div>:null}>
         <MysqlSqlWorkspace initial={doc.initial} target={target} environment={environment} family={engine} status={catalog.status} visible={panel===doc.initial.editorId}
           closing={queries.closing===doc.initial.editorId} name={doc.name} update={queries.update} newQuery={newQuery} openProfile={open} checkCurrent={checkCurrent}/></Suspense>)}
     </main>
-    {selectedQuery ? <footer className="status-bar mysql-editor-footer" role="group" aria-label={"SQL session · "+selectedQuery.name+" · "+selectedQuery.initial.editorId+" · Profile revision "+target.connectionRevision+" · "+(active?mysqlSessionStatus(selectedQuery.snapshot):"Session unavailable")}>
+    {selectedTable ? <footer className="status-bar mysql-editor-footer" role="group" aria-label={"Table Data session · "+selectedTable.snapshot.dataId+" · Profile revision "+target.connectionRevision}>
+      <span className="status-field"><Icon name="plug"/><strong>{!active?"Disconnected":["outcome_unknown","archived"].includes(selectedTable.snapshot.receipt?.state??"")?"Data session closed":"Connected"}</strong></span>
+      <span>{target.engine}</span><span className="mc-revision mysql-editor-owner">Data {selectedTable.snapshot.dataId} · Revision {target.connectionRevision}</span></footer> :
+      selectedQuery ? <footer className="status-bar mysql-editor-footer" role="group" aria-label={"SQL session · "+selectedQuery.name+" · "+selectedQuery.initial.editorId+" · Profile revision "+target.connectionRevision+" · "+(active?mysqlSessionStatus(selectedQuery.snapshot):"Session unavailable")}>
       <span className="status-field"><Icon name="plug"/><strong>{!active?"Disconnected":selectedQuery.snapshot.available?"Connected":"Editor disconnected"}</strong></span><span>{target.engine}</span>
       <span className="mysql-editor-owner">{selectedQuery.name} · {selectedQuery.initial.editorId} · Profile revision {target.connectionRevision}</span>
       <strong className="mysql-editor-tx">{active?mysqlSessionStatus(selectedQuery.snapshot):"Session unavailable"}</strong></footer> :
@@ -136,6 +162,9 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       { label: "Database connection", run: () => showPanel("connection") }, ...(active ? [{label:"Browse objects",run:() => showPanel("catalog")},{label:"New query",run:newQuery}] : []),
       { label: "Toggle side panel", run: () => setSide(value => !value) },
     ]}/>}
+    {tables.toClose && <CloseReview title="Close Table Data?" action="Close Table Data"
+      body="Closing releases this Data session and its captured rows and staged change. Verify an uncertain commit before closing."
+      apply={()=>void tables.close(tables.toClose!)} dismiss={tables.cancelClose}/>}
     {queries.review && <CloseReview title={"Close "+queries.review.name+"?"} action="Close query"
       body="Closing releases this editor’s session, temporary SQL and stored results. An open transaction may roll back. Verify any change whose acknowledgement is unavailable."
       apply={()=>void queries.close(queries.review!)} dismiss={queries.cancelReview}/>}

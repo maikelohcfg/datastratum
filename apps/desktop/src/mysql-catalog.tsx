@@ -13,7 +13,7 @@ const diagnosticCode = (error: MysqlCatalogError) => [error.code, error.sqlstate
 const whitespaceNames: Record<string, string> = { " ": "space", "\t": "tab", "\n": "line feed", "\r": "carriage return", "\u00a0": "nonbreaking space" };
 
 // Accessibility APIs can collapse the whitespace of distinct quoted identifiers.
-function accessibleIdentifier(name: string): string | undefined {
+export function accessibleIdentifier(name: string): string | undefined {
   const details: string[] = [];
   for (const match of name.matchAll(/(\s)\1*/gu)) {
     const [run, character] = match, start = match.index;
@@ -73,9 +73,9 @@ function Columns({ object, columns }: { object:MysqlCatalogObject; columns:Mysql
       : <span aria-label="No visible primary-key membership">—</span>}</td></tr>;
   })}</tbody></table>;
 }
-export function MysqlCatalog({ target, environment, catalog, visible, openProfile, checkCurrent, newQuery, canOpen }: {
+export function MysqlCatalog({ target, environment, catalog, visible, openProfile, checkCurrent, newQuery, canOpen, openData, openingData }: {
   target:Target; environment:string; catalog:Catalog; visible:boolean; openProfile:()=>void; checkCurrent:()=>void;
-  newQuery:()=>void; canOpen:boolean;
+  newQuery:()=>void; canOpen:boolean; openData:(pageId:string, objectName:string)=>void; openingData:boolean;
 }) {
   const { data, status, refresh, retiredDiagnostic } = catalog;
   const [mobile, setMobile] = useState<"objects" | "detail">("objects");
@@ -132,7 +132,10 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
         : data.pending === "columns" ? <Message detail title="Reading columns…" body={"Requesting visible column definitions for " + data.selected?.name + "."}/>
         : data.detailError ? <ReadIssue error={data.detailError} area="columns" reload={browse}/>
         : !detail ? <Message detail title="Select an object" body="Choose a visible table or view to inspect its column definitions."/>
-        : <><header className="mc-detail-title"><Icon name={kind(detail.object)}/><h2 id="detail-title" tabIndex={-1} aria-label={accessibleIdentifier(detail.object.name)}><bdi>{detail.object.name}</bdi></h2></header>
+        : <><header className="mc-detail-title"><Icon name={kind(detail.object)}/><h2 id="detail-title" tabIndex={-1} aria-label={accessibleIdentifier(detail.object.name)}><bdi>{detail.object.name}</bdi></h2>
+          <button className="mc-button primary mc-open-data" disabled={openingData || busy || !data.listing} onClick={() => {
+            if (data.listing) openData(data.listing.pageId, detail.object.name);
+          }}><Icon name="table"/>Open Table Data</button></header>
           <dl id="object-facts" className="mc-facts"><div><dt>Object type</dt><dd>{detail.object.objectType}</dd></div>
             <div><dt>Storage engine</dt><dd><bdi>{detail.object.engine ?? "Not reported"}</bdi></dd></div></dl>
           <section className="mc-columns" aria-label="Visible columns"><header><Icon name="columns"/><h3>Columns</h3><small>Ordinal order</small></header>

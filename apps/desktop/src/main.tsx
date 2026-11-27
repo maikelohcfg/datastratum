@@ -121,7 +121,7 @@ function ProfileDesktop({ workbench }: { workbench: ReturnType<typeof useWorkben
     {sheet && <ConnectionSheet profileId={sheet.id} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
       reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} />}
     {disconnectReview && <CloseReview title="Disconnect this session?" action="Disconnect"
-      body={mysql ? "Disconnecting closes this profile’s query sessions and discards their temporary SQL and stored results. An open transaction may roll back. Verify changes whose acknowledgements are unavailable." :
+      body={mysql ? "Disconnecting closes this profile’s query and Table Data sessions. Unsent SQL, stored results and staged edits will be discarded. An open transaction may roll back. Verify changes whose acknowledgements are unavailable." :
         "Disconnecting closes this target’s tabs and discards temporary text, unconfirmed edits, staged changes and results. Confirmed private drafts stay on this device. PostgreSQL rolls back open transactions when those sessions end."}
       dismiss={() => finishDisconnect(false)} apply={() => finishDisconnect(true)} />}
   </>;

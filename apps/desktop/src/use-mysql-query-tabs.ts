@@ -1,5 +1,4 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { RefObject } from "react";
 import type { EditorCloseError, MysqlCatalogSource, MysqlEditorSnapshot } from "../../../packages/contracts/src/index";
 import type { SourceStatus } from "./mysql-catalog-data";
 import { checkedMysqlEditor, mysqlEditor } from "./mysql-sql-native";
@@ -9,7 +8,7 @@ import { nativeMessage } from "./sql-native";
 type Query = MysqlQueryState & {initial:MysqlEditorSnapshot;name:string};
 function atRisk(doc:Query) {return doc.dirty || doc.busy || doc.snapshot.transaction!=="idle" || !!doc.snapshot.batch?.active;}
 
-export function useMysqlQueryTabs(source:MysqlCatalogSource,status:SourceStatus,risk:RefObject<boolean>,retain:()=>void) {
+export function useMysqlQueryTabs(source:MysqlCatalogSource,status:SourceStatus,retain:()=>void) {
   const available=status==="active";
   const [docs,setDocs]=useState<Query[]>([]), [panel,setPanel]=useState("connection");
   const [opening,setOpening]=useState(false), [openError,setOpenError]=useState("");
@@ -19,7 +18,6 @@ export function useMysqlQueryTabs(source:MysqlCatalogSource,status:SourceStatus,
   current.current=available;tab.current=panel;latest.current=docs;
   const openJob=useRef(false), openingId=useRef<string|null>(null), closingId=useRef(""), generation=useRef(0), serial=useRef(0);
   const unsafe=docs.some(atRisk) || opening || !!closing;
-  useLayoutEffect(()=>{risk.current=unsafe;return ()=>{risk.current=false;};},[risk,unsafe]);
   useLayoutEffect(()=>{
     mounted.current=true;
     return ()=>{
@@ -80,5 +78,5 @@ export function useMysqlQueryTabs(source:MysqlCatalogSource,status:SourceStatus,
     if(atRisk(doc)) setReview(doc); else void close(doc);
   }
   function retryClose() {const doc=latest.current.find(d=>d.initial.editorId===closing);if(doc) void close(doc);}
-  return {docs,panel,show,open,opening,openError,openingId:openingId.current,update,review,cancelReview:()=>setReview(null),close,closing,closeError,closeWarning,askClose,retryClose};
+  return {unsafe,docs,panel,show,open,opening,openError,openingId:openingId.current,update,review,cancelReview:()=>setReview(null),close,closing,closeError,closeWarning,askClose,retryClose};
 }
