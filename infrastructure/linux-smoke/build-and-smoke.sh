@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Each snapshot builds at /work against the same Cargo target volume. Stage
+# sources only after the previous snapshot has finished publishing its package.
+# Otherwise Cargo can see the newer snapshot's files as older than artifacts
+# which were just built by the preceding snapshot.
+mkdir -p /work/target
+exec 9>/work/target/.datastratum-package.lock
+flock -x 9
 # The tar uses deterministic timestamps for evidence. Refresh the extracted
 # source mtimes so Cargo rechecks local crates against the persistent target.
 tar -mxf /input/source.tar -C /work
