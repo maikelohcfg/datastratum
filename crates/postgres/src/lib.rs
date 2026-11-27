@@ -7,6 +7,7 @@
 mod estimate;
 mod page;
 mod parameter;
+pub mod snapshot;
 pub mod table;
 mod transport;
 mod value;

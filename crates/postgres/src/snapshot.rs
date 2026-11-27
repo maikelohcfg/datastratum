@@ -1,0 +1,411 @@
+//! Capture only role-visible PostgreSQL schema metadata on a dedicated session.
+mod canonical;
+mod catalog;
+
+use crate::{Error, Session, TransactionStatus, table::quote};
+use datastratum_core::{
+    SnapshotColumn, SnapshotContent, SnapshotCoverage, SnapshotIndex, SnapshotKey, SnapshotKeyKind,
+    SnapshotTable,
+};
+use futures_util::TryStreamExt;
+use serde::Serialize;
+use std::{
+    collections::{BTreeSet, HashMap},
+    time::Duration,
+};
+use tokio_postgres::{Client, Row};
+
+const TABLE_LIMIT: usize = 500;
+const ENTRY_LIMIT: usize = 10_000;
+const BYTE_LIMIT: usize = 8 * 1024 * 1024;
+const FIELD_LIMIT: i32 = 64 * 1024;
+
+#[derive(Debug)]
+pub struct CapturedSchema {
+    pub database: String,
+    pub role: String,
+    pub server: String,
+    pub database_oid: u32,
+    pub schema_oid: u32,
+    pub content: SnapshotContent,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SnapshotError {
+    #[error("The selected schema is unavailable to this role.")]
+    Unavailable,
+    #[error("The schema exceeds a snapshot metadata limit.")]
+    Limit,
+    #[error("The schema or its visibility changed during capture.")]
+    Changed,
+    #[error("Snapshot capture requires a dedicated idle PostgreSQL session.")]
+    Busy,
+    #[error("The PostgreSQL schema capture timed out.")]
+    Timeout,
+    #[error(transparent)]
+    Database(#[from] Error),
+}
+
+impl SnapshotError {
+    pub fn sqlstate(&self) -> Option<&str> {
+        match self {
+            Self::Database(Error::Database { sqlstate, .. }) => Some(sqlstate),
+            _ => None,
+        }
+    }
+}
+
+impl From<tokio_postgres::Error> for SnapshotError {
+    fn from(err: tokio_postgres::Error) -> Self {
+        Self::Database(Error::native(err, true))
+    }
+}
+
+struct Dedicated<'a> {
+    session: &'a mut Session,
+    finished: bool,
+}
+
+impl Drop for Dedicated<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.session.retire();
+        }
+    }
+}
+
+/// Read one keyset page directly from the Explorer catalog session, including
+/// visible empty schemas. The last of 41 names is the lookahead for a 40-row page.
+pub async fn schemas(session: &mut Session, after: Option<&str>) -> Result<Vec<String>, Error> {
+    if after.is_some_and(|n| n.len() > 63 || n.contains('\0')) {
+        return Err(Error::InvalidValue("schema cursor".into()));
+    }
+    let sql = r#"SELECT n.nspname::pg_catalog.text FROM pg_catalog.pg_namespace n
+        WHERE pg_catalog.has_schema_privilege(n.oid,'USAGE')
+          AND NOT pg_catalog.starts_with(n.nspname::pg_catalog.text,'pg_')
+          AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.<>) 'information_schema'::pg_catalog.text
+          AND ($1::pg_catalog.text IS NULL OR n.nspname::pg_catalog.text COLLATE pg_catalog."C" OPERATOR(pg_catalog.>) $1)
+        ORDER BY n.nspname::pg_catalog.text COLLATE pg_catalog."C" LIMIT 41"#;
+    let mut names = Vec::new();
+    session
+        .operation()?
+        .run(sql, &[&after], crate::PageLimits::default(), |event| {
+            if let crate::Event::Page(page) = event {
+                for row in page.rows {
+                    match row.as_slice() {
+                        [datastratum_core::Value::Text(name)] => names.push(name.clone()),
+                        _ => {
+                            return std::future::ready(Err(Error::InvalidValue(
+                                "schema list".into(),
+                            )));
+                        }
+                    }
+                }
+            }
+            std::future::ready(Ok(()))
+        })
+        .await?;
+    Ok(names)
+}
+
+/// On cancellation or any incomplete read the dedicated connection is retired.
+/// A successful capture leaves the caller's session idle and settings restored.
+pub async fn capture(session: &mut Session, schema: &str) -> Result<CapturedSchema, SnapshotError> {
+    if schema.is_empty() || schema.len() > 63 || schema.contains('\0') {
+        return Err(SnapshotError::Unavailable);
+    }
+    match session.transaction_status() {
+        TransactionStatus::Idle => (),
+        TransactionStatus::Unknown => return Err(Error::SessionClosed.into()),
+        _ => return Err(SnapshotError::Busy),
+    }
+    let mut guard = Dedicated {
+        session,
+        finished: false,
+    };
+    let client = guard.session.client.as_ref().ok_or(Error::SessionClosed)?;
+    let result = tokio::time::timeout(Duration::from_secs(40), read(client, schema))
+        .await
+        .map_err(|_| SnapshotError::Timeout)??;
+    if guard.session.transaction_status() != TransactionStatus::Idle {
+        return Err(SnapshotError::Changed);
+    }
+    guard.finished = true;
+    Ok(result)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Origin {
+    database: String,
+    role: String,
+    server: String,
+    database_oid: u32,
+    schema_oid: u32,
+    limited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Relation {
+    oid: u32,
+    schema: String,
+    name: String,
+}
+
+impl Relation {
+    fn read(row: Row) -> Result<Self, SnapshotError> {
+        Ok(Self {
+            oid: row.try_get(0)?,
+            schema: row.try_get(1)?,
+            name: row.try_get(2)?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Scope {
+    origin: Origin,
+    tables: Vec<Relation>,
+    references: Vec<Relation>,
+}
+
+impl Scope {
+    async fn inspect(client: &Client, schema: &str) -> Result<Self, SnapshotError> {
+        let row = client
+            .query_opt(catalog::ORIGIN, &[&schema])
+            .await?
+            .ok_or(SnapshotError::Unavailable)?;
+        let origin = Origin {
+            database: row.try_get(0)?,
+            role: row.try_get(1)?,
+            server: row.try_get(2)?,
+            database_oid: row.try_get(3)?,
+            schema_oid: row.try_get(4)?,
+            limited: row.try_get(5)?,
+        };
+        let tables = client
+            .query(catalog::TABLES, &[&origin.schema_oid])
+            .await?
+            .into_iter()
+            .map(Relation::read)
+            .collect::<Result<Vec<_>, _>>()?;
+        if tables.len() > TABLE_LIMIT {
+            return Err(SnapshotError::Limit);
+        }
+        let ids: Vec<_> = tables.iter().map(|r| r.oid).collect();
+        let references = client
+            .query(catalog::TARGETS, &[&ids])
+            .await?
+            .into_iter()
+            .map(Relation::read)
+            .collect::<Result<Vec<_>, _>>()?;
+        if references.len() > ENTRY_LIMIT {
+            return Err(SnapshotError::Limit);
+        }
+        Ok(Self {
+            origin,
+            tables,
+            references,
+        })
+    }
+
+    async fn lock(&self, client: &Client) -> Result<(), SnapshotError> {
+        // ONLY avoids acquiring locks on inheritance children outside the grant.
+        // NOWAIT rejects a concurrent exclusive DDL lock without reading through it.
+        let names: BTreeSet<_> = self
+            .tables
+            .iter()
+            .chain(&self.references)
+            .map(|r| format!("ONLY {}.{}", quote(&r.schema), quote(&r.name)))
+            .collect();
+        if !names.is_empty() {
+            let sql = format!(
+                "LOCK TABLE {} IN ACCESS SHARE MODE NOWAIT",
+                names.into_iter().collect::<Vec<_>>().join(", ")
+            );
+            client.batch_execute(&sql).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn begin(client: &Client) -> Result<(), SnapshotError> {
+    client
+        .batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await?;
+    client.batch_execute(catalog::SETTINGS).await?;
+    Ok(())
+}
+
+async fn read(client: &Client, schema: &str) -> Result<CapturedSchema, SnapshotError> {
+    // Discover lock targets first. An open repeatable-read snapshot acquired
+    // before concurrent DDL commits can disagree with PostgreSQL's native
+    // deparsers, which also consult current relation caches. The preflight
+    // supplies names only and never contributes definitions to the capture.
+    begin(client).await?;
+    let planned = Scope::inspect(client, schema).await?;
+    client.batch_execute("ROLLBACK").await?;
+
+    begin(client).await?;
+    planned.lock(client).await?;
+    let scope = Scope::inspect(client, schema).await?;
+    if planned != scope {
+        return Err(SnapshotError::Changed);
+    }
+    let mut content = SnapshotContent {
+        format_version: 1,
+        schema: schema.to_owned(),
+        coverage: if scope.origin.limited {
+            SnapshotCoverage::Limited
+        } else {
+            SnapshotCoverage::CapturedScope
+        },
+        tables: scope
+            .tables
+            .iter()
+            .map(|r| SnapshotTable {
+                name: r.name.clone(),
+                columns: vec![],
+                keys: vec![],
+                indexes: vec![],
+            })
+            .collect(),
+    };
+    let ids: Vec<_> = scope.tables.iter().map(|r| r.oid).collect();
+    let reference_ids: Vec<_> = scope.references.iter().map(|r| r.oid).collect();
+    let positions: HashMap<_, _> = ids.iter().enumerate().map(|(i, oid)| (*oid, i)).collect();
+    let mut budget = Budget {
+        entries: 0,
+        bytes: json_len(&content)?,
+    };
+    for section in [Section::Columns, Section::Keys, Section::Indexes] {
+        let limit = (ENTRY_LIMIT - budget.entries + 1) as i64;
+        let params: [&(dyn tokio_postgres::types::ToSql + Sync); 4] =
+            [&ids, &limit, &FIELD_LIMIT, &reference_ids];
+        let count = if matches!(section, Section::Keys) {
+            4
+        } else {
+            3
+        };
+        let stream = client
+            .query_raw(section.sql(), params[..count].iter().copied())
+            .await?;
+        tokio::pin!(stream);
+        while let Some(row) = stream.try_next().await? {
+            let pos = positions
+                .get(&row.try_get::<_, u32>(0)?)
+                .ok_or(SnapshotError::Changed)?;
+            if section.add(&mut content.tables[*pos], row, &mut budget)? {
+                content.coverage = SnapshotCoverage::Limited;
+            }
+        }
+    }
+    // Role grants can change concurrently without an access-exclusive relation lock.
+    if Scope::inspect(client, schema).await? != scope {
+        return Err(SnapshotError::Changed);
+    }
+    let fingerprint = canonical::fingerprint(&content)?;
+    client.batch_execute("ROLLBACK").await?;
+    Ok(CapturedSchema {
+        database: scope.origin.database,
+        role: scope.origin.role,
+        server: scope.origin.server,
+        database_oid: scope.origin.database_oid,
+        schema_oid: scope.origin.schema_oid,
+        content,
+        fingerprint,
+    })
+}
+
+fn json_len(value: &impl Serialize) -> Result<usize, SnapshotError> {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .map_err(|_| SnapshotError::Changed)
+}
+struct Budget {
+    entries: usize,
+    bytes: usize,
+}
+impl Budget {
+    fn add<T: Serialize>(&mut self, items: &mut Vec<T>, item: T) -> Result<(), SnapshotError> {
+        self.entries += 1;
+        self.bytes += json_len(&item)? + usize::from(!items.is_empty());
+        if self.entries > ENTRY_LIMIT || self.bytes > BYTE_LIMIT {
+            return Err(SnapshotError::Limit);
+        }
+        items.push(item);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Section {
+    Columns,
+    Keys,
+    Indexes,
+}
+impl Section {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Columns => catalog::COLUMNS,
+            Self::Keys => catalog::KEYS,
+            Self::Indexes => catalog::INDEXES,
+        }
+    }
+    fn add(
+        self,
+        t: &mut SnapshotTable,
+        r: Row,
+        budget: &mut Budget,
+    ) -> Result<bool, SnapshotError> {
+        let name = r.try_get(1)?;
+        match self {
+            Self::Columns => {
+                if r.try_get::<_, bool>(5)? {
+                    return Err(SnapshotError::Limit);
+                }
+                let column = SnapshotColumn {
+                    name,
+                    native_type: r.try_get(2)?,
+                    nullable: r.try_get(3)?,
+                    default_expression: r.try_get(4)?,
+                };
+                budget.add(&mut t.columns, column)?;
+            }
+            Self::Keys => {
+                if r.try_get::<_, bool>(4)? {
+                    return Err(SnapshotError::Limit);
+                }
+                let kind = if r.try_get(2)? {
+                    SnapshotKeyKind::Primary
+                } else {
+                    SnapshotKeyKind::Foreign
+                };
+                let definition: Option<String> = r.try_get(3)?;
+                if definition.is_none() && r.try_get::<_, bool>(5)? {
+                    return Err(SnapshotError::Changed);
+                }
+                let restricted = definition.is_none();
+                budget.add(
+                    &mut t.keys,
+                    SnapshotKey {
+                        name,
+                        kind,
+                        definition,
+                    },
+                )?;
+                return Ok(restricted);
+            }
+            Self::Indexes => {
+                if !r.try_get::<_, bool>(3)? {
+                    return Err(SnapshotError::Changed);
+                }
+                let definition = r
+                    .try_get::<_, Option<String>>(2)?
+                    .ok_or(SnapshotError::Limit)?;
+                budget.add(&mut t.indexes, SnapshotIndex { name, definition })?;
+            }
+        }
+        Ok(false)
+    }
+}
