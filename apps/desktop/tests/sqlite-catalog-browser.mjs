@@ -6,7 +6,7 @@ function catalogHost() {
   let sequence = 0;
   const state = window.catalog = {version:11, calls:[], failure:null, hold:false, resolve:null, empty:false, mismatch:false};
   const pages = new Map(), columnPages = new Map();
-  const inventory = Array.from({length:29},(_,i)=>({name:["orders","summary","search"][i] || "warehouse_"+i,
+  const inventory = Array.from({length:29},(_,i)=>({name:["orders","summary","search","storage tag","storage  tag","line\tname",'"line\\tname"'][i] || "warehouse_"+i,
     kind:["table","view","virtual"][i] || "table", strict:i===0, withoutRowid:i===0, columnCount:i===0 ? 53 : 2}));
   window.__TAURI_INTERNALS__.invoke = async (cmd,args) => {
     if (!cmd.startsWith("sqlite_catalog_")) return native(cmd,args);
@@ -16,7 +16,10 @@ function catalogHost() {
     const prior = pages.get(args.pageId);
     if (prior && prior.schemaVersion !== state.version) throw {kind:"changed",message:"The file’s schema version changed."};
     let result;
-    if (cmd === "sqlite_catalog_objects") {
+    if (cmd === "sqlite_catalog_validate") {
+      if (!prior) throw {kind:"stale",message:"Catalog page expired."};
+      result=state.version;
+    } else if (cmd === "sqlite_catalog_objects") {
       const offset = args.direction === "next" ? prior.offset+25 : 0;
       const pageId = "page"+ ++sequence;
       const rows = state.empty ? [] : inventory.slice(offset,offset+25).map((o,i)=>({...o,objectId:pageId+"-object-"+i}));
@@ -28,6 +31,8 @@ function catalogHost() {
       const offset=args.direction==="next" ? 50 : 0;
       const columns=Array.from({length:Math.min(50,object.columnCount-offset)},(_,i)=>{
         const cid = offset+i;
+        if (object.name === "storage  tag") return {cid,name:i ? "line\u0001unit" : "unit  label",
+          declaredType:i ? "RIGHT\u202eTYPE" : "WARE  TYPE",notNull:false,pkPosition:0,kind:"ordinary"};
         return {cid, name:["sku","warehouse_code","available","label"][cid] ?? "stock_"+cid, declaredType:i===2 || object.kind!=="table" ? "" : "TEXT",
           notNull:cid===0 || cid===1,pkPosition:object.kind==="table" && cid<2 ? cid+1 : 0,
           kind:object.kind==="virtual" && i===1 ? "hidden" : ["ordinary","ordinary","generated_virtual","generated_stored"][cid] ?? "ordinary"};
@@ -56,7 +61,7 @@ export async function verifySqliteCatalog(browser,origin,watch) {
   async function release() { await page.evaluate(()=>window.catalog.resolve()); }
   try {
     await page.addInitScript({content:`(${fileHost.toString()})();(${catalogHost.toString()})();`});
-    await page.goto(origin);
+    await page.clock.install(); await page.goto(origin);
     await action("New connection").click(); await action("SQLite").click(); await action("Choose file…").click(); await action("Open database").click();
     await action("Browse objects").waitFor(); assert.equal((await calls()).length,0);
     await action("Browse objects").click(); await text("Objects 1–25").waitFor();
@@ -68,13 +73,48 @@ export async function verifySqliteCatalog(browser,origin,watch) {
     await action("Next columns").click(); await text("Columns 51–53").waitFor(); await table.getByRole("rowheader",{name:"stock_52",exact:true}).waitFor();
     await action("Previous columns").click(); await text("Columns 1–50").waitFor();
     const count=(await calls()).length;
-    await tab("Connection").click(); await tab("Connection").press("ArrowRight"); await table.waitFor(); assert.equal((await calls()).length,count);
+    await tab("Connection").click(); await hold(); await tab("Connection").press("ArrowRight"); await held();
+    await text("Checking catalog…").waitFor(); assert.equal(await table.count(),0);
+    await release(); await table.waitFor(); const returned=(await calls()).slice(count);
+    assert.deepEqual(returned.map(c=>c.cmd),["sqlite_catalog_validate"]);
+    const cached=returned[0].args;
+    assert.deepEqual(Object.keys(cached).sort(),["pageId","sessionId"]);
+    // Repeated focus events while the first check is held keep the metadata hidden.
+    await action("Inspect table orders").focus(); await hold();
+    await page.evaluate(()=>{dispatchEvent(new Event("focus"));dispatchEvent(new Event("focus"));});
+    await held(); await text("Checking catalog…").waitFor(); assert.equal(await table.count(),0);
+    assert.equal((await calls()).length,count+2); await release(); await table.waitFor();
+    assert.equal((await calls()).length,count+3);
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Inspect table orders");
     await action("Next objects").click(); await text("Objects 26–29").waitFor(); assert.equal(await table.count(),0);
     await action("Previous objects").click(); await text("Objects 1–25").waitFor(); await columns("view summary");
     assert.equal(await text("STRICT").count(),0); await columns("virtual table search"); await table.getByText("Hidden",{exact:true}).waitFor();
-    await set({version:12}); await action("Inspect table orders").click(); await page.getByRole("alert").getByText("Schema changed").waitFor();
+    await tab("Connection").click(); await set({version:12}); await tab("Database catalog").click();
+    await page.getByRole("alert").getByText("Schema changed").waitFor();
     assert.equal(await action("Inspect table orders").count(),0); assert.equal(await table.count(),0);
     await action("Reload objects").click(); await text("Schema version 12").waitFor();
+    await columns("table storage  tag · 2 spaces at character 8");
+    await table.getByRole("rowheader",{name:"unit  label · 2 spaces at character 5"}).waitFor();
+    await table.getByRole("cell",{name:"WARE  TYPE · 2 spaces at character 5"}).waitFor();
+    const labels=await table.locator("bdi").allTextContents();
+    assert(labels.includes("unit  label") && labels.includes("WARE  TYPE") && labels.includes('"line\\u0001unit"') && labels.includes('"RIGHT\\u{202E}TYPE"'));
+    assert(await action("Inspect table storage tag").isVisible());
+    await action('Inspect table "line\\tname" · tab at character 5').waitFor();
+    const visualNames=await page.locator(".sc-list strong").allTextContents();
+    assert.equal(new Set(visualNames).size,visualNames.length);
+    await set({version:13}); await page.evaluate(()=>dispatchEvent(new Event("focus")));
+    await page.getByRole("alert").getByText("Schema changed").waitFor(); assert.equal(await table.count(),0);
+    await action("Reload objects").click(); await text("Schema version 13").waitFor(); await columns("table orders");
+    await set({version:14}); await page.clock.fastForward(30_000);
+    await page.getByRole("alert").getByText("Schema changed").waitFor(); assert.equal(await table.count(),0);
+    await action("Reload objects").click(); await text("Schema version 14").waitFor(); await columns("table orders");
+    await hold(); await page.evaluate(()=>dispatchEvent(new Event("focus"))); await held();
+    const duringCheck = (await calls()).length;
+    await tab("Connection").click(); await set({version:15}); await tab("Database catalog").click();
+    await text("Checking catalog…").waitFor(); assert.equal(await table.count(),0);
+    assert.equal((await calls()).length,duringCheck);
+    await release(); await page.getByRole("alert").getByText("Schema changed").waitFor();
+    assert.equal(await table.count(),0); await action("Reload objects").click(); await text("Schema version 15").waitFor();
     await set({failure:{kind:"busy",message:"The main schema is locked.",code:5,symbol:"SQLITE_BUSY"}}); await refresh();
     await text("SQLITE_BUSY · 5").waitFor(); await set({failure:null}); await action("Retry read").click(); await text("Objects 1–25").waitFor();
     await set({failure:{kind:"limit",message:"Metadata exceeded the byte limit."}}); await action("Inspect table orders").click();
