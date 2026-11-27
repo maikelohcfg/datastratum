@@ -4,6 +4,7 @@ import { catalogText } from "./catalog-identifier";
 import { sqliteSessionChecks } from "./native";
 import { Icon } from "./icons";
 import { catalogColumns, catalogIssue, catalogObjects, columnKinds, objectKinds, validateCatalog } from "./sqlite-catalog-native";
+import type {TableSelection} from "./sqlite-table-native";
 import type { FileReceipt } from "./sqlite-file-native";
 import "./sqlite-catalog.css";
 
@@ -23,8 +24,9 @@ function Pager({ label, offset, count, previous, next, move }: {
   </div></div>;
 }
 
-export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceipt, checkCurrent, setVersion, newQuery, canOpen }: {
+export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceipt, checkCurrent, setVersion, newQuery, canOpen, openData, selectionChanged, canBrowse }: {
   receipt:FileReceipt; visible:boolean; confirmed:boolean; retired:boolean; openReceipt:()=>void; checkCurrent:()=>void; setVersion:(version:number|null)=>void; newQuery:()=>void; canOpen:boolean;
+  openData:(selection:TableSelection)=>void;selectionChanged:(selection:TableSelection|null)=>void;canBrowse:boolean;
 }) {
   const [page, setPage] = useState<Page>(empty);
   const [compactDetail,setCompactDetail] = useState(false);
@@ -136,6 +138,9 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
     };
   }, [visible, confirmed, receipt.sessionId]);
   const {objects,selected,columns,issue} = page;
+  const selection=visible && confirmed && !checking && !page.pending && !issue && objects && selected && columns && selected.kind!=="virtual" ?
+    {pageId:objects.pageId,objectId:selected.objectId,schemaVersion:objects.schemaVersion,name:selected.name,kind:selected.kind}:null;
+  useLayoutEffect(()=>{selectionChanged(selection);return ()=>selectionChanged(null);},[selectionChanged,visible,confirmed,checking,page]);
   const ended = retired || issue?.kind === "closed";
   const problem = !confirmed || issue;
   const heading = ended ? "File session ended" : !confirmed ? "File session unconfirmed" : issue?.title;
@@ -169,7 +174,9 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
         {problem || !selected || !columns ? <div className="sc-placeholder"><Icon name="schema"/><h2>{problem ? "Structure unavailable" : page.pending ? "Reading metadata…" : "Select an object"}</h2>
           {!problem && !page.pending && <p>Choose a table or view to inspect its columns.</p>}</div> :
          <><small className="sc-schema">main</small><div className="sc-detail-title"><span className="sc-glyph"><Icon name={selected.kind === "view" ? "view" : "table"}/></span>
-            <h2 tabIndex={-1} ref={detailHeading} aria-label={catalogText(selected.name).label}><bdi>{catalogText(selected.name).text}</bdi></h2></div>
+            <h2 tabIndex={-1} ref={detailHeading} aria-label={catalogText(selected.name).label}><bdi>{catalogText(selected.name).text}</bdi></h2>
+            <button className="sc-button sc-open-data" disabled={!selection || !canBrowse} onClick={()=>{if(selection)openData(selection);}}><Icon name="table"/>Browse data</button></div>
+          {selected.kind==="virtual" && <p className="sc-footnote">Virtual tables are catalog-only.</p>}
           <dl className="sc-facts"><div><dt>Kind</dt><dd>{objectKinds[selected.kind]}</dd></div>
             {selected.kind === "table" && <><div><dt>STRICT</dt><dd>{selected.strict ? "Yes" : "No"}</dd></div><div><dt>WITHOUT ROWID</dt><dd>{selected.withoutRowid ? "Yes" : "No"}</dd></div></>}</dl>
           <div className="sc-columns"><header><Icon name="table"/><h3>Columns</h3><small>{selected.columnCount} columns</small></header>

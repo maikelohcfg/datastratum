@@ -296,3 +296,11 @@ Open a file, then choose **New query** from its connection receipt or database c
 Select a result cell to inspect its actual SQLite storage class and value. An integer stays exact beyond JavaScript’s safe integer range. Empty text, a zero-length BLOB and NULL have distinct representations. The result controls page through retained rows.
 
 **Transaction** controls the current tab. A busy COMMIT can leave the transaction open. After the competing reader releases its lock, choose Commit or Rollback explicitly. **Cancel** requests interruption of the current run. The statement receipt shows whether SQLite completed or interrupted it. Closing a tab rolls back its outstanding transaction. If a write shows **Outcome unknown**, select **Open fresh query** and verify the expected value before deciding whether to retry. If the file was replaced, return to the connection receipt and choose it again. [Approved SQLite workspace](../../docs/design/sqlite-sql-v1/review.md)
+
+## Browse and edit SQLite table data
+
+Select a table or view in **Database catalog**, then choose **Browse data**. Each cell shows its SQLite storage class. **Inspect value** shows the captured value, including exact 64-bit integers and BLOB bytes. Tables with a supported declared key offer paging. Views and tables without a supported key show a bounded sample.
+
+In a read/write file session, select an existing non-key INTEGER in an eligible row and choose **Edit integer**. **Stage change** keeps the proposal in that Data tab. **Review change** shows the file, key, original and proposed values, and the SQL with its bindings. **Apply and commit** checks the complete row while holding the write lock.
+
+If another connection has changed the row, inspect the comparison and choose **Use current row as base** or **Discard change**. A confirmed rollback lets you review the proposal again. If the commit acknowledgement is lost, **Verify on fresh session** compares the expected rows with an independent read of the same file. The receipt keeps the original outcome unknown. [Approved SQLite Table Data design](../../docs/design/sqlite-table-data-v1/review.md)

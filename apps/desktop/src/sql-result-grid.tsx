@@ -15,7 +15,7 @@ export function sqlValueText(value: Value, complete: boolean, mysql: boolean): s
     default: return value.value === "" ? (mysql ? "Empty string" : "Empty text") : complete || value.value.length <= 180 ? value.value : value.value.slice(0, 180) + "…";
   }
 }
-const sqliteClass = (value: Value) => {
+export const sqliteClass = (value: Value) => {
   switch (value.kind) {
     case "null": return "NULL";
     case "int64": return "INTEGER";
