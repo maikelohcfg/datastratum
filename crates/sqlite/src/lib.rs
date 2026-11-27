@@ -1,5 +1,6 @@
 //! Native, session-scoped SQLite files. The caller obtains paths from a system picker.
 pub mod catalog;
+pub mod editor;
 mod location;
 mod platform;
 

@@ -1306,6 +1306,7 @@ dependencies = [
 name = "datastratum-sqlite"
 version = "0.1.0"
 dependencies = [
+ "datastratum-core",
  "libc",
  "rusqlite",
  "tempfile",

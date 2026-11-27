@@ -7,6 +7,7 @@ license.workspace = true
 description = "Native, file-bound SQLite desktop sessions"
 
 [dependencies]
+datastratum-core.workspace = true
 rusqlite = { version = "=0.41.1", features = ["bundled", "serialize", "hooks", "limits"] }
 
 [target.'cfg(unix)'.dependencies]

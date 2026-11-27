@@ -83,6 +83,7 @@ impl View {
         entry.message = Some(
             out.error
                 .map(|e| e.to_string())
+                .or(out.retention_warning)
                 .unwrap_or_else(|| "SQLite completed the statement.".into()),
         );
         entry.affected_rows = out.affected_rows.map(|n| n.to_string());
@@ -258,7 +259,9 @@ impl Tab {
                 view.unavailable();
                 let entry = &mut view.entries()[index];
                 entry.state = state;
-                entry.message=Some("The native worker did not confirm the outcome. Verify the database from a fresh query tab before retrying.".into());
+                entry.message = Some(
+                    "The native worker did not confirm the outcome. Verify the database from a fresh query tab before retrying.".into(),
+                );
             }
             if recorded.is_err() {
                 view.unavailable();
