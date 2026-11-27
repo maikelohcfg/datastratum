@@ -312,3 +312,11 @@ Choose **Explorer → New connection → DuckDB**. Select **DuckDB database** or
 The **Connection** receipt shows the selected file, access, DuckDB version and session. For a database, choose a base table in the main schema and select **Preview rows**. For Parquet, **Preview rows** reads the one selected file in a temporary in-memory workspace. The preview retains up to 25 rows and 128 KiB of encoded values, preserving exact BIGINTs, decimal scale, NULL and empty text. Changing tables clears the previous sample. If the file moves or is replaced, return to the picker with **Choose file again**. **Disconnect** releases the source and its preview. [Approved DuckDB workflow](../../docs/design/duckdb-local-sources-v1/review.md)
 
 The build prepares the checksum-pinned DuckDB 1.4.2 C runtime for the target OS. To prime a build without network access, run `python3 scripts/prepare_duckdb.py` once while connected. For a cross-build, pass the Rust target triple with `--target`. The desktop package includes the runtime and its notices. [Build preparation](../../scripts/prepare_duckdb.py)
+
+## Query a DuckDB table or Parquet file
+
+On a **Connection** receipt, select a database table or open a Parquet file and choose **New query**. The editor opens with an unsent SELECT for that table or for the Parquet relation `selected_file`. Each query tab keeps its original relation. You can return to **Connection**, choose a different table and open a second tab.
+
+Use **Run statement** at the cursor, **Run selection** after selecting complete statements, or **Run all** for the whole tab. **Format SQL** reflows a supported draft or selection. **Undo formatting** restores its text and selection. The read-only editor supports column projections, filters, ordering, limits and aggregates such as COUNT and SUM over the selected relation.
+
+Each statement has its own outcome, retained result and messages. Use **Inspect value** to see a cell's exact representation. **Cancel** targets the running tab. A current statement can finish before the interrupt arrives, and the batch records which later statements stayed unsent. If the selected file changes, the editor withdraws results and keeps the draft available. **Open connection receipt** returns you to file selection. [Approved DuckDB SQL design](../../docs/design/duckdb-sql-v1/review.md)
