@@ -73,7 +73,7 @@ class SqlWorkspace(sqlite_files.LocalFile):
             if op == "formatted" and (
                 source == args[1]
                 or source.count("\n") < 2
-                or "measurements" not in source
+                or (args[2] if len(args) > 2 else "measurements") not in source
             ):
                 raise RuntimeError("Format SQL did not reflow the query")
             self.keyboard.keys("ctrl+Home")

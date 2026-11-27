@@ -39,6 +39,9 @@ def linux(package, screenshot, workspace, engine):
                         "duckdb-fixtures/" + filename,
                     )
                 )
+        if engine == "duckdb" and workspace == "sql":
+            for name in ("duckdb-source-ui.py", "sqlite-sql-ui.py"):
+                mounts.append((SMOKE / name, name))
         mounts.extend(
             (SMOKE / name, name)
             for name in (
@@ -123,6 +126,11 @@ def run_package(workspace, exercise, description, *, engine="sqlite"):
         ) as directory:
             root = Path(directory)
             runner = root / f"{engine}-{workspace}-ui"
+            source = (
+                "macos-local-sql-ui.m"
+                if workspace == "sql"
+                else f"macos-{engine}-{workspace}-ui.m"
+            )
             subprocess.run(
                 [
                     "xcrun",
@@ -135,7 +143,7 @@ def run_package(workspace, exercise, description, *, engine="sqlite"):
                     "Cocoa",
                     "-framework",
                     "ApplicationServices",
-                    str(ROOT / f"scripts/macos-{engine}-{workspace}-ui.m"),
+                    str(ROOT / "scripts" / source),
                     "-o",
                     str(runner),
                 ],

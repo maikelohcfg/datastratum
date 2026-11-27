@@ -1,6 +1,7 @@
 // Exercise the same Cocoa picker and WebKit workbench shipped to users.
 #define SQLITE_FILE_UI_ENTRY sharedSqliteFileEntry
 #include "macos-sqlite-file-ui.m"
+#include "macos-workbench-option.h"
 
 static void duckStep(NSArray *action, NSString *root) {
     NSString *op = action[0], *name = action.count > 1 ? action[1] : nil;
@@ -10,17 +11,7 @@ static void duckStep(NSArray *action, NSString *root) {
         raiseWorkbench();
         chooseFixture(name, action[2], [action[3] isEqualToString:@"cancel_database"] ? @"cancel" : @"open",root);
     } else if ([op isEqualToString:@"table"]) {
-        id table = waitName(@"Table to preview", @"AXPopUpButton", NO);
-        press(table);
-        id option = waitName(name, @"AXMenuItem", NO);
-        press(option);
-        await(@"selected DuckDB table", ^id {
-            id selected = lookup(@"Table to preview",@"AXPopUpButton",NO);
-            if (!selected || lookup(name,@"AXMenuItem",NO)) return nil;
-            return [string(attribute((__bridge AXUIElementRef)selected,kAXValueAttribute)) isEqualToString:name] ? @YES : nil;
-        });
-        // Let AppKit finish dismissing the native options popup before the next WebKit action.
-        nap(.45);
+        chooseWorkbenchOption(@"Table to preview", name);
     } else if ([op isEqualToString:@"cell"]) {
         await(name, ^id {
             id grid = lookup(@"Preview rows", @"AXTable", NO);

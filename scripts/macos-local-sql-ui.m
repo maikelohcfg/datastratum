@@ -1,6 +1,7 @@
 // Drive the installed WebKit window through its own SQL editor, native picker and AX result grid.
 #define SQLITE_FILE_UI_ENTRY sharedSqliteFileMain
 #include "macos-sqlite-file-ui.m"
+#include "macos-workbench-option.h"
 
 static void focusSqlEditor(id field) {
     AXUIElementRef element = (__bridge AXUIElementRef)field;
@@ -19,20 +20,18 @@ static void focusSqlEditor(id field) {
     focus(field);
 }
 
-static void sqliteSqlAction(NSArray *action, NSString *root) {
-    static BOOL firstEntry = YES;
+static void localSqlAction(NSArray *action, NSString *root) {
     NSString *op = action[0];
     if ([op isEqualToString:@"write"]) {
         id field = mysqlTextArea(action[1]);
-        if (firstEntry) {focusSqlEditor(field); firstEntry=NO;}
-        else focus(field);
+        focusSqlEditor(field);
         nap(.3);
         fill(field,action[2]);
     } else if ([op isEqualToString:@"source"] || [op isEqualToString:@"formatted"]) {
         NSString *value = selectedSource(mysqlTextArea(action[1]));
         if ([op isEqualToString:@"source"]) require([value isEqualToString:action[2]], @"Undo did not restore the authored SQL.");
         else require(![value isEqualToString:action[2]] && [[value componentsSeparatedByString:@"\n"] count] > 2 &&
-                     [value containsString:@"measurements"], @"Format did not reflow the query.");
+                     [value containsString:(action.count > 3 ? action[3] : @"measurements")], @"Format did not reflow the query.");
         key(126,kCGEventFlagMaskCommand);
     } else if ([op isEqualToString:@"line"] || [op isEqualToString:@"select-lines"] || [op isEqualToString:@"partial"]) {
         focus(mysqlTextArea(action[1])); key(126,kCGEventFlagMaskCommand);
@@ -56,7 +55,6 @@ static void sqliteSqlAction(NSArray *action, NSString *root) {
         waitName(action[1],nil,NO);
     } else if ([op isEqualToString:@"press"] || [op isEqualToString:@"tab"]) {
         press(mongoControl(action[1]));
-        if ([action[1] isEqualToString:@"New query"] || [action[1] isEqualToString:@"New query tab"]) firstEntry=YES;
     } else if ([op isEqualToString:@"enabled"]) {
         mongoControl(action[1]);
     } else if ([op isEqualToString:@"disabled"]) {
@@ -80,13 +78,15 @@ static void sqliteSqlAction(NSArray *action, NSString *root) {
         await(@"Exact integer in the value inspector", ^id {
             return within(@[sheet], ^BOOL(AXUIElementRef e){return named(e,action[2],NO);},YES).firstObject;
         });
+    } else if ([op isEqualToString:@"table"]) {
+        chooseWorkbenchOption(@"Table to preview", action[1]);
     } else if ([op isEqualToString:@"pick"]) {
         raiseWorkbench();
         chooseFixture(@"Choose file…",action[1],@"open",root);
     }
     else if ([op isEqualToString:@"screenshot"]) screenshot([root stringByAppendingPathComponent:@"sql.png"]);
     else if ([op isEqualToString:@"observe"]) databaseCheckpoint(root,action[1]);
-    else require(NO,@"Unknown SQLite SQL proof step.");
+    else require(NO,@"Unknown local SQL proof step.");
 }
 
 int main(int argc, const char *argv[]) {
@@ -94,14 +94,15 @@ int main(int argc, const char *argv[]) {
         if (argc != 3 || !AXIsProcessTrusted()) return 2;
         NSString *binary = @(argv[1]), *root = @(argv[2]);
         @try {
-            require([root.lastPathComponent hasPrefix:@"ds-sqlite-sql-"],@"Expected a disposable local SQL fixture.");
+            require([root.lastPathComponent hasPrefix:@"ds-sqlite-sql-"] || [root.lastPathComponent hasPrefix:@"ds-duckdb-sql-"],
+                    @"Expected a disposable local SQL fixture.");
             sqliteLaunch(binary,root);
             for (NSArray *action in keyRecipe(root,@"steps.json")) {
                 step([action componentsJoinedByString:@" "]);
-                sqliteSqlAction(action,root);
+                localSqlAction(action,root);
             }
         } @catch (NSException *e) {
-            fprintf(stderr,"SQLite SQL acceptance failed at %s: %s\n",stage.UTF8String,e.reason.UTF8String);
+            fprintf(stderr,"Local SQL acceptance failed at %s: %s\n",stage.UTF8String,e.reason.UTF8String);
             if (!inSystemPicker) dumpWindow();
             closeProduct(); return 1;
         }
