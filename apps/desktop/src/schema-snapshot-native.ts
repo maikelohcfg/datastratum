@@ -20,7 +20,7 @@ export function sameTarget(receipt: SnapshotReceipt, target: Target | null) {
 function checkedReceipt(r: SnapshotReceipt) {
   if (!r || !r.id || !r.connectionId || !r.schema || !r.database || !r.role || !Number.isSafeInteger(r.sequence)
     || r.sequence < 1 || !Number.isInteger(r.connectionRevision) || !Number.isFinite(Date.parse(r.capturedAt))
-    || r.formatVersion !== 1 || !["captured_scope", "limited"].includes(r.coverage) || !/^[0-9a-f]{64}$/.test(r.fingerprint)) throw Error(problem);
+    || !Number.isSafeInteger(r.formatVersion) || r.formatVersion < 1 || !["captured_scope", "limited"].includes(r.coverage) || !/^[0-9a-f]{64}$/.test(r.fingerprint)) throw Error(problem);
   return r;
 }
 function checkPage(request: number, actual: number, next: number | null, length: number, opaque = false) {
@@ -32,7 +32,7 @@ export const snapshotApi = {
     const result = await invoke<SnapshotJob>("snapshot_" + command, args);
     if (result.sessionId !== target.sessionId || result.requestId !== requestId ||
       !["capturing", "completed", "cancelled", "failed"].includes(result.phase)) throw Error(problem);
-    if (result.phase === "completed" && (!result.receipt || !sameTarget(checkedReceipt(result.receipt), target))) throw Error(problem);
+    if (result.phase === "completed" && (!result.receipt || result.receipt.formatVersion !== 1 || !sameTarget(checkedReceipt(result.receipt), target))) throw Error(problem);
     return result;
   },
   async list(connectionId: string | null, schema: string | null, offset: number) {
@@ -50,8 +50,8 @@ export const snapshotApi = {
     checkPage(offset, page.offset, page.nextOffset, page.items.length);
     return page;
   },
-  async definitions(snapshotId: string, table: string, section: Section, offset: number) {
-    const page = await invoke<SnapshotDefinitionsPage>("snapshot_definitions", { snapshotId, table, section, offset });
+  async definitions(snapshotId: string, table: string, section: Section, offset: number, comparison?: { comparisonReferenceId: string; comparisonTargetId: string }) {
+    const page = await invoke<SnapshotDefinitionsPage>("snapshot_definitions", { snapshotId, table, section, offset, ...comparison });
     if (page.snapshotId !== snapshotId || page.table !== table || page.section !== section) throw Error(problem);
     checkPage(offset, page.offset, page.nextOffset, page[section].length);
     return page;

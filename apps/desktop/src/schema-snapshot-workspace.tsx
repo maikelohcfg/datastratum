@@ -5,6 +5,7 @@ import { sameTarget, snapshotApi } from "./schema-snapshot-native";
 import { displayPgIdentifier as identifier } from "./catalog-identifier";
 import { numberLabel, PageNav, ReadError, SnapshotInspector, useOffsets, useSnapshotPage } from "./schema-snapshot-inspector";
 import { useSnapshotJob } from "./use-snapshot-job";
+import { ComparisonChooser, type Compare } from "./schema-comparison-chooser";
 import "./schema-snapshot.css";
 
 const scope = "Ordinary tables, columns, primary and foreign keys, indexes";
@@ -32,11 +33,12 @@ const errorTitles: Record<SnapshotErrorInfo["kind"], string> = {
   stale: "Connection changed", storage: "Couldn’t save the snapshot", invalid: "Capture unavailable",
 };
 
-export default function SchemaSnapshotWorkspace({ target, scopeTarget, entry, global, visible, showSaved, showSchema, openProfile, hasProfile }: {
+export default function SchemaSnapshotWorkspace({ target, scopeTarget, entry, global, visible, showSaved, showSchema, openProfile, hasProfile, compare }: {
   target: Target | null; scopeTarget: Target | null; entry: boolean; global: boolean; visible: boolean; showSaved: () => void; showSchema: (schema?: string) => void;
-  openProfile: (id: string) => void; hasProfile: (id: string) => boolean;
+  compare: Compare; openProfile: (id: string) => void; hasProfile: (id: string) => boolean;
 }) {
   const [dialogOwner, setDialogOwner] = useState<Target | null>(null);
+  const [comparing, setComparing] = useState<SnapshotReceipt | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const cursor = useOffsets();
@@ -65,7 +67,8 @@ export default function SchemaSnapshotWorkspace({ target, scopeTarget, entry, gl
     <div className="snap-scroll"><section className="snap-surface" aria-label="PostgreSQL schema snapshots">
       {origin && <div className="snap-crumb">{origin.connectionName}<span>/</span>{origin.database}<span>/</span>{identifier(origin.schema)}</div>}
       <div className="snap-title"><h1 ref={title} tabIndex={-1}>{entry && scopeTarget ? identifier(scopeTarget.schema) : "Schema snapshots"}</h1>
-        <div className="snap-actions">{job.attempt ? job.attempt.phase === "unconfirmed" ? <button className="snap-button" disabled={!target} onClick={job.check}>Check capture status</button> :
+        <div className="snap-actions">{metadata && <button className="snap-button" onClick={() => setComparing(metadata)}>Compare captures…</button>}
+          {job.attempt ? job.attempt.phase === "unconfirmed" ? <button className="snap-button" disabled={!target} onClick={job.check}>Check capture status</button> :
           <button className="snap-button" disabled={!target || job.attempt.phase === "starting" || job.attempt.phase === "cancelling"} onClick={job.cancel}>Cancel capture</button> :
           historical ? ((target?.connectionId === metadata?.connectionId || (metadata && hasProfile(metadata.connectionId))) &&
             <button className="snap-button" onClick={() => { if (metadata && target?.connectionId === metadata.connectionId) showSchema(metadata.schema); else if (metadata) openProfile(metadata.connectionId); }}>Open current profile</button>) :
@@ -88,11 +91,14 @@ export default function SchemaSnapshotWorkspace({ target, scopeTarget, entry, gl
         <div className="snap-select"><label>Capture <select aria-label="Saved captures" value={metadata.id} onChange={e => setSelected(e.target.value)}>{items.map(r => <option key={r.id} value={r.id}>{pickLabel(r)}</option>)}</select></label>
           <span className={metadata.coverage === "limited" ? "snap-restricted" : ""}>{metadata.coverage === "limited" ? "Limited visibility" : "Captured scope"}</span></div>
         <PageNav label="Saved capture pages" cursor={cursor} next={list.value?.nextOffset}/>
-        <SnapshotInspector key={metadata.id} capture={metadata} />
+        {metadata.formatVersion === 1 ? <SnapshotInspector key={metadata.id} capture={metadata} /> :
+          <div className="snap-notice" role="status">Snapshot format v{metadata.formatVersion} is unavailable in this version of DataStratum.</div>}
       </>}
       {!entry && global && items && !items.length && <p role="status">No saved schema snapshots on this device.</p>}
     </section></div>
     <footer className="snap-footer"><span>PostgreSQL{metadata && " · " + metadata.role}</span><span>{job.attempt ? "Capture in progress" : "Read-only metadata"}</span></footer>
+    {visible && comparing && <ComparisonChooser initialReference={comparing} initialTarget={null} dismiss={() => setComparing(null)}
+      compare={(a, b) => { setComparing(null); compare(a, b); }} />}
     {open && <Confirmation target={target} dismiss={() => setDialogOwner(null)} capture={() => { setDialogOwner(null); showSaved(); job.start(); }} />}
   </div>;
 }

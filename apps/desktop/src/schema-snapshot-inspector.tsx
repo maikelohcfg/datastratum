@@ -42,9 +42,9 @@ export function numberLabel(n: number) { return String(n).padStart(2, "0"); }
 const tabs: Section[] = ["columns", "keys", "indexes"];
 const labels: Record<Section, string> = { columns: "Columns", keys: "Keys", indexes: "Indexes" };
 
-function Definitions({ id, table, section, compact = false }: { id: string; table: string; section: Section; compact?: boolean }) {
+export function Definitions({ id, table, section, compact = false, comparison }: { id: string; table: string; section: Section; compact?: boolean; comparison?: { comparisonReferenceId: string; comparisonTargetId: string } }) {
   const cursor = useOffsets();
-  const page = useSnapshotPage(JSON.stringify([id, table, section, cursor.offset]), () => snapshotApi.definitions(id, table, section, cursor.offset));
+  const page = useSnapshotPage(JSON.stringify([id, table, section, cursor.offset, comparison]), () => snapshotApi.definitions(id, table, section, cursor.offset, comparison));
   if (page.error) return <ReadError text={page.error} retry={page.retry} />;
   if (!page.value) return <p role="status">Reading {section}…</p>;
   const { columns, keys, indexes } = page.value;
