@@ -169,7 +169,7 @@ The desktop implements SQLite Table Data revision 1, approved on November 26, 20
 
 The desktop implements DuckDB local sources revision 1. Explorer opens a selected DuckDB database read-only or a single Parquet file in an isolated in-memory database. The connection receipt offers a bounded typed preview, preserves exact integers and decimals, and withdraws rows when the selected file changes. [Desktop verification](verification/duckdb-local-sources.md) · [Approved design](design/duckdb-local-sources-v1/review.md)
 
-DuckDB SQL workspace revision 1 is ready for maintainer review. The proposed editor opens an unsent query against a table or the selected Parquet file. It supports running the current statement, a complete selection or the whole tab, formatting with undo, and cancellation with per-statement outcomes. [Interactive design](design/duckdb-sql-v1/index.html) · [Proposed SQL scope and fixture evidence](design/duckdb-sql-v1/review.md)
+The maintainer approved DuckDB SQL workspace revision 1 for desktop implementation. The editor opens an unsent query against a table or the selected Parquet file. It supports running the current statement, a complete selection or the whole tab, formatting with undo, and cancellation with per-statement outcomes. [Interactive design](design/duckdb-sql-v1/index.html) · [Proposed SQL scope and fixture evidence](design/duckdb-sql-v1/review.md)
 
 ### M4 · Database engineering, transfer and analytics
 
