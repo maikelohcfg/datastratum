@@ -260,6 +260,7 @@ fn main() {
             workbench_context,
             workbench::sqlite_catalog::sqlite_catalog_objects,
             workbench::sqlite_catalog::sqlite_catalog_columns,
+            workbench::sqlite_catalog::sqlite_catalog_validate,
             workbench::sqlite_files::sqlite_file_pick,
             workbench::sqlite_files::sqlite_file_admit,
             workbench::sqlite_files::sqlite_file_forget,

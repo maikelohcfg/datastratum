@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { MysqlCatalogColumn, MysqlCatalogError, MysqlCatalogObject } from "../../../packages/contracts/src/index";
+import { accessibleIdentifier } from "./catalog-identifier";
 import { Icon } from "./icons";
 import type { useMysqlCatalog } from "./mysql-catalog-data";
 import type { Target } from "./native";
@@ -9,21 +10,6 @@ import "./mysql-catalog.css";
 type Catalog = ReturnType<typeof useMysqlCatalog>;
 const kind = (object: MysqlCatalogObject) => object.objectType === "VIEW" ? "view" : "table";
 const diagnosticCode = (error: MysqlCatalogError) => [error.code, error.sqlstate && "SQLSTATE " + error.sqlstate].filter(item => item != null && item !== "").join(" · ");
-
-const whitespaceNames: Record<string, string> = { " ": "space", "\t": "tab", "\n": "line feed", "\r": "carriage return", "\u00a0": "nonbreaking space" };
-
-// Accessibility APIs can collapse the whitespace of distinct quoted identifiers.
-export function accessibleIdentifier(name: string): string | undefined {
-  const details: string[] = [];
-  for (const match of name.matchAll(/(\s)\1*/gu)) {
-    const [run, character] = match, start = match.index;
-    if (run === " " && /\S/u.test(name[start - 1] ?? "") && /\S/u.test(name[start + 1] ?? "")) continue;
-    const whitespace = whitespaceNames[character] ?? "U+" + character.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + " space";
-    const position = Array.from(name.slice(0, start)).length + 1;
-    details.push((run.length === 1 ? whitespace : run.length + " " + whitespace + "s") + " at character " + position);
-  }
-  return details.length ? name + " · " + details.join(", ") : undefined;
-}
 
 function Message({ title, body, detail, issue, code, children }: {
   title:string; body:string; detail?:boolean; issue?:boolean; code?:string; children?:ReactNode;

@@ -34,6 +34,7 @@ impl Desktop {
                 sqlite_files::sqlite_file_disconnect,
                 crate::workbench::sqlite_catalog::sqlite_catalog_objects,
                 crate::workbench::sqlite_catalog::sqlite_catalog_columns,
+                crate::workbench::sqlite_catalog::sqlite_catalog_validate,
             ])
             .build(desktop_context())
             .unwrap();

@@ -267,3 +267,22 @@ pub(crate) async fn sqlite_catalog_columns(
         .columns = Some(page.clone());
     Ok(page)
 }
+
+#[tauri::command]
+pub(crate) async fn sqlite_catalog_validate(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    page_id: String,
+) -> Result<i32, SqliteCatalogError> {
+    let mut state = workbench.state.lock().await;
+    let version = owner(&mut state, &session_id)?
+        .catalog
+        .as_ref()
+        .filter(|listed| listed.objects.page_id == page_id)
+        .map(|listed| listed.objects.schema_version)
+        .ok_or_else(stale)?;
+    read(&mut state, &session_id, move |file| {
+        file.validate_catalog_page(version)
+    })
+    .await
+}

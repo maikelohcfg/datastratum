@@ -6,6 +6,7 @@ export type Target = Extract<WorkbenchContext, { state: "connected" }>["target"]
 export function keyFamily(label: string) { return /^(Redis|Valkey)(?:\s|$)/.exec(label)?.[1]; }
 export type SessionContext = WorkbenchContext | { state: "loading" } | { state: "unavailable"; sqlstate?: string; engine?: "mongodb" | "redis" | "valkey"; message?: string };
 export const pageLimit = 100;
+export const sqliteSessionChecks = new EventTarget();
 
 export function closedProfileMessage(changed: boolean) {
   return changed ? "Profile changed. Reopen it to reconnect." : "Session closed. Reopen the saved profile to reconnect.";
@@ -53,7 +54,11 @@ export function useWorkbenchContext() {
   const checkCurrent = useCallback(() => read(false, false), [read]);
   useEffect(() => {
     if (context.state !== "connected" && context.state !== "sqlite") return;
-    function checkVisible() { if (document.visibilityState === "visible") checkCurrent(); }
+    function checkVisible() {
+      if (document.visibilityState !== "visible") return;
+      if (context.state === "sqlite") sqliteSessionChecks.dispatchEvent(new Event("check"));
+      checkCurrent();
+    }
     window.addEventListener("focus", checkVisible);
     document.addEventListener("visibilitychange", checkVisible);
     // MySQL and MariaDB also ping the existing session. Polling never opens a new saved connection.

@@ -20,7 +20,7 @@
           "description": "The bundled workbench manages local profiles, native credential entry, authenticated metadata and SQL and Data sessions, reviewed table edits, and bounded results.",
           "windows": ["main"],
           "permissions": ["allow-shell-ready", "allow-workbench-context", "allow-schema-objects",
-            "allow-sqlite-catalog-objects", "allow-sqlite-catalog-columns",
+            "allow-sqlite-catalog-objects", "allow-sqlite-catalog-columns", "allow-sqlite-catalog-validate",
             "allow-sqlite-file-pick", "allow-sqlite-file-admit", "allow-sqlite-file-forget", "allow-sqlite-file-disconnect",
             "allow-mysql-catalog-objects", "allow-mysql-catalog-columns",
             "allow-mysql-table-open", "allow-mysql-table-status", "allow-mysql-table-page", "allow-mysql-table-stage", "allow-mysql-table-review", "allow-mysql-table-apply", "allow-mysql-table-resolve", "allow-mysql-table-verify", "allow-mysql-table-fresh", "allow-mysql-table-close",

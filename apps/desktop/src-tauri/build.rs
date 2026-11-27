@@ -30,6 +30,7 @@ fn main() {
         "workbench_context",
         "sqlite_catalog_objects",
         "sqlite_catalog_columns",
+        "sqlite_catalog_validate",
         "sqlite_file_pick",
         "sqlite_file_admit",
         "sqlite_file_forget",

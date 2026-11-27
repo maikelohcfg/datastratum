@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MysqlTableSnapshot } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
-import { accessibleIdentifier } from "./mysql-catalog";
+import { accessibleIdentifier } from "./catalog-identifier";
 import type { SourceStatus } from "./mysql-catalog-data";
 import { draftRow, MysqlTableGrid, type Position } from "./mysql-table-grid";
 import { checkedTable, dataError, dataValue, mysqlTable } from "./mysql-table-native";

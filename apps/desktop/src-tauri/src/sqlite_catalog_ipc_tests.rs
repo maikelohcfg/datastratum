@@ -184,6 +184,14 @@ fn changed_and_locked_schemas_are_reported_and_metadata_reads_do_not_change_the_
     assert_eq!(metadata["columns"][1]["pkPosition"], 2);
     assert_eq!(metadata["columns"][2]["kind"], "generated_stored");
     assert_eq!(bytes, std::fs::read(&path).unwrap());
+    let validate = || {
+        invoke(
+            &desktop.main,
+            "sqlite_catalog_validate",
+            json!({"sessionId":session,"pageId":page}),
+        )
+    };
+    assert_eq!(validate().unwrap(), first["schemaVersion"]);
     writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let busy = columns(
         &desktop,
@@ -224,6 +232,19 @@ fn changed_and_locked_schemas_are_reported_and_metadata_reads_do_not_change_the_
         "stale"
     );
     let fresh = objects(&desktop, &session, &Value::Null, "first").unwrap();
+    let validate_fresh = || {
+        invoke(
+            &desktop.main,
+            "sqlite_catalog_validate",
+            json!({"sessionId":session,"pageId":fresh["pageId"]}),
+        )
+    };
+    assert_eq!(validate_fresh().unwrap(), fresh["schemaVersion"]);
+    writer
+        .execute_batch("CREATE VIEW inventory AS SELECT tag FROM stock")
+        .unwrap();
+    assert_eq!(validate_fresh().unwrap_err()["kind"], "changed");
+    assert_eq!(validate_fresh().unwrap_err()["kind"], "stale");
     assert_ne!(fresh["schemaVersion"], first["schemaVersion"]);
     assert_eq!(fresh["objects"][0]["columnCount"], 4);
 }

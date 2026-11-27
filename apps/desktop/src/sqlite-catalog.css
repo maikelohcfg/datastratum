@@ -78,3 +78,4 @@
   .sc-facts { margin-bottom:10px; }
   .sc-footnote { font-size:10.5px; }.sqlite-shell .sc-version { font-size:9px; }
 }
+.sqlite-catalog bdi { white-space:break-spaces; overflow-wrap:anywhere; }

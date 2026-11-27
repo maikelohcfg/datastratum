@@ -1,6 +1,6 @@
 import { useRef, type KeyboardEvent } from "react";
 import type { MysqlTableSnapshot } from "../../../packages/contracts/src/index";
-import { accessibleIdentifier } from "./mysql-catalog";
+import { accessibleIdentifier } from "./catalog-identifier";
 import { dataValue } from "./mysql-table-native";
 
 export type Position = { row: number; column: number };

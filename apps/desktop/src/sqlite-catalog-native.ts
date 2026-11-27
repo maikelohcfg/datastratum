@@ -28,6 +28,11 @@ export async function catalogObjects(sessionId: string, prior: SqliteCatalogObje
   if (prior && prior.schemaVersion !== result.schemaVersion) throw changed;
   return result;
 }
+export async function validateCatalog(page: SqliteCatalogObjects) {
+  const version = await invoke<number>("sqlite_catalog_validate", {sessionId:page.sessionId,pageId:page.pageId});
+  if (!Number.isInteger(version)) throw invalid;
+  if (version !== page.schemaVersion) throw changed;
+}
 export async function catalogColumns(page: SqliteCatalogObjects, object: SqliteCatalogObject, prior: SqliteCatalogColumns | null, direction: SqliteCatalogDirection) {
   const result = await invoke<SqliteCatalogColumns>("sqlite_catalog_columns", {sessionId:page.sessionId, pageId:page.pageId,
     objectId:object.objectId, columnsPageId:prior?.columnsPageId ?? null, direction});

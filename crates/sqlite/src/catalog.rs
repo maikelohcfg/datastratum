@@ -314,7 +314,6 @@ impl Session {
             if expected.is_some_and(|v| v != version) {
                 return Err(Error::SchemaChanged);
             }
-            check_schema_size(&tx)?;
             let result = read(&tx, version)?;
             tx.commit()?;
             if budget.started.elapsed() >= READ_TIME {
@@ -328,6 +327,9 @@ impl Session {
         self.status().map_err(Error::File)?;
         result
     }
+    pub fn validate_catalog_page(&mut self, version: i32) -> Result<i32, Error> {
+        self.catalog_read(Some(version), |_, observed| Ok(observed))
+    }
     pub fn catalog_objects(
         &mut self,
         expected_version: Option<i32>,
@@ -337,6 +339,7 @@ impl Session {
             return Err(Error::Limit);
         }
         self.catalog_read(expected_version, |tx, version| {
+            check_schema_size(tx)?;
             let mut stmt = tx.prepare(LIST)?;
             page(stmt.query([offset])?, OBJECT_ROWS, version, object)
         })
@@ -351,6 +354,7 @@ impl Session {
             return Err(Error::Limit);
         }
         self.catalog_read(Some(expected_version), |tx, version| {
+            check_schema_size(tx)?;
             if !tx.prepare(VISIBLE)?.exists([name])? {
                 return Err(Error::SchemaChanged);
             }
