@@ -148,6 +148,26 @@ export type MysqlEditorBatch = { id: string, scope: EditorScope, active: boolean
 
 export type MysqlEditorSnapshot = { source: MysqlCatalogSource, editorId: string, available: boolean, sqlMode: string | null, autocommit: boolean | null, transaction: EditorTransaction, batch: MysqlEditorBatch | null, };
 
+export type MysqlTableField = { name: string, nativeType: string, editable: boolean, };
+
+export type MysqlTableDraft = { row: Array<Value>, column: number, decimal: string, reviewId: string | null, sql: string | null, bindings: Array<Value>, };
+
+export type MysqlTableOutcome = "committed" | "conflict" | "denied" | "failed" | "outcome_unknown" | "archived";
+
+export type MysqlTableObservation = "proposed" | "original" | "different" | "missing" | "unavailable";
+
+export type MysqlTableReceipt = { state: MysqlTableOutcome, reviewId: string, message: string, code: number | null, sqlstate: string | null, current: Array<Value> | null, observed: boolean, verification: MysqlTableObservation | null, verificationSession: string | null, };
+
+export type MysqlTableSnapshot = { source: MysqlCatalogSource, dataId: string, objectName: string, version: number, columns: Array<MysqlTableField>,
+/**
+ * None represents an unavailable cell. SQL NULL is encoded as Value::Null.
+ */
+rows: Array<Array<Value | null>>, page: number, hasNext: boolean, hasPrevious: boolean, keyColumn: number | null, readOnlyReason: string | null, draft: MysqlTableDraft | null, receipt: MysqlTableReceipt | null, readError: MysqlCatalogError | null, };
+
+export type MysqlTableDirection = "refresh" | "next" | "previous";
+
+export type MysqlTableResolution = "discard" | "rebase" | "archive";
+
 export type WorkbenchTarget = { connectionId: string, connectionRevision: number,
 /**
  * An environment launch creates a new connection identity on each launch.

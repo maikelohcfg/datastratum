@@ -109,6 +109,19 @@ impl Workbench {
 }
 
 impl MysqlSession {
+    pub(super) fn listed_object(
+        &self,
+        page_id: &str,
+        object_name: &str,
+    ) -> Result<MysqlCatalogObject, MysqlCatalogError> {
+        self.catalog
+            .as_ref()
+            .filter(|p| p.id == page_id)
+            .and_then(|p| p.objects.iter().find(|object| object.name == object_name))
+            .cloned()
+            .ok_or_else(stale_page)
+    }
+
     async fn finish_catalog<T>(
         &mut self,
         result: Result<T, CatalogError>,
@@ -180,13 +193,7 @@ impl MysqlSession {
         object_name: String,
         after: Option<u32>,
     ) -> Result<MysqlCatalogColumns, MysqlCatalogError> {
-        let object = self
-            .catalog
-            .as_ref()
-            .filter(|p| p.id == page_id)
-            .and_then(|p| p.objects.iter().find(|o| o.name == object_name))
-            .cloned()
-            .ok_or_else(stale_page)?;
+        let object = self.listed_object(&page_id, &object_name)?;
         if after == Some(0) {
             return Err(stale_page());
         }

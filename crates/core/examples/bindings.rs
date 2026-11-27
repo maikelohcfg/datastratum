@@ -59,6 +59,10 @@ use datastratum_core::{
 use datastratum_core::{
     MysqlEditorBatch, MysqlEditorSnapshot, MysqlEditorStatement, MysqlResultSummary,
 };
+use datastratum_core::{
+    MysqlTableDirection, MysqlTableDraft, MysqlTableField, MysqlTableObservation,
+    MysqlTableOutcome, MysqlTableReceipt, MysqlTableResolution, MysqlTableSnapshot,
+};
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
 
@@ -130,6 +134,14 @@ fn main() -> io::Result<()> {
         MysqlEditorStatement::decl(&config),
         MysqlEditorBatch::decl(&config),
         MysqlEditorSnapshot::decl(&config),
+        MysqlTableField::decl(&config),
+        MysqlTableDraft::decl(&config),
+        MysqlTableOutcome::decl(&config),
+        MysqlTableObservation::decl(&config),
+        MysqlTableReceipt::decl(&config),
+        MysqlTableSnapshot::decl(&config),
+        MysqlTableDirection::decl(&config),
+        MysqlTableResolution::decl(&config),
         WorkbenchTarget::decl(&config),
         WorkbenchContext::decl(&config),
         ProfileEnvironment::decl(&config),

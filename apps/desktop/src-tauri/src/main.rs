@@ -31,6 +31,8 @@ mod mysql_catalog_ipc_tests;
 mod mysql_profile_tests;
 #[cfg(test)]
 mod mysql_sql_ipc_tests;
+#[cfg(test)]
+mod mysql_table_ipc_tests;
 mod native_entry;
 mod profile_commands;
 #[cfg(test)]
@@ -255,6 +257,16 @@ fn main() {
             schema_objects,
             workbench::catalog::mysql_catalog_objects,
             workbench::catalog::mysql_catalog_columns,
+            workbench::mysql_tables::mysql_table_open,
+            workbench::mysql_tables::mysql_table_status,
+            workbench::mysql_tables::mysql_table_page,
+            workbench::mysql_tables::edit::mysql_table_stage,
+            workbench::mysql_tables::edit::mysql_table_review,
+            workbench::mysql_tables::edit::mysql_table_apply,
+            workbench::mysql_tables::edit::mysql_table_resolve,
+            workbench::mysql_tables::edit::mysql_table_verify,
+            workbench::mysql_tables::mysql_table_fresh,
+            workbench::mysql_tables::mysql_table_close,
             workbench::mysql_editors::mysql_editor_open,
             workbench::mysql_editors::mysql_editor_preview,
             workbench::mysql_editors::mysql_editor_validate_format,

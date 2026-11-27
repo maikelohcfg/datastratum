@@ -67,6 +67,12 @@ impl ReadActivity {
             .await
     }
 
+    /// The apply receipt remains uncertain if the desktop loses the COMMIT acknowledgement.
+    pub async fn begin_table_apply(&mut self, review: Uuid) -> Result<(), Error> {
+        self.admit(Action::TableApply, review, OperationState::OutcomeUnknown)
+            .await
+    }
+
     /// A review ID is a one-shot write identity. A lost worker cannot claim that
     /// a dispatched replacement failed without its EXEC result.
     pub async fn begin_key_edit(&mut self, review: Uuid) -> Result<(), Error> {

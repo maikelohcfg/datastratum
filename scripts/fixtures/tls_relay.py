@@ -19,6 +19,7 @@ class Relay(socketserver.ThreadingTCPServer):
         self.lock = threading.Lock()
         self.sockets = set()
         self.held_sockets = set()
+        self.hold_reply_when = None
 
     def cut(self, *, held_only=False):
         with self.lock:
@@ -40,6 +41,9 @@ class Forward(socketserver.BaseRequestHandler):
             def copy(source, destination, gated):
                 try:
                     while block := source.recv(65536):
+                        predicate = self.server.hold_reply_when
+                        if gated and predicate is not None and predicate():
+                            self.server.allow_replies.clear()
                         if gated and not self.server.allow_replies.is_set():
                             with self.server.lock:
                                 self.server.held_sockets.update((source, destination))

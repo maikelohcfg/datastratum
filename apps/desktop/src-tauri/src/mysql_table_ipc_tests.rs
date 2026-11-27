@@ -1,0 +1,284 @@
+//! Commands run through the same ACLs, profile checks and physical TLS connections as the desktop.
+use crate::{
+    MongoBrowser, Workbench, desktop_context,
+    editor_commands::test_invoke as invoke,
+    mysql_profile_tests::draft_as,
+    profile_commands,
+    profiles::{Profiles, id},
+    workbench::{
+        catalog,
+        mysql_tables::{self as t, edit},
+    },
+};
+use datastratum_core::ProfileEngine;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+use tauri::{
+    WebviewWindow, WebviewWindowBuilder,
+    async_runtime::block_on,
+    test::{MockRuntime, mock_builder},
+};
+use uuid::Uuid;
+
+fn checkpoint(dir: &Path, name: &str) {
+    fs::write(dir.join(name), []).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !dir.join(format!("{name}.ok")).exists() {
+        assert!(Instant::now() < deadline, "checkpoint {name}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+struct Tab<'a> {
+    view: &'a WebviewWindow<MockRuntime>,
+    source: Value,
+    snapshot: Value,
+}
+impl Tab<'_> {
+    fn args(&self, extra: Value) -> Value {
+        let mut args = json!({"source":self.source,"dataId":self.snapshot["dataId"],"version":self.snapshot["version"]});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        args
+    }
+    fn call(&mut self, name: &str, extra: Value) {
+        self.snapshot = invoke(self.view, name, self.args(extra)).unwrap();
+    }
+    fn stage(&mut self, decimal: &str) {
+        self.call(
+            "mysql_table_stage",
+            json!({"rowIndex":0,"columnIndex":2,"decimal":decimal}),
+        );
+    }
+    fn review(&mut self) -> Value {
+        self.call("mysql_table_review", json!({}));
+        self.snapshot["draft"]["reviewId"].clone()
+    }
+}
+
+#[test]
+#[ignore = "requires scripts/check-mysql-table-desktop.py"]
+fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
+    let dir = std::path::PathBuf::from(std::env::var_os("DS_MYSQL_TABLE_IPC").unwrap());
+    let family = fs::read_to_string(dir.join("family")).unwrap();
+    let engine = if family == "mysql" {
+        ProfileEngine::Mysql
+    } else {
+        ProfileEngine::Mariadb
+    };
+    let private = tempfile::tempdir().unwrap();
+    let app = mock_builder()
+        .manage(Profiles::new(private.path().into()))
+        .manage(Workbench::new(None))
+        .manage(MongoBrowser::new(None))
+        .invoke_handler(tauri::generate_handler![
+            profile_commands::profile_save,
+            profile_commands::profile_connect,
+            catalog::mysql_catalog_objects,
+            t::mysql_table_open,
+            t::mysql_table_status,
+            t::mysql_table_page,
+            t::mysql_table_fresh,
+            t::mysql_table_close,
+            edit::mysql_table_stage,
+            edit::mysql_table_review,
+            edit::mysql_table_apply,
+            edit::mysql_table_verify,
+            edit::mysql_table_resolve
+        ])
+        .build(desktop_context())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let other = WebviewWindowBuilder::new(&app, "aux", Default::default())
+        .build()
+        .unwrap();
+    let d = block_on(draft_as(&app, &dir, engine, false, "ds_table_writer"));
+    let args = json!({"draftId":d.draft_id,"fields":d.fields});
+    invoke(&main, "profile_save", args.clone()).unwrap();
+    let target = invoke(&main, "profile_connect", args).unwrap()["target"].clone();
+    let source = json!({"connectionId":target["connectionId"],"connectionRevision":target["connectionRevision"],"sessionId":target["sessionId"],"database":target["database"]});
+    let mut after = Value::Null;
+    let page = loop {
+        let listing = invoke(
+            &main,
+            "mysql_catalog_objects",
+            json!({"source":source,"after":after}),
+        )
+        .unwrap();
+        if listing["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["name"] == "fixture_type_samples")
+        {
+            break listing["pageId"].clone();
+        }
+        after = listing["nextAfter"].clone();
+        assert!(!after.is_null());
+    };
+    let open = json!({"source":source,"objectName":"fixture_type_samples","pageId":page,"requestId":Uuid::new_v4().to_string()});
+    assert!(invoke(&other, "mysql_table_open", open.clone()).is_err());
+    let mut wrong = open.clone();
+    wrong["pageId"] = json!("other");
+    assert!(invoke(&main, "mysql_table_open", wrong).is_err());
+    let mut tab = Tab {
+        view: &main,
+        source: source.clone(),
+        snapshot: invoke(&main, "mysql_table_open", open.clone()).unwrap(),
+    };
+    assert_eq!(
+        tab.snapshot,
+        invoke(&main, "mysql_table_open", open.clone()).unwrap()
+    );
+    assert_ne!(tab.snapshot["dataId"], target["sessionId"]);
+    assert!(
+        tab.snapshot["readError"].is_null(),
+        "{}",
+        tab.snapshot["readError"]
+    );
+    let rows = &tab.snapshot["rows"];
+    assert_eq!(rows[0][1]["value"], "18446744073709551615");
+    assert_eq!(rows[0][3]["value"], json!([0, 255, 171]));
+    assert_eq!(rows[0][5]["kind"], "null");
+    assert_eq!(rows[1][5]["value"], "");
+    assert!(
+        tab.snapshot["columns"][2]["editable"] == true,
+        "{}",
+        tab.snapshot["readOnlyReason"]
+    );
+    let proposed = "12345678901234567890.123456789012345679";
+    let changed = "12345678901234567890.123456789012345680";
+    let stale = tab.args(json!({"columnIndex":2,"rowIndex":0,"decimal":proposed}));
+    tab.stage(proposed);
+    assert!(invoke(&main, "mysql_table_stage", stale).is_err());
+    let review = tab.review();
+    assert_eq!(
+        tab.snapshot["draft"]["bindings"].as_array().unwrap().len(),
+        7
+    );
+    assert!(
+        tab.snapshot["draft"]["sql"]
+            .as_str()
+            .unwrap()
+            .contains("UPDATE")
+    );
+    checkpoint(&dir, "conflict");
+    tab.call("mysql_table_page", json!({"direction":"refresh"}));
+    assert_eq!(tab.snapshot["draft"]["row"][5]["kind"], "null");
+    assert_eq!(tab.snapshot["rows"][0][5]["value"], "");
+    tab.call("mysql_table_apply", json!({"reviewId":review}));
+    assert_eq!(tab.snapshot["receipt"]["state"], "conflict");
+    assert_eq!(tab.snapshot["receipt"]["current"][5]["value"], "");
+    tab.call("mysql_table_resolve", json!({"action":"rebase"}));
+    assert!(
+        invoke(
+            &main,
+            "mysql_table_apply",
+            tab.args(json!({"reviewId":review}))
+        )
+        .is_err()
+    );
+    let rebased = tab.review();
+    assert_ne!(rebased, review);
+    tab.call("mysql_table_apply", json!({"reviewId":rebased}));
+    assert_eq!(tab.snapshot["receipt"]["state"], "committed");
+    assert_eq!(tab.snapshot["rows"][0][2]["value"], proposed);
+    tab.call("mysql_table_apply", json!({"reviewId":rebased}));
+    assert_eq!(tab.snapshot["receipt"]["observed"], true);
+    assert_eq!(tab.snapshot["receipt"]["current"][2]["value"], proposed);
+    checkpoint(&dir, "committed");
+    tab.stage(changed);
+    let before_columns = tab.snapshot["columns"].clone();
+    let before_draft = tab.snapshot["draft"]["row"].clone();
+    let obsolete = tab.review();
+    checkpoint(&dir, "schema_changed");
+    tab.call("mysql_table_page", json!({"direction":"refresh"}));
+    assert_eq!(tab.snapshot["readError"]["kind"], "gone");
+    assert_eq!(tab.snapshot["columns"], before_columns);
+    assert_eq!(tab.snapshot["draft"]["row"], before_draft);
+    tab.call("mysql_table_apply", json!({"reviewId":obsolete}));
+    assert_eq!(tab.snapshot["receipt"]["state"], "failed");
+    tab.call("mysql_table_resolve", json!({"action":"discard"}));
+    checkpoint(&dir, "schema_restored");
+    tab.call("mysql_table_page", json!({"direction":"refresh"}));
+    tab.stage(changed);
+    let lost = tab.review();
+    checkpoint(&dir, "cut");
+    tab.call("mysql_table_apply", json!({"reviewId":lost}));
+    assert_eq!(tab.snapshot["receipt"]["state"], "outcome_unknown");
+    tab.call("mysql_table_apply", json!({"reviewId":lost}));
+    assert!(
+        invoke(
+            &main,
+            "mysql_table_resolve",
+            tab.args(json!({"action":"discard"}))
+        )
+        .is_err()
+    );
+    let verify = json!({"reviewId":lost});
+    tab.call("mysql_table_verify", verify.clone());
+    assert_eq!(tab.snapshot["receipt"]["verification"], "proposed");
+    let session = tab.snapshot["receipt"]["verificationSession"].clone();
+    assert_ne!(session, tab.snapshot["dataId"]);
+    checkpoint(&dir, "original");
+    tab.call("mysql_table_verify", verify.clone());
+    assert_ne!(session, tab.snapshot["receipt"]["verificationSession"]);
+    assert_eq!(tab.snapshot["receipt"]["verification"], "original");
+    checkpoint(&dir, "different");
+    tab.call("mysql_table_verify", verify.clone());
+    assert_eq!(tab.snapshot["receipt"]["verification"], "different");
+    checkpoint(&dir, "missing");
+    tab.call("mysql_table_verify", verify);
+    assert_eq!(tab.snapshot["receipt"]["verification"], "missing");
+    tab.call("mysql_table_resolve", json!({"action":"archive"}));
+    assert_eq!(tab.snapshot["receipt"]["state"], "archived");
+    let fresh = invoke(
+        &main,
+        "mysql_table_fresh",
+        tab.args(json!({"requestId":Uuid::new_v4().to_string()})),
+    )
+    .unwrap();
+    assert_ne!(fresh["dataId"], tab.snapshot["dataId"]);
+    assert!(fresh["draft"].is_null());
+    let close = tab.args(json!({}));
+    invoke(&main, "mysql_table_close", close.clone()).unwrap();
+    invoke(&main, "mysql_table_close", close).unwrap();
+    assert!(invoke(&main, "mysql_table_open", open).is_err());
+    let peer = Profiles::new(private.path().into());
+    let profile = id(target["connectionId"].as_str().unwrap()).unwrap();
+    block_on(peer.run(move |r| {
+        let d = r.open(Some(profile))?;
+        let mut f = d.fields;
+        f.name = "Revised Table Data fixture".into();
+        r.save(id(&d.draft_id)?, f)
+    }))
+    .unwrap();
+    assert!(
+        invoke(
+            &main,
+            "mysql_table_status",
+            json!({"source":source,"dataId":fresh["dataId"]})
+        )
+        .is_err()
+    );
+    let journal = rusqlite::Connection::open(private.path().join("activity.sqlite")).unwrap();
+    let outcomes = journal
+        .prepare("SELECT state FROM operation WHERE action='table_apply' ORDER BY rowid")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        outcomes,
+        ["failed", "completed", "failed", "outcome_unknown"]
+    );
+    checkpoint(&dir, "closed");
+}

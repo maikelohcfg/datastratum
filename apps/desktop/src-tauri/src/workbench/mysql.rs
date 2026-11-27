@@ -14,15 +14,18 @@ pub(super) struct MysqlSession {
     pub(super) profiles: Profiles,
     pub(super) audit: ReadActivity,
     pub(super) editors: super::mysql_editors::MysqlEditors,
+    pub(super) tables: super::mysql_tables::Tables,
     pub(super) catalog: Option<super::catalog::ListedObjects>,
 }
 
 impl MysqlSession {
     pub(super) async fn close(mut self) -> Result<(), String> {
-        let editors = self.editors.close_all().await;
+        self.tables.retire_all();
+        let (editors, tables) = tokio::join!(self.editors.close_all(), self.tables.close_all());
         let (socket, lease) = tokio::join!(self.client.close(), self.audit.close());
         socket.map_err(|_| "The database session did not confirm closure.")?;
         editors?;
+        tables?;
         lease.map_err(|_| "The local database session could not be retired.".into())
     }
 }
@@ -95,6 +98,7 @@ impl Workbench {
             profiles: profiles.clone(),
             audit,
             catalog: None,
+            tables: Default::default(),
             editors: Default::default(),
         };
         if let Err(stale) = profiles.run(move |r| r.check_revision(owner)).await {

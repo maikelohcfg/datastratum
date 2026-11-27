@@ -21,6 +21,7 @@
           "windows": ["main"],
           "permissions": ["allow-shell-ready", "allow-workbench-context", "allow-schema-objects",
             "allow-mysql-catalog-objects", "allow-mysql-catalog-columns",
+            "allow-mysql-table-open", "allow-mysql-table-status", "allow-mysql-table-page", "allow-mysql-table-stage", "allow-mysql-table-review", "allow-mysql-table-apply", "allow-mysql-table-resolve", "allow-mysql-table-verify", "allow-mysql-table-fresh", "allow-mysql-table-close",
             "allow-mysql-editor-open", "allow-mysql-editor-preview", "allow-mysql-editor-validate-format", "allow-mysql-editor-run", "allow-mysql-editor-status", "allow-mysql-editor-page", "allow-mysql-editor-cancel", "allow-mysql-editor-close",
             "allow-key-scan-start", "allow-key-scan-next", "allow-key-inspect", "allow-key-reopen",
             "allow-key-edit-stage", "allow-key-edit-discard", "allow-key-edit-apply",
