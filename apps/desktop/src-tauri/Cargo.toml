@@ -18,6 +18,7 @@ datastratum-core.workspace = true
 datastratum-export = { path = "../../../crates/export" }
 datastratum-export-jobs = { path = "../../../crates/export-jobs" }
 datastratum-credentials = { path = "../../../crates/credentials" }
+datastratum-mysql = { path = "../../../crates/mysql" }
 datastratum-keyvalue = { path = "../../../crates/keyvalue" }
 datastratum-profiles = { path = "../../../crates/profiles" }
 datastratum-mongodb = { path = "../../../crates/mongodb" }

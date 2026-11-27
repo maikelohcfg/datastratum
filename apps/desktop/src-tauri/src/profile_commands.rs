@@ -84,7 +84,9 @@ pub async fn profile_test(
     let (material, owner) = profiles
         .run(move |r| r.material(draft, &fields, false))
         .await?;
-    let check = if let Some(key) = &material.fields.key {
+    let check = if material.fields.mysql.is_some() {
+        crate::profile_network::mysql::test(material).await
+    } else if let Some(key) = &material.fields.key {
         let engine = key.engine;
         match material.connect_key().await {
             Ok(client) => {
@@ -227,7 +229,7 @@ pub async fn profile_connect(
     mongo: State<'_, crate::mongo_browser::MongoBrowser>,
     draft_id: String,
     fields: ProfileFields,
-) -> Result<WorkbenchContext, String> {
+) -> Result<WorkbenchContext, serde_json::Value> {
     let _action = profiles.actions.lock().await;
     let _route = mongo.route.lock().await;
     if workbench.has_active(None).await || mongo.has_active(None).await {
@@ -239,10 +241,28 @@ pub async fn profile_connect(
         .run(move |r| r.material(draft, &requested, true))
         .await?;
     let owner = owner.ok_or("Save the profile before connecting.")?;
-    if fields.key.is_some() {
+    if fields.mysql.is_some() {
+        let client = match material.connect_mysql().await {
+            Ok(client) => client,
+            Err(check) => {
+                profiles.run(move |r| r.check_revision(owner)).await?;
+                return Err(serde_json::json!(check));
+            }
+        };
+        let context = workbench
+            .connect_mysql(client, owner, fields, &profiles)
+            .await?;
+        mongo.selected_other().await;
+        workbench.keys.selected_other().await;
+        Ok(context)
+    } else if fields.key.is_some() {
         let client = match material.connect_key().await {
             Ok(client) => client,
-            Err(cause) => return Err(connect_failure(&profiles, owner, cause.diagnostic()).await),
+            Err(cause) => {
+                return Err(connect_failure(&profiles, owner, cause.diagnostic())
+                    .await
+                    .into());
+            }
         };
         let result = workbench
             .keys
@@ -254,7 +274,7 @@ pub async fn profile_connect(
     } else if fields.mongo.is_some() {
         let client = match material.connect_mongo(owner).await {
             Ok(client) => client,
-            Err(check) => return Err(connect_failure(&profiles, owner, check).await),
+            Err(check) => return Err(connect_failure(&profiles, owner, check).await.into()),
         };
         let result = mongo
             .connect_saved(client, owner, fields, profiles.inner().clone())
@@ -265,7 +285,7 @@ pub async fn profile_connect(
     } else {
         let live = match material.connect(None).await {
             Ok(live) => live,
-            Err(check) => return Err(connect_failure(&profiles, owner, check).await),
+            Err(check) => return Err(connect_failure(&profiles, owner, check).await.into()),
         };
         let result = workbench
             .connect_saved(live, owner, fields, profiles.inner())

@@ -15,8 +15,9 @@ pub use pins::fingerprint;
 pub use reservations::NativeReservation;
 
 use datastratum_core::{
-    KeyProfileEngine, KeyProfileSettings, MongoProfileSettings, ProfileCaIdentity, ProfileEngine,
-    ProfileEnvironment, ProfileFields, ProfileStorage, SshSettings,
+    KeyProfileEngine, KeyProfileSettings, MongoProfileSettings, MysqlProfileEngine,
+    MysqlProfileSettings, ProfileCaIdentity, ProfileEngine, ProfileEnvironment, ProfileFields,
+    ProfileStorage, SshSettings,
 };
 use datastratum_credentials::{CredentialRef, CredentialStorage};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -106,12 +107,18 @@ fn stored_engine(
     engine: &str,
     direct: bool,
     has_auth_database: bool,
+    has_ssh: bool,
 ) -> Result<ProfileEngine, Error> {
+    if direct && has_ssh {
+        return Err(Error::Corrupt);
+    }
     match (engine, direct, has_auth_database) {
         ("postgresql", false, false) => Ok(ProfileEngine::Postgresql),
         ("mongodb", true, _) => Ok(ProfileEngine::Mongodb),
         ("redis", true, false) => Ok(ProfileEngine::Redis),
         ("valkey", true, false) => Ok(ProfileEngine::Valkey),
+        ("mysql", true, false) => Ok(ProfileEngine::Mysql),
+        ("mariadb", true, false) => Ok(ProfileEngine::Mariadb),
         _ => Err(Error::Corrupt),
     }
 }
@@ -167,6 +174,7 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
         &row.get::<_, String>(17)?,
         row.get::<_, Option<String>>(13)?.is_some(),
         auth_database.is_some(),
+        ssh.is_some(),
     )?;
     let ca = match (row.get(15)?, row.get(16)?, row.get::<_, Option<i64>>(18)?) {
         (None, None, None) => None,
@@ -175,25 +183,7 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
         }
         _ => return Err(Error::Corrupt),
     };
-    let (mongo, key) = match engine {
-        ProfileEngine::Postgresql => (None, None),
-        ProfileEngine::Mongodb => (Some(MongoProfileSettings { auth_database, ca }), None),
-        ProfileEngine::Redis => (
-            None,
-            Some(KeyProfileSettings {
-                engine: KeyProfileEngine::Redis,
-                ca,
-            }),
-        ),
-        ProfileEngine::Valkey => (
-            None,
-            Some(KeyProfileSettings {
-                engine: KeyProfileEngine::Valkey,
-                ca,
-            }),
-        ),
-    };
-    let fields = ProfileFields {
+    let mut fields = ProfileFields {
         name: row.get(2)?,
         environment,
         host: row.get(4)?,
@@ -202,9 +192,30 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
         username: row.get(7)?,
         storage,
         ssh,
-        mongo,
-        key,
+        mongo: None,
+        key: None,
+        mysql: None,
     };
+    match engine {
+        ProfileEngine::Postgresql => {}
+        ProfileEngine::Mongodb => fields.mongo = Some(MongoProfileSettings { auth_database, ca }),
+        ProfileEngine::Redis | ProfileEngine::Valkey => {
+            let family = if engine == ProfileEngine::Redis {
+                KeyProfileEngine::Redis
+            } else {
+                KeyProfileEngine::Valkey
+            };
+            fields.key = Some(KeyProfileSettings { engine: family, ca });
+        }
+        ProfileEngine::Mysql | ProfileEngine::Mariadb => {
+            let family = if engine == ProfileEngine::Mysql {
+                MysqlProfileEngine::Mysql
+            } else {
+                MysqlProfileEngine::Mariadb
+            };
+            fields.mysql = Some(MysqlProfileSettings { engine: family, ca });
+        }
+    }
     validate(&fields).map_err(|_| Error::Corrupt)?;
     let credential = row
         .get::<_, Option<String>>(12)?
@@ -437,6 +448,8 @@ impl ProfileStore {
                 ProfileEngine::Mongodb => "mongodb",
                 ProfileEngine::Redis => "redis",
                 ProfileEngine::Valkey => "valkey",
+                ProfileEngine::Mysql => "mysql",
+                ProfileEngine::Mariadb => "mariadb",
             }
         ];
         if previous.is_some() {
@@ -524,7 +537,8 @@ fn load_ca(db: &Connection, (id, revision): (Uuid, u32)) -> Result<Option<Select
     let mut stmt = db.prepare_cached(
         "SELECT revision, m.ca_name, m.ca_sha256,
            CASE WHEN length(m.ca_pem) BETWEEN 1 AND ?2 THEN m.ca_pem END,
-           p.engine,m.profile_id,m.auth_database IS NOT NULL,length(m.ca_pem)
+           p.engine,m.profile_id,m.auth_database IS NOT NULL,length(m.ca_pem),
+           (p.ssh_host IS NOT NULL OR p.ssh_port IS NOT NULL OR p.ssh_user IS NOT NULL)
          FROM saved_profile p LEFT JOIN direct_profile m ON p.id=m.profile_id WHERE p.id=?1",
     )?;
     let mut rows = stmt.query(params![id.to_string(), MAX_CA_BYTES as i64])?;
@@ -536,6 +550,7 @@ fn load_ca(db: &Connection, (id, revision): (Uuid, u32)) -> Result<Option<Select
         &row.get::<_, String>(4)?,
         row.get::<_, Option<String>>(5)?.is_some(),
         row.get(6)?,
+        row.get(8)?,
     )?;
     match (
         row.get::<_, Option<String>>(1)?,

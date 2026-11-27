@@ -36,6 +36,7 @@ use datastratum_core::{
 };
 use datastratum_core::{
     KeyProfileEngine, KeyProfileIdentity, KeyProfileSettings, MongoProfileSettings,
+    MysqlIdentityState, MysqlProfileEngine, MysqlProfileIdentity, MysqlProfileSettings,
     ProfileCaIdentity, ProfileCheck, ProfileCheckStatus, ProfileDraft, ProfileEngine,
     ProfileEnvironment, ProfileFields, ProfileStorage, ProfileSummary, SshSettings,
 };
@@ -126,6 +127,10 @@ fn main() -> io::Result<()> {
         ProfileSummary::decl(&config),
         ProfileDraft::decl(&config),
         ProfileCheckStatus::decl(&config),
+        MysqlProfileEngine::decl(&config),
+        MysqlProfileSettings::decl(&config),
+        MysqlIdentityState::decl(&config),
+        MysqlProfileIdentity::decl(&config),
         ProfileCheck::decl(&config),
         OperationState::decl(&config),
         EditorScope::decl(&config),

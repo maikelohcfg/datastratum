@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = 0x44535046; // DSPF
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 // A v2 process can keep its SQLite handle open during an upgrade. Retiring
 // its table name prevents it from resolving a MongoDB credential as PostgreSQL.
@@ -29,6 +29,17 @@ ALTER TABLE mongo_profile RENAME TO direct_profile;
 ALTER TABLE saved_profile RENAME COLUMN engine TO previous_engine;
 ALTER TABLE saved_profile ADD COLUMN engine TEXT NOT NULL DEFAULT 'postgresql'
     CHECK(engine IN ('postgresql','mongodb','redis','valkey'));
+UPDATE saved_profile SET engine=previous_engine WHERE previous_engine!='postgresql';
+ALTER TABLE saved_profile DROP COLUMN previous_engine;
+CREATE TRIGGER immutable_profile_engine BEFORE UPDATE OF engine ON saved_profile
+    WHEN OLD.engine != NEW.engine BEGIN SELECT RAISE(ABORT,'immutable profile engine'); END;";
+
+// A running v4 client rejects unknown engine tags before resolving credentials
+// or loading a selected CA. The direct profile layout can therefore be retained.
+const MYSQL_PROFILES: &str = "DROP TRIGGER immutable_profile_engine;
+ALTER TABLE saved_profile RENAME COLUMN engine TO previous_engine;
+ALTER TABLE saved_profile ADD COLUMN engine TEXT NOT NULL DEFAULT 'postgresql'
+    CHECK(engine IN ('postgresql','mongodb','redis','valkey','mysql','mariadb'));
 UPDATE saved_profile SET engine=previous_engine WHERE previous_engine!='postgresql';
 ALTER TABLE saved_profile DROP COLUMN previous_engine;
 CREATE TRIGGER immutable_profile_engine BEFORE UPDATE OF engine ON saved_profile
@@ -73,6 +84,7 @@ fn initialize(parent: &Path, path: &Path) -> Result<(), Error> {
     tx.execute_batch(RESERVATIONS)?;
     tx.execute_batch(MONGO)?;
     tx.execute_batch(KEY_PROFILES)?;
+    tx.execute_batch(MYSQL_PROFILES)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
@@ -141,14 +153,17 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
         return Err(Error::WrongDatabase);
     }
     match tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? {
-        old @ 1..=3 => {
+        old @ 1..=4 => {
             if old == 1 {
                 tx.execute_batch(RESERVATIONS)?;
             }
             if old < 3 {
                 tx.execute_batch(MONGO)?;
             }
-            tx.execute_batch(KEY_PROFILES)?;
+            if old < 4 {
+                tx.execute_batch(KEY_PROFILES)?;
+            }
+            tx.execute_batch(MYSQL_PROFILES)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         }
         VERSION => {}
@@ -167,6 +182,89 @@ mod tests {
     use datastratum_core::{KeyProfileEngine, KeyProfileSettings, ProfileEngine};
     use rusqlite::params;
     use uuid::Uuid;
+
+    #[test]
+    fn version_four_preserves_key_profiles_authorities_and_pending_native_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.sqlite");
+        let mut old = Connection::open(&path).unwrap();
+        let ca = SelectedCa::from_bytes(
+            "office.pem",
+            include_bytes!("../tests/fixtures/mongo-ca.pem").to_vec(),
+        )
+        .unwrap();
+        let reference = format!("native:{}", Uuid::new_v4());
+        let pending = format!("native:{}", Uuid::new_v4());
+        let retired = format!("native:{}", Uuid::new_v4());
+        let redis = Uuid::new_v4();
+        let valkey = Uuid::new_v4();
+        let tx = old.transaction().unwrap();
+        for ddl in [SCHEMA, RESERVATIONS, MONGO, KEY_PROFILES] {
+            tx.execute_batch(ddl).unwrap();
+        }
+        tx.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        tx.pragma_update(None, "user_version", 4).unwrap();
+        for (id, engine, credential) in
+            [(redis, "redis", Some(&reference)), (valkey, "valkey", None)]
+        {
+            tx.execute("INSERT INTO saved_profile(id,revision,name,environment,host,port,db_name,username,storage,engine,native_ref)
+                VALUES(?1,9,'Caches','staging','cache.invalid',6379,'2','reader','native',?2,?3)",
+                params![id.to_string(), engine, credential]).unwrap();
+            tx.execute("INSERT INTO direct_profile(profile_id,ca_name,ca_sha256,ca_pem) VALUES(?1,?2,?3,?4)",
+                params![id.to_string(), ca.identity().name, ca.identity().sha256, ca.bytes()]).unwrap();
+        }
+        tx.execute("INSERT INTO reserved_native VALUES(?1)", [&pending])
+            .unwrap();
+        tx.execute("INSERT INTO retired_native VALUES(?1,1)", [&retired])
+            .unwrap();
+        tx.commit().unwrap();
+        let store = ProfileStore::open(&path).unwrap();
+        assert_eq!(
+            old.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            VERSION
+        );
+        for (id, family) in [
+            (redis, ProfileEngine::Redis),
+            (valkey, ProfileEngine::Valkey),
+        ] {
+            let current = store.get(id).unwrap();
+            assert_eq!(
+                (
+                    current.fields.engine(),
+                    current.revision,
+                    current.fields.database.as_str()
+                ),
+                (family, 9, "2")
+            );
+            assert_eq!(
+                store.selected_ca((id, 9)).unwrap().unwrap().bytes(),
+                ca.bytes()
+            );
+        }
+        assert_eq!(
+            store
+                .adopted_native(reference.parse().unwrap())
+                .unwrap()
+                .unwrap()
+                .id,
+            redis
+        );
+        let cleanup = store.pending_native_cleanup(10).unwrap();
+        assert_eq!(cleanup.len(), 2);
+        assert!(
+            cleanup.contains(&pending.parse().unwrap())
+                && cleanup.contains(&retired.parse().unwrap())
+        );
+        assert!(
+            old.execute(
+                "UPDATE saved_profile SET engine='mysql' WHERE id=?1",
+                [redis.to_string()]
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn version_three_upgrade_preserves_owners_trust_and_retirement_and_blocks_older_queries() {

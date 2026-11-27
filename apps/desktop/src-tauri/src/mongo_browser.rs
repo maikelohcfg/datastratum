@@ -359,6 +359,8 @@ impl Connected {
         profile: Option<(Profiles, (Uuid, u32))>,
     ) -> Self {
         let target = WorkbenchTarget {
+            mysql_identity: None,
+            mysql_username: None,
             key_username: None,
             connection_id: client.identity().to_string(),
             connection_revision: profile.as_ref().map_or(1, |(_, owner)| owner.1),

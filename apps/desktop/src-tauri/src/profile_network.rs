@@ -1,3 +1,4 @@
+pub(crate) mod mysql;
 use crate::tunnel::{self, Tunnel};
 use datastratum_core::{ProfileCheck, ProfileCheckStatus, ProfileFields};
 use datastratum_credentials::SecretValue;
@@ -22,6 +23,7 @@ pub fn diagnostic(status: ProfileCheckStatus, message: &str) -> ProfileCheck {
         message: message.into(),
         sqlstate: None,
         server_code: None,
+        mysql_identity: None,
         key_identity: None,
         presented_fingerprint: None,
         pinned_fingerprint: None,
@@ -83,7 +85,7 @@ impl Material {
                     )
                 })?;
             MongoConnection::from_profile(&self.fields, host, password, self.ca.as_deref(), owner)
-                .map_err(mongo_diagnostic)
+                .map_err(|error| Box::new(mongo_diagnostic(error)))
         })
         .await
         .map_err(|_| {
@@ -91,7 +93,8 @@ impl Material {
                 ProfileCheckStatus::Unavailable,
                 "The native MongoDB connection worker stopped.",
             )
-        })??;
+        })?
+        .map_err(|check| *check)?;
         if let Err(cause) = client.verify().await {
             let _ = client.close().await;
             return Err(mongo_diagnostic(cause));
@@ -101,7 +104,7 @@ impl Material {
 
     pub async fn connect(self, ca: Option<&[u8]>) -> Result<LiveDatabase, ProfileCheck> {
         use ProfileCheckStatus::*;
-        if self.fields.mongo.is_some() || self.fields.key.is_some() {
+        if self.fields.engine() != datastratum_core::ProfileEngine::Postgresql {
             return Err(diagnostic(
                 Error,
                 "This profile requires its selected database driver.",

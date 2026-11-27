@@ -20,9 +20,55 @@ pub enum ProfileStorage {
 #[serde(rename_all = "lowercase")]
 pub enum ProfileEngine {
     Postgresql,
+    Mysql,
+    Mariadb,
     Mongodb,
     Redis,
     Valkey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum MysqlProfileEngine {
+    Mysql,
+    Mariadb,
+}
+
+impl MysqlProfileEngine {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mysql => "MySQL",
+            Self::Mariadb => "MariaDB",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MysqlProfileSettings {
+    pub engine: MysqlProfileEngine,
+    pub ca: Option<ProfileCaIdentity>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MysqlIdentityState {
+    Reported,
+    Mismatch,
+    Unknown,
+    Conflicting,
+    Unavailable,
+    DatabaseMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MysqlProfileIdentity {
+    pub state: MysqlIdentityState,
+    pub family: Option<MysqlProfileEngine>,
+    pub version: Option<String>,
+    pub comment: Option<String>,
+    pub database: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -86,11 +132,19 @@ pub struct ProfileFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub key: Option<KeyProfileSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mysql: Option<MysqlProfileSettings>,
 }
 
 impl ProfileFields {
     pub fn engine(&self) -> ProfileEngine {
-        if let Some(key) = &self.key {
+        if let Some(settings) = &self.mysql {
+            match settings.engine {
+                MysqlProfileEngine::Mysql => ProfileEngine::Mysql,
+                MysqlProfileEngine::Mariadb => ProfileEngine::Mariadb,
+            }
+        } else if let Some(key) = &self.key {
             match key.engine {
                 KeyProfileEngine::Redis => ProfileEngine::Redis,
                 KeyProfileEngine::Valkey => ProfileEngine::Valkey,
@@ -103,7 +157,9 @@ impl ProfileFields {
     }
 
     pub fn ca(&self) -> Option<&ProfileCaIdentity> {
-        if let Some(key) = &self.key {
+        if let Some(settings) = &self.mysql {
+            settings.ca.as_ref()
+        } else if let Some(key) = &self.key {
             key.ca.as_ref()
         } else {
             self.mongo.as_ref().and_then(|mongo| mongo.ca.as_ref())
@@ -166,6 +222,9 @@ pub struct ProfileCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub key_identity: Option<Box<KeyProfileIdentity>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mysql_identity: Option<Box<MysqlProfileIdentity>>,
     pub presented_fingerprint: Option<String>,
     pub pinned_fingerprint: Option<String>,
 }

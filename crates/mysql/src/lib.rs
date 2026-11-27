@@ -1,0 +1,358 @@
+//! Direct verified-TLS connections for the two supported MySQL-protocol families.
+//! The authenticated connection owns its verified database and identity observation.
+use mysql_async::{Conn, DriverError, IoError, OptsBuilder, SslOpts, Value, prelude::Queryable};
+use std::{fmt, time::Duration};
+use tokio::time::timeout;
+
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_REPORT_BYTES: usize = 256;
+const MAX_CA_BYTES: usize = 256 * 1024;
+const OBSERVE: &str = "SELECT VERSION(), @@version_comment, DATABASE()";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Family {
+    Mysql,
+    Mariadb,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Report {
+    pub family: Option<Family>,
+    pub version: String,
+    pub comment: String,
+    pub database: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Failure {
+    Connection,
+    Tls,
+    Authentication,
+    UnknownDatabase,
+    AccessDenied,
+    Unavailable,
+    Mismatch,
+    Unknown,
+    Conflicting,
+    DatabaseMismatch,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Error {
+    pub kind: Failure,
+    pub code: Option<u16>,
+    pub sqlstate: Option<String>,
+    pub report: Option<Report>,
+}
+
+impl Error {
+    fn new(kind: Failure) -> Self {
+        Self {
+            kind,
+            code: None,
+            sqlstate: None,
+            report: None,
+        }
+    }
+
+    fn from_driver(error: mysql_async::Error, context: Failure) -> Self {
+        use mysql_async::Error as Driver;
+        match error {
+            Driver::Server(server) => {
+                // The free-form server message can contain account details or query text.
+                let kind = if context == Failure::Unavailable {
+                    context
+                } else {
+                    match server.code {
+                        1045 | 1698 => Failure::Authentication,
+                        1044 => Failure::AccessDenied,
+                        1049 => Failure::UnknownDatabase,
+                        _ => context,
+                    }
+                };
+                let valid_state = server.state.len() == 5
+                    && server
+                        .state
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+                Self {
+                    kind,
+                    code: Some(server.code),
+                    sqlstate: valid_state.then_some(server.state),
+                    report: None,
+                }
+            }
+            Driver::Driver(DriverError::NoClientSslFlagFromServer)
+            | Driver::Io(IoError::Tls(_)) => Self::new(Failure::Tls),
+            Driver::Io(IoError::Io(e))
+                if context == Failure::Connection
+                    && e.kind() == std::io::ErrorKind::InvalidData =>
+            {
+                Self::new(Failure::Tls)
+            }
+            Driver::Driver(
+                DriverError::UnknownAuthPlugin { .. }
+                | DriverError::MysqlOldPasswordDisabled
+                | DriverError::CleartextPluginDisabled,
+            ) => Self::new(Failure::Authentication),
+            _ => Self::new(context),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self.kind {
+            Failure::Connection => "The database connection is unavailable.",
+            Failure::Tls => "The TLS endpoint or certificate could not be verified.",
+            Failure::Authentication => "Database authentication failed.",
+            Failure::UnknownDatabase => "The requested database does not exist.",
+            Failure::AccessDenied => "Access to the requested database was denied.",
+            Failure::Unavailable => "The server identity observation was unavailable.",
+            Failure::Mismatch => "The server reported a different database family.",
+            Failure::Unknown => "The reported server distribution is unrecognized.",
+            Failure::Conflicting => {
+                "The version and distribution report conflicting database families."
+            }
+            Failure::DatabaseMismatch => {
+                "The selected database differs from the requested database."
+            }
+        };
+        f.write_str(text)
+    }
+}
+impl std::error::Error for Error {}
+
+fn numeric_version(value: &str) -> bool {
+    let mut parts = value.split('.');
+    (0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    }) && parts.next().is_none()
+}
+
+fn classify(version: &str, comment: &str) -> Result<Family, Failure> {
+    let v = version.to_ascii_lowercase();
+    let maria = v.split_once("-mariadb").is_some_and(|(base, tail)| {
+        numeric_version(base)
+            && (tail.is_empty()
+                || (tail.len() > 1
+                    && tail.starts_with(['-', '+'])
+                    && tail[1..]
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))))
+    });
+    let mysql = numeric_version(version);
+    let maria_comment = comment.eq_ignore_ascii_case("mariadb.org binary distribution");
+    let mysql_comment = comment.eq_ignore_ascii_case("MySQL Community Server - GPL");
+    match (mysql, maria, mysql_comment, maria_comment) {
+        (true, _, true, _) => Ok(Family::Mysql),
+        (_, true, _, true) => Ok(Family::Mariadb),
+        (true, _, _, true) | (_, true, true, _) => Err(Failure::Conflicting),
+        _ => Err(Failure::Unknown),
+    }
+}
+
+fn validate(configured: Family, requested: &str, mut report: Report) -> Result<Report, Error> {
+    let kind = match classify(&report.version, &report.comment) {
+        Ok(family) => {
+            report.family = Some(family);
+            if family != configured {
+                Failure::Mismatch
+            } else if report.database.as_deref() != Some(requested) {
+                Failure::DatabaseMismatch
+            } else {
+                return Ok(report);
+            }
+        }
+        Err(kind) => kind,
+    };
+    Err(Error {
+        report: Some(report),
+        ..Error::new(kind)
+    })
+}
+
+fn text(value: Option<&Value>) -> Result<String, Error> {
+    let Some(Value::Bytes(bytes)) = value else {
+        return Err(Error::new(Failure::Unavailable));
+    };
+    let s = std::str::from_utf8(bytes).map_err(|_| Error::new(Failure::Unavailable))?;
+    if s.is_empty() || s.len() > MAX_REPORT_BYTES || s.chars().any(char::is_control) {
+        return Err(Error::new(Failure::Unavailable));
+    }
+    Ok(s.to_owned())
+}
+
+async fn observe(conn: &mut Conn) -> Result<Report, Error> {
+    let failure = |e| Error::from_driver(e, Failure::Unavailable);
+    let mut response = conn.query_iter(OBSERVE).await.map_err(failure)?;
+    if response.columns_ref().len() != 3 {
+        return Err(Error::new(Failure::Unavailable));
+    }
+    let row = response
+        .next()
+        .await
+        .map_err(failure)?
+        .ok_or_else(|| Error::new(Failure::Unavailable))?;
+    let report = Report {
+        family: None,
+        version: text(row.as_ref(0))?,
+        comment: text(row.as_ref(1))?,
+        database: match row.as_ref(2) {
+            Some(Value::NULL) => None,
+            value => Some(text(value)?),
+        },
+    };
+    if response.next().await.map_err(failure)?.is_some() || !response.is_empty() {
+        return Err(Error::new(Failure::Unavailable));
+    }
+    Ok(report)
+}
+
+pub struct MysqlConnection {
+    conn: Conn,
+    report: Report,
+}
+
+impl MysqlConnection {
+    pub async fn connect(
+        family: Family,
+        host: &str,
+        port: u16,
+        database: &str,
+        username: &str,
+        password: &[u8],
+        ca_pem: Option<&[u8]>,
+    ) -> Result<Self, Error> {
+        // The native prompt accepts text. Keep the credential out of URLs and error messages.
+        if host.is_empty()
+            || host.len() > 253
+            || port == 0
+            || [host, database, username]
+                .iter()
+                .any(|s| s.is_empty() || s.chars().any(char::is_control))
+            || database.len() > MAX_REPORT_BYTES
+        {
+            return Err(Error::new(Failure::Connection));
+        }
+        if password.is_empty() || password.contains(&0) {
+            return Err(Error::new(Failure::Authentication));
+        }
+        let pass =
+            std::str::from_utf8(password).map_err(|_| Error::new(Failure::Authentication))?;
+        let ssl = match ca_pem {
+            None => SslOpts::default(),
+            Some(pem) if !pem.is_empty() && pem.len() <= MAX_CA_BYTES => SslOpts::default()
+                .with_disable_built_in_roots(true)
+                .with_root_certs(vec![pem.to_vec().into()]),
+            _ => return Err(Error::new(Failure::Tls)),
+        };
+        let opts = OptsBuilder::default()
+            .ip_or_hostname(host)
+            .tcp_port(port)
+            .prefer_socket(false)
+            .db_name(Some(database))
+            .user(Some(username))
+            .pass(Some(pass))
+            .ssl_opts(ssl)
+            .max_allowed_packet(Some(16 * 1024))
+            .wait_timeout(Some(28_800))
+            .stmt_cache_size(0);
+        let mut conn = timeout(IO_TIMEOUT, Conn::new(opts))
+            .await
+            .map_err(|_| Error::new(Failure::Connection))?
+            .map_err(|e| Error::from_driver(e, Failure::Connection))?;
+        let checked = timeout(IO_TIMEOUT, observe(&mut conn))
+            .await
+            .map_err(|_| Error::new(Failure::Unavailable))
+            .and_then(|observed| observed)
+            .and_then(|report| validate(family, database, report));
+        match checked {
+            Ok(report) => Ok(Self { conn, report }),
+            Err(error) => {
+                let _ = timeout(IO_TIMEOUT, conn.disconnect()).await;
+                Err(error)
+            }
+        }
+    }
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+    pub async fn ping(&mut self) -> Result<(), Error> {
+        timeout(IO_TIMEOUT, self.conn.ping())
+            .await
+            .map_err(|_| Error::new(Failure::Connection))?
+            .map_err(|e| Error::from_driver(e, Failure::Connection))
+    }
+    pub async fn close(self) -> Result<(), Error> {
+        timeout(IO_TIMEOUT, self.conn.disconnect())
+            .await
+            .map_err(|_| Error::new(Failure::Connection))?
+            .map_err(|error| Error::from_driver(error, Failure::Connection))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const MYSQL: &str = "MySQL Community Server - GPL";
+    const MARIA: &str = "mariadb.org binary distribution";
+    #[test]
+    fn accepts_only_consistent_upstream_reports() {
+        assert_eq!(classify("8.4.13", MYSQL), Ok(Family::Mysql));
+        assert_eq!(
+            classify("11.4.8-MariaDB-ubu2404", MARIA),
+            Ok(Family::Mariadb)
+        );
+        assert_eq!(classify("10.11.9-MariaDB", MARIA), Ok(Family::Mariadb));
+        assert_eq!(classify("11.4.8-MariaDB", MYSQL), Err(Failure::Conflicting));
+        assert_eq!(classify("8.4.13", MARIA), Err(Failure::Conflicting));
+        for (v, comment) in [
+            ("8.4", MYSQL),
+            ("x8.4.13", MYSQL),
+            ("8.4.13", "unrecognized"),
+            ("11.4.8-MariaDBjunk", MARIA),
+        ] {
+            assert_eq!(classify(v, comment), Err(Failure::Unknown));
+        }
+    }
+
+    #[test]
+    fn the_selected_database_must_match_exactly() {
+        let report = Report {
+            family: None,
+            version: "8.4.13".into(),
+            comment: MYSQL.into(),
+            database: Some("OTHER".into()),
+        };
+        let error = validate(Family::Mysql, "other", report).unwrap_err();
+        assert_eq!(error.kind, Failure::DatabaseMismatch);
+        assert_eq!(error.report.unwrap().family, Some(Family::Mysql));
+    }
+
+    #[test]
+    fn invalid_or_overlong_values_never_enter_the_report() {
+        for bytes in [vec![], vec![255], vec![b'x'; 257], b"bad\nreport".to_vec()] {
+            assert_eq!(
+                text(Some(&Value::Bytes(bytes))).unwrap_err().kind,
+                Failure::Unavailable
+            );
+        }
+    }
+
+    #[test]
+    fn diagnostics_drop_server_messages_and_invalid_sqlstates() {
+        let error = mysql_async::Error::Server(mysql_async::ServerError {
+            code: 1045,
+            state: "wrong state".into(),
+            message: "synthetic-private-detail".into(),
+        });
+        let error = Error::from_driver(error, Failure::Connection);
+        assert_eq!(error.kind, Failure::Authentication);
+        assert_eq!(error.code, Some(1045));
+        assert!(error.sqlstate.is_none());
+        assert!(!format!("{error:?} {error}").contains("synthetic-private-detail"));
+    }
+}

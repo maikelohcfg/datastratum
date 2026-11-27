@@ -150,6 +150,7 @@ pub fn id(value: &str) -> Result<Uuid, String> {
 fn initial_fields(engine: ProfileEngine) -> ProfileFields {
     let (port, database, key_engine) = match engine {
         ProfileEngine::Postgresql => (5432, "", None),
+        ProfileEngine::Mysql | ProfileEngine::Mariadb => (3306, "", None),
         ProfileEngine::Mongodb => (27017, "", None),
         ProfileEngine::Redis => (6379, "0", Some(KeyProfileEngine::Redis)),
         ProfileEngine::Valkey => (6379, "0", Some(KeyProfileEngine::Valkey)),
@@ -164,6 +165,12 @@ fn initial_fields(engine: ProfileEngine) -> ProfileFields {
         storage: ProfileStorage::Native,
         ssh: None,
         mongo: (engine == ProfileEngine::Mongodb).then(Default::default),
+        mysql: match engine {
+            ProfileEngine::Mysql => Some(datastratum_core::MysqlProfileEngine::Mysql),
+            ProfileEngine::Mariadb => Some(datastratum_core::MysqlProfileEngine::Mariadb),
+            _ => None,
+        }
+        .map(|engine| datastratum_core::MysqlProfileSettings { engine, ca: None }),
         key: key_engine.map(|engine| KeyProfileSettings { engine, ca: None }),
     }
 }
@@ -578,9 +585,7 @@ impl Registry {
         let draft = self.draft(id)?;
         draft.check_settings(fields)?;
         if draft.engine == ProfileEngine::Postgresql {
-            return Err(
-                "Certificate selection requires a direct MongoDB, Redis or Valkey profile.".into(),
-            );
+            return Err("This profile does not support selecting a certificate authority.".into());
         }
         if draft.unconfirmed.is_some() {
             return Err("Check the previous credential operation before changing trust.".into());
@@ -595,9 +600,10 @@ impl Registry {
         cert: SelectedCa,
     ) -> Result<ProfileDraft, String> {
         self.can_select_ca(id, &fields)?;
-        let ca = match (&mut fields.mongo, &mut fields.key) {
-            (Some(mongo), None) => &mut mongo.ca,
-            (None, Some(key)) => &mut key.ca,
+        let ca = match (&mut fields.mongo, &mut fields.key, &mut fields.mysql) {
+            (None, None, Some(mysql)) => &mut mysql.ca,
+            (Some(mongo), None, None) => &mut mongo.ca,
+            (None, Some(key), None) => &mut key.ca,
             _ => return Err("This profile cannot use a selected certificate authority.".into()),
         };
         *ca = Some(cert.identity().clone());

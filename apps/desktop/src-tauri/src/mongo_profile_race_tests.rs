@@ -43,6 +43,7 @@ fn fields(port: u16) -> ProfileFields {
         username: "reader".into(),
         storage: ProfileStorage::Session,
         ssh: None,
+        mysql: None,
         key: None,
         mongo: Some(Default::default()),
     }
@@ -114,6 +115,7 @@ impl Changes {
             self.saved.fields.clone(),
         )
         .await
+        .map_err(|error| error.as_str().expect("MongoDB diagnostic").to_owned())
     }
 }
 

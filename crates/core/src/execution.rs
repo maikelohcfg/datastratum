@@ -48,6 +48,12 @@ pub struct WorkbenchTarget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub key_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mysql_identity: Option<Box<crate::MysqlProfileIdentity>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mysql_username: Option<String>,
     pub session_id: String,
     pub connection_name: String,
     pub environment: String,

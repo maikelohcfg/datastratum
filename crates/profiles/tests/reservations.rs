@@ -18,6 +18,7 @@ fn settings() -> ProfileFields {
         ssh: None,
         mongo: None,
         key: None,
+        mysql: None,
     }
 }
 

@@ -80,7 +80,17 @@ impl Prompt {
                 |ca| format!("{}\nSHA-256    {}", literal(&ca.name), literal(&ca.sha256)),
             )
         };
-        let target = if let Some(key) = &fields.key {
+        let target = if let Some(mysql) = &fields.mysql {
+            format!(
+                "{} · {} · {environment}\nDatabase user    {}\nTarget database    {}\nHost and port    {}\nRoute    {route}\nTLS trust    {}",
+                mysql.engine.label(),
+                literal(&fields.name),
+                literal(&fields.username),
+                literal(&fields.database),
+                endpoint(&fields.host, fields.port),
+                trust("Public certificate authorities"),
+            )
+        } else if let Some(key) = &fields.key {
             let engine = match key.engine {
                 KeyProfileEngine::Redis => "Redis",
                 KeyProfileEngine::Valkey => "Valkey",
@@ -203,6 +213,7 @@ mod tests {
             storage: ProfileStorage::Session,
             ssh: None,
             mongo: None,
+            mysql: None,
             key: Some(KeyProfileSettings {
                 engine: KeyProfileEngine::Redis,
                 ca: None,

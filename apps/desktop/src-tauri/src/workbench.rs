@@ -6,6 +6,7 @@ mod draft_tests;
 mod editors;
 #[cfg(test)]
 mod history_tests;
+mod mysql;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;
 #[cfg(all(test, feature = "fixtures"))]
@@ -41,6 +42,7 @@ enum State {
     Disconnected,
     Pending,
     Connected(Box<Connected>),
+    Mysql(Box<mysql::MysqlSession>),
     Failed(String),
     ProfileClosed { changed: bool },
 }
@@ -88,6 +90,13 @@ impl Workbench {
         {
             self.end_closed_session(&mut state, false).await;
         }
+        if let State::Mysql(connection) = &mut *state {
+            if connection.client.ping().await.is_err() {
+                self.end_closed_session(&mut state, false).await;
+            } else {
+                self.check_saved_source(&mut state).await?;
+            }
+        }
         if let Some((mode, directory)) = &self.launch
             && (matches!(*state, State::Pending) || retry && matches!(*state, State::Failed(_)))
         {
@@ -99,6 +108,9 @@ impl Workbench {
         match &*state {
             State::Connected(connection) => Ok(WorkbenchContext::Connected {
                 target: Box::new(connection.target.clone()),
+            }),
+            State::Mysql(c) => Ok(WorkbenchContext::Connected {
+                target: Box::new(c.target.clone()),
             }),
             State::Failed(message) => Err(message.clone()),
             State::ProfileClosed { changed } => {
@@ -152,14 +164,26 @@ impl Workbench {
 
     pub async fn confirms_rendered_object(&self, session_id: &str, first: &str) -> bool {
         let state = self.state.lock().await;
-        matches!(&*state, State::Connected(c)
-            if c.target.session_id == session_id && c.smoke_objects.iter().any(|name| name == first))
+        match &*state {
+            State::Connected(c) => {
+                c.target.session_id == session_id
+                    && c.smoke_objects.iter().any(|name| name == first)
+            }
+            State::Mysql(c) => c.target.session_id == session_id && first == "database-connection",
+            _ => false,
+        }
     }
 
     pub async fn close(&self) {
         let mut state = self.state.lock().await;
-        if let State::Connected(connection) = std::mem::replace(&mut *state, State::Disconnected) {
-            let _ = connection.close(&self.handles, &self.tables).await;
+        match std::mem::replace(&mut *state, State::Disconnected) {
+            State::Connected(c) => {
+                let _ = c.close(&self.handles, &self.tables).await;
+            }
+            State::Mysql(c) => {
+                let _ = c.close().await;
+            }
+            _ => {}
         }
         let _ = self.tables.close_all(None).await;
     }
@@ -168,8 +192,12 @@ impl Workbench {
         if self.keys.has_active(profile).await {
             return true;
         }
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
+        if matches!(*state, State::Mysql(_)) && self.check_saved_source(&mut state).await.is_err() {
+            return true;
+        }
         match &*state {
+            State::Mysql(c) => profile.is_none_or(|id| c.owner.0 == id),
             State::Connected(c) => {
                 profile.is_none_or(|id| c.target.connection_id == id.to_string())
             }
@@ -180,15 +208,21 @@ impl Workbench {
 
     pub async fn disconnect(&self, profile: Uuid, session: Uuid) -> Result<(), String> {
         let mut state = self.state.lock().await;
-        if !matches!(&*state, State::Connected(c)
-            if c.target.connection_id == profile.to_string() && c.metadata.session_id() == session)
-        {
+        let owns = match &*state {
+            State::Connected(c) => {
+                c.target.connection_id == profile.to_string() && c.metadata.session_id() == session
+            }
+            State::Mysql(c) => c.owner.0 == profile && c.target.session_id == session.to_string(),
+            _ => false,
+        };
+        if !owns {
             return Err("This session is no longer active.".into());
         }
-        if let State::Connected(c) = std::mem::replace(&mut *state, State::Disconnected) {
-            c.close(&self.handles, &self.tables).await?;
+        match std::mem::replace(&mut *state, State::Disconnected) {
+            State::Connected(c) => c.close(&self.handles, &self.tables).await,
+            State::Mysql(c) => c.close().await,
+            _ => unreachable!(),
         }
-        Ok(())
     }
 
     pub async fn connect_saved(
@@ -199,7 +233,10 @@ impl Workbench {
         profiles: &Profiles,
     ) -> Result<WorkbenchContext, String> {
         let mut state = self.state.lock().await;
-        if matches!(*state, State::Pending | State::Connected(_)) {
+        if matches!(
+            *state,
+            State::Pending | State::Connected(_) | State::Mysql(_)
+        ) {
             return Err("Disconnect the active database session first.".into());
         }
         let environment = match fields.environment {
@@ -227,18 +264,27 @@ impl Workbench {
     }
 
     async fn check_saved_source(&self, state: &mut State) -> Result<(), String> {
-        if let State::Connected(connected) = state
-            && let EditorSource::Saved(profiles, owner) = &connected.editors.source
+        let source = match &*state {
+            State::Mysql(c) => Some((&c.profiles, c.owner)),
+            State::Connected(c) => match &c.editors.source {
+                EditorSource::Saved(profiles, owner) => Some((profiles, *owner)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((profiles, owner)) = source
+            && !profiles.run(move |r| r.current_revision(owner)).await?
         {
-            let owner = *owner;
-            if !profiles.run(move |r| r.current_revision(owner)).await? {
-                self.end_closed_session(state, true).await;
-            }
+            self.end_closed_session(state, true).await;
         }
         Ok(())
     }
     async fn end_closed_session(&self, state: &mut State, changed: bool) {
-        if let State::Connected(connection) = std::mem::replace(state, State::Disconnected) {
+        let previous = std::mem::replace(state, State::Disconnected);
+        if let State::Mysql(c) = previous {
+            *state = State::ProfileClosed { changed };
+            let _ = c.close().await;
+        } else if let State::Connected(connection) = previous {
             *state = if matches!(connection.editors.source, EditorSource::Saved(..)) {
                 State::ProfileClosed { changed }
             } else {
@@ -336,6 +382,8 @@ impl Connected {
             .await
             .map_err(|e| e.to_string())?;
         let target = WorkbenchTarget {
+            mysql_identity: None,
+            mysql_username: None,
             key_username: None,
             connection_id: origin.id.to_string(),
             connection_revision: origin.revision,

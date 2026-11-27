@@ -1,4 +1,4 @@
-use datastratum_core::{ProfileFields, SshSettings};
+use datastratum_core::{MysqlProfileEngine, ProfileFields, SshSettings};
 use std::net::IpAddr;
 
 use crate::Error;
@@ -89,7 +89,12 @@ pub fn logical_database(value: &str) -> Result<u32, Error> {
 
 /// Check the engine and transport even while the other form fields are incomplete.
 pub fn validate_transport(fields: &ProfileFields) -> Result<(), Error> {
-    if fields.key.is_some() && fields.mongo.is_some() {
+    let engines = [
+        fields.key.is_some(),
+        fields.mongo.is_some(),
+        fields.mysql.is_some(),
+    ];
+    if engines.into_iter().filter(|enabled| *enabled).count() > 1 {
         return Err(Error::InvalidField("database engine settings"));
     }
     if fields.ssh.is_some() {
@@ -98,6 +103,9 @@ pub fn validate_transport(fields: &ProfileFields) -> Result<(), Error> {
         }
         if fields.key.is_some() {
             return Err(Error::InvalidField("Redis or Valkey transport"));
+        }
+        if fields.mysql.is_some() {
+            return Err(Error::InvalidField("MySQL or MariaDB transport"));
         }
     }
     Ok(())
@@ -117,23 +125,32 @@ pub fn validate(fields: &ProfileFields) -> Result<(), Error> {
     if fields.ca().is_some_and(|ca| !crate::ca::valid_identity(ca)) {
         return Err(Error::InvalidCa);
     }
-    let username_max = if fields.key.is_some() {
+    let username_too_long = if fields.key.is_some() {
         logical_database(&fields.database)?;
-        255
+        fields.username.len() > 255
     } else if let Some(mongo) = &fields.mongo {
         for name in std::iter::once(&fields.database).chain(mongo.auth_database.as_ref()) {
             if name.len() > 63 || !plain(name) || name.contains(['/', '\\', '.', ' ', '"', '$']) {
                 return Err(Error::InvalidField("MongoDB database name"));
             }
         }
-        256
+        fields.username.len() > 256
+    } else if let Some(mysql) = &fields.mysql {
+        if fields.database.chars().count() > 64 || !plain(&fields.database) {
+            return Err(Error::InvalidField("database name"));
+        }
+        let limit = match mysql.engine {
+            MysqlProfileEngine::Mysql => 32,
+            MysqlProfileEngine::Mariadb => 128,
+        };
+        fields.username.chars().count() > limit
     } else {
         if fields.database.len() > 63 || !plain(&fields.database) {
             return Err(Error::InvalidField("database name"));
         }
-        63
+        fields.username.len() > 63
     };
-    if fields.username.len() > username_max || !plain(&fields.username) {
+    if username_too_long || !plain(&fields.username) {
         return Err(Error::InvalidField("database user"));
     }
     if let Some(ssh) = &fields.ssh {

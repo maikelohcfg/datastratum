@@ -25,6 +25,8 @@ mod mongo_edit_ipc_tests;
 mod mongo_ipc_tests;
 #[cfg(test)]
 mod mongo_profile_race_tests;
+#[cfg(test)]
+mod mysql_profile_tests;
 mod native_entry;
 mod profile_commands;
 #[cfg(test)]

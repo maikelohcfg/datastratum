@@ -402,6 +402,8 @@ impl KeyBrowser {
             connection_id: id.to_string(),
             connection_revision: revision,
             environment_launched: source.profiles.is_none(),
+            mysql_identity: None,
+            mysql_username: None,
             key_username: Some(client.username().into()),
             session_id: audit.session_id().to_string(),
             connection_name: source

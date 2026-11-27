@@ -25,6 +25,7 @@ fn settings() -> ProfileFields {
         ssh: None,
         mongo: Some(MongoProfileSettings::default()),
         key: None,
+        mysql: None,
     }
 }
 

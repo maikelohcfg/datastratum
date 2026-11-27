@@ -26,6 +26,7 @@ pub(crate) fn fields(ssh: bool) -> ProfileFields {
         database: "postgres".into(),
         username: "ds_shell_reader".into(),
         storage: ProfileStorage::Session,
+        mysql: None,
         key: None,
         mongo: None,
         ssh: ssh.then(|| SshSettings {
