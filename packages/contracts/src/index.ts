@@ -10,6 +10,40 @@ export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
 export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
+export type SnapshotCoverage = "captured_scope" | "limited";
+
+export type SnapshotKeyKind = "primary" | "foreign";
+
+export type SnapshotColumn = { name: string, nativeType: string, nullable: boolean, defaultExpression: string | null, };
+
+export type SnapshotKey = { name: string, kind: SnapshotKeyKind,
+/**
+ * A foreign key whose referenced relation is private has no visible definition.
+ */
+definition: string | null, };
+
+export type SnapshotIndex = { name: string, definition: string, };
+
+export type SnapshotReceipt = { id: string, connectionId: string, connectionRevision: number, connectionName: string, database: string, schema: string, role: string, server: string, capturedAt: string, formatVersion: number, fingerprint: string, coverage: SnapshotCoverage, tableCount: number, definitionCount: number, sequence: number, previousSequence: number | null, previousFingerprint: string | null, };
+
+export type SnapshotErrorKind = "denied" | "limit" | "interrupted" | "stale" | "storage" | "invalid";
+
+export type SnapshotErrorInfo = { kind: SnapshotErrorKind, message: string, sqlstate: string | null, };
+
+export type SnapshotPhase = "capturing" | "completed" | "cancelled" | "failed";
+
+export type SnapshotJob = { requestId: string, sessionId: string, phase: SnapshotPhase, receipt: SnapshotReceipt | null, error: SnapshotErrorInfo | null, };
+
+export type SnapshotReceiptPage = { offset: number, items: Array<SnapshotReceipt>, nextOffset: number | null, };
+
+export type SnapshotTableSummary = { name: string, columnCount: number, keyCount: number, indexCount: number, };
+
+export type SnapshotTablesPage = { snapshotId: string, offset: number, items: Array<SnapshotTableSummary>, nextOffset: number | null, };
+
+export type SnapshotSection = "columns" | "keys" | "indexes";
+
+export type SnapshotDefinitionsPage = { snapshotId: string, table: string, section: SnapshotSection, offset: number, columns: Array<SnapshotColumn>, keys: Array<SnapshotKey>, indexes: Array<SnapshotIndex>, nextOffset: number | null, };
+
 export type SqliteCatalogDirection = "first" | "previous" | "next";
 
 export type SqliteObjectKind = "table" | "view" | "virtual";

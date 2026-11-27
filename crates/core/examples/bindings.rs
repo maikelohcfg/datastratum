@@ -81,6 +81,12 @@ use datastratum_core::{
     MysqlTableOutcome, MysqlTableReceipt, MysqlTableResolution, MysqlTableSnapshot,
 };
 use datastratum_core::{
+    SnapshotColumn, SnapshotCoverage, SnapshotDefinitionsPage, SnapshotErrorInfo,
+    SnapshotErrorKind, SnapshotIndex, SnapshotJob, SnapshotKey, SnapshotKeyKind, SnapshotPhase,
+    SnapshotReceipt, SnapshotReceiptPage, SnapshotSection, SnapshotTableSummary,
+    SnapshotTablesPage,
+};
+use datastratum_core::{
     SqliteCatalogColumn, SqliteCatalogColumns, SqliteCatalogDirection, SqliteCatalogError,
     SqliteCatalogErrorKind, SqliteCatalogObject, SqliteCatalogObjects, SqliteColumnKind,
     SqliteObjectKind,
@@ -105,6 +111,21 @@ fn main() -> io::Result<()> {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/contracts/src/index.ts");
     let config = Config::new();
     let types = [
+        SnapshotCoverage::decl(&config),
+        SnapshotKeyKind::decl(&config),
+        SnapshotColumn::decl(&config),
+        SnapshotKey::decl(&config),
+        SnapshotIndex::decl(&config),
+        SnapshotReceipt::decl(&config),
+        SnapshotErrorKind::decl(&config),
+        SnapshotErrorInfo::decl(&config),
+        SnapshotPhase::decl(&config),
+        SnapshotJob::decl(&config),
+        SnapshotReceiptPage::decl(&config),
+        SnapshotTableSummary::decl(&config),
+        SnapshotTablesPage::decl(&config),
+        SnapshotSection::decl(&config),
+        SnapshotDefinitionsPage::decl(&config),
         SqliteCatalogDirection::decl(&config),
         SqliteObjectKind::decl(&config),
         SqliteColumnKind::decl(&config),
