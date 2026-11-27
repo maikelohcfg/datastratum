@@ -72,6 +72,16 @@ export type DuckdbSourceErrorKind = "missing" | "replaced" | "protected" | "inva
 
 export type DuckdbSourceError = { kind: DuckdbSourceErrorKind, message: string, nativeType: string | null, };
 
+export type DuckdbEditorState = "queued" | "checking" | "running" | "completed" | "refused" | "failed" | "interrupted" | "not_sent";
+
+export type DuckdbEditorResult = { rows: string, pages: number, limited: boolean, };
+
+export type DuckdbEditorStatement = { range: EditorRange, state: DuckdbEditorState, result: DuckdbEditorResult | null, nativeType: string | null, message: string | null, };
+
+export type DuckdbEditorBatch = { id: string, scope: EditorScope, active: boolean, cancelRequested: boolean, statements: Array<DuckdbEditorStatement>, };
+
+export type DuckdbEditorSnapshot = { sessionId: string, requestId: string, editorId: string, kind: DuckdbSourceKind, tableId: string | null, relation: string, starterSql: string, available: boolean, batch: DuckdbEditorBatch | null, };
+
 export type SqliteFileIntent = "open" | "create";
 
 export type SqliteFileAccess = "read_only" | "read_write";
