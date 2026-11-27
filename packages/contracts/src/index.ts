@@ -36,6 +36,28 @@ export type SqliteEditorBatch = { id: string, scope: EditorScope, active: boolea
 
 export type SqliteEditorSnapshot = { sessionId: string, requestId: string, editorId: string, access: SqliteFileAccess, available: boolean, autocommit: boolean | null, transaction: EditorTransaction, batch: SqliteEditorBatch | null, };
 
+export type SqliteTableField = { name: string, declaredType: string, editable: boolean, };
+
+export type SqliteTableRow = { rowId: string, readOnlyReason: string | null,
+/**
+ * An absent cell exceeded the capture budget. SQL NULL is Value::Null.
+ */
+values: Array<Value | null>, };
+
+export type SqliteTableDraft = { row: Array<Value>, column: number, integer: string, reviewId: string | null, sql: string | null, bindings: Array<Value>, };
+
+export type SqliteTableOutcome = "committed" | "conflict" | "rolled_back" | "failed" | "outcome_unknown";
+
+export type SqliteTableObservation = "proposed" | "original" | "different" | "missing" | "unavailable";
+
+export type SqliteTableReceipt = { state: SqliteTableOutcome, reviewId: string, message: string, code: number | null, current: Array<Value> | null, verification: SqliteTableObservation | null, verificationSession: string | null, };
+
+export type SqliteTableSnapshot = { sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, };
+
+export type SqliteTableDirection = "refresh" | "next" | "previous";
+
+export type SqliteTableResolution = "discard" | "rebase";
+
 export type SqliteFileIntent = "open" | "create";
 
 export type SqliteFileAccess = "read_only" | "read_write";

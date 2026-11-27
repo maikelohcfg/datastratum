@@ -75,6 +75,11 @@ use datastratum_core::{
     SqliteFileAccess, SqliteFileChoice, SqliteFileError, SqliteFileErrorKind, SqliteFileIntent,
     SqliteFileReceipt,
 };
+use datastratum_core::{
+    SqliteTableDirection, SqliteTableDraft, SqliteTableField, SqliteTableObservation,
+    SqliteTableOutcome, SqliteTableReceipt, SqliteTableResolution, SqliteTableRow,
+    SqliteTableSnapshot,
+};
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
 
@@ -96,6 +101,15 @@ fn main() -> io::Result<()> {
         SqliteEditorStatement::decl(&config),
         SqliteEditorBatch::decl(&config),
         SqliteEditorSnapshot::decl(&config),
+        SqliteTableField::decl(&config),
+        SqliteTableRow::decl(&config),
+        SqliteTableDraft::decl(&config),
+        SqliteTableOutcome::decl(&config),
+        SqliteTableObservation::decl(&config),
+        SqliteTableReceipt::decl(&config),
+        SqliteTableSnapshot::decl(&config),
+        SqliteTableDirection::decl(&config),
+        SqliteTableResolution::decl(&config),
         SqliteFileIntent::decl(&config),
         SqliteFileAccess::decl(&config),
         SqliteFileChoice::decl(&config),

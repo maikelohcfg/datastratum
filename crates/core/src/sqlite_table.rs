@@ -1,0 +1,103 @@
+//! File-bound rows and receipts for a single reviewed SQLite integer edit.
+use crate::{SqliteCatalogError, SqliteFileAccess, SqliteObjectKind, Value};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteTableField {
+    pub name: String,
+    pub declared_type: String,
+    pub editable: bool,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteTableRow {
+    pub row_id: String,
+    pub read_only_reason: Option<String>,
+    /// An absent cell exceeded the capture budget. SQL NULL is Value::Null.
+    pub values: Vec<Option<Value>>,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteTableDraft {
+    pub row: Vec<Value>,
+    pub column: usize,
+    pub integer: String,
+    pub review_id: Option<String>,
+    pub sql: Option<String>,
+    pub bindings: Vec<Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteTableOutcome {
+    Committed,
+    Conflict,
+    RolledBack,
+    Failed,
+    OutcomeUnknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteTableObservation {
+    Proposed,
+    Original,
+    Different,
+    Missing,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteTableReceipt {
+    pub state: SqliteTableOutcome,
+    pub review_id: String,
+    pub message: String,
+    pub code: Option<i32>,
+    pub current: Option<Vec<Value>>,
+    pub verification: Option<SqliteTableObservation>,
+    pub verification_session: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteTableSnapshot {
+    pub session_id: String,
+    pub request_id: String,
+    pub data_id: String,
+    pub object_name: String,
+    pub object_kind: SqliteObjectKind,
+    pub schema_version: i32,
+    pub access: SqliteFileAccess,
+    pub version: u32,
+    pub columns: Vec<SqliteTableField>,
+    pub key_columns: Vec<usize>,
+    pub rows: Vec<SqliteTableRow>,
+    pub page: u32,
+    pub has_next: bool,
+    pub has_previous: bool,
+    pub limited: bool,
+    pub read_only_reason: Option<String>,
+    pub draft: Option<SqliteTableDraft>,
+    pub receipt: Option<SqliteTableReceipt>,
+    pub read_error: Option<SqliteCatalogError>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteTableDirection {
+    Refresh,
+    Next,
+    Previous,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteTableResolution {
+    Discard,
+    Rebase,
+}
