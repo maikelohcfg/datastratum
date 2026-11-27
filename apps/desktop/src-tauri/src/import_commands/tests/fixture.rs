@@ -1,0 +1,329 @@
+use super::*;
+use crate::editor_commands::test_invoke;
+use datastratum_application::connection::{ConnectionMode, connect_from_environment};
+use datastratum_core::{Row, Value as Cell, WorkbenchContext};
+use datastratum_postgres::{Event, PageLimits, Session, TransactionStatus};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    future::ready,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    thread,
+};
+use tauri::{
+    Manager, WebviewWindow, WebviewWindowBuilder,
+    async_runtime::block_on,
+    test::{MockRuntime, mock_builder},
+};
+
+fn sql(s: &mut Session, q: &str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    block_on(
+        s.operation()
+            .unwrap()
+            .run(q, &[], PageLimits::default(), |e| {
+                if let Event::Page(p) = e {
+                    rows.extend(p.rows);
+                }
+                ready(Ok(()))
+            }),
+    )
+    .unwrap();
+    rows
+}
+
+struct Desktop {
+    app: tauri::App<MockRuntime>,
+    window: WebviewWindow<MockRuntime>,
+    ids: Owner,
+}
+impl Desktop {
+    fn open(private: &Path, schema: &str) -> Self {
+        let app = mock_builder()
+            .manage(Workbench::new(Some((
+                ConnectionMode::LoopbackFixture,
+                private.into(),
+            ))))
+            .manage(Imports::open(private))
+            .invoke_handler(tauri::generate_handler![
+                import_release,
+                import_status,
+                import_review,
+                import_start,
+                import_list,
+                import_cancel,
+                import_verify
+            ])
+            .build(crate::desktop_context())
+            .unwrap();
+        let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let wb = app.state::<Workbench>();
+        let WorkbenchContext::Connected { target } = block_on(wb.context(false)).unwrap() else {
+            panic!()
+        };
+        let catalog = id(&target.session_id).unwrap();
+        let tab = block_on(wb.open_table(catalog, Uuid::new_v4(), schema, "items")).unwrap();
+        let ids = (catalog, id(&tab.tab_id).unwrap());
+        Self { app, window, ids }
+    }
+    fn pick(&self, path: &Path) -> ImportSelection {
+        let wb = self.app.state::<Workbench>();
+        let service = self.app.state::<Imports>();
+        block_on(service.select(&wb, self.ids, ExportFormat::Csv, path.into())).unwrap()
+    }
+    fn call(&self, command: &str, mut args: Value) -> std::result::Result<Value, Value> {
+        args["sessionId"] = json!(self.ids.0.to_string());
+        args["tabId"] = json!(self.ids.1.to_string());
+        test_invoke(&self.window, command, args)
+    }
+    fn review(&self, f: &ImportSelection) -> Value {
+        self.call(
+            "import_review",
+            json!({"token":f.token,"mapping":f.mapping}),
+        )
+        .unwrap()
+    }
+    fn start(&self, review: &Value, id: Uuid) -> std::result::Result<Value, Value> {
+        self.call(
+            "import_start",
+            json!({"jobId":id.to_string(),"reviewId":review["reviewId"]}),
+        )
+    }
+    fn receipt(&self, id: Uuid) -> Value {
+        let before = Instant::now();
+        loop {
+            let job = self
+                .call("import_status", json!({"jobId":id.to_string()}))
+                .unwrap();
+            if !matches!(
+                job["phase"].as_str().unwrap(),
+                "queued" | "inserting" | "committing" | "cancelling"
+            ) {
+                return job;
+            }
+            assert!(
+                before.elapsed() < Duration::from_secs(20),
+                "the native job was still active"
+            );
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+}
+#[test]
+#[ignore = "requires the repository's loopback development PostgreSQL fixture owner"]
+fn import_commands_append_rollback_cancel_and_recover_using_real_sessions() {
+    let (mut s, _) = block_on(connect_from_environment(ConnectionMode::LoopbackFixture)).unwrap();
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT current_database()::text,target FROM ds_fixture_control.identity"
+        ),
+        vec![vec![
+            Cell::Text("datastratum_fixture".into()),
+            Cell::Text("development".into())
+        ]]
+    );
+    let schema = format!("ds_import_ipc_{}", Uuid::new_v4().simple());
+    sql(&mut s, &format!("CREATE SCHEMA {schema}"));
+    let result = catch_unwind(AssertUnwindSafe(|| exercise(&mut s, &schema)));
+    if s.transaction_status() != TransactionStatus::Idle {
+        sql(&mut s, "ROLLBACK");
+    }
+    sql(&mut s, &format!("DROP SCHEMA {schema} CASCADE"));
+    if let Err(panic) = result {
+        resume_unwind(panic);
+    }
+}
+fn exercise(s: &mut Session, schema: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let private = tmp.path().join("state");
+    let path = tmp.path().join("input.csv");
+    let data=b"id,amount,note\n9007199254741101,1234.123456789012345678,secret-local-needle\n9007199254741102,0.000000000000000001,\"\"\n";
+    sql(
+        s,
+        &format!(
+            "CREATE TABLE {schema}.items(id bigint PRIMARY KEY,amount numeric(38,18),note text)"
+        ),
+    );
+    fs::write(&path, data).unwrap();
+    let host = Desktop::open(&private, schema);
+    let file = host.pick(&path);
+    assert_eq!(file.mapping, vec![Some(1), Some(2), Some(3)]);
+    let review = host.review(&file);
+    assert_eq!(review["rows"], 2);
+    assert_eq!(review["preview"][0][0]["value"], "9007199254741101");
+    let invalid = host
+        .call(
+            "import_review",
+            json!({"token":file.token,"mapping":[1,1,3]}),
+        )
+        .unwrap();
+    assert!(invalid["problem"].is_object() && invalid["reviewId"].is_null());
+    assert!(host.start(&review, Uuid::new_v4()).unwrap_err()["message"].is_string());
+    let review = host.review(&file);
+    let first = Uuid::new_v4();
+    host.start(&review, first).unwrap();
+    assert_eq!(host.receipt(first)["phase"], "committed");
+    host.call("import_release", json!({"token":file.token}))
+        .unwrap();
+    assert_eq!(host.start(&review, first).unwrap()["phase"], "committed");
+    assert_eq!(
+        sql(s, &format!("SELECT count(*) FROM {schema}.items")),
+        vec![vec![Cell::Int64("2".into())]]
+    );
+    let rows = sql(
+        s,
+        &format!("SELECT id::text,amount::text,note FROM {schema}.items ORDER BY id"),
+    );
+    assert_eq!(rows[0][1], Cell::Text("1234.123456789012345678".into()));
+    assert_eq!(rows[1][2], Cell::Text(String::new()));
+
+    let restore = tmp.path().join("rollback.csv");
+    fs::write(
+        &restore,
+        b"id,amount,note\n9007199254741103,3,\n9007199254741102,2,collision\n",
+    )
+    .unwrap();
+    let f = host.pick(&restore);
+    let r = host.review(&f);
+    let duplicate = Uuid::new_v4();
+    host.start(&r, duplicate).unwrap();
+    let rolled = host.receipt(duplicate);
+    assert_eq!(rolled["phase"], "rolled_back");
+    assert_eq!(rolled["problem"]["sqlstate"], "23505");
+    assert_eq!(rolled["problem"]["row"], 2);
+    assert_eq!(
+        sql(s, &format!("SELECT count(*) FROM {schema}.items")),
+        vec![vec![Cell::Int64("2".into())]]
+    );
+    // Hold the unique index entry inside our observer transaction. The worker can insert
+    // its first row but cannot acknowledge its second row without the cancellation signal.
+    sql(s, "BEGIN");
+    sql(
+        s,
+        &format!("INSERT INTO {schema}.items(id) VALUES(9007199254741104)"),
+    );
+    fs::write(
+        &restore,
+        b"id,amount,note\n9007199254741103,3,\n9007199254741104,4,\n",
+    )
+    .unwrap();
+    let f = host.pick(&restore);
+    let r = host.review(&f);
+    let cancel = Uuid::new_v4();
+    host.start(&r, cancel).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let waiting = sql(
+            s,
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid<>pg_backend_pid() AND NOT granted AND locktype='transactionid' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+        );
+        if waiting == vec![vec![Cell::Bool(true)]] {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the owned row lock was never reached"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        host.call("import_cancel", json!({"jobId":cancel.to_string()}))
+            .unwrap()["phase"],
+        "cancelling"
+    );
+    let cancelled = host.receipt(cancel);
+    assert_eq!(cancelled["phase"], "cancelled", "{}", cancelled["problem"]);
+    sql(s, "ROLLBACK");
+    assert_eq!(
+        sql(s, &format!("SELECT count(*) FROM {schema}.items")),
+        vec![vec![Cell::Int64("2".into())]]
+    );
+    fs::write(&restore, b"id,note\n24,reviewed\n").unwrap();
+    let f = host.pick(&restore);
+    let r = host.review(&f);
+    fs::write(&restore, b"id,note\n24,replaced\n").unwrap();
+    let changed = Uuid::new_v4();
+    host.start(&r, changed).unwrap();
+    assert_eq!(host.receipt(changed)["phase"], "rejected");
+
+    let service = host.app.state::<Imports>();
+    let wb = host.app.state::<Workbench>();
+    let target = block_on(capture(&wb, host.ids)).unwrap();
+    let scope = scope(&target).unwrap();
+    let ledger = service.ledger().unwrap();
+    let mut restored = ledger.record(&scope, first).unwrap();
+    let original = restored.original.take().unwrap();
+    let interrupted = Uuid::new_v4();
+    restored.job.id = interrupted.to_string();
+    restored.job.phase = ImportPhase::Queued;
+    restored.job.sent = 0;
+    restored.review = Uuid::new_v4().to_string();
+    let generation = ledger.before_review(&scope).unwrap();
+    let Admission::New(lease, _) = ledger.admit(restored, generation).unwrap() else {
+        panic!()
+    };
+    assert!(ledger.preparing(interrupted, original).unwrap());
+    assert!(ledger.checkpoint(interrupted, 2, true).unwrap());
+    drop(lease); // Process loss after COMMIT checkpoint, no in-memory source for this job.
+    let job = json!({"jobId":interrupted.to_string()});
+    assert!(
+        host.call("import_status", job.clone()).unwrap()["requiresSource"]
+            .as_bool()
+            .unwrap()
+    );
+    let pending = host.call("import_verify", job.clone()).unwrap();
+    assert_eq!(pending["phase"], "verification_pending");
+    let impostor = tmp.path().join("copied.csv");
+    fs::write(&impostor, data).unwrap();
+    let wrong = host.pick(&impostor);
+    assert!(
+        host.call(
+            "import_verify",
+            json!({"jobId":interrupted.to_string(),"token":wrong.token})
+        )
+        .is_err()
+    );
+    let same = host.pick(&path);
+    assert!(
+        host.call(
+            "import_review",
+            json!({"token":same.token,"mapping":same.mapping})
+        )
+        .is_err()
+    );
+    sql(
+        s,
+        &format!(
+            "UPDATE {schema}.items SET note='changed independently' WHERE id=9007199254741102"
+        ),
+    );
+    let verified = host
+        .call(
+            "import_verify",
+            json!({"jobId":interrupted.to_string(),"token":same.token}),
+        )
+        .unwrap();
+    assert_eq!(verified["phase"], "verified_mixed");
+    assert_eq!(verified["matched"], 1);
+    assert_eq!(verified["different"], 1);
+    assert_eq!(verified["observations"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        host.call("import_status", job.clone()).unwrap()["observations"],
+        json!([])
+    );
+    sql(
+        s,
+        &format!("UPDATE {schema}.items SET note='' WHERE id=9007199254741102"),
+    );
+    let matched = host.call("import_verify", job).unwrap();
+    assert_eq!(matched["phase"], "verified_match");
+    assert_eq!(matched["matched"], 2);
+    let bytes = fs::read(private.join("imports.sqlite")).unwrap();
+    assert!(!bytes.windows(19).any(|w| w == b"secret-local-needle"));
+    assert!(!bytes.windows(16).any(|w| w == b"9007199254741101"));
+    let list = host.call("import_list", json!({})).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 5);
+}

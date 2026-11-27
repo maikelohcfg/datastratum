@@ -1,0 +1,572 @@
+//! Native source selection, mapping tickets, durable import receipts and recovery.
+use crate::{
+    export_picker,
+    import_file::FileGrant,
+    workbench::{TableExportSource, Workbench},
+};
+use datastratum_core::{
+    ExportFormat, ImportJob as Job, ImportObservation, ImportObserved, ImportPhase,
+    ImportProblem as Problem, ImportReview, ImportSelection, ImportSourceField, ImportTargetColumn,
+};
+use datastratum_import::{Input, Problem as DecodeProblem};
+use datastratum_postgres::table::{TableError, import::Target};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+use tauri::State;
+use uuid::Uuid;
+
+mod store;
+#[cfg(test)]
+mod tests;
+mod worker;
+
+use store::{Ledger, Record};
+type Result<T> = std::result::Result<T, String>;
+type Owner = (Uuid, Uuid);
+const STALE: &str =
+    "The import file or review changed. Choose the file and review the mapping again.";
+
+fn id(s: &str) -> Result<Uuid> {
+    Uuid::parse_str(s).map_err(|_| "The import request identifier is invalid.".into())
+}
+fn owner(session: &str, tab: &str) -> Result<Owner> {
+    Ok((id(session)?, id(tab)?))
+}
+fn problem(message: &str) -> Problem {
+    Problem {
+        message: message.into(),
+        row: None,
+        field: None,
+        sqlstate: None,
+    }
+}
+fn decode_problem(p: DecodeProblem) -> Problem {
+    Problem {
+        row: p.row.map(|r| r as u32),
+        field: p.field,
+        message: p.message,
+        sqlstate: p.sqlstate,
+    }
+}
+fn target_problem(e: TableError) -> Problem {
+    // Native error detail can contain row contents. The SQLSTATE remains actionable.
+    let mut issue = if matches!(e, TableError::Native(_)) {
+        problem("PostgreSQL could not inspect the reviewed target.")
+    } else {
+        problem(&e.to_string())
+    };
+    issue.sqlstate = e.sqlstate().map(str::to_owned);
+    issue
+}
+fn scope(s: &TableExportSource) -> Result<String> {
+    serde_json::to_string(&(
+        s.connection.to_string(),
+        s.revision,
+        s.table.database_name(),
+        &s.table.role,
+        &s.table.schema,
+        &s.table.name,
+    ))
+    .map_err(|_| "The import target could not be identified.".into())
+}
+async fn capture(w: &Workbench, owner: Owner) -> Result<TableExportSource> {
+    let source = w.capture_table_export(owner.0, owner.1).await?;
+    source.check_revision().await?;
+    Ok(source)
+}
+
+async fn check_file(file: Arc<FileGrant>) -> Result<()> {
+    tokio::task::spawn_blocking(move || file.read().map(drop))
+        .await
+        .map_err(|_| "The import source reader stopped.")?
+}
+
+#[derive(Clone)]
+struct Selection {
+    owner: Owner,
+    format: ExportFormat,
+    file: Arc<FileGrant>,
+    target: String,
+    rows: u32,
+    stamp: Uuid,
+    ticket: Option<Ticket>,
+    created: Instant,
+}
+#[derive(Clone)]
+struct Ticket {
+    id: Uuid,
+    generation: i64,
+    mapping: Vec<Option<i16>>,
+}
+#[derive(Default)]
+struct Registry {
+    selected: HashMap<Uuid, Selection>,
+    recovery: VecDeque<(Uuid, Arc<FileGrant>)>,
+}
+impl Registry {
+    fn current(&self, token: Uuid, owner: Owner) -> Result<&Selection> {
+        self.selected
+            .get(&token)
+            .filter(|s| s.owner == owner && s.created.elapsed() < Duration::from_secs(3600))
+            .ok_or_else(|| STALE.into())
+    }
+    fn reviewed(&self, owner: Owner, review: Uuid) -> Result<(Selection, Ticket)> {
+        self.selected
+            .values()
+            .find_map(|s| {
+                let ticket = s.ticket.as_ref()?;
+                (s.owner == owner
+                    && s.created.elapsed() < Duration::from_secs(3600)
+                    && ticket.id == review)
+                    .then(|| (s.clone(), ticket.clone()))
+            })
+            .ok_or_else(|| STALE.into())
+    }
+    fn retain_file(&mut self, id: Uuid, file: Arc<FileGrant>) {
+        self.recovery.retain(|(k, _)| *k != id);
+        self.recovery.push_front((id, file));
+        self.recovery.truncate(16);
+    }
+    fn remembered(&self, id: Uuid) -> Option<Arc<FileGrant>> {
+        self.recovery
+            .iter()
+            .find(|(k, _)| *k == id)
+            .map(|(_, f)| Arc::clone(f))
+    }
+}
+#[derive(Clone)]
+pub struct Imports {
+    store: Result<Ledger>,
+    directory: PathBuf,
+    registry: Arc<Mutex<Registry>>,
+    reads: Arc<tokio::sync::Semaphore>,
+    picker: Arc<tokio::sync::Semaphore>,
+}
+impl Imports {
+    pub fn open(directory: &Path) -> Self {
+        Self {
+            store: Ledger::open(directory),
+            directory: directory.into(),
+            registry: Default::default(),
+            reads: Arc::new(tokio::sync::Semaphore::new(3)),
+            picker: Arc::new(tokio::sync::Semaphore::new(1)),
+        }
+    }
+    fn registry(&self) -> Result<MutexGuard<'_, Registry>> {
+        self.registry
+            .lock()
+            .map_err(|_| "The import selections are unavailable.".into())
+    }
+    fn ledger(&self) -> Result<&Ledger> {
+        self.store.as_ref().map_err(Clone::clone)
+    }
+    fn decorate(&self, mut job: Job) -> Job {
+        job.requires_source = store::unresolved(job.phase)
+            && self
+                .registry()
+                .ok()
+                .and_then(|r| r.remembered(id(&job.id).ok()?))
+                .is_none();
+        job
+    }
+    async fn decode(
+        &self,
+        file: Arc<FileGrant>,
+        format: ExportFormat,
+    ) -> std::result::Result<Input, Problem> {
+        let directory = self.directory.clone();
+        tokio::task::spawn_blocking(move || {
+            let bytes = file.read().map_err(|e| problem(&e))?;
+            let input = if format == ExportFormat::Parquet {
+                let decoded = datastratum_import::decode_parquet(file.path(), &directory, &bytes);
+                file.read().map_err(|e| problem(&e))?;
+                decoded
+            } else {
+                datastratum_import::decode(format, &bytes)
+            };
+            input.map_err(decode_problem)
+        })
+        .await
+        .map_err(|_| problem("The import reader stopped."))?
+    }
+    async fn inspect(source: &TableExportSource) -> std::result::Result<Target, Problem> {
+        let mut live = source.connect().await.map_err(|e| problem(&e))?;
+        Target::inspect(&mut live.session, &source.table)
+            .await
+            .map_err(target_problem)
+    }
+    async fn select(
+        &self,
+        w: &Workbench,
+        owner: Owner,
+        format: ExportFormat,
+        path: PathBuf,
+    ) -> Result<ImportSelection> {
+        let _permit = self
+            .reads
+            .try_acquire()
+            .map_err(|_| "Three import previews are active. Try again when one finishes.")?;
+        let source = capture(w, owner).await?;
+        let directory = self.directory.clone();
+        let file = tokio::task::spawn_blocking(move || {
+            FileGrant::capture(&path, &directory).map(Arc::new)
+        })
+        .await
+        .map_err(|_| "The import reader stopped.")??;
+        let data = self
+            .decode(file.clone(), format)
+            .await
+            .map_err(|e| e.message)?;
+        let target = Self::inspect(&source).await.map_err(|p| p.message)?;
+        capture(w, owner).await?;
+        let rows = data.row_count() as u32;
+        let fields: Vec<_> = data
+            .fields
+            .into_iter()
+            .map(|f| ImportSourceField {
+                name: f.name,
+                native_type: f.native_type,
+            })
+            .collect();
+        let mapping = fields
+            .iter()
+            .map(|f| {
+                target
+                    .columns
+                    .iter()
+                    .find(|c| c.can_map && c.name == f.name)
+                    .map(|c| c.attnum)
+            })
+            .collect();
+        let token = Uuid::new_v4();
+        let selection = Selection {
+            owner,
+            format,
+            file: file.clone(),
+            rows,
+            target: target.fingerprint().into(),
+            stamp: Uuid::new_v4(),
+            ticket: None,
+            created: Instant::now(),
+        };
+        let targets = target
+            .columns
+            .into_iter()
+            .map(|c| ImportTargetColumn {
+                number: c.attnum,
+                name: c.name,
+                native_type: c.native_type,
+                nullable: c.nullable,
+                has_default: c.has_default,
+                primary: c.primary,
+                can_map: c.can_map,
+            })
+            .collect();
+        let mut registry = self.registry()?;
+        registry
+            .selected
+            .retain(|_, s| s.owner != owner && s.created.elapsed() < Duration::from_secs(3600));
+        if registry.selected.len() >= 16 {
+            return Err("Close another import file before choosing this source.".into());
+        }
+        registry.selected.insert(token, selection);
+        Ok(ImportSelection {
+            token: token.to_string(),
+            file_name: file.name().into(),
+            format,
+            rows,
+            fields,
+            targets,
+            mapping,
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn import_pick(
+    window: tauri::WebviewWindow,
+    workbench: State<'_, Workbench>,
+    imports: State<'_, Imports>,
+    session_id: String,
+    tab_id: String,
+    format: ExportFormat,
+) -> Result<Option<ImportSelection>> {
+    let owner = owner(&session_id, &tab_id)?;
+    let _picker = imports
+        .picker
+        .try_acquire()
+        .map_err(|_| "An import file picker is already open.")?;
+    capture(&workbench, owner).await?;
+    let Some(path) = export_picker::choose_import(window, format).await? else {
+        return Ok(None);
+    };
+    imports
+        .select(&workbench, owner, format, path)
+        .await
+        .map(Some)
+}
+#[tauri::command]
+pub fn import_release(
+    imports: State<'_, Imports>,
+    session_id: String,
+    tab_id: String,
+    token: String,
+) -> Result<()> {
+    let owner = owner(&session_id, &tab_id)?;
+    let token = id(&token)?;
+    let mut r = imports.registry()?;
+    if let Some(s) = r.selected.get(&token)
+        && s.owner != owner
+    {
+        return Err(STALE.into());
+    }
+    r.selected.remove(&token);
+    Ok(())
+}
+fn invalid(rows: u32, issue: Problem) -> ImportReview {
+    ImportReview {
+        review_id: None,
+        rows,
+        columns: vec![],
+        preview: vec![],
+        key_preview: vec![],
+        problem: Some(issue),
+    }
+}
+#[tauri::command]
+pub async fn import_review(
+    imports: State<'_, Imports>,
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    token: String,
+    mapping: Vec<Option<i16>>,
+) -> Result<ImportReview> {
+    let owner = owner(&session_id, &tab_id)?;
+    let token = id(&token)?;
+    let stamp = Uuid::new_v4();
+    let chosen = {
+        let mut r = imports.registry()?;
+        r.current(token, owner)?;
+        let s = r.selected.get_mut(&token).ok_or(STALE)?;
+        s.stamp = stamp;
+        s.ticket = None;
+        s.clone()
+    };
+    let _permit = imports
+        .reads
+        .try_acquire()
+        .map_err(|_| "Three import previews are active. Try again when one finishes.")?;
+    let source = capture(&workbench, owner).await?;
+    let scope = scope(&source)?;
+    let generation = imports
+        .ledger()?
+        .call(move |s| s.before_review(&scope))
+        .await?;
+    let input = match imports.decode(chosen.file.clone(), chosen.format).await {
+        Ok(data) => data,
+        Err(p) => return Ok(invalid(chosen.rows, p)),
+    };
+    let target = match Imports::inspect(&source).await {
+        Ok(t) if t.fingerprint() == chosen.target => t,
+        Ok(_) => {
+            return Ok(invalid(
+                chosen.rows,
+                problem("The target definition changed. Reopen it and choose the file again."),
+            ));
+        }
+        Err(p) => return Ok(invalid(chosen.rows, p)),
+    };
+    let (map, prepared) = tokio::task::spawn_blocking(move || {
+        let prepared = target.prepare(&input, &mapping);
+        (mapping, prepared)
+    })
+    .await
+    .map_err(|_| "The import preview stopped.")?;
+    let prepared = match prepared {
+        Ok(p) => p,
+        Err(e) => return Ok(invalid(chosen.rows, decode_problem(e))),
+    };
+    if let Err(e) = check_file(chosen.file.clone()).await {
+        return Ok(invalid(chosen.rows, problem(&e)));
+    }
+    capture(&workbench, owner).await?;
+    let mut r = imports.registry()?;
+    let s = r
+        .selected
+        .get_mut(&token)
+        .filter(|s| s.stamp == stamp && s.owner == owner)
+        .ok_or(STALE)?;
+    let review = Uuid::new_v4();
+    s.ticket = Some(Ticket {
+        id: review,
+        generation,
+        mapping: map,
+    });
+    Ok(ImportReview {
+        review_id: Some(review.to_string()),
+        rows: prepared.row_count as u32,
+        columns: prepared.columns,
+        preview: prepared.preview,
+        key_preview: prepared.preview_keys,
+        problem: None,
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum StartError {
+    Refused(Problem),
+    Unconfirmed(String),
+}
+impl From<String> for StartError {
+    fn from(message: String) -> Self {
+        if message == store::STORAGE {
+            Self::Unconfirmed(message)
+        } else {
+            Self::Refused(problem(&message))
+        }
+    }
+}
+#[tauri::command]
+pub async fn import_start(
+    imports: State<'_, Imports>,
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    review_id: String,
+    job_id: String,
+) -> std::result::Result<Job, StartError> {
+    let owner = owner(&session_id, &tab_id)?;
+    let (review, id) = (id(&review_id)?, id(&job_id)?);
+    let source = capture(&workbench, owner).await?;
+    let service = imports.inner().clone();
+    // The dispatch owner outlives the renderer's acknowledgment of this command.
+    let job = tauri::async_runtime::spawn(start(service, source, owner, review, id))
+        .await
+        .map_err(|_| {
+            StartError::Unconfirmed("The import admission could not be acknowledged.".into())
+        })??;
+    Ok(job)
+}
+async fn start(
+    service: Imports,
+    source: TableExportSource,
+    owner: Owner,
+    review: Uuid,
+    id: Uuid,
+) -> Result<Job> {
+    let scope = scope(&source)?;
+    let registry = service.clone();
+    let ledger = service.ledger()?.clone();
+    let admission = ledger
+        .call(move |l| {
+            if let Some(job) = l.replay(&scope, id, review)? {
+                return Ok((store::Admission::Existing(job), None));
+            }
+            let mut r = registry.registry()?;
+            let (selected, ticket) = r.reviewed(owner, review)?;
+            let job = Job {
+                id: id.to_string(),
+                file_name: selected.file.name().into(),
+                format: selected.format,
+                schema: source.table.schema.clone(),
+                table: source.table.name.clone(),
+                connection_id: source.connection.to_string(),
+                connection_revision: source.revision,
+                rows: selected.rows,
+                sent: 0,
+                phase: ImportPhase::Queued,
+                problem: None,
+                requires_source: false,
+                matched: 0,
+                absent: 0,
+                different: 0,
+                observations: vec![],
+            };
+            let record = Record {
+                job,
+                review: review.to_string(),
+                scope,
+                file: selected.file.fingerprint().into(),
+                target: selected.target,
+                mapping: ticket.mapping,
+                original: None,
+            };
+            let admission = l.admit(record.clone(), ticket.generation)?;
+            r.retain_file(id, selected.file.clone());
+            Ok((admission, Some((source, selected.file, record))))
+        })
+        .await?;
+    match admission {
+        (store::Admission::Existing(job), _) => Ok(service.decorate(job)),
+        (store::Admission::New(lease, job), Some((source, file, record))) => {
+            tauri::async_runtime::spawn(worker::run(service, id, source, file, record, lease));
+            Ok(job)
+        }
+        _ => Err(STALE.into()),
+    }
+}
+#[tauri::command]
+pub async fn import_list(
+    imports: State<'_, Imports>,
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+) -> Result<Vec<Job>> {
+    let scope = scope(&capture(&workbench, owner(&session_id, &tab_id)?).await?)?;
+    let jobs = imports.ledger()?.call(move |s| s.list(&scope)).await?;
+    Ok(jobs.into_iter().map(|j| imports.decorate(j)).collect())
+}
+#[tauri::command]
+pub async fn import_status(
+    imports: State<'_, Imports>,
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    job_id: String,
+) -> Result<Job> {
+    let scope = scope(&capture(&workbench, owner(&session_id, &tab_id)?).await?)?;
+    let id = id(&job_id)?;
+    let j = imports
+        .ledger()?
+        .call(move |s| Ok(s.record(&scope, id)?.job))
+        .await?;
+    Ok(imports.decorate(j))
+}
+#[tauri::command]
+pub async fn import_cancel(
+    imports: State<'_, Imports>,
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    job_id: String,
+) -> Result<Job> {
+    let scope = scope(&capture(&workbench, owner(&session_id, &tab_id)?).await?)?;
+    let id = id(&job_id)?;
+    let j = imports
+        .ledger()?
+        .call(move |s| s.cancel(&scope, id))
+        .await?;
+    Ok(imports.decorate(j))
+}
+#[tauri::command]
+pub async fn import_verify(
+    imports: State<'_, Imports>,
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    tab_id: String,
+    job_id: String,
+    token: Option<String>,
+) -> Result<Job> {
+    let owner = owner(&session_id, &tab_id)?;
+    let source = capture(&workbench, owner).await?;
+    let chosen = token
+        .map(|t| Ok::<_, String>(imports.registry()?.current(id(&t)?, owner)?.clone()))
+        .transpose()?;
+    worker::verify(&imports, source, id(&job_id)?, chosen).await
+}

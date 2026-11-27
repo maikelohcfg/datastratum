@@ -11,6 +11,8 @@ mod export_commands;
 mod export_picker;
 mod export_worker;
 mod history_commands;
+mod import_commands;
+mod import_file;
 mod key_browser;
 #[cfg(test)]
 mod key_edit_ipc_tests;
@@ -247,6 +249,7 @@ fn main() {
             };
             app.manage(profiles::Profiles::new(directory.clone()));
             app.manage(export_commands::Exports::open(&directory));
+            app.manage(import_commands::Imports::open(&directory));
             let target = connection.map(|mode| (mode, directory));
             let (workbench, mongo) = match engine {
                 LauncherEngine::Mongo => (Workbench::new(None), target),
@@ -365,6 +368,14 @@ fn main() {
             mongo_browser::editing::mongo_edit_receipt,
             mongo_browser::editing::mongo_edit_rebase,
             mongo_browser::editing::mongo_edit_verify,
+            import_commands::import_pick,
+            import_commands::import_release,
+            import_commands::import_review,
+            import_commands::import_start,
+            import_commands::import_list,
+            import_commands::import_status,
+            import_commands::import_cancel,
+            import_commands::import_verify,
             export_commands::export_formats,
             export_commands::export_pick_destination,
             export_commands::export_release_destination,
