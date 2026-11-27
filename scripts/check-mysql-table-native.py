@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Run real row browsing, guarded writes, conflicts, rollback and lost-commit verification."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import platform
+import runpy
+import subprocess
+import tempfile
+import time
+
+from fixtures.mongo_browse import REPO
+from fixtures.mysql_profile import DATABASE, start
+from fixtures.mysql_table import WRITER, seed
+from fixtures.tls_relay import relay
+
+MATRIX = runpy.run_path(str(REPO / "scripts/check-mysql-profile-native.py"))["MATRIX"]
+
+
+def wait_for(child, predicate, name):
+    deadline = time.monotonic() + 45
+    while not predicate():
+        if child.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("Native table checks did not reach " + name)
+        time.sleep(0.025)
+
+
+def run_case(binary, family, image):
+    with tempfile.TemporaryDirectory(prefix="ds-table-") as temp:
+        root = Path(temp)
+        with start(root, family, image=image) as f, relay(f.port) as proxy:
+            seed(f)
+            secret = (root / "reader").read_text().strip()
+            # A hidden, inaccessible trailing column must never be omitted from a writable before-image.
+            f._admin(f"""
+USE {DATABASE};
+CREATE TABLE fixture_no_key (id INT NOT NULL UNIQUE, a DECIMAL(38,18) NOT NULL) ENGINE=InnoDB;
+CREATE TABLE fixture_generated (id INT PRIMARY KEY,x INT NOT NULL,a DECIMAL(38,18) GENERATED ALWAYS AS (x+1) STORED) ENGINE=InnoDB;
+CREATE TABLE fixture_composite (a INT,b INT,PRIMARY KEY(a,b)) ENGINE=InnoDB;
+CREATE TABLE fixture_lock LIKE fixture_type_samples;
+INSERT INTO fixture_lock SELECT * FROM fixture_type_samples;
+CREATE TABLE fixture_compare LIKE fixture_type_samples;
+INSERT INTO fixture_compare SELECT * FROM fixture_type_samples;
+UPDATE fixture_compare SET notes='Case ' WHERE id=1;
+GRANT UPDATE(exact_value) ON {DATABASE}.fixture_lock TO '{WRITER}'@'%';
+GRANT UPDATE(exact_value) ON {DATABASE}.fixture_compare TO '{WRITER}'@'%';
+CREATE VIEW fixture_view AS SELECT id, notes FROM fixture_type_samples;
+CREATE TABLE fixture_pages (id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO fixture_pages VALUES {",".join(f"({n})" for n in [*range(1, 27), 2**64 - 1])};
+CREATE TABLE fixture_secret (id INT PRIMARY KEY, exact_value DECIMAL(38,18) NOT NULL, restricted INT INVISIBLE) ENGINE=InnoDB;
+CREATE USER 'ds_table_partial'@'%' IDENTIFIED BY '{secret}' REQUIRE SSL;
+GRANT SELECT(id,exact_value), UPDATE(exact_value) ON {DATABASE}.fixture_secret TO 'ds_table_partial'@'%';
+CREATE TABLE fixture_big (id INT PRIMARY KEY,exact_value DECIMAL(38,18) NOT NULL,blob_value BLOB) ENGINE=InnoDB;
+INSERT INTO fixture_big VALUES (1,0,REPEAT('x',17000));
+GRANT UPDATE(exact_value) ON {DATABASE}.fixture_big TO '{WRITER}'@'%'""")
+            env = {
+                **os.environ,
+                "DS_TABLE_ROOT": temp,
+                "DS_TABLE_FAMILY": family,
+                "DS_TABLE_PORT": str(proxy.server_address[1]),
+            }
+            with subprocess.Popen(
+                [binary, "--ignored", "--exact", "reviewed_table_data", "--nocapture"],
+                env=env,
+            ) as child:
+                try:
+                    for phase in (
+                        "locked",
+                        "changed-case",
+                        "missing-row",
+                        "concurrent",
+                        "revoke",
+                        "grant",
+                        "commit",
+                        "shape",
+                    ):
+                        wait_for(child, (root / phase).exists, phase)
+                        if phase == "locked":
+                            # Begin an ALTER only after the connection pinned the object and validated its shape.
+                            # Require the independent server observer to see it waiting on the MDL.
+                            with ThreadPoolExecutor(1) as pool:
+                                alter = pool.submit(
+                                    f._admin,
+                                    f"ALTER TABLE {DATABASE}.fixture_lock COMMENT='new definition'",
+                                )
+                                wait_for(
+                                    child,
+                                    lambda: (
+                                        f._admin(
+                                            "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE STATE LIKE '%metadata lock%' AND INFO LIKE 'ALTER TABLE %fixture_lock%'"
+                                        )
+                                        == ["1"]
+                                    ),
+                                    "competing ALTER waiting on the metadata lock",
+                                )
+                                (root / "locked.ok").touch()
+                                alter.result(timeout=6)
+                            continue
+                        elif phase == "changed-case":
+                            f._admin(
+                                f"UPDATE {DATABASE}.fixture_compare SET notes='case' WHERE id=1"
+                            )
+                        elif phase == "missing-row":
+                            f._admin(
+                                f"DELETE FROM {DATABASE}.fixture_compare WHERE id=2"
+                            )
+                        elif phase == "concurrent":
+                            f._admin(
+                                f"UPDATE {DATABASE}.fixture_type_samples SET notes='' WHERE id=1"
+                            )
+                        elif phase == "revoke":
+                            f._admin(
+                                f"REVOKE UPDATE(exact_value) ON {DATABASE}.fixture_type_samples FROM '{WRITER}'@'%'"
+                            )
+                        elif phase == "grant":
+                            f._admin(
+                                f"GRANT UPDATE(exact_value) ON {DATABASE}.fixture_type_samples TO '{WRITER}'@'%'"
+                            )
+                        elif phase == "commit":
+                            proxy.allow_replies.clear()
+                        else:
+                            f._admin(
+                                f"ALTER TABLE {DATABASE}.fixture_type_samples ADD COLUMN changed INT NULL"
+                            )
+                        (root / (phase + ".ok")).touch()
+                        if phase == "commit":
+                            wait_for(
+                                child, proxy.reply_held.is_set, "held COMMIT reply"
+                            )
+                            wait_for(
+                                child,
+                                lambda: (
+                                    f._admin(
+                                        f"SELECT exact_value FROM {DATABASE}.fixture_type_samples WHERE id=1"
+                                    )
+                                    == ["12345678901234567890.123456789012345680"]
+                                ),
+                                "visible independent write",
+                            )
+                            proxy.cut(held_only=True)
+                    if child.wait(timeout=25):
+                        raise RuntimeError("Native Table Data test failed")
+                finally:
+                    proxy.cut()
+                    if child.poll() is None:
+                        child.kill()
+            marker = "SUBSTRING_INDEX(user_host,'[',1)='" + WRITER + "'"
+            assert f._admin(
+                f"SELECT COUNT(*) FROM mysql.general_log WHERE {marker} AND command_type='Query' AND argument='COMMIT'"
+            ) == ["2"]
+            print(
+                f"{family} {f.version} native Table Data passed on {platform.system()} {platform.machine()}.",
+                flush=True,
+            )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("releases", nargs="*")
+    cases = parser.parse_args().releases or list(MATRIX)
+    if any(case not in MATRIX for case in cases):
+        parser.error("choose from " + ", ".join(MATRIX))
+    records = subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--offline",
+            "-p",
+            "datastratum-mysql",
+            "--test",
+            "table",
+            "--no-run",
+            "--message-format=json",
+        ],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+    )
+    [test] = [
+        r["executable"]
+        for line in records.stdout.splitlines()
+        if (r := json.loads(line)).get("executable") and r["target"]["name"] == "table"
+    ]
+    for key in cases:
+        run_case(test, *MATRIX[key])

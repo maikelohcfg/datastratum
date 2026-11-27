@@ -2,6 +2,7 @@
 //! The authenticated connection owns its verified database and identity observation.
 mod catalog;
 mod editor;
+mod table;
 pub use catalog::{
     CatalogColumn, CatalogError, CatalogFailure, CatalogObject, ColumnPage, ObjectPage,
 };
@@ -9,6 +10,7 @@ pub use editor::{
     EditorCancel, EditorError, EditorFailure, MysqlEditor, NativeSet, SessionState,
     StatementOutcome,
 };
+pub use table::{TableApply, TableColumn, TableError, TableFailure, TablePage, TableReview};
 
 use mysql_async::{Conn, DriverError, IoError, OptsBuilder, SslOpts, Value, prelude::Queryable};
 use std::{fmt, time::Duration};
@@ -222,6 +224,7 @@ async fn observe(conn: &mut Conn) -> Result<Report, Error> {
 }
 
 pub struct MysqlConnection {
+    socket_id: uuid::Uuid,
     conn: Conn,
     report: Report,
     usable: bool,
@@ -328,6 +331,7 @@ impl MysqlConnection {
             .and_then(|report| validate(family, database, report));
         match checked {
             Ok(report) => Ok(Self {
+                socket_id: uuid::Uuid::new_v4(),
                 conn,
                 report,
                 usable: true,
