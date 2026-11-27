@@ -42,6 +42,8 @@ mod profiles;
 #[cfg(test)]
 mod sqlite_catalog_ipc_tests;
 #[cfg(test)]
+mod sqlite_editor_ipc_tests;
+#[cfg(test)]
 mod sqlite_file_ipc_tests;
 mod table_commands;
 mod tunnel;
@@ -260,6 +262,14 @@ fn main() {
             workbench_context,
             workbench::sqlite_catalog::sqlite_catalog_objects,
             workbench::sqlite_catalog::sqlite_catalog_columns,
+            workbench::sqlite_editors::sqlite_editor_open,
+            workbench::sqlite_editors::sqlite_editor_status,
+            workbench::sqlite_editors::sqlite_editor_preview,
+            workbench::sqlite_editors::sqlite_editor_format,
+            workbench::sqlite_editors::sqlite_editor_run,
+            workbench::sqlite_editors::sqlite_editor_page,
+            workbench::sqlite_editors::sqlite_editor_cancel,
+            workbench::sqlite_editors::sqlite_editor_close,
             workbench::sqlite_catalog::sqlite_catalog_validate,
             workbench::sqlite_files::sqlite_file_pick,
             workbench::sqlite_files::sqlite_file_admit,

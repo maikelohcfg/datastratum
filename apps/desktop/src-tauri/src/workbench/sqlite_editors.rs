@@ -1,0 +1,389 @@
+//! SQL editors are children of an admitted native file session. Each tab owns one SQLite connection.
+mod runner;
+use super::{
+    State, Workbench,
+    sqlite_files::{self, LocalSession},
+};
+use crate::{
+    activity::journal,
+    editor_commands::{byte_offset, local_text},
+    profiles::{Profiles, id},
+};
+use datastratum_application::read_activity::ReadActivity;
+use datastratum_core::{
+    EditorCloseError, EditorPage, EditorRange, EditorScope, EditorStartError, EditorTransaction,
+    SqliteEditorSnapshot,
+};
+use datastratum_sql_text::MAX_SQL_BYTES;
+use datastratum_sqlite::editor;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::sync::Mutex as AsyncMutex;
+use uuid::Uuid;
+
+const TAB_GONE: &str = "This SQLite editor is no longer available.";
+const SOURCE_GONE: &str = "This SQLite file session has ended. Return to the connection receipt.";
+
+#[derive(Default)]
+pub(super) struct Editors {
+    open: HashMap<Uuid, Arc<Tab>>,
+    closed: VecDeque<CloseReceipt>,
+}
+struct CloseReceipt {
+    editor: Uuid,
+    opening: Uuid,
+    result: Result<(), String>,
+}
+struct Runtime {
+    editor: Arc<Mutex<editor::Editor>>,
+    audit: ReadActivity,
+}
+struct Tab {
+    opening: Uuid,
+    retiring: AtomicBool,
+    interrupt: Arc<editor::InterruptHandle>,
+    runtime: AsyncMutex<Option<Runtime>>,
+    view: Mutex<runner::View>,
+    closed: AsyncMutex<Option<Result<(), String>>>,
+    #[cfg(test)]
+    lose_next_reply: AtomicBool,
+}
+
+impl Tab {
+    fn view(&self) -> MutexGuard<'_, runner::View> {
+        self.view
+            .lock()
+            .expect("SQLite editor state mutex poisoned")
+    }
+}
+impl Editors {
+    pub(super) async fn close_all(self) -> Result<(), String> {
+        for tab in self.open.values() {
+            tab.retire();
+        }
+        let mut result = Ok(());
+        for tab in self.open.into_values() {
+            if let Err(error) = tab.close().await {
+                result = Err(error);
+            }
+        }
+        result
+    }
+}
+
+async fn source<'a>(state: &'a mut State, session: &str) -> Result<&'a mut LocalSession, String> {
+    if matches!(&*state, State::Sqlite(s) if s.receipt.session_id == session) {
+        sqlite_files::context(state).await;
+        if let State::Sqlite(s) = state {
+            return Ok(s);
+        }
+    }
+    Err(SOURCE_GONE.into())
+}
+
+impl Workbench {
+    async fn sqlite_tab(&self, session: &str, editor: &str) -> Result<Arc<Tab>, String> {
+        let key = id(editor)?;
+        let mut state = self.state.lock().await;
+        source(&mut state, session)
+            .await?
+            .editors
+            .open
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| TAB_GONE.into())
+    }
+
+    async fn open_sqlite_tab(
+        &self,
+        profiles: &Profiles,
+        session_id: String,
+        opening: Uuid,
+    ) -> Result<SqliteEditorSnapshot, String> {
+        let mut state = self.state.lock().await;
+        let session = source(&mut state, &session_id).await?;
+        if let Some(tab) = session.editors.open.values().find(|t| t.opening == opening) {
+            if tab.retiring.load(Ordering::Acquire) {
+                return Err(TAB_GONE.into());
+            }
+            return Ok(tab.view().snapshot.clone());
+        }
+        if session.editors.closed.iter().any(|r| r.opening == opening) {
+            return Err(TAB_GONE.into());
+        }
+        if session.editors.open.len() >= 8 {
+            return Err("Close an existing query tab before opening a ninth tab.".into());
+        }
+        let file = session.file.clone();
+        let editor = tokio::task::spawn_blocking(move || {
+            file.lock()
+                .map_err(|_| TAB_GONE.to_owned())?
+                .open_editor()
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|_| TAB_GONE)??;
+        let activity = journal(profiles.directory()).await?;
+        let audit = ReadActivity::open(activity, id(&session.receipt.selection_id)?, 1)
+            .await
+            .map_err(|_| "Could not register the local SQL editor session.")?;
+        let editor_id = audit.session_id();
+        let snapshot = SqliteEditorSnapshot {
+            session_id: session_id.clone(),
+            request_id: opening.to_string(),
+            editor_id: editor_id.to_string(),
+            access: session.receipt.access,
+            available: true,
+            autocommit: Some(editor.autocommit()),
+            transaction: EditorTransaction::Idle,
+            batch: None,
+        };
+        let tab = Arc::new(Tab {
+            opening,
+            retiring: Default::default(),
+            interrupt: editor.interrupt_handle(),
+            runtime: AsyncMutex::new(Some(Runtime {
+                editor: Arc::new(Mutex::new(editor)),
+                audit,
+            })),
+            view: Mutex::new(runner::View::new(snapshot.clone())),
+            closed: Default::default(),
+            #[cfg(test)]
+            lose_next_reply: Default::default(),
+        });
+        match source(&mut state, &session_id).await {
+            Ok(current) => {
+                current.editors.open.insert(editor_id, tab);
+                Ok(snapshot)
+            }
+            Err(error) => {
+                let _ = tab.close().await;
+                Err(error)
+            }
+        }
+    }
+}
+
+fn range(unit: &editor::Unit) -> EditorRange {
+    EditorRange {
+        from: unit.from,
+        to: unit.to,
+        start_line: unit.start_line,
+        end_line: unit.end_line,
+    }
+}
+async fn plan(
+    sql: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+) -> Result<Vec<editor::Unit>, String> {
+    let scope = match scope {
+        EditorScope::All => editor::Scope::All,
+        EditorScope::Selection => editor::Scope::Selection,
+        EditorScope::Statement => editor::Scope::Statement,
+    };
+    local_text(move || editor::plan(&sql, start, end, scope).map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub(crate) async fn sqlite_editor_open(
+    workbench: tauri::State<'_, Workbench>,
+    profiles: tauri::State<'_, Profiles>,
+    session_id: String,
+    request_id: String,
+) -> Result<SqliteEditorSnapshot, String> {
+    workbench
+        .open_sqlite_tab(&profiles, session_id, id(&request_id)?)
+        .await
+}
+#[tauri::command]
+pub(crate) async fn sqlite_editor_status(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+) -> Result<SqliteEditorSnapshot, String> {
+    Ok(workbench
+        .sqlite_tab(&session_id, &editor_id)
+        .await?
+        .view()
+        .snapshot
+        .clone())
+}
+#[tauri::command]
+pub(crate) async fn sqlite_editor_preview(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+    sql: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+) -> Result<Vec<EditorRange>, String> {
+    workbench.sqlite_tab(&session_id, &editor_id).await?;
+    Ok(plan(sql, start, end, scope)
+        .await?
+        .iter()
+        .map(range)
+        .collect())
+}
+#[tauri::command]
+pub(crate) async fn sqlite_editor_format(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+    sql: String,
+    start: u32,
+    end: u32,
+) -> Result<String, String> {
+    workbench.sqlite_tab(&session_id, &editor_id).await?;
+    if sql.len() > MAX_SQL_BYTES || start > end {
+        return Err("The format request exceeds its source bounds.".into());
+    }
+    local_text(move || {
+        let from = byte_offset(&sql, start).ok_or("Invalid format range.")?;
+        let to = byte_offset(&sql, end).ok_or("Invalid format range.")?;
+        let region = if start == end {
+            0..sql.len()
+        } else {
+            editor::plan(&sql, start, end, editor::Scope::Selection).map_err(|e| e.to_string())?;
+            from..to
+        };
+        let replacement = editor::format_sql(&sql[region.clone()]).map_err(|e| e.to_string())?;
+        let mut candidate = sql.clone();
+        candidate.replace_range(region, &replacement);
+        editor::validate_format(&sql, &candidate).map_err(|e| e.to_string())?;
+        Ok(replacement)
+    })
+    .await
+}
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sqlite_editor_run(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+    sql: String,
+    start: u32,
+    end: u32,
+    scope: EditorScope,
+    request_id: String,
+    previous_run_id: Option<String>,
+) -> Result<SqliteEditorSnapshot, EditorStartError> {
+    let rejected = |message: String| EditorStartError::Rejected { message };
+    if sql.len() > MAX_SQL_BYTES {
+        return Err(rejected("This SQL draft exceeds 512 KiB.".into()));
+    }
+    let request = id(&request_id).map_err(rejected)?;
+    let previous = previous_run_id
+        .as_deref()
+        .map(id)
+        .transpose()
+        .map_err(rejected)?;
+    let tab = workbench
+        .sqlite_tab(&session_id, &editor_id)
+        .await
+        .map_err(rejected)?;
+    let digest = Sha256::new()
+        .chain_update([scope as u8])
+        .chain_update(start.to_le_bytes())
+        .chain_update(end.to_le_bytes())
+        .chain_update([u8::from(previous.is_some())])
+        .chain_update(previous.unwrap_or(Uuid::nil()).as_bytes())
+        .chain_update(sql.as_bytes())
+        .finalize()
+        .into();
+    let statements = plan(sql, start, end, scope).await.map_err(rejected)?;
+    tab.start(statements, scope, request, previous, digest)
+        .map_err(rejected)
+}
+#[tauri::command]
+pub(crate) async fn sqlite_editor_cancel(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+    run_id: String,
+) -> Result<SqliteEditorSnapshot, String> {
+    let tab = workbench.sqlite_tab(&session_id, &editor_id).await?;
+    tab.cancel(&run_id)
+}
+#[tauri::command]
+pub(crate) async fn sqlite_editor_page(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+    run_id: String,
+    statement: usize,
+    page: usize,
+) -> Result<EditorPage, String> {
+    let tab = workbench.sqlite_tab(&session_id, &editor_id).await?;
+    let view = tab.view();
+    if view.snapshot.batch.as_ref().is_none_or(|b| b.id != run_id) {
+        return Err("The requested result belongs to a different run.".into());
+    }
+    view.results
+        .get(statement)
+        .and_then(Option::as_ref)
+        .and_then(|s| s.page(page))
+        .ok_or_else(|| "This result page is unavailable.".into())
+}
+#[tauri::command]
+pub(crate) async fn sqlite_editor_close(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    editor_id: String,
+) -> Result<(), EditorCloseError> {
+    let uncertain = |message| EditorCloseError::Unconfirmed { message };
+    let released = |message| EditorCloseError::Released { message };
+    let key = id(&editor_id).map_err(uncertain)?;
+    let tab = {
+        let mut state = workbench.state.lock().await;
+        let editors = &source(&mut state, &session_id)
+            .await
+            .map_err(uncertain)?
+            .editors;
+        if let Some(receipt) = editors.closed.iter().find(|r| r.editor == key) {
+            return receipt.result.clone().map_err(released);
+        }
+        let tab = editors
+            .open
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| uncertain(TAB_GONE.into()))?;
+        tab.retire();
+        tab
+    };
+    let result = tab.close().await;
+    let mut state = workbench.state.lock().await;
+    if let State::Sqlite(session) = &mut *state
+        && session.receipt.session_id == session_id
+        && session.editors.open.remove(&key).is_some()
+    {
+        if session.editors.closed.len() == 512 {
+            session.editors.closed.pop_front();
+        }
+        session.editors.closed.push_back(CloseReceipt {
+            editor: key,
+            opening: tab.opening,
+            result: result.clone(),
+        });
+    }
+    result.map_err(released)
+}
+
+#[cfg(test)]
+impl Workbench {
+    pub(crate) async fn lose_sqlite_reply(&self, session: &str, editor: &str) {
+        self.sqlite_tab(session, editor)
+            .await
+            .unwrap()
+            .lose_next_reply
+            .store(true, Ordering::Release);
+    }
+}

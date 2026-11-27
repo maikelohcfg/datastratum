@@ -1,0 +1,300 @@
+use super::{Runtime, Tab, range};
+use crate::workbench::row_pages::{self, SavedSet};
+use datastratum_core::{
+    EditorScope, EditorState, EditorTransaction, OperationState, SqliteEditorBatch,
+    SqliteEditorResult, SqliteEditorSnapshot, SqliteEditorStatement,
+};
+use datastratum_sqlite::editor::{Failure, Outcome, Unit};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use uuid::Uuid;
+
+pub(super) struct View {
+    pub(super) snapshot: SqliteEditorSnapshot,
+    pub(super) results: Vec<Option<SavedSet>>,
+    remaining: usize,
+    digest: Option<[u8; 32]>,
+    cancelled: Arc<AtomicBool>,
+}
+impl View {
+    pub(super) fn new(snapshot: SqliteEditorSnapshot) -> Self {
+        Self {
+            snapshot,
+            results: vec![],
+            remaining: 0,
+            digest: None,
+            cancelled: Default::default(),
+        }
+    }
+    fn unavailable(&mut self) {
+        self.snapshot.available = false;
+        self.snapshot.autocommit = None;
+        self.snapshot.transaction = EditorTransaction::Unknown;
+    }
+    fn entries(&mut self) -> &mut [SqliteEditorStatement] {
+        &mut self
+            .snapshot
+            .batch
+            .as_mut()
+            .expect("active SQLite run")
+            .statements
+    }
+    fn end(&mut self) {
+        if let Some(batch) = self.snapshot.batch.as_mut() {
+            batch.active = false;
+            for entry in &mut batch.statements {
+                if entry.state == EditorState::Queued {
+                    entry.state = EditorState::NotRun;
+                }
+            }
+        }
+    }
+    fn observe(&mut self, index: usize, out: Outcome, state: EditorState) {
+        if matches!(
+            out.error.as_ref().map(|e| e.kind),
+            Some(Failure::File | Failure::Unknown)
+        ) {
+            self.unavailable();
+        } else {
+            self.snapshot.autocommit = Some(out.autocommit);
+            self.snapshot.transaction = if out.autocommit {
+                EditorTransaction::Idle
+            } else {
+                EditorTransaction::Active
+            };
+        }
+        let result = if !out.columns.is_empty() && self.snapshot.available {
+            let (saved, summary) =
+                row_pages::retain(out.columns, out.rows, out.limited, &mut self.remaining);
+            self.results[index] = Some(saved);
+            Some(SqliteEditorResult {
+                rows: summary.rows,
+                pages: summary.pages,
+                limited: summary.limited,
+            })
+        } else {
+            None
+        };
+        let entry = &mut self.entries()[index];
+        entry.state = state;
+        entry.code = out.error.as_ref().and_then(|e| e.code);
+        entry.message = Some(
+            out.error
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "SQLite completed the statement.".into()),
+        );
+        entry.affected_rows = out.affected_rows.map(|n| n.to_string());
+        entry.result = result;
+    }
+}
+
+impl Tab {
+    pub(super) fn start(
+        self: Arc<Self>,
+        units: Vec<Unit>,
+        scope: EditorScope,
+        request: Uuid,
+        previous: Option<Uuid>,
+        digest: [u8; 32],
+    ) -> Result<SqliteEditorSnapshot, String> {
+        let snapshot = {
+            let mut view = self.view();
+            let current = view.snapshot.batch.as_ref();
+            let request = request.to_string();
+            if current.is_some_and(|b| b.id == request) {
+                return if view.digest == Some(digest) {
+                    Ok(view.snapshot.clone())
+                } else {
+                    Err("This run ID already belongs to a different SQL request.".into())
+                };
+            }
+            let previous = previous.map(|id| id.to_string());
+            if !view.snapshot.available || self.retiring.load(Ordering::Acquire) {
+                return Err(super::TAB_GONE.into());
+            }
+            if current.is_some_and(|b| b.active) || current.map(|b| &b.id) != previous.as_ref() {
+                return Err(
+                    "This editor has a different or active run. Check its current status.".into(),
+                );
+            }
+            view.remaining = row_pages::BATCH_BYTES;
+            view.cancelled = Arc::default();
+            view.results = (0..units.len()).map(|_| None).collect();
+            view.digest = Some(digest);
+            view.snapshot.batch = Some(SqliteEditorBatch {
+                id: request,
+                scope,
+                active: true,
+                cancel_requested: false,
+                statements: units
+                    .iter()
+                    .map(|unit| SqliteEditorStatement {
+                        range: range(unit),
+                        state: EditorState::Queued,
+                        result: None,
+                        affected_rows: None,
+                        code: None,
+                        message: None,
+                    })
+                    .collect(),
+            });
+            view.snapshot.clone()
+        };
+        tokio::spawn(async move {
+            self.run(units).await;
+        });
+        Ok(snapshot)
+    }
+    // Hold the view lock across interrupt so an old cancellation cannot reach a later run.
+    fn interrupt_current(&self, view: &mut View) {
+        if let Some(batch) = view.snapshot.batch.as_mut()
+            && batch.active
+        {
+            batch.cancel_requested = true;
+            view.cancelled.store(true, Ordering::Release);
+            if let Some(entry) = batch
+                .statements
+                .iter_mut()
+                .find(|e| e.state == EditorState::Running)
+            {
+                entry.state = EditorState::Cancelling;
+                self.interrupt.interrupt();
+            }
+        }
+    }
+    pub(super) fn cancel(&self, id: &str) -> Result<SqliteEditorSnapshot, String> {
+        let mut view = self.view();
+        if view.snapshot.batch.as_ref().is_none_or(|b| b.id != id) {
+            return Err("This cancellation belongs to another run.".into());
+        }
+        self.interrupt_current(&mut view);
+        Ok(view.snapshot.clone())
+    }
+    pub(super) fn retire(&self) {
+        self.retiring.store(true, Ordering::Release);
+        self.interrupt_current(&mut self.view());
+    }
+    pub(super) async fn close(&self) -> Result<(), String> {
+        self.retire();
+        let mut receipt = self.closed.lock().await;
+        if let Some(result) = receipt.as_ref() {
+            return result.clone();
+        }
+        let result = if let Some(runtime) = self.runtime.lock().await.take() {
+            release(runtime).await
+        } else {
+            Ok(())
+        };
+        *receipt = Some(result.clone());
+        result
+    }
+    async fn run(&self, units: Vec<Unit>) {
+        let mut guard = self.runtime.lock().await;
+        let Some(runtime) = guard.as_mut() else {
+            self.view().end();
+            return;
+        };
+        let cancelled = self.view().cancelled.clone();
+        for (index, unit) in units.into_iter().enumerate() {
+            if cancelled.load(Ordering::Acquire) || self.retiring.load(Ordering::Acquire) {
+                break;
+            }
+            if runtime.audit.begin_sql(Uuid::new_v4()).await.is_err() {
+                self.view().entries()[index].message =
+                    Some("The local activity journal could not admit this statement.".into());
+                break;
+            }
+            let armed = {
+                let mut view = self.view();
+                if self.retiring.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
+                    false
+                } else {
+                    view.entries()[index].state = EditorState::Running;
+                    true
+                }
+            };
+            if !armed {
+                let _ = runtime.audit.finish(OperationState::Cancelled).await;
+                break;
+            }
+            let editor = runtime.editor.clone();
+            let flag = cancelled.clone();
+            #[cfg(test)]
+            let lose = self.lose_next_reply.swap(false, Ordering::AcqRel);
+            let outcome = tokio::task::spawn_blocking(move || {
+                let result = editor.lock().ok()?.execute(&unit, flag);
+                #[cfg(test)]
+                if lose {
+                    return None;
+                }
+                Some(result)
+            })
+            .await
+            .ok()
+            .flatten();
+            let (state, operation) = match outcome.as_ref() {
+                None => (EditorState::OutcomeUnknown, OperationState::OutcomeUnknown),
+                Some(out) => match out.error.as_ref().map(|e| e.kind) {
+                    None => (EditorState::Completed, OperationState::Completed),
+                    Some(Failure::Interrupted) => {
+                        (EditorState::Cancelled, OperationState::Cancelled)
+                    }
+                    Some(Failure::Unknown) => {
+                        (EditorState::OutcomeUnknown, OperationState::OutcomeUnknown)
+                    }
+                    Some(_) => (EditorState::Failed, OperationState::Failed),
+                },
+            };
+            let recorded = runtime
+                .audit
+                .finish_counted(operation, outcome.as_ref().and_then(|o| o.affected_rows))
+                .await;
+            let mut view = self.view();
+            if let Some(out) = outcome {
+                view.observe(index, out, state);
+            } else {
+                view.unavailable();
+                let entry = &mut view.entries()[index];
+                entry.state = state;
+                entry.message=Some("The native worker did not confirm the outcome. Verify the database from a fresh query tab before retrying.".into());
+            }
+            if recorded.is_err() {
+                view.unavailable();
+                view.entries()[index]
+                    .message
+                    .get_or_insert_with(String::new)
+                    .push_str(" The local activity journal could not confirm this receipt.");
+            }
+            if state != EditorState::Completed || !view.snapshot.available {
+                break;
+            }
+        }
+        let unavailable = {
+            let mut view = self.view();
+            view.end();
+            !view.snapshot.available
+        };
+        drop(guard);
+        if unavailable {
+            let _ = self.close().await;
+        }
+    }
+}
+
+async fn release(mut runtime: Runtime) -> Result<(), String> {
+    let closed = tokio::task::spawn_blocking(move || {
+        let editor = Arc::try_unwrap(runtime.editor)
+            .map_err(|_| super::TAB_GONE)?
+            .into_inner()
+            .map_err(|_| super::TAB_GONE)?;
+        editor
+            .close()
+            .map_err(|_e| "SQLite could not confirm closing the query connection.")
+    })
+    .await;
+    let journal = runtime.audit.close().await;
+    closed.map_err(|_| "SQLite editor shutdown was interrupted.")??;
+    journal.map_err(|_| "The local activity journal could not close the query session.".into())
+}

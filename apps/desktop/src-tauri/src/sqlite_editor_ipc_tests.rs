@@ -1,0 +1,365 @@
+use crate::{
+    Workbench,
+    editor_commands::test_invoke as invoke,
+    sqlite_file_ipc_tests::{Desktop, request},
+};
+use datastratum_core::SqliteFileIntent as Intent;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use tauri::{Manager, WebviewWindowBuilder};
+use uuid::Uuid;
+
+struct Workspace {
+    desktop: Desktop,
+    _data: tempfile::TempDir,
+    path: PathBuf,
+    session: Value,
+}
+impl Workspace {
+    fn new(access: &str) -> Self {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("fixture.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE edits(n INTEGER);INSERT INTO edits VALUES(1)")
+            .unwrap();
+        let desktop = Desktop::new();
+        let picked = desktop.capture(&path, Intent::Open);
+        let opened = invoke(&desktop.main, "sqlite_file_admit", request(&picked, access)).unwrap();
+        Self {
+            desktop,
+            _data: data,
+            path,
+            session: opened["receipt"]["sessionId"].clone(),
+        }
+    }
+    fn open(&self) -> Value {
+        let args = json!({"sessionId":self.session,"requestId":uid()});
+        let first = invoke(&self.desktop.main, "sqlite_editor_open", args.clone()).unwrap();
+        assert_eq!(
+            invoke(&self.desktop.main, "sqlite_editor_open", args).unwrap(),
+            first
+        );
+        first["editorId"].clone()
+    }
+    fn args(&self, editor: &Value, mut args: Value) -> Value {
+        args["sessionId"] = self.session.clone();
+        args["editorId"] = editor.clone();
+        args
+    }
+    fn call(&self, command: &str, editor: &Value, args: Value) -> Result<Value, Value> {
+        invoke(&self.desktop.main, command, self.args(editor, args))
+    }
+    fn status(&self, editor: &Value) -> Value {
+        self.call("sqlite_editor_status", editor, json!({}))
+            .unwrap()
+    }
+    fn run_args(&self, editor: &Value, sql: &str) -> Value {
+        json!({"sql":sql,"start":0,"end":0,"scope":"all","requestId":uid(),"previousRunId":self.status(editor)["batch"]["id"]})
+    }
+    fn observe(&self, editor: &Value, test: impl Fn(&Value) -> bool) -> Value {
+        let start = Instant::now();
+        loop {
+            let seen = self.status(editor);
+            if test(&seen) {
+                return seen;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "timed out observing editor: {seen}"
+            );
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+    fn run_with(&self, editor: &Value, args: Value) -> Value {
+        self.call("sqlite_editor_run", editor, args).unwrap();
+        self.observe(editor, |s| s["batch"]["active"] == false)
+    }
+    fn run(&self, editor: &Value, sql: &str) -> Value {
+        self.run_with(editor, self.run_args(editor, sql))
+    }
+    fn page(&self, editor: &Value, receipt: &Value, index: usize, page: usize) -> Value {
+        self.call(
+            "sqlite_editor_page",
+            editor,
+            json!({"runId":receipt["batch"]["id"],"statement":index,"page":page}),
+        )
+        .unwrap()["page"]["rows"]
+            .clone()
+    }
+    fn fresh_value(&self) -> i64 {
+        Connection::open(&self.path)
+            .unwrap()
+            .query_row("SELECT n FROM edits", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+fn uid() -> String {
+    Uuid::new_v4().to_string()
+}
+fn entry(s: &Value, n: usize) -> &Value {
+    &s["batch"]["statements"][n]
+}
+
+#[test]
+fn native_editor_scopes_format_results_and_ownership() {
+    let w = Workspace::new("read_write");
+    let tab = w.open();
+    let other = WebviewWindowBuilder::new(&w.desktop.app, "other", Default::default())
+        .build()
+        .unwrap();
+    assert!(invoke(&other, "sqlite_editor_status", w.args(&tab, json!({}))).is_err());
+    let sql = "SELECT '😀';\nCREATE TRIGGER bump AFTER INSERT ON edits BEGIN UPDATE edits SET n=n+1; SELECT CASE WHEN 1 THEN ';' END; END;\nSELECT 9;";
+    let cursor = sql[..sql.find("CASE").unwrap()].encode_utf16().count();
+    let preview = w
+        .call(
+            "sqlite_editor_preview",
+            &tab,
+            json!({"sql":sql,"start":cursor,"end":cursor,"scope":"statement"}),
+        )
+        .unwrap();
+    assert_eq!(preview.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (
+            preview[0]["startLine"].as_u64(),
+            preview[0]["endLine"].as_u64()
+        ),
+        (Some(2), Some(2))
+    );
+    let mut partial = w.run_args(&tab, sql);
+    partial["scope"] = json!("selection");
+    partial["end"] = json!(2);
+    assert_eq!(
+        w.call("sqlite_editor_run", &tab, partial).unwrap_err()["kind"],
+        "rejected"
+    );
+    assert!(w.status(&tab)["batch"].is_null());
+    let draft = "DELETE FROM edits;\nselect n,n from edits;";
+    let start = draft.find("select").unwrap();
+    let formatted = w
+        .call(
+            "sqlite_editor_format",
+            &tab,
+            json!({"sql":draft,"start":start,"end":draft.len()}),
+        )
+        .unwrap();
+    assert!(formatted.as_str().unwrap().starts_with("SELECT"));
+    assert!(formatted.as_str().unwrap().contains("\nFROM"));
+    let mut selection = w.run_args(&tab, draft);
+    selection["scope"] = json!("selection");
+    selection["start"] = json!(start);
+    selection["end"] = json!(draft.len());
+    let result = w.run_with(&tab, selection);
+    assert_eq!(w.page(&tab, &result, 0, 0)[0][0]["value"], "1");
+    let mut current = w.run_args(&tab, sql);
+    current["scope"] = json!("statement");
+    current["start"] = json!(cursor);
+    current["end"] = json!(cursor);
+    assert_eq!(entry(&w.run_with(&tab, current), 0)["state"], "completed");
+    let result=w.run(&tab,"CREATE TABLE mix(v); INSERT INTO mix VALUES(9007199254740993),(''),(X''),(NULL),(1.5),(CAST(X'FF' AS TEXT)); SELECT v FROM mix; SELECT unknown_column FROM edits; DELETE FROM edits;");
+    assert_eq!(entry(&result, 1)["affectedRows"], "6");
+    assert_eq!(entry(&result, 3)["code"], 1);
+    assert_eq!(entry(&result, 4)["state"], "not_run");
+    assert_eq!(
+        w.page(&tab, &result, 2, 0),
+        json!([[{"kind":"int64","value":"9007199254740993"}],[{"kind":"text","value":""}],[{"kind":"bytes","value":[]}],[{"kind":"null"}],[{"kind":"float","value":"1.5"}],[{"kind":"native_binary","value":[255]}]])
+    );
+    let pages=w.run(&tab,"WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<1100) SELECT n FROM c;");
+    assert_eq!(
+        entry(&pages, 0)["result"],
+        json!({"limited":true,"pages":20,"rows":"1000"})
+    );
+    assert_eq!(w.page(&tab, &pages, 0, 19)[49][0]["value"], "1000");
+    assert!(
+        w.call(
+            "sqlite_editor_page",
+            &tab,
+            json!({"runId":result["batch"]["id"],"statement":2,"page":0})
+        )
+        .is_err()
+    );
+    w.desktop.close(&w.session).unwrap();
+    assert!(w.call("sqlite_editor_status", &tab, json!({})).is_err());
+}
+
+#[test]
+fn isolated_transactions_busy_commit_and_lost_native_reply() {
+    let w = Workspace::new("read_write");
+    let writer = w.open();
+    let reader = w.open();
+    let open = w.run(&reader, "BEGIN; SELECT n FROM edits;");
+    assert_eq!(open["transaction"], "active");
+    let update = w.run(
+        &writer,
+        "BEGIN IMMEDIATE; UPDATE edits SET n=n+1 RETURNING n;",
+    );
+    assert_eq!(w.page(&writer, &update, 1, 0)[0][0]["value"], "2");
+    assert_eq!(entry(&update, 1)["affectedRows"], "1");
+    let busy = w.run(&writer, "COMMIT; UPDATE edits SET n=88;");
+    assert_eq!(entry(&busy, 0)["code"], 5);
+    assert_eq!(entry(&busy, 1)["state"], "not_run");
+    assert_eq!(busy["autocommit"], false);
+    let seen = w.run(&reader, "SELECT n FROM edits; ROLLBACK;");
+    assert_eq!(w.page(&reader, &seen, 0, 0)[0][0]["value"], "1");
+    tauri::async_runtime::block_on(
+        w.desktop
+            .app
+            .state::<Workbench>()
+            .lose_sqlite_reply(w.session.as_str().unwrap(), writer.as_str().unwrap()),
+    );
+    let commit = w.run_args(&writer, "COMMIT; UPDATE edits SET n=77;");
+    let lost = w.run_with(&writer, commit.clone());
+    assert_eq!(entry(&lost, 0)["state"], "outcome_unknown");
+    assert_eq!(entry(&lost, 1)["state"], "not_run");
+    assert_eq!(lost["available"], false);
+    assert_eq!(lost["transaction"], "unknown");
+    assert!(lost["autocommit"].is_null());
+    assert_eq!(w.call("sqlite_editor_run", &writer, commit).unwrap(), lost);
+    let verifier = w.open();
+    let checked = w.run(&verifier, "SELECT n FROM edits;");
+    assert_eq!(w.page(&verifier, &checked, 0, 0)[0][0]["value"], "2");
+    assert_eq!(w.fresh_value(), 2);
+    let journal = Connection::open(w.desktop.private.path().join("activity.sqlite")).unwrap();
+    let unknown: i64 = journal
+        .query_row(
+            "SELECT count(*) FROM event WHERE state='outcome_unknown'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unknown, 1);
+    let pending = w.run(&verifier, "BEGIN; UPDATE edits SET n=99;");
+    assert_eq!(pending["autocommit"], false);
+    w.call("sqlite_editor_close", &verifier, json!({})).unwrap();
+    w.call("sqlite_editor_close", &verifier, json!({})).unwrap();
+    assert_eq!(w.fresh_value(), 2);
+    w.desktop.close(&w.session).unwrap();
+}
+
+#[test]
+fn read_only_scope_and_cancellation_remain_on_the_owning_tab() {
+    let w = Workspace::new("read_only");
+    let tab = w.open();
+    let other = w.open();
+    assert_eq!(w.status(&tab)["access"], "read_only");
+    let write = w.run(&tab, "UPDATE edits SET n=7; SELECT 1;");
+    assert_eq!(entry(&write, 0)["code"], 8);
+    assert_eq!(entry(&write, 1)["state"], "not_run");
+    let outside = w.path.with_file_name("unselected.sqlite");
+    let attach = w.run(
+        &tab,
+        &format!("ATTACH DATABASE '{}' AS outside", outside.display()),
+    );
+    assert_eq!(entry(&attach, 0)["code"], 23);
+    assert!(!outside.exists());
+    let args=w.run_args(&tab,"BEGIN; WITH RECURSIVE c(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM c) SELECT sum(n) FROM c; SELECT 78;");
+    let started = w.call("sqlite_editor_run", &tab, args).unwrap();
+    w.observe(&tab, |s| entry(s, 1)["state"] == "running");
+    let run = &started["batch"]["id"];
+    assert!(
+        w.call("sqlite_editor_cancel", &other, json!({"runId":run}))
+            .is_err()
+    );
+    assert_eq!(w.run(&other, "SELECT 1;")["transaction"], "idle");
+    w.call("sqlite_editor_cancel", &tab, json!({"runId":run}))
+        .unwrap();
+    let cancelled = w.observe(&tab, |s| s["batch"]["active"] == false);
+    assert_eq!(entry(&cancelled, 1)["state"], "cancelled");
+    assert_eq!(entry(&cancelled, 2)["state"], "not_run");
+    assert_eq!(cancelled["transaction"], "active");
+    assert_eq!(w.run(&tab, "ROLLBACK;")["transaction"], "idle");
+    w.desktop.close(&w.session).unwrap();
+}
+
+#[test]
+fn replayed_requests_never_apply_a_write_twice() {
+    let w = Workspace::new("read_write");
+    let tab = w.open();
+    let args = w.run_args(&tab, "UPDATE edits SET n=n+1;");
+    let final_view = w.run_with(&tab, args.clone());
+    assert_eq!(
+        w.call("sqlite_editor_run", &tab, args.clone()).unwrap(),
+        final_view
+    );
+    let mut changed = args.clone();
+    changed["sql"] = json!("DELETE FROM edits;");
+    assert_eq!(
+        w.call("sqlite_editor_run", &tab, changed).unwrap_err()["kind"],
+        "rejected"
+    );
+    w.run(&tab, "SELECT 1;");
+    assert_eq!(
+        w.call("sqlite_editor_run", &tab, args).unwrap_err()["kind"],
+        "rejected"
+    );
+    assert_eq!(w.fresh_value(), 2);
+    w.desktop.close(&w.session).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn file_replacement_withdraws_cached_results_and_retires_child_handles() {
+    let w = Workspace::new("read_write");
+    let tab = w.open();
+    let result = w.run(&tab, "SELECT n FROM edits;");
+    std::fs::rename(&w.path, w.path.with_extension("old")).unwrap();
+    Connection::open(&w.path)
+        .unwrap()
+        .execute_batch("CREATE TABLE replacement(n)")
+        .unwrap();
+    assert!(
+        w.call(
+            "sqlite_editor_page",
+            &tab,
+            json!({"runId":result["batch"]["id"],"statement":0,"page":0})
+        )
+        .is_err()
+    );
+    assert!(w.call("sqlite_editor_run",&tab,json!({"sql":"DROP TABLE replacement","scope":"all","start":0,"end":0,"previousRunId":result["batch"]["id"],"requestId":uid()})).is_err());
+    assert_eq!(w.desktop.context()["state"], "sqlite_closed");
+    w.desktop.close(&w.session).unwrap();
+}
+
+#[test]
+fn closing_a_running_tab_prevents_pending_writes_and_open_replay() {
+    let w = Workspace::new("read_write");
+    let open = json!({"sessionId":w.session,"requestId":uid()});
+    let tab =
+        invoke(&w.desktop.main, "sqlite_editor_open", open.clone()).unwrap()["editorId"].clone();
+    let peer = w.open();
+    let args=w.run_args(&tab,"BEGIN; UPDATE edits SET n=9; WITH RECURSIVE c(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM c) SELECT sum(n) FROM c; COMMIT;");
+    w.call("sqlite_editor_run", &tab, args).unwrap();
+    w.observe(&tab, |s| entry(s, 2)["state"] == "running");
+    w.call("sqlite_editor_close", &tab, json!({})).unwrap();
+    assert!(invoke(&w.desktop.main, "sqlite_editor_open", open).is_err());
+    assert!(w.call("sqlite_editor_status", &tab, json!({})).is_err());
+    let visible = w.run(&peer, "SELECT n FROM edits;");
+    assert_eq!(w.page(&peer, &visible, 0, 0)[0][0]["value"], "1");
+    assert_eq!(w.fresh_value(), 1);
+    w.desktop.close(&w.session).unwrap();
+}
+
+#[test]
+fn partial_constraint_failure_shows_the_native_count_and_stops_the_batch() {
+    let workspace = Workspace::new("read_write");
+    let tab = workspace.open();
+    let result=workspace.run(&tab,"CREATE TABLE constrained(n INTEGER UNIQUE); INSERT INTO constrained VALUES(10),(20),(21); UPDATE OR FAIL constrained SET n=n+1; DELETE FROM constrained;");
+    let failed = entry(&result, 2);
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed["code"], 2067);
+    assert_eq!(failed["affectedRows"], "1");
+    assert!(failed["message"].as_str().unwrap().contains("Verify"));
+    assert_eq!(entry(&result, 3)["state"], "not_run");
+    let fresh = workspace.open();
+    let observed = workspace.run(&fresh, "SELECT n FROM constrained ORDER BY rowid");
+    let rows = workspace.page(&fresh, &observed, 0, 0);
+    assert_eq!(
+        (rows[0][0]["value"].as_str(), rows[1][0]["value"].as_str()),
+        (Some("11"), Some("20"))
+    );
+    workspace.desktop.close(&workspace.session).unwrap();
+}

@@ -378,3 +378,17 @@ pub fn editor_attached(
         .attached_editor(id(&session_id)?, id(&editor_id)?)
         .is_ok())
 }
+
+pub(crate) fn byte_offset(text: &str, target: u32) -> Option<usize> {
+    let mut units = 0;
+    for (i, ch) in text.char_indices() {
+        if units == target {
+            return Some(i);
+        }
+        units += ch.len_utf16() as u32;
+        if units > target {
+            return None;
+        }
+    }
+    (units == target).then_some(text.len())
+}

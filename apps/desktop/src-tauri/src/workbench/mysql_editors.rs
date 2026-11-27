@@ -5,7 +5,7 @@ mod runner;
 use super::{State, Workbench, catalog::source_matches, mysql::MysqlSession};
 use crate::{
     activity::journal,
-    editor_commands::{editor_range, local_text, text_scope},
+    editor_commands::{byte_offset, editor_range, local_text, text_scope},
     profiles::{Profiles, id},
 };
 use datastratum_application::read_activity::ReadActivity;
@@ -257,20 +257,6 @@ pub(crate) async fn mysql_editor_preview(
     let statements = plan(sql, start, end, scope, mode).await?;
     tab.current_revision().await?;
     Ok(statements.iter().map(editor_range).collect())
-}
-
-fn byte_offset(text: &str, target: u32) -> Option<usize> {
-    let mut units = 0;
-    for (i, ch) in text.char_indices() {
-        if units == target {
-            return Some(i);
-        }
-        units += ch.len_utf16() as u32;
-        if units > target {
-            return None;
-        }
-    }
-    (units == target).then_some(text.len())
 }
 
 #[tauri::command]

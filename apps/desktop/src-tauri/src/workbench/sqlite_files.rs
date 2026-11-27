@@ -97,6 +97,7 @@ pub(super) struct LocalSession {
     pub(super) receipt: Box<SqliteFileReceipt>,
     pub(super) file: Arc<Mutex<driver::Session>>,
     pub(super) catalog: Option<super::sqlite_catalog::Listed>,
+    pub(super) editors: super::sqlite_editors::Editors,
 }
 
 impl LocalSession {
@@ -113,7 +114,8 @@ impl LocalSession {
     }
 
     pub(super) async fn close(self) -> Result<(), SqliteFileError> {
-        tokio::task::spawn_blocking(move || {
+        let editors = self.editors.close_all().await;
+        let closed = tokio::task::spawn_blocking(move || {
             let session = Arc::try_unwrap(self.file)
                 .map_err(|_| unavailable())?
                 .into_inner()
@@ -121,7 +123,9 @@ impl LocalSession {
             session.close().map_err(from_driver)
         })
         .await
-        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+        closed?;
+        editors.map_err(|message| error(Kind::Unavailable, &message))
     }
 }
 
@@ -265,6 +269,7 @@ impl Workbench {
             receipt: receipt.clone(),
             file: Arc::new(Mutex::new(file)),
             catalog: None,
+            editors: Default::default(),
         }));
         Ok(WorkbenchContext::Sqlite { receipt })
     }

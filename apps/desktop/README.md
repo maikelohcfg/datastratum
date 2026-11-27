@@ -286,3 +286,13 @@ The **Connection** tab shows the selected path, effective access, SQLite runtime
 Open a SQLite file and select **Browse objects** on its **Connection** tab. The **Database catalog** lists tables, views and virtual tables in `main`. Select an object to inspect its declared column types, NOT NULL flags, primary-key positions and hidden or generated columns. Ordinary tables also show STRICT and WITHOUT ROWID. Use the separate paging controls for objects and columns. **Refresh catalog** starts the list again.
 
 If another connection changes the schema, **Reload objects** reads its current definitions. If the file has moved or been replaced, return to its receipt and choose the file again. A busy database can be retried after its lock is released. [Approved catalog design](../../docs/design/sqlite-catalog-v1/review.md)
+
+## Run SQL on a SQLite file
+
+Open a file, then choose **New query** from its connection receipt or database catalog. Each query tab opens a separate SQLite connection with the access chosen in the system file workflow. The tab opens with an empty draft.
+
+**Run statement** executes the statement under the caret. Select one or more complete statements to use **Run selection**, or use **Run all** to execute the whole tab in order. Trigger bodies count as one statement. The first error stops the batch and later statements show **Not run**. **Format SQL** reformats supported SELECT text in the selection or whole tab. **Undo formatting** restores the original text and selection.
+
+Select a result cell to inspect its actual SQLite storage class and value. An integer stays exact beyond JavaScript’s safe integer range. Empty text, a zero-length BLOB and NULL have distinct representations. The result controls page through retained rows.
+
+**Transaction** controls the current tab. A busy COMMIT can leave the transaction open. After the competing reader releases its lock, choose Commit or Rollback explicitly. **Cancel** requests interruption of the current run. The statement receipt shows whether SQLite completed or interrupted it. Closing a tab rolls back its outstanding transaction. If a write shows **Outcome unknown**, select **Open fresh query** and verify the expected value before deciding whether to retry. If the file was replaced, return to the connection receipt and choose it again. [Approved SQLite workspace](../../docs/design/sqlite-sql-v1/review.md)

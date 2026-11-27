@@ -35,5 +35,8 @@ export function sqliteDiagnostic(code:number|null|undefined) {
   if(code==null) return "";
   const symbols:Record<number,string>={1:"SQLITE_ERROR",5:"SQLITE_BUSY",6:"SQLITE_LOCKED",8:"SQLITE_READONLY",9:"SQLITE_INTERRUPT",
     10:"SQLITE_IOERR",11:"SQLITE_CORRUPT",14:"SQLITE_CANTOPEN",17:"SQLITE_SCHEMA",18:"SQLITE_TOOBIG",19:"SQLITE_CONSTRAINT",20:"SQLITE_MISMATCH",23:"SQLITE_AUTH",26:"SQLITE_NOTADB"};
-  return symbols[code] ? symbols[code]+" · "+code : "SQLite code "+code;
+  const extended:Record<number,string>={1555:"SQLITE_CONSTRAINT_PRIMARYKEY",2067:"SQLITE_CONSTRAINT_UNIQUE",1811:"SQLITE_CONSTRAINT_TRIGGER",
+    787:"SQLITE_CONSTRAINT_FOREIGNKEY",1299:"SQLITE_CONSTRAINT_NOTNULL",275:"SQLITE_CONSTRAINT_CHECK",517:"SQLITE_BUSY_SNAPSHOT"};
+  const symbol=extended[code] ?? symbols[code & 255];
+  return symbol ? symbol+" · "+code : "SQLite code "+code;
 }
