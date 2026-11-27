@@ -57,8 +57,12 @@ impl ReadActivity {
     }
 
     pub async fn begin(&mut self, action: Action) -> Result<(), Error> {
-        self.admit(action, Uuid::new_v4(), OperationState::Failed)
-            .await
+        self.begin_read(action, Uuid::new_v4()).await
+    }
+
+    /// Track an interruptible read using the same operation ID as its job receipt.
+    pub async fn begin_read(&mut self, action: Action, id: Uuid) -> Result<(), Error> {
+        self.admit(action, id, OperationState::Failed).await
     }
 
     /// SQL can commit before its acknowledgement reaches the desktop.

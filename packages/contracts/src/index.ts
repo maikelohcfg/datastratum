@@ -60,6 +60,28 @@ export type SqliteTableResolution = "discard" | "rebase";
 
 export type DuckdbSourceKind = "database" | "parquet";
 
+export type AnalyticsInput = { kind: DuckdbSourceKind, alias: string, columns: Array<Column>, };
+
+export type AnalyticsDataset = { kind: DuckdbSourceKind, alias: string, columns: Array<Column>, rows: number, encodedBytes: number, name: string, path: string, table: string | null, };
+
+export type AnalyticsSelection = { selectionId: string, kind: DuckdbSourceKind, name: string, path: string, tables: Array<DuckdbSourceTable>, tablesLimited: boolean, };
+
+export type AnalyticsReview = { reviewId: string, selectionId: string, kind: DuckdbSourceKind, name: string, path: string, table: string | null, columns: Array<Column>, schemaMatches: boolean, };
+
+export type AnalyticsConfig = { leftKey: string, rightKey: string, group: string, measure: string, };
+
+export type AnalyticsOutput = { config: AnalyticsConfig, joinedColumns: Array<Column>, joinedRows: Array<Array<Value>>, chartColumns: Array<Column>, chartRows: Array<Array<Value>>, joinedSql: string, chartSql: string, };
+
+export type AnalyticsOperation = "copy" | "join";
+
+export type AnalyticsJobState = "running" | "cancelling" | "completed" | "cancelled" | "failed";
+
+export type AnalyticsJob = { id: string, operation: AnalyticsOperation, state: AnalyticsJobState, kind: DuckdbSourceKind | null, message: string | null, };
+
+export type AnalyticsDefinition = { id: string, name: string, inputs: Array<AnalyticsInput>, config: AnalyticsConfig, };
+
+export type AnalyticsSnapshot = { duckdbVersion: string, workspaceId: string, revision: number, datasets: Array<AnalyticsDataset>, definition: AnalyticsDefinition | null, job: AnalyticsJob | null, output: AnalyticsOutput | null, };
+
 export type DuckdbSourceChoice = { selectionId: string, kind: DuckdbSourceKind, name: string, path: string, };
 
 export type DuckdbSourceTable = { tableId: string, name: string, };
@@ -258,7 +280,7 @@ export type WorkbenchTarget = { connectionId: string, connectionRevision: number
  */
 environmentLaunched: boolean, keyUsername?: string | null, mysqlIdentity?: MysqlProfileIdentity | null, mysqlUsername?: string | null, sessionId: string, connectionName: string, environment: string, database: string, schema: string, host: string, port: number, engine: string, transaction: string, };
 
-export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile_closed", changed: boolean, } | { "state": "duckdb", receipt: DuckdbSourceReceipt, } | { "state": "duckdb_closed", receipt: DuckdbSourceReceipt, error: DuckdbSourceError, } | { "state": "sqlite", receipt: SqliteFileReceipt, } | { "state": "sqlite_closed", receipt: SqliteFileReceipt, error: SqliteFileError, } | { "state": "connected", target: WorkbenchTarget, };
+export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile_closed", changed: boolean, } | { "state": "analytics", workspaceId: string, } | { "state": "duckdb", receipt: DuckdbSourceReceipt, } | { "state": "duckdb_closed", receipt: DuckdbSourceReceipt, error: DuckdbSourceError, } | { "state": "sqlite", receipt: SqliteFileReceipt, } | { "state": "sqlite_closed", receipt: SqliteFileReceipt, error: SqliteFileError, } | { "state": "connected", target: WorkbenchTarget, };
 
 export type ProfileEnvironment = "development" | "staging" | "production";
 

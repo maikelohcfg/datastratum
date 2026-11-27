@@ -72,6 +72,10 @@ pub enum WorkbenchContext {
     ProfileClosed {
         changed: bool,
     },
+    Analytics {
+        #[serde(rename = "workspaceId")]
+        workspace_id: String,
+    },
     Duckdb {
         receipt: Box<crate::DuckdbSourceReceipt>,
     },

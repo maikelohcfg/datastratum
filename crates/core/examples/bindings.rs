@@ -1,4 +1,9 @@
 use datastratum_core::{
+    AnalyticsConfig, AnalyticsDataset, AnalyticsDefinition, AnalyticsInput, AnalyticsJob,
+    AnalyticsJobState, AnalyticsOperation, AnalyticsOutput, AnalyticsReview, AnalyticsSelection,
+    AnalyticsSnapshot,
+};
+use datastratum_core::{
     BuilderAggregate, BuilderColumnInfo, BuilderEditor, BuilderField, BuilderFilter, BuilderJoin,
     BuilderJoinKind, BuilderJoinPair, BuilderMetadata, BuilderPreview, BuilderProjection,
     BuilderQuery, BuilderRelationInfo, BuilderRelationship, BuilderSide, BuilderSort,
@@ -119,6 +124,17 @@ fn main() -> io::Result<()> {
         SqliteTableDirection::decl(&config),
         SqliteTableResolution::decl(&config),
         DuckdbSourceKind::decl(&config),
+        AnalyticsInput::decl(&config),
+        AnalyticsDataset::decl(&config),
+        AnalyticsSelection::decl(&config),
+        AnalyticsReview::decl(&config),
+        AnalyticsConfig::decl(&config),
+        AnalyticsOutput::decl(&config),
+        AnalyticsOperation::decl(&config),
+        AnalyticsJobState::decl(&config),
+        AnalyticsJob::decl(&config),
+        AnalyticsDefinition::decl(&config),
+        AnalyticsSnapshot::decl(&config),
         DuckdbSourceChoice::decl(&config),
         DuckdbSourceTable::decl(&config),
         DuckdbSourceReceipt::decl(&config),

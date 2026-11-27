@@ -1,5 +1,6 @@
 //! Platform-independent contracts shared by DataStratum adapters.
 
+mod analytics;
 mod builder;
 mod drafts;
 mod duckdb_editor;
@@ -21,6 +22,7 @@ mod sqlite_file;
 mod sqlite_table;
 mod table;
 
+pub use analytics::*;
 pub use builder::*;
 pub use drafts::*;
 pub use duckdb_editor::*;
