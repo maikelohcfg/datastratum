@@ -18,7 +18,7 @@ Five macOS desktop IPC tests exercised the production admission, context, forget
 
 The SQLite browser scenarios exercised the approved workflow at seven viewport sizes, including picker cancellation, read-only retry after denied write access, changed files, and recovering an admission or disconnect whose reply was lost. [Browser cases](../../apps/desktop/tests/sqlite-file-browser.mjs)
 
-The full Rust workspace run passed 194 tests, with 91 opt-in tests excluded from the default run. Formatting, all-targets/all-features Clippy, generated TypeScript contracts, the production frontend build and the full Chromium 149.0.7827.55 desktop suite passed. Debian 12.14 amd64 also passed all 13 SQLite driver tests under an unprivileged account.
+The full Rust workspace run passed 194 tests, with 91 opt-in tests excluded from the default run. Formatting, all-targets/all-features Clippy, generated TypeScript contracts, the production frontend build and the full Chromium 149.0.7827.55 desktop suite passed. Debian 12.14 amd64 also passed all 13 SQLite driver tests and all five file IPC cases under an unprivileged account. The Linux IPC run created and reopened two filenames containing distinct non-Unicode bytes, and verified the corresponding receipt paths.
 
 ## Packaged desktop
 
