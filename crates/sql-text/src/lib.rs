@@ -6,6 +6,7 @@
 mod estimate;
 mod format;
 mod history;
+pub mod mysql;
 mod parameters;
 mod source;
 
