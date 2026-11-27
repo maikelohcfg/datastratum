@@ -1,0 +1,345 @@
+use super::{State, Workbench};
+use crate::{MongoBrowser, export_picker, profiles::Profiles};
+use datastratum_core::{
+    SqliteFileAccess as Access, SqliteFileChoice, SqliteFileError, SqliteFileErrorKind as Kind,
+    SqliteFileIntent as Intent, SqliteFileReceipt, WorkbenchContext,
+};
+use datastratum_sqlite as driver;
+use std::{
+    collections::VecDeque,
+    ffi::OsStr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use uuid::Uuid;
+
+fn error(kind: Kind, message: &str) -> SqliteFileError {
+    SqliteFileError {
+        kind,
+        message: message.into(),
+        code: None,
+        symbol: None,
+    }
+}
+fn stale() -> SqliteFileError {
+    error(
+        Kind::Stale,
+        "This selection or session has ended. Choose the file again.",
+    )
+}
+fn busy() -> SqliteFileError {
+    error(
+        Kind::Busy,
+        "Disconnect the active database session before opening this file.",
+    )
+}
+fn unavailable() -> SqliteFileError {
+    error(
+        Kind::Unavailable,
+        "The native SQLite worker could not complete this request.",
+    )
+}
+fn from_driver(cause: driver::Error) -> SqliteFileError {
+    use driver::Failure;
+    let kind = match cause.kind {
+        Failure::Changed => Kind::Replaced,
+        Failure::CreateUncertain => Kind::Uncertain,
+        Failure::Invalid => Kind::Invalid,
+        Failure::Missing => Kind::Missing,
+        Failure::Occupied => Kind::Occupied,
+        Failure::Permission => Kind::Permission,
+        Failure::Protected => Kind::Protected,
+        Failure::MultipleLinks | Failure::Unavailable => Kind::Unavailable,
+    };
+    let symbol = cause.code.and_then(|code| {
+        Some(
+            match code {
+                5 => "SQLITE_BUSY",
+                6 => "SQLITE_LOCKED",
+                8 => "SQLITE_READONLY",
+                10 => "SQLITE_IOERR",
+                11 => "SQLITE_CORRUPT",
+                14 => "SQLITE_CANTOPEN",
+                26 => "SQLITE_NOTADB",
+                _ => return None,
+            }
+            .to_owned(),
+        )
+    });
+    SqliteFileError {
+        kind,
+        message: cause.to_string(),
+        code: cause.code,
+        symbol,
+    }
+}
+
+// Ordinary picker names are displayed verbatim. Quoted OS strings preserve
+// otherwise unrepresentable bytes or code units and escape literal quotes.
+fn display_name(name: &OsStr) -> String {
+    match name.to_str() {
+        Some(text) if !text.starts_with('"') && !text.chars().any(char::is_control) => {
+            text.to_owned()
+        }
+        _ => format!("{name:?}"),
+    }
+}
+
+struct PickedFile {
+    choice: SqliteFileChoice,
+    selection: driver::Selection,
+}
+
+#[derive(Default)]
+pub(super) struct Choices(VecDeque<PickedFile>);
+
+pub(super) struct LocalSession {
+    receipt: Box<SqliteFileReceipt>,
+    file: Arc<Mutex<driver::Session>>,
+}
+
+impl LocalSession {
+    async fn status(&self) -> Result<(), SqliteFileError> {
+        let file = self.file.clone();
+        tokio::task::spawn_blocking(move || {
+            file.lock()
+                .map_err(|_| unavailable())?
+                .status()
+                .map_err(from_driver)
+        })
+        .await
+        .map_err(|_| unavailable())?
+    }
+
+    pub(super) async fn close(self) -> Result<(), SqliteFileError> {
+        tokio::task::spawn_blocking(move || {
+            let session = Arc::try_unwrap(self.file)
+                .map_err(|_| unavailable())?
+                .into_inner()
+                .map_err(|_| unavailable())?;
+            session.close().map_err(from_driver)
+        })
+        .await
+        .map_err(|_| unavailable())?
+    }
+}
+
+// Workbench holds its state lock while validating, retiring, and reporting a session.
+pub(super) async fn context(state: &mut State) -> Option<WorkbenchContext> {
+    if let State::Sqlite(current) = state {
+        let receipt = current.receipt.clone();
+        match current.status().await {
+            Ok(()) => return Some(WorkbenchContext::Sqlite { receipt }),
+            Err(error) => {
+                if let State::Sqlite(old) =
+                    std::mem::replace(state, State::SqliteClosed(receipt, error))
+                {
+                    let _ = old.close().await;
+                }
+            }
+        }
+    }
+    if let State::SqliteClosed(receipt, error) = state {
+        Some(WorkbenchContext::SqliteClosed {
+            receipt: receipt.clone(),
+            error: error.clone(),
+        })
+    } else {
+        None
+    }
+}
+
+impl Workbench {
+    // Only the platform chooser and native tests supply a filesystem path.
+    pub(crate) async fn capture_sqlite_file(
+        &self,
+        path: PathBuf,
+        private_dir: PathBuf,
+        intent: Intent,
+    ) -> Result<SqliteFileChoice, SqliteFileError> {
+        let selection = tokio::task::spawn_blocking(move || {
+            driver::Selection::capture(
+                &path,
+                &std::path::absolute(private_dir).map_err(driver::Error::from)?,
+                match intent {
+                    Intent::Open => driver::Intent::Open,
+                    Intent::Create => driver::Intent::Create,
+                },
+            )
+        })
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(from_driver)?;
+        let path = selection.path();
+        let choice = SqliteFileChoice {
+            selection_id: Uuid::new_v4().to_string(),
+            intent,
+            name: display_name(path.file_name().ok_or_else(stale)?),
+            path: display_name(path.as_os_str()),
+        };
+        let mut registry = self.file_choices.lock().await;
+        if registry.0.len() == 8 {
+            registry.0.pop_front();
+        }
+        registry.0.push_back(PickedFile {
+            choice: choice.clone(),
+            selection,
+        });
+        Ok(choice)
+    }
+
+    async fn admit_sqlite_file(
+        &self,
+        selection_id: String,
+        access: Access,
+        request_id: String,
+    ) -> Result<WorkbenchContext, SqliteFileError> {
+        Uuid::parse_str(&request_id).map_err(|_| stale())?;
+        let mut state = self.state.lock().await;
+        if let Some(receipt) = match &*state {
+            State::Sqlite(c) => Some(&c.receipt),
+            State::SqliteClosed(receipt, _) => Some(receipt),
+            _ => None,
+        } && receipt.request_id == request_id
+        {
+            if receipt.selection_id != selection_id || receipt.access != access {
+                return Err(stale());
+            }
+            return context(&mut state).await.ok_or_else(stale);
+        }
+        if matches!(
+            *state,
+            State::Sqlite(_) | State::Pending | State::Connected(_) | State::Mysql(_)
+        ) {
+            return Err(busy());
+        }
+        let mut choices = self.file_choices.lock().await;
+        let index = choices
+            .0
+            .iter()
+            .position(|f| f.choice.selection_id == selection_id)
+            .ok_or_else(stale)?;
+        let picked = choices.0.remove(index).ok_or_else(stale)?;
+        let created = picked.choice.intent == Intent::Create;
+        if created && access != Access::ReadWrite {
+            return Err(error(
+                Kind::Permission,
+                "Creating a database requires read and write access.",
+            ));
+        }
+        let native_access = match access {
+            Access::ReadOnly => driver::Access::ReadOnly,
+            Access::ReadWrite => driver::Access::ReadWrite,
+        };
+        let (opened, picked) = tokio::task::spawn_blocking(move || {
+            (picked.selection.open(native_access), picked)
+        }).await.map_err(|_| if created {
+            error(Kind::Uncertain, "Inspect the destination through Open existing to check whether the database was created.")
+        } else { unavailable() })?;
+        let file = match opened {
+            Ok(file) => file,
+            Err(cause) => {
+                let issue = from_driver(cause);
+                if !created && issue.kind == Kind::Permission {
+                    choices.0.push_back(picked);
+                }
+                return Err(issue);
+            }
+        };
+        let receipt = Box::new(SqliteFileReceipt {
+            session_id: Uuid::new_v4().to_string(),
+            selection_id,
+            request_id,
+            name: picked.choice.name,
+            path: picked.choice.path,
+            access: match file.access() {
+                driver::Access::ReadOnly => Access::ReadOnly,
+                driver::Access::ReadWrite => Access::ReadWrite,
+            },
+            sqlite_version: file.version().to_owned(),
+            size_bytes: file.size_at_open().to_string(),
+            created,
+        });
+        *state = State::Sqlite(Box::new(LocalSession {
+            receipt: receipt.clone(),
+            file: Arc::new(Mutex::new(file)),
+        }));
+        Ok(WorkbenchContext::Sqlite { receipt })
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn sqlite_file_pick(
+    window: tauri::WebviewWindow,
+    workbench: tauri::State<'_, Workbench>,
+    profiles: tauri::State<'_, Profiles>,
+    intent: Intent,
+) -> Result<Option<SqliteFileChoice>, SqliteFileError> {
+    match export_picker::choose_sqlite(window, intent)
+        .await
+        .map_err(|s| error(Kind::Unavailable, &s))?
+    {
+        Some(path) => workbench
+            .capture_sqlite_file(path, profiles.directory(), intent)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn sqlite_file_forget(
+    workbench: tauri::State<'_, Workbench>,
+    selection_id: String,
+) -> Result<(), SqliteFileError> {
+    workbench
+        .file_choices
+        .lock()
+        .await
+        .0
+        .retain(|f| f.choice.selection_id != selection_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn sqlite_file_admit(
+    workbench: tauri::State<'_, Workbench>,
+    profiles: tauri::State<'_, Profiles>,
+    mongo: tauri::State<'_, MongoBrowser>,
+    selection_id: String,
+    access: Access,
+    request_id: String,
+) -> Result<WorkbenchContext, SqliteFileError> {
+    let _action = profiles.actions.lock().await;
+    let _route = mongo.route.lock().await;
+    if mongo.has_active(None).await || workbench.keys.has_active(None).await {
+        return Err(busy());
+    }
+    let result = workbench
+        .admit_sqlite_file(selection_id, access, request_id)
+        .await?;
+    mongo.selected_other().await;
+    workbench.keys.selected_other().await;
+    Ok(result)
+}
+
+#[tauri::command]
+pub(crate) async fn sqlite_file_disconnect(
+    workbench: tauri::State<'_, Workbench>,
+    profiles: tauri::State<'_, Profiles>,
+    mongo: tauri::State<'_, MongoBrowser>,
+    session_id: String,
+) -> Result<WorkbenchContext, SqliteFileError> {
+    let _action = profiles.actions.lock().await;
+    let _route = mongo.route.lock().await;
+    let mut state = workbench.state.lock().await;
+    match &*state {
+        State::Sqlite(c) if c.receipt.session_id == session_id => {}
+        State::SqliteClosed(r, _) if r.session_id == session_id => {}
+        _ => return Err(stale()),
+    }
+    if let State::Sqlite(session) = std::mem::replace(&mut *state, State::Disconnected) {
+        session.close().await?;
+    }
+    Ok(WorkbenchContext::Disconnected)
+}

@@ -10,6 +10,7 @@ mod history_tests;
 mod mysql;
 pub(crate) mod mysql_editors;
 pub(crate) mod mysql_tables;
+pub(crate) mod sqlite_files;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;
 #[cfg(all(test, feature = "fixtures"))]
@@ -36,6 +37,7 @@ pub struct Workbench {
     pub(crate) keys: crate::key_browser::KeyBrowser,
     launch: Option<(ConnectionMode, PathBuf)>,
     state: Mutex<State>,
+    file_choices: Mutex<sqlite_files::Choices>,
     handles: EditorHandles,
     tables: tables::TableHandles,
     draft_handoffs: builder::Handoffs,
@@ -46,8 +48,15 @@ enum State {
     Pending,
     Connected(Box<Connected>),
     Mysql(Box<mysql::MysqlSession>),
+    Sqlite(Box<sqlite_files::LocalSession>),
+    SqliteClosed(
+        Box<datastratum_core::SqliteFileReceipt>,
+        datastratum_core::SqliteFileError,
+    ),
     Failed(String),
-    ProfileClosed { changed: bool },
+    ProfileClosed {
+        changed: bool,
+    },
 }
 
 struct Connected {
@@ -78,6 +87,7 @@ impl Workbench {
         Self {
             launch: pending,
             keys: Default::default(),
+            file_choices: Default::default(),
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
             draft_handoffs: builder::Handoffs::default(),
@@ -87,6 +97,9 @@ impl Workbench {
 
     pub async fn context(&self, retry: bool) -> Result<WorkbenchContext, String> {
         let mut state = self.state.lock().await;
+        if let Some(context) = sqlite_files::context(&mut state).await {
+            return Ok(context);
+        }
         self.check_saved_source(&mut state).await?;
         if let State::Connected(connection) = &*state
             && connection.metadata.transaction_status() == TransactionStatus::Unknown
@@ -180,6 +193,9 @@ impl Workbench {
     pub async fn close(&self) {
         let mut state = self.state.lock().await;
         match std::mem::replace(&mut *state, State::Disconnected) {
+            State::Sqlite(c) => {
+                let _ = c.close().await;
+            }
             State::Connected(c) => {
                 let _ = c.close(&self.handles, &self.tables).await;
             }
@@ -204,7 +220,7 @@ impl Workbench {
             State::Connected(c) => {
                 profile.is_none_or(|id| c.target.connection_id == id.to_string())
             }
-            State::Pending => profile.is_none(),
+            State::Pending | State::Sqlite(_) => profile.is_none(),
             _ => false,
         }
     }
@@ -238,7 +254,7 @@ impl Workbench {
         let mut state = self.state.lock().await;
         if matches!(
             *state,
-            State::Pending | State::Connected(_) | State::Mysql(_)
+            State::Pending | State::Connected(_) | State::Mysql(_) | State::Sqlite(_)
         ) {
             return Err("Disconnect the active database session first.".into());
         }

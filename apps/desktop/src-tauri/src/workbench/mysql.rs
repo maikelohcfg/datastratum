@@ -41,7 +41,7 @@ impl Workbench {
         let mut state = self.state.lock().await;
         if matches!(
             *state,
-            State::Connected(_) | State::Mysql(_) | State::Pending
+            State::Connected(_) | State::Mysql(_) | State::Sqlite(_) | State::Pending
         ) {
             let _ = client.close().await;
             return Err("Disconnect the active database session first.".into());

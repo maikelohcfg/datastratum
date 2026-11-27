@@ -10,6 +10,18 @@ export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
 export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
+export type SqliteFileIntent = "open" | "create";
+
+export type SqliteFileAccess = "read_only" | "read_write";
+
+export type SqliteFileChoice = { selectionId: string, intent: SqliteFileIntent, name: string, path: string, };
+
+export type SqliteFileReceipt = { sessionId: string, selectionId: string, requestId: string, name: string, path: string, access: SqliteFileAccess, sqliteVersion: string, sizeBytes: string, created: boolean, };
+
+export type SqliteFileError = { kind: SqliteFileErrorKind, message: string, code: number | null, symbol: string | null, };
+
+export type SqliteFileErrorKind = "missing" | "replaced" | "protected" | "invalid" | "permission" | "occupied" | "uncertain" | "unavailable" | "stale" | "busy";
+
 export type Column = { name: string, nativeType: string, };
 
 export type Value = { "kind": "null" } | { "kind": "bool", "value": boolean } | { "kind": "int64", "value": string } | { "kind": "uint64", "value": string } | { "kind": "decimal", "value": string } | { "kind": "float", "value": string } | { "kind": "text", "value": string } | { "kind": "bytes", "value": Array<number> } | { "kind": "temporal", "value": string } | { "kind": "uuid", "value": string } | { "kind": "json", "value": string } | { "kind": "native_text", "value": string } | { "kind": "native_binary", "value": Array<number> };
@@ -174,7 +186,7 @@ export type WorkbenchTarget = { connectionId: string, connectionRevision: number
  */
 environmentLaunched: boolean, keyUsername?: string | null, mysqlIdentity?: MysqlProfileIdentity | null, mysqlUsername?: string | null, sessionId: string, connectionName: string, environment: string, database: string, schema: string, host: string, port: number, engine: string, transaction: string, };
 
-export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile_closed", changed: boolean, } | { "state": "connected", target: WorkbenchTarget, };
+export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile_closed", changed: boolean, } | { "state": "sqlite", receipt: SqliteFileReceipt, } | { "state": "sqlite_closed", receipt: SqliteFileReceipt, error: SqliteFileError, } | { "state": "connected", target: WorkbenchTarget, };
 
 export type ProfileEnvironment = "development" | "staging" | "production";
 

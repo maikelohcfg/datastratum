@@ -63,6 +63,10 @@ use datastratum_core::{
     MysqlTableDirection, MysqlTableDraft, MysqlTableField, MysqlTableObservation,
     MysqlTableOutcome, MysqlTableReceipt, MysqlTableResolution, MysqlTableSnapshot,
 };
+use datastratum_core::{
+    SqliteFileAccess, SqliteFileChoice, SqliteFileError, SqliteFileErrorKind, SqliteFileIntent,
+    SqliteFileReceipt,
+};
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
 
@@ -71,6 +75,12 @@ fn main() -> io::Result<()> {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/contracts/src/index.ts");
     let config = Config::new();
     let types = [
+        SqliteFileIntent::decl(&config),
+        SqliteFileAccess::decl(&config),
+        SqliteFileChoice::decl(&config),
+        SqliteFileReceipt::decl(&config),
+        SqliteFileError::decl(&config),
+        SqliteFileErrorKind::decl(&config),
         Column::decl(&config),
         Value::decl(&config),
         ResultPage::decl(&config),

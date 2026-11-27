@@ -13,6 +13,7 @@ mod mysql_editor;
 mod mysql_table;
 mod profiles;
 mod result;
+mod sqlite_file;
 mod table;
 
 pub use builder::*;
@@ -28,4 +29,5 @@ pub use mysql_editor::*;
 pub use mysql_table::*;
 pub use profiles::*;
 pub use result::*;
+pub use sqlite_file::*;
 pub use table::*;

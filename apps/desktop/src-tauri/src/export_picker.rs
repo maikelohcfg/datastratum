@@ -1,4 +1,4 @@
-use datastratum_core::ExportFormat;
+use datastratum_core::{ExportFormat, SqliteFileIntent};
 use std::path::PathBuf;
 use tokio::sync::oneshot;
 
@@ -9,6 +9,7 @@ const UNAVAILABLE: &str = "The system file dialog could not be opened.";
 enum Purpose {
     Export(String, ExportFormat),
     Certificate,
+    Sqlite(SqliteFileIntent),
 }
 
 pub fn filename(suggestion: Option<&str>, table: &str, format: ExportFormat) -> String {
@@ -44,6 +45,10 @@ pub async fn choose(window: tauri::WebviewWindow, name: String, format: ExportFo
     choose_for(window, Purpose::Export(name, format)).await
 }
 
+pub async fn choose_sqlite(window: tauri::WebviewWindow, intent: SqliteFileIntent) -> Choice {
+    choose_for(window, Purpose::Sqlite(intent)).await
+}
+
 pub async fn choose_ca(window: tauri::WebviewWindow) -> Choice {
     choose_for(window, Purpose::Certificate).await
 }
@@ -62,6 +67,12 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     use std::ffi::{CStr, CString, c_char, c_void};
     use std::os::unix::ffi::OsStrExt;
     unsafe extern "C" {
+        fn ds_sqlite_file(
+            owner: *mut c_void,
+            create: bool,
+            ctx: *mut c_void,
+            callback: unsafe extern "C" fn(*mut c_void, *const c_char),
+        ) -> bool;
         fn ds_export_save(
             owner: *mut c_void,
             name: *const c_char,
@@ -90,6 +101,9 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     };
     let ctx = Box::into_raw(Box::new(reply)).cast();
     let opened = match purpose {
+        Purpose::Sqlite(intent) => unsafe {
+            ds_sqlite_file(owner, intent == SqliteFileIntent::Create, ctx, finish)
+        },
         Purpose::Certificate => unsafe { ds_profile_certificate(owner, ctx, finish) },
         Purpose::Export(name, format) => {
             match (CString::new(name), CString::new(format.extension())) {
@@ -113,6 +127,14 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         return;
     };
     let (title, action, accept) = match &purpose {
+        Purpose::Sqlite(SqliteFileIntent::Open) => {
+            ("Choose SQLite database", FileChooserAction::Open, "Open")
+        }
+        Purpose::Sqlite(SqliteFileIntent::Create) => (
+            "Choose new SQLite database location",
+            FileChooserAction::Save,
+            "Choose location",
+        ),
         Purpose::Certificate => ("Choose CA certificate", FileChooserAction::Open, "Open"),
         Purpose::Export(..) => ("Export table", FileChooserAction::Save, "Save"),
     };
@@ -124,6 +146,9 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         Some("Cancel"),
     );
     dialog.set_local_only(true);
+    if matches!(purpose, Purpose::Sqlite(SqliteFileIntent::Create)) {
+        dialog.set_current_name("database.sqlite3");
+    }
     if let Purpose::Export(name, format) = purpose {
         dialog.set_do_overwrite_confirmation(true);
         dialog.set_current_name(&name);
@@ -152,8 +177,30 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         let _ = reply.send(Err(UNAVAILABLE.into()));
         return;
     };
-    let opening = matches!(purpose, Purpose::Certificate);
+    let opening = matches!(
+        purpose,
+        Purpose::Certificate | Purpose::Sqlite(SqliteFileIntent::Open)
+    );
     let (name, ext, filter, title, flags) = match purpose {
+        Purpose::Sqlite(intent) => (
+            if opening {
+                String::new()
+            } else {
+                "database.sqlite3".into()
+            },
+            "",
+            "All files\0*.*\0\0".into(),
+            if intent == SqliteFileIntent::Open {
+                "Choose SQLite database"
+            } else {
+                "Choose new SQLite database location"
+            },
+            if opening {
+                OFN_FILEMUSTEXIST
+            } else {
+                OFN_NOTESTFILECREATE
+            },
+        ),
         Purpose::Certificate => (
             String::new(),
             "",
@@ -187,7 +234,11 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         lpstrFilter: filter.as_ptr(),
         lpstrTitle: title.as_ptr(),
         nFilterIndex: 1,
-        lpstrDefExt: suffix.as_ptr(),
+        lpstrDefExt: if ext.is_empty() {
+            std::ptr::null()
+        } else {
+            suffix.as_ptr()
+        },
         Flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | flags,
         ..Default::default()
     };

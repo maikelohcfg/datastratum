@@ -1,4 +1,6 @@
 #import <AppKit/AppKit.h>
+#include <errno.h>
+#include <sys/stat.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 bool ds_profile_certificate(void *owner, void *ctx, void (*finish)(void *, const char *)) {
@@ -38,6 +40,49 @@ bool ds_export_save(void *owner, const char *name, const char *extension, void *
     panel.extensionHidden = NO;
     panel.canCreateDirectories = YES;
     [panel beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
+        finish(ctx, response == NSModalResponseOK ? panel.URL.fileSystemRepresentation : NULL);
+    }];
+    return true;
+}
+
+@interface DSUnusedDatabaseName : NSObject <NSOpenSavePanelDelegate>
+@end
+@implementation DSUnusedDatabaseName
+- (BOOL)panel:(id)sender validateURL:(NSURL *)url error:(NSError **)error {
+    struct stat info;
+    if (lstat(url.fileSystemRepresentation, &info) == -1 && errno == ENOENT) return YES;
+    if (error) {
+        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteFileExistsError
+                                 userInfo:@{NSLocalizedDescriptionKey: @"Choose an unused filename for the new database."}];
+    }
+    return NO;
+}
+@end
+
+bool ds_sqlite_file(void *owner, bool create, void *ctx, void (*finish)(void *, const char *)) {
+    NSWindow *parent = (__bridge NSWindow *)owner;
+    if (!parent || parent.attachedSheet) return false;
+    NSSavePanel *panel;
+    DSUnusedDatabaseName *validator = create ? [DSUnusedDatabaseName new] : nil;
+    if (create) {
+        panel = [NSSavePanel savePanel];
+        panel.delegate = validator;
+        panel.title = @"Choose new SQLite database location";
+        panel.nameFieldStringValue = @"database.sqlite3";
+        panel.message = @"Choose an unused filename. You can review the destination before creating the database.";
+        panel.prompt = @"Choose location";
+    } else {
+        NSOpenPanel *open = [NSOpenPanel openPanel];
+        open.canChooseFiles = YES;
+        open.canChooseDirectories = NO;
+        open.allowsMultipleSelection = NO;
+        open.resolvesAliases = YES;
+        panel = open;
+        panel.title = @"Choose SQLite database";
+        panel.prompt = @"Open";
+    }
+    [panel beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
+        (void)validator; // The panel delegate is weak. Keep it until the sheet closes.
         finish(ctx, response == NSModalResponseOK ? panel.URL.fileSystemRepresentation : NULL);
     }];
     return true;

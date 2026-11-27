@@ -1146,6 +1146,7 @@ dependencies = [
  "datastratum-postgres",
  "datastratum-profiles",
  "datastratum-sql-text",
+ "datastratum-sqlite",
  "gtk",
  "rusqlite",
  "serde",
@@ -1299,6 +1300,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",
+]
+
+[[package]]
+name = "datastratum-sqlite"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rusqlite",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

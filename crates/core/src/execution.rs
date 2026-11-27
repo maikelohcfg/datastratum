@@ -69,8 +69,19 @@ pub struct WorkbenchTarget {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum WorkbenchContext {
     Disconnected,
-    ProfileClosed { changed: bool },
-    Connected { target: Box<WorkbenchTarget> },
+    ProfileClosed {
+        changed: bool,
+    },
+    Sqlite {
+        receipt: Box<crate::SqliteFileReceipt>,
+    },
+    SqliteClosed {
+        receipt: Box<crate::SqliteFileReceipt>,
+        error: crate::SqliteFileError,
+    },
+    Connected {
+        target: Box<WorkbenchTarget>,
+    },
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

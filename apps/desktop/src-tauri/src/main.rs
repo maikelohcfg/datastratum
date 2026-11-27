@@ -39,6 +39,8 @@ mod profile_commands;
 mod profile_fixture;
 mod profile_network;
 mod profiles;
+#[cfg(test)]
+mod sqlite_file_ipc_tests;
 mod table_commands;
 mod tunnel;
 mod workbench;
@@ -254,6 +256,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             shell_ready,
             workbench_context,
+            workbench::sqlite_files::sqlite_file_pick,
+            workbench::sqlite_files::sqlite_file_admit,
+            workbench::sqlite_files::sqlite_file_forget,
+            workbench::sqlite_files::sqlite_file_disconnect,
             schema_objects,
             workbench::catalog::mysql_catalog_objects,
             workbench::catalog::mysql_catalog_columns,
