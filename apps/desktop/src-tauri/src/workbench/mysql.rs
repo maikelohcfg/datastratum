@@ -12,7 +12,8 @@ pub(super) struct MysqlSession {
     pub(super) target: WorkbenchTarget,
     pub(super) owner: (Uuid, u32),
     pub(super) profiles: Profiles,
-    audit: ReadActivity,
+    pub(super) audit: ReadActivity,
+    pub(super) catalog: Option<super::catalog::ListedObjects>,
 }
 
 impl MysqlSession {
@@ -90,6 +91,7 @@ impl Workbench {
             owner,
             profiles: profiles.clone(),
             audit,
+            catalog: None,
         };
         if let Err(stale) = profiles.run(move |r| r.check_revision(owner)).await {
             let _ = session.close().await;

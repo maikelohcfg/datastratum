@@ -52,6 +52,10 @@ use datastratum_core::{
     MongoAggregateEnd, MongoAggregateResult, MongoAggregateRow, MongoAggregateRun,
     MongoAggregateSpec, MongoAggregateStatus,
 };
+use datastratum_core::{
+    MysqlCatalogColumn, MysqlCatalogColumns, MysqlCatalogError, MysqlCatalogErrorKind,
+    MysqlCatalogObject, MysqlCatalogObjects, MysqlCatalogSource,
+};
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
 
@@ -112,6 +116,13 @@ fn main() -> io::Result<()> {
         MongoAggregateRun::decl(&config),
         ObjectSummary::decl(&config),
         MetadataPage::decl(&config),
+        MysqlCatalogSource::decl(&config),
+        MysqlCatalogObject::decl(&config),
+        MysqlCatalogColumn::decl(&config),
+        MysqlCatalogObjects::decl(&config),
+        MysqlCatalogColumns::decl(&config),
+        MysqlCatalogErrorKind::decl(&config),
+        MysqlCatalogError::decl(&config),
         WorkbenchTarget::decl(&config),
         WorkbenchContext::decl(&config),
         ProfileEnvironment::decl(&config),

@@ -20,6 +20,7 @@
           "description": "The bundled workbench manages local profiles, native credential entry, authenticated metadata and SQL and Data sessions, reviewed table edits, and bounded results.",
           "windows": ["main"],
           "permissions": ["allow-shell-ready", "allow-workbench-context", "allow-schema-objects",
+            "allow-mysql-catalog-objects", "allow-mysql-catalog-columns",
             "allow-key-scan-start", "allow-key-scan-next", "allow-key-inspect", "allow-key-reopen",
             "allow-key-edit-stage", "allow-key-edit-discard", "allow-key-edit-apply",
             "allow-key-hash-open", "allow-key-hash-resume", "allow-key-hash-start", "allow-key-hash-next", "allow-key-hash-read",

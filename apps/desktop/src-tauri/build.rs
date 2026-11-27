@@ -29,6 +29,8 @@ fn main() {
         "shell_ready",
         "workbench_context",
         "schema_objects",
+        "mysql_catalog_objects",
+        "mysql_catalog_columns",
         "key_scan_start",
         "key_scan_next",
         "key_inspect",

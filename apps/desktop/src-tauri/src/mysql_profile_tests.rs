@@ -23,7 +23,7 @@ use tauri::{
 };
 use tokio::time::{sleep, timeout};
 
-async fn draft(
+pub(super) async fn draft(
     app: &App<MockRuntime>,
     root: &Path,
     engine: ProfileEngine,

@@ -126,6 +126,20 @@ export type ObjectSummary = { name: string, kind: string, };
 
 export type MetadataPage = { context: OperationContext, schema: string, objects: Array<ObjectSummary>, nextAfter: string | null, };
 
+export type MysqlCatalogSource = { connectionId: string, connectionRevision: number, sessionId: string, database: string, };
+
+export type MysqlCatalogObject = { name: string, objectType: string, engine: string | null, };
+
+export type MysqlCatalogColumn = { ordinal: number, name: string, nativeType: string, nullable: boolean, primaryKeyOrdinal: number | null, };
+
+export type MysqlCatalogObjects = { source: MysqlCatalogSource, pageId: string, after: string | null, nextAfter: string | null, objects: Array<MysqlCatalogObject>, };
+
+export type MysqlCatalogColumns = { source: MysqlCatalogSource, pageId: string, object: MysqlCatalogObject, after: number | null, nextAfter: number | null, columns: Array<MysqlCatalogColumn>, };
+
+export type MysqlCatalogErrorKind = "denied" | "read" | "limit" | "gone" | "stale_page" | "revised" | "closed";
+
+export type MysqlCatalogError = { kind: MysqlCatalogErrorKind, message: string, code: number | null, sqlstate: string | null, };
+
 export type WorkbenchTarget = { connectionId: string, connectionRevision: number,
 /**
  * An environment launch creates a new connection identity on each launch.

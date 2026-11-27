@@ -26,6 +26,8 @@ mod mongo_ipc_tests;
 #[cfg(test)]
 mod mongo_profile_race_tests;
 #[cfg(test)]
+mod mysql_catalog_ipc_tests;
+#[cfg(test)]
 mod mysql_profile_tests;
 mod native_entry;
 mod profile_commands;
@@ -249,6 +251,8 @@ fn main() {
             shell_ready,
             workbench_context,
             schema_objects,
+            workbench::catalog::mysql_catalog_objects,
+            workbench::catalog::mysql_catalog_columns,
             key_browser::key_scan_start,
             key_browser::key_scan_next,
             key_browser::key_inspect,

@@ -1,5 +1,10 @@
 //! Direct verified-TLS connections for the two supported MySQL-protocol families.
 //! The authenticated connection owns its verified database and identity observation.
+mod catalog;
+pub use catalog::{
+    CatalogColumn, CatalogError, CatalogFailure, CatalogObject, ColumnPage, ObjectPage,
+};
+
 use mysql_async::{Conn, DriverError, IoError, OptsBuilder, SslOpts, Value, prelude::Queryable};
 use std::{fmt, time::Duration};
 use tokio::time::timeout;
@@ -214,6 +219,7 @@ async fn observe(conn: &mut Conn) -> Result<Report, Error> {
 pub struct MysqlConnection {
     conn: Conn,
     report: Report,
+    usable: bool,
 }
 
 impl MysqlConnection {
@@ -259,7 +265,7 @@ impl MysqlConnection {
             .ssl_opts(ssl)
             .max_allowed_packet(Some(16 * 1024))
             .wait_timeout(Some(28_800))
-            .stmt_cache_size(0);
+            .stmt_cache_size(2);
         let mut conn = timeout(IO_TIMEOUT, Conn::new(opts))
             .await
             .map_err(|_| Error::new(Failure::Connection))?
@@ -270,7 +276,11 @@ impl MysqlConnection {
             .and_then(|observed| observed)
             .and_then(|report| validate(family, database, report));
         match checked {
-            Ok(report) => Ok(Self { conn, report }),
+            Ok(report) => Ok(Self {
+                conn,
+                report,
+                usable: true,
+            }),
             Err(error) => {
                 let _ = timeout(IO_TIMEOUT, conn.disconnect()).await;
                 Err(error)
@@ -281,6 +291,9 @@ impl MysqlConnection {
         &self.report
     }
     pub async fn ping(&mut self) -> Result<(), Error> {
+        if !self.usable {
+            return Err(Error::new(Failure::Connection));
+        }
         timeout(IO_TIMEOUT, self.conn.ping())
             .await
             .map_err(|_| Error::new(Failure::Connection))?
