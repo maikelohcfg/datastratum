@@ -1,8 +1,13 @@
 //! Direct verified-TLS connections for the two supported MySQL-protocol families.
 //! The authenticated connection owns its verified database and identity observation.
 mod catalog;
+mod editor;
 pub use catalog::{
     CatalogColumn, CatalogError, CatalogFailure, CatalogObject, ColumnPage, ObjectPage,
+};
+pub use editor::{
+    EditorCancel, EditorError, EditorFailure, MysqlEditor, NativeSet, SessionState,
+    StatementOutcome,
 };
 
 use mysql_async::{Conn, DriverError, IoError, OptsBuilder, SslOpts, Value, prelude::Queryable};
@@ -232,6 +237,52 @@ impl MysqlConnection {
         password: &[u8],
         ca_pem: Option<&[u8]>,
     ) -> Result<Self, Error> {
+        Self::admit(
+            family,
+            host,
+            port,
+            database,
+            username,
+            password,
+            ca_pem,
+            16 * 1024,
+        )
+        .await
+    }
+
+    pub async fn connect_for_editor(
+        family: Family,
+        host: &str,
+        port: u16,
+        database: &str,
+        username: &str,
+        password: &[u8],
+        ca_pem: Option<&[u8]>,
+    ) -> Result<Self, Error> {
+        Self::admit(
+            family,
+            host,
+            port,
+            database,
+            username,
+            password,
+            ca_pem,
+            8 * 1024 * 1024,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn admit(
+        family: Family,
+        host: &str,
+        port: u16,
+        database: &str,
+        username: &str,
+        password: &[u8],
+        ca_pem: Option<&[u8]>,
+        packet_limit: usize,
+    ) -> Result<Self, Error> {
         // The native prompt accepts text. Keep the credential out of URLs and error messages.
         if host.is_empty()
             || host.len() > 253
@@ -263,7 +314,7 @@ impl MysqlConnection {
             .user(Some(username))
             .pass(Some(pass))
             .ssl_opts(ssl)
-            .max_allowed_packet(Some(16 * 1024))
+            .max_allowed_packet(Some(packet_limit))
             .wait_timeout(Some(28_800))
             .stmt_cache_size(2);
         let mut conn = timeout(IO_TIMEOUT, Conn::new(opts))

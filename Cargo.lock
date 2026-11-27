@@ -1232,8 +1232,12 @@ dependencies = [
 name = "datastratum-mysql"
 version = "0.1.0"
 dependencies = [
+ "datastratum-core",
  "mysql_async",
+ "mysql_common",
+ "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -1,0 +1,590 @@
+//! Editor commands execute once on a private, non-reconnecting verified session.
+mod values;
+use super::{Error, Failure, IO_TIMEOUT, MysqlConnection, Report, observe, validate};
+use datastratum_core::{Column, Row as TypedRow};
+use mysql_async::{Conn, Opts, Row, Value, consts::StatusFlags, prelude::Queryable};
+use std::{fmt, sync::Arc, time::Duration};
+use tokio::{
+    sync::Mutex,
+    time::{sleep, timeout},
+};
+use uuid::Uuid;
+
+pub const MAX_STATEMENT_BYTES: usize = 1024 * 1024;
+const MAX_ROWS: usize = 1000;
+const MAX_RETAINED_BYTES: usize = 1024 * 1024;
+const MAX_CELL_BYTES: usize = 64 * 1024;
+const MAX_COLUMNS: usize = 256;
+const MAX_SETS: usize = 16;
+const RUN_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionState {
+    pub database: String,
+    pub sql_mode: String,
+    pub autocommit: bool,
+    pub in_transaction: bool,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EditorFailure {
+    Rejected,
+    Database,
+    Interrupted,
+    Unknown,
+    StateUnavailable,
+    Control,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EditorError {
+    pub kind: EditorFailure,
+    pub code: Option<u16>,
+    pub sqlstate: Option<String>,
+}
+impl EditorError {
+    fn new(kind: EditorFailure) -> Self {
+        Self {
+            kind,
+            code: None,
+            sqlstate: None,
+        }
+    }
+    fn driver(error: mysql_async::Error, fallback: EditorFailure) -> Self {
+        let native = Error::from_driver(error, Failure::Unavailable);
+        let kind = match native.code {
+            Some(1927 | 2006 | 2013 | 4031) if fallback == EditorFailure::Unknown => {
+                EditorFailure::Unknown
+            }
+            Some(1317) if fallback != EditorFailure::Control => EditorFailure::Interrupted,
+            Some(_) if matches!(fallback, EditorFailure::Rejected | EditorFailure::Unknown) => {
+                EditorFailure::Database
+            }
+            _ => fallback,
+        };
+        Self {
+            kind,
+            code: native.code,
+            sqlstate: native.sqlstate,
+        }
+    }
+}
+impl fmt::Display for EditorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.kind {
+            EditorFailure::Rejected => "The statement was not dispatched.",
+            EditorFailure::Database => "The server rejected the statement.",
+            EditorFailure::Interrupted if self.code.is_none() => {
+                "The cancellation stopped the statement before dispatch."
+            }
+            EditorFailure::Interrupted => "The server interrupted the statement.",
+            EditorFailure::Unknown => {
+                "The terminal reply was lost. The statement outcome is unknown."
+            }
+            EditorFailure::StateUnavailable => {
+                "The editor could not confirm its database, SQL mode, or session state."
+            }
+            EditorFailure::Control => {
+                "The cancellation request could not be confirmed on the owning session."
+            }
+        })
+    }
+}
+impl std::error::Error for EditorError {}
+
+#[derive(Clone, Debug, Default)]
+pub struct NativeSet {
+    pub columns: Vec<Column>,
+    pub rows: Vec<TypedRow>,
+    pub limited: bool,
+}
+#[derive(Clone, Debug, Default)]
+pub struct StatementOutcome {
+    pub sets: Vec<NativeSet>,
+    pub affected_rows: Option<u64>,
+    pub limited: bool,
+    pub state: Option<SessionState>,
+    pub error: Option<EditorError>,
+}
+
+async fn session_state(conn: &mut Conn, database: &str) -> Result<SessionState, EditorError> {
+    const READ: &str = "SELECT DATABASE(), @@session.sql_mode, @@session.autocommit, @@session.character_set_client, @@session.character_set_connection, @@session.character_set_results";
+    let invalid = || EditorError::new(EditorFailure::StateUnavailable);
+    let rows: Vec<Row> = conn
+        .query(READ)
+        .await
+        .map_err(|e| EditorError::driver(e, EditorFailure::StateUnavailable))?;
+    let [row] = rows.as_slice() else {
+        return Err(invalid());
+    };
+    let string = |idx| match row.as_ref(idx) {
+        Some(Value::Bytes(v)) if v.len() <= 4096 => std::str::from_utf8(v).ok(),
+        _ => None,
+    };
+    let mode = string(1).ok_or_else(invalid)?;
+    if string(0) != Some(database)
+        || !(3..6).all(|i| string(i) == Some("utf8mb4"))
+        || !mode
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'_' | b','))
+    {
+        return Err(invalid());
+    }
+    let flags = conn.last_ok_packet().ok_or_else(invalid)?.status_flags();
+    let autocommit = flags.contains(StatusFlags::SERVER_STATUS_AUTOCOMMIT);
+    if string(2) != Some(if autocommit { "1" } else { "0" }) {
+        return Err(invalid());
+    }
+    Ok(SessionState {
+        database: database.to_owned(),
+        sql_mode: mode.to_owned(),
+        autocommit,
+        in_transaction: flags.contains(StatusFlags::SERVER_STATUS_IN_TRANS),
+    })
+}
+
+struct Active {
+    operation: Uuid,
+    marker: String,
+    dispatched: bool,
+    veto: bool,
+    kill_sent: bool,
+    kill_unconfirmed: bool,
+}
+
+#[derive(Clone)]
+pub struct EditorCancel {
+    opts: Opts,
+    report: Report,
+    thread: u32,
+    slot: Arc<std::sync::Mutex<Option<Active>>>,
+    control_gate: Arc<Mutex<()>>,
+}
+
+impl EditorCancel {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Active>> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn arm(&self, operation: Uuid) -> Result<(), EditorError> {
+        let mut slot = self.slot();
+        if slot.is_some() {
+            return Err(EditorError::new(EditorFailure::Rejected));
+        }
+        *slot = Some(Active {
+            operation,
+            marker: format!("/*ds_editor_{}*/ ", Uuid::new_v4().simple()),
+            dispatched: false,
+            veto: false,
+            kill_sent: false,
+            kill_unconfirmed: false,
+        });
+        Ok(())
+    }
+
+    fn dispatch(&self, operation: Uuid) -> Result<(), EditorError> {
+        let mut slot = self.slot();
+        let active = slot
+            .as_mut()
+            .filter(|a| a.operation == operation && !a.dispatched)
+            .ok_or_else(|| EditorError::new(EditorFailure::Rejected))?;
+        if active.veto {
+            return Err(EditorError::new(EditorFailure::Interrupted));
+        }
+        active.dispatched = true;
+        Ok(())
+    }
+
+    pub async fn request(&self, operation: Uuid) -> Result<bool, EditorError> {
+        let expected = {
+            let mut slot = self.slot();
+            let Some(a) = slot.as_mut().filter(|a| a.operation == operation) else {
+                return Ok(false);
+            };
+            if a.kill_sent {
+                return Ok(true);
+            }
+            if !a.dispatched {
+                a.veto = true;
+                return Ok(false);
+            }
+            a.marker.clone()
+        };
+        let deadline = tokio::time::Instant::now() + IO_TIMEOUT;
+        let unavailable = || EditorError::new(EditorFailure::Control);
+        let mut control = tokio::time::timeout_at(deadline, Conn::new(self.opts.clone()))
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|e| EditorError::driver(e, EditorFailure::Control))?;
+        let result = tokio::time::timeout_at(
+            deadline,
+            self.verify_and_cancel(&mut control, operation, &expected),
+        )
+        .await
+        .unwrap_or_else(|_| Err(unavailable()));
+        let _ = timeout(IO_TIMEOUT, control.disconnect()).await;
+        result
+    }
+
+    async fn verify_and_cancel(
+        &self,
+        control: &mut Conn,
+        operation: Uuid,
+        expected: &str,
+    ) -> Result<bool, EditorError> {
+        let reject = || EditorError::new(EditorFailure::Control);
+        let observed = observe(control).await.map_err(|_| reject())?;
+        let identity = validate(
+            self.report.family.ok_or_else(reject)?,
+            self.report.database.as_deref().ok_or_else(reject)?,
+            observed,
+        )
+        .map_err(|_| reject())?;
+        if identity != self.report || control.id() == self.thread {
+            return Err(reject());
+        }
+        loop {
+            // The execution cannot hand the socket to its state probe or to the
+            // next statement during this compare/send interval.
+            let guard = self.control_gate.lock().await;
+            {
+                let slot = self.slot();
+                let Some(active) = slot
+                    .as_ref()
+                    .filter(|a| a.operation == operation && a.marker == expected)
+                else {
+                    return Ok(false);
+                };
+                if active.kill_unconfirmed {
+                    return Err(reject());
+                }
+                if active.kill_sent {
+                    return Ok(true);
+                }
+            }
+            let found:Option<u32>=control.exec_first(
+                "SELECT ID FROM information_schema.PROCESSLIST WHERE ID=? AND LEFT(CAST(INFO AS BINARY),?)=CAST(? AS BINARY)",
+                (self.thread,expected.len() as u32,expected.as_bytes()),
+            ).await.map_err(|e|EditorError::driver(e,EditorFailure::Control))?;
+            if found == Some(self.thread) {
+                // The server-reported thread ID and private per-execution marker
+                // must both match on this physical backend, including behind a router.
+                if let Some(active) = self.slot().as_mut() {
+                    active.kill_unconfirmed = true;
+                }
+                let killed = control
+                    .query_drop(format!("KILL QUERY {}", self.thread))
+                    .await;
+                if let Some(active) = self.slot().as_mut() {
+                    active.kill_unconfirmed = killed.as_ref().is_err_and(|e| e.is_fatal());
+                    active.kill_sent = killed.is_ok();
+                }
+                killed.map_err(|e| EditorError::driver(e, EditorFailure::Control))?;
+                return Ok(true);
+            }
+            drop(guard);
+            sleep(Duration::from_millis(25)).await;
+        }
+    }
+}
+
+pub struct MysqlEditor {
+    client: MysqlConnection,
+    state: SessionState,
+    cancel: EditorCancel,
+}
+impl MysqlConnection {
+    pub async fn into_editor(mut self) -> Result<MysqlEditor, EditorError> {
+        let database = self
+            .report
+            .database
+            .as_deref()
+            .ok_or_else(|| EditorError::new(EditorFailure::StateUnavailable))?;
+        let state = timeout(IO_TIMEOUT, session_state(&mut self.conn, database))
+            .await
+            .map_err(|_| EditorError::new(EditorFailure::StateUnavailable))
+            .and_then(|r| r);
+        let state = match state {
+            Ok(s) if self.usable => s,
+            r => {
+                let _ = self.close().await;
+                return Err(r
+                    .err()
+                    .unwrap_or_else(|| EditorError::new(EditorFailure::StateUnavailable)));
+            }
+        };
+        let cancel = EditorCancel {
+            opts: self.conn.opts().clone(),
+            report: self.report.clone(),
+            thread: self.conn.id(),
+            slot: Default::default(),
+            control_gate: Default::default(),
+        };
+        Ok(MysqlEditor {
+            client: self,
+            state,
+            cancel,
+        })
+    }
+}
+
+struct Retention {
+    rows: usize,
+    bytes: usize,
+}
+impl Retention {
+    fn retain(&mut self, set: &mut NativeSet, row: Row, fields: &[mysql_async::Column]) {
+        if set.limited {
+            return;
+        }
+        if self.rows >= MAX_ROWS
+            || (0..row.len())
+                .any(|i| matches!(row.as_ref(i),Some(Value::Bytes(b)) if b.len()>MAX_CELL_BYTES))
+        {
+            set.limited = true;
+            return;
+        }
+        let typed: TypedRow = row
+            .unwrap()
+            .into_iter()
+            .zip(fields)
+            .map(|(v, c)| values::cell(v, c))
+            .collect();
+        let bytes = serde_json::to_vec(&typed)
+            .expect("native values serialize")
+            .len()
+            + 1;
+        if self.bytes.saturating_add(bytes) > MAX_RETAINED_BYTES {
+            set.limited = true;
+            return;
+        }
+        self.rows += 1;
+        self.bytes += bytes;
+        set.rows.push(typed);
+    }
+}
+
+async fn execute_prepared(
+    conn: &mut Conn,
+    stmt: &mysql_async::Statement,
+    out: &mut StatementOutcome,
+) -> Result<(), mysql_async::Error> {
+    let mut result = conn.exec_iter(stmt, ()).await?;
+    let mut budget = Retention { rows: 0, bytes: 0 };
+    loop {
+        let fields = result.columns().unwrap_or_default();
+        if fields.is_empty() {
+            out.affected_rows = Some(result.affected_rows());
+            result.next().await?;
+        } else {
+            let mut set = NativeSet::default();
+            let keep = out.sets.len() < MAX_SETS;
+            if fields.len() > MAX_COLUMNS || !keep {
+                set.limited = true;
+            } else {
+                let columns: Vec<_> = fields.iter().map(values::descriptor).collect();
+                let size = serde_json::to_vec(&columns)
+                    .expect("native column metadata serializes")
+                    .len();
+                if budget.bytes.saturating_add(size) > MAX_RETAINED_BYTES {
+                    set.limited = true;
+                } else {
+                    budget.bytes += size;
+                    set.columns = columns;
+                }
+            }
+            let end = loop {
+                match result.next().await {
+                    Ok(Some(row)) => budget.retain(&mut set, row, &fields),
+                    other => break other,
+                }
+            };
+            out.limited |= set.limited;
+            if keep {
+                out.sets.push(set);
+            }
+            end?;
+        }
+        if result.columns().is_none() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+// MySQL does not prepare every transactional control. Only these compiled
+// singleton commands take the text protocol; arbitrary source always goes
+// through the server's single-statement prepare parser.
+fn transaction_literal(source: &str) -> Option<&'static str> {
+    let trimmed = source.trim_ascii();
+    let command = trimmed.strip_suffix(';').unwrap_or(trimmed).trim_ascii();
+    ["START TRANSACTION", "BEGIN", "COMMIT", "ROLLBACK"]
+        .into_iter()
+        .find(|k| command.eq_ignore_ascii_case(k))
+}
+
+impl MysqlEditor {
+    pub fn state(&self) -> &SessionState {
+        &self.state
+    }
+    pub fn cancel_handle(&self) -> EditorCancel {
+        self.cancel.clone()
+    }
+    pub async fn execute(&mut self, operation: Uuid, sql: &str) -> StatementOutcome {
+        let mut out = StatementOutcome::default();
+        // mysql_async normally rewrites named parameters. Some session modes
+        // have different quote rules. Refuse a rewritten statement even if the
+        // server would interpret the replacement as ordinary literal text.
+        let unchanged = sql.len() <= MAX_STATEMENT_BYTES
+            && (!sql.contains(':')
+                || mysql_common::named_params::ParsedNamedParams::parse(sql.as_bytes())
+                    .is_ok_and(|parsed| parsed.query() == sql.as_bytes()));
+        if !self.client.usable || !unchanged || sql.is_empty() || sql.as_bytes().contains(&0) {
+            let mut slot = self.cancel.slot();
+            if slot.as_ref().is_some_and(|a| a.operation == operation) {
+                *slot = None;
+            }
+            out.error = Some(EditorError::new(EditorFailure::Rejected));
+            if self.client.usable {
+                out.state = Some(self.state.clone());
+            }
+            return out;
+        }
+        self.client.usable = false;
+        let marker = {
+            let mut slot = self.cancel.slot();
+            let Some(active) = slot
+                .as_ref()
+                .filter(|a| a.operation == operation && !a.dispatched)
+            else {
+                self.client.usable = true;
+                out.state = Some(self.state.clone());
+                out.error = Some(EditorError::new(EditorFailure::Rejected));
+                return out;
+            };
+            if active.veto {
+                *slot = None;
+                self.client.usable = true;
+                out.state = Some(self.state.clone());
+                out.error = Some(EditorError::new(EditorFailure::Interrupted));
+                return out;
+            }
+            active.marker.clone()
+        };
+        let mut dispatched = false;
+        let mut broken = false;
+        let result = timeout(RUN_TIMEOUT, async {
+            if let Some(command) = transaction_literal(sql) {
+                self.cancel.dispatch(operation)?;
+                dispatched = true;
+                self.client
+                    .conn
+                    .query_drop(format!("{marker}{command}"))
+                    .await
+                    .map_err(|e| EditorError::driver(e, EditorFailure::Unknown))?;
+                out.affected_rows = Some(self.client.conn.affected_rows());
+                return Ok(());
+            }
+            // Server-side prepare guarantees that a single dispatch cannot hide a
+            // second top-level statement. The native driver sends no user bindings.
+            let stmt = self
+                .client
+                .conn
+                .prep(format!("{marker}{sql}"))
+                .await
+                .map_err(|e| {
+                    broken = e.is_fatal();
+                    EditorError::driver(e, EditorFailure::Rejected)
+                })?;
+            if stmt.num_params() != 0 {
+                return Err(EditorError::new(EditorFailure::Rejected));
+            }
+            self.cancel.dispatch(operation)?;
+            dispatched = true;
+            execute_prepared(&mut self.client.conn, &stmt, &mut out)
+                .await
+                .map_err(|e| EditorError::driver(e, EditorFailure::Unknown))
+        })
+        .await
+        .unwrap_or_else(|_| {
+            broken = true;
+            Err(EditorError::new(if dispatched {
+                EditorFailure::Unknown
+            } else {
+                EditorFailure::Rejected
+            }))
+        });
+        let kill_unconfirmed = {
+            let _guard = self.cancel.control_gate.lock().await;
+            self.cancel
+                .slot()
+                .take()
+                .is_some_and(|a| a.kill_unconfirmed)
+        };
+        out.error = result.err();
+        if kill_unconfirmed {
+            // A delayed KILL could otherwise land on the next statement. Preserve
+            // any original terminal result, and retire this exact socket.
+            if out.error.is_none() {
+                out.error = Some(EditorError::new(EditorFailure::StateUnavailable));
+            }
+            return out;
+        }
+        if broken
+            || out
+                .error
+                .as_ref()
+                .is_some_and(|e| e.kind == EditorFailure::Unknown)
+        {
+            return out;
+        }
+        let state = timeout(
+            IO_TIMEOUT,
+            session_state(&mut self.client.conn, &self.state.database),
+        )
+        .await;
+        match state {
+            Ok(Ok(state)) => {
+                self.client.usable = true;
+                self.state = state.clone();
+                out.state = Some(state);
+            }
+            other => {
+                if out.error.is_none() {
+                    out.error = Some(
+                        other
+                            .ok()
+                            .and_then(Result::err)
+                            .unwrap_or_else(|| EditorError::new(EditorFailure::StateUnavailable)),
+                    );
+                }
+            }
+        }
+        out
+    }
+    pub async fn close(self) -> Result<(), Error> {
+        {
+            let _guard = self.cancel.control_gate.lock().await;
+            *self.cancel.slot() = None;
+        }
+        self.client.close().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::transaction_literal;
+
+    #[test]
+    fn text_controls_only_accept_the_complete_ascii_sql_command() {
+        assert_eq!(transaction_literal(" \t cOmMiT ;\n"), Some("COMMIT"));
+        for source in [
+            "\u{00a0}COMMIT",
+            "ROLLBACK\u{3000}",
+            "COMMIT AND CHAIN",
+            "COMMIT; SELECT 2",
+            "COMMIT;;",
+            "'COMMIT'",
+        ] {
+            assert_eq!(transaction_literal(source), None);
+        }
+    }
+}
