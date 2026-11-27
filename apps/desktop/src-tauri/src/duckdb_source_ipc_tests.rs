@@ -8,7 +8,7 @@ use std::{
 use tauri::{Manager, WebviewWindowBuilder};
 use uuid::Uuid;
 
-fn capture(desktop: &Desktop, path: &Path, kind: Kind) -> String {
+pub(super) fn capture(desktop: &Desktop, path: &Path, kind: Kind) -> String {
     let host = desktop.app.state::<Workbench>();
     tauri::async_runtime::block_on(async {
         let stamp = host.duck_picker_generation().await;
@@ -328,22 +328,25 @@ fn switching_engines_revokes_pending_duckdb_picker_grants() {
     );
 }
 
-/// The helper runs in a separate OS process, so reading a test assertion cannot
-/// release the writer's process-owned POSIX file locks.
-fn native_writer(path: &Path) -> (std::process::Child, bool) {
-    use std::{
-        io::{BufRead, BufReader},
-        process::{Command, Stdio},
-    };
+pub(super) fn packaged_library() -> PathBuf {
     let runtime = match std::env::consts::OS {
         "windows" => "windows/duckdb.dll",
         "macos" => "macos/libduckdb.dylib",
         "linux" => "linux/libduckdb.so",
         _ => unreachable!(),
     };
-    let library = Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target/duckdb-runtime")
-        .join(runtime);
+        .join(runtime)
+}
+
+/// The helper runs in a separate OS process, so reading a test assertion cannot
+/// release the writer's process-owned POSIX file locks.
+pub(super) fn native_writer(path: &Path) -> (std::process::Child, bool) {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
     let mut writer = Command::new(if cfg!(windows) { "python" } else { "python3" })
         .arg("-c")
         .arg(
@@ -361,7 +364,7 @@ else:
     print("denied", flush=True)
 "#,
         )
-        .arg(library)
+        .arg(packaged_library())
         .arg(path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -375,7 +378,7 @@ else:
     (writer, outcome.trim() == "opened")
 }
 
-fn release_writer(mut child: std::process::Child) {
+pub(super) fn release_writer(mut child: std::process::Child) {
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
 }

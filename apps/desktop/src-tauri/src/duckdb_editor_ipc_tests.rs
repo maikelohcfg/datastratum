@@ -1,0 +1,422 @@
+use crate::{
+    duckdb_source_ipc_tests::{capture, native_writer, packaged_library, release_writer},
+    editor_commands::test_invoke as invoke,
+    sqlite_file_ipc_tests::Desktop,
+};
+use datastratum_core::DuckdbSourceKind as Kind;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+use tauri::WebviewWindowBuilder;
+use uuid::Uuid;
+
+fn uid() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// Make disposable sources using the same runtime as the desktop, in a separate process.
+fn fixtures(root: &Path, large: bool) -> (PathBuf, PathBuf) {
+    let database = root.join("analytical.duckdb");
+    let parquet = root.join("sample.parquet");
+    let output=Command::new(if cfg!(windows){"python"}else{"python3"}).arg("-c").arg(r#"
+import ctypes as c, os, sys
+lib = c.CDLL(sys.argv[1])
+p = c.c_void_p
+db, conn = p(), p()
+lib.duckdb_open.argtypes = [c.c_char_p,c.POINTER(p)]
+lib.duckdb_connect.argtypes = [p,c.POINTER(p)]
+lib.duckdb_query.argtypes = [p,c.c_char_p,p]
+lib.duckdb_disconnect.argtypes = [c.POINTER(p)]
+lib.duckdb_close.argtypes = [c.POINTER(p)]
+assert lib.duckdb_open(os.fsencode(sys.argv[2]),c.byref(db))==0
+assert lib.duckdb_connect(db,c.byref(conn))==0
+def run(text):
+    assert lib.duckdb_query(conn,text.encode(),None)==0,text
+run("CREATE TABLE samples (id BIGINT, amount DECIMAL(30,8), note VARCHAR)")
+run("INSERT INTO samples VALUES (9007199254740993,123456789012345.12345678,NULL),(-9007199254740993,-0.00000001,'')")
+run("CREATE TABLE other_table AS SELECT n AS id FROM range(420) t(n)")
+run("COPY samples TO '" + sys.argv[3].replace("'","''") + "' (FORMAT PARQUET)")
+if sys.argv[4]=="large":
+    run("CREATE TABLE many AS SELECT n AS id, (n * 48271) % 2147483647 AS sort_key FROM range(4000000) t(n)")
+lib.duckdb_disconnect(c.byref(conn))
+lib.duckdb_close(c.byref(db))
+"#).arg(packaged_library()).arg(&database).arg(&parquet).arg(if large{"large"}else{"small"}).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (database, parquet)
+}
+
+struct Workspace<'a> {
+    desktop: &'a Desktop,
+    session: Value,
+    tables: Value,
+}
+impl<'a> Workspace<'a> {
+    fn open(desktop: &'a Desktop, path: &Path, kind: Kind) -> Self {
+        let grant = capture(desktop, path, kind);
+        let receipt = invoke(
+            &desktop.main,
+            "duckdb_source_open",
+            json!({"selectionId":grant,"requestId":uid()}),
+        )
+        .unwrap()["receipt"]
+            .clone();
+        Self {
+            desktop,
+            session: receipt["sessionId"].clone(),
+            tables: receipt["tables"].clone(),
+        }
+    }
+    fn table(&self, name: &str) -> Value {
+        self.tables
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["tableId"]
+            .clone()
+    }
+    fn open_args(&self, table: &Value) -> Value {
+        json!({"sessionId":self.session,"requestId":uid(),"tableId":table})
+    }
+    fn tab(&self, table: &Value) -> Value {
+        let args = self.open_args(table);
+        let snap = invoke(&self.desktop.main, "duckdb_editor_open", args.clone()).unwrap();
+        assert!(snap["batch"].is_null());
+        assert!(
+            snap["starterSql"]
+                .as_str()
+                .unwrap()
+                .to_ascii_uppercase()
+                .contains("SELECT")
+        );
+        assert_eq!(
+            invoke(&self.desktop.main, "duckdb_editor_open", args).unwrap(),
+            snap
+        );
+        snap["editorId"].clone()
+    }
+    fn call(&self, command: &str, tab: &Value, mut args: Value) -> Result<Value, Value> {
+        args["sessionId"] = self.session.clone();
+        args["editorId"] = tab.clone();
+        invoke(
+            &self.desktop.main,
+            &format!("duckdb_editor_{command}"),
+            args,
+        )
+    }
+    fn status(&self, tab: &Value) -> Value {
+        self.call("status", tab, json!({})).unwrap()
+    }
+    fn run_args(&self, tab: &Value, sql: &str) -> Value {
+        json!({"sql":sql,"start":0,"end":0,"scope":"all","requestId":uid(),"previousRunId":self.status(tab)["batch"]["id"]})
+    }
+    fn observe(&self, tab: &Value, f: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let snap = self.status(tab);
+            if f(&snap) {
+                return snap;
+            }
+            assert!(Instant::now() < deadline, "Timed out: {snap}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    fn end(&self, tab: &Value) -> Value {
+        self.observe(tab, |s| s["batch"]["active"] == false)
+    }
+    fn run(&self, tab: &Value, sql: &str) -> Value {
+        self.call("run", tab, self.run_args(tab, sql)).unwrap();
+        self.end(tab)
+    }
+    fn page(
+        &self,
+        tab: &Value,
+        snap: &Value,
+        statement: usize,
+        page: usize,
+    ) -> Result<Value, Value> {
+        self.call(
+            "page",
+            tab,
+            json!({"runId":snap["batch"]["id"],"statement":statement,"page":page}),
+        )
+    }
+    fn disconnect(&self) {
+        invoke(
+            &self.desktop.main,
+            "workbench_disconnect",
+            json!({"sessionId":self.session}),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn native_scopes_exact_cells_and_per_tab_receipts_in_both_source_modes() {
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let (db, pq) = fixtures(data.path(), false);
+    for (kind, path, relation) in [
+        (Kind::Database, &db, "main.samples"),
+        (Kind::Parquet, &pq, "selected_file"),
+    ] {
+        let before = fs::read(path).unwrap();
+        let w = Workspace::open(&desktop, path, kind);
+        let table = if kind == Kind::Database {
+            w.table("samples")
+        } else {
+            Value::Null
+        };
+        let tab = w.tab(&table);
+        let other = w.tab(&table);
+        let foreign = WebviewWindowBuilder::new(&desktop.app, uid(), Default::default())
+            .build()
+            .unwrap();
+        assert!(
+            invoke(
+                &foreign,
+                "duckdb_editor_status",
+                json!({"sessionId":w.session,"editorId":tab})
+            )
+            .is_err()
+        );
+        let sql =
+            format!("SELECT '😀;';\nSELECT id, amount, note FROM {relation} ORDER BY id DESC;");
+        let start = sql[..sql.find("SELECT id").unwrap()].encode_utf16().count();
+        let length = sql.encode_utf16().count();
+        let preview = w
+            .call(
+                "preview",
+                &tab,
+                json!({"sql":sql,"start":start,"end":start,"scope":"statement"}),
+            )
+            .unwrap();
+        assert_eq!(preview[0]["startLine"], 2);
+        assert_eq!(preview.as_array().unwrap().len(), 1);
+        assert!(
+            w.call(
+                "preview",
+                &tab,
+                json!({"sql":sql,"start":start+3,"end":length,"scope":"selection"})
+            )
+            .is_err()
+        );
+        let original = format!("select id,amount from {relation} order by id");
+        // Toolbar capability checks and user formatting can arrive together on an unsent tab.
+        let ready = std::sync::Barrier::new(3);
+        std::thread::scope(|threads| {
+            let mut pending = Vec::new();
+            for (command, scope) in [
+                ("duckdb_editor_preview", "all"),
+                ("duckdb_editor_preview", "statement"),
+                ("duckdb_editor_format", "all"),
+            ] {
+                let window = w.desktop.main.clone();
+                let request = json!({"sessionId":w.session,"editorId":tab,"sql":original,"scope":scope,"start":0,"end":0});
+                let ready = &ready;
+                pending.push(threads.spawn(move || {
+                    ready.wait();
+                    invoke(&window, command, request)
+                }));
+            }
+            for reply in pending {
+                reply.join().unwrap().unwrap();
+            }
+        });
+        let formatted = w
+            .call("format", &tab, json!({"sql":original,"start":0,"end":0}))
+            .unwrap();
+        assert!(formatted.as_str().unwrap().contains("SELECT"));
+        let mut args = w.run_args(&tab, &sql);
+        args["start"] = json!(start);
+        args["end"] = json!(length);
+        args["scope"] = json!("selection");
+        let request = w.call("run", &tab, args.clone()).unwrap();
+        assert_eq!(request["batch"]["id"], args["requestId"]);
+        let complete = w.end(&tab);
+        assert_eq!(complete["batch"]["statements"][0]["state"], "completed");
+        assert!(w.status(&other)["batch"].is_null());
+        assert_eq!(w.call("run", &tab, args.clone()).unwrap(), complete);
+        args["sql"] = json!("SELECT 2");
+        assert_eq!(w.call("run", &tab, args).unwrap_err()["kind"], "rejected");
+        let page = w.page(&tab, &complete, 0, 0).unwrap();
+        let rows = &page["page"]["rows"];
+        assert_eq!(
+            rows[0],
+            json!([{"kind":"int64","value":"9007199254740993"},{"kind":"decimal","value":"123456789012345.12345678"},{"kind":"null"}])
+        );
+        assert_eq!(
+            rows[1],
+            json!([{"kind":"int64","value":"-9007199254740993"},{"kind":"decimal","value":"-0.00000001"},{"kind":"text","value":""}])
+        );
+        assert_eq!(page["columns"][1]["nativeType"], "DECIMAL(30,8)");
+        assert!(w.page(&other, &complete, 0, 0).is_err());
+        let refusal = w.run(
+            &tab,
+            &format!("SELECT id FROM {relation}; SELECT * FROM main.other_table; SELECT 7;"),
+        );
+        let entries = &refusal["batch"]["statements"];
+        assert_eq!(entries[0]["state"], "completed");
+        assert_eq!(entries[1]["state"], "refused");
+        assert_eq!(entries[2]["state"], "not_sent");
+        let error = w.run(&tab, &format!("SELECT absent FROM {relation}; SELECT 1;"));
+        assert_eq!(error["batch"]["statements"][0]["state"], "failed");
+        assert!(
+            error["batch"]["statements"][0]["nativeType"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("binder")
+        );
+        assert_eq!(error["batch"]["statements"][1]["state"], "not_sent");
+        w.call("close", &tab, json!({})).unwrap();
+        w.call("close", &tab, json!({})).unwrap();
+        assert!(w.call("status", &tab, json!({})).is_err());
+        w.disconnect();
+        assert!(w.call("status", &other, json!({})).is_err());
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+}
+
+#[test]
+fn table_ownership_bounded_pages_and_fresh_selection_after_replacement() {
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let (db, pq) = fixtures(data.path(), false);
+    let w = Workspace::open(&desktop, &db, Kind::Database);
+    assert!(
+        invoke(
+            &desktop.main,
+            "duckdb_editor_open",
+            w.open_args(&Value::Null)
+        )
+        .is_err()
+    );
+    let mut args = w.open_args(&w.table("other_table"));
+    let receipt = invoke(&desktop.main, "duckdb_editor_open", args.clone()).unwrap();
+    let tab = &receipt["editorId"];
+    args["tableId"] = w.table("samples");
+    assert!(invoke(&desktop.main, "duckdb_editor_open", args).is_err());
+    let large = w.run(tab, "SELECT id FROM main.other_table ORDER BY id");
+    let result = &large["batch"]["statements"][0]["result"];
+    assert_eq!(result["limited"], true);
+    assert_eq!(result["rows"], "256");
+    assert_eq!(result["pages"], 6);
+    assert_eq!(w.page(tab, &large, 0, 5).unwrap()["firstRow"], "251");
+    let sibling = w.tab(&w.table("samples"));
+    w.call("close", &sibling, json!({})).unwrap();
+    let (writer, allowed) = native_writer(&db);
+    release_writer(writer);
+    assert!(
+        !allowed,
+        "Closing a sibling editor must preserve the source read lock"
+    );
+    w.disconnect();
+    let (writer, allowed) = native_writer(&db);
+    release_writer(writer);
+    assert!(allowed, "Disconnect releases all DuckDB query connections");
+    let p = Workspace::open(&desktop, &pq, Kind::Parquet);
+    assert!(
+        invoke(
+            &desktop.main,
+            "duckdb_editor_open",
+            p.open_args(&w.table("samples"))
+        )
+        .is_err()
+    );
+    let tab = p.tab(&Value::Null);
+    let captured = p.run(&tab, "SELECT id FROM selected_file");
+    assert!(p.page(&tab, &captured, 0, 0).is_ok());
+    fs::rename(&pq, data.path().join("original.parquet")).unwrap();
+    fs::copy(data.path().join("original.parquet"), &pq).unwrap();
+    assert!(p.page(&tab, &captured, 0, 0).is_err());
+    assert_eq!(desktop.context()["state"], "duckdb_closed");
+    let fresh = Workspace::open(&desktop, &pq, Kind::Parquet);
+    let new = fresh.tab(&Value::Null);
+    assert_ne!(p.session, fresh.session);
+    assert_ne!(tab, new);
+    assert!(p.call("status", &tab, json!({})).is_err());
+    assert!(fresh.status(&new)["batch"].is_null());
+    fresh.disconnect();
+}
+
+#[test]
+fn interruption_is_bound_to_the_dispatched_query_and_other_tabs_can_complete() {
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let (db, _) = fixtures(data.path(), true);
+    let w = Workspace::open(&desktop, &db, Kind::Database);
+    let slow = w.tab(&w.table("many"));
+    let sibling = w.tab(&w.table("samples"));
+    let args = w.run_args(
+        &slow,
+        "SELECT id, sort_key FROM main.many ORDER BY sort_key; SELECT 2;",
+    );
+    w.call("run", &slow, args.clone()).unwrap();
+    w.observe(&slow, |s| s["batch"]["statements"][0]["state"] == "running");
+    assert!(
+        w.call("cancel", &sibling, json!({"runId":args["requestId"]}))
+            .is_err()
+    );
+    w.call("cancel", &slow, json!({"runId":args["requestId"]}))
+        .unwrap();
+    let stopped = w.end(&slow);
+    assert_eq!(stopped["batch"]["cancelRequested"], true);
+    assert_eq!(stopped["batch"]["statements"][0]["state"], "interrupted");
+    assert_eq!(stopped["batch"]["statements"][1]["state"], "not_sent");
+    assert_eq!(
+        w.run(&sibling, "SELECT COUNT(*) FROM main.samples")["batch"]["statements"][0]["state"],
+        "completed"
+    );
+    assert_eq!(
+        w.run(&slow, "SELECT 9")["batch"]["statements"][0]["state"],
+        "completed"
+    );
+    w.disconnect();
+}
+
+#[test]
+fn a_completed_native_query_keeps_its_receipt_when_cancellation_arrives_during_delivery() {
+    use tauri::Manager;
+
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let (db, _) = fixtures(data.path(), false);
+    let w = Workspace::open(&desktop, &db, Kind::Database);
+    let tab = w.tab(&w.table("samples"));
+    let sibling = w.tab(&w.table("samples"));
+    let host = desktop.app.state::<crate::Workbench>();
+    let (observed, release) = tauri::async_runtime::block_on(
+        host.pause_duckdb_receipt(w.session.as_str().unwrap(), tab.as_str().unwrap()),
+    );
+    let args = w.run_args(&tab, "SELECT SUM(amount) FROM main.samples; SELECT 1;");
+    w.call("run", &tab, args.clone()).unwrap();
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), observed)
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    w.call("cancel", &tab, json!({"runId":args["requestId"]}))
+        .unwrap();
+    let unaffected = w.run(&sibling, "SELECT COUNT(*) FROM main.samples");
+    assert_eq!(unaffected["batch"]["statements"][0]["state"], "completed");
+    assert_eq!(unaffected["batch"]["cancelRequested"], false);
+    release.send(()).unwrap();
+    let settled = w.end(&tab);
+    assert_eq!(settled["batch"]["statements"][0]["state"], "completed");
+    assert_eq!(settled["batch"]["statements"][1]["state"], "not_sent");
+    assert_eq!(
+        w.page(&tab, &settled, 0, 0).unwrap()["page"]["rows"][0][0],
+        json!({"kind":"decimal","value":"123456789012345.12345677"})
+    );
+    w.disconnect();
+}

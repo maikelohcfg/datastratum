@@ -12,7 +12,10 @@ use datastratum_duckdb as driver;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use uuid::Uuid;
 
@@ -95,7 +98,9 @@ impl Choices {
 }
 
 pub(super) struct LocalSource {
-    receipt: Box<Receipt>,
+    pub(super) receipt: Box<Receipt>,
+    pub(super) editors: super::duckdb_editors::Editors,
+    pub(super) revoked: Arc<AtomicBool>,
     client: Arc<Mutex<Option<driver::Session>>>,
     tables: HashMap<String, driver::Table>,
     activity: ReadActivity,
@@ -118,6 +123,7 @@ impl LocalSource {
     }
 
     pub(super) async fn close(mut self) -> Result<()> {
+        let editors = std::mem::take(&mut self.editors).close_all().await;
         let closed = tokio::task::spawn_blocking(move || {
             // Even a poisoned worker still owns a native file handle.
             if let Some(session) = self.client.lock().unwrap_or_else(|p| p.into_inner()).take() {
@@ -126,17 +132,31 @@ impl LocalSource {
         })
         .await;
         self.activity.close().await.map_err(|_| journal_error())?;
+        editors.map_err(|_| worker())?;
         closed.map_err(|_| worker())
     }
 
-    async fn preview(&mut self, table_id: Option<String>) -> Result<DuckdbSourcePreview> {
-        let table = match (&self.receipt.kind, &table_id) {
+    fn table(&self, table_id: Option<&str>) -> Result<Option<driver::Table>> {
+        match (self.receipt.kind, table_id) {
             (SourceKind::Database, Some(id)) => {
-                Some(self.tables.get(id).cloned().ok_or_else(stale)?)
+                self.tables.get(id).cloned().map(Some).ok_or_else(stale)
             }
-            (SourceKind::Parquet, None) => None,
-            _ => return Err(stale()),
-        };
+            (SourceKind::Parquet, None) => Ok(None),
+            _ => Err(stale()),
+        }
+    }
+
+    pub(super) async fn open_editor(
+        &self,
+        table_id: Option<&str>,
+    ) -> Result<driver::editor::Editor> {
+        let table = self.table(table_id)?;
+        self.run(move |session| session.open_editor(table.as_ref()))
+            .await
+    }
+
+    async fn preview(&mut self, table_id: Option<String>) -> Result<DuckdbSourcePreview> {
+        let table = self.table(table_id.as_deref())?;
         self.activity
             .begin(Action::TableBrowse)
             .await
@@ -174,11 +194,12 @@ async fn retire(state: &mut State, cause: Error) {
 pub(super) async fn context(state: &mut State) -> Option<WorkbenchContext> {
     if let State::Duckdb(source) = state {
         match source.run(|s| s.status()).await {
-            Ok(()) => {
+            Ok(()) if !source.revoked.load(Ordering::Acquire) => {
                 return Some(WorkbenchContext::Duckdb {
                     receipt: source.receipt.clone(),
                 });
             }
+            Ok(()) => retire(state, stale()).await,
             Err(cause) => retire(state, cause).await,
         }
     }
@@ -334,6 +355,8 @@ impl Workbench {
         });
         *state = State::Duckdb(Box::new(LocalSource {
             receipt: receipt.clone(),
+            editors: Default::default(),
+            revoked: Default::default(),
             client: Arc::new(Mutex::new(Some(client))),
             tables,
             activity,
@@ -434,6 +457,10 @@ pub(crate) async fn duckdb_source_preview(
         return Err(stale());
     };
     if source.receipt.session_id != session_id {
+        return Err(stale());
+    }
+    if source.revoked.load(Ordering::Acquire) {
+        context(&mut state).await;
         return Err(stale());
     }
     let result = source.preview(table_id).await;

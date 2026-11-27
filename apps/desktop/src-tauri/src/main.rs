@@ -3,6 +3,8 @@
 mod activity;
 mod draft_commands;
 #[cfg(test)]
+mod duckdb_editor_ipc_tests;
+#[cfg(test)]
 mod duckdb_source_ipc_tests;
 mod editor_commands;
 mod export_commands;
@@ -284,6 +286,14 @@ fn main() {
             workbench::sqlite_editors::sqlite_editor_cancel,
             workbench::sqlite_editors::sqlite_editor_close,
             workbench::sqlite_catalog::sqlite_catalog_validate,
+            workbench::duckdb_editors::duckdb_editor_open,
+            workbench::duckdb_editors::duckdb_editor_status,
+            workbench::duckdb_editors::duckdb_editor_preview,
+            workbench::duckdb_editors::duckdb_editor_format,
+            workbench::duckdb_editors::duckdb_editor_run,
+            workbench::duckdb_editors::duckdb_editor_cancel,
+            workbench::duckdb_editors::duckdb_editor_page,
+            workbench::duckdb_editors::duckdb_editor_close,
             workbench::duckdb_sources::duckdb_source_select,
             workbench::duckdb_sources::duckdb_source_release,
             workbench::duckdb_sources::duckdb_source_open,

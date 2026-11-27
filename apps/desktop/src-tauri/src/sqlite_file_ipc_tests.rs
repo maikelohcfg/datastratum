@@ -27,6 +27,14 @@ impl Desktop {
             .manage(Workbench::new(None))
             .invoke_handler(tauri::generate_handler![
                 crate::workbench_context,
+                crate::workbench::duckdb_editors::duckdb_editor_open,
+                crate::workbench::duckdb_editors::duckdb_editor_status,
+                crate::workbench::duckdb_editors::duckdb_editor_preview,
+                crate::workbench::duckdb_editors::duckdb_editor_format,
+                crate::workbench::duckdb_editors::duckdb_editor_run,
+                crate::workbench::duckdb_editors::duckdb_editor_cancel,
+                crate::workbench::duckdb_editors::duckdb_editor_page,
+                crate::workbench::duckdb_editors::duckdb_editor_close,
                 crate::workbench::duckdb_sources::duckdb_source_release,
                 crate::workbench::duckdb_sources::duckdb_source_open,
                 crate::workbench::duckdb_sources::duckdb_source_status,

@@ -4,6 +4,7 @@ mod builder_tests;
 pub(crate) mod catalog;
 #[cfg(test)]
 mod draft_tests;
+pub(crate) mod duckdb_editors;
 pub(crate) mod duckdb_sources;
 mod editors;
 #[cfg(test)]
