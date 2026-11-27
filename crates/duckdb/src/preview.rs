@@ -1,6 +1,7 @@
 use crate::{Column, Engine, Kind, Preview, Result, Table, Value, identifier, literal};
 
 const COLUMNS: usize = 64;
+pub(super) const COLUMN_NAME_BYTES: usize = 4096;
 const ROWS: usize = 25;
 const BYTES: usize = 128 * 1024;
 const METADATA_BYTES: usize = 64 * 1024;
@@ -52,7 +53,11 @@ fn fields(raw: crate::engine::Strings, limited: bool) -> Result<(Vec<Column>, bo
         let mut it = row.into_iter();
         let name = it.next().flatten().ok_or(Kind::Invalid)?;
         let native_type = it.next().flatten().ok_or(Kind::Invalid)?;
-        if name.is_empty() || name.len() > 4096 || native_type.len() > 4096 || name.contains('\0') {
+        if name.is_empty()
+            || name.len() > COLUMN_NAME_BYTES
+            || native_type.len() > 4096
+            || name.contains('\0')
+        {
             return Err(Kind::Limit.into());
         }
         fields.push(Column { name, native_type });

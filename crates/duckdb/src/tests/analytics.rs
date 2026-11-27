@@ -474,3 +474,47 @@ fn full_width_parquet_joins_all_64_columns_and_the_group() {
         vec![vec![Value::Null, Value::NativeText("63".into())]]
     );
 }
+
+#[test]
+fn longest_group_name_uses_unique_bounded_alias_for_both_outputs() {
+    let f = Fixture::new();
+    let long_name = format!("{}Zz", "é".repeat(2047));
+    assert_eq!(long_name.len(), 4096);
+    let left_name = long_name.to_ascii_lowercase();
+    let writer = Engine::open(None).unwrap();
+    writer.execute("LOAD parquet").unwrap();
+    writer.execute(&format!(
+        "COPY (SELECT 1::INTEGER AS id, 7 AS {}, 8 AS MATCHED_GROUP_1, 9 AS Matched_Group_2) TO {} (FORMAT PARQUET)",
+        identifier(&left_name),literal(f.pq.to_str().unwrap())
+    )).unwrap();
+    drop(writer);
+    setup(
+        &f,
+        &format!(
+            "CREATE TABLE sample.main.labels AS SELECT 1::INTEGER AS id, 'north' AS {}",
+            identifier(&long_name)
+        ),
+    );
+    let pq = f.select(SourceKind::Parquet).open().unwrap();
+    let db = f.select(SourceKind::Database).open().unwrap();
+    let mut ws = Workspace::new().unwrap();
+    copy(&mut ws, &pq, None, "samples").unwrap();
+    copy(
+        &mut ws,
+        &db,
+        db.tables().iter().find(|t| t.name == "labels"),
+        "regions",
+    )
+    .unwrap();
+    let output = ws
+        .join(&spec(&long_name, &left_name), &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(output.joined.columns[2].name, "matched_group_3");
+    assert_eq!(output.chart.columns[0], output.joined.columns[2]);
+    assert!(output.joined.columns.iter().all(|c| c.name.len() <= 4096));
+    assert_eq!(output.joined.rows[0][2], Value::Text("north".into()));
+    assert_eq!(
+        output.chart.rows[0],
+        vec![Value::Text("north".into()), Value::NativeText("7".into())]
+    );
+}

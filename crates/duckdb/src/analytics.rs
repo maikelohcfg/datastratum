@@ -375,13 +375,21 @@ impl JoinQueries {
         );
         let category = format!("r.{}", identifier(&group.name));
         let mut group_name = group.name.clone();
+        let mut fallback_number = 0;
         while left
             .columns
             .iter()
             .any(|c| c.name.eq_ignore_ascii_case(&group_name))
             || group_name.eq_ignore_ascii_case("total")
         {
-            group_name = "matched_".to_string() + &group_name;
+            if fallback_number > 0
+                || group_name.len() + "matched_".len() > preview::COLUMN_NAME_BYTES
+            {
+                fallback_number += 1;
+                group_name = format!("matched_group_{fallback_number}");
+            } else {
+                group_name.insert_str(0, "matched_");
+            }
         }
         let label = format!("{category} AS {}", identifier(&group_name));
         let mut fields = left
