@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-function sourceHost() {
+export function sourceHost() {
   window.isTauri = true;
   const state = window.duck = { current: {state:"disconnected"}, calls:[], pick:"analytics.duckdb", error:null,
     limited:false, loseOpen:false, loseClose:false, offline:false, held:null, wrongPreview:false };

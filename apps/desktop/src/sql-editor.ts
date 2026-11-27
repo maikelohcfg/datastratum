@@ -53,8 +53,8 @@ export function markEditorScope(editor: ReturnType<typeof createEditor>, stateme
 }
 
 export function createEditor(host: HTMLElement, name: string, id: string, initialSql: string, catalog: () => CatalogRead | null, inform: (note: string) => void,
-  changed: () => void, language: "sql" | "mysql" | "sqlite" = "sql") {
-  const model = monaco.editor.createModel(initialSql, language === "sqlite" ? "sql" : language, monaco.Uri.from({ scheme: "inmemory", path: `/${id}/${name}` }));
+  changed: () => void, language: "sql" | "mysql" | "sqlite" | "duckdb" = "sql") {
+  const model = monaco.editor.createModel(initialSql, language === "mysql" ? "mysql" : "sql", monaco.Uri.from({ scheme: "inmemory", path: `/${id}/${name}` }));
   const view = monaco.editor.create(host, {
     model, theme: "datastratum", ariaLabel: `SQL editor ${name}`, automaticLayout: true, minimap: { enabled: false },
     fontFamily: '"IBM Plex Mono", SFMono-Regular, Menlo, Consolas, monospace', fontSize: 14, lineHeight: 24,

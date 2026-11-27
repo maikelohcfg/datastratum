@@ -31,8 +31,9 @@ function PreviewRows({ preview }: { preview: DuckdbSourcePreview }) {
   </>;
 }
 
-export function DuckdbPreview({ receipt, check, checking }: { receipt: DuckdbSourceReceipt; check: () => void; checking: boolean }) {
-  const [chosen, choose] = useState(receipt.tables[0]?.tableId ?? "");
+export function DuckdbPreview({ receipt, check, checking, tableId, choose, newQuery, canOpen }: {
+  receipt:DuckdbSourceReceipt; check:()=>void; checking:boolean; tableId:string|null; choose:(id:string)=>void; newQuery:()=>void; canOpen:boolean;
+}) {
   const [preview, setPreview] = useState<DuckdbSourcePreview | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<ReturnType<typeof sourceProblem> | null>(null);
@@ -40,7 +41,6 @@ export function DuckdbPreview({ receipt, check, checking }: { receipt: DuckdbSou
   const active = useRef(false);
   useLayoutEffect(() => () => { generation.current++; }, []);
   const database = receipt.kind === "database";
-  const tableId = database ? receipt.tables.find(t => t.tableId === chosen)?.tableId ?? receipt.tables[0]?.tableId ?? null : null;
   const captured = preview && preview.tableId === tableId ? preview : null;
   function changeTable(id: string) {
     generation.current++;
@@ -66,6 +66,7 @@ export function DuckdbPreview({ receipt, check, checking }: { receipt: DuckdbSou
         {receipt.tables.map(t => <option key={t.tableId} value={t.tableId}>main.{catalogText(t.name).text}</option>)}</select>}
       <button className={"duck-button" + (captured ? "" : " primary")} disabled={pending || checking || database && !tableId} onClick={sample}>
         {captured ? "Refresh preview" : "Preview rows"}</button>
+      <button className="duck-button" disabled={!canOpen} onClick={newQuery}>New query</button>
     </div></header>
     <p className="duck-meta" role="status">{checking ? "Checking source…" : pending ? "Reading preview…" : captured ?
       captured.rows.length + (captured.rows.length === 1 ? " row" : " rows") + " · " + captured.columns.length + (captured.columns.length === 1 ? " column" : " columns")

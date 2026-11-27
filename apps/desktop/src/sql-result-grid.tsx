@@ -26,7 +26,7 @@ export const sqliteClass = (value: Value) => {
   }
 };
 const numeric = (value: Value) => ["int64", "uint64", "decimal", "float"].includes(value.kind);
-export function CellInspector({ value, column, row, close, query, sqlite = false }: { value: Value; column: Column; row: string; close: () => void; query?:string; sqlite?:boolean }) {
+export function CellInspector({ value, column, row, close, query, sqlite = false, duckdb = false }: { value: Value; column: Column; row: string; close: () => void; query?:string; sqlite?:boolean; duckdb?:boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const previous = document.activeElement;
@@ -37,16 +37,16 @@ export function CellInspector({ value, column, row, close, query, sqlite = false
   return <dialog ref={dialog} className="sql-dialog" aria-label="Inspect value" onCancel={event => { event.preventDefault(); close(); }}>
     <header><strong>Inspect value</strong><button className="icon-button" aria-label="Close inspector" onClick={close}><Icon name="close" /></button></header>
     <div className="inspect-detail">{query && query + " · "}{column.name} · {sqlite ? sqliteClass(value) : column.nativeType} · row {row}</div>
-    <pre tabIndex={0} aria-label="Exact value">{(!query || sqlite) && (value.kind === "text" || value.kind === "native_text") ? value.value : sqlValueText(value, true, !!query)}</pre>
+    <pre tabIndex={0} aria-label="Exact value">{(!query || sqlite || duckdb) && (value.kind === "text" || value.kind === "native_text") ? value.value : sqlValueText(value, true, !!query && !duckdb)}</pre>
     {(value.kind === "text" || value.kind === "native_text") && <small>{value.value === "" ? "Empty text" : "Text"} · {new TextEncoder().encode(value.value).length} UTF-8 bytes</small>}
     {value.kind === "null" && <small>SQL NULL</small>}
     {query && ["int64","uint64","decimal"].includes(value.kind) && <small>{value.kind === "decimal" ? "Exact decimal" : "Exact integer"}</small>}
     {(value.kind === "bytes" || value.kind === "native_binary") && <small>{value.value.length} bytes · hexadecimal{sqlite && value.kind === "native_binary" ? " · invalid UTF-8 TEXT" : ""}</small>}
   </dialog>;
 }
-export function ResultGrid({ page, first, select, selected, inspect, turn, mysql = false, sqlite = false }: {
+export function ResultGrid({ page, first, select, selected, inspect, turn, mysql = false, sqlite = false, duckdb = false }: {
   page: EditorPage; first: bigint; selected: [number, number]; select: (cell: [number, number]) => void;
-  inspect: () => void; turn: (direction: number) => void; mysql?:boolean; sqlite?:boolean;
+  inspect: () => void; turn: (direction: number) => void; mysql?:boolean; sqlite?:boolean; duckdb?:boolean;
 }) {
   const table = useRef<HTMLTableElement>(null);
   function key(event: KeyboardEvent<HTMLTableCellElement>, row: number, col: number) {
@@ -63,7 +63,7 @@ export function ResultGrid({ page, first, select, selected, inspect, turn, mysql
     select(dest);
     table.current?.rows[dest[0] + 1]?.cells[dest[1] + 1]?.focus();
   }
-  return <div className="sql-grid-scroll"><table className="sql-grid" ref={table} role="grid" aria-label={mysql || sqlite ? "Read-only query result" : "Read-only result"} aria-readonly="true">
+  return <div className="sql-grid-scroll"><table className="sql-grid" ref={table} role="grid" aria-label={mysql || sqlite || duckdb ? "Read-only query result" : "Read-only result"} aria-readonly="true">
     <thead><tr><th scope="col" className="row-number">#</th>{page.columns.map((column, col) =>
       <th scope="col" key={col} title={column.nativeType}>{column.name}<small>{column.nativeType}</small></th>)}</tr></thead>
     <tbody>{page.page.rows.map((cells, row) => <tr key={row}><th scope="row" className="row-number">{String(first + BigInt(row))}</th>
@@ -71,7 +71,7 @@ export function ResultGrid({ page, first, select, selected, inspect, turn, mysql
         const active = row === selected[0] && col === selected[1];
         const display = sqlValueText(value, false, mysql || sqlite && value.kind !== "text");
         return <td role="gridcell" key={col} tabIndex={active ? 0 : -1} aria-selected={active}
-          aria-label={mysql || sqlite ? page.columns[col].name + ", row " + String(first + BigInt(row)) + ", " + (sqlite ? sqliteClass(value)+" · " : "") + display : undefined}
+          aria-label={mysql || sqlite || duckdb ? page.columns[col].name + ", row " + String(first + BigInt(row)) + ", " + (sqlite ? sqliteClass(value)+" · " : duckdb ? page.columns[col].nativeType+" · " : "") + display : undefined}
           className={numeric(value) ? "sql-numeric" : ""} onFocus={() => select([row, col])} onClick={() => select([row, col])}
           onDoubleClick={inspect} onKeyDown={event => key(event, row, col)}>
           <span className={value.kind === "null" ? "sql-null" : (("value" in value && value.value === "") || ((value.kind === "bytes" || value.kind === "native_binary") && !value.value.length)) ? "sql-empty" : undefined}>

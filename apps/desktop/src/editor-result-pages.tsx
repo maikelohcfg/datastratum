@@ -4,8 +4,8 @@ import {Icon} from "./icons";
 import {CellInspector,ResultGrid} from "./sql-result-grid";
 import {nativeMessage} from "./sql-native";
 
-export function EditorResultPages({readPage,statement,summary,visible,canRead,query,sqlite=false}:{
-  readPage:(page:number)=>Promise<EditorPage>; statement:number; summary:{rows:string;pages:number;limited:boolean}; sqlite?:boolean; visible:boolean; canRead:boolean; query:string;
+export function EditorResultPages({readPage,statement,summary,visible,canRead,query,sqlite=false,duckdb=false}:{
+  readPage:(page:number)=>Promise<EditorPage>; statement:number; summary:{rows:string;pages:number;limited:boolean}; sqlite?:boolean; duckdb?:boolean; visible:boolean; canRead:boolean; query:string;
 }) {
   const [wanted,setWanted] = useState(0), [retry,setRetry] = useState(0);
   const [loaded,setLoaded] = useState<{index:number;data:EditorPage} | null>(null), [error,setError] = useState("");
@@ -35,14 +35,14 @@ export function EditorResultPages({readPage,statement,summary,visible,canRead,qu
   return <>
     {error && <div className="sql-warning" role="status">{error} {loaded && "Showing " + pageLabel + "."}
       <button className="text-action" onClick={() => setRetry(n=>n+1)}>Retry page fetch</button></div>}
-    {loaded && <ResultGrid mysql={!sqlite} sqlite={sqlite} page={loaded.data} first={first} selected={selected} select={select} turn={turn} inspect={() => setInspecting(true)}/>}
+    {loaded && <ResultGrid mysql={!sqlite && !duckdb} sqlite={sqlite} duckdb={duckdb} page={loaded.data} first={first} selected={selected} select={select} turn={turn} inspect={() => setInspecting(true)}/>}
     {!count && <div className="sql-empty-output">{loaded || !summary.pages ? (summary.limited?"No rows retained.":"No rows.") : !canRead?"The previous session’s stored page is unavailable.":error?"Page unavailable.":"Reading result page…"}</div>}
     <div className="sql-grid-footer" role="group" aria-label={range + (summary.limited ? " retained" : "") + " · " + pageLabel}>
       <span className="readonly"><Icon name="lock"/>Read-only result</span><span>{range}{summary.limited && " retained"}</span>
       <span className="sql-page-actions"><button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search"/>Inspect value</button>
         <button aria-label="Previous result page" disabled={!canRead || pos===0} onClick={()=>turn(-1)}>‹</button><span>{pageLabel}</span>
         <button aria-label="Next result page" disabled={!canRead || pos+1>=summary.pages} onClick={()=>turn(1)}>›</button></span></div>
-    {visible && inspecting && loaded && value && <CellInspector sqlite={sqlite} query={query + " · Statement " + (statement+1)}
+    {visible && inspecting && loaded && value && <CellInspector sqlite={sqlite} duckdb={duckdb} query={query + " · Statement " + (statement+1)}
       value={value} column={loaded.data.columns[selected[1]]} row={String(first+BigInt(selected[0]))} close={()=>setInspecting(false)}/>}
   </>;
 }

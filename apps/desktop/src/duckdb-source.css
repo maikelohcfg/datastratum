@@ -79,3 +79,9 @@
   .duck-compact dt { font:600 11px var(--sans); }
   .duck-compact dd { font:11px var(--mono); white-space:pre-wrap; }
 }
+.duck-output { flex:none; min-height:0; }
+.duck-output .sql-results { max-height:none; }
+.duck-query .sql-grid { min-width:100%; }
+.duck-query .sql-grid-scroll { max-width:100%; overflow:auto; }
+.duck-query .sql-messages dd { overflow-wrap:anywhere; }
+.duck-query .sql-dialog pre { white-space:pre-wrap; overflow-wrap:anywhere; }
