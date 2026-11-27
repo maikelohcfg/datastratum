@@ -39,10 +39,12 @@ function sourceHost() {
         if (state.loseOpen) throw "Lost reply";
         return structuredClone(state.current);
       }
-      case "duckdb_source_status":
+      case "duckdb_source_status": {
         if (state.offline || args.sessionId !== state.current.receipt?.sessionId) throw "Unavailable";
+        const response = structuredClone(state.current);
         if (state.held === "status") await new Promise(resolve => {state.resumeStatus=resolve;});
-        return structuredClone(state.current);
+        return response;
+      }
       case "duckdb_source_preview": {
         const { receipt }=state.current;
         if (!receipt || args.sessionId !== receipt.sessionId || state.current.state !== "duckdb") throw {kind:"stale",message:"Session ended."};
@@ -132,14 +134,22 @@ export async function verifyDuckdbSources(browser, origin, watch) {
     await set({held:"preview"});await button("Preview rows").click();await page.waitForFunction(()=>typeof window.duck.resumePreview==="function");
     await table.selectOption(options[1]);await page.evaluate(()=>{window.duck.held=null;window.duck.resumePreview();});
     assert(!await cell(exact).isVisible());await button("Preview rows").click();await cell("region, row 1, VARCHAR · north").waitFor();
+    const samplesBeforeFocus = (await calls("duckdb_source_preview")).length;
+    await set({held:"status",resumeStatus:null});await focus();await page.waitForFunction(()=>typeof window.duck.resumeStatus==="function");
+    assert.equal(await table.inputValue(),options[1]);assert(!await cell("region, row 1, VARCHAR · north").isVisible());
+    await page.evaluate(()=>{window.duck.held=null;window.duck.resumeStatus();});await cell("region, row 1, VARCHAR · north").waitFor();
+    assert.equal(await table.inputValue(),options[1]);assert.equal((await calls("duckdb_source_preview")).length,samplesBeforeFocus);
     await table.selectOption(options[0]);assert(!await cell("region, row 1, VARCHAR · north").isVisible());
     await set({wrongPreview:true});await button("Preview rows").click();await receipt.getByRole("alert").waitFor();
     assert(!await cell(exact).isVisible());await set({wrongPreview:false});await button("Preview rows").click();await cell(exact).waitFor();
-    await page.evaluate(()=>{const old=window.duck.current.receipt;
+    await set({held:"status",resumeStatus:null});await focus();await page.waitForFunction(()=>typeof window.duck.resumeStatus==="function");
+    await page.evaluate(()=>{const old=window.duck.current.receipt;window.duck.held=null;
       window.duck.current={state:"duckdb",receipt:{...old,sessionId:crypto.randomUUID(),requestId:crypto.randomUUID(),name:"reopened.duckdb",path:"/fixture/local/reopened.duckdb"}};
       window.dispatchEvent(new Event("focus"));
     });
-    await receipt.getByRole("heading",{name:"reopened.duckdb"}).waitFor();assert(!await cell(exact).isVisible());
+    const newHeading = receipt.getByRole("heading",{name:"reopened.duckdb"});
+    await newHeading.waitFor();await page.evaluate(async ()=>{window.duck.resumeStatus();await new Promise(requestAnimationFrame);});
+    assert(await newHeading.isVisible());assert(!await cell(exact).isVisible());
     await page.evaluate(()=>{window.duck.current={...window.duck.current,state:"duckdb_closed",error:{kind:"replaced",message:"Choose the replacement again.",nativeType:null}};window.dispatchEvent(new Event("focus"));});
     await receipt.getByText("Source file changed").waitFor();assert(!await cell(exact).isVisible());assert(!await table.isVisible());
     await button("Choose file again").click();assert(await radio("DuckDB database").isChecked());
