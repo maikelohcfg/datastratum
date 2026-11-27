@@ -46,6 +46,22 @@ export type SnapshotSection = "columns" | "keys" | "indexes";
 
 export type SnapshotDefinitionsPage = { snapshotId: string, table: string, section: SnapshotSection, offset: number, columns: Array<SnapshotColumn>, keys: Array<SnapshotKey>, indexes: Array<SnapshotIndex>, nextOffset: number | null, };
 
+export type ComparisonKind = "table" | "column" | "key" | "index";
+
+export type ComparisonClass = "changed" | "reference_only" | "target_only" | "uncertain";
+
+export type ComparisonObject = { table: string, kind: ComparisonKind, name: string, };
+
+export type ComparisonObservation = { object: ComparisonObject, classification: ComparisonClass, };
+
+export type ComparisonCounts = { changed: number, referenceOnly: number, targetOnly: number, uncertain: number, };
+
+export type ComparisonPage = { referenceId: string, targetId: string, filter: ComparisonClass | null, offset: number, counts: ComparisonCounts, items: Array<ComparisonObservation>, nextOffset: number | null, };
+
+export type ComparisonEvidence = { "kind": "table", table: SnapshotTableSummary, } | { "kind": "column", column: SnapshotColumn, position: number, } | { "kind": "key", key: SnapshotKey, } | { "kind": "index", index: SnapshotIndex, };
+
+export type ComparisonDetail = { referenceId: string, targetId: string, observation: ComparisonObservation, reference: ComparisonEvidence | null, target: ComparisonEvidence | null, };
+
 export type SqliteCatalogDirection = "first" | "previous" | "next";
 
 export type SqliteObjectKind = "table" | "view" | "virtual";

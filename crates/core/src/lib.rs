@@ -2,6 +2,7 @@
 
 mod analytics;
 mod builder;
+mod comparison;
 mod drafts;
 mod duckdb_editor;
 mod duckdb_source;
@@ -26,6 +27,7 @@ mod table;
 
 pub use analytics::*;
 pub use builder::*;
+pub use comparison::*;
 pub use drafts::*;
 pub use duckdb_editor::*;
 pub use duckdb_source::*;

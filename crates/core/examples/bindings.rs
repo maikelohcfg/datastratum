@@ -14,6 +14,10 @@ use datastratum_core::{
     WorkbenchTarget,
 };
 use datastratum_core::{
+    ComparisonClass, ComparisonCounts, ComparisonDetail, ComparisonEvidence, ComparisonKind,
+    ComparisonObject, ComparisonObservation, ComparisonPage,
+};
+use datastratum_core::{
     DraftTicketKind, MAX_PRIVATE_DRAFT_BYTES, PrivateDraftDocument, PrivateDraftError,
     PrivateDraftErrorKind, PrivateDraftSummary,
 };
@@ -127,6 +131,14 @@ fn main() -> io::Result<()> {
         SnapshotTablesPage::decl(&config),
         SnapshotSection::decl(&config),
         SnapshotDefinitionsPage::decl(&config),
+        ComparisonKind::decl(&config),
+        ComparisonClass::decl(&config),
+        ComparisonObject::decl(&config),
+        ComparisonObservation::decl(&config),
+        ComparisonCounts::decl(&config),
+        ComparisonPage::decl(&config),
+        ComparisonEvidence::decl(&config),
+        ComparisonDetail::decl(&config),
         SqliteCatalogDirection::decl(&config),
         SqliteObjectKind::decl(&config),
         SqliteColumnKind::decl(&config),
