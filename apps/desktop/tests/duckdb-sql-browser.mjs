@@ -109,8 +109,11 @@ export async function verifyDuckdbSql(browser,origin,watch) {
     await button("New query").click();await editor(2).waitFor();
     await page.getByRole("region",{name:"Execution target"}).getByText("main.materialized_customers").waitFor();
     assert.notEqual((await calls("open"))[1].tableId,one.tableId);assert.equal((await calls("run")).length,1);
-    await tab("Query 1").click();await cell("exact_integer, row 1, BIGINT · 9007199254740993").focus();
-    await page.keyboard.press("ArrowRight");await page.keyboard.press("Enter");
+    await tab("Query 1").click();
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="SQL editor Query 1");
+    await cell("exact_integer, row 1, BIGINT · 9007199254740993").press("ArrowRight");
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="amount, row 1, DECIMAL(30,8) · 123456789012345.12345678");
+    await page.keyboard.press("Enter");
     const inspect=page.getByRole("dialog",{name:"Inspect value"});await inspect.getByText("123456789012345.12345678",{exact:true}).waitFor();
     await button("Close inspector").click();await cell("notes, row 1, VARCHAR · NULL").waitFor();
     await button("Next result page").click();await cell("notes, row 2, VARCHAR · Empty text").click();await button("Inspect value").click();

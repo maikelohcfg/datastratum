@@ -103,7 +103,7 @@ export async function verifySqliteTable(browser,origin,watch){
     await page.keyboard.press("ArrowRight");await page.keyboard.press("Enter");await dialog("Inspect value").getByText("9007199254740993").waitFor();
     await text("NUMERIC").filter({visible:true}).first().waitFor();await page.keyboard.press("Escape");
     await set({hold:"status"});await page.evaluate(()=>dispatchEvent(new Event("focus")));await held();
-    assert.equal(await cell("sequence").count(),0);assert(await b("Edit integer").isDisabled());await release();await cell("sequence").waitFor();
+    await cell("sequence").waitFor({state:"detached"});assert(await b("Edit integer").isDisabled());await release();await cell("sequence").waitFor();
     await cell("sequence",2).click();assert(await b("Edit integer").isDisabled());await text("Only existing INTEGER values can be edited.").waitFor();
     await cell("payload",2).dblclick();await dialog("Inspect value").getByText("0xC0FF").waitFor();await text("2 · hexadecimal · invalid UTF-8 TEXT").waitFor();await b("Done").click();
     await cell("sequence").press("F2");await page.getByRole("textbox",{name:"Proposed integer"}).fill("9223372036854775808");assert(await b("Stage change").isDisabled());

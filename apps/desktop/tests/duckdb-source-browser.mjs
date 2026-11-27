@@ -86,7 +86,9 @@ export async function verifyDuckdbSources(browser, origin, watch) {
     assert.equal(await dlg.getByRole("textbox").count(),0);
     await choose("Choose file…","original.duckdb");await choose("Choose another…",null);
     await dlg.getByText("File selection cancelled.").waitFor();assert(await button("Open database").isEnabled());
-    await radio("DuckDB database").focus();await page.keyboard.press("ArrowDown");
+    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Choose another…");
+    await radio("DuckDB database").press("ArrowDown");
+    await button("Open Parquet").waitFor();
     assert(await radio("Parquet file").isChecked());assert(await button("Open Parquet").isDisabled());
     assert.equal((await calls("duckdb_source_release")).length,1);
     await choose("Choose file…","very-long-filename-for-compact-preview-🗄️-<local-source>.parquet");
