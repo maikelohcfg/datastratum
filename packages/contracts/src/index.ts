@@ -22,6 +22,18 @@ export type BackupSummary = { id: string, source: BackupEndpoint, label: string,
 
 export type BackupEntry = { source: BackupEndpoint, utilities: BackupUtilities | null, estimatedBytes: string | null, message: string, destinations: Array<BackupEndpoint>, receipts: Array<BackupSummary>, nextReceipt: string | null, };
 
+export type ErTable = { name: string, primaryKey: Array<string>, columnCount: number, };
+
+export type ErKeyState = "captured" | "external" | "hidden" | "definition_only";
+
+export type ErKey = { source: string, name: string, state: ErKeyState, targetSchema: string | null, target: string | null, };
+
+export type ErPair = { source: string, target: string, };
+
+export type ErPage = { snapshotId: string, fingerprint: string, focus: string | null, tables: Array<string>, nodes: Array<ErTable>, graph: Array<ErKey>, items: Array<ErKey>, total: number, mapped: number, filtered: number, offset: number, nextOffset: number | null, };
+
+export type ErDetail = { snapshotId: string, fingerprint: string, key: ErKey, pairs: Array<ErPair>, definition: string | null, };
+
 export type BackupCheck = { label: string, expected: string, observed: string, matched: boolean | null, };
 
 export type BackupDifference = { object: string, expected: string, observed: string, };

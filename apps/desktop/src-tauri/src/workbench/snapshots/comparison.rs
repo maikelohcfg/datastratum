@@ -55,7 +55,7 @@ fn count(row: &Row<'_>, index: usize) -> Result<u32> {
     row.get(index).map_err(|_| unavailable())
 }
 
-fn read_receipt(db: &Connection, id: Uuid) -> Result<SnapshotReceipt> {
+pub(super) fn read_receipt(db: &Connection, id: Uuid) -> Result<SnapshotReceipt> {
     let id = id.to_string();
     let raw: Option<String> = db.query_row(
         "SELECT receipt FROM captures WHERE id=?1 AND connection=json_extract(receipt,'$.connectionId')
@@ -76,7 +76,7 @@ fn read_receipt(db: &Connection, id: Uuid) -> Result<SnapshotReceipt> {
         return Err(unavailable());
     }
     if receipt.format_version != 1 {
-        return Err(invalid("Choose two PostgreSQL format v1 captures."));
+        return Err(invalid("Choose a PostgreSQL format v1 capture."));
     }
     if receipt.table_count as usize > TABLE_LIMIT || receipt.definition_count as usize > ENTRY_LIMIT
     {
@@ -85,7 +85,7 @@ fn read_receipt(db: &Connection, id: Uuid) -> Result<SnapshotReceipt> {
     Ok(receipt)
 }
 
-fn read_content(db: &Connection, receipt: &SnapshotReceipt) -> Result<SnapshotContent> {
+pub(super) fn read_content(db: &Connection, receipt: &SnapshotReceipt) -> Result<SnapshotContent> {
     let mut content = SnapshotContent {
         format_version: receipt.format_version,
         schema: receipt.schema.clone(),

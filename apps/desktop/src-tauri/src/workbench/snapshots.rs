@@ -1,6 +1,7 @@
 //! Scoped, read-only PostgreSQL capture jobs and their immutable local observations.
 pub(crate) mod apply;
 pub(crate) mod comparison;
+pub(crate) mod physical_er;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -222,6 +223,7 @@ struct Ticket {
 #[derive(Clone)]
 pub(crate) struct Snapshots {
     local: Result<store::Store>,
+    diagram: Arc<std::sync::Mutex<Option<physical_er::Cached>>>,
     comparison: Arc<std::sync::Mutex<Option<comparison::Cached>>>,
     tickets: Arc<Mutex<HashMap<Uuid, Ticket>>>,
     apply: apply::Runtime,
@@ -231,6 +233,7 @@ impl Snapshots {
         Self {
             local: store::Store::open(dir),
             comparison: Default::default(),
+            diagram: Default::default(),
             tickets: Default::default(),
             apply: apply::Runtime::new(dir.to_path_buf()),
         }

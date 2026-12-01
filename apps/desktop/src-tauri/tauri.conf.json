@@ -20,7 +20,7 @@
           "description": "The bundled workbench manages local profiles, native credential entry, authenticated metadata and SQL and Data sessions, reviewed table edits, and bounded results.",
           "windows": ["main"],
           "permissions": ["allow-shell-ready", "allow-workbench-context", "allow-schema-objects",
-            "allow-snapshot-schemas", "allow-snapshot-start", "allow-snapshot-status", "allow-snapshot-cancel", "allow-snapshot-list", "allow-snapshot-tables", "allow-snapshot-definitions", "allow-snapshot-compare-page", "allow-snapshot-compare-detail",
+            "allow-snapshot-schemas", "allow-snapshot-start", "allow-snapshot-status", "allow-snapshot-cancel", "allow-snapshot-list", "allow-snapshot-tables", "allow-snapshot-definitions", "allow-snapshot-er-page", "allow-snapshot-er-detail", "allow-snapshot-er-columns", "allow-snapshot-compare-page", "allow-snapshot-compare-detail",
             "allow-migration-plan-page", "allow-migration-plan-sql",
             "allow-backup-open",
             "allow-backup-choose",

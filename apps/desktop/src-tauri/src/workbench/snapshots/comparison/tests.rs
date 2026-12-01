@@ -22,6 +22,9 @@ impl Desktop {
             .invoke_handler(tauri::generate_handler![
                 snapshot_compare_page,
                 snapshot_compare_detail,
+                snapshots::physical_er::snapshot_er_page,
+                snapshots::physical_er::snapshot_er_detail,
+                snapshots::physical_er::snapshot_er_columns,
                 migration::migration_plan_page,
                 migration::migration_plan_sql,
                 snapshots::snapshot_list,
@@ -403,3 +406,60 @@ fn one_sided_child_pages_reverify_the_pair_and_reject_other_tables_and_sources()
 
 #[path = "tests/migration.rs"]
 mod plan_tests;
+
+#[test]
+fn offline_physical_diagram_revalidates_its_capture_on_graph_detail_and_column_reads() {
+    let dir = tempdir().unwrap();
+    let desktop = Desktop::open(dir.path());
+    let mut t = table("dispatch", &["id"]);
+    t.keys.push(SnapshotKey {
+        name: "enforced".into(),
+        kind: SnapshotKeyKind::Foreign,
+        definition: Some(r#"FOREIGN KEY (id) REFERENCES "Ops.".dispatch(id)"#.into()),
+    });
+    let fixture = content(vec![t], SnapshotCoverage::CapturedScope);
+    let hash = fingerprint(&fixture).unwrap();
+    let id = desktop.save(fixture, "reader");
+    // All reads are available after a restart with no database session.
+    drop(desktop);
+    let desktop = Desktop::open(dir.path());
+    let page =
+        json!({"snapshotId":id,"fingerprint":hash,"focus":"dispatch","filter":"","offset":0});
+    let detail = json!({"snapshotId":id,"fingerprint":hash,"focus":"dispatch","source":"dispatch","name":"enforced"});
+    let columns = json!({"snapshotId":id,"fingerprint":hash,"table":"dispatch","offset":0});
+    let graph = desktop.invoke("snapshot_er_page", page.clone()).unwrap();
+    assert_eq!(graph["items"][0]["state"], "captured");
+    assert_eq!(graph["graph"].as_array().unwrap().len(), 1);
+    let key = desktop
+        .invoke("snapshot_er_detail", detail.clone())
+        .unwrap();
+    assert_eq!(key["pairs"], json!([{"source":"id","target":"id"}]));
+    let cols = desktop
+        .invoke("snapshot_er_columns", columns.clone())
+        .unwrap();
+    assert_eq!(cols["columns"][0]["nativeType"], "text");
+    let mut wrong = page.clone();
+    wrong["fingerprint"] = json!("0".repeat(64));
+    assert_eq!(
+        desktop.invoke("snapshot_er_page", wrong).unwrap_err()["kind"],
+        "stale"
+    );
+    let mut outside = columns.clone();
+    outside["table"] = json!("private_other");
+    assert_eq!(
+        desktop.invoke("snapshot_er_columns", outside).unwrap_err()["kind"],
+        "invalid"
+    );
+    let db = Connection::open(dir.path().join("snapshots.sqlite")).unwrap();
+    db.execute("UPDATE snapshot_entries SET body=json_set(body,'$.nativeType','bigint') WHERE capture=?1 AND section='columns'",[&id]).unwrap();
+    for (command, args) in [
+        ("snapshot_er_detail", detail),
+        ("snapshot_er_columns", columns),
+        ("snapshot_er_page", page),
+    ] {
+        assert_eq!(
+            desktop.invoke(command, args).unwrap_err()["kind"],
+            "storage"
+        );
+    }
+}

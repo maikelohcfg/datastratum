@@ -39,6 +39,7 @@ use datastratum_core::{
     EditorScope, EditorSnapshot, EditorStartError, EditorState, EditorStatement, EditorTransaction,
     MAX_EDITOR_BINDING_BYTES, MAX_EDITOR_BINDINGS, MAX_EDITOR_BINDINGS_BYTES,
 };
+use datastratum_core::{ErDetail, ErKey, ErKeyState, ErPage, ErPair, ErTable};
 use datastratum_core::{ExportCapability, ExportDestination, ExportFormat, ExportJob, ExportPhase};
 use datastratum_core::{
     FilterOperator, TableApplyReceipt, TableApplyState, TableChangeReview, TableColumnInfo,
@@ -137,6 +138,12 @@ fn main() -> io::Result<()> {
         BackupUtilities::decl(&config),
         BackupSummary::decl(&config),
         BackupEntry::decl(&config),
+        ErTable::decl(&config),
+        ErKeyState::decl(&config),
+        ErKey::decl(&config),
+        ErPair::decl(&config),
+        ErPage::decl(&config),
+        ErDetail::decl(&config),
         BackupCheck::decl(&config),
         BackupDifference::decl(&config),
         BackupTableSample::decl(&config),
