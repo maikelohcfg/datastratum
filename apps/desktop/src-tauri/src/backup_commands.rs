@@ -371,20 +371,34 @@ pub(crate) async fn backup_prepare(
         if production {
             return Err("Restore is protected on production profiles. Choose a development or staging target.".into());
         }
-        let checked_tools=discover(archive.origin.major).await?;
-        r.status.utilities=Some(present_tools(&checked_tools));
-        r.tools=checked_tools;
-        let mut db = open_connection(&profiles, &endpoint, r.target_auth.as_deref().ok_or(STALE)?, false, false).await?;
-        let checked = pg::prepare(&mut db.live.session, &archive, &r.tools).await.map_err(|e| {
-            r.status.sqlstate = e.sqlstate.clone();
-            message(&e)
-        })?;
+        let checked_tools = discover(archive.origin.major).await?;
+        r.status.utilities = Some(present_tools(&checked_tools));
+        r.tools = checked_tools;
+        let mut db = open_connection(
+            &profiles,
+            &endpoint,
+            r.target_auth.as_deref().ok_or(STALE)?,
+            false,
+            false,
+        )
+        .await?;
+        let checked = pg::prepare(&mut db.live.session, &archive, &r.tools)
+            .await
+            .map_err(|e| {
+                r.status.sqlstate = e.sqlstate.clone();
+                message(&e)
+            })?;
         db.check(&profiles)?;
         Ok(checked)
     };
     let admission: Result<pg::Database> = tokio::time::timeout(INSPECTION_DEADLINE, admission)
         .await
-        .unwrap_or_else(|_| Err("Checking the archive and destination timed out. Check the destination again.".into()));
+        .unwrap_or_else(|_| {
+            Err(
+                "Checking the archive and destination timed out. Check the destination again."
+                    .into(),
+            )
+        });
     match admission {
         Ok(target) => {
             if let Some(e) = &mut r.status.target {

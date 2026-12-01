@@ -137,7 +137,46 @@ async fn stopped(stop: &AtomicBool) {
     }
 }
 pub async fn probe(s: &mut Session) -> Result<Database> {
-    identify(client(s)?).await
+    if s.transaction_status() != TransactionStatus::Idle {
+        return Err(Error::new(
+            "Checking the database requires an idle connection.",
+        ));
+    }
+    // Size estimation can wait for table DDL. Keep limits local to this read and
+    // roll it back before returning the shared Explorer connection to its owner.
+    let read = async {
+        let tx = s
+            .client
+            .as_mut()
+            .ok_or_else(|| Error::new("The database session is closed."))?
+            .build_transaction()
+            .read_only(true)
+            .start()
+            .await?;
+        let result = async {
+            tx.batch_execute("SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='6s'")
+                .await?;
+            identify(tx.client()).await
+        }
+        .await;
+        tx.rollback().await?;
+        result
+    };
+    match tokio::time::timeout(Duration::from_secs(8), read).await {
+        Ok(Err(mut e)) if matches!(e.sqlstate.as_deref(), Some("55P03" | "57014")) => {
+            e.message =
+                "The database inspection timed out. Check again when the database is available."
+                    .into();
+            Err(e)
+        }
+        Ok(result) => result,
+        Err(_) => {
+            s.retire();
+            Err(Error::new(
+                "The database did not respond to the inspection. Reopen the connection to try again.",
+            ))
+        }
+    }
 }
 pub async fn dump(
     s: &mut Session,

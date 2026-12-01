@@ -33,14 +33,34 @@ def main():
                      DS_TLS_FIXTURE_PORT=str(tls.published_port(db,5432)),DS_TLS_FIXTURE_CA=str(root/"ca.crt"))
             with subprocess.Popen(["cargo","test","--offline","--locked","-p","datastratum-desktop","--features","fixtures",
                                    "live_backup_commands_verify_archived_baseline","--","--ignored","--nocapture"],cwd=ROOT,env=env) as child:
+                # The private psql connection holds an ordinary DDL lock until the
+                # desktop reports the native lock timeout. EOF rolls back on failure.
+                lock = subprocess.Popen(
+                    ["docker","exec","-i","-e","PGAPPNAME=ds_probe_lock",db,"psql","-XqAt",
+                     "-v","ON_ERROR_STOP=1","-U","postgres","-d","orders_dev"],
+                    stdin=subprocess.PIPE, text=True, stdout=subprocess.DEVNULL,
+                )
                 try:
-                    for stage in ("saved","verified"):
+                    for stage in ("lock-source","unlock-source","saved","verified"):
                         deadline=time.monotonic()+600
                         while not (root/stage).exists():
                             if child.poll() is not None or time.monotonic()>deadline:
                                 raise RuntimeError("Native desktop did not reach "+stage)
                             time.sleep(0.15)
-                        if stage=="saved":
+                        if stage=="lock-source":
+                            lock.stdin.write("BEGIN; LOCK TABLE dispatch.customers IN ACCESS EXCLUSIVE MODE;\n")
+                            lock.stdin.flush()
+                            lock_deadline=time.monotonic()+10
+                            while sql(db, """SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+                                              WHERE a.application_name='ds_probe_lock' AND l.mode='AccessExclusiveLock'
+                                              AND l.granted AND l.relation='dispatch.customers'::regclass""", "orders_dev")!="1":
+                                if lock.poll() is not None or time.monotonic()>lock_deadline:
+                                    raise RuntimeError("Fixture could not acquire the source DDL lock")
+                                time.sleep(0.1)
+                        elif stage=="unlock-source":
+                            lock.stdin.close()
+                            if lock.wait(timeout=10): raise RuntimeError("Lock holder failed")
+                        elif stage=="saved":
                             sql(db,"UPDATE dispatch.customers SET note='After backup' WHERE id=1","orders_dev")
                         else:
                             assert sql(db,design["OBJECTS"],"orders_recovery")==before
@@ -49,6 +69,8 @@ def main():
                         (root/(stage+"-checked")).touch()
                     if child.wait(timeout=90): raise RuntimeError("Native desktop verification failed")
                 finally:
+                    if not lock.stdin.closed: lock.stdin.close()
+                    lock.wait(timeout=10)
                     if child.poll() is None: child.terminate()
             assert sql(db,"SELECT count(*) FROM dispatch.invoices","orders_recovery")=="4"
             print("Independent fresh sessions confirmed the complete archived schema and every fixture row before the same-count decimal change.",flush=True)

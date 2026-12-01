@@ -138,6 +138,17 @@ fn live_backup_commands_verify_archived_baseline() {
     let target = app.profile("orders_recovery", "ds_restore", None);
     let occupied = app.profile("occupied", "ds_restore", None);
     let session = app.connect(source);
+    barrier(&root, "lock-source");
+    let start = Instant::now();
+    let blocked = app.call("backup_open", json!({"sessionId":session}));
+    assert!(blocked["utilities"].is_null(), "{blocked}");
+    assert!(
+        blocked["message"].as_str().unwrap().contains("55P03"),
+        "{blocked}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(12));
+    barrier(&root, "unlock-source");
+    // The lock timeout rolled back only the probe. The original Explorer session is reusable.
     let entry = app.call("backup_open", json!({"sessionId":session}));
     assert!(entry["utilities"].is_object(), "{entry}");
     let path = root.join("orders.dump");
