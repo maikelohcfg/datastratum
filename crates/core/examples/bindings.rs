@@ -70,6 +70,10 @@ use datastratum_core::{
     MongoSlot,
 };
 use datastratum_core::{
+    MigrationOmission, MigrationPlanPage, MigrationPlanState, MigrationSection, MigrationSqlPage,
+    MigrationStep, MigrationStepKind,
+};
+use datastratum_core::{
     MongoAggregateEnd, MongoAggregateResult, MongoAggregateRow, MongoAggregateRun,
     MongoAggregateSpec, MongoAggregateStatus,
 };
@@ -139,6 +143,13 @@ fn main() -> io::Result<()> {
         ComparisonPage::decl(&config),
         ComparisonEvidence::decl(&config),
         ComparisonDetail::decl(&config),
+        MigrationPlanState::decl(&config),
+        MigrationSection::decl(&config),
+        MigrationStepKind::decl(&config),
+        MigrationStep::decl(&config),
+        MigrationOmission::decl(&config),
+        MigrationPlanPage::decl(&config),
+        MigrationSqlPage::decl(&config),
         SqliteCatalogDirection::decl(&config),
         SqliteObjectKind::decl(&config),
         SqliteColumnKind::decl(&config),
