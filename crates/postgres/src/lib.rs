@@ -5,6 +5,7 @@
 //! A dropped operation with an in-flight request retires the physical session.
 
 mod estimate;
+pub mod migration;
 mod page;
 mod parameter;
 pub mod snapshot;

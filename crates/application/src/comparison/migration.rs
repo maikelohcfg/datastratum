@@ -1,5 +1,7 @@
 //! Review-only generation from verified format-1 PostgreSQL comparisons.
 mod grammar;
+mod verification;
+pub use verification::{MigrationVerification, VerificationSection, VerifiedObject, VerifiedState};
 
 use super::{Comparison, by_name, shared_ranks};
 use datastratum_core::{

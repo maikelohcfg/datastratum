@@ -1,6 +1,7 @@
 //! Capture only role-visible PostgreSQL schema metadata on a dedicated session.
 mod canonical;
 mod catalog;
+pub(crate) use catalog::SETTINGS;
 
 pub use canonical::fingerprint;
 
@@ -202,13 +203,28 @@ impl Relation {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Scope {
+pub(crate) struct Scope {
     origin: Origin,
     tables: Vec<Relation>,
     references: Vec<Relation>,
 }
 
 impl Scope {
+    pub(crate) fn origin_matches(
+        &self,
+        database: &str,
+        role: &str,
+        server: &str,
+        database_oid: u32,
+        schema_oid: Option<u32>,
+    ) -> bool {
+        self.origin.database == database
+            && self.origin.role == role
+            && self.origin.server == server
+            && self.origin.database_oid == database_oid
+            && schema_oid.is_none_or(|id| id == self.origin.schema_oid)
+    }
+
     async fn inspect(client: &Client, schema: &str) -> Result<Self, SnapshotError> {
         let row = client
             .query_opt(catalog::ORIGIN, &[&schema])
@@ -276,7 +292,7 @@ async fn begin(client: &Client) -> Result<(), SnapshotError> {
     Ok(())
 }
 
-async fn read(client: &Client, schema: &str) -> Result<CapturedSchema, SnapshotError> {
+pub(crate) async fn discover(client: &Client, schema: &str) -> Result<Scope, SnapshotError> {
     // Discover lock targets first. An open repeatable-read snapshot acquired
     // before concurrent DDL commits can disagree with PostgreSQL's native
     // deparsers, which also consult current relation caches. The preflight
@@ -284,8 +300,24 @@ async fn read(client: &Client, schema: &str) -> Result<CapturedSchema, SnapshotE
     begin(client).await?;
     let planned = Scope::inspect(client, schema).await?;
     client.batch_execute("ROLLBACK").await?;
+    Ok(planned)
+}
 
+async fn read(client: &Client, schema: &str) -> Result<CapturedSchema, SnapshotError> {
+    let planned = discover(client, schema).await?;
     begin(client).await?;
+    let capture = locked_content(client, schema, planned).await?;
+    client.batch_execute("ROLLBACK").await?;
+    Ok(capture)
+}
+
+/// The caller has started a repeatable-read transaction and has acquired any
+/// stronger operation-specific locks before reading its first catalog snapshot.
+pub(crate) async fn locked_content(
+    client: &Client,
+    schema: &str,
+    planned: Scope,
+) -> Result<CapturedSchema, SnapshotError> {
     planned.lock(client).await?;
     let scope = Scope::inspect(client, schema).await?;
     if planned != scope {
@@ -344,7 +376,6 @@ async fn read(client: &Client, schema: &str) -> Result<CapturedSchema, SnapshotE
         return Err(SnapshotError::Changed);
     }
     let fingerprint = canonical::fingerprint(&content)?;
-    client.batch_execute("ROLLBACK").await?;
     Ok(CapturedSchema {
         database: scope.origin.database,
         role: scope.origin.role,

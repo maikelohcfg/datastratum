@@ -265,3 +265,101 @@ fn each_emitted_identifier_must_be_visible_in_exact_sql() {
         assert!(plan.omissions.iter().any(|item| item.reason == HIDDEN_NAME));
     }
 }
+
+#[test]
+fn fresh_observation_compares_exact_planned_effects_omissions_and_unexpected_changes() {
+    let mut source = table(
+        "entries",
+        vec![
+            column("quantity", "integer", Some("1")),
+            column("slot", "smallint", None),
+        ],
+    );
+    source.indexes.push(index("slot_lookup", "slot"));
+    let untouched = table("extras", vec![column("note", "text", None)]);
+    let original = content(vec![
+        table(
+            "entries",
+            vec![
+                column("quantity", "integer", Some("2")),
+                column("legacy", "text", None),
+            ],
+        ),
+        untouched.clone(),
+    ]);
+    let pair = Comparison::new(
+        "desired".into(),
+        "baseline".into(),
+        content(vec![source]),
+        original.clone(),
+    )
+    .unwrap();
+    let plan = pair.migration_plan().unwrap();
+    let expected = pair.expected_migration_target(&plan).unwrap();
+    assert_eq!(
+        expected.tables[0]
+            .columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["quantity", "legacy", "slot"]
+    );
+    let correct = pair.migration_verification(&plan, &expected).unwrap();
+    assert!(correct.expected && !correct.original);
+    assert_eq!(
+        correct
+            .rows
+            .iter()
+            .filter(|r| r.state == VerifiedState::Expected)
+            .count(),
+        3
+    );
+    assert_eq!(
+        correct
+            .rows
+            .iter()
+            .filter(|r| r.state == VerifiedState::Unchanged)
+            .count(),
+        2
+    );
+    let old = pair.migration_verification(&plan, &original).unwrap();
+    assert!(old.original && !old.expected);
+    assert_eq!(
+        old.rows
+            .iter()
+            .filter(|r| r.state == VerifiedState::Original)
+            .count(),
+        3
+    );
+    let mut mixed = expected.clone();
+    mixed.tables[0].columns[0].default_expression = Some("7".into());
+    mixed.tables[1].columns[0].native_type = "integer".into();
+    mixed
+        .tables
+        .push(table("unplanned", vec![column("id", "integer", None)]));
+    let result = pair.migration_verification(&plan, &mixed).unwrap();
+    assert!(!result.expected && !result.original);
+    let findings = |name: &str, section, state| {
+        result
+            .rows
+            .iter()
+            .any(|r| r.object.name == name && r.section == section && r.state == state)
+    };
+    assert!(findings(
+        "quantity",
+        VerificationSection::Planned,
+        VerifiedState::Different
+    ));
+    assert!(findings(
+        "extras",
+        VerificationSection::Omitted,
+        VerifiedState::Different
+    ));
+    assert!(findings(
+        "unplanned",
+        VerificationSection::Additional,
+        VerifiedState::Different
+    ));
+    mixed.coverage = SnapshotCoverage::Limited;
+    assert!(pair.migration_verification(&plan, &mixed).is_none());
+}
