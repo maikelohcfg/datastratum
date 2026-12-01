@@ -47,6 +47,12 @@ def check_receipts(scenario):
     assert restore["target"]["database"] == "orders_recovery"
     assert restore["phase"] == ("different" if scenario == "drift" else "verified")
     assert restore["unknownOutcome"] == (scenario == "interrupted")
+    if scenario == "drift":
+        (difference,) = restore["differences"]
+        assert "102" in difference["object"] and "total" in difference["object"]
+        assert json.loads(difference["expected"]) == "-0.00000001"
+        assert json.loads(difference["observed"]) == "0.00000000"
+        assert next(c for c in restore["checks"] if c["label"] == "Rows")["matched"]
     assert (
         restore["archiveHash"] == archive["archiveHash"]
         and restore["baselineHash"] == archive["baselineHash"]
@@ -86,8 +92,10 @@ class BackupSurface(snapshot.SnapshotSurface):
         self.key_action("Choose file…")
         chooser = self.wait(
             "native backup picker",
-            lambda n: n.get_name() == "Choose backup archive"
-            and n.get_role_name() in ("file chooser", "dialog"),
+            lambda n: (
+                n.get_name() == "Choose backup archive"
+                and n.get_role_name() in ("file chooser", "dialog")
+            ),
         )
         parent = chooser.get_parent()
         while parent is not None:
@@ -97,9 +105,11 @@ class BackupSurface(snapshot.SnapshotSurface):
         self.keyboard.keys("ctrl+l")
         field = self.wait(
             "archive path",
-            lambda n: n.get_role_name() in ("entry", "text")
-            and n.get_state_set().contains(ui.Atspi.StateType.EDITABLE)
-            and n.get_state_set().contains(ui.Atspi.StateType.FOCUSED),
+            lambda n: (
+                n.get_role_name() in ("entry", "text")
+                and n.get_state_set().contains(ui.Atspi.StateType.EDITABLE)
+                and n.get_state_set().contains(ui.Atspi.StateType.FOCUSED)
+            ),
             chooser,
         )
         assert field.set_text_contents("/shared/orders.dump")
@@ -110,6 +120,30 @@ class BackupSurface(snapshot.SnapshotSurface):
         self.press(database)
         self.press("Back up database…")
 
+    def require_outcome(self, expected, blocked):
+        result = self.wait(
+            expected,
+            lambda n: (
+                n.get_role_name() == "heading" and n.get_name() in (expected, blocked)
+            ),
+        )
+        if result.get_name() == expected:
+            return
+        path = (
+            Path(os.environ["DATASTRATUM_STATE_DIR"])
+            / "postgres-backups/receipts.sqlite"
+        )
+        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+            (body,) = db.execute(
+                "SELECT body FROM receipt ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+        status = json.loads(body)["status"]
+        raise RuntimeError(
+            blocked
+            + " "
+            + repr([status[k] for k in ("message", "exitCode", "sqlstate")])
+        )
+
     def exercise(self, scenario):
         self.launch()
         secret = bytearray(os.environ.pop("PGPASSWORD").encode())
@@ -118,31 +152,15 @@ class BackupSurface(snapshot.SnapshotSurface):
                 self.profile(*profile, secret, connect=profile[0] == "Development")
             self.enter("orders_dev")
             self.pick()
-            result = self.wait(
-                "archive result",
-                lambda n: n.get_role_name() == "heading"
-                and n.get_name() in ("Archive created", "Backup incomplete"),
-            )
-            if result.get_name() != "Archive created":
-                path = (
-                    Path(os.environ["DATASTRATUM_STATE_DIR"])
-                    / "postgres-backups/receipts.sqlite"
-                )
-                with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
-                    (body,) = db.execute(
-                        "SELECT body FROM receipt WHERE saved=0 ORDER BY rowid DESC LIMIT 1"
-                    ).fetchone()
-                status = json.loads(body)["status"]
-                raise RuntimeError(
-                    "Backup incomplete "
-                    + repr([status[k] for k in ("message", "exitCode", "sqlstate")])
-                )
+            self.require_outcome("Archive created", "Backup incomplete")
             checkpoint("archive")
             self.press("Restore to another database…")
             self.select(
                 "Saved target database", "Recovery", ("Recovery", "orders_recovery")
             )
+            self.label("orders_recovery")
             self.press("Check target")
+            self.require_outcome("Destination checks", "Restore blocked")
             self.press("Review restore…")
             checkpoint("review")
             if scenario == "interrupted":
@@ -158,9 +176,11 @@ class BackupSurface(snapshot.SnapshotSurface):
                 self.label("Saved backup and restore receipts")
                 receipt = self.wait(
                     "saved restore receipt",
-                    lambda n: n.get_role_name() == "push button"
-                    and "orders_recovery" in n.get_name()
-                    and "restore" in n.get_name().lower(),
+                    lambda n: (
+                        n.get_role_name() == "push button"
+                        and "orders_recovery" in n.get_name()
+                        and "restore" in n.get_name().lower()
+                    ),
                 )
                 self.press(receipt.get_name())
                 self.label("The original restore outcome remains unknown.")
@@ -183,6 +203,11 @@ class BackupSurface(snapshot.SnapshotSurface):
             )
             if scenario == "drift":
                 self.label("Observed differences")
+                # Bring the last comparison into view for the evidence screenshot.
+                bottom = self.wait(
+                    "end of comparison", lambda n: n.get_name() == "Back to backups"
+                )
+                assert bottom.grab_focus()
             if scenario == "interrupted":
                 self.label("The original restore outcome remains unknown.")
             check_receipts(scenario)

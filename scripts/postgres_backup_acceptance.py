@@ -109,7 +109,7 @@ def drive(db, proc, shared, scenario):
 
     def archive_created():
         path = shared / "orders.dump"
-        with path.open("rb") as archive:
+        with path.open("rb", buffering=0) as archive:
             assert archive.read(5) == b"PGDMP"
             archive.seek(0)
             subprocess.run(
