@@ -6,7 +6,7 @@ function bridge() {
   const state = window.erFixture = { delay: "", wrong: false, calls: [] };
   const tableNames = ["orders", "Customer Accounts", "notes", "other", ...Array.from({length:7}, (_,i) => "line_" + i)];
   const mkReceipt = (id, n, count) => ({ id, sequence:n, previousSequence:null, previousFingerprint:null, connectionId:"saved-pg", connectionRevision:1,
-    connectionName:"Fixture staging", database:"fixture_db", schema:"dispatch", role:id === "limited" ? "ds_limited" : "ds_reader", server:"PostgreSQL 16.16",
+    connectionName:"Fixture staging", database:"fixture_db", schema:"dispatch", role:id === "limited" ? "ds_limited" : "ds_reader", server:"warehouse.example:5544", ...(id === "limited" ? {} : {serverVersion:"16.16 (Debian 16.16-1.pgdg12+1)"}),
     capturedAt:"2026-12-01T14:00:00Z", formatVersion:1, fingerprint:String(n).repeat(64), coverage:id === "limited" ? "limited" : "captured_scope",tableCount:count,definitionCount:count*3 });
   const receipts = [mkReceipt("full",1,tableNames.length),mkReceipt("limited",2,1),mkReceipt("empty",3,0)];
   const target = {connectionId:"saved-pg",connectionRevision:2,sessionId:"live",connectionName:"Fixture staging",database:"fixture_db",schema:"dispatch",host:"localhost",port:5432,engine:"PostgreSQL 16.16",transaction:"Idle",environment:"Staging"};
@@ -74,6 +74,7 @@ export async function verifyPhysicalEr(browser,origin,watch) {
   try {
     await page.goto(origin); await button("Saved schema snapshots").click(); await open("full");
     await note("Ordered column pairs"); await note("Account, no",inspect); await note("Snapshot 01");
+    await note("PostgreSQL 16.16 (Debian 16.16-1.pgdg12+1)"); assert.equal(await panel.getByText(/warehouse\.example/).count(),0);
     await panel.locator("summary[aria-label='Snapshot fingerprint']").click(); await note("1".repeat(64));
     const graph = panel.getByRole("group",{name:"Directed graph of visible foreign keys"});
     assert.equal(await graph.locator(".er-route").count(),6);
@@ -89,6 +90,10 @@ export async function verifyPhysicalEr(browser,origin,watch) {
     const table = panel.getByRole("region",{name:"Table details"});
     await note("bigint",table); await button("Next",table).click();await note("region",table);
     await button("Focus this table",table).click();assert.equal(await panel.getByLabel("Focus table").inputValue(),"Customer Accounts");
+    await tab("Schema snapshots").click(); await tab("Physical diagram").click();
+    assert.equal(await panel.getByLabel("Focus table").inputValue(),"Customer Accounts");
+    await tab("Schema snapshots").click(); await button("Open physical diagram",snapshots).click();
+    await note("Ordered column pairs",inspect); assert.equal(await panel.getByLabel("Focus table").inputValue(),"orders");
     await panel.getByLabel("Focus table").selectOption("notes"); await note("No captured foreign keys touch this table.");
     await panel.getByLabel("Focus table").selectOption("orders"); await button("View relationships",panel).click(); await note("1–4 of 11",relations);
     await button("deferred_order",relations).click(); await note("FOREIGN KEY (id) REFERENCES other(id) DEFERRABLE NOT VALID",inspect);
@@ -110,6 +115,7 @@ export async function verifyPhysicalEr(browser,origin,watch) {
       await button("Diagram",panel).click();
     }
     await tab("Physical diagram").press("Delete"); await open("limited");
+    await note("PostgreSQL version unavailable");assert.equal(await panel.getByText(/warehouse\.example/).count(),0);
     await note("1–1 of 1",relations);await button("restricted_fk",relations).click();await note("Unavailable in snapshot",inspect);
     assert.equal(await inspect.getByText(/freight|carriers|Native definition/).count(),0);
     await tab("Schema snapshots").click();await open("empty"); await note("No tables were visible in this capture.");

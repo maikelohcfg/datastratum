@@ -96,7 +96,7 @@ export default function PhysicalErWorkspace({ receipt: r, initialFocus, visible 
   return <div className="snap-workspace er-workspace"><div className="snap-scroll"><section className="snap-surface" aria-label="PostgreSQL physical ER diagram">
     <div className="snap-crumb">{safe(r.connectionName)}<span>/</span>{ident(r.database)}<span>/</span>{ident(r.schema)}</div>
     <div className="snap-title er-title"><h1 tabIndex={-1} ref={title}>Physical ER diagram</h1><span className="er-kind">Saved metadata</span></div>
-    <div className="er-context"><strong>Snapshot {numberLabel(r.sequence)}</strong><span>{/^PostgreSQL\b/i.test(r.server) ? safe(r.server) : "PostgreSQL " + safe(r.server)}</span>
+    <div className="er-context"><strong>Snapshot {numberLabel(r.sequence)}</strong><span>{r.serverVersion ? "PostgreSQL " + safe(r.serverVersion) : "PostgreSQL version unavailable"}</span>
       <span>Role <code>{safe(r.role)}</code></span><span>{r.tableCount} captured {r.tableCount === 1 ? "table" : "tables"}</span>
       <details><summary aria-label="Snapshot fingerprint">{r.fingerprint.slice(0,12)}…</summary><code>{r.fingerprint}</code></details></div>
     <div className="er-container">

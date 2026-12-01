@@ -165,7 +165,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const [backupOpen, setBackupOpen] = useState(false);
   const [schemaOpen, setSchemaOpen] = useState(false);
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
-  const [diagram, setDiagram] = useState<{ receipt: SnapshotReceipt; initialFocus: string | null } | null>(null);
+  const [diagram, setDiagram] = useState<{ receipt: SnapshotReceipt; initialFocus: string | null; opening: number } | null>(null);
   const [comparison, setComparison] = useState<{ reference: SnapshotReceipt; target: SnapshotReceipt } | null>(null);
   const [apply, setApply] = useState<{ reference: SnapshotReceipt; target: SnapshotReceipt; fingerprint: string } | null>(null);
   const [planOpen, setPlanOpen] = useState(false);
@@ -270,7 +270,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     showObject(comparisonDocument);
   }
   function showDiagram(receipt: SnapshotReceipt, initialFocus: string | null) {
-    setDiagram({ receipt, initialFocus });
+    setDiagram(previous => ({ receipt, initialFocus, opening: (previous?.opening ?? 0) + 1 }));
     setSnapshotNavigation(false);
     showObject(diagramDocument);
   }
@@ -755,7 +755,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
           </Suspense></div>}
         {diagram && <div className="workspace-dock" id="pg-diagram-panel" role="tabpanel" aria-labelledby="pg-diagram-tab" hidden={!diagramActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening physical diagram…</p>}>
-            <PhysicalErWorkspace key={JSON.stringify([diagram.receipt.id, diagram.receipt.fingerprint, diagram.initialFocus])} {...diagram} visible={diagramActive} />
+            <PhysicalErWorkspace key={diagram.opening} receipt={diagram.receipt} initialFocus={diagram.initialFocus} visible={diagramActive} />
           </Suspense>
         </div>}
         {comparison && <div className="workspace-dock" id="comparison-panel" role="tabpanel" aria-labelledby="comparison-tab" hidden={!comparisonActive}>
