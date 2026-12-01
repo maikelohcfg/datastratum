@@ -26,7 +26,7 @@ function Differences({rows}: {rows: TransferDifference[]}) {
 export function Results({s, busy, earlierSource, verify, resume, reset}: {s:TransferStatus; busy:boolean; earlierSource:boolean; verify:()=>void; resume:()=>void; reset:()=>void}) {
   const [details,setDetails] = useState(false);
   const proof = s.proof;
-  const uncertainty = s.phase === "unknown" || s.phase === "writer_active" || s.observedRows > 0;
+  const uncertainty = s.unknownAttempts > 0 || s.phase === "unknown" || s.phase === "writer_active" || s.observedRows > 0;
   const finished = s.phase === "verified" || s.phase === "different";
   const verifyLabels: Partial<Record<TransferPhase,string>> = {unknown:"Check uncertain chunk", writer_active:"Check writer again", transferred:"Reconcile transfer", different:"Check again", conflict:"Check checkpoint", paused:"Check checkpoint"};
   const verifyLabel = verifyLabels[s.phase];
@@ -47,16 +47,25 @@ export function Results({s, busy, earlierSource, verify, resume, reset}: {s:Tran
     {uncertainty && <p className="xf-attribution">The original commit acknowledgement remains unknown.</p>}
     {s.chunks > 0 && <><progress aria-label="Transfer progress" max={s.chunks} value={s.completedChunks} className="xf-progress"/>
       <p className="xf-legend">{number(s.completedChunks)} of {number(s.chunks)} chunks completed{s.firstKey !== null && s.lastKey !== null && <> · Key range <code>{label(s.firstKey)}–{label(s.lastKey)}</code></>}</p></>}
-    {proof && <section className="xf-panel"><header><h3>{finished?"Independent comparison":"Fresh observation"}</h3></header><div className="xf-scroll-table">
+    {s.recovery && <section className="xf-panel" aria-label="Uncertain chunk observation">
+      <header><h3>Chunk {number(s.recovery.chunk)} · fresh observation</h3></header>
+      <div className="xf-scroll-table"><table className="xf-proof"><thead><tr>
+        <th scope="col">Reviewed key range</th><th scope="col">Matching</th><th scope="col">Missing</th><th scope="col">Different</th>
+      </tr></thead><tbody><tr>
+        <td><code>{label(s.recovery.firstKey)}–{label(s.recovery.lastKey)}</code></td><td>{number(s.recovery.matched)}</td>
+        <td>{number(s.recovery.missing)}</td><td>{number(s.recovery.different)}</td>
+      </tr></tbody></table></div>
+    </section>}
+    {proof && finished && <section className="xf-panel"><header><h3>Independent comparison</h3></header><div className="xf-scroll-table">
       <table className="xf-proof"><thead><tr><th scope="col">Check</th><th scope="col">PostgreSQL snapshot</th><th scope="col">MySQL readback</th></tr></thead>
-        <tbody><tr><th scope="row">Matching rows</th><td>{finished ? number(s.rows) : "Reviewed range"}</td><td>{number(proof.matched)}</td></tr>
+        <tbody><tr><th scope="row">Matching rows</th><td>{number(s.rows)}</td><td>{number(proof.matched)}</td></tr>
           <tr><th scope="row">Missing rows</th><td>Expected keys</td><td>{number(proof.missing)}</td></tr>
           <tr><th scope="row">Rows with differing values</th><td>Mapped values</td><td>{number(proof.different)}</td></tr>
-          {finished && <><tr><th scope="row">NULL / empty notes</th><td>{number(proof.sourceNullNotes)} / {number(proof.sourceEmptyNotes)}</td><td>{number(proof.targetNullNotes)} / {number(proof.targetEmptyNotes)}</td></tr>
+          <tr><th scope="row">NULL / empty notes</th><td>{number(proof.sourceNullNotes)} / {number(proof.sourceEmptyNotes)}</td><td>{number(proof.targetNullNotes)} / {number(proof.targetEmptyNotes)}</td></tr>
             <tr><th scope="row">NULL phone numbers</th><td>{number(proof.sourceNullPhones)}</td><td>{number(proof.targetNullPhones)}</td></tr>
-            <tr><th scope="row">Destination-only rows</th><td>Outside source keys</td><td>{number(proof.destinationOnly)} · {proof.destinationOnlyUnchanged ? "Unchanged" : "Changed"}</td></tr></>}
+            <tr><th scope="row">Destination-only rows</th><td>Outside source keys</td><td>{number(proof.destinationOnly)} · {proof.destinationOnlyUnchanged ? "Unchanged" : "Changed"}</td></tr>
         </tbody></table></div><Differences rows={proof.differences}/></section>}
-    {proof && (finished || proof.keyHash || proof.valueHash) && <details className="xf-details"><summary>Key and value fingerprints</summary>
+    {proof && finished && <details className="xf-details"><summary>Key and value fingerprints</summary>
       {s.keyHash && <p>Approved source keys · SHA-256 <code>{s.keyHash}</code></p>}
       {s.manifest && <p>Approved source manifest · SHA-256 <code>{s.manifest}</code></p>}
       {proof.keyHash && <p>Observed keys · SHA-256 <code>{proof.keyHash}</code></p>}

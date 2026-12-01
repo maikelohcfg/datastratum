@@ -26,7 +26,9 @@ export type TransferDifference = { key: string, column: string, expected: string
 
 export type TransferProof = { matched: number, missing: number, different: number, destinationOnly: number, destinationOnlyUnchanged: boolean, sourceNullNotes: number, sourceEmptyNotes: number, sourceNullPhones: number, targetNullNotes: number, targetEmptyNotes: number, targetNullPhones: number, keyHash: string | null, valueHash: string | null, differences: Array<TransferDifference>, };
 
-export type TransferStatus = { id: string, source: TransferEndpoint, destination: TransferEndpoint, phase: TransferPhase, approvalId: string | null, manifest: string | null, keyHash: string | null, rows: number, chunks: number, acknowledgedRows: number, observedRows: number, completedChunks: number, existingRows: number, chunkRows: number, chunkBytes: number, firstKey: string | null, lastKey: string | null, message: string, nativeCode: number | null, sqlstate: string | null, proof: TransferProof | null, conflict: TransferDifference | null, storeUtc: boolean, mappings: Array<TransferMapping>, };
+export type TransferRangeProof = { chunk: number, firstKey: string, lastKey: string, matched: number, missing: number, different: number, };
+
+export type TransferStatus = { id: string, source: TransferEndpoint, destination: TransferEndpoint, phase: TransferPhase, approvalId: string | null, manifest: string | null, keyHash: string | null, rows: number, chunks: number, acknowledgedRows: number, observedRows: number, completedChunks: number, existingRows: number, chunkRows: number, chunkBytes: number, firstKey: string | null, lastKey: string | null, message: string, nativeCode: number | null, sqlstate: string | null, proof: TransferProof | null, recovery: TransferRangeProof | null, unknownAttempts: number, conflict: TransferDifference | null, storeUtc: boolean, mappings: Array<TransferMapping>, };
 
 export type SnapshotCoverage = "captured_scope" | "limited";
 

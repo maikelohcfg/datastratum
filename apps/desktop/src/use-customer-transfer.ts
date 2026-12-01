@@ -33,6 +33,14 @@ export function useCustomerTransfer(target: Target, table: TableDataInfo, active
   }, [drop]);
   const cancelRead = () => { request.current++; lock.current = false; setBusy(""); setError(""); };
   function publish(next: TransferStatus) { held.current = next; setStatus(next); }
+  function acceptReceipt(next: TransferStatus | null) {
+    setUnconfirmed(false);
+    if (next) { publish(next); return; }
+    held.current = null;
+    setStatus(null);
+    setPreparedId(null);
+    setError("The desktop confirmed this review did not start a transfer. Check the mappings to prepare a fresh review.");
+  }
   async function task<T>(title: string, load: () => Promise<T>, accept: (v: T) => void, discard?: (v: T) => void) {
     if (!live.current || lock.current) return;
     const token = ++request.current;
@@ -85,7 +93,7 @@ export function useCustomerTransfer(target: Target, table: TableDataInfo, active
   function reopen(id: string) {
     if (!entry || !available || !visible.current || !entry.receipts.some(r => r.id === id)) return;
     return task("Reading saved receipt", () => readTransfer(entry.source, id), next => {
-      drop(); publish(next); setPreparedId(null); setUnconfirmed(false);
+      drop(); setPreparedId(null); acceptReceipt(next);
     });
   }
   function action(kind: TransferAction, expected = status) {
@@ -94,7 +102,7 @@ export function useCustomerTransfer(target: Target, table: TableDataInfo, active
     // Once a write decision might have reached Rust, read its receipt before making a new decision.
     if (kind === "start" || kind === "resume" || kind === "stop") setUnconfirmed(true);
     return task(kind === "verify" ? "Checking fresh connections" : kind === "status" ? "Reading transfer receipt" : "Sending decision",
-      () => actOnTransfer(expected, kind), next => { publish(next); setUnconfirmed(false); });
+      () => actOnTransfer(expected, kind), acceptReceipt);
   }
   useEffect(() => {
     if (!active || !available || !status || !isMoving(status) || busy || error) return;

@@ -117,7 +117,7 @@ use datastratum_core::{
 };
 use datastratum_core::{
     TransferDifference, TransferEndpoint, TransferEntry, TransferMapping, TransferPhase,
-    TransferProof, TransferReceiptSummary, TransferStatus, TransferTables,
+    TransferProof, TransferRangeProof, TransferReceiptSummary, TransferStatus, TransferTables,
 };
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
@@ -135,6 +135,7 @@ fn main() -> io::Result<()> {
         TransferMapping::decl(&config),
         TransferDifference::decl(&config),
         TransferProof::decl(&config),
+        TransferRangeProof::decl(&config),
         TransferStatus::decl(&config),
         SnapshotCoverage::decl(&config),
         SnapshotKeyKind::decl(&config),

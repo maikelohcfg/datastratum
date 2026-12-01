@@ -6,11 +6,47 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 
 from fixtures.customer_transfer import ROOT, start
 
 
-def run(package, screenshot, profiles_only):
+def resolve_duplicate(fixture, shared, proc):
+    deadline = time.monotonic() + 300
+    while not (shared / "conflict-seen").exists():
+        if proc.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError(
+                "The installed transfer did not reach the reviewed conflict"
+            )
+        time.sleep(0.2)
+    prefix = "USE datastratum_fixture; "
+    assert (
+        fixture.target(
+            prefix + "SELECT COUNT(*) FROM customers WHERE id BETWEEN 1 AND 40000"
+        )
+        == "40000"
+    )
+    assert (
+        fixture.target(
+            prefix + "SELECT COUNT(*) FROM customers WHERE id BETWEEN 40001 AND 41000"
+        )
+        == "1"
+    )
+    assert (
+        fixture.target(prefix + "SELECT name FROM customers WHERE id=40500")
+        == "Fixture conflict"
+    )
+    print(
+        "Chunk 41 rolled back. All 40,000 earlier rows and the original conflicting row remain.",
+        flush=True,
+    )
+    fixture.target(
+        prefix + "DELETE FROM customers WHERE id=40500 AND name='Fixture conflict'"
+    )
+    (shared / "conflict-cleared").touch()
+
+
+def run(package, screenshot, profiles_only, duplicate):
     if not package.is_file() or package.suffix != ".deb":
         raise ValueError("Supply the path to the DataStratum Debian package")
     gtk = ROOT / "infrastructure/linux-smoke"
@@ -63,16 +99,26 @@ def run(package, screenshot, profiles_only):
             )
             if profiles_only:
                 command.append("--profiles-only")
-            subprocess.run(
-                command,
-                input=(fixture.password + "\n").encode(),
-                check=True,
-                timeout=540,
-            )
+            if duplicate:
+                fixture.target(
+                    "USE datastratum_fixture; INSERT INTO customers VALUES "
+                    "(40500,'Fixture conflict','fixture-conflict@example.invalid',0,'2020-01-01',NULL,NULL)"
+                )
+                command.append("--duplicate")
+            with subprocess.Popen(command, stdin=subprocess.PIPE) as proc:
+                proc.stdin.write((fixture.password + "\n").encode())
+                proc.stdin.close()
+                if duplicate:
+                    resolve_duplicate(fixture, shared, proc)
+                if proc.wait(timeout=540):
+                    raise RuntimeError("The installed transfer walkthrough failed")
             if not profiles_only:
                 fixture.reconcile(temp, 100_000)
                 if screenshot:
-                    shutil.copyfile(shared / "transfer.png", screenshot)
+                    shutil.copyfile(
+                        shared / ("conflict.png" if duplicate else "transfer.png"),
+                        screenshot,
+                    )
         with package.open("rb") as artifact:
             print(
                 "Installed package SHA-256 "
@@ -89,5 +135,12 @@ if __name__ == "__main__":
         action="store_true",
         help="Check native profile setup and the entry table",
     )
+    parser.add_argument(
+        "--duplicate",
+        action="store_true",
+        help="Verify chunk 41 rolls back before explicitly retrying",
+    )
     args = parser.parse_args()
-    run(args.package, args.screenshot, args.profiles_only)
+    if args.duplicate and args.profiles_only:
+        parser.error("Choose one fixture scenario")
+    run(args.package, args.screenshot, args.profiles_only, args.duplicate)

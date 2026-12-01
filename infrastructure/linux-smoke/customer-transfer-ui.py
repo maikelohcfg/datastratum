@@ -55,7 +55,28 @@ class TransferSurface(snapshot.SnapshotSurface):
             self.label("Session connected")
         self.action("Close connection setup")
 
-    def exercise(self, profiles_only):
+    def wait_button(self, name):
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            if any(
+                n.get_name() == name
+                and n.get_role_name() == "push button"
+                and n.get_state_set().contains(ui.Atspi.StateType.ENABLED)
+                for n in ui.accessible_nodes(self.application)
+            ):
+                break
+            time.sleep(0.3)
+        else:
+            headings = [
+                n.get_name()
+                for n in ui.accessible_nodes(self.application)
+                if n.get_role_name() == "heading"
+            ]
+            raise RuntimeError(
+                "Transfer did not finish. Desktop headings: " + str(headings)
+            )
+
+    def exercise(self, scenario):
         self.launch()
         secret = bytearray(os.environ.pop("PGPASSWORD").encode())
         try:
@@ -83,7 +104,7 @@ class TransferSurface(snapshot.SnapshotSurface):
             "Opened customers from a saved Development profile with a separate saved Reporting destination.",
             flush=True,
         )
-        if profiles_only:
+        if scenario == "--profiles-only":
             return
         self.press("Transfer to MySQL…")
         self.select(
@@ -97,25 +118,24 @@ class TransferSurface(snapshot.SnapshotSurface):
         self.select("Timestamp interpretation", "Store UTC calendar values")
         self.press("Review transfer…")
         self.press("Start transfer to Reporting")
-        deadline = time.monotonic() + 240
-        while time.monotonic() < deadline:
-            if any(
-                n.get_name() == "Reconcile transfer"
-                and n.get_role_name() == "push button"
-                and n.get_state_set().contains(ui.Atspi.StateType.ENABLED)
-                for n in ui.accessible_nodes(self.application)
-            ):
-                break
-            time.sleep(0.3)
-        else:
-            headings = [
-                n.get_name()
-                for n in ui.accessible_nodes(self.application)
-                if n.get_role_name() == "heading"
-            ]
-            raise RuntimeError(
-                "Transfer did not finish. Desktop headings: " + str(headings)
-            )
+        if scenario == "--duplicate":
+            self.wait_button("Inspect conflicting row")
+            self.press("Inspect conflicting row")
+            self.label("MySQL 1062 · SQLSTATE 23000")
+            self.capture_window("/shared/conflict.png")
+            Path("/shared/conflict-seen").touch()
+            deadline = time.monotonic() + 45
+            while not Path("/shared/conflict-cleared").exists():
+                if time.monotonic() > deadline:
+                    raise RuntimeError(
+                        "Independent owner check did not clear the fixture conflict"
+                    )
+                time.sleep(0.1)
+            self.press("Check checkpoint")
+            self.wait_button("Review chunk…")
+            self.press("Review chunk…")
+            self.press("Insert reviewed chunk")
+        self.wait_button("Reconcile transfer")
         self.press("Reconcile transfer")
         self.label("100,000 customers reconciled")
         self.capture_window("/shared/transfer.png")
@@ -129,7 +149,7 @@ if __name__ == "__main__":
     listener = ui.enable_accessibility()
     surface = TransferSurface(sys.argv[1])
     try:
-        surface.exercise(sys.argv[2:] == ["--profiles-only"])
+        surface.exercise(sys.argv[2] if len(sys.argv) > 2 else "transfer")
     finally:
         surface.stop()
         surface.keyboard.close()

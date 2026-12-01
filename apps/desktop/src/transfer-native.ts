@@ -34,10 +34,14 @@ export async function getTables(owner: TransferOrigin, dest: TransferEndpoint, a
 }
 function checked(s: TransferStatus, source: TransferEndpoint) {
   if (!s?.id || !validEndpoint(s.destination) || !sameTable(s.source, source) || !phases.has(s.phase) ||
-      ![s.rows, s.chunks, s.acknowledgedRows, s.observedRows, s.completedChunks, s.existingRows, s.chunkRows, s.chunkBytes].every(count) ||
+      ![s.rows, s.chunks, s.acknowledgedRows, s.observedRows, s.completedChunks, s.existingRows, s.chunkRows, s.chunkBytes, s.unknownAttempts].every(count) ||
       s.completedChunks > s.chunks || s.acknowledgedRows + s.observedRows > s.rows ||
       (["ready", "resumable", "retryable"].includes(s.phase) && (!s.approvalId || !s.storeUtc || !s.manifest || !digest.test(s.manifest))) ||
       !Array.isArray(s.mappings) || new Set(s.mappings.map(m => m.column)).size !== s.mappings.length) throw Error(mismatch);
+  const range = s.recovery;
+  if (range && (![range.chunk, range.matched, range.missing, range.different].every(count) ||
+      range.chunk < 1 || range.chunk > s.chunks || !range.firstKey || !range.lastKey ||
+      range.matched + range.missing + range.different > s.chunkRows)) throw Error(mismatch);
   return s;
 }
 export async function prepareTransfer(owner: TransferOrigin, source: TransferEndpoint, dest: TransferEndpoint, table: string, storeUtc: boolean) {
@@ -49,7 +53,8 @@ export async function prepareTransfer(owner: TransferOrigin, source: TransferEnd
 }
 export type TransferAction = "status" | "start" | "stop" | "verify" | "resume";
 export async function readTransfer(source: TransferEndpoint, id: string) {
-  const s = await invoke<TransferStatus>("transfer_status", { id });
+  const s = await invoke<TransferStatus | null>("transfer_status", { id });
+  if (s === null) return null;
   if (s.id !== id || !validEndpoint(s.source) || s.source.profileId !== source.profileId ||
       s.source.schema !== source.schema || s.source.table !== source.table || s.source.revision > source.revision ||
       (s.source.revision === source.revision && !sameTable(s.source,source))) throw Error(mismatch);
@@ -59,7 +64,10 @@ export async function actOnTransfer(s: TransferStatus, action: TransferAction) {
   const approves = action === "start" || action === "resume";
   if (approves && (!s.approvalId || (action === "start" ? s.phase !== "ready" : !["resumable","retryable"].includes(s.phase)))) throw Error(mismatch);
   const args = approves ? {id: s.id, approvalId: s.approvalId} : {id: s.id};
-  const next = checked(await invoke<TransferStatus>("transfer_" + action, args), s.source);
+  const reply = await invoke<TransferStatus | null>("transfer_" + action, args);
+  if (reply === null && action === "status") return null;
+  if (!reply) throw Error(mismatch);
+  const next = checked(reply, s.source);
   if (s.id !== next.id || !sameTable(s.destination, next.destination) || (s.manifest && s.manifest !== next.manifest)) throw Error(mismatch);
   return next;
 }

@@ -154,6 +154,18 @@ pub struct TransferProof {
     pub differences: Vec<TransferDifference>,
 }
 
+/// Readback of the exact key set from one uncertain transaction.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferRangeProof {
+    pub chunk: u32,
+    pub first_key: String,
+    pub last_key: String,
+    pub matched: u32,
+    pub missing: u32,
+    pub different: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferStatus {
@@ -178,6 +190,10 @@ pub struct TransferStatus {
     pub native_code: Option<u16>,
     pub sqlstate: Option<String>,
     pub proof: Option<TransferProof>,
+    #[serde(default)]
+    pub recovery: Option<TransferRangeProof>,
+    #[serde(default)]
+    pub unknown_attempts: u32,
     pub conflict: Option<TransferDifference>,
     pub store_utc: bool,
     pub mappings: Vec<TransferMapping>,

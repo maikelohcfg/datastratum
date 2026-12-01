@@ -36,12 +36,13 @@ function transferBridge() {
       const incompatible=args.table==="customers_legacy";
       const s={id:crypto.randomUUID(),source,destination:{...dest,table:args.table},phase:incompatible?"blocked":args.storeUtc?"ready":"mapping",approvalId:args.storeUtc?crypto.randomUUID():null,
         manifest:"a".repeat(64),keyHash:"b".repeat(64),rows:100000,chunks:100,acknowledgedRows:0,observedRows:0,completedChunks:0,existingRows:1,chunkRows:1000,chunkBytes:1048576,
-        firstKey:"1",lastKey:"100000",message:incompatible?"Destination scale is too small":"",nativeCode:null,sqlstate:null,proof:null,conflict:null,storeUtc:args.storeUtc,
+        firstKey:"1",lastKey:"100000",recovery:null,unknownAttempts:0,message:incompatible?"Destination scale is too small":"",nativeCode:null,sqlstate:null,proof:null,conflict:null,storeUtc:args.storeUtc,
         mappings:names.map((column,i)=>({column,sourceType:pg[i],destinationType:incompatible&&i===3?"DECIMAL(12,2)":mysql[i],rule:["Primary key","UTF-8","Unique email","Exact decimal","UTC · 6 digits","Preserve NULL","Preserve NULL"][i],problem:incompatible&&i===3?"Scale too small":null,sample:i===4?"2024-01-01 00:02:00.000000":"2"}))};
       prepared.set(s.id,s);return structuredClone(s);
     }
     if(command==="transfer_close"){prepared.delete(args.id);return;}
     const s=saved[args.id]??prepared.get(args.id);
+    if(!s && command==="transfer_status")return null;
     if(!s)throw Error("Transfer receipt does not exist");
     if(command==="transfer_status"){
       const copy=structuredClone(s);
@@ -50,7 +51,11 @@ function transferBridge() {
     }
     if(command==="transfer_start" || command==="transfer_resume"){
       if(!s.approvalId || s.approvalId!==args.approvalId)throw Error("Wrong approval");
+      if(state.mode==="expired-review") {
+        prepared.delete(args.id);state.mode="";throw Error("The prepared review expired.");
+      }
       const lost=state.mode==="lost-start";
+      if(lost) s.unknownAttempts++;
       s.phase=lost?"unknown":"running";s.approvalId=null; s.message=lost?"Check the lost commit reply.":"Writing on MySQL.";store(s);
       if(lost){state.mode="";throw Error("Native reply lost");}return structuredClone(s);
     }
@@ -58,7 +63,11 @@ function transferBridge() {
     if(command==="transfer_verify"){
       s.phase=state.verification;s.message="Fresh independent comparison.";s.proof=counts;
       s.approvalId=["resumable","retryable"].includes(s.phase)?crypto.randomUUID():null;
-      if(s.phase==="verified"){s.completedChunks=100;s.acknowledgedRows=99000;s.observedRows=1000;}
+      if(s.phase==="retryable"){
+        s.recovery={chunk:41,firstKey:"40001",lastKey:"41000",matched:0,missing:1000,different:0};
+        s.proof={...counts,matched:40000,missing:60000};
+      }
+      if(s.phase==="verified"){s.completedChunks=100;s.acknowledgedRows=100000;s.observedRows=0;}
       if(s.phase==="different"){s.proof={...counts,different:1,matched:99999,differences:[{key:"40500",column:"notes",expected:"",observed:"changed"}]};}
       return store(s);
     }
@@ -99,13 +108,22 @@ export async function verifyCustomerTransfer(browser, origin, watch) {
     assert.equal(await dialog.getByRole("button",{name:"Cancel"}).evaluate(n=>n===document.activeElement),true);
     assert.match(await dialog.innerText(),/reporting\.customers/);await page.keyboard.press("Escape");assert.equal(await actionCount("transfer_start"),0);
     await page.setViewportSize({width:1440,height:900});
+    await set("mode","expired-review");await btn("Review transfer…").click();await btn("Start transfer to Reporting").click();
+    await panel.getByText("The prepared review expired.",{exact:true}).waitFor();
+    await btn("Read transfer receipt").click();await panel.getByText(/confirmed this review did not start a transfer/).waitFor();
+    await btn("Check mappings").click();await page.getByLabel("Timestamp interpretation").selectOption("utc");
     await btn("Review transfer…").click();await set("mode","lost-start");await btn("Start transfer to Reporting").click();await page.getByText("Native reply lost",{exact:true}).waitFor();
     await set("mode","wrong-target");await btn("Read transfer receipt").click();await panel.getByText(/does not match this source/).waitFor();
     assert.equal(await btn("Review transfer…").isDisabled(),true);
     await btn("Read transfer receipt").click();await page.getByRole("heading",{name:"Commit acknowledgement lost"}).waitFor();
     await returnToReceipt();await page.getByRole("heading",{name:"Commit acknowledgement lost"}).waitFor();
     await set("verification","writer_active");await btn("Check uncertain chunk").click();await page.getByRole("heading",{name:"Original writer still active"}).waitFor();
-    await set("verification","retryable");await btn("Check writer again").click();await btn("Review chunk…").click();
+    await set("verification","retryable");await btn("Check writer again").click();
+    const range=panel.getByRole("region",{name:"Uncertain chunk observation"});
+    await range.getByRole("heading",{name:"Chunk 41 · fresh observation"}).waitFor();
+    assert.deepEqual(await range.locator("tbody td").allTextContents(), ["40001–41000","0","1,000","0"]);
+    assert.equal(await panel.getByText("60,000",{exact:true}).count(),0);
+    await btn("Review chunk…").click();
     assert.equal(await dialog.getByRole("button",{name:"Cancel"}).evaluate(n=>n===document.activeElement),true);
     await btn("Insert reviewed chunk").click();await btn("Stop after current chunk").click();await page.getByRole("heading",{name:"Paused at a checkpoint"}).waitFor();
     await set("verification","resumable");await btn("Check checkpoint").click();await btn("Review resume…").click();await btn("Resume transfer").click();
