@@ -10,6 +10,28 @@ export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
 export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
+export type BackupOperation = "backup" | "restore";
+
+export type BackupPhase = "selected" | "dumping" | "incomplete" | "saved" | "blocked" | "ready" | "restoring" | "stopping" | "restored" | "failed" | "unknown" | "writer_active" | "verified" | "empty" | "different" | "unavailable";
+
+export type BackupEndpoint = { profileId: string, revision: number, name: string, host: string, port: number, database: string, role: string, version: string | null, };
+
+export type BackupUtilities = { dumpPath: string, restorePath: string, version: string, };
+
+export type BackupSummary = { id: string, label: string, phase: BackupPhase, operation: BackupOperation, };
+
+export type BackupEntry = { source: BackupEndpoint, utilities: BackupUtilities | null, estimatedBytes: string | null, message: string, destinations: Array<BackupEndpoint>, receipts: Array<BackupSummary>, };
+
+export type BackupCheck = { label: string, expected: string, observed: string, matched: boolean | null, };
+
+export type BackupDifference = { object: string, expected: string, observed: string, };
+
+export type BackupStatus = { id: string, operation: BackupOperation, archiveId: string | null, phase: BackupPhase, stage: string, source: BackupEndpoint, target: BackupEndpoint | null, archivePath: string, archiveBytes: string | null, archiveHash: string | null, baselineHash: string | null, utilities: BackupUtilities | null, estimatedBytes: string | null, approvalId: string | null, message: string, exitCode: number | null, sqlstate: string | null,
+/**
+ * Original outcome, independent of what the subsequent target observation found.
+ */
+unknownOutcome: boolean, updatedMs: string, checks: Array<BackupCheck>, differences: Array<BackupDifference>, };
+
 export type TransferPhase = "mapping" | "ready" | "running" | "stopping" | "paused" | "conflict" | "unknown" | "writer_active" | "resumable" | "retryable" | "transferred" | "verified" | "different" | "blocked";
 
 export type TransferEndpoint = { profileId: string, revision: number, name: string, host: string, port: number, database: string, schema: string, table: string, role: string, version: string | null, };

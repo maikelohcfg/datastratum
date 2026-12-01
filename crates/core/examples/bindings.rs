@@ -4,6 +4,10 @@ use datastratum_core::{
     AnalyticsSnapshot,
 };
 use datastratum_core::{
+    BackupCheck, BackupDifference, BackupEndpoint, BackupEntry, BackupOperation, BackupPhase,
+    BackupStatus, BackupSummary, BackupUtilities,
+};
+use datastratum_core::{
     BuilderAggregate, BuilderColumnInfo, BuilderEditor, BuilderField, BuilderFilter, BuilderJoin,
     BuilderJoinKind, BuilderJoinPair, BuilderMetadata, BuilderPreview, BuilderProjection,
     BuilderQuery, BuilderRelationInfo, BuilderRelationship, BuilderSide, BuilderSort,
@@ -127,6 +131,15 @@ fn main() -> io::Result<()> {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/contracts/src/index.ts");
     let config = Config::new();
     let types = [
+        BackupOperation::decl(&config),
+        BackupPhase::decl(&config),
+        BackupEndpoint::decl(&config),
+        BackupUtilities::decl(&config),
+        BackupSummary::decl(&config),
+        BackupEntry::decl(&config),
+        BackupCheck::decl(&config),
+        BackupDifference::decl(&config),
+        BackupStatus::decl(&config),
         TransferPhase::decl(&config),
         TransferEndpoint::decl(&config),
         TransferReceiptSummary::decl(&config),

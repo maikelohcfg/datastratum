@@ -1,6 +1,7 @@
 //! Platform-independent contracts shared by DataStratum adapters.
 
 mod analytics;
+mod backup;
 mod builder;
 mod comparison;
 mod drafts;
@@ -29,6 +30,7 @@ mod table;
 mod transfer;
 
 pub use analytics::*;
+pub use backup::*;
 pub use builder::*;
 pub use comparison::*;
 pub use drafts::*;
