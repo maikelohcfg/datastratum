@@ -118,7 +118,25 @@ class BackupSurface(snapshot.SnapshotSurface):
                 self.profile(*profile, secret, connect=profile[0] == "Development")
             self.enter("orders_dev")
             self.pick()
-            self.label("Archive created")
+            result = self.wait(
+                "archive result",
+                lambda n: n.get_role_name() == "heading"
+                and n.get_name() in ("Archive created", "Backup incomplete"),
+            )
+            if result.get_name() != "Archive created":
+                path = (
+                    Path(os.environ["DATASTRATUM_STATE_DIR"])
+                    / "postgres-backups/receipts.sqlite"
+                )
+                with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+                    (body,) = db.execute(
+                        "SELECT body FROM receipt WHERE saved=0 ORDER BY rowid DESC LIMIT 1"
+                    ).fetchone()
+                status = json.loads(body)["status"]
+                raise RuntimeError(
+                    "Backup incomplete "
+                    + repr([status[k] for k in ("message", "exitCode", "sqlstate")])
+                )
             checkpoint("archive")
             self.press("Restore to another database…")
             self.select(

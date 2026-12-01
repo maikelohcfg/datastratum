@@ -237,13 +237,26 @@ fn passline(password: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     data.push(b'\n');
     Ok(data)
 }
+fn private_scratch() -> Result<File> {
+    let f = tempfile::tempfile().map_err(io)?;
+    // Linux may create the anonymous O_TMPFILE with permissions derived from the
+    // process umask. Set the mode before copying any credential or archive bytes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(io)?;
+    }
+    Ok(f)
+}
+
 // Unix passes an unlinked, mode-0600 regular file through the child descriptor
 // table. Even a process crash cannot leave a named password file on disk.
 #[cfg(unix)]
 fn attach(c: &mut Command, key: &str, data: &[u8]) -> Result<File> {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
-    let mut f = tempfile::tempfile().map_err(io)?;
+    let mut f = private_scratch()?;
     f.write_all(data).map_err(io)?;
     f.rewind().map_err(io)?;
     let fd = f.as_raw_fd();
@@ -418,7 +431,7 @@ pub(super) async fn restore_sql(
     stop: &AtomicBool,
 ) -> Result<String> {
     check_tools(tools).await?;
-    let mut f = tempfile::tempfile().map_err(io)?;
+    let mut f = private_scratch()?;
     let mut output = tokio::fs::File::from_std(f.try_clone().map_err(io)?);
     checked_copy(archive, &mut output).await?;
     drop(output);
@@ -508,6 +521,14 @@ fn validate_sql(sql: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn utility_passfile_has_libpq_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut cmd = Command::new("pg_dump");
+        let file = attach(&mut cmd, "PGPASSFILE", b"fixture").unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
     #[tokio::test]
     async fn decoder_limit_includes_every_byte_and_never_writes_an_overflow() {
         let data = b"fixture";
