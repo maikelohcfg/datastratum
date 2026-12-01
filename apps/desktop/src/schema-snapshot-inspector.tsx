@@ -75,7 +75,7 @@ function TableDetail({ table: t, capture: r }: { table: SnapshotTableSummary; ca
   </section>;
 }
 
-export function SnapshotInspector({ capture: r }: { capture: SnapshotReceipt }) {
+export function SnapshotInspector({ capture: r, openDiagram }: { capture: SnapshotReceipt; openDiagram: (receipt: SnapshotReceipt, focus: string | null) => void }) {
   const [expanded, setExpanded] = useState(false);
   const [table, setTable] = useState<string | null>(null);
   const cursor = useOffsets();
@@ -85,7 +85,8 @@ export function SnapshotInspector({ capture: r }: { capture: SnapshotReceipt }) 
   return <>
     <div className="snap-meta"><time dateTime={r.capturedAt}>{new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "medium", timeZone: "UTC" }).format(new Date(r.capturedAt))} UTC</time>
       <span>Profile revision {r.connectionRevision}</span><span>Snapshot format v{r.formatVersion}</span>
-      <button className="text-action" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>SHA-256 {r.fingerprint.slice(0, 12)}…</button></div>
+      <button className="text-action" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>SHA-256 {r.fingerprint.slice(0, 12)}…</button>
+      <button className="snap-button" onClick={() => openDiagram(r, current?.name ?? null)}>Open physical diagram</button></div>
     {expanded && <div className="snap-panel"><h3>Content fingerprint</h3><code>{r.fingerprint}</code><p>SHA-256 over this format’s captured definitions and visibility status.</p></div>}
     {r.coverage === "limited" && <div className="snap-notice snap-warn" role="status"><strong>Limited visibility</strong><p>Only accessible tables and definitions were saved. An unavailable definition cannot establish absence.</p></div>}
     {r.previousFingerprint && r.previousSequence != null && <div className="snap-notice" role="status"><strong>{same ? "Same captured metadata as snapshot " : "Metadata changed since snapshot "}{numberLabel(r.previousSequence)}</strong>

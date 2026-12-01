@@ -33,9 +33,9 @@ const errorTitles: Record<SnapshotErrorInfo["kind"], string> = {
   stale: "Connection changed", storage: "Couldn’t save the snapshot", invalid: "Capture unavailable",
 };
 
-export default function SchemaSnapshotWorkspace({ target, scopeTarget, entry, global, visible, showSaved, showSchema, openProfile, hasProfile, compare }: {
+export default function SchemaSnapshotWorkspace({ target, scopeTarget, entry, global, visible, showSaved, showSchema, openProfile, hasProfile, compare, openDiagram }: {
   target: Target | null; scopeTarget: Target | null; entry: boolean; global: boolean; visible: boolean; showSaved: () => void; showSchema: (schema?: string) => void;
-  compare: Compare; openProfile: (id: string) => void; hasProfile: (id: string) => boolean;
+  openDiagram: (receipt: SnapshotReceipt, focus: string | null) => void; compare: Compare; openProfile: (id: string) => void; hasProfile: (id: string) => boolean;
 }) {
   const [dialogOwner, setDialogOwner] = useState<Target | null>(null);
   const [comparing, setComparing] = useState<SnapshotReceipt | null>(null);
@@ -91,7 +91,7 @@ export default function SchemaSnapshotWorkspace({ target, scopeTarget, entry, gl
         <div className="snap-select"><label>Capture <select aria-label="Saved captures" value={metadata.id} onChange={e => setSelected(e.target.value)}>{items.map(r => <option key={r.id} value={r.id}>{pickLabel(r)}</option>)}</select></label>
           <span className={metadata.coverage === "limited" ? "snap-restricted" : ""}>{metadata.coverage === "limited" ? "Limited visibility" : "Captured scope"}</span></div>
         <PageNav label="Saved capture pages" cursor={cursor} next={list.value?.nextOffset}/>
-        {metadata.formatVersion === 1 ? <SnapshotInspector key={metadata.id} capture={metadata} /> :
+        {metadata.formatVersion === 1 ? <SnapshotInspector key={metadata.id} capture={metadata} openDiagram={openDiagram} /> :
           <div className="snap-notice" role="status">Snapshot format v{metadata.formatVersion} is unavailable in this version of DataStratum.</div>}
       </>}
       {!entry && global && items && !items.length && <p role="status">No saved schema snapshots on this device.</p>}
