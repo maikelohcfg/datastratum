@@ -343,6 +343,12 @@ Select the current schema in Explorer, or choose **Browse schemas** to find a di
 
 **Capture again…** saves a new observation. The inspector reports whether comparable captures have the same fingerprint. Use **Saved captures** to revisit the earlier definitions and select the shortened SHA-256 value to see the full fingerprint. **Limited visibility** means the capture covers only the definitions the database role could inspect. You can reopen **Saved schema snapshots** from Explorer while disconnected. [Verification](../../docs/verification/postgres-schema-snapshots.md)
 
+### Explore a physical ER diagram
+
+In **Saved schema snapshots**, select a capture and a table, then choose **Open physical diagram**. Follow the arrows from referencing tables to their targets. Select a foreign key to see its ordered column pairs and native definition. Select a table to see its captured columns and primary key. **Focus table** changes the neighborhood. **Relationships** lets you search and page through every recorded key touching the focused table.
+
+An external reference names a visible target outside the saved tables. If the capturing role could only see the constraint name, its target stays unavailable. Native definitions the diagram cannot map remain readable in the inspector. The diagram works offline with the same snapshot and records the role and profile revision that produced it. [Verification and package walkthrough](../../docs/verification/postgres-physical-er.md)
+
 ### Compare two saved PostgreSQL schemas
 
 Open **Saved schema snapshots** in Explorer, select a capture, then choose **Compare captures…**. The selected capture is the reference. Choose a target with the same exact schema name. The captures may come from different databases, connections or roles. The comparison also works offline.
