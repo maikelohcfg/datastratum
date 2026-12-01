@@ -40,6 +40,7 @@ mod mysql_sql_ipc_tests;
 #[cfg(test)]
 mod mysql_table_ipc_tests;
 mod native_entry;
+mod private_state;
 mod profile_commands;
 #[cfg(test)]
 mod profile_fixture;
@@ -54,6 +55,7 @@ mod sqlite_file_ipc_tests;
 #[cfg(test)]
 mod sqlite_table_ipc_tests;
 mod table_commands;
+mod transfer_commands;
 mod tunnel;
 mod workbench;
 
@@ -251,6 +253,7 @@ fn main() {
             app.manage(export_commands::Exports::open(&directory));
             app.manage(import_commands::Imports::open(&directory));
             app.manage(workbench::snapshots::Snapshots::open(&directory));
+            app.manage(transfer_commands::Transfers::open(&directory));
             let target = connection.map(|mode| (mode, directory));
             let (workbench, mongo) = match engine {
                 LauncherEngine::Mongo => (Workbench::new(None), target),
@@ -281,6 +284,15 @@ fn main() {
             workbench::snapshots::comparison::snapshot_compare_detail,
             workbench::snapshots::comparison::migration::migration_plan_page,
             workbench::snapshots::comparison::migration::migration_plan_sql,
+            transfer_commands::transfer_open,
+            transfer_commands::transfer_tables,
+            transfer_commands::transfer_prepare,
+            transfer_commands::transfer_start,
+            transfer_commands::transfer_status,
+            transfer_commands::transfer_stop,
+            transfer_commands::transfer_verify,
+            transfer_commands::transfer_resume,
+            transfer_commands::transfer_close,
             workbench::snapshots::apply::migration_apply_status,
             workbench::snapshots::apply::migration_apply_prepare,
             workbench::snapshots::apply::migration_apply_connect,

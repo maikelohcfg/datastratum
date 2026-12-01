@@ -7,8 +7,7 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, TryLockError},
-    io::ErrorKind,
+    fs::{File, TryLockError},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -55,54 +54,14 @@ pub(super) enum Admission {
     New(Lease, Job),
 }
 
-fn private_dir(path: &Path) -> Result<()> {
-    let mut options = fs::DirBuilder::new();
-    options.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        options.mode(0o700);
-    }
-    options.create(path).map_err(|_| STORAGE)?;
-    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-        return Err(STORAGE.into());
-    }
-    Ok(())
-}
-fn private_file(path: &Path) -> Result<()> {
-    let mut options = File::options();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    if let Err(e) = options.open(path)
-        && e.kind() != ErrorKind::AlreadyExists
-    {
-        return Err(STORAGE.into());
-    }
-    let metadata = fs::symlink_metadata(path).map_err(|_| STORAGE)?;
-    if !metadata.is_file() {
-        return Err(STORAGE.into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(STORAGE.into());
-        }
-    }
-    Ok(())
-}
 impl Ledger {
     pub(super) fn open(directory: &Path) -> Result<Self> {
-        private_dir(directory)?;
+        crate::private_state::private_dir(directory).map_err(|_| STORAGE)?;
         let root = directory.canonicalize().map_err(|_| STORAGE)?;
         let locks = root.join("import-leases");
-        private_dir(&locks)?;
+        crate::private_state::private_dir(&locks).map_err(|_| STORAGE)?;
         let file = root.join("imports.sqlite");
-        private_file(&file)?;
+        crate::private_state::private_file(&file).map_err(|_| STORAGE)?;
         let mut db = Connection::open_with_flags(
             file,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -170,7 +129,7 @@ impl Ledger {
     }
     fn lease(&self, id: Uuid) -> Result<Option<Lease>> {
         let path = self.locks.join(id.to_string());
-        private_file(&path)?;
+        crate::private_state::private_file(&path).map_err(|_| STORAGE)?;
         let file = File::options()
             .read(true)
             .write(true)
