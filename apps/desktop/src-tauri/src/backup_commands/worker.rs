@@ -218,6 +218,8 @@ pub(super) async fn verify(app: &Backups, profiles: &Profiles, id: Uuid) -> Resu
     let result = observe(profiles, &r, &archive).await;
     r.status.checks.clear();
     r.status.differences.clear();
+    r.status.baseline_samples.clear();
+    r.status.target_samples.clear();
     match result {
         Ok(None) => stage(
             &mut r.status,
@@ -227,6 +229,8 @@ pub(super) async fn verify(app: &Backups, profiles: &Profiles, id: Uuid) -> Resu
         ),
         Ok(Some(obs)) => {
             r.status.checks = checks(&archive.baseline, Some(&obs.actual));
+            r.status.baseline_samples = samples(&archive.baseline);
+            r.status.target_samples = samples(&obs.actual);
             for scope in archive
                 .baseline
                 .unsupported
@@ -291,27 +295,45 @@ async fn observe(
     r: &Record,
     archive: &pg::Archive,
 ) -> Result<Option<pg::Observation>> {
-    let target = r.target.as_ref().ok_or(STALE)?;
-    let mut db = open_connection(
-        profiles,
-        r.status.target.as_ref().ok_or(STALE)?,
-        r.target_auth.as_deref().ok_or(STALE)?,
-        true,
-        false,
-    )
-    .await?;
-    if pg::writer_active(&mut db.live.session, target, &r.status.id)
+    let read = async {
+        let target = r.target.as_ref().ok_or(STALE)?;
+        let mut db = open_connection(
+            profiles,
+            r.status.target.as_ref().ok_or(STALE)?,
+            r.target_auth.as_deref().ok_or(STALE)?,
+            true,
+            false,
+        )
+        .await?;
+        if pg::writer_active(&mut db.live.session, target, &r.status.id)
+            .await
+            .map_err(|e| message(&e))?
+        {
+            return Ok(None);
+        }
+        let observation = pg::verify(&mut db.live.session, target, archive)
+            .await
+            .map_err(|e| message(&e))?;
+        db.check(profiles)?;
+        Ok(Some(observation))
+    };
+    // Dropping this read closes its dedicated PostgreSQL session and SSH route.
+    tokio::time::timeout(INSPECTION_DEADLINE, read)
         .await
-        .map_err(|e| message(&e))?
-    {
-        return Ok(None);
-    }
-    let observation = pg::verify(&mut db.live.session, target, archive)
-        .await
-        .map_err(|e| message(&e))?;
-    db.check(profiles)?;
-    Ok(Some(observation))
+        .unwrap_or_else(|_| Err("Fresh verification timed out. Check the target again.".into()))
 }
+fn samples(m: &pg::Manifest) -> Vec<datastratum_core::BackupTableSample> {
+    m.samples
+        .iter()
+        .map(|s| datastratum_core::BackupTableSample {
+            relation: s.relation.clone(),
+            key_columns: s.key_columns.clone(),
+            keys: s.keys.clone(),
+            total: s.total.to_string(),
+        })
+        .collect()
+}
+
 fn checks(expected: &pg::Manifest, observed: Option<&pg::Manifest>) -> Vec<BackupCheck> {
     fn dimensions(m: &pg::Manifest) -> [(&'static str, u64); 6] {
         [

@@ -26,11 +26,13 @@ export type BackupCheck = { label: string, expected: string, observed: string, m
 
 export type BackupDifference = { object: string, expected: string, observed: string, };
 
+export type BackupTableSample = { relation: string, keyColumns: Array<string>, keys: Array<string>, total: string, };
+
 export type BackupStatus = { id: string, operation: BackupOperation, archiveId: string | null, phase: BackupPhase, stage: string, source: BackupEndpoint, target: BackupEndpoint | null, archivePath: string, archiveBytes: string | null, archiveHash: string | null, baselineHash: string | null, utilities: BackupUtilities | null, estimatedBytes: string | null, approvalId: string | null, message: string, exitCode: number | null, sqlstate: string | null,
 /**
  * Original outcome, independent of what the subsequent target observation found.
  */
-unknownOutcome: boolean, updatedMs: string, checks: Array<BackupCheck>, differences: Array<BackupDifference>, };
+unknownOutcome: boolean, updatedMs: string, checks: Array<BackupCheck>, differences: Array<BackupDifference>, baselineSamples: Array<BackupTableSample>, targetSamples: Array<BackupTableSample>, };
 
 export type TransferPhase = "mapping" | "ready" | "running" | "stopping" | "paused" | "conflict" | "unknown" | "writer_active" | "resumable" | "retryable" | "transferred" | "verified" | "different" | "blocked";
 

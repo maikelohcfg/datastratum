@@ -1,8 +1,10 @@
 """Drive a PostgreSQL backup and restore from the installed GTK workbench."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import time
 
@@ -26,6 +28,33 @@ def checkpoint(name):
         if (SHARED / "abort").exists() or time.monotonic() >= deadline:
             raise RuntimeError("Independent fixture stopped at " + name)
         time.sleep(0.15)
+
+
+def check_receipts(scenario):
+    path = (
+        Path(os.environ["DATASTRATUM_STATE_DIR"]) / "postgres-backups/receipts.sqlite"
+    )
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        records = [
+            json.loads(body)["status"]
+            for (body,) in db.execute("SELECT body FROM receipt")
+        ]
+    assert len(records) == 2
+    (archive,) = [r for r in records if r["operation"] == "backup"]
+    (restore,) = [r for r in records if r["operation"] == "restore"]
+    assert archive["phase"] == "saved" and restore["archiveId"] == archive["id"]
+    assert archive["source"]["database"] == "orders_dev"
+    assert restore["target"]["database"] == "orders_recovery"
+    assert restore["phase"] == ("different" if scenario == "drift" else "verified")
+    assert restore["unknownOutcome"] == (scenario == "interrupted")
+    assert (
+        restore["archiveHash"] == archive["archiveHash"]
+        and restore["baselineHash"] == archive["baselineHash"]
+    )
+    print(
+        "Private journal has one archive and one restore with the original outcome.",
+        flush=True,
+    )
 
 
 class BackupSurface(snapshot.SnapshotSurface):
@@ -138,6 +167,7 @@ class BackupSurface(snapshot.SnapshotSurface):
                 self.label("Observed differences")
             if scenario == "interrupted":
                 self.label("The original restore outcome remains unknown.")
+            check_receipts(scenario)
             self.capture_window("/shared/result.png")
             print(
                 "Installed workbench completed the "

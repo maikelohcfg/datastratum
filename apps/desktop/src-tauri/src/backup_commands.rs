@@ -29,6 +29,7 @@ type Result<T> = std::result::Result<T, String>;
 const STALE: &str =
     "This review is stale. Reopen the saved archive and check the destination again.";
 const TTL: Duration = Duration::from_secs(300);
+const INSPECTION_DEADLINE: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
@@ -281,6 +282,8 @@ async fn select(
         updated_ms: now().to_string(),
         checks: vec![],
         differences: vec![],
+        baseline_samples: vec![],
+        target_samples: vec![],
     };
     if !path.is_absolute()
         || !std::fs::symlink_metadata(&path)
@@ -364,7 +367,7 @@ pub(crate) async fn backup_prepare(
     r.status.differences.clear();
     r.target_auth = Some(auth);
     r.owner = app.instance.to_string();
-    let admission: Result<pg::Database> = async {
+    let admission = async {
         if production {
             return Err("Restore is protected on production profiles. Choose a development or staging target.".into());
         }
@@ -378,8 +381,10 @@ pub(crate) async fn backup_prepare(
         })?;
         db.check(&profiles)?;
         Ok(checked)
-    }
-    .await;
+    };
+    let admission: Result<pg::Database> = tokio::time::timeout(INSPECTION_DEADLINE, admission)
+        .await
+        .unwrap_or_else(|_| Err("Checking the archive and destination timed out. Check the destination again.".into()));
     match admission {
         Ok(target) => {
             if let Some(e) = &mut r.status.target {

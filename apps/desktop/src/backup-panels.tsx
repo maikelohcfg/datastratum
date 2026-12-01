@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
-import type { BackupEndpoint, BackupStatus, BackupUtilities } from "../../../packages/contracts/src/index";
+import type { BackupEndpoint, BackupStatus, BackupTableSample, BackupUtilities } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
 import { Icon } from "./icons";
 
@@ -58,11 +58,23 @@ export function Archive({s}: {s:BackupStatus}) {
       {s.baselineHash && <p>Backup baseline SHA-256 · <code>{s.baselineHash}</code></p>}</Detail>
   </Panel>;
 }
+function Sample({sample}: {sample?:BackupTableSample}) {
+  if (!sample) return <>Unavailable</>;
+  return <details><summary>{sample.keys.length} of {sample.total} rows</summary>
+    <p>{sample.keyColumns.length ? "Primary key · " + sample.keyColumns.map(label).join(", ") : "Deterministic row ordinals"}</p>
+    {sample.keys.length > 0 && <ul>{sample.keys.map((value,i) => <li key={i}><code>{label(value)}</code></li>)}</ul>}</details>;
+}
 export function Proof({s, action}: {s: BackupStatus; action: ReactNode}) {
+  const baseline = new Map(s.baselineSamples.map(sample => [sample.relation,sample]));
+  const target = new Map(s.targetSamples.map(sample => [sample.relation,sample]));
+  const relations = [...new Set([...baseline.keys(),...target.keys()])];
   return <div className="bk-grid"><div className="bk-stack"><Panel title="Independent comparison">
     <table className="bk-proof"><thead><tr><th scope="col">Check</th><th scope="col">Archive baseline</th><th scope="col">Fresh target</th></tr></thead>
       <tbody>{s.checks.map((row,i) => <tr key={i}><th scope="row">{label(row.label)}</th><td>{label(row.expected)}</td><td>{label(row.observed)}</td></tr>)}</tbody></table>
     {!s.checks.length && <p className="bk-pad">No comparison rows were returned.</p>}</Panel>
+    {!!relations.length && <Panel title="Sampled rows by table"><table className="bk-proof"><thead><tr><th scope="col">Table</th>
+      <th scope="col">Archive sample</th><th scope="col">Fresh sample</th></tr></thead><tbody>{relations.map(name =>
+        <tr key={name}><th scope="row">{label(name)}</th><td><Sample sample={baseline.get(name)}/></td><td><Sample sample={target.get(name)}/></td></tr>)}</tbody></table></Panel>}
     {!!s.differences.length && <Panel title="Observed differences"><table className="bk-proof"><thead><tr><th scope="col">Object or value</th>
       <th scope="col">Archive baseline</th><th scope="col">Fresh target</th></tr></thead><tbody>{s.differences.map((d,i) =>
         <tr key={i}><th scope="row">{label(d.object)}</th><td><code>{label(d.expected)}</code></td><td><code>{label(d.observed)}</code></td></tr>)}</tbody></table></Panel>}

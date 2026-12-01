@@ -93,6 +93,15 @@ pub struct BackupDifference {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct BackupTableSample {
+    pub relation: String,
+    pub key_columns: Vec<String>,
+    pub keys: Vec<String>,
+    pub total: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupStatus {
     pub id: String,
     pub operation: BackupOperation,
@@ -116,4 +125,8 @@ pub struct BackupStatus {
     pub updated_ms: String,
     pub checks: Vec<BackupCheck>,
     pub differences: Vec<BackupDifference>,
+    #[serde(default)]
+    pub baseline_samples: Vec<BackupTableSample>,
+    #[serde(default)]
+    pub target_samples: Vec<BackupTableSample>,
 }

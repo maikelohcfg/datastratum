@@ -28,7 +28,7 @@ function Activity({s}: {s:BackupStatus}) {
     </div>
     <Detail title="Redacted activity log">{s.message && <p>{label(s.message)}</p>}
       <p>Stage · {label(s.stage)}</p>
-      {s.exitCode !== null && <p>{s.operation === "restore" ? "pg_restore decoder exit" : "pg_dump exit"} · {s.exitCode}</p>}
+      {s.exitCode !== null && <p>{s.operation === "restore" ? "pg_restore decoder exit" : "PostgreSQL utility exit"} · {s.exitCode}</p>}
       {s.sqlstate && <p>PostgreSQL SQLSTATE <code>{label(s.sqlstate)}</code></p>}
     </Detail>
   </Panel>;
@@ -132,7 +132,7 @@ export default function BackupWorkspace({target, overview, opened, active, open}
       <div className="bk-grid"><Archive s={s}/><Activity s={s}/></div></>;
   } else if (s) {
     title = s.operation === "restore" ? "Restore blocked" : "Backup incomplete";
-    body = <Notice title={phases[s.phase]} tone="warn" action={action("Prepare new backup",model.reset,false)}>{s.message}</Notice>;
+    body = <><Notice title={phases[s.phase]} tone="warn" action={action("Prepare new backup",model.reset,false)}>{s.message}</Notice><Activity s={s}/></>;
   }
   return <Frame title={title} crumb={restoring && destination ? label(destination.name) + " / Backup & restore" : sourceName}
     action={top} foot={choosingTarget ? ready ? "Target checked" : "Target selection" : s ? phases[s.phase] : "Backup setup"}>

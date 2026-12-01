@@ -186,6 +186,14 @@ fn live_backup_commands_verify_archived_baseline() {
     let verified = app.call("backup_verify", json!({"id":id}));
     assert_eq!(verified["phase"], "verified", "{verified}");
     assert_eq!(verified["unknownOutcome"], false);
+    let sampled = verified["baselineSamples"].as_array().unwrap();
+    assert_eq!(sampled.len(), 2);
+    assert_eq!(verified["targetSamples"], verified["baselineSamples"]);
+    assert!(
+        sampled
+            .iter()
+            .any(|t| t["keys"].as_array().unwrap().contains(&json!("[\"102\"]")))
+    );
     barrier(&root, "verified");
     drop(app);
     let app = Desktop::new(&dir);

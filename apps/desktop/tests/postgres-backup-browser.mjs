@@ -15,6 +15,7 @@ function backupBridge() {
   const records = JSON.parse(sessionStorage.getItem("bk-receipts") ?? "{}");
   const row = (label,expected,observed=expected) => ({label,expected,observed,matched:observed===expected});
   const summary = [row("Tables","2"),row("Rows","7")];
+  const samples = [{relation:"dispatch.invoices",keyColumns:["id"],keys:['["101"]','["102"]'],total:"145"}];
   function store(s) {records[s.id]=structuredClone(s);sessionStorage.setItem("bk-receipts",JSON.stringify(records));return structuredClone(s);}
   function update(id,phase,data={}) {return store({...records[id],phase,stage:phase,message:"Native fixture · "+phase,...data});}
   window.__TAURI_INTERNALS__ = {async invoke(cmd,args={}) {
@@ -36,7 +37,7 @@ function backupBridge() {
       if (state.cancel) return null;
       return store({id:crypto.randomUUID(),operation:"backup",archiveId:null,phase:"selected",stage:"Preflight",source,target:null,
         archivePath:"/Backups/orders.dump",archiveBytes:null,archiveHash:null,baselineHash:null,utilities:tools,estimatedBytes:"73728",approvalId:null,
-        message:"",exitCode:null,sqlstate:null,unknownOutcome:false,updatedMs:"1",checks:[],differences:[]});
+        message:"",exitCode:null,sqlstate:null,unknownOutcome:false,updatedMs:"1",checks:[],differences:[],baselineSamples:[],targetSamples:[]});
     }
     const prior=records[args.id]; if (!prior) throw Error("No saved utility receipt");
     if (cmd==="backup_start") return update(args.id,"dumping");
@@ -60,8 +61,8 @@ function backupBridge() {
       if (state.lose) {state.lose=false;update(args.id,"unknown",{unknownOutcome:true,exitCode:0,approvalId:null});throw Error("Native reply interrupted");}
       return update(args.id,"restoring",{exitCode:0,approvalId:null});
     }
-    if (cmd==="backup_stop") return update(args.id,prior.operation==="backup"?"incomplete":"unknown",{unknownOutcome:prior.operation==="restore"});
-    if (cmd==="backup_verify") return update(args.id,state.proof,{checks:summary,differences:state.proof==="different"?
+    if (cmd==="backup_stop") return update(args.id,prior.operation==="backup"?"incomplete":"unknown",{unknownOutcome:prior.operation==="restore",exitCode:1});
+    if (cmd==="backup_verify") return update(args.id,state.proof,{checks:summary,baselineSamples:samples,targetSamples:samples,differences:state.proof==="different"?
       [{object:"Invoice 102 · total",expected:"-0.00000001",observed:"0.00000000"}]:[]});
     throw Error("Unexpected command "+cmd);
   }};
@@ -87,7 +88,8 @@ export async function verifyPostgresBackup(browser, origin, watch) {
     assert(await button("Create archive").isDisabled());await set("unavailable",false);await button("Check utilities again").click();
     await set("cancel",true);await button("Choose file…").click();await panel.getByText("No file chosen").waitFor();
     await set("cancel",false);await button("Choose file…").click();await button("Create archive").click();await heading("Backup progress").waitFor();
-    await button("Stop backup").click();await heading("Backup incomplete").first().waitFor();await button("Prepare new backup").click();
+    await button("Stop backup").click();await heading("Backup incomplete").first().waitFor();
+    await panel.getByText("Redacted activity log").click();await panel.getByText("PostgreSQL utility exit · 1").waitFor();await button("Prepare new backup").click();
     await button("Choose file…").click();await button("Create archive").click();await heading("Archive created").waitFor();
     await button("Restore to another database…").click();await choose("development");await panel.getByText("This is the backup source",{exact:true}).waitFor();
     assert(await button("Review restore…").isDisabled());await choose("occupied");await panel.getByText("The target contains user objects",{exact:true}).waitFor();
@@ -118,6 +120,7 @@ export async function verifyPostgresBackup(browser, origin, watch) {
     await button("View archive receipt").click();await button("Restore to another database…").click();await choose("recovery");
     await submit();await heading("Restore acknowledged").waitFor();await set("proof","verified");await button("Verify restored database").click();
     await heading("Archived contents verified").waitFor();await panel.getByText("Independent comparison",{exact:true}).waitFor();assert.equal(await observed.count(),0);
+    await panel.getByText("2 of 145 rows").first().click();await panel.getByText('["102"]',{exact:true}).first().waitFor();
     await page.evaluate(()=>sessionStorage.setItem("bk-launch","recovery"));
     await page.reload();await enter("orders_recovery");await button("More receipts").click();
     await panel.getByRole("button",{name:/Backup · orders_dev Archive created/}).click();await heading("Archive created").waitFor();

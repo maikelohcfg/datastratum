@@ -5,7 +5,7 @@ use datastratum_core::{
 };
 use datastratum_core::{
     BackupCheck, BackupDifference, BackupEndpoint, BackupEntry, BackupOperation, BackupPhase,
-    BackupStatus, BackupSummary, BackupUtilities,
+    BackupStatus, BackupSummary, BackupTableSample, BackupUtilities,
 };
 use datastratum_core::{
     BuilderAggregate, BuilderColumnInfo, BuilderEditor, BuilderField, BuilderFilter, BuilderJoin,
@@ -139,6 +139,7 @@ fn main() -> io::Result<()> {
         BackupEntry::decl(&config),
         BackupCheck::decl(&config),
         BackupDifference::decl(&config),
+        BackupTableSample::decl(&config),
         BackupStatus::decl(&config),
         TransferPhase::decl(&config),
         TransferEndpoint::decl(&config),
