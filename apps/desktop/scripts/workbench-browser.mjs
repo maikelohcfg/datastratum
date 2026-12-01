@@ -6,6 +6,7 @@ import { preview } from "vite";
 import { verifyMigrationApply } from "../tests/migration-apply-browser.mjs";
 import { verifyMigrationPlan } from "../tests/migration-plan-browser.mjs";
 import { verifySchemaComparison } from "../tests/schema-comparison-browser.mjs";
+import { verifyPhysicalEr } from "../tests/physical-er-browser.mjs";
 import { verifySchemaSnapshots } from "../tests/schema-snapshot-browser.mjs";
 import { verifyPostgresBackup } from "../tests/postgres-backup-browser.mjs";
 import {verifyCustomerTransfer} from "../tests/customer-transfer-browser.mjs";
@@ -296,6 +297,7 @@ try {
   await verifyCustomerTransfer(browser, origin, watch);
   await verifyPostgresBackup(browser, origin, watch);
   await verifySchemaSnapshots(browser, origin, watch);
+  await verifyPhysicalEr(browser, origin, watch);
   await verifySchemaComparison(browser, origin, watch);
   await verifyMigrationPlan(browser, origin, watch);
   await verifyMigrationApply(browser, origin, watch);
