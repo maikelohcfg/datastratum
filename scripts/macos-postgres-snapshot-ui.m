@@ -38,7 +38,8 @@ int main(int argc, const char *argv[]) {
         @try {
             require([root.lastPathComponent hasPrefix:@"ds-pg-snapshot-"], @"Use the disposable snapshot fixture.");
             NSArray *actions = keyRecipe(root, @"steps.json");
-            if (![[actions.firstObject firstObject] isEqualToString:@"connect"]) launch(binary, NO, NO, NO, NO, nil);
+            NSString *first = [actions.firstObject firstObject];
+            if (![@[@"connect", @"offline"] containsObject:first]) launch(binary, NO, NO, NO, NO, nil);
             for (NSArray<NSString *> *action in actions) {
                 NSString *op = action.firstObject, *name = action.count > 1 ? action[1] : nil;
                 step([action componentsJoinedByString:@" "]);
@@ -55,7 +56,7 @@ int main(int argc, const char *argv[]) {
                 }
                 else if ([op isEqualToString:@"read-script"]) {
                     NSString *sql = await(@"complete migration SQL", ^id {
-                        id scope = lookup(@"Complete SQL script", nil, NO);
+                        id scope = lookup(name ?: @"Complete SQL script", nil, NO);
                         if (!scope) return nil;
                         for (id item in within(@[scope], ^BOOL(AXUIElementRef e) {
                             return [string(attribute(e, kAXValueAttribute)) hasPrefix:@"BEGIN;"];
@@ -78,7 +79,7 @@ int main(int argc, const char *argv[]) {
                 else if ([op isEqualToString:@"checkpoint"]) databaseCheckpoint(root, name);
                 else if ([op isEqualToString:@"screenshot"]) screenshot([root stringByAppendingPathComponent:@"snapshot.png"]);
                 else if ([op isEqualToString:@"offline"]) {
-                    closeProduct();
+                    if (product) closeProduct();
                     app = NULL;
                     launch(binary, YES, NO, NO, NO, nil);
                 } else require(NO, @"Unknown schema snapshot walkthrough action.");

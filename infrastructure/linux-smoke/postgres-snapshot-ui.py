@@ -17,6 +17,45 @@ SHARED = Path("/shared")
 
 
 class SnapshotSurface(ui.Surface):
+    def open_migration_profile(self):
+        """Create an ordinary saved writer in this disposable fixture."""
+        if os.environ.get("PGHOST") != "postgres.datastratum.test":
+            raise ValueError("Expected the project-owned TLS fixture")
+        self.stop()
+        self.launch()
+        name, database, user = "Staging migration", "orders_staging", "ds_migrator"
+        self.action("New connection")
+        self.action("PostgreSQL")
+        self.field("Profile name", "profile-name", name)
+        self.field("Database host", "db-host", os.environ["PGHOST"])
+        self.field("Database", "db-name", database)
+        self.field("Database user", "db-user", user)
+        self.select("Environment", "Staging")
+        self.attach_migration_credential()
+        self.label("Credential ready for this target")
+        self.action("Save profile")
+        self.label("Profile saved on this device")
+        self.action("Connect")
+        self.label("Session connected")
+        self.action("Close connection setup")
+
+    def attach_migration_credential(self):
+        self.action("Open native entry")
+        secret = bytearray(os.environ["PGPASSWORD"].encode())
+        try:
+            self.enter_secret(
+                secret,
+                False,
+                (
+                    "Staging migration",
+                    os.environ["PGHOST"],
+                    "orders_staging",
+                    "ds_migrator",
+                ),
+            )
+        finally:
+            secret[:] = bytes(len(secret))
+
     def open_connection(self, database="postgres", user="ds_shell_reader"):
         if os.environ["PGHOST"] != "postgres.datastratum.test" or (
             database,
@@ -118,13 +157,20 @@ class SnapshotSurface(ui.Surface):
             elif op == "connect":
                 self.stop()
                 self.open_connection(*args)
+            elif op == "saved-writer":
+                self.open_migration_profile()
+            elif op == "reattach-writer":
+                self.action("Open profile Staging migration")
+                self.label("No credential attached")
+                self.attach_migration_credential()
+                self.label("Session-only credential active")
+                self.action("Close connection setup")
             elif op == "evidence":
                 scope = self.wait(args[0], lambda n: n.get_name() == args[0])
                 self.label(args[1], scope)
             elif op == "read-script":
-                scope = self.wait(
-                    "complete SQL", lambda n: n.get_name() == "Complete SQL script"
-                )
+                label = args[0] if args else "Complete SQL script"
+                scope = self.wait("complete SQL", lambda n: n.get_name() == label)
 
                 def complete(node):
                     value = ui.text_runs(node)
