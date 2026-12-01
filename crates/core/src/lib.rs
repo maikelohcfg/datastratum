@@ -26,6 +26,7 @@ mod sqlite_editor;
 mod sqlite_file;
 mod sqlite_table;
 mod table;
+mod transfer;
 
 pub use analytics::*;
 pub use builder::*;
@@ -53,3 +54,4 @@ pub use sqlite_editor::*;
 pub use sqlite_file::*;
 pub use sqlite_table::*;
 pub use table::*;
+pub use transfer::*;

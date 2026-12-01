@@ -10,6 +10,24 @@ export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
 export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
+export type TransferPhase = "mapping" | "ready" | "running" | "stopping" | "paused" | "conflict" | "unknown" | "writer_active" | "resumable" | "retryable" | "transferred" | "verified" | "different" | "blocked";
+
+export type TransferEndpoint = { profileId: string, revision: number, name: string, host: string, port: number, database: string, schema: string, table: string, role: string, version: string | null, };
+
+export type TransferReceiptSummary = { id: string, phase: TransferPhase, destination: string, };
+
+export type TransferEntry = { source: TransferEndpoint, destinations: Array<TransferEndpoint>, receipts: Array<TransferReceiptSummary>, };
+
+export type TransferTables = { tables: Array<string>, nextAfter: string | null, };
+
+export type TransferMapping = { column: string, sourceType: string, destinationType: string, rule: string, problem: string | null, sample: string | null, };
+
+export type TransferDifference = { key: string, column: string, expected: string, observed: string, };
+
+export type TransferProof = { matched: number, missing: number, different: number, destinationOnly: number, destinationOnlyUnchanged: boolean, sourceNullNotes: number, sourceEmptyNotes: number, sourceNullPhones: number, targetNullNotes: number, targetEmptyNotes: number, targetNullPhones: number, keyHash: string | null, valueHash: string | null, differences: Array<TransferDifference>, };
+
+export type TransferStatus = { id: string, source: TransferEndpoint, destination: TransferEndpoint, phase: TransferPhase, approvalId: string | null, manifest: string | null, keyHash: string | null, rows: number, chunks: number, acknowledgedRows: number, observedRows: number, completedChunks: number, existingRows: number, chunkRows: number, chunkBytes: number, firstKey: string | null, lastKey: string | null, message: string, nativeCode: number | null, sqlstate: string | null, proof: TransferProof | null, conflict: TransferDifference | null, storeUtc: boolean, mappings: Array<TransferMapping>, };
+
 export type SnapshotCoverage = "captured_scope" | "limited";
 
 export type SnapshotKeyKind = "primary" | "foreign";

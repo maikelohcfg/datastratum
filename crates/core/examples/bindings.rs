@@ -115,6 +115,10 @@ use datastratum_core::{
     SqliteTableOutcome, SqliteTableReceipt, SqliteTableResolution, SqliteTableRow,
     SqliteTableSnapshot,
 };
+use datastratum_core::{
+    TransferDifference, TransferEndpoint, TransferEntry, TransferMapping, TransferPhase,
+    TransferProof, TransferReceiptSummary, TransferStatus, TransferTables,
+};
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
 
@@ -123,6 +127,15 @@ fn main() -> io::Result<()> {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/contracts/src/index.ts");
     let config = Config::new();
     let types = [
+        TransferPhase::decl(&config),
+        TransferEndpoint::decl(&config),
+        TransferReceiptSummary::decl(&config),
+        TransferEntry::decl(&config),
+        TransferTables::decl(&config),
+        TransferMapping::decl(&config),
+        TransferDifference::decl(&config),
+        TransferProof::decl(&config),
+        TransferStatus::decl(&config),
         SnapshotCoverage::decl(&config),
         SnapshotKeyKind::decl(&config),
         SnapshotColumn::decl(&config),
