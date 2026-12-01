@@ -403,19 +403,9 @@ pub(super) async fn create(
     out.sync_all().await.map_err(io)?;
     drop(out);
     file.rewind().map_err(io)?;
-    let mut decode = command(&tools.restore);
-    decode
-        .args(OPTIONS)
-        .args(["--format=custom", "--file=-"])
-        .stdin(Stdio::from(file.as_file().try_clone().map_err(io)?));
-    run(
-        decode,
-        &mut tokio::io::sink(),
-        ARCHIVE_LIMIT * 4,
-        stop,
-        "pg_restore",
-    )
-    .await?;
+    // An archive offered by the desktop must pass the identical admission that
+    // will be used on restore, including the decoded limit and SQL envelope.
+    decode_sql(file.as_file().try_clone().map_err(io)?, tools, stop).await?;
     check_stop(stop)?;
     file.persist_noclobber(path).map_err(|_| {
         Error::new("The checked archive could not be published at an unused filename.")
@@ -433,6 +423,9 @@ pub(super) async fn restore_sql(
     checked_copy(archive, &mut output).await?;
     drop(output);
     f.rewind().map_err(io)?;
+    decode_sql(f, tools, stop).await
+}
+async fn decode_sql(f: File, tools: &Utilities, stop: &AtomicBool) -> Result<String> {
     let token = Uuid::new_v4().simple().to_string();
     let mut c = command(&tools.restore);
     c.args(OPTIONS)
@@ -510,4 +503,21 @@ fn validate_sql(sql: &str) -> Result<()> {
         at_start = false;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn decoder_limit_includes_every_byte_and_never_writes_an_overflow() {
+        let data = b"fixture";
+        let mut input = &data[..];
+        let mut output = Vec::new();
+        assert_eq!(copy_bounded(&mut input, &mut output, 7).await.unwrap().0, 7);
+        assert_eq!(output, data);
+        let mut input = &data[..];
+        let mut output = Vec::new();
+        assert!(copy_bounded(&mut input, &mut output, 6).await.is_err());
+        assert!(output.is_empty());
+    }
 }
