@@ -1,0 +1,513 @@
+use super::*;
+use std::{
+    fs::File,
+    io::{Read, Seek, Write},
+    process::{Command, Stdio},
+    time::Instant,
+};
+use tempfile::NamedTempFile;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const ARCHIVE_LIMIT: u64 = 1024 * 1024 * 1024;
+const DECODE_LIMIT: u64 = 64 * 1024 * 1024;
+const UTILITY_DEADLINE: Duration = Duration::from_secs(900);
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Utilities {
+    pub dump: PathBuf,
+    pub restore: PathBuf,
+    pub version: String,
+    pub major: u32,
+}
+pub struct Access<'a> {
+    pub host: &'a str,
+    pub hostaddr: Option<&'a str>,
+    pub port: u16,
+    pub database: &'a str,
+    pub user: &'a str,
+    pub password: &'a [u8],
+    pub ca_pem: Option<&'a [u8]>,
+}
+fn io(_: std::io::Error) -> Error {
+    Error::new(
+        "The selected archive, private working file or native PostgreSQL utility could not be accessed.",
+    )
+}
+fn command(path: &Path) -> Command {
+    let mut c = Command::new(path);
+    c.env_clear()
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    for key in ["SystemRoot", "WINDIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            c.env(key, value);
+        }
+    }
+    c
+}
+fn executable(dir: &Path, name: &str) -> Option<PathBuf> {
+    let p = dir
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+        .canonicalize()
+        .ok()?;
+    (p.is_file() && p.file_stem()?.to_str()? == name).then_some(p)
+}
+fn version(path: &Path, name: &str, major: u32) -> Option<String> {
+    let mut child = command(path)
+        .arg("--version")
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let status = loop {
+        if let Some(status) = child.try_wait().ok()? {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut s = String::new();
+    child
+        .stdout
+        .take()?
+        .take(1024)
+        .read_to_string(&mut s)
+        .ok()?;
+    let number = s
+        .strip_prefix(&format!("{name} (PostgreSQL) "))?
+        .split_whitespace()
+        .next()?;
+    if number.split('.').next()?.parse::<u32>().ok()? != major
+        || !number.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return None;
+    }
+    Some(number.to_owned())
+}
+pub fn discover(major: u32) -> Result<Utilities> {
+    let mut dirs = vec![];
+    if let Some(d) = std::env::var_os("DATASTRATUM_POSTGRES_BIN") {
+        dirs.push(PathBuf::from(d))
+    }
+    #[cfg(unix)]
+    for dir in [
+        format!("/usr/lib/postgresql/{major}/bin"),
+        format!("/opt/homebrew/opt/postgresql@{major}/bin"),
+        format!("/usr/local/opt/postgresql@{major}/bin"),
+        format!("/Applications/Postgres.app/Contents/Versions/{major}/bin"),
+        "/opt/homebrew/opt/libpq/bin".into(),
+        "/usr/local/opt/libpq/bin".into(),
+        "/usr/local/bin".into(),
+        "/usr/bin".into(),
+    ] {
+        dirs.push(PathBuf::from(dir))
+    }
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var_os("ProgramFiles") {
+        dirs.push(
+            PathBuf::from(dir)
+                .join("PostgreSQL")
+                .join(major.to_string())
+                .join("bin"),
+        )
+    }
+    for dir in dirs.into_iter().filter(|d| d.is_absolute()) {
+        let (Some(dump), Some(restore)) =
+            (executable(&dir, "pg_dump"), executable(&dir, "pg_restore"))
+        else {
+            continue;
+        };
+        if let (Some(a), Some(b)) = (
+            version(&dump, "pg_dump", major),
+            version(&restore, "pg_restore", major),
+        ) && a == b
+        {
+            return Ok(Utilities {
+                dump,
+                restore,
+                version: a,
+                major,
+            });
+        }
+    }
+    Err(Error::new(&format!(
+        "Install matching pg_dump and pg_restore for PostgreSQL {major}. The native DATASTRATUM_POSTGRES_BIN setting accepts an absolute installation directory."
+    )))
+}
+async fn check_tools(tools: &Utilities) -> Result<()> {
+    let major = tools.major;
+    if tokio::task::spawn_blocking(move || discover(major))
+        .await
+        .map_err(|_| Error::new("Utility discovery stopped."))??
+        != *tools
+    {
+        return Err(Error::new(
+            "The reviewed PostgreSQL utilities changed. Check the installation again.",
+        ));
+    }
+    Ok(())
+}
+fn safe_path(p: &Path) -> Result<()> {
+    if !p.is_absolute() || p.file_name().is_none() {
+        return Err(Error::new("Choose an absolute local archive filename."));
+    }
+    Ok(())
+}
+async fn copy_bounded<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+    r: &mut R,
+    w: &mut W,
+    limit: u64,
+) -> Result<(u64, String)> {
+    let mut buf = vec![0; 64 * 1024];
+    let mut hash = Sha256::new();
+    let mut n = 0;
+    loop {
+        let size = r.read(&mut buf).await.map_err(io)?;
+        if size == 0 {
+            break;
+        }
+        n += size as u64;
+        if n > limit {
+            return Err(Error::new(
+                "The archive or decoded SQL exceeds the supported byte limit.",
+            ));
+        }
+        hash.update(&buf[..size]);
+        w.write_all(&buf[..size]).await.map_err(io)?;
+    }
+    w.flush().await.map_err(io)?;
+    Ok((n, format!("{:x}", hash.finalize())))
+}
+async fn reader(archive: &Archive) -> Result<tokio::fs::File> {
+    safe_path(&archive.path)?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    let f = options.open(&archive.path).await.map_err(io)?;
+    let meta = f.metadata().await.map_err(io)?;
+    if !meta.is_file() || meta.len() != archive.bytes || archive.bytes > ARCHIVE_LIMIT {
+        return Err(Error::new(
+            "The archive changed or is no longer a regular file.",
+        ));
+    }
+    Ok(f)
+}
+async fn checked_copy<W: tokio::io::AsyncWrite + Unpin>(
+    archive: &Archive,
+    sink: &mut W,
+) -> Result<()> {
+    let (bytes, digest) = copy_bounded(&mut reader(archive).await?, sink, archive.bytes).await?;
+    if bytes != archive.bytes || digest != archive.sha256 {
+        return Err(Error::new("The archive fingerprint changed since backup."));
+    }
+    Ok(())
+}
+pub(super) async fn check_bytes(archive: &Archive) -> Result<()> {
+    checked_copy(archive, &mut tokio::io::sink()).await
+}
+
+fn passline(password: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    if password.iter().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+        return Err(Error::new(
+            "This password cannot be represented in the native utility's passfile.",
+        ));
+    }
+    let mut data = Zeroizing::new(b"*:*:*:*:".to_vec());
+    for &b in password {
+        if matches!(b, b':' | b'\\') {
+            data.push(b'\\')
+        }
+        data.push(b)
+    }
+    data.push(b'\n');
+    Ok(data)
+}
+// Unix passes an unlinked, mode-0600 regular file through the child descriptor
+// table. Even a process crash cannot leave a named password file on disk.
+#[cfg(unix)]
+fn attach(c: &mut Command, key: &str, data: &[u8]) -> Result<File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let mut f = tempfile::tempfile().map_err(io)?;
+    f.write_all(data).map_err(io)?;
+    f.rewind().map_err(io)?;
+    let fd = f.as_raw_fd();
+    unsafe {
+        c.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    c.env(key, format!("/dev/fd/{fd}"));
+    Ok(f)
+}
+#[cfg(windows)]
+fn attach(c: &mut Command, key: &str, data: &[u8]) -> Result<NamedTempFile> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Keep a delete-on-close handle open until the utility exits, including if
+    // Windows closes our handles after an unexpected parent process exit.
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true)
+        .write(true)
+        .create_new(true)
+        .custom_flags(0x04000000);
+    let mut f = tempfile::Builder::new()
+        .make(|path| opts.open(path))
+        .map_err(io)?;
+    f.write_all(data).map_err(io)?;
+    f.flush().map_err(io)?;
+    c.env(key, f.path());
+    Ok(f)
+}
+const OPTIONS: &[&str] = &[
+    "--no-owner",
+    "--no-privileges",
+    "--no-tablespaces",
+    "--no-publications",
+    "--no-subscriptions",
+];
+fn connection(c: &mut Command, a: &Access<'_>) -> Result<()> {
+    if [a.host, a.database, a.user]
+        .iter()
+        .any(|v| v.is_empty() || v.contains('\0'))
+        || a.host.contains([',', '/', '\\'])
+        || a.hostaddr
+            .is_some_and(|ip| ip.parse::<std::net::IpAddr>().is_err())
+    {
+        return Err(Error::new(
+            "The utility needs a single explicit TLS endpoint.",
+        ));
+    }
+    c.env("PGHOST", a.host)
+        .env("PGPORT", a.port.to_string())
+        .env("PGUSER", a.user)
+        .env("PGDATABASE", a.database)
+        .env("PGSSLMODE", "verify-full")
+        .env("PGGSSENCMODE", "disable")
+        .env("PGCONNECT_TIMEOUT", "8")
+        .env("PGCLIENTENCODING", "UTF8")
+        .env(
+            "PGOPTIONS",
+            "-c default_transaction_read_only=on -c statement_timeout=120000",
+        );
+    if let Some(ip) = a.hostaddr {
+        c.env("PGHOSTADDR", ip);
+    }
+    Ok(())
+}
+async fn run<W: tokio::io::AsyncWrite + Unpin>(
+    c: Command,
+    w: &mut W,
+    max: u64,
+    stop: &AtomicBool,
+    name: &str,
+) -> Result<(u64, String)> {
+    check_stop(stop)?;
+    let mut cmd = tokio::process::Command::from(c);
+    cmd.kill_on_drop(true).stdout(Stdio::piped());
+    let mut child = cmd.spawn().map_err(io)?;
+    let mut stdout = child.stdout.take().expect("piped output");
+    let r = tokio::select! {
+        biased;
+        _=stopped(stop)=>Err(Error::new("The local PostgreSQL utility was stopped.")),
+        _=tokio::time::sleep(UTILITY_DEADLINE)=>Err(Error::new("The PostgreSQL utility exceeded its time limit.")),
+        res=async{
+            let result=copy_bounded(&mut stdout,w,max).await?;
+            let status=child.wait().await.map_err(io)?;
+            if !status.success(){
+                let mut e=Error::new(&format!("{name} could not complete the operation. Check access, utility compatibility and archive integrity."));
+                e.exit_code=status.code();return Err(e)
+            }
+            Ok(result)
+        }=>res,
+    };
+    if r.is_err() {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+    r
+}
+pub(super) async fn create(
+    observer: &Client,
+    path: &Path,
+    snapshot: &str,
+    tools: &Utilities,
+    access: &Access<'_>,
+    stop: &AtomicBool,
+) -> Result<(u64, String)> {
+    check_tools(tools).await?;
+    safe_path(path)?;
+    if path.symlink_metadata().is_ok() {
+        return Err(Error::new("A file already exists at this archive path."));
+    }
+    let mut file = NamedTempFile::new_in(
+        path.parent()
+            .ok_or_else(|| Error::new("Choose a folder for the archive."))?,
+    )
+    .map_err(io)?;
+    let mut c = command(&tools.dump);
+    connection(&mut c, access)?;
+    let tag = format!("ds_backup_{}", Uuid::new_v4().simple());
+    c.env("PGAPPNAME", &tag);
+    let _pass = attach(&mut c, "PGPASSFILE", &passline(access.password)?)?;
+    let _ca = if let Some(ca) = access.ca_pem {
+        Some(attach(&mut c, "PGSSLROOTCERT", ca)?)
+    } else {
+        c.env("PGSSLROOTCERT", "system");
+        None
+    };
+    c.args(OPTIONS).args([
+        "--format=custom",
+        "--rows-per-insert=100",
+        "--no-password",
+        "--lock-wait-timeout=5s",
+        "--snapshot",
+        snapshot,
+    ]);
+    let mut out = tokio::fs::File::from_std(file.as_file().try_clone().map_err(io)?);
+    // Observe the unique utility on the same pinned source before publishing.
+    let reader_seen = async {
+        loop {
+            observer
+                .batch_execute("SELECT pg_stat_clear_snapshot()")
+                .await?;
+            if observer.query_one("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND application_name=$1)", &[&tag]).await?.get::<_,bool>(0) {return Ok::<(),Error>(())}
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    let result = {
+        let job = run(c, &mut out, ARCHIVE_LIMIT, stop, "pg_dump");
+        tokio::pin!(job);
+        tokio::select! {
+            seen=reader_seen=>{seen?;job.await?}
+            r=&mut job=>{r?;return Err(Error::new("The backup utility could not be observed on the reviewed source database."))}
+        }
+    };
+    out.sync_all().await.map_err(io)?;
+    drop(out);
+    file.rewind().map_err(io)?;
+    let mut decode = command(&tools.restore);
+    decode
+        .args(OPTIONS)
+        .args(["--format=custom", "--file=-"])
+        .stdin(Stdio::from(file.as_file().try_clone().map_err(io)?));
+    run(
+        decode,
+        &mut tokio::io::sink(),
+        ARCHIVE_LIMIT * 4,
+        stop,
+        "pg_restore",
+    )
+    .await?;
+    check_stop(stop)?;
+    file.persist_noclobber(path).map_err(|_| {
+        Error::new("The checked archive could not be published at an unused filename.")
+    })?;
+    Ok(result)
+}
+pub(super) async fn restore_sql(
+    archive: &Archive,
+    tools: &Utilities,
+    stop: &AtomicBool,
+) -> Result<String> {
+    check_tools(tools).await?;
+    let mut f = tempfile::tempfile().map_err(io)?;
+    let mut output = tokio::fs::File::from_std(f.try_clone().map_err(io)?);
+    checked_copy(archive, &mut output).await?;
+    drop(output);
+    f.rewind().map_err(io)?;
+    let token = Uuid::new_v4().simple().to_string();
+    let mut c = command(&tools.restore);
+    c.args(OPTIONS)
+        .args(["--format=custom", "--file=-", "--restrict-key", &token])
+        .stdin(Stdio::from(f));
+    let mut decoded = Vec::new();
+    run(c, &mut decoded, DECODE_LIMIT, stop, "pg_restore").await?;
+    let mut sql =
+        String::from_utf8(decoded).map_err(|_| Error::new("The decoded archive is not UTF-8."))?;
+    let open = format!("\\restrict {token}");
+    let close = format!("\\unrestrict {token}");
+    let markers: Vec<_> = sql.match_indices(&open).map(|(n, _)| n).collect();
+    let ends: Vec<_> = sql.match_indices(&close).map(|(n, _)| n).collect();
+    let ([start], [end]) = (markers.as_slice(), ends.as_slice()) else {
+        return Err(Error::new(
+            "The installed decoder did not emit a supported SQL wrapper.",
+        ));
+    };
+    if end <= start
+        || !sql[..*start]
+            .lines()
+            .chain(sql[*end + close.len()..].lines())
+            .all(|line| line.trim().is_empty() || line.starts_with("--"))
+    {
+        return Err(Error::new(
+            "Unexpected commands surround the decoded archive.",
+        ));
+    }
+    sql.truncate(*end);
+    sql.drain(..*start + open.len());
+    validate_sql(&sql)?;
+    Ok(sql)
+}
+fn validate_sql(sql: &str) -> Result<()> {
+    if sql
+        .bytes()
+        .filter(|b| matches!(b, b';' | b',' | b'('))
+        .take(1_500_001)
+        .count()
+        > 1_500_000
+    {
+        return Err(Error::new(
+            "The decoded archive exceeds the SQL complexity limit.",
+        ));
+    }
+    let tokens = pgtk_sql::lex(sql);
+    if tokens.errors().next().is_some() {
+        return Err(Error::new(
+            "This archive requires SQL outside the decoder's supported dialect.",
+        ));
+    }
+    let mut at_start = true;
+    for token in tokens.tokens() {
+        let word = &sql[token.span().range()];
+        if word.starts_with('\\') {
+            return Err(Error::new(
+                "Client commands cannot be applied in this restore.",
+            ));
+        }
+        if word == ";" {
+            at_start = true;
+            continue;
+        }
+        if at_start
+            && ![
+                "SET", "SELECT", "CREATE", "ALTER", "INSERT", "COMMENT", "SECURITY",
+            ]
+            .iter()
+            .any(|verb| verb.eq_ignore_ascii_case(word))
+        {
+            return Err(Error::new(
+                "The archive contains an unsupported top-level SQL statement.",
+            ));
+        }
+        at_start = false;
+    }
+    Ok(())
+}

@@ -11,9 +11,12 @@ fixtures = []
 
 [dependencies]
 bytes = "1"
+pgtk-sql = { version = "=0.1.1", default-features = false, features = ["pg16", "spans"] }
 datastratum-core.workspace = true
 datastratum-import = { path = "../import" }
 sha2 = "0.10"
+tempfile = "3"
+zeroize = "1"
 datastratum-sql-text = { path = "../sql-text" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 native-tls = "0.2"
@@ -22,9 +25,12 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 time = { version = "0.3.55", default-features = false, features = ["large-dates"] }
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time", "process", "io-util", "fs"] }
 tokio-postgres = "0.7.18"
-uuid = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 log = "0.4"

@@ -4,6 +4,7 @@
 //! statement, binds its parameters and streams bounded pages to an async sink.
 //! A dropped operation with an in-flight request retires the physical session.
 
+pub mod backup;
 mod estimate;
 pub mod migration;
 mod page;
