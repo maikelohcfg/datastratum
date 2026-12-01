@@ -3,6 +3,8 @@
 import json
 import runpy
 import secrets
+import sqlite3
+from contextlib import closing
 
 from postgres_snapshot_acceptance import (
     ROOT,
@@ -76,7 +78,11 @@ def walk(root, db, command, env, password=None):
             [["region", "Region"], ["customer_no", "Account, no"]],
         ],
     ]
+    dense_keys = [pair[0] for pair in expected_pairs] + [
+        f"scan_{n:02}_order_id_fkey" for n in range(1, 9)
+    ]
     observations = []
+    version = sql(db, "SHOW server_version")
 
     def checkpoint(stage):
         if stage == "offline":
@@ -111,7 +117,9 @@ def walk(root, db, command, env, password=None):
                 CARRIER + ";" + DESIGN["DENSE"].replace("ds_reader", "ds_shell_reader"),
             )
         elif stage == "dense":
-            assert len(pairs) == 11 and len(native["tables"]) == 12
+            assert [pair[0] for pair in pairs] == dense_keys and len(
+                native["tables"]
+            ) == 12
             sql(
                 db,
                 "REVOKE SELECT ON ALL TABLES IN SCHEMA dispatch,freight FROM ds_shell_reader; GRANT SELECT ON dispatch.orders TO ds_shell_reader;",
@@ -127,7 +135,10 @@ def walk(root, db, command, env, password=None):
         ["press", "Browse schemas"],
         ["press", "dispatch"],
         *capture("048e12818770", first=True),
-        ["contains", "PostgreSQL " + sql(db, "SHOW server_version")],
+        # The macOS accessibility tree exposes this inline header field.
+        # On GTK the saved screenshot records the version; both runs also
+        # check each persisted native receipt against the server's own value.
+        *([["contains", "PostgreSQL " + version]] if password is None else []),
         ["press", "Relationships"],
         ["press", "orders_customer_fk"],
         ["contains", "Ordered column pairs"],
@@ -156,11 +167,11 @@ def walk(root, db, command, env, password=None):
         ["press", "Schema snapshots"],
         *capture("da8415edaab1"),
         ["press", "Relationships"],
-        ["contains", "1–4 of 11"],
+        *[["contains", name] for name in dense_keys[:4]],
         ["press", "Next"],
-        ["contains", "5–8 of 11"],
+        *[["contains", name] for name in dense_keys[4:8]],
         ["press", "Next"],
-        ["contains", "9–11 of 11"],
+        *[["contains", name] for name in dense_keys[8:]],
         ["checkpoint", "dense"],
         ["press", "Schema snapshots"],
         *capture("953f478f1c11"),
@@ -181,9 +192,25 @@ def walk(root, db, command, env, password=None):
         ["checkpoint", "offline"],
     ]
     drive_steps(root, steps, command, env, password, checkpoint)
-    return observations
+    return observations, version
+
+
+def check_captures(path, result):
+    observations, version = result
+    check_storage(path, observations)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        versions = [
+            row[0]
+            for row in db.execute(
+                "SELECT json_extract(receipt, '$.serverVersion') FROM captures ORDER BY seq"
+            )
+        ]
+    assert versions == [version] * len(observations), versions
+    print(
+        f"All {len(versions)} saved receipts preserve PostgreSQL {version}.", flush=True
+    )
 
 
 if __name__ == "__main__":
     args = arguments(__doc__)
-    exercise_package(args.package, args.screenshot, setup, walk, check_storage)
+    exercise_package(args.package, args.screenshot, setup, walk, check_captures)
