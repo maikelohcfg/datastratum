@@ -196,9 +196,7 @@ pub(super) async fn verify(
         .ok_or_else(stale)?;
     let plan = Arc::new(plan);
     let result = async {
-        let verifying = plan
-            .verification_profile(profiles, s.phase == Phase::Unknown)
-            .await?;
+        let verifying = plan.verification_profile(profiles).await?;
         let (mut live, _, _) = verifying.open(profiles, false).await?;
         let capture = migration::verify(&mut live.session, &plan.native, &writer)
             .await

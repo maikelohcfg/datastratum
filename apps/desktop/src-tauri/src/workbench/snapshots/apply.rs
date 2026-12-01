@@ -153,26 +153,24 @@ impl Reviewed {
         }
         Ok(authority)
     }
-    async fn verification_profile(&self, profiles: &Profiles, allow_renamed: bool) -> Result<Self> {
-        let mut verified = self.clone();
-        if allow_renamed {
-            let owner = self.owner()?;
-            let (revision, fields, _, identity) = profiles
-                .run(move |r| r.migration_profile(owner.0))
-                .await
-                .map_err(|_| stale())?;
-            if revision < owner.1
-                || self.authority.as_ref() != Some(&identity)
-                || (revision > owner.1 && self.target.connection_name == fields.name)
-            {
-                return Err(error(
-                    Kind::Stale,
-                    "The original authority, credential reference or transport no longer matches the saved profile. The outcome remains unverified.",
-                ));
-            }
-            verified.target.connection_revision = revision;
-            verified.target.connection_name = fields.name;
+    // A terminal receipt can be observed at a later profile revision only while
+    // every authority-relevant setting is still bound. Execution uses self.owner()
+    // from the approved plan and never adopts this read-only identity.
+    async fn verification_profile(&self, profiles: &Profiles) -> Result<Self> {
+        let owner = self.owner()?;
+        let (revision, fields, _, identity) = profiles
+            .run(move |r| r.migration_profile(owner.0))
+            .await
+            .map_err(|_| stale())?;
+        if revision < owner.1 || self.authority.as_ref() != Some(&identity) {
+            return Err(error(
+                Kind::Stale,
+                "The original authority, credential reference or transport no longer matches the saved profile. The outcome remains unverified.",
+            ));
         }
+        let mut verified = self.clone();
+        verified.target.connection_revision = revision;
+        verified.target.connection_name = fields.name;
         Ok(verified)
     }
     async fn open(

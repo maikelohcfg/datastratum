@@ -100,6 +100,18 @@ impl Desktop {
         }))
         .unwrap()
     }
+    fn save_label(&self, profile: Uuid, label: &str) -> u32 {
+        let name = label.to_owned();
+        block_on(self.app.state::<Profiles>().run(move |registry| {
+            let draft = registry.open(Some(profile))?;
+            let mut fields = draft.fields;
+            fields.name = name;
+            Ok(registry
+                .save(uuid(&draft.draft_id).unwrap(), fields)?
+                .revision)
+        }))
+        .unwrap()
+    }
     fn capture(&self, db: &str, owner: (Uuid, u32)) -> String {
         let snaps = self.app.state::<Snapshots>();
         let profiles = self.app.state::<Profiles>();
@@ -195,6 +207,11 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
         started["runId"]
     );
     assert_eq!(d.poll(&k)["phase"], "committed");
+    // Saving identical settings advances the stored revision. The acknowledged
+    // run can still be observed and must identify the actual verification revision.
+    let unchanged_save = d.save_label(right.0, target);
+    assert!(unchanged_save > right.1);
+
     let s = d.call(
         "migration_apply_verify",
         &k,
@@ -202,6 +219,9 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
     );
     assert_eq!(s["verification"], "expected", "{s}");
     assert_eq!(s["phase"], "committed");
+    assert_eq!(s["freshTarget"]["connectionRevision"], unchanged_save);
+    assert_eq!(s["freshTarget"]["connectionName"], target);
+
     let checked = d.call(
         "migration_apply_evidence",
         &k,
@@ -377,16 +397,17 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
     );
     assert_eq!(unverified["verification"], "unavailable", "{unverified}");
     let profiles = recovered.app.state::<Profiles>();
-    let rename = block_on(profiles.run(move |r| {
-        let view = r.open(Some(owner.0))?;
-        let mut fields = view.fields;
-        fields.name = "Renamed staging writer".into();
-        let saved = r.save(uuid(&view.draft_id).unwrap(), fields)?;
-        Ok(saved.revision)
-    }))
-    .unwrap();
+    let rename = recovered.save_label(owner.0, "Renamed staging writer");
     assert!(rename > owner.1);
-    assert_eq!(recovered.profile(lost, Some(owner.0)), (owner.0, rename));
+    let at_rename = block_on(plan.verification_profile(&profiles)).unwrap();
+    assert_eq!(at_rename.target.connection_name, "Renamed staging writer");
+    let restored_label = recovered.save_label(owner.0, lost);
+    assert!(restored_label > rename);
+    assert!(block_on(plan.policy(&profiles, true)).is_err());
+    assert_eq!(
+        recovered.profile(lost, Some(owner.0)),
+        (owner.0, restored_label)
+    );
     let verified = recovered.call(
         "migration_apply_verify",
         &pair,
@@ -394,11 +415,11 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
     );
     assert_eq!(verified["phase"], "unknown", "{verified}");
     assert_eq!(verified["verification"], "expected", "{verified}");
-    assert_eq!(verified["freshTarget"]["connectionRevision"], rename);
     assert_eq!(
-        verified["freshTarget"]["connectionName"],
-        "Renamed staging writer"
+        verified["freshTarget"]["connectionRevision"],
+        restored_label
     );
+    assert_eq!(verified["freshTarget"]["connectionName"], lost);
     // A changed login or route cannot authorize a subsequent read of this receipt.
     for route in [false, true] {
         block_on(profiles.run(move |r| {
@@ -413,7 +434,7 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
             Ok(())
         }))
         .unwrap();
-        assert!(block_on(plan.verification_profile(&profiles, true)).is_err());
+        assert!(block_on(plan.verification_profile(&profiles)).is_err());
     }
     let repeated=recovered.call("migration_apply_start",&pair,json!({"planFingerprint":ready["planFingerprint"],"approvalId":ready["approvalId"],"sqlHash":ready["sqlHash"]}));
     assert_eq!(repeated["runId"], id.to_string());
