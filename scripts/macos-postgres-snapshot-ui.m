@@ -13,6 +13,8 @@ static id snapshotControl(NSString *name) {
 }
 
 static void chooseReceipt(NSString *label, NSArray<NSString *> *fields) {
+    // WebKit exposes the native selection menu only for the active app.
+    raiseWorkbench();
     press(waitName(label, @"AXPopUpButton", NO));
     id item = await(@"unique saved capture option", ^id {
         NSArray *choices = matches(^BOOL(AXUIElementRef e) {
@@ -27,7 +29,13 @@ static void chooseReceipt(NSString *label, NSArray<NSString *> *fields) {
         return choices.count == 1 ? choices.firstObject : nil;
     });
     press(item);
-    await(@"saved capture menu dismissed", ^id { return lookup(label, @"AXPopUpButton", NO) && !lookup(@"", @"AXMenuItem", YES) ? @YES : nil; });
+    await(@"selected saved capture", ^id {
+        id control = lookup(label, @"AXPopUpButton", NO);
+        if (!control || lookup(@"", @"AXMenuItem", YES)) return nil;
+        NSString *selected = string(attribute((__bridge AXUIElementRef)control, kAXValueAttribute));
+        for (NSString *field in fields) if (![selected containsString:field]) return nil;
+        return @YES;
+    });
     nap(.45);
 }
 
