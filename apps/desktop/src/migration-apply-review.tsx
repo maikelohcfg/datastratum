@@ -1,0 +1,117 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { MigrationApplyStatus, MigrationEvidenceSection } from "../../../packages/contracts/src/index";
+import { catalogText, displayPgIdentifier as identifier } from "./catalog-identifier";
+import { captureScope } from "./schema-comparison-chooser";
+import { numberLabel, PageNav, ReadError, useOffsets, useSnapshotPage } from "./schema-snapshot-inspector";
+import { applyEvidence, type ApplyPair } from "./migration-apply-native";
+import { readPlanSql } from "./migration-plan-native";
+
+export function ApplyIdentity({ target }: Pick<ApplyPair, "target">) {
+  return <dl className="ma-target" aria-label="Execution target">
+    <div><dt>Execution target</dt><dd><code>{captureScope(target)}</code></dd></div>
+    <div><dt>Saved connection</dt><dd>{target.connectionName} · Revision {target.connectionRevision}</dd></div>
+    <div><dt>PostgreSQL role</dt><dd><code>{identifier(target.role)}</code></dd></div>
+  </dl>;
+}
+
+export function ReceiptDetails({ pair, status }: { pair: ApplyPair; status: MigrationApplyStatus }) {
+  return <details className="ma-receipt"><summary>Capture and transaction details</summary><dl>
+    {([["Reference capture", pair.reference], ["Target capture", pair.target]] as const).map(([label, r]) => {
+      return <div style={{display:"contents"}} key={r.id}><dt>{label}</dt>
+        <dd>{r.connectionName} · {captureScope(r)} · r{r.connectionRevision} · {identifier(r.role)} · #{numberLabel(r.sequence)}
+          <br/><code>{r.id}</code></dd><dt>{label} fingerprint</dt><dd><code>{r.fingerprint}</code></dd></div>;
+    })}
+    <dt>Target connection ID</dt><dd><code>{pair.target.connectionId}</code></dd>
+    {status.endpoint && <><dt>Endpoint</dt><dd><code>{status.endpoint}</code></dd></>}
+    <dt>Plan fingerprint</dt><dd><code>{status.planFingerprint}</code></dd>
+    <dt>Transaction SHA-256</dt><dd><code>{status.sqlHash}</code></dd>
+    {status.runId && <><dt>Run receipt</dt><dd><code>{status.runId}</code></dd><dt>Transaction outcome</dt><dd>{status.phase.replaceAll("_", " ")}</dd></>}
+    {status.freshTarget && <><dt>Fresh observation</dt><dd>#{numberLabel(status.freshTarget.sequence)} · <code>{status.freshTarget.fingerprint}</code></dd></>}
+  </dl></details>;
+}
+
+export function LiveChecks({ pair }: { pair: ApplyPair }) {
+  return <section className="ma-card" aria-label="Live target checks"><header><h2>Live target checks</h2><small>4 passed</small></header>
+    <ul className="ma-list">{[
+      ["Target identity", "The saved profile revision, database, schema and role match."],
+      ["Captured definitions", "The live schema matches target capture #" + numberLabel(pair.target.sequence) + "."],
+      ["Write access", "The current execution policy and PostgreSQL privileges allow the reviewed changes."],
+      ["Step preconditions", "The live target satisfies the reviewed steps’ native preconditions."],
+    ].map(([name, body]) => <li key={name}><span className="ma-marker ma-check" aria-hidden="true">✓</span><div><h3>{name}</h3><p>{body}</p></div></li>)}</ul>
+  </section>;
+}
+
+export function ReviewedChanges({ status, section = "steps", fresh = false }: {
+  status: MigrationApplyStatus; section?: MigrationEvidenceSection; fresh?: boolean;
+}) {
+  const cursor = useOffsets();
+  const key = JSON.stringify([status.referenceId,status.targetId,status.planFingerprint,status.freshTarget?.id,section,cursor.offset]);
+  const page = useSnapshotPage(key, () => applyEvidence(status,section,cursor.offset));
+  const title = section === "omissions" ? "Remaining differences" : section === "unexpected" ? "Additional differences" :
+    fresh ? "Fresh target observation" : "Reviewed changes";
+  return <section className="ma-card" aria-label={title}><header><h2>{title}</h2><small>{section === "omissions" ? status.omissionCount + " omitted" :
+    section === "unexpected" ? status.unexpectedCount + " additional" : fresh ? "New PostgreSQL session" : "One transaction"}</small></header>
+    {page.error ? <ReadError text={page.error} retry={page.retry}/> : !page.value ? <p className="snap-notice" role="status">Reading migration evidence…</p> :
+    <>
+      {fresh ? <table><thead><tr><th scope="col">Object</th><th scope="col">Expected</th><th scope="col">Observed</th></tr></thead>
+        <tbody>{page.value.items.map(row => <tr key={JSON.stringify(row.object)}><td>{row.label}<br/><code>{identifier(row.object.table)} · {identifier(row.object.name)}</code></td>
+          <td><code>{catalogText(row.expected).text}</code></td><td><code>{row.observed === null ? "Unavailable" : catalogText(row.observed).text}</code>{row.matches === false && <p>Differs</p>}</td></tr>)}</tbody></table> :
+        <ol className="ma-list" start={cursor.offset + 1}>{page.value.items.map((row,i) => <li key={JSON.stringify(row.object)}>
+          <span className="ma-marker" aria-hidden="true">{cursor.offset + i + 1}</span>
+          <div><h3>{row.label} · <code>{identifier(row.object.name)}</code></h3><p>{catalogText(row.expected).text}</p></div></li>)}</ol>}
+      <PageNav cursor={cursor} next={page.value.nextOffset} label={title + " pages"}/>
+    </>}
+    {!fresh && <footer>{status.omissionCount} {status.omissionCount === 1 ? "difference omitted" : "differences omitted"} from this transaction.</footer>}
+  </section>;
+}
+
+export function LockNotice({ status }: { status: MigrationApplyStatus }) {
+  return <p className="ma-lock">{status.lockSummary}</p>;
+}
+
+// Hash the exact displayed text. Both the native approval and the selected
+// receipt must still identify the same bytes when the user confirms.
+export function useReviewedSql(status: MigrationApplyStatus, open: boolean) {
+  const [reply, setReply] = useState<{ key: string; text?: string; error?: string }>();
+  const [attempt, setAttempt] = useState(0);
+  const key = JSON.stringify([status.referenceId,status.targetId,status.planFingerprint,status.sqlHash,attempt]);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    (async () => {
+      const text = await readPlanSql(status.referenceId, status.targetId, status.planFingerprint, () => active, "migration_apply_sql");
+      if (!active || text === null) return;
+      const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+      const hash = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
+      if (hash !== status.sqlHash) throw Error();
+      if (active) setReply({ key, text });
+    })().catch(() => { if (active) setReply({ key, error: "Couldn’t verify the exact SQL against the transaction receipt." }); });
+    return () => { active = false; };
+  }, [key, open]);
+  return { text: reply?.key === key ? reply.text : undefined, error: reply?.key === key ? reply.error : undefined, retry: () => setAttempt(n => n+1) };
+}
+
+export function ApprovalDialog({ pair, status, close, approve }: { pair: ApplyPair; status: MigrationApplyStatus; close: () => void; approve: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const sql = useReviewedSql(status, true);
+  useLayoutEffect(() => {
+    const element = ref.current!, opener = document.activeElement;
+    element.showModal();
+    element.querySelector<HTMLButtonElement>(".ma-cancel")?.focus();
+    return () => {
+      element.close();
+      const focus = opener instanceof HTMLElement && opener.isConnected ? opener : document.querySelector<HTMLElement>("#ma-title");
+      focus?.focus({ preventScroll:true });
+    };
+  }, []);
+  return <dialog ref={ref} className="snap-dialog ma-dialog" aria-labelledby="ma-confirm" onCancel={e => { e.preventDefault(); close(); }}>
+    <header><span className="mp-overline">{pair.target.connectionName} · Migration approval</span>
+      <h2 id="ma-confirm">Apply {status.stepCount} {status.stepCount === 1 ? "statement" : "statements"}?</h2></header>
+    <p>Execute this transaction on <code>{captureScope(pair.target)}</code> as <code>{identifier(pair.target.role)}</code> using {pair.target.connectionName} profile revision {pair.target.connectionRevision}.</p>
+    {sql.error ? <ReadError text={sql.error} retry={sql.retry}/> : sql.text ?
+      <pre className="ma-batch" role="region" aria-label="SQL to approve" tabIndex={0}>{sql.text}</pre> : <p role="status">Reading exact SQL…</p>}
+    <LockNotice status={status}/>
+    <footer><button className="snap-button ma-cancel" onClick={close}>Cancel</button>
+      <button className="snap-button snap-primary" disabled={!sql.text} onClick={approve}>Apply to {pair.target.connectionName}</button></footer>
+  </dialog>;
+}

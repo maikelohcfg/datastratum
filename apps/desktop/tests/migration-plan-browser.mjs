@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { savedComparison } from "./schema-comparison-browser.mjs";
 
-function migrationFixture() {
+export function migrationFixture() {
   const base = window.__TAURI_INTERNALS__.invoke;
   const state = window.comparisonTest;
   const target = state.receipts.find(r => r.id === "stage");

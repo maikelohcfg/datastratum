@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
+import { verifyMigrationApply } from "../tests/migration-apply-browser.mjs";
 import { verifyMigrationPlan } from "../tests/migration-plan-browser.mjs";
 import { verifySchemaComparison } from "../tests/schema-comparison-browser.mjs";
 import { verifySchemaSnapshots } from "../tests/schema-snapshot-browser.mjs";
@@ -293,6 +294,7 @@ try {
   await verifySchemaSnapshots(browser, origin, watch);
   await verifySchemaComparison(browser, origin, watch);
   await verifyMigrationPlan(browser, origin, watch);
+  await verifyMigrationApply(browser, origin, watch);
   await verifyExports(browser, origin, watch);
   await verifyQueryBuilder(browser, origin, watch);
   assert.deepEqual(errors, []);

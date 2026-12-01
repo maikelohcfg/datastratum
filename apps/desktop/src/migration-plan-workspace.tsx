@@ -5,6 +5,7 @@ import { captureScope, captureTime, coverage, type Compare } from "./schema-comp
 import { objectId } from "./schema-comparison-native";
 import { numberLabel, ReadError, PageNav, useOffsets } from "./schema-snapshot-inspector";
 import { FullSql, OmissionDetail, omissionLabel, StepDetail } from "./migration-plan-detail";
+import { getApplyStatus } from "./migration-apply-native";
 import { stepNames } from "./migration-plan-native";
 import { useMigrationPlan } from "./use-migration-plan";
 import "./schema-snapshot.css";
@@ -39,7 +40,7 @@ function PlanState({ page, target, newer, back }: { page: MigrationPlanPage; tar
   return <section role="status" className="mp-state snap-notice"><h2>No changes to plan</h2><p>The saved captures match within the observed PostgreSQL schema.</p>
     <button className="snap-button" onClick={back}>Back to comparison</button></section>;
 }
-export default function MigrationPlanWorkspace({ reference, target, compare, back }: { reference: SnapshotReceipt; target: SnapshotReceipt; compare: Compare; back: () => void }) {
+export default function MigrationPlanWorkspace({ reference, target, compare, back, prepare }: { reference: SnapshotReceipt; target: SnapshotReceipt; compare: Compare; back: () => void; prepare: (fingerprint: string) => void }) {
   const [section, setSection] = useState<MigrationSection>("steps");
   const [stepNumber, setStepNumber] = useState<number | null>(null), [omissionId, setOmissionId] = useState<string | null>(null);
   const [sqlFingerprint, setSqlFingerprint] = useState<string | null>(null);
@@ -48,6 +49,12 @@ export default function MigrationPlanWorkspace({ reference, target, compare, bac
   const stepCursor = useOffsets(), omissionCursor = useOffsets();
   const isSteps = section === "steps", cursor = isSteps ? stepCursor : omissionCursor;
   const { page, error, refresh } = useMigrationPlan(reference, target, section, cursor.offset);
+  const [resume, setResume] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    getApplyStatus(reference, target).then(s => { if (active && s?.runId) setResume(s.planFingerprint); }, () => {});
+    return () => { active = false; };
+  }, [reference, target]);
   const [lastPage, setLastPage] = useState<MigrationPlanPage>();
   useEffect(() => { if (page) setLastPage(page); }, [page]);
   const bar = page ?? lastPage;
@@ -91,7 +98,10 @@ export default function MigrationPlanWorkspace({ reference, target, compare, bac
   return <div className="snap-workspace"><div className="snap-scroll"><section className="snap-surface mp-surface" aria-label="PostgreSQL migration plan">
     <div className="snap-crumb">Local workspace <span>/</span> Saved schema comparison</div>
     <div className="snap-title"><h1 id="mp-title" ref={title} tabIndex={-1}>Migration plan</h1>
-      {fingerprint && <button className="snap-button" onClick={() => setSqlFingerprint(fingerprint)}>View full SQL</button>}</div>
+      <div className="snap-actions">
+        {fingerprint && <button className="snap-button" onClick={() => setSqlFingerprint(fingerprint)}>View full SQL</button>}
+        {(resume || fingerprint) && <button className="snap-button snap-primary" onClick={() => prepare((resume ?? fingerprint)!)}>{resume ? "Return to apply" : "Prepare apply…"}</button>}
+      </div></div>
     <CapturePair reference={reference} target={target}/>
     {!error && bar?.state === "ready" && bar.stepCount > 0 && <nav className="mp-bar" aria-label="Plan sections">{(["steps", "omissions"] as const).map(s =>
             <button key={s} aria-pressed={s === section} onClick={() => setSection(s)}>{s === "steps" ? "Planned steps" : "Omitted"} <span>{s === "steps" ? bar.stepCount : bar.omissionCount}</span></button>)}

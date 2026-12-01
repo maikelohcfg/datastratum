@@ -33,16 +33,17 @@ export async function planPage(reference: SnapshotReceipt, target: SnapshotRecei
   return page;
 }
 
-export async function readPlanSql(referenceId: string, targetId: string, planFingerprint: string, active: () => boolean) {
+export async function readPlanSql(referenceId: string, targetId: string, planFingerprint: string, active: () => boolean, command: "migration_plan_sql" | "migration_apply_sql" = "migration_plan_sql") {
   const chunks: string[] = [];
   const encoder = new TextEncoder();
   let offset = 0;
   while (active()) {
-    const page = await invoke<MigrationSqlPage>("migration_plan_sql", { referenceId, targetId, planFingerprint, offset });
+    const page = await invoke<MigrationSqlPage>(command, { referenceId, targetId, planFingerprint, offset });
     if (!active()) return null;
     if (page.referenceId !== referenceId || page.targetId !== targetId || page.planFingerprint !== planFingerprint ||
         page.offset !== offset || typeof page.text !== "string" || !page.text ||
         (page.nextOffset !== null && page.nextOffset !== offset + encoder.encode(page.text).length)) throw Error(invalid);
+    if (offset + encoder.encode(page.text).length > 8 * 1024 * 1024) throw Error(invalid);
     chunks.push(page.text);
     if (page.nextOffset === null) return chunks.join("");
     offset = page.nextOffset;
