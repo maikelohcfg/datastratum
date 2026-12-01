@@ -7,6 +7,7 @@ import { verifyMigrationApply } from "../tests/migration-apply-browser.mjs";
 import { verifyMigrationPlan } from "../tests/migration-plan-browser.mjs";
 import { verifySchemaComparison } from "../tests/schema-comparison-browser.mjs";
 import { verifySchemaSnapshots } from "../tests/schema-snapshot-browser.mjs";
+import {verifyCustomerTransfer} from "../tests/customer-transfer-browser.mjs";
 import {verifyPostgresImport} from "../tests/postgres-import-browser.mjs";
 import { verifyTableData } from "./table-data-browser.mjs";
 import { verifyExports } from "./export-browser.mjs";
@@ -291,6 +292,7 @@ try {
   await verifyPrivateDrafts(browser, origin, watch);
   await verifyTableData(browser, origin, watch);
   await verifyPostgresImport(browser, origin, watch);
+  await verifyCustomerTransfer(browser, origin, watch);
   await verifySchemaSnapshots(browser, origin, watch);
   await verifySchemaComparison(browser, origin, watch);
   await verifyMigrationPlan(browser, origin, watch);
