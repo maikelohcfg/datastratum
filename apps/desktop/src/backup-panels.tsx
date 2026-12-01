@@ -1,0 +1,96 @@
+import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import type { BackupEndpoint, BackupStatus, BackupUtilities } from "../../../packages/contracts/src/index";
+import { catalogText } from "./catalog-identifier";
+import { Icon } from "./icons";
+
+export const label = (s: string) => catalogText(s).text;
+export function fileName(path: string) { return label(path.split(/[\\/]/).at(-1) || path); }
+export function bytes(value: string | null) {
+  return value !== null && /^\d+$/.test(value) ? BigInt(value).toLocaleString() + " bytes" : "Unavailable";
+}
+export function Button({children, run, disabled, primary}: {children:ReactNode; run:()=>void; disabled?:boolean; primary?:boolean}) {
+  return <button className={"snap-button" + (primary ? " snap-primary" : "")} onClick={run} disabled={disabled}>{children}</button>;
+}
+export function Panel({title, aside, children}: {title:string; aside?:string; children:ReactNode}) {
+  return <section className="bk-panel"><header><h2>{title}</h2>{aside && <small>{aside}</small>}</header>{children}</section>;
+}
+export function Fact({name, children}: {name:string; children:ReactNode}) {
+  return <div className="bk-fact"><span>{name}</span><span>{children}</span></div>;
+}
+export function Detail({title, children}: {title:string; children:ReactNode}) {
+  return <details className="bk-detail"><summary>{title}</summary><div>{children}</div></details>;
+}
+export function Notice({title, children, tone, action}: {title:string; children:ReactNode; tone?: "good"|"warn"; action?:ReactNode}) {
+  return <section className={"bk-notice " + (tone ?? "")} role="status"><h2>{title}</h2>{children && <p>{children}</p>}{action}</section>;
+}
+function Origin({kind, value, caption, file}: {kind:string; value:string; caption:string; file?:boolean}) {
+  return <div className="bk-origin"><div><Icon name={file ? "folder" : "database"}/>{kind}</div>
+    <strong><bdi>{value}</bdi></strong><small>{caption}</small></div>;
+}
+export function routeLabel(e: BackupEndpoint) {
+  return [label(e.name), e.version?.startsWith("PostgreSQL") ? label(e.version) : e.version ? "PostgreSQL " + label(e.version) : "PostgreSQL", label(e.role), "Revision " + e.revision].filter(Boolean).join(" · ");
+}
+export function Flow({source, target, receipt, restoring}: {source:BackupEndpoint; target?:BackupEndpoint|null; receipt:BackupStatus|null; restoring:boolean}) {
+  const path = receipt?.archivePath;
+  return <div className="bk-flow" aria-label="Operation direction">{restoring ? <>
+    <Origin file kind="Archive file" value={path ? fileName(path) : "Archive unavailable"}
+      caption={["Custom archive", receipt?.archiveBytes && bytes(receipt.archiveBytes), label(source.name) + " / " + label(source.database)].filter(Boolean).join(" · ")} />
+    <Origin kind="Restore target" value={target ? label(target.database) : "Choose a database"} caption={target ? routeLabel(target) : "Saved PostgreSQL connection"}/>
+  </> : <>
+    <Origin kind="Backup source" value={label(source.database)} caption={routeLabel(source)}/>
+    <Origin file kind="Local output" value={path ? fileName(path) : "Choose a local file"} caption={path ? label(path) : "PostgreSQL custom format"}/>
+  </>}</div>;
+}
+export function Utility({tools, restore}: {tools:BackupUtilities|null; restore?:boolean}) {
+  const name = restore ? "pg_restore" : "pg_dump";
+  return <Panel title="PostgreSQL utility"><Fact name="Executable"><code>{name}{tools && " " + label(tools.version)}</code></Fact>
+    {tools ? <Detail title="Utility path and version"><code>{label(restore ? tools.restorePath : tools.dumpPath)}</code><p>Version {label(tools.version)}</p></Detail>
+      : <Fact name="Discovery">Compatible installation unavailable</Fact>}</Panel>;
+}
+export function Archive({s}: {s:BackupStatus}) {
+  return <Panel title="Archive contents" aside="Custom format">
+    <Fact name="Database scope"><code>{label(s.source.database)}</code> · Schema and data</Fact>
+    <Fact name="Ownership and access">The restore role owns the restored objects. Source grants and cluster roles are excluded.</Fact>
+    {s.checks.filter(r => s.operation === "backup" || (["ready","blocked"].includes(s.phase) && r.matched === null))
+      .map((row,i) => <Fact key={i} name={label(row.label)}>{label(row.observed === "Captured" ? row.expected : row.observed || row.expected)}</Fact>)}
+    <Detail title="Archive identity">Backup file · <code>{label(s.archivePath)}</code>
+      {s.archiveHash && <p>Archive SHA-256 · <code>{s.archiveHash}</code></p>}
+      {s.baselineHash && <p>Backup baseline SHA-256 · <code>{s.baselineHash}</code></p>}</Detail>
+  </Panel>;
+}
+export function Proof({s, action}: {s: BackupStatus; action: ReactNode}) {
+  return <div className="bk-grid"><div className="bk-stack"><Panel title="Independent comparison">
+    <table className="bk-proof"><thead><tr><th scope="col">Check</th><th scope="col">Archive baseline</th><th scope="col">Fresh target</th></tr></thead>
+      <tbody>{s.checks.map((row,i) => <tr key={i}><th scope="row">{label(row.label)}</th><td>{label(row.expected)}</td><td>{label(row.observed)}</td></tr>)}</tbody></table>
+    {!s.checks.length && <p className="bk-pad">No comparison rows were returned.</p>}</Panel>
+    {!!s.differences.length && <Panel title="Observed differences"><table className="bk-proof"><thead><tr><th scope="col">Object or value</th>
+      <th scope="col">Archive baseline</th><th scope="col">Fresh target</th></tr></thead><tbody>{s.differences.map((d,i) =>
+        <tr key={i}><th scope="row">{label(d.object)}</th><td><code>{label(d.expected)}</code></td><td><code>{label(d.observed)}</code></td></tr>)}</tbody></table></Panel>}
+    </div><Panel title="Verification scope"><Fact name="Target">{s.target && routeLabel(s.target)}</Fact>
+      <Fact name="Reference">Manifest from the archived source snapshot</Fact><Detail title="Fingerprint details">
+        Backup baseline SHA-256 · <code>{s.baselineHash}</code></Detail><div className="bk-pad">{action}</div></Panel></div>;
+}
+export function Approval({s, dismiss, confirm}: {s:BackupStatus; dismiss:()=>void; confirm:()=>void}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const sent = useRef(false);
+  const title = useId();
+  useLayoutEffect(() => {
+    const el = dialog.current!, opener = document.activeElement;
+    el.showModal(); cancel.current?.focus();
+    return () => { el.close(); if (opener instanceof HTMLElement && opener.isConnected && !opener.closest("[hidden]")) opener.focus(); };
+  }, []);
+  const target = s.target!;
+  return <dialog ref={dialog} className="bk-dialog snap-dialog" aria-labelledby={title} onCancel={e => { e.preventDefault(); dismiss(); }}>
+    <h2 id={title}>Restore into {label(target.database)}?</h2>
+    <Fact name="Archive"><code>{label(s.archivePath)}</code></Fact>
+    <Fact name="Source">{label(s.source.database)} · {label(s.source.name)}</Fact>
+    <Fact name="Restore target">{label(target.database)} · {label(target.name)} · Revision {target.revision}</Fact>
+    <Fact name="Target endpoint"><code>{label(target.host)} · {target.port}</code></Fact>
+    <Fact name="PostgreSQL role"><code>{label(target.role)}</code></Fact>
+    <Fact name="Effect">Create schema objects and load the archived data in one transaction. Existing objects are kept.</Fact>
+    <Detail title="Archive fingerprint"><code>{s.archiveHash}</code></Detail>
+    <footer><button className="snap-button" ref={cancel} autoFocus onClick={dismiss}>Cancel</button>
+      <Button primary run={() => { if (!sent.current) { sent.current = true; confirm(); } }}>Restore to {label(target.database)}</Button></footer>
+  </dialog>;
+}

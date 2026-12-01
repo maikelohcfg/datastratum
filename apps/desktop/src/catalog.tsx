@@ -22,7 +22,7 @@ function Branch({ name, open, toggle, icon, children, connection, caption, count
   return (
     <li className={connection ? "tree-connection" : "tree-branch"}>
       {inspect ? <div className="schema-tree-line">
-        <button className="tree-line schema-disclosure" aria-expanded={open} aria-controls={id} aria-label={open ? "Collapse schema" : "Expand schema"}
+        <button className="tree-line schema-disclosure" aria-expanded={open} aria-controls={id} aria-label={(open ? "Collapse " : "Expand ") + (icon === "database" ? "database" : "schema")}
           onClick={toggle} data-tree-node><Icon name="chevron" className="branch-arrow" /></button>
         <button className="tree-line" onClick={inspect} data-tree-node><Icon name={icon} /><span className="tree-label" title={name}>{name}</span></button>
       </div> : <button className={`tree-line ${connection ? "connection-line" : ""}`} aria-expanded={open}
@@ -72,8 +72,8 @@ const categoryLabels = new Map([
   ["BASE TABLE", "Tables"], ["VIEW", "Views"], ["FOREIGN", "Foreign tables"], ["LOCAL TEMPORARY", "Temporary tables"],
 ]);
 
-export function CatalogExplorer({ target, visible, selected, inspect, inspectSchema, onRead, checkCurrent, profiles }: {
-  target: Target; visible: boolean; inspectSchema: (schema: string) => void; selected: string | null; inspect: (object: ObjectSummary) => void;
+export function CatalogExplorer({ target, visible, selected, inspect, inspectSchema, inspectDatabase, onRead, checkCurrent, profiles }: {
+  target: Target; visible: boolean; inspectDatabase: () => void; inspectSchema: (schema: string) => void; selected: string | null; inspect: (object: ObjectSummary) => void;
   onRead: (read: CatalogRead) => void; checkCurrent: () => void; profiles: ExplorerProfiles;
 }) {
   const [visited, setVisited] = useState(visible);
@@ -151,7 +151,7 @@ export function CatalogExplorer({ target, visible, selected, inspect, inspectSch
       <h2 className="side-section">Connections</h2>
       <ul className="catalog-tree" aria-label="Database objects" onKeyDown={navigateTree}>
         <Branch name={target.connectionName} icon="database" connection caption={target.engine} {...branch("connection")}>
-          <Branch name={target.database} icon="database" {...branch("database")}>
+          <Branch name={target.database} icon="database" inspect={inspectDatabase} {...branch("database")}>
             <Branch name="Schemas" icon="folder" {...branch("schemas")}>
             <Branch name={target.schema} icon="schema" inspect={() => inspectSchema(target.schema)} {...branch("schema")}>
               {Array.from(groups, ([kind, objects]) =>
