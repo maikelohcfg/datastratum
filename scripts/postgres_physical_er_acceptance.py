@@ -127,6 +127,7 @@ def walk(root, db, command, env, password=None):
         ["press", "Browse schemas"],
         ["press", "dispatch"],
         *capture("048e12818770", first=True),
+        ["contains", "PostgreSQL " + sql(db, "SHOW server_version")],
         ["press", "Relationships"],
         ["press", "orders_customer_fk"],
         ["contains", "Ordered column pairs"],
