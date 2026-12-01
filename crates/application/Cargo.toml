@@ -22,6 +22,7 @@ datastratum-sql-text = { path = "../sql-text" }
 sha2 = "0.10"
 thiserror.workspace = true
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
