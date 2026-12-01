@@ -165,6 +165,13 @@ impl MetadataSession {
         })
     }
 
+    /// Bind a backup to the cluster and database on the original Explorer connection.
+    pub async fn backup_origin(
+        &mut self,
+    ) -> Result<datastratum_postgres::backup::Database, datastratum_postgres::backup::Error> {
+        datastratum_postgres::backup::probe(&mut self.native).await
+    }
+
     pub async fn snapshot_origin(
         &mut self,
     ) -> Result<datastratum_postgres::snapshot::CatalogOrigin, Error> {

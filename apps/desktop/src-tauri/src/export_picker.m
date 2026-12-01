@@ -83,7 +83,7 @@ bool ds_export_save(void *owner, const char *name, const char *extension, void *
     if (lstat(url.fileSystemRepresentation, &info) == -1 && errno == ENOENT) return YES;
     if (error) {
         *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteFileExistsError
-                                 userInfo:@{NSLocalizedDescriptionKey: @"Choose an unused filename for the new database."}];
+                                 userInfo:@{NSLocalizedDescriptionKey: @"Choose an unused filename."}];
     }
     return NO;
 }
@@ -113,6 +113,23 @@ bool ds_sqlite_file(void *owner, bool create, void *ctx, void (*finish)(void *, 
     }
     [panel beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
         (void)validator; // The panel delegate is weak. Keep it until the sheet closes.
+        finish(ctx, response == NSModalResponseOK ? panel.URL.fileSystemRepresentation : NULL);
+    }];
+    return true;
+}
+
+bool ds_backup_file(void *owner, void *ctx, void (*finish)(void *, const char *)) {
+    NSWindow *parent = (__bridge NSWindow *)owner;
+    if (!parent || parent.attachedSheet) return false;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    DSUnusedDatabaseName *validator = [DSUnusedDatabaseName new];
+    panel.delegate = validator;
+    panel.title = @"Choose backup archive";
+    panel.nameFieldStringValue = @"database.dump";
+    panel.message = @"Choose an unused filename for the PostgreSQL custom archive.";
+    panel.prompt = @"Choose location";
+    [panel beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
+        (void)validator;
         finish(ctx, response == NSModalResponseOK ? panel.URL.fileSystemRepresentation : NULL);
     }];
     return true;

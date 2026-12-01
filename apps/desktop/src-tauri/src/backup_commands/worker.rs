@@ -1,0 +1,340 @@
+use super::*;
+use routes::Connection;
+use std::fs::File;
+
+pub(super) async fn launch(
+    app: &Backups,
+    profiles: &Profiles,
+    id: Uuid,
+    mut r: Record,
+    lease: File,
+) -> Result<BackupStatus> {
+    let permit = app.workers.clone().try_acquire_owned().map_err(
+        |_| "Two backup or restore jobs are already running. Wait for a utility to finish.",
+    )?;
+    let restore = r.status.operation == Op::Restore;
+    let (endpoint, auth) = if restore {
+        (
+            r.status.target.as_ref().ok_or(STALE)?,
+            r.target_auth.as_deref().ok_or(STALE)?,
+        )
+    } else {
+        (&r.status.source, r.source_auth.as_str())
+    };
+    let current_tools = discover(r.tools.major).await?;
+    if r.tools.version != current_tools.version
+        || r.tools.dump != current_tools.dump
+        || r.tools.restore != current_tools.restore
+    {
+        return Err("The reviewed PostgreSQL utilities changed. Prepare a fresh review.".into());
+    }
+    let connection = open_connection(profiles, endpoint, auth, false, !restore).await?;
+    let archive = if restore {
+        Some(
+            app.require_archive(uuid(r.status.archive_id.as_deref().ok_or(STALE)?)?)?
+                .1,
+        )
+    } else {
+        None
+    };
+    connection.check(profiles)?;
+    if restore && !current(&r.status) {
+        return Err(STALE.into());
+    }
+    r.held = restore;
+    r.status.approval_id = None;
+    if restore {
+        stage(
+            &mut r.status,
+            Phase::Restoring,
+            "Restoring archive",
+            "Rechecking the selected archive, target and restore role before applying the single transaction.",
+        );
+    } else {
+        stage(
+            &mut r.status,
+            Phase::Dumping,
+            "Creating backup",
+            "Reading a consistent PostgreSQL snapshot and checking the custom archive before publication.",
+        );
+    }
+    app.ledger()?.save(&r)?;
+    let response = r.status.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    app.running
+        .lock()
+        .map_err(|_| "The backup service stopped.")?
+        .insert(id, stop.clone());
+    let app = app.clone();
+    let profiles = profiles.clone();
+    tauri::async_runtime::spawn(async move {
+        let (_lease, _permit) = (lease, permit);
+        let original_id = r.status.id.clone();
+        let on_commit = || {
+            if stop.load(Ordering::Acquire) {
+                return false;
+            }
+            // Persist intent and the decoder's successful exit while the job lease is held.
+            // No COMMIT can reach PostgreSQL if this update fails.
+            let persist = || -> Result<()> {
+                let mut intent = app.ledger()?.read(uuid(&original_id)?)?;
+                let target = intent.status.target.as_ref().ok_or(STALE)?;
+                profiles.check_migration_profile(
+                    (uuid(&target.profile_id)?, target.revision),
+                    intent.target_auth.as_deref().ok_or(STALE)?,
+                )?;
+                intent.commit_possible = true;
+                intent.status.exit_code = Some(0);
+                stage(
+                    &mut intent.status,
+                    Phase::Restoring,
+                    "Waiting for PostgreSQL commit",
+                    "pg_restore finished decoding the archive. Waiting for PostgreSQL to acknowledge the transaction.",
+                );
+                app.ledger()?.save(&intent)
+            };
+            persist().is_ok()
+        };
+        let result = run(&mut r, connection, archive, &stop, &on_commit).await;
+        if let Err(e) = result {
+            r.status.exit_code = e.exit_code;
+            r.status.sqlstate = e.sqlstate.clone();
+            r.status.unknown_outcome = restore && e.dispatched;
+            let (phase, label) = if !restore {
+                (Phase::Incomplete, "Backup incomplete")
+            } else if e.dispatched {
+                (Phase::Unknown, "Restore outcome unknown")
+            } else {
+                (Phase::Failed, "Restore failed")
+            };
+            stage(&mut r.status, phase, label, message(&e));
+        }
+        // A failure to persist the terminal outcome leaves the durable intent available to recovery.
+        let _ = app.ledger().and_then(|s| s.save(&r));
+        if let Ok(mut running) = app.running.lock() {
+            running.remove(&id);
+        }
+    });
+    Ok(response)
+}
+async fn run(
+    r: &mut Record,
+    mut db: Connection,
+    archive: Option<pg::Archive>,
+    stop: &AtomicBool,
+    on_commit: &(dyn Fn() -> bool + Send + Sync),
+) -> std::result::Result<(), pg::Error> {
+    if let Some(a) = archive {
+        let target = r
+            .target
+            .as_ref()
+            .expect("a ready restore has a checked target");
+        pg::restore(
+            &mut db.live.session,
+            target,
+            &r.tools,
+            &a,
+            &r.status.id,
+            stop,
+            on_commit,
+        )
+        .await?;
+        r.status.exit_code = Some(0);
+        r.held = false;
+        stage(
+            &mut r.status,
+            Phase::Restored,
+            "Restore completed",
+            "pg_restore decoded the archive and PostgreSQL acknowledged the transaction. Verify the result through a fresh connection.",
+        );
+    } else {
+        let port = db.live.tunnel.as_ref().map_or(db.endpoint.port, |t| t.port);
+        let access = pg::Access {
+            host: &db.host,
+            hostaddr: db.live.tunnel.as_ref().map(|_| "127.0.0.1"),
+            port,
+            database: &db.endpoint.database,
+            user: &db.endpoint.role,
+            password: db.secret.as_ref().map(|s| s.expose()).unwrap_or_default(),
+            ca_pem: db.ca.as_deref(),
+        };
+
+        let a = pg::dump(
+            &mut db.live.session,
+            &r.origin,
+            &access,
+            &r.tools,
+            &r.path,
+            stop,
+        )
+        .await?;
+        r.status.archive_bytes = Some(a.bytes.to_string());
+        r.status.archive_hash = Some(a.sha256.clone());
+        r.status.baseline_hash = Some(a.baseline.digest.clone());
+        r.status.checks = checks(&a.baseline, None);
+        for scope in &a.baseline.unsupported {
+            r.status.checks.push(BackupCheck {
+                label: scope.clone(),
+                expected: "Covered by restore verification".into(),
+                observed: "Outside the supported restore scope".into(),
+                matched: None,
+            });
+        }
+        r.status.exit_code = Some(0);
+        r.archive = Some(a);
+        stage(
+            &mut r.status,
+            Phase::Saved,
+            "Archive saved",
+            "The custom archive passed the decode check and was published to the chosen location.",
+        );
+    }
+    Ok(())
+}
+
+pub(super) async fn verify(app: &Backups, profiles: &Profiles, id: Uuid) -> Result<BackupStatus> {
+    let store = app.ledger()?;
+    let _lease = store.lease(id)?;
+    let mut r = store.read(id)?;
+    if r.status.operation != Op::Restore
+        || !matches!(
+            r.status.phase,
+            Phase::Restored
+                | Phase::Failed
+                | Phase::Unknown
+                | Phase::WriterActive
+                | Phase::Partial
+                | Phase::Verified
+                | Phase::Empty
+                | Phase::Different
+                | Phase::Unavailable
+        )
+    {
+        return Err("This receipt has no restore outcome to verify.".into());
+    }
+    let archive = app
+        .require_archive(uuid(r.status.archive_id.as_deref().ok_or(STALE)?)?)?
+        .1;
+    let result = observe(profiles, &r, &archive).await;
+    r.status.checks.clear();
+    r.status.differences.clear();
+    match result {
+        Ok(None) => stage(
+            &mut r.status,
+            Phase::WriterActive,
+            "Original writer still active",
+            "Wait for the original PostgreSQL writer to finish before verifying.",
+        ),
+        Ok(Some(obs)) => {
+            r.status.checks = checks(&archive.baseline, Some(&obs.actual));
+            for scope in archive
+                .baseline
+                .unsupported
+                .iter()
+                .chain(&obs.actual.unsupported)
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                r.status.checks.push(BackupCheck {
+                    label: scope.clone(),
+                    expected: "Coverage".into(),
+                    observed: "Outside the verified scope".into(),
+                    matched: None,
+                });
+            }
+            r.status.differences = obs
+                .differences
+                .into_iter()
+                .map(|d| BackupDifference {
+                    object: d.object,
+                    expected: d.expected,
+                    observed: d.observed,
+                })
+                .collect();
+            let (phase, label, msg) = match obs.kind.as_str() {
+                "partial" => (
+                    Phase::Partial,
+                    "Covered checks match",
+                    "The supported checks match. Some archive categories are outside verification coverage.",
+                ),
+                "match" => (
+                    Phase::Verified,
+                    "Recovery verified",
+                    "A fresh read found the archived definitions and sampled values.",
+                ),
+                "empty" => (
+                    Phase::Empty,
+                    "Empty target observed",
+                    "The target is still empty. Any further restore requires a new review.",
+                ),
+                "different" => (
+                    Phase::Different,
+                    "Verification found differences",
+                    "The observed target differs from the archived baseline.",
+                ),
+                _ => return Err("The verification observation was unavailable.".into()),
+            };
+            r.held = false;
+            stage(&mut r.status, phase, label, msg);
+        }
+        Err(e) => stage(
+            &mut r.status,
+            Phase::Unavailable,
+            "Verification unavailable",
+            e,
+        ),
+    }
+    store.save(&r)?;
+    Ok(r.status)
+}
+async fn observe(
+    profiles: &Profiles,
+    r: &Record,
+    archive: &pg::Archive,
+) -> Result<Option<pg::Observation>> {
+    let target = r.target.as_ref().ok_or(STALE)?;
+    let mut db = open_connection(
+        profiles,
+        r.status.target.as_ref().ok_or(STALE)?,
+        r.target_auth.as_deref().ok_or(STALE)?,
+        true,
+        false,
+    )
+    .await?;
+    if pg::writer_active(&mut db.live.session, target, &r.status.id)
+        .await
+        .map_err(|e| message(&e))?
+    {
+        return Ok(None);
+    }
+    let observation = pg::verify(&mut db.live.session, target, archive)
+        .await
+        .map_err(|e| message(&e))?;
+    db.check(profiles)?;
+    Ok(Some(observation))
+}
+fn checks(expected: &pg::Manifest, observed: Option<&pg::Manifest>) -> Vec<BackupCheck> {
+    fn dimensions(m: &pg::Manifest) -> [(&'static str, u64); 6] {
+        [
+            ("Tables", m.tables.into()),
+            ("Columns", m.columns.into()),
+            ("Constraints", m.constraints.into()),
+            ("Indexes", m.indexes.into()),
+            ("Rows", m.rows),
+            ("Sampled rows", m.sampled),
+        ]
+    }
+    let actual = observed.map(dimensions);
+    dimensions(expected)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, value))| {
+            let seen = actual.as_ref().map(|v| v[i].1);
+            BackupCheck {
+                label: label.into(),
+                expected: value.to_string(),
+                observed: seen.map_or_else(|| "Captured".into(), |v| v.to_string()),
+                matched: seen.map(|v| v == value),
+            }
+        })
+        .collect()
+}

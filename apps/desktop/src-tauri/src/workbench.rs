@@ -202,6 +202,38 @@ impl Workbench {
         result.map_err(|e| e.to_string())
     }
 
+    pub(crate) async fn backup_source(
+        &self,
+        session: Uuid,
+    ) -> Result<
+        (
+            WorkbenchTarget,
+            Result<datastratum_postgres::backup::Database, String>,
+        ),
+        String,
+    > {
+        let mut state = self.state.lock().await;
+        self.check_saved_source(&mut state).await?;
+        let State::Connected(c) = &mut *state else {
+            return Err("Open a saved PostgreSQL database to back it up.".into());
+        };
+        if c.metadata.session_id() != session
+            || c.metadata.transaction_status() == TransactionStatus::Unknown
+            || c.editors.source.revision_guard().is_none()
+        {
+            return Err("Reopen the database through its saved PostgreSQL profile.".into());
+        }
+        let origin = c
+            .metadata
+            .backup_origin()
+            .await
+            .map_err(|e| match e.sqlstate {
+                Some(code) => format!("{} [PostgreSQL SQLSTATE {code}]", e.message),
+                None => e.message,
+            });
+        Ok((c.target.clone(), origin))
+    }
+
     pub async fn confirms_rendered_object(&self, session_id: &str, first: &str) -> bool {
         let state = self.state.lock().await;
         match &*state {

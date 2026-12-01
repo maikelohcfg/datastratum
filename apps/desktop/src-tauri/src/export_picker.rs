@@ -10,6 +10,7 @@ enum Purpose {
     Export(String, ExportFormat),
     Import(ExportFormat),
     Certificate,
+    Backup,
     Duckdb(DuckdbSourceKind),
     Sqlite(SqliteFileIntent),
 }
@@ -59,6 +60,10 @@ pub async fn choose_duckdb(window: tauri::WebviewWindow, kind: DuckdbSourceKind)
     choose_for(window, Purpose::Duckdb(kind)).await
 }
 
+pub async fn choose_backup(window: tauri::WebviewWindow) -> Choice {
+    choose_for(window, Purpose::Backup).await
+}
+
 pub async fn choose_ca(window: tauri::WebviewWindow) -> Choice {
     choose_for(window, Purpose::Certificate).await
 }
@@ -92,6 +97,11 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         fn ds_sqlite_file(
             owner: *mut c_void,
             create: bool,
+            ctx: *mut c_void,
+            callback: unsafe extern "C" fn(*mut c_void, *const c_char),
+        ) -> bool;
+        fn ds_backup_file(
+            owner: *mut c_void,
             ctx: *mut c_void,
             callback: unsafe extern "C" fn(*mut c_void, *const c_char),
         ) -> bool;
@@ -133,6 +143,7 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         Purpose::Sqlite(intent) => unsafe {
             ds_sqlite_file(owner, intent == SqliteFileIntent::Create, ctx, finish)
         },
+        Purpose::Backup => unsafe { ds_backup_file(owner, ctx, finish) },
         Purpose::Certificate => unsafe { ds_profile_certificate(owner, ctx, finish) },
         Purpose::Export(name, format) => {
             match (CString::new(name), CString::new(format.extension())) {
@@ -171,6 +182,11 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             FileChooserAction::Save,
             "Choose location",
         ),
+        Purpose::Backup => (
+            "Choose backup archive",
+            FileChooserAction::Save,
+            "Choose location",
+        ),
         Purpose::Certificate => ("Choose CA certificate", FileChooserAction::Open, "Open"),
         Purpose::Export(..) => ("Export table", FileChooserAction::Save, "Save"),
     };
@@ -191,6 +207,9 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     }
     if matches!(purpose, Purpose::Sqlite(SqliteFileIntent::Create)) {
         dialog.set_current_name("database.sqlite3");
+    }
+    if matches!(purpose, Purpose::Backup) {
+        dialog.set_current_name("database.dump");
     }
     if let Purpose::Export(name, format) = purpose {
         dialog.set_do_overwrite_confirmation(true);
@@ -268,6 +287,13 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             } else {
                 OFN_NOTESTFILECREATE
             },
+        ),
+        Purpose::Backup => (
+            "database.dump".into(),
+            "dump",
+            "PostgreSQL archive\0*.dump\0All files\0*.*\0\0".into(),
+            "Choose backup archive",
+            OFN_NOTESTFILECREATE,
         ),
         Purpose::Certificate => (
             String::new(),
