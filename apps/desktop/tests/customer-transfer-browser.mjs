@@ -146,6 +146,14 @@ export async function verifyCustomerTransfer(browser, origin, watch) {
     await btn("Inspect conflicting row").click();await panel.getByText("existing@example.invalid",{exact:true}).waitFor();
     await page.evaluate(()=>{
       const runs=JSON.parse(sessionStorage.getItem("xfer-records"));const r=Object.values(runs)[0];
+      Object.assign(r,{phase:"unknown",unknownAttempts:0,observedRows:0,recovery:null,proof:null,
+        nativeCode:null,sqlstate:null,message:"The desktop stopped while staging the chunk."});
+      sessionStorage.setItem("xfer-records",JSON.stringify(runs));
+    });
+    await returnToReceipt();await panel.getByRole("heading",{name:"Chunk outcome needs verification"}).waitFor();
+    assert.equal(await panel.getByText("The original commit acknowledgement remains unknown.",{exact:true}).count(),0);
+    await page.evaluate(()=>{
+      const runs=JSON.parse(sessionStorage.getItem("xfer-records"));const r=Object.values(runs)[0];
       r.source.revision=1;
       Object.assign(r,{phase:"resumable",approvalId:"old-approval",nativeCode:null,sqlstate:null});
       sessionStorage.setItem("xfer-records",JSON.stringify(runs));

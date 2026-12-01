@@ -4,7 +4,7 @@ import { displayValue, label, number } from "./transfer-review";
 
 export const phaseNames: Record<TransferPhase,string> = {
   mapping:"Check column mapping", ready:"Mappings checked", running:"Transferring customers", stopping:"Stopping after the current chunk",
-  paused:"Paused at a checkpoint", conflict:"Destination key conflict", unknown:"Commit acknowledgement lost",
+  paused:"Paused at a checkpoint", conflict:"Destination key conflict", unknown:"Chunk outcome needs verification",
   writer_active:"Original writer still active", resumable:"Checkpoint verified", retryable:"Reviewed keys are absent",
   transferred:"Transfer finished", verified:"Customers reconciled", different:"Reconciliation needs review", blocked:"Transfer blocked",
 };
@@ -26,13 +26,15 @@ function Differences({rows}: {rows: TransferDifference[]}) {
 export function Results({s, busy, earlierSource, verify, resume, reset}: {s:TransferStatus; busy:boolean; earlierSource:boolean; verify:()=>void; resume:()=>void; reset:()=>void}) {
   const [details,setDetails] = useState(false);
   const proof = s.proof;
-  const uncertainty = s.unknownAttempts > 0 || s.phase === "unknown" || s.phase === "writer_active" || s.observedRows > 0;
+  const uncertainty = s.unknownAttempts > 0 || s.observedRows > 0;
+  const heading = s.phase === "verified" ? number(s.rows) + " customers reconciled" :
+    s.phase === "unknown" && uncertainty ? "Commit acknowledgement lost" : phaseNames[s.phase];
   const finished = s.phase === "verified" || s.phase === "different";
   const verifyLabels: Partial<Record<TransferPhase,string>> = {unknown:"Check uncertain chunk", writer_active:"Check writer again", transferred:"Reconcile transfer", different:"Check again", conflict:"Check checkpoint", paused:"Check checkpoint"};
   const verifyLabel = verifyLabels[s.phase];
   return <>
     <section className={"xf-notice " + (["verified","resumable"].includes(s.phase) ? "good" : ["unknown","conflict","retryable","different","blocked","writer_active"].includes(s.phase) ? "warn" : "")} aria-live="polite">
-      <h2>{s.phase === "verified" ? number(s.rows) + " customers reconciled" : phaseNames[s.phase]}</h2>
+      <h2>{heading}</h2>
       {s.message && <p>{s.message}</p>}
       {(s.nativeCode !== null || s.sqlstate !== null) && <p><code>{[s.nativeCode !== null ? "MySQL " + s.nativeCode : null, s.sqlstate ? "SQLSTATE " + s.sqlstate : null].filter(Boolean).join(" · ")}</code></p>}
       <div className="xf-buttons">
