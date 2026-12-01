@@ -1,6 +1,7 @@
 //! Desktop and CLI use cases. The host supplies a native database session and
 //! a private local journal. The caller never supplies execution IDs from a row.
 
+mod catalog_identifier;
 pub mod comparison;
 pub mod connection;
 #[cfg(feature = "mongo")]
@@ -10,6 +11,7 @@ pub mod editor;
 pub mod history;
 #[cfg(feature = "mongo")]
 pub mod mongo;
+pub mod physical_er;
 pub mod read_activity;
 pub mod table;
 
