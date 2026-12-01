@@ -66,6 +66,14 @@ impl Database {
     }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TableSample {
+    pub relation: String,
+    pub key_columns: Vec<String>,
+    pub keys: Vec<String>,
+    pub total: u64,
+    pub sampled: u64,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Manifest {
     pub digest: String,
     pub tables: u32,
@@ -75,6 +83,10 @@ pub struct Manifest {
     pub rows: u64,
     pub sampled: u64,
     pub unsupported: Vec<String>,
+    #[serde(default)]
+    pub samples: Vec<TableSample>,
+    #[serde(default)]
+    public_objects: bool,
     contained_objects: bool,
     entries: BTreeMap<String, String>,
 }
@@ -188,11 +200,7 @@ async fn admit(c: &Client, archive: &Archive, major: u32) -> Result<Database> {
             "The selected target contains user objects. Choose an empty database.",
         ));
     }
-    if archive
-        .baseline
-        .entries
-        .keys()
-        .any(|k| k.starts_with("Table \"public\".") || k.starts_with("Sequence \"public\"."))
+    if archive.baseline.public_objects
         && !c
             .query_one("SELECT has_schema_privilege('public','CREATE')", &[])
             .await?
@@ -383,7 +391,7 @@ pub async fn verify(s: &mut Session, target: &Database, archive: &Archive) -> Re
             ));
         }
         let actual = capture(c).await?;
-        let differences = archive
+        let mut differences: Vec<Difference> = archive
             .baseline
             .entries
             .keys()
@@ -401,9 +409,17 @@ pub async fn verify(s: &mut Session, target: &Database, archive: &Archive) -> Re
             })
             .take(24)
             .collect();
+        let same_coverage = archive.baseline.unsupported == actual.unsupported;
+        if !same_coverage {
+            differences.push(Difference {
+                object: "Categories outside verified scope".into(),
+                expected: archive.baseline.unsupported.join(", "),
+                observed: actual.unsupported.join(", "),
+            })
+        }
         let kind = if !actual.contained_objects && archive.baseline.contained_objects {
             "empty"
-        } else if actual.digest == archive.baseline.digest {
+        } else if actual.digest == archive.baseline.digest && same_coverage {
             if actual.unsupported.is_empty() && archive.baseline.unsupported.is_empty() {
                 "match"
             } else {

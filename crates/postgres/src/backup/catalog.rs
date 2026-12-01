@@ -48,7 +48,9 @@ pub(super) async fn empty(c: &Client) -> Result<bool> {
        AND NOT EXISTS(SELECT FROM pg_catalog.pg_publication)
        AND NOT EXISTS(SELECT oid FROM pg_catalog.pg_subscription WHERE subdbid=(SELECT oid FROM pg_database WHERE datname=current_database()))
        AND NOT EXISTS(SELECT FROM pg_catalog.pg_event_trigger)
-       AND NOT EXISTS(SELECT FROM pg_catalog.pg_default_acl)", &[]).await?;
+       AND NOT EXISTS(SELECT FROM pg_catalog.pg_default_acl)
+       AND pg_catalog.obj_description(2200::oid,'pg_namespace') IS NOT DISTINCT FROM 'standard public schema'
+       AND NOT EXISTS(SELECT FROM pg_catalog.pg_seclabel WHERE classoid='pg_catalog.pg_namespace'::regclass AND objoid=2200::oid)", &[]).await?;
     Ok(r.get(0))
 }
 struct Builder {
@@ -121,7 +123,7 @@ pub(super) async fn capture(c: &Client) -> Result<Manifest> {
     }
     // Inventory every normal local dependency. A class outside the verified set
     // must not be silently described as covered.
-    let extra=c.query("SELECT DISTINCT classid::regclass::text FROM pg_depend WHERE objid>=16384::oid AND classid NOT IN ('pg_class'::regclass,'pg_namespace'::regclass,'pg_type'::regclass,'pg_attrdef'::regclass,'pg_constraint'::regclass,'pg_trigger'::regclass,'pg_extension'::regclass,'pg_proc'::regclass,'pg_publication'::regclass,'pg_subscription'::regclass) ORDER BY 1 LIMIT 32",&[]).await?;
+    let extra=c.query("SELECT DISTINCT classid::regclass::text FROM pg_depend WHERE objid>=16384::oid AND classid NOT IN ('pg_class'::regclass,'pg_namespace'::regclass,'pg_type'::regclass,'pg_attrdef'::regclass,'pg_constraint'::regclass,'pg_trigger'::regclass,'pg_extension'::regclass,'pg_proc'::regclass,'pg_publication'::regclass,'pg_subscription'::regclass,'pg_publication_rel'::regclass,'pg_publication_namespace'::regclass,'pg_default_acl'::regclass) ORDER BY 1 LIMIT 32",&[]).await?;
     for r in extra {
         b.uncovered(&format!(
             "Additional catalog objects in {}",
@@ -167,7 +169,13 @@ pub(super) async fn capture(c: &Client) -> Result<Manifest> {
         // value even while both sessions share an exported snapshot.
         b.uncovered("Sequence positions are restored from the archive and excluded from snapshot verification");
     }
-    b.m.contained_objects = !empty(c).await?;
+    annotations(c, &mut b).await?;
+    b.m.public_objects=c.query_one("SELECT EXISTS(SELECT FROM pg_depend WHERE refclassid='pg_namespace'::regclass AND refobjid=2200::oid AND objid>=16384::oid AND classid<>'pg_default_acl'::regclass)",&[]).await?.get(0);
+    // Role grants, replication publications and subscriptions are omitted by the
+    // utility. They still make a candidate target nonempty, but they cannot be
+    // used as the expected archive contents in a later observation.
+    b.m.contained_objects =
+        !b.m.unsupported.is_empty() || b.m.entries.keys().any(|k| k != "Schema \"public\"");
     b.m.unsupported.sort();
     let mut hash = Sha256::new();
     for (key, value) in &b.m.entries {
@@ -178,6 +186,48 @@ pub(super) async fn capture(c: &Client) -> Result<Manifest> {
     }
     b.m.digest = format!("{:x}", hash.finalize());
     Ok(b.m)
+}
+async fn annotations(c: &Client, b: &mut Builder) -> Result<()> {
+    let default_comment: Option<String> = c
+        .query_one("SELECT obj_description(2200::oid,'pg_namespace')", &[])
+        .await?
+        .get(0);
+    if default_comment.is_none() {
+        b.entry("Comment on schema public".into(), "SQL NULL".into())?
+    }
+    // Object OIDs can change on restore. PostgreSQL supplies the stable native
+    // object identity; user annotations are compared even when row counts match.
+    let rows=c.query(r#"
+      WITH items(classoid,objoid,objsubid,category,value) AS (
+        SELECT classoid,objoid,objsubid,'Comment',description FROM pg_description
+        UNION ALL
+        SELECT classoid,objoid,objsubid,'Security label ' || provider, label FROM pg_seclabel
+        )
+      SELECT obj.type, obj.identity, i.category,
+             CASE WHEN i.category='Comment' AND octet_length(i.value)<=4096 THEN i.value
+                  ELSE 'SHA-256 ' || encode(sha256(convert_to(i.value,'UTF8')),'hex') END
+        FROM items i CROSS JOIN LATERAL pg_identify_object(i.classoid,i.objoid,i.objsubid) obj
+       WHERE (i.objoid>=16384::oid OR (i.classoid='pg_namespace'::regclass AND i.objoid=2200::oid
+              AND (i.category<>'Comment' OR i.value<>'standard public schema')))
+         AND i.classoid NOT IN ('pg_publication'::regclass,'pg_subscription'::regclass,'pg_default_acl'::regclass)
+       ORDER BY obj.type COLLATE "C",obj.identity COLLATE "C",i.category COLLATE "C" LIMIT 4097"#,&[]).await?;
+    if rows.len() > 4096 {
+        return Err(Error::new(
+            "The archive exceeds the 4,096-annotation verification limit.",
+        ));
+    }
+    for row in rows {
+        b.entry(
+            format!(
+                "{} on {} {}",
+                row.get::<_, String>(2),
+                row.get::<_, String>(0),
+                row.get::<_, String>(1)
+            ),
+            row.get(3),
+        )?;
+    }
+    Ok(())
 }
 async fn capture_table(c: &Client, b: &mut Builder, r: Row) -> Result<()> {
     let oid: u32 = r.get(0);
@@ -263,6 +313,7 @@ async fn capture_table(c: &Client, b: &mut Builder, r: Row) -> Result<()> {
             .join(",")
     };
     let rows=c.query(&format!("SELECT CASE WHEN octet_length(v)<=8192 THEN v END FROM (SELECT to_json(ARRAY[{expr}]::text[])::text AS v FROM ONLY {q} ORDER BY {order} LIMIT {SAMPLE}) baseline"),&[]).await?;
+    let mut sampled_keys = Vec::with_capacity(rows.len());
     for (ordinal, row) in rows.iter().enumerate() {
         let text = row
             .get::<_, Option<String>>(0)
@@ -292,6 +343,14 @@ async fn capture_table(c: &Client, b: &mut Builder, r: Row) -> Result<()> {
             )?;
         }
         b.m.sampled += 1;
+        sampled_keys.push(key);
     }
+    b.m.samples.push(TableSample {
+        relation: q,
+        key_columns: pknames,
+        total: count as u64,
+        sampled: sampled_keys.len() as u64,
+        keys: sampled_keys,
+    });
     Ok(())
 }

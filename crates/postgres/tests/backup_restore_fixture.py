@@ -27,6 +27,8 @@ def main():
                 "empty_target",
                 "lost_target",
                 "native_comparison",
+                "excluded_source",
+                "excluded_target",
             ]:
                 sql(db, f"CREATE DATABASE {name} TEMPLATE template0")
                 sql(
@@ -47,6 +49,12 @@ def main():
                 GRANT USAGE ON SCHEMA "Order;Desk" TO ds_backup;
                 GRANT SELECT ON ALL TABLES IN SCHEMA "Order;Desk" TO ds_backup;
                 GRANT SELECT ON ALL SEQUENCES IN SCHEMA "Order;Desk" TO ds_backup;""",
+                "source_origin",
+            )
+            sql(db, "CREATE PUBLICATION excluded_publication", "excluded_source")
+            sql(
+                db,
+                """COMMENT ON COLUMN "Order;Desk".customers.notes IS 'Review this field';""",
                 "source_origin",
             )
             port = tls.published_port(db, 5432)

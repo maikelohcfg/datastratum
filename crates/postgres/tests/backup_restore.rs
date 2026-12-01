@@ -84,6 +84,10 @@ async fn archive_restore_and_missing_acknowledgement() {
         ),
         (2, 1, 2)
     );
+    let sample = &archive.baseline.samples[0];
+    assert_eq!((sample.total, sample.sampled), (2, 2));
+    assert_eq!(sample.key_columns, ["id"]);
+    assert_eq!(sample.keys, [r#"["1"]"#, r#"["2"]"#]);
     assert!(!archive.baseline.unsupported.is_empty());
     assert!(
         dump(&mut s, &source, &access, &tools, &archive.path, &stop)
@@ -135,6 +139,26 @@ async fn archive_restore_and_missing_acknowledgement() {
         verify(&mut r, &target, &archive).await.unwrap().kind,
         "partial"
     );
+    r.operation()
+        .unwrap()
+        .run(
+            r#"COMMENT ON COLUMN "Order;Desk".customers.notes IS 'New note'"#,
+            &[],
+            datastratum_postgres::PageLimits::default(),
+            |_| std::future::ready(Ok(())),
+        )
+        .await
+        .unwrap();
+    let changed = verify(&mut r, &target, &archive).await.unwrap();
+    assert_eq!(changed.kind, "different");
+    assert!(
+        changed
+            .differences
+            .iter()
+            .any(|d| d.object.starts_with("Comment on")
+                && d.expected == "Review this field"
+                && d.observed == "New note")
+    );
     assert!(prepare(&mut r, &archive, &tools).await.is_err());
     let (proxy, arm) = relay(port).await;
     let mut s = connect("lost_target", "ds_restore", proxy, &pw, &ca).await;
@@ -173,5 +197,39 @@ async fn archive_restore_and_missing_acknowledgement() {
             .unwrap_err()
             .message
             .contains("fingerprint")
+    );
+    let a = Access {
+        database: "excluded_source",
+        ..access
+    };
+    let mut s = connect(a.database, a.user, port, &pw, &ca).await;
+    let origin = probe(&mut s).await.unwrap();
+    let filtered = dump(
+        &mut s,
+        &origin,
+        &a,
+        &tools,
+        &root.join("excluded.dump"),
+        &stop,
+    )
+    .await
+    .unwrap();
+    let mut dest = connect("excluded_target", "ds_restore", port, &pw, &ca).await;
+    let bound = prepare(&mut dest, &filtered, &tools).await.unwrap();
+    restore(
+        &mut dest,
+        &bound,
+        &tools,
+        &filtered,
+        "ds_excluded",
+        &stop,
+        &|| true,
+    )
+    .await
+    .unwrap();
+    let mut fresh = connect("excluded_target", "ds_restore", port, &pw, &ca).await;
+    assert_eq!(
+        verify(&mut fresh, &bound, &filtered).await.unwrap().kind,
+        "match"
     );
 }
