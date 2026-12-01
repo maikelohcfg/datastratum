@@ -137,6 +137,15 @@ export async function verifyMigrationPlan(browser, origin, watch) {
     await tab("Schema comparison").click(); await change("same"); await review(); await note("No changes to plan");
     await page.evaluate(() => window.migrationTest.release()); await note("No changes to plan");
     assert.equal(await button("View full SQL", plan).count(), 0);
+    await button("Back to comparison", plan).click(); await button("Change captures…", compare).click();
+    await button("Next", chooser).click(); await chooser.getByLabel("Reference capture").selectOption("newer");
+    await button("Previous", chooser).click(); await chooser.getByLabel("Target capture").selectOption("stage");
+    await button("Compare captures", chooser).click();
+    await page.evaluate(() => { window.migrationTest.stale = true; }); await review();
+    await plan.getByText(/The latest target is the selected reference capture/).waitFor();
+    assert.equal(await button("Review newer comparison", plan).count(), 0);
+    await button("Back to comparison", plan).click(); await button("Review migration plan", compare).waitFor();
+    assert.equal(await page.evaluate(() => window.comparisonTest.calls.some(c => c.cmd === "snapshot_compare_page" && c.args.referenceId === c.args.targetId)), false);
     assert.equal(await page.evaluate(() => window.comparisonTest.calls.some(c => c.cmd.includes("connect") || c.cmd.includes("editor") || c.cmd === "snapshot_start")), false);
     console.log("PostgreSQL migration plan passed · verified pair, dependencies across pages, risk, omitted native evidence, seven widths, full UTF-8 SQL, stale draft invalidation, newer comparison, matching, limited and omission-only states.");
   } finally { await page.close(); }

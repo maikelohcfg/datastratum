@@ -26,10 +26,12 @@ function CapturePair({ reference, target }: { reference: SnapshotReceipt; target
 function PlanState({ page, target, newer, back }: { page: MigrationPlanPage; target: SnapshotReceipt; newer: (r: SnapshotReceipt) => void; back: () => void }) {
   if (page.state === "stale" && page.newerTarget) {
     const receipt = page.newerTarget;
+    const latestIsReference = receipt.id === page.referenceId;
     return <section role="status" className="mp-state snap-notice snap-warn"><h2>A newer target capture differs</h2>
-      <p>{target.connectionName} has a later capture for this connection revision, database, schema and role. Review the new comparison before generating SQL.</p>
+      <p>{target.connectionName} has a later capture for this connection revision, database, schema and role. {latestIsReference ? "The latest target is the selected reference capture. Return to the comparison to choose another pair." : "Review the new comparison before generating SQL."}</p>
       <div className="mp-stale">{[target, receipt].map((r,i) => <p key={r.id}>{i ? "Newer target" : "Plan target"} #{numberLabel(r.sequence)} · {captureTime(r)}<br/><code>{r.fingerprint}</code></p>)}</div>
-      <button className="snap-button" onClick={() => newer(receipt)}>Review newer comparison</button></section>;
+      {latestIsReference ? <button className="snap-button" onClick={back}>Back to comparison</button> :
+        <button className="snap-button" onClick={() => newer(receipt)}>Review newer comparison</button>}</section>;
   }
   if (page.state === "limited") return <section role="status" className="mp-state snap-notice snap-warn"><h2>Planning needs fuller visibility</h2>
     <p>These captures do not establish the full schema. {page.uncertainCount} {page.uncertainCount === 1 ? "observation is" : "observations are"} uncertain.</p>
