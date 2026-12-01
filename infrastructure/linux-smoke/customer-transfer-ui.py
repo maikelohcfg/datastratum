@@ -55,26 +55,49 @@ class TransferSurface(snapshot.SnapshotSurface):
             self.label("Session connected")
         self.action("Close connection setup")
 
-    def wait_button(self, name):
+    def wait_transfer_state(self, expected, predicate):
         deadline = time.monotonic() + 240
+        previous = ()
         while time.monotonic() < deadline:
-            if any(
-                n.get_name() == name
-                and n.get_role_name() == "push button"
-                and n.get_state_set().contains(ui.Atspi.StateType.ENABLED)
-                for n in ui.accessible_nodes(self.application)
-            ):
-                break
+            if self.process.poll() is not None:
+                raise RuntimeError("The desktop exited while waiting for " + expected)
+            headings = []
+            for node in ui.accessible_nodes(self.application):
+                try:
+                    role = node.get_role_name()
+                    name = node.get_name()
+                    if role == "heading":
+                        name = name or ui.text_runs(node)
+                        headings.append(name)
+                    if predicate(node, role, name):
+                        return
+                except ui.GLib.Error:
+                    # WebKit retires progress nodes when a receipt changes.
+                    continue
+            current = tuple(headings)
+            if current and current != previous:
+                print("Transfer screen: " + " · ".join(current), flush=True)
+                previous = current
             time.sleep(0.3)
-        else:
-            headings = [
-                n.get_name()
-                for n in ui.accessible_nodes(self.application)
-                if n.get_role_name() == "heading"
-            ]
-            raise RuntimeError(
-                "Transfer did not finish. Desktop headings: " + str(headings)
-            )
+        raise RuntimeError(f"Waiting for {expected}. Last headings: {previous}")
+
+    def wait_button(self, name):
+        self.wait_transfer_state(
+            name,
+            lambda node, role, title: role == "push button"
+            and title == name
+            and node.get_state_set().contains(ui.Atspi.StateType.ENABLED),
+        )
+
+    def wait_reconciled(self, count):
+        def matches(_node, role, title):
+            quantity, suffix, rest = title.partition(" customers reconciled")
+            if role != "heading" or not suffix or rest:
+                return False
+            digits = "".join(c for c in quantity if c.isdecimal())
+            return digits == str(count)
+
+        self.wait_transfer_state(f"{count} customers reconciled", matches)
 
     def exercise(self, scenario):
         self.launch()
@@ -137,7 +160,7 @@ class TransferSurface(snapshot.SnapshotSurface):
             self.press("Insert reviewed chunk")
         self.wait_button("Reconcile transfer")
         self.press("Reconcile transfer")
-        self.label("100,000 customers reconciled")
+        self.wait_reconciled(100_000)
         self.capture_window("/shared/transfer.png")
         print(
             "The installed application approved, transferred and reconciled 100,000 customers.",
