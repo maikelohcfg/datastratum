@@ -3,6 +3,7 @@
 mod catalog;
 mod editor;
 mod table;
+pub mod transfer;
 pub use catalog::{
     CatalogColumn, CatalogError, CatalogFailure, CatalogObject, ColumnPage, ObjectPage,
 };
@@ -225,6 +226,7 @@ async fn observe(conn: &mut Conn) -> Result<Report, Error> {
 
 pub struct MysqlConnection {
     socket_id: uuid::Uuid,
+    transfer: transfer::State,
     conn: Conn,
     report: Report,
     usable: bool,
@@ -332,6 +334,7 @@ impl MysqlConnection {
         match checked {
             Ok(report) => Ok(Self {
                 socket_id: uuid::Uuid::new_v4(),
+                transfer: transfer::State::Idle,
                 conn,
                 report,
                 usable: true,
