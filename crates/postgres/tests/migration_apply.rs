@@ -359,3 +359,66 @@ async fn verifies_observed_changes_with_a_received_or_lost_native_commit_reply()
         .await;
     }
 }
+
+#[tokio::test]
+#[ignore = "requires the project-owned PostgreSQL development fixture"]
+async fn keeps_the_reviewed_namespace_locked_through_execution() {
+    with_schema(|schema| async move {
+        let (target, steps) = seed(&schema).await;
+        let mut writer = writer().await;
+        let identity = migration::preflight(&mut writer, &target, &steps)
+            .await
+            .unwrap();
+        let pid = identity.pid;
+        let (arrived, at_first_step) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let mut pause = Some((arrived, released));
+        let worker = tokio::spawn(async move {
+            let (_sender, rx) = watch::channel(false);
+            migration::apply(&mut writer, &target, &steps, &identity, rx, |phase| {
+                let pause = if phase == migration::Phase::Step(1) {
+                    pause.take()
+                } else {
+                    None
+                };
+                async move {
+                    if let Some((arrived, released)) = pause {
+                        let _ = arrived.send(());
+                        return released.await.is_ok();
+                    }
+                    true
+                }
+            })
+            .await
+        });
+        at_first_step.await.unwrap();
+        let mut admin = session().await;
+        let holds_namespace = rows(
+            &mut admin,
+            &format!(
+                "SELECT EXISTS(SELECT FROM pg_locks
+            WHERE pid={pid} AND granted AND locktype='object' AND mode='AccessShareLock'
+              AND classid='pg_namespace'::regclass AND objid='{schema}'::regnamespace)"
+            ),
+        )
+        .await;
+        rows(&mut admin, "BEGIN").await;
+        rows(&mut admin, "SET LOCAL lock_timeout='250ms'").await;
+        let rename = admin
+            .operation()
+            .unwrap()
+            .run(
+                &format!("ALTER SCHEMA {schema} RENAME TO {schema}_test"),
+                &[],
+                datastratum_postgres::PageLimits::default(),
+                |_| ready(Ok(())),
+            )
+            .await;
+        rows(&mut admin, "ROLLBACK").await;
+        release.send(()).unwrap();
+        assert!(matches!(worker.await.unwrap(), Outcome::Committed));
+        assert_eq!(holds_namespace, [vec![Value::Bool(true)]]);
+        assert!(matches!(rename, Err(datastratum_postgres::Error::Database { sqlstate, .. }) if sqlstate == "55P03"));
+    })
+    .await;
+}

@@ -174,7 +174,7 @@ async fn inspect(
     client: &Client,
     target: &Target,
     steps: &[MigrationStep],
-    writing: bool,
+    approved_schema_oid: Option<u32>,
 ) -> Result<Writer> {
     if steps.is_empty() || steps.len() > snapshot::ENTRY_LIMIT {
         return Err(MigrationError::new(
@@ -203,8 +203,8 @@ async fn inspect(
         .batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
     client.batch_execute(snapshot::SETTINGS).await?;
-    if writing {
-        checks::lock(client, target, steps).await?;
+    if let Some(oid) = approved_schema_oid {
+        checks::lock(client, target, oid, steps).await?;
     }
     let live = snapshot::locked_content(client, &target.schema, scope).await?;
     if !matches(target, &live, None)
@@ -236,7 +236,7 @@ pub async fn preflight(
     let client = dedicated.client()?;
     let writer = timeout(
         Duration::from_secs(40),
-        inspect(client, target, steps, false),
+        inspect(client, target, steps, None),
     )
     .await
     .map_err(|_| MigrationError::timeout())??;
@@ -287,7 +287,7 @@ where
         if stopped(&cancelled) {
             return Err(MigrationError::cancelled());
         }
-        if &inspect(client, target, steps, true).await? != writer {
+        if &inspect(client, target, steps, Some(writer.schema_oid)).await? != writer {
             return Err(MigrationError::stale());
         }
         for step in steps {

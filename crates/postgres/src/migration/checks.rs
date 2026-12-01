@@ -5,7 +5,12 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use tokio_postgres::Client;
 
-pub(super) async fn lock(client: &Client, target: &Target, steps: &[MigrationStep]) -> Result<()> {
+pub(super) async fn lock(
+    client: &Client,
+    target: &Target,
+    schema_oid: u32,
+    steps: &[MigrationStep],
+) -> Result<()> {
     let mut tables = BTreeMap::new();
     for s in steps {
         let exclusive = s.kind != Kind::CreateIndex;
@@ -16,8 +21,8 @@ pub(super) async fn lock(client: &Client, target: &Target, steps: &[MigrationSte
     }
     // Lock every affected table before the first catalog read in this transaction.
     // Use the maximum reviewed lock on each table and a consistent order across runs.
-    for (name, exclusive) in tables {
-        let mode = if exclusive {
+    for (name, exclusive) in &tables {
+        let mode = if *exclusive {
             "ACCESS EXCLUSIVE"
         } else {
             "SHARE"
@@ -29,6 +34,37 @@ pub(super) async fn lock(client: &Client, target: &Target, steps: &[MigrationSte
                 quote(name)
             ))
             .await?;
+    }
+    // Acquire PostgreSQL's namespace object lock after the relation locks, so
+    // the repeatable-read snapshot sees changes committed while waiting for them.
+    // Schema-qualified DDL resolves its names again for each statement. Check
+    // that the locked names still refer to the actual reviewed tables.
+    let (names, modes): (Vec<_>, Vec<_>) = tables
+        .into_iter()
+        .map(|(name, exclusive)| {
+            (
+                name,
+                if exclusive {
+                    "AccessExclusiveLock"
+                } else {
+                    "ShareLock"
+                },
+            )
+        })
+        .unzip();
+    let locked = client.query_one(
+        "SELECT ns.objid=$2 AND NOT EXISTS (
+             SELECT FROM unnest($3::text[], $4::text[]) AS required(name,mode)
+             WHERE NOT EXISTS (
+                 SELECT FROM pg_class c JOIN pg_locks l ON l.relation=c.oid
+                 WHERE c.relnamespace=ns.objid AND c.relname::text=required.name COLLATE \"C\"
+                   AND l.locktype='relation' AND l.pid=pg_backend_pid() AND l.granted AND l.mode=required.mode
+             )
+         ) FROM pg_get_object_address('schema', ARRAY[$1::text], ARRAY[]::text[]) ns",
+        &[&target.schema, &schema_oid, &names, &modes],
+    ).await?.try_get::<_, bool>(0)?;
+    if !locked {
+        return Err(MigrationError::stale());
     }
     Ok(())
 }

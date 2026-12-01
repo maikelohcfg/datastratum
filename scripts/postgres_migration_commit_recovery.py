@@ -90,7 +90,7 @@ def walk(root, db, command, env, password=None):
         elif stage == "waiting":
             wait_for(
                 db,
-                "SELECT count(*) FROM pg_stat_activity WHERE usename='ds_migrator' AND datname='orders_staging' AND wait_event='SyncRep' AND upper(trim(query))='COMMIT'",
+                "SELECT count(*) FROM pg_stat_activity WHERE usename='ds_migrator' AND datname='orders_staging' AND wait_event='SyncRep' AND upper(rtrim(query,'; '))='COMMIT'",
                 "1",
             )
         elif stage == "release":

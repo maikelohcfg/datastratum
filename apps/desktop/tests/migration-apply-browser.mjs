@@ -76,8 +76,8 @@ function applyFixture() {
       s.verification = state.fresh;
       s.message = s.verification === "expected" ? "The fresh session observed all three changes." : "Fresh session observation.";
       if (["expected","different","baseline"].includes(s.verification)) {
-        s.freshTarget = captures.find(r => r.id === "newer");
-        s.freshTarget.role = target.role;
+        s.freshTarget = { ...captures.find(r => r.id === "newer"), role: target.role, server: target.server };
+        if (state.renamedProfile) Object.assign(s.freshTarget, {connectionName:"Renamed Staging", connectionRevision:target.connectionRevision+1});
         s.unexpectedCount = state.fresh==="different"?1:0;
       }
     }
@@ -170,6 +170,7 @@ export async function verifyMigrationApply(browser, origin, watch) {
     await page.getByRole("tab",{name:"Migration plan",exact:true}).click();
     await page.evaluate(()=>{window.migrationTest.stale=true;}); await notice(); await heading("A newer target capture differs");
     await button("Return to apply",plan).click(); await heading("Commit outcome unknown");
+    await page.evaluate(()=>{window.applyTest.renamedProfile=true;});
     for (const [value,action,label] of [["writer_active","Verify on fresh connection","Original writer still active"],["unavailable","Check writer again","Verification unavailable"],["different","Retry verification","Fresh schema differs from the expected result"]]) {
       await page.evaluate(v=>{window.applyTest.fresh=v;},value); await button(action,apply).click(); await heading(label);
     }

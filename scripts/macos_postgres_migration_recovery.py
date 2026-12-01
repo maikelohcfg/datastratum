@@ -27,6 +27,11 @@ def run(package, fixture, screenshot):
             ("orders_dev", "ds_shell_reader"),
             ("orders_staging", "ds_migrator"),
         }
+        [(phase, sequence)] = db.execute(
+            "SELECT json_extract(m.status,'$.phase'),c.sequence FROM migration_runs m "
+            "JOIN captures c ON c.id=m.target_id WHERE json_extract(m.status,'$.verification')='expected'"
+        ).fetchall()
+        assert phase in ("committed", "unknown")
     with (
         tempfile.TemporaryDirectory(prefix="ds-pg-snapshot-") as temp,
         package_executable(package.resolve()) as binary,
@@ -53,7 +58,13 @@ def run(package, fixture, screenshot):
             "-o",
             str(driver),
         )
-        steps = [["offline"], *resume(2), ["screenshot"]]
+        result = (
+            "3 changes verified" if phase == "committed" else "Planned changes observed"
+        )
+        steps = [["offline"], *resume(sequence, result)]
+        if phase == "unknown":
+            steps.append(["contains", "The original commit outcome remains unknown"])
+        steps.append(["screenshot"])
         env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
         env["DATASTRATUM_STATE_DIR"] = str(state)
         drive_steps(

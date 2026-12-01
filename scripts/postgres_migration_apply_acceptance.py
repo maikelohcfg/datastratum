@@ -67,12 +67,12 @@ def pair(sequence):
     ]
 
 
-def resume(sequence):
+def resume(sequence, result="3 changes verified"):
     return [
         ["press", "Saved schema snapshots"],
         *pair(sequence),
         ["press", "Return to apply"],
-        ["contains", "3 changes verified"],
+        ["contains", result],
         ["press", "Inspect remaining differences"],
         ["contains", "tracking_note"],
     ]

@@ -19,7 +19,9 @@ function check(s: MigrationApplyStatus, reference: SnapshotReceipt, target: Snap
       (["running", "cancelling", "committing", "rolled_back", "committed", "unknown"].includes(s.phase) && !s.runId)) throw Error(mismatch);
   if (s.freshTarget) {
     const r = checkedReceipt(s.freshTarget);
-    if (r.formatVersion !== target.formatVersion || r.connectionId !== target.connectionId || r.connectionRevision !== target.connectionRevision ||
+    const verifiedLaterRevision = s.runId && ["expected", "baseline", "different"].includes(s.verification) && r.connectionRevision > target.connectionRevision;
+    if (r.formatVersion !== target.formatVersion || r.connectionId !== target.connectionId || r.server !== target.server ||
+        (r.connectionRevision !== target.connectionRevision && !verifiedLaterRevision) ||
         r.schema !== target.schema || r.database !== target.database || r.role !== target.role) throw Error(mismatch);
   }
   return s;

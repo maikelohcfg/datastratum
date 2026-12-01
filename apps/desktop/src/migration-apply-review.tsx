@@ -26,7 +26,7 @@ export function ReceiptDetails({ pair, status }: { pair: ApplyPair; status: Migr
     <dt>Plan fingerprint</dt><dd><code>{status.planFingerprint}</code></dd>
     <dt>Transaction SHA-256</dt><dd><code>{status.sqlHash}</code></dd>
     {status.runId && <><dt>Run receipt</dt><dd><code>{status.runId}</code></dd><dt>Transaction outcome</dt><dd>{status.phase.replaceAll("_", " ")}</dd></>}
-    {status.freshTarget && <><dt>Fresh observation</dt><dd>#{numberLabel(status.freshTarget.sequence)} · <code>{status.freshTarget.fingerprint}</code></dd></>}
+    {status.freshTarget && <><dt>Fresh observation</dt><dd>{identifier(status.freshTarget.connectionName)} · Revision {status.freshTarget.connectionRevision} · Capture #{numberLabel(status.freshTarget.sequence)}<br/><code>{status.freshTarget.fingerprint}</code></dd></>}
   </dl></details>;
 }
 
