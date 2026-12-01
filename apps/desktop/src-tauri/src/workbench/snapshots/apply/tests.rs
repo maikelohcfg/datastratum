@@ -477,6 +477,7 @@ async fn synthetic_capture(
         database_oid: 123,
         schema_oid: 125,
         server: "[127.0.0.1]:5432".into(),
+        server_version: "16.16".into(),
         fingerprint: datastratum_postgres::snapshot::fingerprint(&content).unwrap(),
         content,
     };

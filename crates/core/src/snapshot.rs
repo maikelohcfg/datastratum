@@ -71,6 +71,10 @@ pub struct SnapshotReceipt {
     pub schema: String,
     pub role: String,
     pub server: String,
+    /// Observed on the capture session. Older receipts omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub server_version: Option<String>,
     pub captured_at: String,
     pub format_version: u32,
     pub fingerprint: String,

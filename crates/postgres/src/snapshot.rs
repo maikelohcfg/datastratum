@@ -28,6 +28,7 @@ pub struct CapturedSchema {
     pub database: String,
     pub role: String,
     pub server: String,
+    pub server_version: String,
     pub database_oid: u32,
     pub schema_oid: u32,
     pub content: SnapshotContent,
@@ -180,6 +181,7 @@ struct Origin {
     database: String,
     role: String,
     server: String,
+    server_version: String,
     database_oid: u32,
     schema_oid: u32,
     limited: bool,
@@ -237,6 +239,7 @@ impl Scope {
             database_oid: row.try_get(3)?,
             schema_oid: row.try_get(4)?,
             limited: row.try_get(5)?,
+            server_version: row.try_get(6)?,
         };
         let tables = client
             .query(catalog::TABLES, &[&origin.schema_oid])
@@ -380,6 +383,7 @@ pub(crate) async fn locked_content(
         database: scope.origin.database,
         role: scope.origin.role,
         server: scope.origin.server,
+        server_version: scope.origin.server_version,
         database_oid: scope.origin.database_oid,
         schema_oid: scope.origin.schema_oid,
         content,

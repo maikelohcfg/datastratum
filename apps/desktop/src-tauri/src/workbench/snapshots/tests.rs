@@ -46,6 +46,7 @@ fn metadata(count: usize) -> CapturedSchema {
         database: "fixture".into(),
         role: "fixture_reader".into(),
         server: "[127.0.0.1]:5432".into(),
+        server_version: "16.16".into(),
         schema_oid: 42,
         database_oid: 43,
         content,

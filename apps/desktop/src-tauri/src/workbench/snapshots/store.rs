@@ -254,6 +254,7 @@ pub(super) fn publish(
         schema: data.schema.clone(),
         role: capture.role.clone(),
         server: capture.server.clone(),
+        server_version: Some(capture.server_version.clone()),
         captured_at,
         format_version: FORMAT,
         fingerprint: capture.fingerprint.clone(),

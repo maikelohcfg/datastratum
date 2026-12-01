@@ -54,6 +54,7 @@ impl Desktop {
             database: target.database.clone(),
             role: role.into(),
             server: "localhost".into(),
+            server_version: "16.16".into(),
             schema_oid: 100,
             database_oid: 101,
             fingerprint: fingerprint(&content).unwrap(),
@@ -420,9 +421,25 @@ fn offline_physical_diagram_revalidates_its_capture_on_graph_detail_and_column_r
     let fixture = content(vec![t], SnapshotCoverage::CapturedScope);
     let hash = fingerprint(&fixture).unwrap();
     let id = desktop.save(fixture, "reader");
+    let list = json!({"connectionId":null,"schema":null,"offset":0});
+    let receipt = desktop.invoke("snapshot_list", list.clone()).unwrap();
+    assert_eq!(receipt["items"][0]["serverVersion"], "16.16");
+    assert_eq!(receipt["items"][0]["server"], "localhost");
+    // Original format-1 receipts had the endpoint but did not record a version.
+    let older = Connection::open(dir.path().join("snapshots.sqlite")).unwrap();
+    older
+        .execute(
+            "UPDATE captures SET receipt=json_remove(receipt,'$.serverVersion') WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+    drop(older);
     // All reads are available after a restart with no database session.
     drop(desktop);
     let desktop = Desktop::open(dir.path());
+    let receipt = desktop.invoke("snapshot_list", list).unwrap();
+    assert!(receipt["items"][0].get("serverVersion").is_none());
+    assert_eq!(receipt["items"][0]["fingerprint"], hash);
     let page =
         json!({"snapshotId":id,"fingerprint":hash,"focus":"dispatch","filter":"","offset":0});
     let detail = json!({"snapshotId":id,"fingerprint":hash,"focus":"dispatch","source":"dispatch","name":"enforced"});

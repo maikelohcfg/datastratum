@@ -16,7 +16,8 @@ SELECT current_database()::text, current_user::text,
        coalesce('[' || host(inet_server_addr()) || ']:' || inet_server_port()::text,'local socket'),
        d.oid, n.oid,
        EXISTS (SELECT FROM pg_class c WHERE c.relnamespace=n.oid AND c.relkind='r'
-               AND NOT c.relispartition AND NOT has_table_privilege(c.oid,'SELECT'))
+               AND NOT c.relispartition AND NOT has_table_privilege(c.oid,'SELECT')),
+       pg_catalog.current_setting('server_version')
 FROM pg_namespace n JOIN pg_database d ON d.datname=current_database()
 WHERE n.nspname::text COLLATE "C"=$1 AND has_schema_privilege(n.oid,'USAGE')"#;
 

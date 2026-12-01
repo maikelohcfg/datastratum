@@ -80,7 +80,11 @@ definition: string | null, };
 
 export type SnapshotIndex = { name: string, definition: string, };
 
-export type SnapshotReceipt = { id: string, connectionId: string, connectionRevision: number, connectionName: string, database: string, schema: string, role: string, server: string, capturedAt: string, formatVersion: number, fingerprint: string, coverage: SnapshotCoverage, tableCount: number, definitionCount: number, sequence: number, previousSequence: number | null, previousFingerprint: string | null, };
+export type SnapshotReceipt = { id: string, connectionId: string, connectionRevision: number, connectionName: string, database: string, schema: string, role: string, server: string,
+/**
+ * Observed on the capture session. Older receipts omit this field.
+ */
+serverVersion?: string, capturedAt: string, formatVersion: number, fingerprint: string, coverage: SnapshotCoverage, tableCount: number, definitionCount: number, sequence: number, previousSequence: number | null, previousFingerprint: string | null, };
 
 export type SnapshotErrorKind = "denied" | "limit" | "interrupted" | "stale" | "storage" | "invalid";
 
