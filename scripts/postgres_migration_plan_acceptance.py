@@ -128,10 +128,16 @@ def recipe():
             ["checkpoint", kind],
         ]
 
-    def pair(number, role=READER):
+    def pair(number, role=READER, reference_database=DEV, reference_number=1):
         return [
             ["press", "Compare captures…"],
-            ["receipt", "Reference capture", DEV, READER, "Snapshot 01"],
+            [
+                "receipt",
+                "Reference capture",
+                reference_database,
+                READER,
+                f"Snapshot {reference_number:02}",
+            ],
             ["receipt", "Target capture", STAGE, role, f"Snapshot {number:02}"],
             ["press", "Compare captures"],
         ]
@@ -175,6 +181,13 @@ def recipe():
         ["read-script"],
         ["checkpoint", "replanned"],
         ["press", "Close"],
+        ["press", "Schema snapshots"],
+        *pair(2, reference_database=STAGE, reference_number=3),
+        review,
+        ["contains", "A newer target capture differs"],
+        ["contains", "The latest target is the selected reference capture"],
+        ["press", "Back to comparison"],
+        ["contains", "1 difference"],
         ["press", "Schema snapshots"],
         *capture("deferred"),
         *pair(4),
