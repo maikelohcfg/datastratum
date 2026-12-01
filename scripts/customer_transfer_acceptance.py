@@ -46,57 +46,73 @@ def resolve_duplicate(fixture, shared, proc):
     (shared / "conflict-cleared").touch()
 
 
+def desktop_command(package, fixture, temp, shared, *, recovery=False):
+    gtk = ROOT / "infrastructure/linux-smoke"
+    command = [
+        "docker",
+        "run",
+        "--rm",
+        "--init",
+        "-i",
+        "--pull=never",
+        "--platform",
+        "linux/amd64",
+        "--network",
+        fixture.network,
+        "--shm-size=256m",
+    ]
+    mounts = [
+        (package.resolve(), "/input/app.deb"),
+        (temp / "ca.crt", "/input/ca.crt"),
+    ]
+    if recovery:
+        mounts.extend(
+            [
+                (gtk / "customer-transfer-ui.py", "/input/transfer-base-ui.py"),
+                (
+                    gtk / "customer-transfer-recovery-ui.py",
+                    "/input/customer-transfer-ui.py",
+                ),
+            ]
+        )
+    else:
+        mounts.append(
+            (gtk / "customer-transfer-ui.py", "/input/customer-transfer-ui.py")
+        )
+    for name in [
+        "customer-transfer-deb.sh",
+        "profile-ui.py",
+        "postgres-snapshot-ui.py",
+        "mongo-profile-ui.py",
+        "mongo-ui.py",
+    ]:
+        mounts.append((gtk / name, "/input/" + name))
+    for path, target in mounts:
+        command.extend(["--mount", f"type=bind,src={path},dst={target},readonly"])
+    command.extend(
+        [
+            "--mount",
+            f"type=bind,src={shared},dst=/shared",
+            "datastratum-linux-smoke-env:1.96.1-amd64",
+            "timeout",
+            "480",
+            "bash",
+            "/input/customer-transfer-deb.sh",
+        ]
+    )
+    return command
+
+
 def run(package, screenshot, profiles_only, duplicate):
     if not package.is_file() or package.suffix != ".deb":
         raise ValueError("Supply the path to the DataStratum Debian package")
-    gtk = ROOT / "infrastructure/linux-smoke"
     with tempfile.TemporaryDirectory(prefix="ds-customer-transfer-") as directory:
         temp = Path(directory)
         shared = temp / "shared"
         shared.mkdir()
         shared.chmod(0o777)
         with start(temp, linux=True) as fixture:
-            command = [
-                "docker",
-                "run",
-                "--rm",
-                "--init",
-                "-i",
-                "--pull=never",
-                "--platform",
-                "linux/amd64",
-                "--network",
-                fixture.network,
-                "--shm-size=256m",
-            ]
-            mounts = [
-                (package.resolve(), "/input/app.deb"),
-                (temp / "ca.crt", "/input/ca.crt"),
-            ]
-            for name in [
-                "customer-transfer-deb.sh",
-                "customer-transfer-ui.py",
-                "profile-ui.py",
-                "postgres-snapshot-ui.py",
-                "mongo-profile-ui.py",
-                "mongo-ui.py",
-            ]:
-                mounts.append((gtk / name, "/input/" + name))
-            for path, target in mounts:
-                command.extend(
-                    ["--mount", f"type=bind,src={path},dst={target},readonly"]
-                )
-            command.extend(
-                [
-                    "--mount",
-                    f"type=bind,src={shared},dst=/shared",
-                    "datastratum-linux-smoke-env:1.96.1-amd64",
-                    "timeout",
-                    "480",
-                    "bash",
-                    "/input/customer-transfer-deb.sh",
-                ]
-            )
+            command = desktop_command(package, fixture, temp, shared)
             if profiles_only:
                 command.append("--profiles-only")
             if duplicate:
