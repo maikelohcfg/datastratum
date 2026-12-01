@@ -80,6 +80,22 @@ export type MigrationSqlPage = { referenceId: string, targetId: string, planFing
  */
 offset: number, text: string, nextOffset: number | null, };
 
+export type MigrationApplyPhase = "disconnected" | "connected" | "ready" | "denied" | "stale" | "running" | "cancelling" | "committing" | "rolled_back" | "committed" | "unknown" | "failed";
+
+export type MigrationVerification = "unchecked" | "writer_active" | "unavailable" | "expected" | "baseline" | "different";
+
+export type MigrationApplyStatus = { referenceId: string, targetId: string, planFingerprint: string, sqlHash: string, phase: MigrationApplyPhase, verification: MigrationVerification, runId: string | null, approvalId: string | null, endpoint: string | null, lockSummary: string, stepCount: number, completedSteps: number, omissionCount: number, unexpectedCount: number, message: string, sqlstate: string | null,
+/**
+ * Available after live drift detection or a complete fresh observation.
+ */
+freshTarget: SnapshotReceipt | null, };
+
+export type MigrationEvidenceSection = "steps" | "omissions" | "unexpected";
+
+export type MigrationApplyEvidence = { object: ComparisonObject, label: string, expected: string, observed: string | null, matches: boolean | null, };
+
+export type MigrationApplyEvidencePage = { referenceId: string, targetId: string, planFingerprint: string, section: MigrationEvidenceSection, offset: number, items: Array<MigrationApplyEvidence>, nextOffset: number | null, };
+
 export type SqliteCatalogDirection = "first" | "previous" | "next";
 
 export type SqliteObjectKind = "table" | "view" | "virtual";

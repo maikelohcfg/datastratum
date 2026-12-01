@@ -70,6 +70,10 @@ use datastratum_core::{
     MongoSlot,
 };
 use datastratum_core::{
+    MigrationApplyEvidence, MigrationApplyEvidencePage, MigrationApplyPhase, MigrationApplyStatus,
+    MigrationEvidenceSection, MigrationVerification,
+};
+use datastratum_core::{
     MigrationOmission, MigrationPlanPage, MigrationPlanState, MigrationSection, MigrationSqlPage,
     MigrationStep, MigrationStepKind,
 };
@@ -150,6 +154,12 @@ fn main() -> io::Result<()> {
         MigrationOmission::decl(&config),
         MigrationPlanPage::decl(&config),
         MigrationSqlPage::decl(&config),
+        MigrationApplyPhase::decl(&config),
+        MigrationVerification::decl(&config),
+        MigrationApplyStatus::decl(&config),
+        MigrationEvidenceSection::decl(&config),
+        MigrationApplyEvidence::decl(&config),
+        MigrationApplyEvidencePage::decl(&config),
         SqliteCatalogDirection::decl(&config),
         SqliteObjectKind::decl(&config),
         SqliteColumnKind::decl(&config),
