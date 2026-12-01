@@ -348,3 +348,9 @@ Select the current schema in Explorer, or choose **Browse schemas** to find a di
 Open **Saved schema snapshots** in Explorer, select a capture, then choose **Compare captures…**. The selected capture is the reference. Choose a target with the same exact schema name. The captures may come from different databases, connections or roles. The comparison also works offline.
 
 Use **Show** to filter the observations. Select a column, key or index to see its definition on each side. For a table that appears on one side, open its saved columns, keys and indexes. **Uncertain** means the available permissions or definitions leave the answer open. Use **Change captures…** to pick a different pair or **Swap reference and target** to reverse the comparison. [Verification and platform checks](../../docs/verification/postgres-schema-comparison.md)
+
+### Review a PostgreSQL migration plan
+
+From **Schema comparison**, choose **Review migration plan**. The reference supplies the desired definitions. The target card identifies the database for the proposed SQL. Open a step to inspect its statement, prerequisites, expected effect and table lock. **Omitted** explains each difference that needs a separate decision. **View full SQL** shows the ordered transaction.
+
+Revision 1 can propose appending a nullable integer column, creating a plain non-unique B-tree index on one supported integer column, and changing an integer literal default. Incomplete visibility blocks planning. If a newer local capture shows different target metadata, choose **Review newer comparison**, then open its plan. If that newer capture is already your reference, return to the comparison to choose another pair. The review runs locally from saved captures. [Approved design](../../docs/design/postgres-migration-plan-v1/review.md) · [Desktop verification](../../docs/verification/postgres-migration-plan.md)
