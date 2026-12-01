@@ -21,6 +21,8 @@ const draftsDocument = "private-drafts";
 const historyDocument = "query-history";
 const SchemaSnapshotWorkspace = lazy(() => import("./schema-snapshot-workspace"));
 const SchemaComparisonWorkspace = lazy(() => import("./schema-comparison-workspace"));
+const MigrationPlanWorkspace = lazy(() => import("./migration-plan-workspace"));
+const migrationDocument = "pg-migration-plan";
 const comparisonDocument = "pg-schema-comparison";
 const schemaDocument = "pg-schema-overview";
 const snapshotDocument = "pg-schema-snapshots";
@@ -153,6 +155,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const [schemaOpen, setSchemaOpen] = useState(false);
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [comparison, setComparison] = useState<{ reference: SnapshotReceipt; target: SnapshotReceipt } | null>(null);
+  const [planOpen, setPlanOpen] = useState(false);
   const [globalSnapshots, setGlobalSnapshots] = useState(false);
   const [snapshotNavigation, setSnapshotNavigation] = useState(false);
   const [queryTabs, setQueryTabs] = useState<QueryTab[]>([]);
@@ -200,7 +203,8 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const schemaActive = !activeQuery && schemaOpen && activeName === schemaDocument;
   const snapshotsActive = !activeQuery && snapshotsOpen && activeName === snapshotDocument;
   const comparisonActive = !activeQuery && !!comparison && activeName === comparisonDocument;
-  const snapshotPanel = schemaActive || snapshotsActive || comparisonActive;
+  const planActive = !activeQuery && !!comparison && planOpen && activeName === migrationDocument;
+  const snapshotPanel = schemaActive || snapshotsActive || comparisonActive || planActive;
   const compactSnapshot = snapshotPanel && window.matchMedia("(max-width:820px)").matches;
   const sideShown = compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
   const dedicatedPanel = snapshotPanel || !!activeBuilder || !!activeImport || libraryActive;
@@ -227,13 +231,23 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     setSnapshotsOpen(true); setGlobalSnapshots(global); setSnapshotNavigation(false); showObject(snapshotDocument);
   }
   function showComparison(reference: SnapshotReceipt, target: SnapshotReceipt) {
+    setPlanOpen(false);
     setComparison({ reference, target });
     setSnapshotNavigation(false);
     showObject(comparisonDocument);
   }
+  function showPlan() {
+    setPlanOpen(true);
+    showObject(migrationDocument);
+  }
+  function closePlan() {
+    setPlanOpen(false);
+    if (planActive) showObject(comparisonDocument);
+  }
   function closeComparison() {
+    setPlanOpen(false);
     setComparison(null);
-    if (comparisonActive) showObject(snapshotsOpen ? snapshotDocument : null);
+    if (comparisonActive || planActive) showObject(snapshotsOpen ? snapshotDocument : null);
   }
   function closeSnapshotTab(schema: boolean) {
     if (schema) setSchemaOpen(false); else setSnapshotsOpen(false);
@@ -541,6 +555,12 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
               onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closeComparison(); } }}><Icon name="schema" />Schema comparison</button>
             <button className="table-close-tab" aria-label="Close schema comparison" tabIndex={comparisonActive ? 0 : -1} onClick={closeComparison}><Icon name="close" /></button>
           </div>}
+          {comparison && planOpen && <div className="table-doc-tab">
+            <button role="tab" className="editor-tab" id="pg-plan-tab" aria-selected={planActive} tabIndex={planActive ? 0 : -1}
+              aria-controls="pg-plan-panel" onClick={() => showObject(migrationDocument)}
+              onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closePlan(); } }}><Icon name="code" />Migration plan</button>
+            <button className="table-close-tab" aria-label="Close migration plan" tabIndex={planActive ? 0 : -1} onClick={closePlan}><Icon name="close" /></button>
+          </div>}
           {draftsOpen && <div className="table-doc-tab">
             <button role="tab" className="editor-tab" id="private-drafts-tab" aria-selected={draftsActive} tabIndex={draftsActive ? 0 : -1}
               aria-controls="private-drafts-panel" onClick={() => showObject(draftsDocument)}
@@ -625,8 +645,14 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
           </Suspense></div>}
         {comparison && <div className="workspace-dock" id="comparison-panel" role="tabpanel" aria-labelledby="comparison-tab" hidden={!comparisonActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening schema comparison…</p>}>
-            <SchemaComparisonWorkspace key={JSON.stringify([comparison.reference.id, comparison.target.id])} {...comparison} visible={comparisonActive} compare={showComparison} />
+            <SchemaComparisonWorkspace key={JSON.stringify([comparison.reference.id, comparison.target.id])} {...comparison} visible={comparisonActive} compare={showComparison} reviewPlan={showPlan} />
           </Suspense>
+        </div>}
+        {comparison && planOpen && <div className="workspace-dock" id="pg-plan-panel" role="tabpanel" aria-labelledby="pg-plan-tab" hidden={!planActive}>
+          {planActive && <Suspense fallback={<p className="side-note" role="status">Reading migration plan…</p>}>
+            <MigrationPlanWorkspace key={JSON.stringify([comparison.reference.id, comparison.target.id])} {...comparison}
+              compare={showComparison} back={() => showObject(comparisonDocument)} />
+          </Suspense>}
         </div>}
         {draftsOpen && <div className="workspace-dock" id="private-drafts-panel" role="tabpanel" aria-labelledby="private-drafts-tab" hidden={!draftsActive}>
           {draftsActive && (target ? <Suspense fallback={<p className="side-note" role="status">Opening private drafts…</p>}>
@@ -677,7 +703,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         </Suspense>)}</div>
         {showJobDock && <ExportDock store={jobs} canRetry={p => target?.sessionId === p.args.sessionId && objectTabs.some(t => t.table?.tabId === p.args.tabId)}/>}
       </main>
-      <SessionStatus context={context} editor={selectedQuery?.status.snapshot} data={explorerSelection} builder={!!activeBuilder} importing={!!activeImport} snapshot={schemaActive ? "Explorer" : (snapshotsActive || comparisonActive) ? "Saved metadata" : undefined} history={historyActive} drafts={draftsActive} />
+      <SessionStatus context={context} editor={selectedQuery?.status.snapshot} data={explorerSelection} builder={!!activeBuilder} importing={!!activeImport} snapshot={schemaActive ? "Explorer" : (snapshotsActive || comparisonActive || planActive) ? "Saved metadata" : undefined} history={historyActive} drafts={draftsActive} />
       {confirmBuilder && <CloseReview title="Close query builder?" action="Close query builder"
         body="Closing discards this builder draft. SQL tabs you already opened keep their own copy."
         dismiss={() => setConfirmBuilder(null)} apply={() => { const doc = objectTabs.find(t => t.key === confirmBuilder); if (doc) closeBuilder(doc, true); }} />}

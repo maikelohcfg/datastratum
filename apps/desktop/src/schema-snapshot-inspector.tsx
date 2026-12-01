@@ -25,6 +25,7 @@ export function useOffsets() {
     offset: offsets[offsets.length - 1], previous: offsets.length > 1,
     back: () => setOffsets(o => o.length === 1 ? o : o.slice(0, -1)),
     next: (offset: number) => setOffsets(o => [...o, offset]),
+    seekEarlier: (offset: number) => setOffsets(o => [...o.filter(n => n < offset), offset]),
     reset: () => setOffsets([0]),
   };
 }

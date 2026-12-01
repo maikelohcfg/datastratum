@@ -21,13 +21,14 @@ function firstObservation(items: ComparisonObservation[]) {
   return items.find(i => i.classification === "changed" && i.object.kind === "column") ??
     items.find(i => i.classification === "uncertain" && i.object.kind === "key") ?? items[0];
 }
-function ComparisonResults({ reference, target }: { reference: SnapshotReceipt; target: SnapshotReceipt }) {
+function ComparisonResults({ reference, target, reviewed }: { reference: SnapshotReceipt; target: SnapshotReceipt; reviewed: (ok: boolean) => void }) {
   const [filter, setFilter] = useState<ComparisonClass | null>(null);
   const [selection, setSelection] = useState<string | null>(null);
   const cursor = useOffsets();
   const page = useSnapshotPage(JSON.stringify([reference.id, target.id, filter, cursor.offset]),
     () => comparisonApi.page(reference.id, target.id, filter, cursor.offset));
   const p = page.value;
+  useEffect(() => { reviewed(!!p); }, [p, reviewed]);
   const [lastCounts, setLastCounts] = useState<ComparisonCounts | null>(null);
   useEffect(() => { if (p) setLastCounts(p.counts); }, [p]);
   const counts = p?.counts ?? lastCounts;
@@ -74,18 +75,20 @@ function ComparisonResults({ reference, target }: { reference: SnapshotReceipt; 
     <PageNav label="Difference pages" cursor={cursor} next={p?.nextOffset} />
   </>;
 }
-export default function SchemaComparisonWorkspace({ reference, target, compare, visible }: {
-  reference: SnapshotReceipt; target: SnapshotReceipt; compare: Compare; visible: boolean;
+export default function SchemaComparisonWorkspace({ reference, target, compare, visible, reviewPlan }: {
+  reference: SnapshotReceipt; target: SnapshotReceipt; compare: Compare; visible: boolean; reviewPlan: () => void;
 }) {
+  const [reviewed, setReviewed] = useState(false);
   const [choose, setChoose] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => { if (visible) title.current?.focus({ preventScroll: true }); }, [visible]);
   return <div className="snap-workspace"><div className="snap-scroll"><section className="snap-surface cmp-surface" aria-label="PostgreSQL schema comparison">
     <div className="snap-crumb">Local workspace <span>/</span> Saved schema snapshots</div>
     <div className="snap-title"><h1 ref={title} tabIndex={-1}>Schema comparison</h1>
-      <button className="snap-button snap-primary" onClick={() => setChoose(true)}>Change captures…</button></div>
+      <div className="snap-actions"><button className="snap-button" onClick={() => setChoose(true)}>Change captures…</button>
+        <button className="snap-button snap-primary" disabled={!reviewed} onClick={reviewPlan}>Review migration plan</button></div></div>
     <div className="cmp-sides"><ReceiptCard side="Reference" r={reference}/><ReceiptCard side="Target" r={target}/></div>
-    <ComparisonResults reference={reference} target={target} />
+    <ComparisonResults reference={reference} target={target} reviewed={setReviewed} />
     {choose && visible && <ComparisonChooser initialReference={reference} initialTarget={target} dismiss={() => setChoose(false)}
       compare={(a, b) => { setChoose(false); compare(a, b); }} />}
   </section></div><footer className="snap-footer"><span>PostgreSQL · Saved metadata</span><span>Read-only</span></footer></div>;

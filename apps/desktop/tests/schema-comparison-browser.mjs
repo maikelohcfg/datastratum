@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-function savedComparison() {
+export function savedComparison() {
   window.isTauri = true;
   const state = window.comparisonTest = { calls: [], delay: null, fail: false };
   const source = (id, values) => ({
@@ -12,6 +12,7 @@ function savedComparison() {
   const reference = source("dev", { connectionId: "dev", connectionName: "Development", database: "orders_dev", connectionRevision: 5, fingerprint: "a".repeat(64) });
   const receipts = [reference, source("stage"), source("same", { fingerprint: reference.fingerprint, sequence: 1 }),
     source("restricted", { coverage: "limited", role: "limited" }), source("billing", { schema: "Billing" }), source("future", { formatVersion: 2 }), source("generated", { sequence: 7 })];
+  state.receipts = receipts;
   const object = (table, kind, name) => ({ table, kind, name });
   const qty = object("Order Lines", "column", "quantity"), ix = object("Order Lines", "index", "Line price lookup");
   const one = object("package_tags", "table", "package_tags"), fk = object("shipments", "key", "Order Lines FK");

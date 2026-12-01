@@ -7,7 +7,7 @@ export const classLabels = { changed: "Changed", reference_only: "Reference only
 export const kindLabels = { table: "Table", column: "Column", key: "Key", index: "Index" } satisfies Record<ComparisonObject["kind"], string>;
 const invalid = "The response did not match the selected comparison.";
 export function objectId(o: ComparisonObject) { return JSON.stringify([o.table, o.kind, o.name]); }
-function validObject(o: ComparisonObject) {
+export function validObject(o: ComparisonObject) {
   return o && Object.hasOwn(kindLabels, o.kind) && typeof o.table === "string" && !!o.table && typeof o.name === "string" && !!o.name
     && (o.kind !== "table" || o.table === o.name);
 }

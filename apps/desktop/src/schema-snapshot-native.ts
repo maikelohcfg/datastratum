@@ -17,7 +17,7 @@ export function sameTarget(receipt: SnapshotReceipt, target: Target | null) {
   return !!target && receipt.connectionId === target.connectionId && receipt.connectionRevision === target.connectionRevision
     && receipt.schema === target.schema && receipt.database === target.database;
 }
-function checkedReceipt(r: SnapshotReceipt) {
+export function checkedReceipt(r: SnapshotReceipt) {
   if (!r || !r.id || !r.connectionId || !r.schema || !r.database || !r.role || !Number.isSafeInteger(r.sequence)
     || r.sequence < 1 || !Number.isInteger(r.connectionRevision) || !Number.isFinite(Date.parse(r.capturedAt))
     || !Number.isSafeInteger(r.formatVersion) || r.formatVersion < 1 || !["captured_scope", "limited"].includes(r.coverage) || !/^[0-9a-f]{64}$/.test(r.fingerprint)) throw Error(problem);

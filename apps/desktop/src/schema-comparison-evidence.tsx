@@ -11,7 +11,7 @@ export function objectLabel(o: ComparisonObject) {
 function generated(expression: string | null) {
   return expression !== null && /^GENERATED (ALWAYS|BY DEFAULT) AS /.test(expression);
 }
-function Side({ data, receipt, uncertain, referenceId, targetId, showPosition }: { data: ComparisonEvidence | null; receipt: SnapshotReceipt; uncertain: boolean; referenceId: string; targetId: string; showPosition: boolean }) {
+export function ComparisonSide({ data, receipt, uncertain, referenceId, targetId, showPosition }: { data: ComparisonEvidence | null; receipt: SnapshotReceipt; uncertain: boolean; referenceId: string; targetId: string; showPosition: boolean }) {
   if (!data) return <p>{uncertain ? "Visibility unavailable" : "Absent from captured scope"}</p>;
   if (data.kind === "table") {
     const t = data.table;
@@ -59,7 +59,7 @@ export function DifferenceEvidence({ reference, target, item }: {
       <div className="cmp-evidence">{[reference, target].map((r, i) => <section key={r.id} aria-label={(i ? "Target" : "Reference") + " evidence"}>
         <h4>{i ? "Target" : "Reference"} · {r.connectionName}</h4>
         {decisive ? <pre className="cmp-scalar">{decisive.values[i] ?? "None"}</pre> :
-          <Side receipt={r} showPosition={!columns} referenceId={reference.id} targetId={target.id} data={i ? d.target : d.reference} uncertain={item.classification === "uncertain"} />}
+          <ComparisonSide receipt={r} showPosition={!columns} referenceId={reference.id} targetId={target.id} data={i ? d.target : d.reference} uncertain={item.classification === "uncertain"} />}
       </section>)}</div>
       {properties && <><h4>Column properties</h4><div className="snap-grid">
         <table className="cmp-properties"><thead><tr><th scope="col">Property</th><th scope="col">Reference</th><th scope="col">Target</th></tr></thead>
