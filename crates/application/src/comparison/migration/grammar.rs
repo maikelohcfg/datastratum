@@ -1,4 +1,22 @@
 //! Recognize the small subset of PostgreSQL catalog forms the planner can regenerate.
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+
+/// These are the character categories escaped by the desktop catalog labels.
+/// Their original bytes remain in the evidence even when exact SQL is omitted.
+pub(super) fn reviewable_identifier(name: &str) -> bool {
+    name.chars().all(|c| {
+        c == ' '
+            || !matches!(
+                c.general_category(),
+                GeneralCategory::Control
+                    | GeneralCategory::Format
+                    | GeneralCategory::LineSeparator
+                    | GeneralCategory::ParagraphSeparator
+                    | GeneralCategory::SpaceSeparator
+            )
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Int {
     Small,

@@ -180,3 +180,88 @@ fn omission_reasons_preserve_position_dependency_default_and_schema_name_evidenc
         );
     }
 }
+
+#[test]
+fn each_emitted_identifier_must_be_visible_in_exact_sql() {
+    let visible = [
+        "Départ",
+        "Order \"Lines\"",
+        "Menge 数",
+        "Emplacement",
+        "Créneau",
+        "Rang",
+        "Après",
+    ];
+    // Each case replaces exactly one identifier. Every column and index still has
+    // typed evidence and both index definitions use native PostgreSQL quoting.
+    let plan_for = |names: [&str; 7]| {
+        let [
+            schema,
+            table_name,
+            default_col,
+            added_col,
+            index_added,
+            index_existing,
+            following,
+        ] = names;
+        let sql_index = |name: &str, col: &str| SnapshotIndex {
+            name: name.into(),
+            definition: format!(
+                "CREATE INDEX {} ON {}.{} USING btree ({})",
+                quoted(name),
+                quoted(schema),
+                quoted(table_name),
+                quoted(col)
+            ),
+        };
+        let mut source = table(
+            table_name,
+            vec![
+                column(default_col, "integer", Some("1")),
+                column(added_col, "smallint", None),
+                column(following, "smallint", None),
+            ],
+        );
+        source.indexes = vec![
+            sql_index(index_added, added_col),
+            sql_index(index_existing, default_col),
+        ];
+        let target = table(table_name, vec![column(default_col, "integer", Some("2"))]);
+        let saved = |t| {
+            let mut capture = content(vec![t]);
+            capture.schema = schema.into();
+            capture
+        };
+        let pair = Comparison::new("l".into(), "r".into(), saved(source), saved(target)).unwrap();
+        let plan = pair.migration_plan().unwrap();
+        for omitted in &plan.omissions {
+            assert!(
+                pair.detail(&omitted.observation.object)
+                    .unwrap()
+                    .reference
+                    .is_some()
+            );
+        }
+        plan
+    };
+    let normal = plan_for(visible);
+    assert_eq!(normal.steps.len(), 5);
+    assert!(normal.sql.contains(r#""Départ"."Order ""Lines""""#));
+    for (position, unsafe_name, remaining) in [
+        (0, "schema\u{202e}", 0), // bidi override
+        (1, "table\n", 0),
+        (2, "field\u{00a0}", 3), // also rejects an index on an existing hidden name
+        (3, "column\u{200b}", 2), // the next append and dependent index lose their producer
+        (4, "index\u{2028}", 4),
+        (5, "index\u{2029}", 4),
+        (6, "trailing\u{e0001}", 4), // non-BMP format character
+    ] {
+        let mut names = visible;
+        names[position] = unsafe_name;
+        let plan = plan_for(names);
+        assert_eq!(plan.steps.len(), remaining, "identifier {position}");
+        assert_eq!(plan.steps.len() + plan.omissions.len(), 5);
+        assert!(!plan.sql.contains(unsafe_name));
+        assert!(plan.omissions.iter().any(|item| item.reason == HIDDEN_NAME));
+    }
+}

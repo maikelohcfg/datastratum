@@ -7,7 +7,7 @@ use datastratum_core::{
     MigrationOmission, MigrationStep, MigrationStepKind as Step, SnapshotColumn, SnapshotCoverage,
     SnapshotTable,
 };
-use grammar::{Int, index_column, quoted};
+use grammar::{Int, index_column, quoted, reviewable_identifier};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct MigrationPlan {
@@ -16,6 +16,7 @@ pub struct MigrationPlan {
     pub sql: String,
 }
 
+const HIDDEN_NAME: &str = "An identifier contains a control, formatting or separator character that prevents reliable review of its exact SQL spelling.";
 const EXCLUSIVE: &str =
     "ACCESS EXCLUSIVE · Concurrent reads and writes wait until the transaction ends.";
 const COMMON_CHECK: &str = "Confirm the live target identity, object kind, inheritance, dependencies and write privileges before execution.";
@@ -112,7 +113,7 @@ impl<'a> TablePair<'a> {
             let Some(ty) = Int::from_native(&c.native_type) else {
                 break;
             };
-            if !c.nullable || c.default_expression.is_some() {
+            if !c.nullable || c.default_expression.is_some() || !reviewable_identifier(&c.name) {
                 break;
             }
             let name = quoted(&c.name);
@@ -196,6 +197,9 @@ impl<'a> TablePair<'a> {
         let col = index_column(self.schema, &self.target.name, &obj.name, raw).ok_or(
             "The index is outside the supported plain, single-column, non-unique B-tree forms.",
         )?;
+        if !reviewable_identifier(&col) {
+            return Err(HIDDEN_NAME);
+        }
         let ty = self
             .source_cols
             .get(col.as_str())
@@ -311,12 +315,17 @@ impl Comparison {
                 continue;
             };
             let mut pair = TablePair::new(&self.reference.schema, r, t);
-            pair.append_columns(&mut builder);
+            let scope_reviewable =
+                reviewable_identifier(&self.reference.schema) && reviewable_identifier(name);
+            if scope_reviewable {
+                pair.append_columns(&mut builder);
+            }
             let ref_keys = by_name(&r.keys, |k| &k.name);
             let target_keys = by_name(&t.keys, |k| &k.name);
             for obs in group {
                 let obj = &obs.object;
                 let result = match (obs.classification, obj.kind) {
+                    _ if !scope_reviewable || !reviewable_identifier(&obj.name) => Err(HIDDEN_NAME),
                     (Class::ReferenceOnly, Kind::Column)
                         if pair.added.contains_key(obj.name.as_str()) =>
                     {
