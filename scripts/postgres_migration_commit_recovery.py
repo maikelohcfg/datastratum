@@ -1,10 +1,7 @@
 """Close the installed desktop during a real PostgreSQL synchronous commit wait and verify the same run after restart."""
 
 import argparse
-from contextlib import closing
-import json
 from pathlib import Path
-import sqlite3
 import time
 
 from postgres_migration_apply_acceptance import (
@@ -40,9 +37,11 @@ def synchronous_wait(db, enabled):
     # A locally committed writer cannot send its acknowledgement until the barrier is released.
     sql(
         db,
-        "ALTER SYSTEM SET synchronous_standby_names TO 'ds_fixture_barrier'"
-        if enabled
-        else "ALTER SYSTEM RESET synchronous_standby_names",
+        (
+            "ALTER SYSTEM SET synchronous_standby_names TO 'ds_fixture_barrier'"
+            if enabled
+            else "ALTER SYSTEM RESET synchronous_standby_names"
+        ),
     )
     sql(db, "SELECT pg_reload_conf()")
     wait_for(
@@ -124,31 +123,6 @@ def walk(root, db, command, env, password=None):
     return observed
 
 
-def check(path, observed, export):
-    stored(path, observed, export)
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as store:
-        rows = store.execute("SELECT status,open_scope FROM migration_runs").fetchall()
-        assert len(rows) == 1
-        status = json.loads(rows[0][0])
-        assert (
-            rows[0][1] == 0
-            and status["phase"] == "unknown"
-            and status["verification"] == "expected"
-        )
-        assert (
-            status["completedSteps"] == 3
-            and status["omissionCount"] == 5
-            and status["unexpectedCount"] == 0
-        )
-        assert (
-            status["freshTarget"]["fingerprint"]
-            == example["captures"]["deferred"]["fingerprint"]
-        )
-    print(
-        "The durable receipt retained one run and preserved the missing acknowledgement after fresh verification."
-    )
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
@@ -162,5 +136,5 @@ if __name__ == "__main__":
         args.screenshot,
         seed,
         walk,
-        lambda p, r: check(p, r, args.recovery_fixture),
+        lambda p, r: stored(p, r, args.recovery_fixture, phase="unknown"),
     )

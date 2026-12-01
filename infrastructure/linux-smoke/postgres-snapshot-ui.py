@@ -163,7 +163,7 @@ class SnapshotSurface(ui.Surface):
                 self.action("Open profile Staging migration")
                 self.label("No credential attached")
                 self.attach_migration_credential()
-                self.label("Session-only credential active")
+                self.label("Credential available until app exit.")
                 self.action("Close connection setup")
             elif op == "evidence":
                 scope = self.wait(args[0], lambda n: n.get_name() == args[0])

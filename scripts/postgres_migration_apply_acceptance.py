@@ -180,7 +180,7 @@ def walk(root, db, command, env, password=None):
     return observed
 
 
-def stored(path, observed, export=None):
+def stored(path, observed, export=None, *, phase="committed"):
     known = {fixture.digest(v): v for v in observed.values()}
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         receipts = [
@@ -192,10 +192,67 @@ def stored(path, observed, export=None):
         )
         for r in receipts:
             assert (r["database"], r["role"]) in ((DEV, READER), (STAGE, WRITER))
+        runs = db.execute(
+            "SELECT id,reference_id,target_id,plan_hash,script,status,open_scope "
+            "FROM migration_runs ORDER BY rowid"
+        ).fetchall()
+        expected_phases = (
+            ["stale", "committed"] if phase == "committed" else ["unknown"]
+        )
+        assert [json.loads(row[5])["phase"] for row in runs] == expected_phases
+        for run, reference, target, plan, script, raw, pending in runs:
+            status = json.loads(raw)
+            assert pending == 0
+            assert (status["runId"], status["referenceId"], status["targetId"]) == (
+                run,
+                reference,
+                target,
+            )
+            assert status["planFingerprint"] == plan
+            assert script == example["fullSql"].encode("utf-8")
+            assert status["sqlHash"] == hashlib.sha256(script).hexdigest()
+            if status["phase"] == "stale":
+                assert status["completedSteps"] == 0
+                assert status["freshTarget"]["fingerprint"] == fixture.digest(
+                    observed["stale"]
+                )
+                continue
+            assert (
+                status["verification"] == "expected" and status["completedSteps"] == 3
+            )
+            assert status["omissionCount"] == 5 and status["unexpectedCount"] == 0
+            assert status["freshTarget"]["fingerprint"] == fixture.digest(
+                observed["verified"]
+            )
+            kinds = {
+                "columns": "column",
+                "indexes": "index",
+                "keys": "key",
+                "table": "table",
+            }
+            expected_objects = {
+                (section, r["table"], kinds[r["section"]], r["name"])
+                for section in ("steps", "omissions")
+                for r in example[section]
+            }
+            for section, item in db.execute(
+                "SELECT section,item FROM migration_observations WHERE run_id=?", (run,)
+            ):
+                row = json.loads(item)
+                assert row["matches"] is True and row["observed"] == row["expected"]
+                obj = row["object"]
+                expected_objects.remove(
+                    (section, obj["table"], obj["kind"], obj["name"])
+                )
+            assert not expected_objects
     check_storage(
         path,
         [known[r["fingerprint"]] for r in receipts],
         [(r["database"], r["role"]) for r in receipts],
+    )
+    print(
+        f"Verified {len(runs)} durable run receipts, exact SQL bytes and all eight fresh object observations.",
+        flush=True,
     )
     if export:
         # Only the local synthetic observation/receipt database is portable to the offline UI test.
