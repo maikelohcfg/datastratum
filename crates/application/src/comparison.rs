@@ -1,4 +1,5 @@
 //! Exact-name comparison of two verified PostgreSQL format-1 observations.
+pub mod migration;
 use datastratum_core::{
     ComparisonClass as Class, ComparisonCounts, ComparisonDetail, ComparisonEvidence as Evidence,
     ComparisonKind as Kind, ComparisonObject, ComparisonObservation, ComparisonPage,

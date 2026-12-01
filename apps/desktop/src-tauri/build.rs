@@ -92,6 +92,8 @@ fn main() {
         "snapshot_definitions",
         "snapshot_compare_page",
         "snapshot_compare_detail",
+        "migration_plan_page",
+        "migration_plan_sql",
         "mysql_catalog_objects",
         "mysql_catalog_columns",
         "mysql_table_open",

@@ -22,6 +22,8 @@ impl Desktop {
             .invoke_handler(tauri::generate_handler![
                 snapshot_compare_page,
                 snapshot_compare_detail,
+                migration::migration_plan_page,
+                migration::migration_plan_sql,
                 snapshots::snapshot_list,
                 snapshots::snapshot_tables,
                 snapshots::snapshot_definitions
@@ -37,6 +39,14 @@ impl Desktop {
         let mut target = snapshots::tests::target();
         target.connection_name = format!("Profile {role}");
         target.database = format!("database_{role}");
+        self.save_at(target, content, role)
+    }
+    fn save_at(
+        &self,
+        target: datastratum_core::WorkbenchTarget,
+        content: SnapshotContent,
+        role: &str,
+    ) -> String {
         let capture = CapturedSchema {
             database: target.database.clone(),
             role: role.into(),
@@ -390,3 +400,6 @@ fn one_sided_child_pages_reverify_the_pair_and_reject_other_tables_and_sources()
     .unwrap();
     assert_eq!(children(&only, "only_here").unwrap_err()["kind"], "storage");
 }
+
+#[path = "tests/migration.rs"]
+mod plan_tests;

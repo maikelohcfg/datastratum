@@ -253,7 +253,7 @@ impl TableColumn {
     }
 }
 
-pub(super) fn quote(identifier: &str) -> String {
+pub fn quote(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 

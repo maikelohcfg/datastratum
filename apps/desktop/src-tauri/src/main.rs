@@ -279,6 +279,8 @@ fn main() {
             workbench::snapshots::snapshot_definitions,
             workbench::snapshots::comparison::snapshot_compare_page,
             workbench::snapshots::comparison::snapshot_compare_detail,
+            workbench::snapshots::comparison::migration::migration_plan_page,
+            workbench::snapshots::comparison::migration::migration_plan_sql,
             workbench::sqlite_tables::sqlite_table_open,
             workbench::sqlite_tables::sqlite_table_status,
             workbench::sqlite_tables::sqlite_table_page,

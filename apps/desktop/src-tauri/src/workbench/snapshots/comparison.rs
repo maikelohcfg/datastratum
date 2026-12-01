@@ -1,4 +1,5 @@
 //! Both receipts and their definitions are verified inside one SQLite read transaction.
+pub(crate) mod migration;
 use super::{Kind, Result, Snapshots, error, identifier, storage, uuid};
 use datastratum_application::comparison::Comparison;
 use datastratum_core::{
@@ -11,6 +12,7 @@ use datastratum_postgres::snapshot::{
 };
 use rusqlite::{Connection, OptionalExtension, Row};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 #[derive(PartialEq, Eq)]
@@ -23,6 +25,10 @@ struct Version {
 pub(super) struct Cached {
     version: Version,
     comparison: Comparison,
+    reference: SnapshotReceipt,
+    target: SnapshotReceipt,
+    plan: OnceLock<Result<migration::BoundPlan>>,
+    newer: OnceLock<Result<Option<SnapshotReceipt>>>,
 }
 
 fn invalid(msg: &str) -> datastratum_core::SnapshotErrorInfo {
@@ -222,6 +228,18 @@ impl Snapshots {
         target: String,
         project: impl FnOnce(&Comparison, &Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.with_saved_pair(reference, target, move |pair, db| {
+            project(&pair.comparison, db)
+        })
+        .await
+    }
+
+    async fn with_saved_pair<T: Send + 'static>(
+        &self,
+        reference: String,
+        target: String,
+        project: impl FnOnce(&Cached, &Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let reference_id = uuid(&reference)?;
         let target_id = uuid(&target)?;
         if reference_id == target_id {
@@ -241,7 +259,7 @@ impl Snapshots {
                 };
                 let mut cache = cache.lock().map_err(|_| storage())?;
                 if let Some(cached) = cache.as_ref().filter(|v| v.version == version) {
-                    return project(&cached.comparison, &transaction);
+                    return project(cached, &transaction);
                 }
                 // At most one pair stays resident, including while a new pair is being loaded.
                 *cache = None;
@@ -257,8 +275,12 @@ impl Snapshots {
                 let cached = cache.insert(Cached {
                     version,
                     comparison,
+                    reference: l,
+                    target: r,
+                    plan: OnceLock::new(),
+                    newer: OnceLock::new(),
                 });
-                project(&cached.comparison, &transaction)
+                project(cached, &transaction)
             })
             .await
     }
