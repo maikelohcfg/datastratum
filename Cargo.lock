@@ -1266,9 +1266,11 @@ name = "datastratum-mysql"
 version = "0.1.0"
 dependencies = [
  "datastratum-core",
+ "datastratum-postgres",
  "mysql_async",
  "mysql_common",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "uuid",
 ]
