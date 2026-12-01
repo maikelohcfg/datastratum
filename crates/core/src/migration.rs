@@ -1,5 +1,5 @@
 //! Offline review of proposed PostgreSQL DDL for two immutable saved captures.
-use crate::{ComparisonObject, ComparisonObservation, SnapshotReceipt};
+use crate::{ComparisonObject, ComparisonObservation, SnapshotKeyKind, SnapshotReceipt};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -44,6 +44,7 @@ pub struct MigrationStep {
 #[serde(rename_all = "camelCase")]
 pub struct MigrationOmission {
     pub observation: ComparisonObservation,
+    pub key_kind: Option<SnapshotKeyKind>,
     pub reason: String,
 }
 

@@ -70,7 +70,7 @@ export type MigrationStepKind = "add_column" | "create_index" | "set_default";
 
 export type MigrationStep = { number: number, kind: MigrationStepKind, object: ComparisonObject, dependsOn: Array<number>, sql: string, effect: string, lock: string, preconditions: Array<string>, };
 
-export type MigrationOmission = { observation: ComparisonObservation, reason: string, };
+export type MigrationOmission = { observation: ComparisonObservation, keyKind: SnapshotKeyKind | null, reason: string, };
 
 export type MigrationPlanPage = { referenceId: string, targetId: string, referenceFingerprint: string, targetFingerprint: string, planFingerprint: string | null, state: MigrationPlanState, newerTarget: SnapshotReceipt | null, stepCount: number, omissionCount: number, uncertainCount: number, section: MigrationSection, offset: number, steps: Array<MigrationStep>, omissions: Array<MigrationOmission>, nextOffset: number | null, };
 
