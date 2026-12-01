@@ -113,8 +113,14 @@ impl Store {
                 .map_err(|_| storage())?;
             tx.pragma_update(None, "user_version", FORMAT)
                 .map_err(|_| storage())?;
-        } else if (app, version) != (APP, FORMAT) {
+        } else if app != APP || !(1..=2).contains(&version) {
             return Err(storage());
+        }
+        if version < 2 {
+            tx.execute_batch(include_str!("apply/journal.sql"))
+                .map_err(|_| storage())?;
+            tx.pragma_update(None, "user_version", 2)
+                .map_err(|_| storage())?;
         }
         tx.commit().map_err(|_| storage())?;
         Ok(Self(Arc::new(Mutex::new(db))))
@@ -259,7 +265,7 @@ pub(super) fn publish(
         previous_fingerprint: previous.map(|v| v.1),
     };
     let encoded = encode(&receipt, RECEIPT_BYTES)?;
-    tx.execute("INSERT INTO captures(id,session,connection,schema_name,origin,sequence,receipt) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,target.session_id,target.connection_id,data.schema,origin,sequence,encoded]).map_err(|_|storage())?;
+    tx.execute("INSERT INTO captures(id,session,connection,schema_name,origin,sequence,receipt,schema_oid) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![id,target.session_id,target.connection_id,data.schema,origin,sequence,encoded,capture.schema_oid]).map_err(|_|storage())?;
     {
         let mut table = tx
             .prepare("INSERT INTO snapshot_tables VALUES(?1,?2,?3,?4,?5,?6)")

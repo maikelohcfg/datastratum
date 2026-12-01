@@ -116,6 +116,25 @@ impl Profiles {
             .check_revision(owner)
     }
 
+    pub(crate) fn check_migration_profile(
+        &self,
+        owner: (Uuid, u32),
+        authority: &str,
+    ) -> Result<(), String> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| "The native profile service stopped.")?;
+        let (revision, _, _, identity) = state
+            .as_ref()
+            .ok_or("The profile is unavailable.")?
+            .migration_profile(owner.0)?;
+        if revision != owner.1 || identity != authority {
+            return Err("The verified profile changed.".into());
+        }
+        Ok(())
+    }
+
     pub async fn run<T: Send + 'static>(
         &self,
         action: impl FnOnce(&mut Registry) -> Result<T, String> + Send + 'static,
@@ -510,6 +529,35 @@ impl Registry {
         Ok((
             self.resolve_material(fields, staged, draft.reference(fields), ca.as_ref())?,
             owner,
+        ))
+    }
+
+    // A recovery read may follow a display-name change. Hash every other
+    // saved setting, the host-key pin and credential reference. No secret bytes
+    // enter the receipt. The normal execution path still requires exact revision.
+    pub(crate) fn migration_profile(
+        &self,
+        id: Uuid,
+    ) -> Result<(u32, ProfileFields, Option<String>, String), String> {
+        use sha2::{Digest, Sha256};
+        let saved = self.store.get(id).map_err(|e| e.to_string())?;
+        let mut settings = saved.fields.clone();
+        settings.name.clear();
+        let pin = self.pinned(&settings)?;
+        // Session references deliberately expire with the process. Recovery
+        // reauthenticates and PostgreSQL confirms the original database role.
+        let credential = saved
+            .credential
+            .filter(|r| r.storage() == datastratum_credentials::CredentialStorage::Native)
+            .map(|r| r.to_string());
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &(settings, &pin, credential))
+            .map_err(|e| e.to_string())?;
+        Ok((
+            saved.revision,
+            saved.fields,
+            pin,
+            format!("{:x}", hash.finalize()),
         ))
     }
 

@@ -24,7 +24,7 @@ struct Version {
 }
 pub(super) struct Cached {
     version: Version,
-    comparison: Comparison,
+    pub(super) comparison: Comparison,
     reference: SnapshotReceipt,
     target: SnapshotReceipt,
     plan: OnceLock<Result<migration::BoundPlan>>,
@@ -234,7 +234,7 @@ impl Snapshots {
         .await
     }
 
-    async fn with_saved_pair<T: Send + 'static>(
+    pub(super) async fn with_saved_pair<T: Send + 'static>(
         &self,
         reference: String,
         target: String,

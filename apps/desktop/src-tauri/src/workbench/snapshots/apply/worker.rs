@@ -1,0 +1,264 @@
+use super::*;
+use migration::{Outcome, Phase as DriverPhase};
+
+pub(super) async fn start(
+    snaps: &Snapshots,
+    profiles: &Profiles,
+    key: Pair,
+    approval: String,
+    hash: String,
+    sql_hash: String,
+) -> Result<Status> {
+    if let Some(status) = journal::recover(snaps, key.clone()).await? {
+        return if status.plan_fingerprint == hash && status.sql_hash == sql_hash {
+            Ok(status)
+        } else {
+            Err(stale())
+        };
+    }
+    let item = snaps.apply.get(&key).await?;
+    let mut prep = item.lock().await;
+    if prep.status.phase != Phase::Ready
+        || prep.status.approval_id.as_deref() != Some(&approval)
+        || prep.status.plan_fingerprint != hash
+        || prep.status.sql_hash != sql_hash
+    {
+        return Err(stale());
+    }
+    let plan = prep.plan.clone();
+    if let Err(e) = plan.policy(profiles, true).await {
+        issue(&mut prep.status, e);
+        prep.live = None;
+        prep.writer = None;
+        return Ok(prep.status.clone());
+    }
+    if let Err(e) = current(snaps, &plan).await {
+        issue(&mut prep.status, e);
+        prep.live = None;
+        prep.writer = None;
+        prep.status.fresh_target = drift_capture(snaps, profiles, &plan).await;
+        return Ok(prep.status.clone());
+    }
+    let writer = prep.writer.as_ref().ok_or_else(stale)?.clone();
+    let id = Uuid::new_v4();
+    let lock = journal::WorkerLock::create(&snaps.apply.directory, id)?;
+    let mut initial = prep.status.clone();
+    initial.approval_id = None;
+    initial.run_id = Some(id.to_string());
+    initial.phase = Phase::Running;
+    initial.message = "The approved transaction is starting on its bound writer.".into();
+    let (status, claimed) = journal::claim(snaps, plan.clone(), writer.clone(), initial).await?;
+    prep.status = status.clone();
+    prep.writer = None;
+    let live = prep.live.take().ok_or_else(stale)?;
+    drop(prep);
+    snaps.apply.prepared.lock().await.remove(&key);
+    if !claimed {
+        return Ok(status);
+    }
+    let (cancel, receiver) = watch::channel(false);
+    snaps
+        .apply
+        .cancels
+        .lock()
+        .await
+        .insert(id.to_string(), cancel.clone());
+    let snaps = snaps.clone();
+    let profiles = profiles.clone();
+    tauri::async_runtime::spawn(async move {
+        // A Cancel from a second desktop is journaled there. Wake the original
+        // writer even when it is currently waiting on a PostgreSQL table lock.
+        let monitor = tokio::spawn(watch_cancel(snaps.clone(), key.clone(), id, cancel));
+        execute(
+            &snaps,
+            &profiles,
+            &key,
+            id,
+            AdmittedWriter {
+                live,
+                plan,
+                writer,
+                cancel: receiver,
+            },
+        )
+        .await;
+        monitor.abort();
+        snaps.apply.cancels.lock().await.remove(&id.to_string());
+        drop(lock);
+    });
+    Ok(status)
+}
+
+async fn watch_cancel(snaps: Snapshots, key: Pair, id: Uuid, sender: watch::Sender<bool>) {
+    let id = id.to_string();
+    loop {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let k = key.clone();
+        let state = match snaps.local() {
+            Ok(store) => store.call(move |db| journal::status(db, &k)).await,
+            _ => return,
+        };
+        if let Ok(Some(s)) = state {
+            if s.run_id.as_ref() != Some(&id)
+                || !matches!(s.phase, Phase::Running | Phase::Cancelling)
+            {
+                return;
+            }
+            if s.phase == Phase::Cancelling {
+                sender.send_replace(true);
+                return;
+            }
+        }
+    }
+}
+
+pub(super) async fn cancel(snaps: &Snapshots, key: Pair, run: String) -> Result<Status> {
+    uuid(&run)?;
+    let s = journal::update(snaps, key, run.clone(), |_, s| {
+        if s.phase == Phase::Running {
+            s.phase = Phase::Cancelling;
+            s.message = "Cancellation requested. Waiting for the writer’s outcome.".into();
+        }
+        Ok(())
+    })
+    .await?;
+    if s.phase == Phase::Cancelling
+        && let Some(c) = snaps.apply.cancels.lock().await.get(&run)
+    {
+        c.send_replace(true);
+    }
+    Ok(s)
+}
+
+struct AdmittedWriter {
+    live: LiveDatabase,
+    plan: Arc<Reviewed>,
+    writer: Writer,
+    cancel: watch::Receiver<bool>,
+}
+
+async fn execute(
+    snaps: &Snapshots,
+    profiles: &Profiles,
+    key: &Pair,
+    id: Uuid,
+    admitted: AdmittedWriter,
+) {
+    let AdmittedWriter {
+        mut live,
+        plan,
+        writer,
+        cancel,
+    } = admitted;
+    let run = id.to_string();
+    let _tunnel = live.tunnel.take();
+    let guard_cause = std::sync::Mutex::new(None::<Error>);
+    let outcome = migration::apply(
+        &mut live.session,
+        &plan.native,
+        &plan.steps,
+        &writer,
+        cancel,
+        |phase| {
+            let key = key.clone();
+            let run = run.clone();
+            let p = plan.clone();
+            let cause = &guard_cause;
+            async move {
+                let decision = authorize_step(snaps, profiles, &key, &run, p, phase).await;
+                match decision {
+                    Ok(admitted) => admitted,
+                    Err(e) => {
+                        *cause.lock().expect("native guard cause lock") = Some(e);
+                        false
+                    }
+                }
+            }
+        },
+    )
+    .await;
+    let _ = live.session.close().await;
+    let declined = guard_cause.into_inner().expect("native guard cause lock");
+    let stale = matches!(&outcome, Outcome::Rejected(e) | Outcome::RolledBack(e) if e.kind == Failure::Stale)
+        || declined.as_ref().is_some_and(|e| e.kind == Kind::Stale);
+    let fresh = if stale {
+        drift_capture(snaps, profiles, &plan).await
+    } else {
+        None
+    };
+    let _ = journal::update(snaps, key.clone(), run, move |_, s| {
+        s.approval_id = None;
+        s.fresh_target = fresh;
+        match outcome {
+            Outcome::Committed => {
+                s.phase = Phase::Committed;
+                s.message = "PostgreSQL acknowledged COMMIT. Verify the resulting schema using a fresh connection.".into();
+            }
+            Outcome::CommitUnknown(e) => {
+                s.phase = Phase::Unknown;
+                s.message = e.message;
+                s.sqlstate = e.sqlstate;
+            }
+            Outcome::RolledBack(e) => {
+                let cause = declined.unwrap_or_else(||failure(e));
+                mark_rollback(s, cause);
+            }
+            Outcome::Rejected(e) => issue(s, failure(e)),
+            Outcome::Aborted(e) => {
+                s.phase = Phase::Failed;
+                s.message = e.message;
+                s.sqlstate = e.sqlstate;
+            }
+        }
+        Ok(())
+    }).await;
+}
+
+fn mark_rollback(s: &mut Status, cause: Error) {
+    s.phase = match cause.kind {
+        Kind::Stale => Phase::Stale,
+        Kind::Denied => Phase::Denied,
+        _ => Phase::RolledBack,
+    };
+    s.message = format!("{} PostgreSQL acknowledged ROLLBACK.", cause.message);
+    s.sqlstate = cause.sqlstate;
+}
+
+async fn authorize_step(
+    snaps: &Snapshots,
+    profiles: &Profiles,
+    key: &Pair,
+    run: &str,
+    p: Arc<Reviewed>,
+    phase: DriverPhase,
+) -> Result<bool> {
+    p.policy(profiles, true).await?;
+    let status = journal::update(snaps, key.clone(), run.to_owned(), move |db, s| {
+        if s.phase == Phase::Cancelling {
+            return Ok(());
+        }
+        if s.phase != Phase::Running {
+            return Err(error(
+                Kind::Interrupted,
+                "The run is no longer admitted to execute.",
+            ));
+        }
+        if matches!(phase, DriverPhase::Committing | DriverPhase::Step(1)) {
+            comparison::migration::still_current(db, &p.target)?;
+        }
+        match phase {
+            DriverPhase::Step(n) => {
+                s.completed_steps = n.saturating_sub(1);
+                s.message = format!("Executing step {n} of {}.", s.step_count);
+            }
+            DriverPhase::Committing => {
+                s.completed_steps = s.step_count;
+                s.phase = Phase::Committing;
+                s.message = "All statements completed. Awaiting PostgreSQL’s commit reply.".into();
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(status.phase != Phase::Cancelling)
+}

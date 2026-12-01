@@ -234,3 +234,85 @@ pub(crate) async fn migration_plan_sql(
         })
         .await
 }
+
+pub(in crate::workbench::snapshots) fn application_plan(
+    pair: &Cached,
+    db: &Connection,
+    expected: &str,
+) -> Result<super::super::apply::Reviewed> {
+    if pair.state(db)? != State::Ready {
+        return Err(error(
+            Kind::Stale,
+            "The reviewed plan is no longer current. Review its comparison again.",
+        ));
+    }
+    let bound = pair.bound_plan(db)?;
+    if bound.fingerprint != expected || bound.plan.steps.is_empty() {
+        return Err(invalid("Choose the current reviewed transaction."));
+    }
+    let (_, encoded) = saved_origin(db, &pair.target.id)?;
+    let (_, _, _, host, port, server, database_oid, database, role, schema, _): (
+        u32,
+        String,
+        u32,
+        String,
+        u16,
+        String,
+        u32,
+        String,
+        String,
+        String,
+        datastratum_core::SnapshotCoverage,
+    ) = serde_json::from_str(&encoded).map_err(|_| unavailable())?;
+    let schema_oid = db
+        .query_row(
+            "SELECT schema_oid FROM captures WHERE id=?1",
+            [&pair.target.id],
+            |r| r.get(0),
+        )
+        .map_err(|_| unavailable())?;
+    Ok(super::super::apply::Reviewed {
+        reference: pair.reference.clone(),
+        target: pair.target.clone(),
+        fingerprint: bound.fingerprint.clone(),
+        host,
+        port,
+        route: None,
+        authority: None,
+        native: datastratum_postgres::migration::Target {
+            database,
+            schema,
+            role,
+            server,
+            database_oid,
+            schema_oid,
+            fingerprint: pair.target.fingerprint.clone(),
+        },
+        steps: bound.plan.steps.clone(),
+        omissions: bound.plan.omissions.clone(),
+        sql: bound.plan.sql.clone(),
+    })
+}
+
+pub(in crate::workbench::snapshots) fn still_current(
+    db: &Connection,
+    receipt: &SnapshotReceipt,
+) -> Result<()> {
+    if &read_receipt(db, uuid(&receipt.id)?)? != receipt
+        || newest_changed_target(db, receipt)?.is_some()
+    {
+        return Err(error(
+            Kind::Stale,
+            "A newer target capture differs. Review the current comparison.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(in crate::workbench::snapshots) fn test_plan(
+    pair: &Cached,
+    db: &Connection,
+) -> Result<super::super::apply::Reviewed> {
+    application_plan(pair, db, &pair.bound_plan(db)?.fingerprint)
+}
