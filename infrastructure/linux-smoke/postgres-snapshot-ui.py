@@ -121,6 +121,19 @@ class SnapshotSurface(ui.Surface):
             elif op == "evidence":
                 scope = self.wait(args[0], lambda n: n.get_name() == args[0])
                 self.label(args[1], scope)
+            elif op == "read-script":
+                scope = self.wait(
+                    "complete SQL", lambda n: n.get_name() == "Complete SQL script"
+                )
+
+                def complete(node):
+                    value = ui.text_runs(node)
+                    return value.startswith("BEGIN;") and value.endswith("COMMIT;")
+
+                node = self.wait("complete migration transaction", complete, scope)
+                (SHARED / "reviewed.sql").write_text(
+                    ui.text_runs(node), encoding="utf-8"
+                )
             elif op == "contains":
                 self.contains(args[0])
             elif op == "screenshot":

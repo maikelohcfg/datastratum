@@ -53,6 +53,21 @@ int main(int argc, const char *argv[]) {
                         return within(@[scope], ^BOOL(AXUIElementRef e) { return named(e, action[2], NO); }, YES).firstObject;
                     });
                 }
+                else if ([op isEqualToString:@"read-script"]) {
+                    NSString *sql = await(@"complete migration SQL", ^id {
+                        id scope = lookup(@"Complete SQL script", nil, NO);
+                        if (!scope) return nil;
+                        for (id item in within(@[scope], ^BOOL(AXUIElementRef e) {
+                            return [string(attribute(e, kAXValueAttribute)) hasPrefix:@"BEGIN;"];
+                        }, NO)) {
+                            NSString *value = string(attribute((__bridge AXUIElementRef)item, kAXValueAttribute));
+                            if ([value hasSuffix:@"COMMIT;"]) return value;
+                        }
+                        return nil;
+                    });
+                    require([sql writeToFile:[root stringByAppendingPathComponent:@"reviewed.sql"]
+                                  atomically:YES encoding:NSUTF8StringEncoding error:nil], @"Could not save displayed SQL.");
+                }
                 else if ([op isEqualToString:@"connect"]) {
                     if (product) { closeProduct(); app = NULL; }
                     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
