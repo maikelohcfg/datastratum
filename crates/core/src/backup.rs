@@ -25,6 +25,7 @@ pub enum BackupPhase {
     Unknown,
     WriterActive,
     Verified,
+    Partial,
     Empty,
     Different,
     Unavailable,
@@ -55,6 +56,7 @@ pub struct BackupUtilities {
 #[serde(rename_all = "camelCase")]
 pub struct BackupSummary {
     pub id: String,
+    pub source: BackupEndpoint,
     pub label: String,
     pub phase: BackupPhase,
     pub operation: BackupOperation,
@@ -69,6 +71,7 @@ pub struct BackupEntry {
     pub message: String,
     pub destinations: Vec<BackupEndpoint>,
     pub receipts: Vec<BackupSummary>,
+    pub next_receipt: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

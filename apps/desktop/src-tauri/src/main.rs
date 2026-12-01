@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod activity;
+mod backup_commands;
 mod draft_commands;
 #[cfg(test)]
 mod duckdb_editor_ipc_tests;
@@ -253,6 +254,7 @@ fn main() {
             app.manage(export_commands::Exports::open(&directory));
             app.manage(import_commands::Imports::open(&directory));
             app.manage(workbench::snapshots::Snapshots::open(&directory));
+            app.manage(backup_commands::Backups::open(&directory));
             app.manage(transfer_commands::Transfers::open(&directory));
             let target = connection.map(|mode| (mode, directory));
             let (workbench, mongo) = match engine {
@@ -284,6 +286,14 @@ fn main() {
             workbench::snapshots::comparison::snapshot_compare_detail,
             workbench::snapshots::comparison::migration::migration_plan_page,
             workbench::snapshots::comparison::migration::migration_plan_sql,
+            backup_commands::backup_open,
+            backup_commands::backup_choose,
+            backup_commands::backup_start,
+            backup_commands::backup_prepare,
+            backup_commands::backup_restore,
+            backup_commands::backup_status,
+            backup_commands::backup_stop,
+            backup_commands::backup_verify,
             transfer_commands::transfer_open,
             transfer_commands::transfer_tables,
             transfer_commands::transfer_prepare,

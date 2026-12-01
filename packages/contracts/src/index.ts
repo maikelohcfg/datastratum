@@ -12,15 +12,15 @@ export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
 export type BackupOperation = "backup" | "restore";
 
-export type BackupPhase = "selected" | "dumping" | "incomplete" | "saved" | "blocked" | "ready" | "restoring" | "stopping" | "restored" | "failed" | "unknown" | "writer_active" | "verified" | "empty" | "different" | "unavailable";
+export type BackupPhase = "selected" | "dumping" | "incomplete" | "saved" | "blocked" | "ready" | "restoring" | "stopping" | "restored" | "failed" | "unknown" | "writer_active" | "verified" | "partial" | "empty" | "different" | "unavailable";
 
 export type BackupEndpoint = { profileId: string, revision: number, name: string, host: string, port: number, database: string, role: string, version: string | null, };
 
 export type BackupUtilities = { dumpPath: string, restorePath: string, version: string, };
 
-export type BackupSummary = { id: string, label: string, phase: BackupPhase, operation: BackupOperation, };
+export type BackupSummary = { id: string, source: BackupEndpoint, label: string, phase: BackupPhase, operation: BackupOperation, };
 
-export type BackupEntry = { source: BackupEndpoint, utilities: BackupUtilities | null, estimatedBytes: string | null, message: string, destinations: Array<BackupEndpoint>, receipts: Array<BackupSummary>, };
+export type BackupEntry = { source: BackupEndpoint, utilities: BackupUtilities | null, estimatedBytes: string | null, message: string, destinations: Array<BackupEndpoint>, receipts: Array<BackupSummary>, nextReceipt: string | null, };
 
 export type BackupCheck = { label: string, expected: string, observed: string, matched: boolean | null, };
 
