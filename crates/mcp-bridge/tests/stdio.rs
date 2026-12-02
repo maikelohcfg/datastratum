@@ -127,6 +127,37 @@ impl Broker for Fixture {
             Err(Denial::new("delivery_failed"))
         }
     }
+    async fn change(
+        &self,
+        session: &str,
+        request: ChangeTool,
+        send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        self.check_session(session)?;
+        let reply = match request {
+            ChangeTool::Discover => {
+                json!({"grants":[{"grant":GRANT,"type":"text","operations":["propose_data_changes"]}]})
+            }
+            ChangeTool::Propose { grant, replacement }
+                if grant == GRANT && replacement.value.is_empty() =>
+            {
+                json!({"proposal":GRANT,"status":"proposed"})
+            }
+            ChangeTool::Request { proposal } if proposal == GRANT => {
+                json!({"approval":GRANT,"status":"pending"})
+            }
+            ChangeTool::Approval { approval } if approval == GRANT => {
+                json!({"job":GRANT,"status":"approved"})
+            }
+            ChangeTool::Job { job } if job == GRANT => json!({"status":"commit_unknown"}),
+            _ => return Err(Denial::new("permission_denied")),
+        };
+        if send(&reply.to_string()) {
+            Ok(())
+        } else {
+            Err(Denial::new("delivery_failed"))
+        }
+    }
     async fn row(
         &self,
         session: &str,
@@ -332,7 +363,7 @@ async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
     client.rpc("tools/list", json!({}), 2).await;
     let tools = client.read().await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 14);
     assert_eq!(tools[0]["name"], "describe_object");
     client.describe(3).await;
     let result = client.read().await;
@@ -761,5 +792,79 @@ async fn idle_retired_connections_release_all_peer_slots() {
     assert!(fresh.initialize(json!({})).await["result"].is_object());
     fresh.initialized().await;
     fresh.close().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proposal_tools_only_forward_typed_values_and_opaque_receipts() {
+    let path = state_path();
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), Arc::new(Fixture::default())));
+    wait_for_listener(&endpoint).await;
+    let mut client = Stdio::open(&path);
+    assert!(client.initialize(json!({})).await["result"].is_object());
+    client.initialized().await;
+    for (name, args) in [
+        (
+            "propose_data_changes",
+            json!({"grant":GRANT,"replacement":{"type":"text","value":""},"sql":"extra"}),
+        ),
+        (
+            "propose_data_changes",
+            json!({"grant":GRANT,"replacement":{"type":"text","value":"é".repeat(129)}}),
+        ),
+        (
+            "propose_data_changes",
+            json!({"grant":GRANT,"replacement":{"type":"text","value":"a\u{0}"}}),
+        ),
+        (
+            "propose_data_changes",
+            json!({"grant":GRANT,"replacement":{"type":"text","value":"","expected":"x"}}),
+        ),
+        (
+            "request_execution",
+            json!({"proposal":GRANT,"approve":true}),
+        ),
+        ("get_approval_status", json!({"approval":GRANT,"job":GRANT})),
+        ("get_job_status", json!({"job":"wrong"})),
+        ("approve", json!({"approval":GRANT})),
+    ] {
+        assert_eq!(client.tool(name, args).await["isError"], true)
+    }
+    for (name, args, reply) in [
+        (
+            "list_change_grants",
+            json!({}),
+            json!({"grants":[{"grant":GRANT,"type":"text","operations":["propose_data_changes"]}]}),
+        ),
+        (
+            "propose_data_changes",
+            json!({"grant":GRANT,"replacement":{"type":"text","value":""}}),
+            json!({"proposal":GRANT,"status":"proposed"}),
+        ),
+        (
+            "request_execution",
+            json!({"proposal":GRANT}),
+            json!({"approval":GRANT,"status":"pending"}),
+        ),
+        (
+            "get_approval_status",
+            json!({"approval":GRANT}),
+            json!({"job":GRANT,"status":"approved"}),
+        ),
+        (
+            "get_job_status",
+            json!({"job":GRANT}),
+            json!({"status":"commit_unknown"}),
+        ),
+    ] {
+        let contents = client.tool(name, args).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(contents["content"][0]["text"].as_str().unwrap())
+                .unwrap(),
+            reply
+        );
+    }
+    client.close().await;
     server.abort();
 }

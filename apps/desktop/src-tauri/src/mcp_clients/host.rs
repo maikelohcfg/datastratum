@@ -202,6 +202,16 @@ impl<R: Runtime> Broker for Host<R> {
             Ok(())
         });
     }
+    async fn change(
+        &self,
+        session: &str,
+        request: datastratum_mcp_bridge::ChangeTool,
+        send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
+    ) -> std::result::Result<(), Denial> {
+        changes::invoke(&self.0, session, request, send)
+            .await
+            .map_err(|_| denied())
+    }
     async fn query(
         &self,
         session: &str,

@@ -93,6 +93,17 @@ pub(super) async fn publish(
                     .row(session, request, &mut |text| handoff.json(text, Reply::Row))
                     .await
             }
+            Request::Change(request) if request.valid() => {
+                socket
+                    .writable()
+                    .await
+                    .map_err(|_| Denial::new("connection_closed"))?;
+                broker
+                    .change(session, request, &mut |text| {
+                        handoff.json(text, Reply::Change)
+                    })
+                    .await
+            }
             Request::Query(request) if request.valid() => {
                 socket
                     .writable()

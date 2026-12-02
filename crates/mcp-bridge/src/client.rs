@@ -1,6 +1,6 @@
 use crate::{
-    Column, ComparisonTool, Describe, Endpoint, FlushReceipt, Pairing, QueryTool, RowTool, crypto,
-    invalid, local::ClientSocket, wire::*,
+    ChangeTool, Column, ComparisonTool, Describe, Endpoint, FlushReceipt, Pairing, QueryTool,
+    RowTool, crypto, invalid, local::ClientSocket, wire::*,
 };
 use std::{io, time::Duration};
 use tokio::time::timeout;
@@ -101,6 +101,13 @@ impl Client {
             _ => Err(invalid()),
         }
     }
+    pub async fn change(&mut self, request: ChangeTool) -> io::Result<Result<String, String>> {
+        match self.exchange(Request::Change(request)).await? {
+            Ok(Reply::Change(raw)) if raw.get().len() <= 4096 => Ok(Ok(raw.get().to_owned())),
+            Err(code) => Ok(Err(code)),
+            _ => Err(invalid()),
+        }
+    }
     pub async fn query(&mut self, request: QueryTool) -> io::Result<Result<String, String>> {
         match self.exchange(Request::Query(request)).await? {
             Ok(Reply::Query(raw)) if raw.get().len() <= 4096 => Ok(Ok(raw.get().to_owned())),
@@ -149,6 +156,7 @@ impl Client {
             | Reply::Comparison(_)
             | Reply::Row(_)
             | Reply::Query(_)
+            | Reply::Change(_)
             | Reply::RowRecorded) => Ok(Ok(value)),
             Reply::Denied(code) if valid_reason(&code) => Ok(Err(code)),
             Reply::Retired(code) if valid_reason(&code) => {

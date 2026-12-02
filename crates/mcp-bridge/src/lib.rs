@@ -104,6 +104,51 @@ impl QueryTool {
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Replacement {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub value: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum ChangeTool {
+    Discover,
+    Propose {
+        grant: String,
+        replacement: Replacement,
+    },
+    Request {
+        proposal: String,
+    },
+    Approval {
+        approval: String,
+    },
+    Job {
+        job: String,
+    },
+}
+impl ChangeTool {
+    pub fn valid(&self) -> bool {
+        let id = match self {
+            Self::Discover => return true,
+            Self::Propose { grant, replacement } => {
+                if replacement.kind != "text"
+                    || replacement.value.len() > 256
+                    || replacement.value.contains('\0')
+                {
+                    return false;
+                }
+                grant
+            }
+            Self::Request { proposal } => proposal,
+            Self::Approval { approval } => approval,
+            Self::Job { job } => job,
+        };
+        valid_grant(id)
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
 pub enum FlushReceipt {
     Row(String),
     Estimate(String),
@@ -168,6 +213,14 @@ pub trait Broker: Send + Sync + 'static {
         _session: &str,
         _request: RowTool,
         _send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        Err(Denial::new("permission_denied"))
+    }
+    async fn change(
+        &self,
+        _session: &str,
+        _request: ChangeTool,
+        _send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
     ) -> Result<(), Denial> {
         Err(Denial::new("permission_denied"))
     }

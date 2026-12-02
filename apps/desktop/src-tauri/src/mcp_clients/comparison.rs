@@ -61,6 +61,16 @@ impl Registry {
     }
 
     pub(super) fn comparison_peer(&self, client: &str) -> Option<&(String, String)> {
+        if let Some((s, _)) = self.sessions.iter().find(|(s, id)| {
+            id.as_str() == client
+                && self
+                    .changes
+                    .slots
+                    .get(*s)
+                    .is_some_and(|slot| slot.has_grant())
+        }) {
+            return self.peers.get(s);
+        }
         let session = self.sessions.iter().find_map(|(s, id)| {
             (id == client
                 && (self

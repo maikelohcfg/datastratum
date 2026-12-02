@@ -1,5 +1,7 @@
 use super::denied;
-use datastratum_mcp_bridge::{Client, ComparisonTool, Describe, FlushReceipt, QueryTool, RowTool};
+use datastratum_mcp_bridge::{
+    ChangeTool, Client, ComparisonTool, Describe, FlushReceipt, QueryTool, Replacement, RowTool,
+};
 use rmcp::model::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -75,6 +77,36 @@ pub(super) fn catalog() -> Vec<Tool> {
             json!({"grant":{"type":"string","format":"uuid","description":"Opaque handle returned by list_query_grants"}}),
             &["grant"],
         ),
+        tool(
+            "list_change_grants",
+            "List the current paired session’s opaque staging proposal scopes.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "propose_data_changes",
+            "Seal one typed replacement for a cell selected in DataStratum. This tool does not perform a write.",
+            json!({"grant":{"type":"string","format":"uuid"},"replacement":{"type":"object","additionalProperties":false,"properties":{"type":{"const":"text"},"value":{"type":"string","maxLength":256,"description":"At most 256 UTF-8 bytes"}},"required":["type","value"]}}),
+            &["grant", "replacement"],
+        ),
+        tool(
+            "request_execution",
+            "Request a human decision in the desktop for the sealed proposal.",
+            json!({"proposal":{"type":"string","format":"uuid"}}),
+            &["proposal"],
+        ),
+        tool(
+            "get_approval_status",
+            "Read the decision phase for an approval owned by this session.",
+            json!({"approval":{"type":"string","format":"uuid"}}),
+            &["approval"],
+        ),
+        tool(
+            "get_job_status",
+            "Read the coarse status of this session’s approved staging job.",
+            json!({"job":{"type":"string","format":"uuid"}}),
+            &["job"],
+        ),
     ]
 }
 
@@ -95,6 +127,41 @@ pub(super) async fn call(
     params: CallToolRequestParams,
 ) -> io::Result<CallToolResponse> {
     let args = Value::Object(params.arguments.unwrap_or_default());
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ChangeArgs {
+        grant: String,
+        replacement: Replacement,
+    }
+    let handle = |name: &str| {
+        args.as_object()
+            .filter(|a| a.len() == 1)?
+            .get(name)?
+            .as_str()
+            .map(str::to_owned)
+    };
+    let change = match params.name.as_ref() {
+        "list_change_grants" if args.as_object().is_some_and(|a| a.is_empty()) => {
+            Some(ChangeTool::Discover)
+        }
+        "propose_data_changes" => {
+            serde_json::from_value::<ChangeArgs>(args.clone())
+                .ok()
+                .map(|a| ChangeTool::Propose {
+                    grant: a.grant,
+                    replacement: a.replacement,
+                })
+        }
+        "request_execution" => handle("proposal").map(|proposal| ChangeTool::Request { proposal }),
+        "get_approval_status" => {
+            handle("approval").map(|approval| ChangeTool::Approval { approval })
+        }
+        "get_job_status" => handle("job").map(|job| ChangeTool::Job { job }),
+        _ => None,
+    };
+    if let Some(op) = change.filter(ChangeTool::valid) {
+        return Ok(reviewed_result(client.change(op).await?, None));
+    }
     let row = match params.name.as_ref() {
         "list_row_read_grants" if args.as_object().is_some_and(|a| a.is_empty()) => {
             Some(RowTool::Discover)

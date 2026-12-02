@@ -1,4 +1,5 @@
 use super::{Grant, Result};
+pub(super) mod jobs;
 use crate::private_state::open_authority_store;
 use rusqlite::{Connection, params};
 use std::path::Path;
@@ -43,6 +44,7 @@ impl Audit {
 pub(super) const PRIVATE: &str = "The private MCP registration store is unavailable.";
 pub(super) struct Store {
     db: Connection,
+    key_directory: std::path::PathBuf,
     _owner: std::fs::File,
 }
 impl Store {
@@ -81,7 +83,12 @@ impl Store {
             )
             .map_err(|_| PRIVATE)?;
         }
-        Ok(Self { db, _owner: lock })
+        Self::init_jobs(&db)?;
+        Ok(Self {
+            db,
+            _owner: lock,
+            key_directory: directory.join("recovery-key"),
+        })
     }
     pub fn load(&self) -> Result<Vec<(String, String, Grant)>> {
         let mut stmt = self

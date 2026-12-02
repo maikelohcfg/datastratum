@@ -1,5 +1,6 @@
 //! Trusted desktop authority for a verified external bridge's PostgreSQL metadata grant.
 use crate::private_state::clock;
+mod changes;
 mod commands;
 mod comparison;
 mod host;
@@ -9,6 +10,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use changes::commands::*;
 pub(crate) use commands::*;
 pub(crate) use comparison::commands::*;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
@@ -86,6 +88,7 @@ struct Held {
 struct Registry {
     pairs: HashMap<String, Pair>,
     comparisons: HashMap<String, comparison::Slot>,
+    changes: changes::Changes,
     rows: HashMap<String, rows::Slot>,
     queries: HashMap<String, queries::Slot>,
     query_stdout: HashMap<String, HashMap<(String, bool), Audit>>,
@@ -105,6 +108,11 @@ pub(crate) struct McpClients {
     inner: Mutex<Option<Registry>>,
     clock: Clock,
     readers: Semaphore,
+    writers: Arc<Semaphore>,
+    #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+    change_gate: Mutex<Option<comparison::FixturePause>>,
+    #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+    lose_change: std::sync::atomic::AtomicBool,
     #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
     comparison_gate: Mutex<Option<comparison::FixturePause>>,
     #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
@@ -213,6 +221,7 @@ impl Registry {
                         comparison: None,
                         row_read: None,
                         query: None,
+                        change: None,
                     },
                     key: Some(key),
                     grant: Some(grant),
@@ -225,6 +234,7 @@ impl Registry {
         Ok(Self {
             pairs: HashMap::new(),
             comparisons: HashMap::new(),
+            changes: changes::Changes::default(),
             rows: HashMap::new(),
             queries: HashMap::new(),
             query_stdout: HashMap::new(),
@@ -244,10 +254,9 @@ impl Registry {
         let keep_session = matches!(status, "expired" | "stale")
             && (self.comparison_view(id).is_some()
                 || self.has_row_session(id)
-                || self
-                    .sessions
-                    .iter()
-                    .any(|(s, c)| c == id && self.queries.contains_key(s)));
+                || self.sessions.iter().any(|(s, c)| {
+                    c == id && (self.queries.contains_key(s) || self.changes.slots.contains_key(s))
+                }));
         if !keep_session {
             for session in self
                 .sessions
@@ -257,6 +266,7 @@ impl Registry {
             {
                 self.close_row(&session);
                 self.close_query(&session);
+                self.close_change(&session);
             }
         }
         let client = self.clients.get_mut(id).ok_or(UNPAIRED)?;
@@ -302,7 +312,9 @@ impl Registry {
         Ok(())
     }
     fn prune(&mut self, clock: &Clock, now: Now) -> Result<()> {
+        self.retry_job_receipts();
         self.settle_retirements()?;
+        self.prune_changes(clock, now)?;
         self.prune_queries(clock, now)?;
         self.prune_rows(clock, now)?;
         self.prune_comparisons(clock, now)?;
@@ -442,6 +454,7 @@ impl Registry {
                     comparison: None,
                     row_read: None,
                     query: None,
+                    change: None,
                 },
             },
         );
@@ -462,6 +475,7 @@ impl Registry {
         self.peers.remove(session);
         self.close_row(session);
         self.close_query(session);
+        self.close_change(session);
         if let Some(slot) = self.comparisons.remove(session)
             && let (Some(grant), Some(owner)) = (slot.grant, self.sessions.get(session))
         {
@@ -498,6 +512,11 @@ impl McpClients {
             inner: Mutex::new(None),
             clock: Clock::new(),
             readers: Semaphore::new(4),
+            writers: Arc::new(Semaphore::new(4)),
+            #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+            change_gate: Mutex::default(),
+            #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+            lose_change: Default::default(),
             #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
             comparison_gate: Mutex::default(),
             #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
@@ -548,6 +567,7 @@ impl McpClients {
                 view.comparison = r.comparison_view(&view.id);
                 view.row_read = r.row_view(&view.id);
                 view.query=r.query_view(&view.id);
+                view.change = r.change_view(&view.id);
                 if let Some((label,fingerprint)) = r.comparison_peer(&view.id) {
                     view.label.clone_from(label);
                     view.key_fingerprint.clone_from(fingerprint);
@@ -557,7 +577,9 @@ impl McpClients {
             clients.sort_by(|a, b| a.id.cmp(&b.id));
             Ok(McpClientsState {
                 message: failure.unwrap_or_else(|| {
-                    if r.receipt_warning {
+                    if !r.changes.finishing.is_empty() {
+                        "A staging job finished. Its final receipt is awaiting local storage.".into()
+                    } else if r.receipt_warning {
                         "A final MCP activity record could not be saved. Check the earlier dispatch record.".into()
                     } else if config.is_some() {
                         String::new()
@@ -569,6 +591,7 @@ impl McpClients {
                 pending,
                 clients,
                 activity: r.store.activity()?,
+                change_receipts: r.store.change_receipts()?,
             })
         })
     }
