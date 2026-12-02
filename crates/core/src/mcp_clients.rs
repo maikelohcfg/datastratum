@@ -41,6 +41,9 @@ pub struct McpClient {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub comparison: Option<McpComparisonGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub row_read: Option<McpRowGrant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -93,4 +96,39 @@ pub struct McpComparisonOpen {
     pub reference: SnapshotReceipt,
     pub target: SnapshotReceipt,
     pub plan_fingerprint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpRowScope {
+    pub id: String,
+    pub connection_name: String,
+    pub connection_revision: String,
+    pub database: String,
+    pub schema: String,
+    pub table: String,
+    pub role: String,
+    pub primary_key: String,
+    pub columns: Vec<AiColumn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpRowReview {
+    pub id: String,
+    pub scope: McpRowScope,
+    pub columns: Vec<String>,
+    pub after_key: Option<String>,
+    pub limit: u32,
+    pub result_json: String,
+    pub row_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpRowGrant {
+    pub id: String,
+    pub expires_at: String,
+    pub status: String,
+    pub review: McpRowReview,
 }

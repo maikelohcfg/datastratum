@@ -24,7 +24,9 @@ WHERE n.nspname::text=$1 AND c.relname::text=$2
   AND tree.amname='btree' AND op.oid<16384 AND op.opcdefault AND op.opcname='int8_ops'
   AND i.indnkeyatts=1 AND i.indisunique AND i.indisvalid AND i.indisready AND i.indislive
   AND i.indoption[0]=0 AND i.indcollation[0]=0
-  AND r.rolname='ds_mcp_reader' AND c.relowner<>r.oid
+  AND r.rolname='ds_mcp_reader'
+  AND NOT pg_has_role(r.oid,c.relowner,'USAGE') AND NOT pg_has_role(r.oid,n.nspowner,'USAGE')
+  AND NOT EXISTS (SELECT FROM pg_database d WHERE d.datname=current_database() AND pg_has_role(r.oid,d.datdba,'USAGE'))
   AND NOT (r.rolcanlogin OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls)
   AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
   AND pg_has_role(session_user, r.oid, CASE WHEN current_setting('server_version_num')::int>=160000 THEN 'SET' ELSE 'MEMBER' END)

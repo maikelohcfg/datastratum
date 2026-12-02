@@ -93,7 +93,7 @@ use datastratum_core::{
 };
 use datastratum_core::{
     McpClient, McpClientsState, McpComparisonGrant, McpComparisonOpen, McpComparisonReview,
-    McpGrant, McpPending, McpScope,
+    McpGrant, McpPending, McpRowGrant, McpRowReview, McpRowScope, McpScope,
 };
 use datastratum_core::{
     MigrationApplyEvidence, MigrationApplyEvidencePage, MigrationApplyPhase, MigrationApplyStatus,
@@ -163,6 +163,9 @@ fn main() -> io::Result<()> {
         McpComparisonReview::decl(&config),
         McpComparisonGrant::decl(&config),
         McpComparisonOpen::decl(&config),
+        McpRowScope::decl(&config),
+        McpRowReview::decl(&config),
+        McpRowGrant::decl(&config),
         McpClient::decl(&config),
         McpScope::decl(&config),
         McpClientsState::decl(&config),

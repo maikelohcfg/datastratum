@@ -155,6 +155,14 @@ async fn read_reviewed_window() {
             "REVOKE UPDATE(is_gift) ON public.orders FROM ds_mcp_reader",
         ),
         (
+            "ALTER DATABASE postgres OWNER TO ds_mcp_reader",
+            "ALTER DATABASE postgres OWNER TO postgres",
+        ),
+        (
+            "ALTER SCHEMA public OWNER TO ds_mcp_reader",
+            "ALTER SCHEMA public OWNER TO pg_database_owner",
+        ),
+        (
             "ALTER ROLE ds_mcp_reader LOGIN",
             "ALTER ROLE ds_mcp_reader NOLOGIN",
         ),

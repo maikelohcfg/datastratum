@@ -30,7 +30,13 @@ export type McpComparisonGrant = { id: string, review: McpComparisonReview, expi
 
 export type McpComparisonOpen = { reference: SnapshotReceipt, target: SnapshotReceipt, planFingerprint: string, };
 
-export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null, comparison?: McpComparisonGrant, };
+export type McpRowScope = { id: string, connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, primaryKey: string, columns: Array<AiColumn>, };
+
+export type McpRowReview = { id: string, scope: McpRowScope, columns: Array<string>, afterKey: string | null, limit: number, resultJson: string, rowCount: number, };
+
+export type McpRowGrant = { id: string, expiresAt: string, status: string, review: McpRowReview, };
+
+export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null, comparison?: McpComparisonGrant, rowRead?: McpRowGrant, };
 
 export type McpScope = { id: string, connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<AiColumn>, };
 

@@ -8,6 +8,7 @@ import { verifyMigrationPlan } from "../tests/migration-plan-browser.mjs";
 import { verifySchemaComparison } from "../tests/schema-comparison-browser.mjs";
 import { verifyTableDesigner } from "../tests/table-designer-browser.mjs";
 import { verifyMcpComparison } from "../tests/mcp-comparison-browser.mjs";
+import { verifyMcpRows } from "../tests/mcp-rows-browser.mjs";
 import { verifyMcpClients } from "../tests/mcp-clients-browser.mjs";
 import { verifyIndexProposal } from "../tests/index-proposal-browser.mjs";
 import { verifyAiContext } from "../tests/ai-context-browser.mjs";
@@ -313,6 +314,7 @@ try {
   await verifyIndexProposal(browser, origin, watch);
   await verifyMcpClients(browser, origin, watch);
   await verifyMcpComparison(browser, origin, watch);
+  await verifyMcpRows(browser, origin, watch);
   await verifyTableDesigner(browser, origin, watch);
   await verifySchemaComparison(browser, origin, watch);
   await verifyMigrationPlan(browser, origin, watch);

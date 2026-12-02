@@ -36,6 +36,9 @@ mod mcp_comparison_integration;
 mod mcp_integration;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 mod mcp_reconnect_integration;
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+mod mcp_row_integration;
+mod mcp_row_source;
 #[cfg(test)]
 mod mongo_aggregation_ipc_tests;
 mod mongo_browser;
@@ -338,6 +341,10 @@ fn main() {
             mcp_clients::mcp_comparison_revoke,
             mcp_clients::mcp_comparison_take,
             mcp_clients::mcp_comparison_opened,
+            mcp_clients::mcp_row_scope,
+            mcp_clients::mcp_row_review,
+            mcp_clients::mcp_row_grant,
+            mcp_clients::mcp_row_revoke,
             index_proposals::index_proposal_list,
             index_proposals::index_proposal_status,
             index_proposals::index_proposal_approve,
