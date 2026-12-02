@@ -63,6 +63,7 @@ mod mysql_sql_ipc_tests;
 #[cfg(test)]
 mod mysql_table_ipc_tests;
 mod native_entry;
+mod plugins;
 #[cfg(all(test, feature = "fixtures"))]
 mod portable_integration;
 mod portable_picker;
@@ -77,6 +78,7 @@ mod profile_commands;
 mod profile_fixture;
 mod profile_network;
 mod profiles;
+mod schedules;
 #[cfg(test)]
 mod sqlite_catalog_ipc_tests;
 #[cfg(test)]
@@ -85,6 +87,7 @@ mod sqlite_editor_ipc_tests;
 mod sqlite_file_ipc_tests;
 #[cfg(test)]
 mod sqlite_table_ipc_tests;
+mod sqlserver;
 mod table_commands;
 mod transfer_commands;
 mod tunnel;
@@ -168,6 +171,16 @@ async fn workbench_context(
 }
 
 #[tauri::command]
+async fn schema_columns(
+    workbench: tauri::State<'_, Workbench>,
+    session_id: String,
+    schema: String,
+    table: String,
+) -> Result<datastratum_core::MetadataColumns, String> {
+    workbench.columns(&session_id, &schema, &table).await
+}
+
+#[tauri::command]
 async fn schema_objects(
     workbench: tauri::State<'_, Workbench>,
     mode: tauri::State<'_, LaunchMode>,
@@ -194,6 +207,7 @@ fn desktop_context<R: tauri::Runtime>() -> tauri::Context<R> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LauncherEngine {
     Postgres,
+    SqlServer,
     Mongo,
     Keys(datastratum_keyvalue::KeyEngine),
 }
@@ -209,7 +223,7 @@ fn launcher_engine(
             Some(
                 args.next()
                     .and_then(|arg| arg.to_str())
-                    .ok_or("--engine requires postgresql, mongodb, redis or valkey.")?,
+                    .ok_or("--engine requires postgresql, sqlserver, mongodb, redis or valkey.")?,
             )
         } else {
             argument
@@ -222,10 +236,15 @@ fn launcher_engine(
             }
             selected = Some(match engine {
                 "postgresql" => LauncherEngine::Postgres,
+                "sqlserver" => LauncherEngine::SqlServer,
                 "mongodb" => LauncherEngine::Mongo,
                 "redis" => LauncherEngine::Keys(datastratum_keyvalue::KeyEngine::Redis),
                 "valkey" => LauncherEngine::Keys(datastratum_keyvalue::KeyEngine::Valkey),
-                _ => return Err("--engine requires postgresql, mongodb, redis or valkey."),
+                _ => {
+                    return Err(
+                        "--engine requires postgresql, sqlserver, mongodb, redis or valkey.",
+                    );
+                }
             });
         }
     }
@@ -255,6 +274,10 @@ fn main() {
         eprintln!("{message}");
         std::process::exit(2);
     });
+    if engine == LauncherEngine::SqlServer && !has("--connect-env") {
+        eprintln!("SQL Server requires an explicit --connect-env launch.");
+        std::process::exit(2);
+    }
     let mut context = desktop_context();
     if smoke_test {
         for window in &mut context.config_mut().app.windows {
@@ -283,6 +306,12 @@ fn main() {
             app.manage(portable_workspace::PortableWorkspace::new(
                 directory.clone(),
             ));
+            app.manage(sqlserver::SqlServer::new(matches!(
+                engine,
+                LauncherEngine::SqlServer
+            )));
+            app.manage(schedules::Schedules::new(directory.clone()));
+            app.manage(plugins::Plugins::new(directory.clone()));
             app.manage(profiles::Profiles::new(directory.clone()));
             app.manage(export_commands::Exports::open(&directory));
             app.manage(import_commands::Imports::open(&directory));
@@ -296,6 +325,7 @@ fn main() {
             app.manage(transfer_commands::Transfers::open(&directory));
             let target = connection.map(|mode| (mode, directory));
             let (workbench, mongo) = match engine {
+                LauncherEngine::SqlServer => (Workbench::new(None), None),
                 LauncherEngine::Mongo => (Workbench::new(None), target),
                 LauncherEngine::Postgres => (Workbench::new(target), None),
                 LauncherEngine::Keys(engine) => {
@@ -308,6 +338,7 @@ fn main() {
             };
             app.manage(MongoBrowser::new(mongo));
             app.manage(workbench);
+            schedules::start(app.handle().clone());
             mcp_clients::start_mcp_host(app.handle().clone());
             Ok(())
         })
@@ -366,6 +397,38 @@ fn main() {
             mcp_clients::mcp_query_take,
             mcp_clients::mcp_query_opened,
             portable_picker::portable_choose,
+            schedules::commands::schedule_run_review,
+            schedules::commands::schedule_history_jobs,
+            schedules::commands::schedule_view,
+            schedules::commands::schedule_choose_output,
+            schedules::commands::schedule_enable,
+            schedules::commands::schedule_disable,
+            schedules::commands::schedule_cancel,
+            schedules::commands::schedule_verify,
+            schedules::commands::schedule_closing,
+            schedules::commands::schedule_shutdown,
+            plugins::plugin_choose,
+            plugins::plugin_install,
+            plugins::plugin_list,
+            plugins::plugin_enable,
+            plugins::plugin_remove,
+            plugins::plugin_destination,
+            plugins::plugin_start,
+            plugins::plugin_status,
+            plugins::plugin_cancel,
+            sqlserver::sqlserver_format,
+            mcp_clients::catalog::mcp_catalog_scope,
+            mcp_clients::catalog::mcp_catalog_review,
+            mcp_clients::catalog::mcp_catalog_grant,
+            mcp_clients::catalog::mcp_catalog_status,
+            mcp_clients::catalog::mcp_catalog_revoke,
+            sqlserver::sqlserver_launcher,
+            sqlserver::sqlserver_open,
+            sqlserver::sqlserver_objects,
+            sqlserver::sqlserver_columns,
+            sqlserver::sqlserver_execute,
+            sqlserver::sqlserver_cancel,
+            sqlserver::sqlserver_close,
             portable_workspace::portable_state,
             portable_workspace::portable_trust,
             portable_workspace::portable_forget,
@@ -479,6 +542,7 @@ fn main() {
             workbench::sqlite_files::sqlite_file_forget,
             workbench::sqlite_files::sqlite_file_disconnect,
             schema_objects,
+            schema_columns,
             workbench::catalog::mysql_catalog_objects,
             workbench::catalog::mysql_catalog_columns,
             workbench::mysql_tables::mysql_table_open,
@@ -566,6 +630,7 @@ fn main() {
             table_commands::table_audit,
             table_commands::table_close,
             table_commands::table_close_request,
+            editor_commands::editor_release_open,
             editor_commands::editor_open,
             editor_commands::editor_preview,
             editor_commands::editor_describe_parameters,
@@ -616,6 +681,23 @@ fn main() {
         .build(context)
         .expect("DataStratum could not start its native shell")
         .run(|app, event| {
+            match &event {
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } if label == "main" && app.state::<schedules::Schedules>().closing_request() => {
+                    api.prevent_close();
+                    let _ = tauri::Emitter::emit_to(app, "main", "schedule-close-request", ());
+                }
+                tauri::RunEvent::ExitRequested { api, .. }
+                    if app.state::<schedules::Schedules>().closing_request() =>
+                {
+                    api.prevent_exit();
+                    let _ = tauri::Emitter::emit_to(app, "main", "schedule-close-request", ());
+                }
+                _ => {}
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Ready = event
                 && let Some(window) = app.get_webview_window("main")

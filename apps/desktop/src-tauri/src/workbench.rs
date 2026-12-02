@@ -164,6 +164,31 @@ impl Workbench {
         }
     }
 
+    pub async fn columns(
+        &self,
+        id: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<datastratum_core::MetadataColumns, String> {
+        if [schema, table]
+            .iter()
+            .any(|n| n.is_empty() || n.len() > 63 || n.contains('\0'))
+        {
+            return Err("Invalid PostgreSQL identifier.".into());
+        }
+        let mut state = self.state.lock().await;
+        self.check_saved_source(&mut state).await?;
+        let State::Connected(connection) = &mut *state else {
+            return Err("No active PostgreSQL session.".into());
+        };
+        if id != connection.target.session_id || schema != connection.target.schema {
+            return Err("The catalog session or selected schema changed.".into());
+        }
+        let result = connection.metadata.columns(schema, table).await;
+        self.finish_metadata_read(&mut state).await?;
+        result.map_err(|e| e.to_string())
+    }
+
     pub async fn objects(
         &self,
         session_id: &str,
@@ -193,17 +218,23 @@ impl Workbench {
         {
             connection.smoke_objects = page.objects.iter().map(|item| item.name.clone()).collect();
         }
-        if connection.metadata.transaction_status() == TransactionStatus::Unknown {
-            self.end_closed_session(&mut state, false).await;
+        self.finish_metadata_read(&mut state).await?;
+        result.map_err(|e| e.to_string())
+    }
+
+    async fn finish_metadata_read(&self, state: &mut State) -> Result<(), String> {
+        if matches!(&*state, State::Connected(c) if c.metadata.transaction_status() == TransactionStatus::Unknown)
+        {
+            self.end_closed_session(state, false).await;
         } else {
-            self.check_saved_source(&mut state).await?;
+            self.check_saved_source(state).await?;
             if matches!(*state, State::ProfileClosed { .. }) {
                 return Err(
                     "This profile changed during the read. Reopen it before continuing.".into(),
                 );
             }
         }
-        result.map_err(|e| e.to_string())
+        Ok(())
     }
 
     /// An admitted fixture's local verification can finish after disconnecting its

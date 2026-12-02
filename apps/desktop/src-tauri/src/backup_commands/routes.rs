@@ -15,7 +15,7 @@ pub(super) fn endpoint(id: Uuid, revision: u32, f: &ProfileFields) -> BackupEndp
         version: None,
     }
 }
-pub(super) async fn profile(
+pub(crate) async fn profile(
     profiles: &Profiles,
     id: Uuid,
     revision: Option<u32>,
@@ -87,7 +87,7 @@ impl BoundSource {
         })
     }
 }
-pub(super) struct Connection {
+pub(crate) struct Connection {
     pub live: LiveDatabase,
     pub endpoint: BackupEndpoint,
     pub auth: String,
@@ -103,7 +103,7 @@ impl Connection {
         )
     }
 }
-pub(super) async fn open_connection(
+pub(crate) async fn open_connection(
     profiles: &Profiles,
     endpoint: &BackupEndpoint,
     expected: &str,

@@ -1,6 +1,6 @@
 //! Local PostgreSQL archive jobs. WebView requests identify receipts and saved profiles.
 //! Paths, utilities, credentials, archive manifests, execution and recovery stay in Rust.
-mod routes;
+pub(crate) mod routes;
 mod store;
 #[cfg(test)]
 mod tests;
