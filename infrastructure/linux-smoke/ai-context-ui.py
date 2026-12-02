@@ -12,6 +12,7 @@ import threading
 import time
 
 from ai_context_provider_fixture import ProviderFixture
+from installed_model_relay import GuestRelay
 
 spec = importlib.util.spec_from_file_location("transfer", Path(__file__).with_name("customer-transfer-ui.py"))
 transfer = importlib.util.module_from_spec(spec)
@@ -85,6 +86,8 @@ class AssistantSurface(transfer.TransferSurface):
                 raise RuntimeError(f"Could not focus {name}")
             self.keyboard.keys(prefix)
         self.field("Equality value", None, "11")
+        if os.environ.get("DS_INSTALLED_INDEX_MODEL"):
+            self.field("Prompt", None, "Use estimate_index_query with the selected object and columns to inspect latest orders for one customer. After receiving the plan use propose_index with this object and the two keys customer_id and placed_at to request a staging B-tree review.")
         self.press("Review first request")
         first = self.read_payload()
         query = json.loads(json.loads(first)["messages"][-1]["content"])["query"]
@@ -110,6 +113,8 @@ class AssistantSurface(transfer.TransferSurface):
         self.capture_window("/shared/disclosure.png")
         self.press("Review approval…")
         self.label("Create this index in staging?")
+        if os.environ.get("DS_INSTALLED_INDEX_MODEL"):
+            assert provider.relay.check_before_approval()
         ui.progress("Opened the native-backed proposal and its staging confirmation.")
         self.press("Approve and run once")
         self.label("Commit acknowledged")
@@ -203,12 +208,14 @@ class AssistantSurface(transfer.TransferSurface):
 if __name__ == "__main__":
     listener = ui.enable_accessibility()
     token = secrets.token_urlsafe(32)
-    with serving(ProviderFixture()) as provider, serving(TeamProvider(token)) as team:
+    model = os.environ.get("DS_INSTALLED_INDEX_MODEL")
+    relay = GuestRelay() if model else None
+    with serving(ProviderFixture(relay=relay)) as provider, serving(TeamProvider(token)) as team:
         os.environ["DATASTRATUM_AI_REMOTE_ENDPOINT"] = f"https://localhost:{team.server_port}"
         os.environ["DATASTRATUM_AI_REMOTE_MODEL"] = "team-tools"
         os.environ["DATASTRATUM_AI_REMOTE_BEARER"] = token
         os.environ["DATASTRATUM_AI_LOCAL_ENDPOINT"] = f"http://127.0.0.1:{provider.server_port}"
-        os.environ["DATASTRATUM_AI_LOCAL_MODEL"] = "fixture-tools"
+        os.environ["DATASTRATUM_AI_LOCAL_MODEL"] = model or "fixture-tools"
         surface = AssistantSurface(sys.argv[1])
         try:
             if os.environ.get("DS_INDEX_EXERCISE") == "1":

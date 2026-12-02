@@ -12,7 +12,7 @@ from postgres_snapshot_acceptance import sql
 from ai_context_acceptance import seed_ai, source_hash
 
 
-def run(package, screenshot, index=False):
+def run(package, screenshot, index=False, ollama=None, model=None):
     with tempfile.TemporaryDirectory(prefix="ds-ai-gtk-") as temporary:
         root = Path(temporary)
         shared = root / "shared"
@@ -29,6 +29,8 @@ def run(package, screenshot, index=False):
             gtk = ROOT / "infrastructure/linux-smoke"
             command = ["docker", "run", "--rm", "--init", "-i", "--pull=never", "--platform", "linux/amd64",
                        "--network", network, "--shm-size=256m", "-e", f"DS_INDEX_EXERCISE={int(index)}"]
+            if ollama:
+                command.extend(["-e", f"DS_INSTALLED_INDEX_MODEL={model}"])
             mounts = [(package, "/input/app.deb"), (root / "ca.crt", "/input/ca.crt"),
                       (root / "server/server.crt", "/input/server.crt"),
                       (root / "server/server.key", "/input/server.key")]
@@ -36,6 +38,7 @@ def run(package, screenshot, index=False):
                          "mongo-profile-ui.py", "mongo-ui.py", "profile-ui.py"]:
                 mounts.append((gtk / file, "/input/" + file))
             mounts.append((ROOT / "scripts/ai_context_provider_fixture.py", "/input/ai_context_provider_fixture.py"))
+            mounts.append((ROOT / "scripts/installed_model_relay.py", "/input/installed_model_relay.py"))
             for source, target in mounts:
                 command.extend(["--mount", f"type=bind,src={source},dst={target},readonly"])
             command += ["--mount", f"type=bind,src={shared},dst=/shared",
@@ -54,7 +57,13 @@ def run(package, screenshot, index=False):
                     xvfb-run -a dbus-run-session -- python3 /input/ai-context-ui.py /usr/bin/datastratum-desktop
                 '
             """]
-            subprocess.run(command, input=(password+"\n").encode(), check=True, timeout=540)
+            if ollama:
+                from installed_model_relay import exercise
+                def index_absent():
+                    return sql(db, "SELECT to_regclass('public.orders_customer_id_placed_at_idx') IS NULL") == "t"
+                exercise(command, password, ollama, model, index_absent)
+            else:
+                subprocess.run(command, input=(password+"\n").encode(), check=True, timeout=540)
             assert source_hash(db) == before
             if index:
                 assert sql(db, """
@@ -75,5 +84,9 @@ if __name__ == "__main__":
     parser.add_argument("package", type=Path)
     parser.add_argument("--screenshot", type=Path)
     parser.add_argument("--index", action="store_true", help="Run the proposed index and verify its definition")
+    parser.add_argument("--ollama", help="Use a real model at this host-loopback Ollama URL")
+    parser.add_argument("--model", help="Locally installed Ollama model for the index walkthrough")
     args = parser.parse_args()
-    run(args.package.resolve(strict=True), args.screenshot, args.index)
+    if bool(args.ollama) != bool(args.model) or (args.ollama and not args.index):
+        parser.error("--ollama and --model must be used together with --index")
+    run(args.package.resolve(strict=True), args.screenshot, args.index, args.ollama, args.model)

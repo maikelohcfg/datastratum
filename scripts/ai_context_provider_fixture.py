@@ -11,8 +11,9 @@ from urllib.parse import urlsplit
 
 
 class ProviderFixture(ThreadingHTTPServer):
-    def __init__(self, port=0, upstream=None, revoke=None, pause=None, expected_bearer=None):
+    def __init__(self, port=0, upstream=None, revoke=None, pause=None, expected_bearer=None, relay=None):
         self.upstream = None
+        self.relay = relay
         if upstream:
             url = urlsplit(upstream)
             if not (url.scheme == "http" and url.path in ("", "/") and not url.username
@@ -52,6 +53,10 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(size)
         if self.path == "/api/chat":
             self.server.chat.append(body)
+        if self.server.relay:
+            status, data = self.server.relay(self.path, body)
+            self.write_response(status, data)
+            return
         if self.server.upstream:
             conn = HTTPConnection(*self.server.upstream, timeout=120)
             try:
