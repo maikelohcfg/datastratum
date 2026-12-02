@@ -192,20 +192,31 @@ fn equivalent_destination_spellings_share_one_active_reservation() {
 
 #[test]
 fn uncommitted_worker_lease_can_only_be_reclaimed_after_its_owner_exits() {
+    if let Some(root) = std::env::var_os("DATASTRATUM_EXPORT_TEST_ROOT") {
+        // Stop the worker between locking a new file and committing its admission.
+        let root = Path::new(&root);
+        let job = Uuid::parse_str(&std::env::var("DATASTRATUM_EXPORT_TEST_JOB").unwrap()).unwrap();
+        let path = root.join("journal/export-workers").join(job.to_string());
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lease = options.open(path).unwrap();
+        lease.try_lock().unwrap();
+        ready_until_stopped(root);
+    }
     let fixture = Fixture::new();
     let store = fixture.store();
     let id = Uuid::new_v4();
-    // Model the on-disk interval between creating a lease and committing its job.
     let lease_path = fixture.journal.join("export-workers").join(id.to_string());
-    let mut options = fs::OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let lease = options.open(&lease_path).unwrap();
-    lease.try_lock().unwrap();
+    let child = ChildWorker::start(
+        fixture.temp.path(),
+        id,
+        "uncommitted_worker_lease_can_only_be_reclaimed_after_its_owner_exits",
+    );
     let chosen = fixture.destination("orders.csv");
     assert!(
         store
@@ -214,7 +225,7 @@ fn uncommitted_worker_lease_can_only_be_reclaimed_after_its_owner_exits() {
     );
     assert!(lease_path.is_file());
     assert!(store.get(id).unwrap().is_none());
-    drop(lease);
+    drop(child);
     let restarted = fixture.store();
     let worker = admit(&restarted, id, chosen);
     write_fixture(&worker, Uuid::new_v4());
@@ -503,6 +514,10 @@ fn fixture_worker_process(root: &Path) -> ! {
         Destination::capture(&root.join("output/orders.csv"), ExportFormat::Csv).unwrap();
     let worker = admit(&store, id, destination);
     write_fixture(&worker, Uuid::new_v4());
+    ready_until_stopped(root);
+}
+
+fn ready_until_stopped(root: &Path) -> ! {
     fs::write(root.join("ready"), b"ready").unwrap();
     thread::sleep(Duration::from_secs(60));
     panic!("the fixture parent did not terminate its worker");
@@ -511,12 +526,9 @@ fn fixture_worker_process(root: &Path) -> ! {
 struct ChildWorker(Child);
 
 impl ChildWorker {
-    fn start(root: &Path, job: Uuid) -> Self {
+    fn start(root: &Path, job: Uuid, test: &str) -> Self {
         let child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "live_owner_survives_observers_until_process_exit",
-            ])
+            .args(["--exact", test])
             .env("DATASTRATUM_EXPORT_TEST_ROOT", root)
             .env("DATASTRATUM_EXPORT_TEST_JOB", job.to_string())
             .stdin(Stdio::null())
@@ -552,7 +564,11 @@ fn live_owner_survives_observers_until_process_exit() {
     let fixture = Fixture::new();
     let id = Uuid::new_v4();
     let observer = fixture.store();
-    let child = ChildWorker::start(fixture.temp.path(), id);
+    let child = ChildWorker::start(
+        fixture.temp.path(),
+        id,
+        "live_owner_survives_observers_until_process_exit",
+    );
     let other_process_view = fixture.store();
     let live = current(&other_process_view, id);
     assert_eq!(live.phase, Phase::Streaming);

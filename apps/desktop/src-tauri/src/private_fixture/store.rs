@@ -7,6 +7,16 @@ use std::fs::{File, TryLockError};
 const STORAGE: &str = "The private fixture metadata is unavailable.";
 const APP: i64 = 0x44534658;
 
+pub(super) struct Lease(File);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // A concurrent process launch can temporarily inherit this open file
+        // description. Release ownership when this operation has finished.
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) struct Store {
     db: Connection,
     dir: PathBuf,
@@ -77,7 +87,7 @@ impl Store {
         Ok(Self { db, dir })
     }
 
-    pub fn lease(&self, name: &str) -> Result<Option<File>> {
+    pub fn lease(&self, name: &str) -> Result<Option<Lease>> {
         // Each operation has a fixed lock filename supplied by its native caller.
         let path = self.dir.join(name);
         private_file(&path).map_err(|_| STORAGE)?;
@@ -87,7 +97,7 @@ impl Store {
             .open(path)
             .map_err(|_| STORAGE)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(Lease(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(_) => Err(STORAGE.into()),
         }
@@ -301,4 +311,17 @@ impl Record {
         self.receipt.phase = phase;
         self.receipt.message = message.into();
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn persistent_lease_releases_while_a_duplicate_description_is_still_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let lease = store.lease("key-creation.lock").unwrap().unwrap();
+    let inherited = lease.0.try_clone().unwrap();
+    assert!(store.lease("key-creation.lock").unwrap().is_none());
+    drop(lease);
+    assert!(store.lease("key-creation.lock").unwrap().is_some());
+    drop(inherited);
 }

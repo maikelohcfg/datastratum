@@ -1,9 +1,6 @@
 use super::*;
 use datastratum_sqlite::Failure;
-use std::{
-    fs::File,
-    sync::atomic::{AtomicU8, Ordering},
-};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 const PREPARING: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -178,7 +175,7 @@ async fn finish(
     review: Arc<Review>,
     flag: Arc<AtomicU8>,
     mut record: Record,
-    _lease: File,
+    _lease: store::Lease,
 ) {
     #[cfg(test)]
     fixtures.wait_before_publication(id, &flag).await;
