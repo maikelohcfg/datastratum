@@ -14,6 +14,41 @@ from postgres_desktop_fixture import database_fixture, tls
 from postgres_snapshot_acceptance import sql
 
 
+def verify_saved_profile(db, root):
+    password = tls.prepare_desktop_reader(db)
+    sql(db, "ALTER ROLE ds_shell_reader CONNECTION LIMIT 2")
+    name = (
+        "workbench::administration::profile_receipt_tests::"
+        "saved_profile_binds_refresh_receipts_to_session_and_revision"
+    )
+    subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--offline",
+            "--locked",
+            "-p",
+            "datastratum-desktop",
+            "--bin",
+            "datastratum-desktop",
+            "--features",
+            "fixtures",
+            name,
+            "--",
+            "--ignored",
+            "--exact",
+        ],
+        cwd=ROOT,
+        check=True,
+        env={
+            **os.environ,
+            "DS_TLS_FIXTURE_CA": str(root / "ca.crt"),
+            "DS_TLS_FIXTURE_PORT": str(tls.published_port(db, 5432)),
+            "DS_PROFILE_READER_PASSWORD": password,
+        },
+    )
+
+
 def main():
     spec = importlib.util.spec_from_file_location(
         "admin_design_fixture",
@@ -84,6 +119,7 @@ def main():
                     "DS_ADMIN_NATIVE_PORT": str(tls.published_port(db, 5432)),
                 },
             )
+            verify_saved_profile(db, root)
 
 
 if __name__ == "__main__":

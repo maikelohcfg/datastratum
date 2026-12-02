@@ -269,3 +269,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "fixtures"))]
+#[path = "administration/tests.rs"]
+mod profile_receipt_tests;
