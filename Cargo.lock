@@ -1177,6 +1177,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gtk",
  "libc",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

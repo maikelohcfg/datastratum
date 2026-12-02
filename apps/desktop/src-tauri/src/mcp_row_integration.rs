@@ -17,16 +17,29 @@ use tauri::{Manager, WebviewWindowBuilder, async_runtime::block_on, test::mock_b
 #[test]
 #[ignore = "Run scripts/mcp_row_read_codex.py with the disposable TLS fixture and stock Codex"]
 fn stock_client_reads_reviewed_page_once() {
-    exercise(false)
+    exercise(Feature::Read)
 }
 
 #[test]
 #[ignore = "Run scripts/mcp_row_read_codex.py --query-plan with the disposable TLS fixture and stock Codex"]
 fn stock_client_receives_estimate_and_opens_unsent_editor() {
-    exercise(true)
+    exercise(Feature::Estimate)
 }
 
-fn exercise(query: bool) {
+#[test]
+#[ignore = "Run scripts/mcp_change_codex.py with the disposable staging fixture and stock Codex"]
+fn stock_client_proposes_one_desktop_approved_staging_change() {
+    exercise(Feature::Change)
+}
+
+#[derive(PartialEq)]
+enum Feature {
+    Read,
+    Estimate,
+    Change,
+}
+
+fn exercise(feature: Feature) {
     let root = PathBuf::from(env::var_os("DS_MCP_ACCEPTANCE_ROOT").unwrap());
     let directory = root.join("state");
     fs::create_dir(&directory).unwrap();
@@ -60,7 +73,15 @@ fn exercise(query: bool) {
             mcp_query_grant,
             mcp_query_revoke,
             mcp_query_take,
-            mcp_query_opened
+            mcp_query_opened,
+            crate::table_commands::table_open,
+            crate::table_commands::table_page,
+            mcp_change_scope,
+            mcp_change_grant,
+            mcp_change_revoke,
+            mcp_change_decide,
+            mcp_change_verify,
+            mcp_change_archive
         ])
         .build(crate::desktop_context())
         .unwrap();
@@ -104,10 +125,10 @@ fn exercise(query: bool) {
         serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap()["grants"]
             .clone()
     };
-    let discovery = if query {
-        "list_query_grants"
-    } else {
-        "list_row_read_grants"
+    let discovery = match feature {
+        Feature::Read => "list_row_read_grants",
+        Feature::Estimate => "list_query_grants",
+        Feature::Change => "list_change_grants",
     };
     denied(tool(discovery, json!({})));
     desktop(
@@ -115,8 +136,12 @@ fn exercise(query: bool) {
         json!({"requestId":client,"code":code["code"]}),
     );
     assert_eq!(grants(tool(discovery, json!({}))), json!([]));
-    if query {
-        crate::mcp_query_integration::exercise(&window, &session, client, &root, tool);
+    if feature != Feature::Read {
+        if feature == Feature::Change {
+            crate::mcp_change_integration::exercise(&window, &session, client, &root, tool);
+        } else {
+            crate::mcp_query_integration::exercise(&window, &session, client, &root, tool);
+        }
         drop(input);
         assert!(child.wait().unwrap().success());
         fs::write(root.join("passed"), []).unwrap();

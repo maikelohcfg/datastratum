@@ -34,12 +34,13 @@ datastratum-sqlite = { path = "../../../crates/sqlite" }
 datastratum-sql-text = { path = "../../../crates/sql-text" }
 serde.workspace = true
 serde_json.workspace = true
+ring = "0.17"
 rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
 tauri = { version = "=2.12.7", features = [] }
 tempfile = "3"
 tokio = { version = "1", features = ["sync", "rt", "time", "process", "net", "io-util"] }
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
 tauri = { version = "=2.12.7", default-features = false, features = ["test"] }

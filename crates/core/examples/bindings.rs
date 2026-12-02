@@ -92,9 +92,9 @@ use datastratum_core::{
     MongoSlot,
 };
 use datastratum_core::{
-    McpClient, McpClientsState, McpComparisonGrant, McpComparisonOpen, McpComparisonReview,
-    McpGrant, McpPending, McpQueryGrant, McpQueryOpen, McpQueryReview, McpRowGrant, McpRowReview,
-    McpRowScope, McpScope,
+    McpChangeGrant, McpChangeReceipt, McpChangeScope, McpClient, McpClientsState,
+    McpComparisonGrant, McpComparisonOpen, McpComparisonReview, McpGrant, McpPending,
+    McpQueryGrant, McpQueryOpen, McpQueryReview, McpRowGrant, McpRowReview, McpRowScope, McpScope,
 };
 use datastratum_core::{
     MigrationApplyEvidence, MigrationApplyEvidencePage, MigrationApplyPhase, MigrationApplyStatus,
@@ -170,6 +170,9 @@ fn main() -> io::Result<()> {
         McpQueryReview::decl(&config),
         McpQueryGrant::decl(&config),
         McpQueryOpen::decl(&config),
+        McpChangeScope::decl(&config),
+        McpChangeGrant::decl(&config),
+        McpChangeReceipt::decl(&config),
         McpClient::decl(&config),
         McpScope::decl(&config),
         McpClientsState::decl(&config),

@@ -29,6 +29,9 @@ mod key_hash_ipc_tests;
 mod key_ipc_tests;
 #[cfg(test)]
 mod key_test_window;
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+mod mcp_change_integration;
+mod mcp_change_source;
 mod mcp_clients;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 mod mcp_comparison_integration;
@@ -353,6 +356,12 @@ fn main() {
             mcp_clients::mcp_query_revoke,
             mcp_clients::mcp_query_take,
             mcp_clients::mcp_query_opened,
+            mcp_clients::mcp_change_scope,
+            mcp_clients::mcp_change_grant,
+            mcp_clients::mcp_change_revoke,
+            mcp_clients::mcp_change_decide,
+            mcp_clients::mcp_change_verify,
+            mcp_clients::mcp_change_archive,
             index_proposals::index_proposal_list,
             index_proposals::index_proposal_status,
             index_proposals::index_proposal_approve,

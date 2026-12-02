@@ -42,11 +42,17 @@ export type McpQueryGrant = { id: string, expiresAt: string, status: string, all
 
 export type McpQueryOpen = { editor: EditorSnapshot, sql: string, sqlFingerprint: string, sessionId: string, connectionId: string, connectionRevision: number, };
 
-export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null, comparison?: McpComparisonGrant, rowRead?: McpRowGrant, query?: McpQueryGrant, };
+export type McpChangeScope = { id: string, connectionId: string, connectionName: string, connectionRevision: number, database: string, schema: string, table: string, keyColumn: string, keyValue: string, column: string, expected: string, writer: string, relationOid: string, xmin: string, wrapBoundary: string, sql: string, };
+
+export type McpChangeGrant = { id: string, canRevoke: boolean, scope: McpChangeScope, phase: string, expiresAt: string, proposalId: string | null, approvalId: string | null, jobId: string | null, digest: string | null, decisionExpiresAt: string | null, replacement: string | null, observed: string | null, observation: string | null, };
+
+export type McpChangeReceipt = { jobId: string, approvalId: string, status: string, observation: string | null, canVerify: boolean, sqlstate?: string, };
+
+export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null, comparison?: McpComparisonGrant, rowRead?: McpRowGrant, query?: McpQueryGrant, change?: McpChangeGrant, };
 
 export type McpScope = { id: string, connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<AiColumn>, };
 
-export type McpClientsState = { configuration: string | null, message: string, pending: Array<McpPending>, clients: Array<McpClient>, activity: Array<string>, };
+export type McpClientsState = { configuration: string | null, message: string, pending: Array<McpPending>, clients: Array<McpClient>, activity: Array<string>, changeReceipts: Array<McpChangeReceipt>, };
 
 export type AiRecipient = { id: string, label: string, endpoint: string, model: string, local: boolean, };
 

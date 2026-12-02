@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::{Result, STALE, uuid};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Source {
     pub target: WorkbenchTarget,
     pub owner: Uuid,

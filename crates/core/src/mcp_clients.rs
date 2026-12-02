@@ -47,6 +47,9 @@ pub struct McpClient {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub query: Option<McpQueryGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub change: Option<McpChangeGrant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -70,6 +73,8 @@ pub struct McpClientsState {
     pub pending: Vec<McpPending>,
     pub clients: Vec<McpClient>,
     pub activity: Vec<String>,
+    #[serde(default)]
+    pub change_receipts: Vec<McpChangeReceipt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -167,4 +172,75 @@ pub struct McpQueryOpen {
     pub session_id: String,
     pub connection_id: String,
     pub connection_revision: u32,
+}
+
+/// Desktop-only display of the cell resolved from a native table row handle.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpChangeScope {
+    pub id: String,
+    pub connection_id: String,
+    pub connection_name: String,
+    pub connection_revision: u32,
+    pub database: String,
+    pub schema: String,
+    pub table: String,
+    pub key_column: String,
+    pub key_value: String,
+    pub column: String,
+    pub expected: String,
+    pub writer: String,
+    pub relation_oid: String,
+    pub xmin: String,
+    pub wrap_boundary: String,
+    pub sql: String,
+}
+
+impl std::fmt::Debug for McpChangeScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpChangeScope")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpChangeGrant {
+    pub id: String,
+    pub can_revoke: bool,
+    pub scope: McpChangeScope,
+    pub phase: String,
+    pub expires_at: String,
+    pub proposal_id: Option<String>,
+    pub approval_id: Option<String>,
+    pub job_id: Option<String>,
+    pub digest: Option<String>,
+    pub decision_expires_at: Option<String>,
+    pub replacement: Option<String>,
+    pub observed: Option<String>,
+    pub observation: Option<String>,
+}
+
+impl std::fmt::Debug for McpChangeGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpChangeGrant")
+            .field("id", &self.id)
+            .field("phase", &self.phase)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacted local history remains available after the paired transport ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpChangeReceipt {
+    pub job_id: String,
+    pub approval_id: String,
+    pub status: String,
+    pub observation: Option<String>,
+    pub can_verify: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sqlstate: Option<String>,
 }

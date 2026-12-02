@@ -3,6 +3,8 @@ mod apply;
 mod builder;
 mod draft;
 mod progress;
+mod proposal;
+pub use proposal::SelectedCell;
 #[cfg(all(test, feature = "fixtures"))]
 mod tests;
 mod verify;
