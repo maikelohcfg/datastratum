@@ -1,0 +1,8 @@
+.mr-source{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:14px 0;padding:12px 14px;border:1px solid var(--line);border-radius:5px;background:var(--side);gap:10px}
+.mr-source dt,.mr-table small{font-size:11px;color:var(--sub)}
+.mr-source dd{margin:4px 0 0;font-weight:600}
+.mr-table small{display:block;font-weight:400}
+.mr-table td code{white-space:pre-wrap}
+.mr-setup{max-width:680px}
+.mr-setup label:not(.mcp-check){display:block;margin-top:12px}
+@container(max-width:560px){.mr-source{grid-template-columns:1fr}.mr-table th,.mr-table td{padding:6px}}

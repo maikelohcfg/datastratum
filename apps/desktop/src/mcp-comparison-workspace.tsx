@@ -117,7 +117,7 @@ export function McpComparisonWorkspace({client,busy,run,back,notice}: {client:Mc
         <p><code>compare_schemas</code> · {grant.delivered ? "Comparison delivered" : "Exact reviewed result"}</p>
         {grant.allowProposal && <p><code>propose_migration</code> · {grant.opened ? "Proposal opened in DataStratum" : "Open the corresponding plan in DataStratum"}</p>}</div>
         <div className="mcp-actions"><button disabled={busy} onClick={()=>setRevoke(grant.id)}>Revoke comparison grant…</button></div></section></div>
-        {revoke===grant.id && <RevokeDialog comparison label={client.label} close={yes=>{setRevoke(null); if(yes)void run(()=>mcpNative.revokeComparison(client.id,grant.id));}}/>}</> :
+        {revoke===grant.id && <RevokeDialog scope="comparison" label={client.label} close={yes=>{setRevoke(null); if(yes)void run(()=>mcpNative.revokeComparison(client.id,grant.id));}}/>}</> :
       hadGrant ? <p>Return to the paired session to review current access and local activity.</p> : <SelectCaptures client={client} busy={busy} run={run}/>}
   </main></div>;
 }

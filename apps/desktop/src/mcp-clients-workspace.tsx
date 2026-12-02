@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { McpClientsState } from "../../../packages/contracts/src/index";
 import { Configuration, Identity, Pair, RevokeDialog, Session, statusName } from "./mcp-client-panels";
+import { McpRowWorkspace } from "./mcp-row-workspace";
 import { McpComparisonWorkspace } from "./mcp-comparison-workspace";
 import { mcpNative } from "./mcp-clients-native";
 import { GrantReview, text, type CatalogProps, type Run } from "./mcp-grant-review";
@@ -14,6 +15,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [selection, select] = useState<Selection>({type:"configure"});
+  const [rowClient,setRowClient]=useState<string|null>(null);
   const [comparisonClient,setComparisonClient] = useState<string|null>(null);
   const [review, setReview] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
@@ -55,7 +57,8 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
           if (mounted.current) {
             setView(current); setReview(false);
             const known = typeof error === "string" && (/^The code did not match\. [12] attempts remain\.$/.test(error)
-              || error === "The reviewed PostgreSQL source changed. Open a fresh grant review." || error === "Revoke the existing grant for this registered key first.");
+              || error === "The reviewed PostgreSQL source changed. Open a fresh grant review." || error === "Revoke the existing grant for this registered key first."
+              || error === "The reviewed page, source or access changed. Review a fresh page.");
             setNotice(known ? error : "The action was not confirmed. Check the current request or registration below.");
           }
         } catch {if (mounted.current) {setUnavailable(true); setReview(false); setConfirmRevoke(false);}}
@@ -64,7 +67,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
   };
   function choose(next: Selection) {
     if (mutating.current) return;
-    select(next); setComparisonClient(null); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
+    select(next); setRowClient(null); setComparisonClient(null); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
     requestAnimationFrame(() => heading.current?.focus());
   }
   const request = selection.type === "pending" ? view?.pending.find(p => p.id === selection.id) : undefined;
@@ -72,6 +75,8 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
   const activeReview = review && client?.status === "paired" && client.connected && !unavailable;
   const step = selection.type === "configure" ? 0 : request ? 1 : activeReview ? 2 : 3;
   const canRevoke = client && ["active","paired"].includes(client.status) && !unavailable;
+  if(client && rowClient===client.id && (client.connected || client.rowRead) && !unavailable) return <McpRowWorkspace {...props} key={client.id}
+    client={client} busy={busy} run={run} notice={notice} back={()=>choose({type:"client",id:client.id})}/>;
   if(client && comparisonClient===client.id && client.connected && !unavailable) return <McpComparisonWorkspace key={client.id}
     client={client} busy={busy} run={run} notice={notice} back={()=>choose({type:"client",id:client.id})}/>;
   return <div className="mcp-scroll"><div className="mcp-layout">
@@ -104,6 +109,9 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
             {client.connected && !activeReview && <div className="mcp-actions"><button disabled={busy || unavailable} onClick={()=>{
               setNotice("");setComparisonClient(client.id);
             }}>{client.comparison ? "View comparison grant" : "Review comparison grant"}</button></div>}
+            {!activeReview && (client.connected || client.rowRead) && <div className="mcp-actions">
+              <button disabled={busy || unavailable} onClick={()=>{setRowClient(client.id);setNotice("");}}>
+                {client.rowRead ? "View row grant" : "Review row-read grant"}</button></div>}
             {canRevoke && <div className="mcp-actions">{client.status === "paired" && !activeReview &&
               <button className="mcp-primary" disabled={busy || !client.connected} onClick={() => {setReview(true); setNotice(""); heading.current?.focus();}}>Review metadata grant</button>}
               {activeReview ? <button disabled={busy} onClick={() => void run(() => mcpNative.decline(client.id), () => {

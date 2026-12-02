@@ -660,7 +660,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   function openExternalClients() {
     if (explorerSelection?.kind === "BASE TABLE" && target && importAvailable(explorerSelection)) {
       setPreferredTable({ schema: explorerSelection.schema, name: explorerSelection.name, sessionId: target.sessionId, revision: target.connectionRevision });
-    }
+    } else if (!externalActive) setPreferredTable(null);
     setExternalOpen(true);
     setSnapshotNavigation(false);
     showObject(externalClientsDocument);

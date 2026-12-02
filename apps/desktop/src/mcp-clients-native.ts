@@ -1,3 +1,4 @@
+import { checkedRowWindow } from "./mcp-row-native";
 import { reviewedResult } from "./mcp-comparison-native";
 import { invoke } from "@tauri-apps/api/core";
 import type { McpClient, McpClientsState, McpScope } from "../../../packages/contracts/src/index";
@@ -25,10 +26,18 @@ async function state(command: string, args?: Record<string, unknown>): Promise<M
       && typeof comparison.delivered === "boolean" && typeof comparison.opened === "boolean");
     reviewedResult(comparison.review);
   }
+  for (const {rowRead} of view.clients) {
+    if (!rowRead) continue;
+    check(rowRead.id && Number.isFinite(Date.parse(rowRead.expiresAt)) &&
+      ["active","delivered","uncertain","revoked","expired","changed","disconnected"].includes(rowRead.status));
+    checkedRowWindow(rowRead.review);
+  }
   return view;
 }
 export const mcpNative = {
   state: () => state("mcp_clients_state"),
+  grantRow: (clientId:string, reviewId:string, minutes:number) => state("mcp_row_grant",{clientId,reviewId,minutes,consent:true}),
+  revokeRow: (clientId:string, grantId:string) => state("mcp_row_revoke",{clientId,grantId}),
   grantComparison: (clientId: string, reviewId: string, minutes: number, allowProposal: boolean) =>
     state("mcp_comparison_grant",{clientId,reviewId,minutes,allowProposal,consent:true}),
   revokeComparison: (clientId: string, grantId: string) => state("mcp_comparison_revoke",{clientId,grantId}),
