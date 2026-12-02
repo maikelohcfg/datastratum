@@ -3,6 +3,7 @@ use crate::private_state::clock;
 mod commands;
 mod comparison;
 mod host;
+mod queries;
 mod rows;
 mod store;
 #[cfg(test)]
@@ -13,6 +14,7 @@ pub(crate) use comparison::commands::*;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 pub(crate) use host::hold_metadata;
 pub(crate) use host::start_mcp_host;
+pub(crate) use queries::commands::*;
 pub(crate) use rows::commands::*;
 
 use crate::{ai_context::source::Source, profiles::Profiles, workbench::Workbench};
@@ -85,6 +87,8 @@ struct Registry {
     pairs: HashMap<String, Pair>,
     comparisons: HashMap<String, comparison::Slot>,
     rows: HashMap<String, rows::Slot>,
+    queries: HashMap<String, queries::Slot>,
+    query_stdout: HashMap<String, HashMap<(String, bool), Audit>>,
     row_stdout: HashMap<String, HashMap<String, store::RowAudit>>,
     clients: HashMap<String, Client>,
     sessions: HashMap<String, String>,
@@ -105,6 +109,8 @@ pub(crate) struct McpClients {
     comparison_gate: Mutex<Option<comparison::FixturePause>>,
     #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
     row_gate: Mutex<Option<comparison::FixturePause>>,
+    #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+    query_gate: Mutex<Option<comparison::FixturePause>>,
     // An endpoint bind failure disables the connection instructions.
     failure: Mutex<Option<String>>,
 }
@@ -206,6 +212,7 @@ impl Registry {
                         grant: Some(grant.view.clone()),
                         comparison: None,
                         row_read: None,
+                        query: None,
                     },
                     key: Some(key),
                     grant: Some(grant),
@@ -219,6 +226,8 @@ impl Registry {
             pairs: HashMap::new(),
             comparisons: HashMap::new(),
             rows: HashMap::new(),
+            queries: HashMap::new(),
+            query_stdout: HashMap::new(),
             row_stdout: HashMap::new(),
             clients,
             sessions: HashMap::new(),
@@ -233,7 +242,12 @@ impl Registry {
         // A metadata grant can expire or lose its own profile while a separately
         // approved comparison is still valid on the same live session.
         let keep_session = matches!(status, "expired" | "stale")
-            && (self.comparison_view(id).is_some() || self.has_row_session(id));
+            && (self.comparison_view(id).is_some()
+                || self.has_row_session(id)
+                || self
+                    .sessions
+                    .iter()
+                    .any(|(s, c)| c == id && self.queries.contains_key(s)));
         if !keep_session {
             for session in self
                 .sessions
@@ -242,6 +256,7 @@ impl Registry {
                 .collect::<Vec<_>>()
             {
                 self.close_row(&session);
+                self.close_query(&session);
             }
         }
         let client = self.clients.get_mut(id).ok_or(UNPAIRED)?;
@@ -288,6 +303,7 @@ impl Registry {
     }
     fn prune(&mut self, clock: &Clock, now: Now) -> Result<()> {
         self.settle_retirements()?;
+        self.prune_queries(clock, now)?;
         self.prune_rows(clock, now)?;
         self.prune_comparisons(clock, now)?;
         let expired_pairs: Vec<_> = self
@@ -425,6 +441,7 @@ impl Registry {
                     grant: None,
                     comparison: None,
                     row_read: None,
+                    query: None,
                 },
             },
         );
@@ -444,6 +461,7 @@ impl Registry {
     fn close(&mut self, session: &str) -> Result<()> {
         self.peers.remove(session);
         self.close_row(session);
+        self.close_query(session);
         if let Some(slot) = self.comparisons.remove(session)
             && let (Some(grant), Some(owner)) = (slot.grant, self.sessions.get(session))
         {
@@ -484,6 +502,8 @@ impl McpClients {
             comparison_gate: Mutex::default(),
             #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
             row_gate: Mutex::default(),
+            #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+            query_gate: Mutex::default(),
             failure: Mutex::new(None),
         }
     }
@@ -527,6 +547,7 @@ impl McpClients {
                 let mut view = c.view.clone();
                 view.comparison = r.comparison_view(&view.id);
                 view.row_read = r.row_view(&view.id);
+                view.query=r.query_view(&view.id);
                 if let Some((label,fingerprint)) = r.comparison_peer(&view.id) {
                     view.label.clone_from(label);
                     view.key_fingerprint.clone_from(fingerprint);

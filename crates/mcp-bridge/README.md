@@ -22,6 +22,14 @@ When the user has granted proposal permission and this session has received the 
 
 The host records the one-use handoff before writing to the authenticated companion. The companion confirms the delivery after the SDK flushes the complete response to the external client's STDIO pipe. A partial write, broken pipe or missing acknowledgement leaves a consumed grant with an uncertain outcome. The client controls subsequent processing and retention.
 
+## Reviewed query estimates and editor handoffs
+
+`list_query_grants` takes `{}` and returns opaque handles and authorized operations for the current paired session. The desktop plans a generated, parameterized PostgreSQL query as its restricted reader. The reviewer sees the exact projected plan and can also allow opening the query as an unsent SQL draft. Grants expire after 15 minutes.
+
+`explain_query` takes `{"grant":"<grant UUID>"}` and can return the reviewed structural estimate once. Its single JSON text block contains node depth, type, native planner costs, estimated rows and width. The desktop rechecks the native source, privileges and exact estimate. The companion confirms delivery after the complete response reaches its STDIO pipe.
+
+If the grant includes editor access and the estimate was delivered, `open_in_editor` accepts the same single handle. The desktop creates a fresh editor on the reviewed connection and waits for the visible, unsent SQL to match the reviewed fingerprint. The client receives `{"opened":true}` when the desktop acknowledges the handoff. The bound estimate parameter stays local and the new editor starts with an empty binding. An uncertain handoff consumes the operation.
+
 ## Optional client-held Ed25519 key
 
 A cooperating client advertises `capabilities.experimental["io.datastratum/pairing"] = {"publicKey":"…"}` during initialization. The value is its raw 32-byte Ed25519 public key in lowercase hex. The response supplies `capabilities.experimental["io.datastratum/pairing"].challenge`. Sign the exact UTF-8 bytes of that string, including embedded line breaks. After `notifications/initialized`, send the JSON-RPC request `io.datastratum/prove` with `{"signature":"…"}` containing the 64-byte signature in lowercase hex. The challenge expires after 90 seconds and binds the session, the separately generated bridge key, the desktop key, a fresh nonce, the public client key and the label digest. Keep the client's private key in its own protected storage. A proof alone conveys no grant.

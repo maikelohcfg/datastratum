@@ -88,6 +88,34 @@ impl RowTool {
         }
     }
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum QueryTool {
+    Discover,
+    Estimate { grant: String },
+    Open { grant: String },
+}
+impl QueryTool {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Discover => true,
+            Self::Estimate { grant } | Self::Open { grant } => valid_grant(grant),
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub enum FlushReceipt {
+    Row(String),
+    Estimate(String),
+    Editor(String),
+}
+impl FlushReceipt {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Row(id) | Self::Estimate(id) | Self::Editor(id) => valid_grant(id),
+        }
+    }
+}
 fn valid_grant(grant: &str) -> bool {
     grant.len() == 36
         && grant.bytes().enumerate().all(|(i, b)| {
@@ -141,6 +169,17 @@ pub trait Broker: Send + Sync + 'static {
         _request: RowTool,
         _send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
     ) -> Result<(), Denial> {
+        Err(Denial::new("permission_denied"))
+    }
+    async fn query(
+        &self,
+        _session: &str,
+        _request: QueryTool,
+        _send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        Err(Denial::new("permission_denied"))
+    }
+    fn query_flushed(&self, _session: &str, _grant: &str, _editor: bool) -> Result<(), Denial> {
         Err(Denial::new("permission_denied"))
     }
     fn row_flushed(&self, _session: &str, _grant: &str) -> Result<(), Denial> {

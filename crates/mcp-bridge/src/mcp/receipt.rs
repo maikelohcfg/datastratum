@@ -1,6 +1,7 @@
 //! The desktop spends the one-use grant at IPC dispatch. Confirm delivery only
 //! after the SDK has flushed this particular MCP response to the client pipe.
 use super::State;
+use datastratum_mcp_bridge::FlushReceipt;
 use rmcp::{
     RoleServer,
     model::{JsonRpcMessage, ServerResult},
@@ -10,7 +11,7 @@ use rmcp::{
 use std::{io, sync::Arc};
 use tokio::sync::Mutex;
 
-pub(super) const MARKER: &str = "io.datastratum/internal-row-receipt";
+pub(super) const MARKER: &str = "io.datastratum/internal-stdout-receipt";
 pub(super) struct Output<T> {
     pub transport: T,
     pub state: Arc<Mutex<State>>,
@@ -26,9 +27,9 @@ impl<T: Transport<RoleServer, Error = io::Error>> Transport<RoleServer> for Outp
                 ServerResult::CallToolResult(tool)
                     if tool.meta.as_ref().is_some_and(|m| m.0.contains_key(MARKER)) =>
                 {
-                    tool.meta
-                        .take()
-                        .and_then(|m| m.0.get(MARKER)?.as_str().map(str::to_owned))
+                    tool.meta.take().and_then(|m| {
+                        serde_json::from_value::<FlushReceipt>(m.0.get(MARKER)?.clone()).ok()
+                    })
                 }
                 _ => None,
             },
@@ -41,7 +42,7 @@ impl<T: Transport<RoleServer, Error = io::Error>> Transport<RoleServer> for Outp
             if let Some(grant) = grant {
                 let mut state = state.lock().await;
                 if let State::Ready(client, _) = &mut *state
-                    && client.confirm_row_stdout(grant).await.is_err()
+                    && client.confirm_stdout(grant).await.is_err()
                 {
                     *state = State::Closed;
                 }

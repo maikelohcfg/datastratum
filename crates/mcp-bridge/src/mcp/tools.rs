@@ -1,5 +1,5 @@
 use super::denied;
-use datastratum_mcp_bridge::{Client, ComparisonTool, Describe, RowTool};
+use datastratum_mcp_bridge::{Client, ComparisonTool, Describe, FlushReceipt, QueryTool, RowTool};
 use rmcp::model::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -57,6 +57,24 @@ pub(super) fn catalog() -> Vec<Tool> {
             json!({"grant":{"type":"string","format":"uuid","description":"One-use handle returned by list_row_read_grants"}}),
             &["grant"],
         ),
+        tool(
+            "list_query_grants",
+            "List this paired session’s reviewed PostgreSQL estimates and permitted editor handoffs.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "explain_query",
+            "Receive one reviewed estimate as structural PostgreSQL plan nodes.",
+            json!({"grant":{"type":"string","format":"uuid","description":"Opaque handle returned by list_query_grants"}}),
+            &["grant"],
+        ),
+        tool(
+            "open_in_editor",
+            "After delivery of a reviewed estimate, open the corresponding unsent desktop SQL once if explicitly permitted.",
+            json!({"grant":{"type":"string","format":"uuid","description":"Opaque handle returned by list_query_grants"}}),
+            &["grant"],
+        ),
     ]
 }
 
@@ -88,24 +106,33 @@ pub(super) async fn call(
     };
     if let Some(op) = row.filter(RowTool::valid) {
         let receipt = match &op {
-            RowTool::Read { grant } => Some(grant.clone()),
+            RowTool::Read { grant } => Some(FlushReceipt::Row(grant.clone())),
             _ => None,
         };
-        return Ok(match client.row(op).await? {
-            Ok(payload) => {
-                let mut result = CallToolResult::success(vec![ContentBlock::text(payload)]);
-                if let Some(grant) = receipt {
-                    result.meta = Some(MetaObject(
-                        json!({super::receipt::MARKER:grant})
-                            .as_object()
-                            .unwrap()
-                            .clone(),
-                    ));
+        return Ok(reviewed_result(client.row(op).await?, receipt));
+    }
+    let query = match params.name.as_ref() {
+        "list_query_grants" if args.as_object().is_some_and(|a| a.is_empty()) => {
+            Some(QueryTool::Discover)
+        }
+        "explain_query" | "open_in_editor" => serde_json::from_value::<Compare>(args.clone())
+            .ok()
+            .map(|a| {
+                if params.name == "explain_query" {
+                    QueryTool::Estimate { grant: a.grant }
+                } else {
+                    QueryTool::Open { grant: a.grant }
                 }
-                result.into()
-            }
-            Err(code) => denied(&code),
-        });
+            }),
+        _ => None,
+    };
+    if let Some(op) = query.filter(QueryTool::valid) {
+        let receipt = match &op {
+            QueryTool::Estimate { grant } => Some(FlushReceipt::Estimate(grant.clone())),
+            QueryTool::Open { grant } => Some(FlushReceipt::Editor(grant.clone())),
+            QueryTool::Discover => None,
+        };
+        return Ok(reviewed_result(client.query(op).await?, receipt));
     }
     let op = match params.name.as_ref() {
         "list_comparison_grants" if args.as_object().is_some_and(|a| a.is_empty()) => {
@@ -152,4 +179,25 @@ pub(super) async fn call(
         .into(),
         Err(code) => denied(&code),
     })
+}
+
+fn reviewed_result(
+    answer: Result<String, String>,
+    receipt: Option<FlushReceipt>,
+) -> CallToolResponse {
+    match answer {
+        Ok(payload) => {
+            let mut result = CallToolResult::success(vec![ContentBlock::text(payload)]);
+            if let Some(receipt) = receipt {
+                result.meta = Some(MetaObject(
+                    json!({super::receipt::MARKER:receipt})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ));
+            }
+            result.into()
+        }
+        Err(code) => denied(&code),
+    }
 }

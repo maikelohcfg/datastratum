@@ -202,6 +202,27 @@ impl<R: Runtime> Broker for Host<R> {
             Ok(())
         });
     }
+    async fn query(
+        &self,
+        session: &str,
+        request: datastratum_mcp_bridge::QueryTool,
+        send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
+    ) -> std::result::Result<(), Denial> {
+        queries::invoke(&self.0, session, request, send)
+            .await
+            .map_err(|_| denied())
+    }
+    fn query_flushed(
+        &self,
+        session: &str,
+        grant: &str,
+        editor: bool,
+    ) -> std::result::Result<(), Denial> {
+        self.0
+            .state::<McpClients>()
+            .access(|r, _| r.query_flushed(session, grant, editor))
+            .map_err(|_| denied())
+    }
     async fn row(
         &self,
         session: &str,

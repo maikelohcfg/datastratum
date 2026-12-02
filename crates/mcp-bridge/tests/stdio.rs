@@ -39,6 +39,7 @@ struct Fixture {
     close_count: AtomicUsize,
     row_used: AtomicBool,
     row_receipts: AtomicUsize,
+    query_phase: AtomicUsize,
     allow: AtomicBool,
     held: AtomicBool,
     pending: Notify,
@@ -52,6 +53,7 @@ impl Default for Fixture {
             close_count: AtomicUsize::new(0),
             row_used: AtomicBool::default(),
             row_receipts: AtomicUsize::default(),
+            query_phase: AtomicUsize::default(),
             allow: AtomicBool::new(true),
             held: AtomicBool::new(false),
             pending: Notify::new(),
@@ -154,6 +156,53 @@ impl Broker for Fixture {
         assert_eq!(grant, GRANT);
         self.row_receipts.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+    async fn query(
+        &self,
+        session: &str,
+        request: QueryTool,
+        send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        self.check_session(session)?;
+        let contents = match request {
+            QueryTool::Discover => r#"{"grants":[]}"#.to_owned(),
+            QueryTool::Estimate { grant }
+                if grant == GRANT
+                    && self
+                        .query_phase
+                        .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok() =>
+            {
+                if self.held.load(Ordering::SeqCst) {
+                    self.pending.notify_one();
+                    self.release.notified().await;
+                }
+                reviewed_json()
+            }
+            QueryTool::Open { grant }
+                if grant == GRANT
+                    && self
+                        .query_phase
+                        .compare_exchange(2, 3, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok() =>
+            {
+                r#"{"opened":true}"#.to_owned()
+            }
+            _ => return Err(Denial::new("permission_denied")),
+        };
+        if send(&contents) {
+            Ok(())
+        } else {
+            Err(Denial::new("delivery_failed"))
+        }
+    }
+    fn query_flushed(&self, _: &str, grant: &str, editor: bool) -> Result<(), Denial> {
+        assert_eq!(grant, GRANT);
+        let expected = if editor { 3 } else { 1 };
+        self.query_phase
+            .compare_exchange(expected, expected + 1, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| ())
+            .map_err(|_| Denial::new("permission_denied"))
     }
     async fn deliver(
         &self,
@@ -273,7 +322,7 @@ async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
     client.rpc("tools/list", json!({}), 2).await;
     let tools = client.read().await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 9);
     assert_eq!(tools[0]["name"], "describe_object");
     client.describe(3).await;
     let result = client.read().await;
@@ -460,6 +509,85 @@ async fn row_tool_requires_one_handle_and_confirms_only_flushed_stdout() {
         1,
         "failed STDIO must leave delivery uncertain"
     );
+    server.abort();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn query_plan_and_editor_use_separate_confirmed_one_shot_receipts() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut client = Stdio::open(&path);
+    assert!(client.initialize(json!({})).await["result"].is_object());
+    client.initialized().await;
+    for (name, args) in [
+        ("explain_query", json!({"grant":GRANT,"sql":"select 1"})),
+        ("explain_query", json!({"grant":GRANT,"analyze":true})),
+        ("open_in_editor", json!({"grant":GRANT})),
+        ("list_query_grants", json!({"table":"orders"})),
+    ] {
+        assert_eq!(client.tool(name, args).await["isError"], true);
+    }
+    let body = client.tool("explain_query", json!({"grant":GRANT})).await;
+    assert_eq!(body["content"][0]["text"], reviewed_json());
+    assert!(body.get("_meta").is_none());
+    timeout(Duration::from_secs(2), async {
+        while broker.query_phase.load(Ordering::SeqCst) != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        client.tool("explain_query", json!({"grant":GRANT})).await["isError"],
+        true
+    );
+    assert_eq!(
+        client
+            .tool("open_in_editor", json!({"grant":GRANT,"editor":"other"}))
+            .await["isError"],
+        true
+    );
+    assert_eq!(
+        client.tool("open_in_editor", json!({"grant":GRANT})).await["content"][0]["text"],
+        r#"{"opened":true}"#
+    );
+    timeout(Duration::from_secs(2), async {
+        while broker.query_phase.load(Ordering::SeqCst) != 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        client.tool("open_in_editor", json!({"grant":GRANT})).await["isError"],
+        true
+    );
+    broker.query_phase.store(0, Ordering::SeqCst);
+    broker.held.store(true, Ordering::SeqCst);
+    client
+        .rpc(
+            "tools/call",
+            json!({"name":"explain_query","arguments":{"grant":GRANT}}),
+            84,
+        )
+        .await;
+    timeout(Duration::from_secs(3), broker.pending.notified())
+        .await
+        .unwrap();
+    client
+        .send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":84}}))
+        .await;
+    timeout(Duration::from_secs(3), async {
+        while broker.close_count.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(broker.query_phase.load(Ordering::SeqCst), 1);
+    client.close().await;
     server.abort();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

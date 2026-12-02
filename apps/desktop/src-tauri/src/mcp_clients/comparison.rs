@@ -67,6 +67,7 @@ impl Registry {
                     .comparisons
                     .get(s)
                     .is_some_and(|slot| slot.grant.is_some())
+                    || self.queries.get(s).is_some_and(|slot| slot.in_use())
                     || self.rows.get(s).is_some_and(|slot| slot.has_grant())))
             .then_some(s)
         });

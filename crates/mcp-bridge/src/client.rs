@@ -1,6 +1,6 @@
 use crate::{
-    Column, ComparisonTool, Describe, Endpoint, Pairing, RowTool, crypto, invalid,
-    local::ClientSocket, wire::*,
+    Column, ComparisonTool, Describe, Endpoint, FlushReceipt, Pairing, QueryTool, RowTool, crypto,
+    invalid, local::ClientSocket, wire::*,
 };
 use std::{io, time::Duration};
 use tokio::time::timeout;
@@ -101,8 +101,22 @@ impl Client {
             _ => Err(invalid()),
         }
     }
+    pub async fn query(&mut self, request: QueryTool) -> io::Result<Result<String, String>> {
+        match self.exchange(Request::Query(request)).await? {
+            Ok(Reply::Query(raw)) if raw.get().len() <= 4096 => Ok(Ok(raw.get().to_owned())),
+            Err(code) => Ok(Err(code)),
+            _ => Err(invalid()),
+        }
+    }
     pub async fn confirm_row_stdout(&mut self, grant: String) -> io::Result<()> {
-        match self.exchange(Request::RowFlushed(grant)).await? {
+        self.confirm_stdout(FlushReceipt::Row(grant)).await
+    }
+    pub async fn confirm_stdout(&mut self, receipt: FlushReceipt) -> io::Result<()> {
+        let request = match receipt {
+            FlushReceipt::Row(grant) => Request::RowFlushed(grant),
+            other => Request::Flushed(other),
+        };
+        match self.exchange(request).await? {
             Ok(Reply::RowRecorded) | Err(_) => Ok(()),
             _ => Err(invalid()),
         }
@@ -111,7 +125,10 @@ impl Client {
         if let Some(code) = &self.retired {
             return Ok(Err(code.clone()));
         }
-        let wait = if matches!(&request, Request::Comparison(_)) {
+        let wait = if matches!(
+            &request,
+            Request::Comparison(_) | Request::Query(QueryTool::Open { .. })
+        ) {
             65
         } else {
             20
@@ -131,6 +148,7 @@ impl Client {
             value @ (Reply::Columns(_)
             | Reply::Comparison(_)
             | Reply::Row(_)
+            | Reply::Query(_)
             | Reply::RowRecorded) => Ok(Ok(value)),
             Reply::Denied(code) if valid_reason(&code) => Ok(Err(code)),
             Reply::Retired(code) if valid_reason(&code) => {

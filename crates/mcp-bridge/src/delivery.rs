@@ -1,4 +1,4 @@
-use super::{Broker, Denial, Reply, Request, Socket, encode};
+use super::{Broker, Denial, FlushReceipt, QueryTool, Reply, Request, Socket, encode};
 use serde_json::value::RawValue;
 use std::{io, time::Duration};
 use tokio::time::timeout;
@@ -42,12 +42,19 @@ pub(super) async fn publish(
     session: &str,
     request: Request,
 ) -> io::Result<Option<Denial>> {
+    let request = match request {
+        Request::RowFlushed(grant) => Request::Flushed(FlushReceipt::Row(grant)),
+        request => request,
+    };
     let mut handoff = Handoff {
         socket,
         started: false,
         complete: false,
     };
-    let limit = if matches!(request, Request::Comparison(_)) {
+    let limit = if matches!(
+        request,
+        Request::Comparison(_) | Request::Query(QueryTool::Open { .. })
+    ) {
         60
     } else {
         15
@@ -86,8 +93,25 @@ pub(super) async fn publish(
                     .row(session, request, &mut |text| handoff.json(text, Reply::Row))
                     .await
             }
-            Request::RowFlushed(grant) if super::valid_grant(&grant) => {
-                broker.row_flushed(session, &grant)?;
+            Request::Query(request) if request.valid() => {
+                socket
+                    .writable()
+                    .await
+                    .map_err(|_| Denial::new("connection_closed"))?;
+                broker
+                    .query(session, request, &mut |text| {
+                        handoff.json(text, Reply::Query)
+                    })
+                    .await
+            }
+            Request::Flushed(receipt) if receipt.valid() => {
+                match receipt {
+                    FlushReceipt::Row(grant) => broker.row_flushed(session, &grant)?,
+                    FlushReceipt::Estimate(grant) => {
+                        broker.query_flushed(session, &grant, false)?
+                    }
+                    FlushReceipt::Editor(grant) => broker.query_flushed(session, &grant, true)?,
+                }
                 socket
                     .writable()
                     .await
