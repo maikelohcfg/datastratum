@@ -6,6 +6,7 @@ import { preview } from "vite";
 import { verifyMigrationApply } from "../tests/migration-apply-browser.mjs";
 import { verifyMigrationPlan } from "../tests/migration-plan-browser.mjs";
 import { verifySchemaComparison } from "../tests/schema-comparison-browser.mjs";
+import { verifyTableDesigner } from "../tests/table-designer-browser.mjs";
 import { verifyPostgresAdmin } from "../tests/pg-admin-browser.mjs";
 import { verifyPhysicalEr } from "../tests/physical-er-browser.mjs";
 import { verifySchemaSnapshots } from "../tests/schema-snapshot-browser.mjs";
@@ -300,6 +301,7 @@ try {
   await verifySchemaSnapshots(browser, origin, watch);
   await verifyPhysicalEr(browser, origin, watch);
   await verifyPostgresAdmin(browser, origin, watch);
+  await verifyTableDesigner(browser, origin, watch);
   await verifySchemaComparison(browser, origin, watch);
   await verifyMigrationPlan(browser, origin, watch);
   await verifyMigrationApply(browser, origin, watch);
