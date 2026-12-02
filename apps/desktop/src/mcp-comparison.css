@@ -1,0 +1,18 @@
+.mcg-layout{max-width:1280px}
+.mcg-layout h2{font-size:17px;margin:15px 0 7px}
+.mcg-layout .mcp-crumb button{padding:0;border:0;color:var(--emphasis);background:transparent;font-weight:inherit}
+.mcg-heading,.mcg-capture>div{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.mcg-pair,.mcg-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.mcg-columns{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);align-items:start;margin-top:14px}
+.mcg-capture,.mcg-select{padding:12px 14px;background:var(--side)}
+.mcg-capture h3{font-size:16px;margin:4px 0}
+.mcg-capture>div,.mcg-identities dt{color:var(--sub);font-size:12px}
+.mcg-capture:last-child{border-color:var(--focus,var(--line));background:var(--paper)}
+.mcg-identities{padding:7px 0;border-bottom:1px solid var(--line)}
+.mcg-identities dd{margin:2px 0 8px;overflow-wrap:anywhere}
+.mcg-table td small{display:block;margin-top:2px}
+.mcg-select{margin:7px 0;border:1px solid var(--line);border-radius:5px}
+.mcg-select button,.mcg-layout .mcp-section>button{margin-top:8px}
+.mcg-layout .mcp-check{align-items:baseline;margin-top:10px}
+@container(max-width:710px){.mcg-columns{grid-template-columns:1fr}}
+@container(max-width:480px){.mcg-pair{grid-template-columns:1fr}}

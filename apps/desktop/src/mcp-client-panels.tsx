@@ -61,7 +61,7 @@ export const statusName: Record<string,string> = {
   stale: "Connection or object changed", disconnected: "Bridge disconnected",
 };
 const statusMessage: Record<string,string> = {
-  paired: "Pairing is complete. Review a metadata grant to allow this client to read column definitions.",
+  paired: "Pairing is complete. Review a grant to share column definitions or a saved schema comparison.",
   revoked: "The registration and its reconnect authority have ended. Metadata already delivered may remain with the client.",
   expired: "This grant has expired. Start a new pairing request to review access again.",
   stale: "The reviewed scope is no longer current. A new grant requires a fresh review.",
@@ -84,7 +84,7 @@ export function Session({ client }: {client: McpClient}) {
     {client.status === "active" && grant ? <>{!client.connected && <p className="mcp-section">Bridge disconnected. A new session can resume this grant after fresh client-key proof.</p>}
       <ScopeTable grant={grant}/></> : <p className="mcp-section">{statusMessage[client.status] ?? "Refresh the client list to check this registration."}</p>}</>;
 }
-export function RevokeDialog({ close, label }: {close: (yes: boolean) => void; label: string}) {
+export function RevokeDialog({ close, label, comparison = false }: {close: (yes: boolean) => void; label: string; comparison?:boolean}) {
   const dialog = useRef<HTMLDialogElement>(null), cancel = useRef<HTMLButtonElement>(null);
   const id = useId();
   useLayoutEffect(() => {
@@ -93,7 +93,7 @@ export function RevokeDialog({ close, label }: {close: (yes: boolean) => void; l
     return () => {d.close(); if (opener instanceof HTMLElement && opener.isConnected) opener.focus();};
   }, []);
   return <dialog ref={dialog} className="mcp-modal" aria-labelledby={id} onCancel={e => {e.preventDefault(); close(false);}}>
-    <h2 id={id}>Revoke client access?</h2><p>End the registration for <bdi>{text(label)}</bdi>, its active sessions and reconnect authority. This stops future deliveries. The client may retain metadata it has already received.</p>
-    <div className="mcp-actions"><button ref={cancel} onClick={() => close(false)}>Cancel</button><button className="mcp-primary" onClick={() => close(true)}>Revoke access</button></div>
+    <h2 id={id}>{comparison ? "Revoke comparison grant?" : "Revoke client access?"}</h2>{comparison ? <p>End access to this comparison and future proposal requests for <bdi>{text(label)}</bdi>. The client may retain results already delivered.</p> : <p>End the registration for <bdi>{text(label)}</bdi>, its active sessions and reconnect authority. This stops future deliveries. The client may retain metadata it has already received.</p>}
+    <div className="mcp-actions"><button ref={cancel} onClick={() => close(false)}>Cancel</button><button className="mcp-primary" onClick={() => close(true)}>{comparison ? "Revoke comparison access" : "Revoke access"}</button></div>
   </dialog>;
 }

@@ -1,3 +1,4 @@
+import { reviewedResult } from "./mcp-comparison-native";
 import { invoke } from "@tauri-apps/api/core";
 import type { McpClient, McpClientsState, McpScope } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
@@ -18,10 +19,19 @@ async function state(command: string, args?: Record<string, unknown>): Promise<M
   check(view.pending.every(p => identity(p) && Number.isInteger(p.remainingSeconds) && Number.isInteger(p.attemptsLeft)));
   check(view.clients.every(c => identity(c) && typeof c.connected === "boolean" && typeof c.status === "string" && (!c.grant ||
     (Array.isArray(c.grant.columns) && c.grant.columns.length <= 3 && separate(c.grant.columns) && typeof c.grant.expiresAt === "string"))));
+  for (const {comparison} of view.clients) {
+    if (!comparison) continue;
+    check(comparison.id && Number.isFinite(Date.parse(comparison.expiresAt)) && typeof comparison.allowProposal === "boolean"
+      && typeof comparison.delivered === "boolean" && typeof comparison.opened === "boolean");
+    reviewedResult(comparison.review);
+  }
   return view;
 }
 export const mcpNative = {
   state: () => state("mcp_clients_state"),
+  grantComparison: (clientId: string, reviewId: string, minutes: number, allowProposal: boolean) =>
+    state("mcp_comparison_grant",{clientId,reviewId,minutes,allowProposal,consent:true}),
+  revokeComparison: (clientId: string, grantId: string) => state("mcp_comparison_revoke",{clientId,grantId}),
   confirm: (requestId: string, code: string) => state("mcp_clients_confirm", { requestId, code }),
   decline: (requestId: string) => state("mcp_clients_decline", { requestId }),
   revoke: (clientId: string) => state("mcp_clients_revoke", { clientId }),

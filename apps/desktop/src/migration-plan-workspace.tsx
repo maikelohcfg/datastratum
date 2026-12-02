@@ -40,7 +40,7 @@ function PlanState({ page, target, newer, back }: { page: MigrationPlanPage; tar
   return <section role="status" className="mp-state snap-notice"><h2>No changes to plan</h2><p>The saved captures match within the observed PostgreSQL schema.</p>
     <button className="snap-button" onClick={back}>Back to comparison</button></section>;
 }
-export default function MigrationPlanWorkspace({ reference, target, compare, back, prepare }: { reference: SnapshotReceipt; target: SnapshotReceipt; compare: Compare; back: () => void; prepare: (fingerprint: string) => void }) {
+export default function MigrationPlanWorkspace({ reference, target, compare, back, prepare, handoffId, confirmHandoff }: { reference: SnapshotReceipt; target: SnapshotReceipt; compare: Compare; back: () => void; prepare: (fingerprint: string) => void; handoffId?:string; confirmHandoff?:(id:string,fingerprint:string|null)=>void }) {
   const [section, setSection] = useState<MigrationSection>("steps");
   const [stepNumber, setStepNumber] = useState<number | null>(null), [omissionId, setOmissionId] = useState<string | null>(null);
   const [sqlFingerprint, setSqlFingerprint] = useState<string | null>(null);
@@ -59,7 +59,14 @@ export default function MigrationPlanWorkspace({ reference, target, compare, bac
   useEffect(() => { if (page) setLastPage(page); }, [page]);
   const bar = page ?? lastPage;
   useLayoutEffect(() => { title.current?.focus({ preventScroll: true }); }, []);
+  const acknowledged=useRef<string|null>(null);
   const fingerprint = page?.state === "ready" && page.stepCount ? page.planFingerprint : null;
+  useEffect(()=>{
+    if(!handoffId || !confirmHandoff || (!page && !error) || acknowledged.current===handoffId)return;
+    title.current?.focus({preventScroll:true});
+    acknowledged.current=handoffId;
+    confirmHandoff(handoffId, document.activeElement===title.current ? fingerprint : null);
+  },[handoffId,confirmHandoff,page,error,fingerprint]);
   useLayoutEffect(() => {
     if (sqlFingerprint && sqlFingerprint !== fingerprint) {
       setSqlFingerprint(null);

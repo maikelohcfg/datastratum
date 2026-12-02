@@ -6,6 +6,7 @@ import { CatalogExplorer, SideHeading, type CatalogRead } from "./catalog";
 import { PrivateDraftSession } from "./private-draft-session";
 import { Icon, type IconName } from "./icons";
 import { clamp, CommandPalette, navigateTabs, Splitter, useLayout, usePaneSize, type Command } from "./layout";
+import { useMcpPlanHandoff } from "./use-mcp-plan-handoff";
 import { closeApply } from "./migration-apply-native";
 import { closedProfileMessage, type SessionContext, type Target } from "./native";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
@@ -197,6 +198,9 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const [queryTabs, setQueryTabs] = useState<QueryTab[]>([]);
   const [activeQuery, setActiveQuery] = useState<string | null>(null);
   const showObject = useCallback((key: string | null) => { setActiveQuery(null); setActiveName(key); }, []);
+  const mcpPlans=useMcpPlanHandoff(planOpen ? comparison : null, migrationDocument, activeQuery ? null : activeName, key=>{
+    setSnapshotNavigation(false);showObject(key);
+  },()=>{setActiveName(activeName);setActiveQuery(activeQuery);});
   const designer = useDesignerDocuments(designerTab,activeQuery ? null : activeName,showObject);
   const data = useTableDocuments(target, activeQuery ? null : activeName, showObject);
   const objectTabs = data.documents;
@@ -257,7 +261,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     administrationTab.current = adminTarget ? { target: adminTarget, active: adminActive } : null;
   }, [administrationTab, adminTarget, adminActive]);
   const externalActive = !activeQuery && externalOpen && activeName === externalClientsDocument;
-  const snapshotPanel = !!activeIndex || externalActive || !!designer.active || fixtureActive || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
+  const snapshotPanel = !!mcpPlans.activeTab || !!activeIndex || externalActive || !!designer.active || fixtureActive || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
   const compactSnapshot = (snapshotPanel || !!activeAi || !!activeCustomerCompare || !!activeTransfer) && window.matchMedia("(max-width:820px)").matches;
   const sideShown = compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
   const dedicatedPanel = snapshotPanel || !!activeAi || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
@@ -352,10 +356,10 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     setPlanOpen(true);
     showObject(migrationDocument);
   }
-  function prepareApply(fingerprint: string) {
-    if (!comparison) return;
-    if (apply && (apply.reference.id !== comparison.reference.id || apply.target.id !== comparison.target.id)) releaseApply();
-    setApply({ ...comparison, fingerprint });
+  function prepareApply(fingerprint: string, pair = comparison) {
+    if (!pair) return;
+    if (apply && (apply.reference.id !== pair.reference.id || apply.target.id !== pair.target.id)) releaseApply();
+    setApply({ reference:pair.reference, target:pair.target, fingerprint });
     showObject(applyDocument);
   }
   function releaseApply() {
@@ -814,6 +818,12 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
               onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closePlan(); } }}><Icon name="code" />Migration plan</button>
             <button className="table-close-tab" aria-label="Close migration plan" tabIndex={planActive ? 0 : -1} onClick={closePlan}><Icon name="close" /></button>
           </div>}
+          {mcpPlans.tabs.map(tab=><div className="table-doc-tab" key={tab.key}>
+            <button role="tab" id={tab.key+"-tab"} className="editor-tab" aria-selected={tab.key===mcpPlans.activeTab?.key}
+              tabIndex={tab.key===mcpPlans.activeTab?.key ? 0 : -1} aria-controls={tab.key+"-panel"} onClick={()=>showObject(tab.key)}
+              onKeyDown={e=>{if(e.key==="Delete"){e.preventDefault();mcpPlans.close(tab.key);}}}><Icon name="code"/>Migration plan · {catalogText(tab.target.connectionName).text}</button>
+            <button className="table-close-tab" aria-label={"Close migration plan for "+catalogText(tab.target.connectionName).text}
+              tabIndex={tab.key===mcpPlans.activeTab?.key ? 0 : -1} onClick={()=>mcpPlans.close(tab.key)}><Icon name="close"/></button></div>)}
           {apply && <div className="table-doc-tab">
             <button role="tab" className="editor-tab" id="pg-apply-tab" aria-selected={applyActive} tabIndex={applyActive ? 0 : -1}
               aria-controls="pg-apply-panel" onClick={() => showObject(applyDocument)}
@@ -971,9 +981,15 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         {comparison && planOpen && <div className="workspace-dock" id="pg-plan-panel" role="tabpanel" aria-labelledby="pg-plan-tab" hidden={!planActive}>
           {planActive && <Suspense fallback={<p className="side-note" role="status">Reading migration plan…</p>}>
             <MigrationPlanWorkspace key={JSON.stringify([comparison.reference.id, comparison.target.id])} {...comparison}
-              compare={showComparison} back={() => showObject(comparisonDocument)} prepare={prepareApply} />
+              compare={showComparison} back={() => showObject(comparisonDocument)} prepare={prepareApply}
+              handoffId={mcpPlans.request?.key===migrationDocument ? mcpPlans.request.id : undefined} confirmHandoff={mcpPlans.confirm} />
           </Suspense>}
         </div>}
+        {mcpPlans.tabs.map(tab=><div className="workspace-dock" key={tab.key} id={tab.key+"-panel"} role="tabpanel" aria-labelledby={tab.key+"-tab"} hidden={mcpPlans.activeTab?.key!==tab.key}>
+          {mcpPlans.activeTab?.key===tab.key && <Suspense fallback={<p className="side-note" role="status">Reading migration plan…</p>}>
+            <MigrationPlanWorkspace reference={tab.reference} target={tab.target} compare={showComparison} back={()=>showComparison(tab.reference,tab.target)}
+              prepare={fingerprint=>prepareApply(fingerprint,tab)} handoffId={mcpPlans.request?.key===tab.key ? mcpPlans.request.id : undefined} confirmHandoff={mcpPlans.confirm}/>
+          </Suspense>}</div>)}
         {apply && <div className="workspace-dock" id="pg-apply-panel" role="tabpanel" aria-labelledby="pg-apply-tab" hidden={!applyActive}>
           {applyActive && <Suspense fallback={<p className="side-note" role="status">Reading migration receipt…</p>}>
             <MigrationApplyWorkspace key={JSON.stringify([apply.reference.id, apply.target.id])} {...apply} compare={showComparison} openCaptures={() => showSnapshots(true)} />
@@ -1003,9 +1019,9 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
               onRisk={dirty => data.report(doc.key, "dirty", dirty)} onSessionState={state => data.report(doc.key, "status", state)} />
           </Suspense></div>)}
         {activeObject?.table && !target && <p role="status" className="side-note">Checking this Data tab’s connection…</p>}
-        {externalActive && <div className="workspace-dock" id="external-clients-panel" role="tabpanel" aria-labelledby="external-clients-tab">
+        {externalOpen && <div className="workspace-dock" id="external-clients-panel" role="tabpanel" aria-labelledby="external-clients-tab" hidden={!externalActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening external clients…</p>}>
-            <ExternalClientsWorkspace target={target} catalog={latest}
+            <ExternalClientsWorkspace active={externalActive} target={target} catalog={latest}
               preferred={target && preferredTable?.sessionId === target.sessionId && preferredTable.revision === target.connectionRevision ? preferredTable : null} />
           </Suspense></div>}
         {activeIndex && <div className="workspace-dock" key={activeIndex.id} role="tabpanel" id={"panel-" + indexDocKey(activeIndex.id)}

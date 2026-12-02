@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { McpClientsState } from "../../../packages/contracts/src/index";
 import { Configuration, Identity, Pair, RevokeDialog, Session, statusName } from "./mcp-client-panels";
+import { McpComparisonWorkspace } from "./mcp-comparison-workspace";
 import { mcpNative } from "./mcp-clients-native";
 import { GrantReview, text, type CatalogProps, type Run } from "./mcp-grant-review";
 import "./schema-snapshot.css";
 import "./mcp-clients.css";
 
 type Selection = { type: "configure" } | { type: "pending" | "client"; id: string };
-export default function ExternalClientsWorkspace(props: CatalogProps) {
+export default function ExternalClientsWorkspace(props: CatalogProps & {active:boolean}) {
   const [view, setView] = useState<McpClientsState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [selection, select] = useState<Selection>({type:"configure"});
+  const [comparisonClient,setComparisonClient] = useState<string|null>(null);
   const [review, setReview] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [reconnect, setReconnect] = useState(false);
@@ -30,11 +32,12 @@ export default function ExternalClientsWorkspace(props: CatalogProps) {
   }, []);
   useEffect(() => {
     mounted.current = true;
+    if (!props.active) return;
     void refresh();
     const timer = window.setInterval(() => {if (document.visibilityState === "visible") void refresh();}, 1000);
     window.addEventListener("focus",refresh);
     return () => {mounted.current = false; ++sequence.current; clearInterval(timer); window.removeEventListener("focus",refresh);};
-  }, [refresh]);
+  }, [refresh,props.active]);
 
   const run: Run = async (action, success) => {
     if (mutating.current || unavailable) return;
@@ -61,7 +64,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps) {
   };
   function choose(next: Selection) {
     if (mutating.current) return;
-    select(next); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
+    select(next); setComparisonClient(null); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
     requestAnimationFrame(() => heading.current?.focus());
   }
   const request = selection.type === "pending" ? view?.pending.find(p => p.id === selection.id) : undefined;
@@ -69,6 +72,8 @@ export default function ExternalClientsWorkspace(props: CatalogProps) {
   const activeReview = review && client?.status === "paired" && client.connected && !unavailable;
   const step = selection.type === "configure" ? 0 : request ? 1 : activeReview ? 2 : 3;
   const canRevoke = client && ["active","paired"].includes(client.status) && !unavailable;
+  if(client && comparisonClient===client.id && client.connected && !unavailable) return <McpComparisonWorkspace key={client.id}
+    client={client} busy={busy} run={run} notice={notice} back={()=>choose({type:"client",id:client.id})}/>;
   return <div className="mcp-scroll"><div className="mcp-layout">
     <div className="mcp-crumb">Workspace / External clients</div><h1 ref={heading} tabIndex={-1}>External MCP clients</h1>
     <ol className="mcp-steps" aria-label="Pairing progress">{["Configure","Pair","Grant","Session"].map((name,i) => <li key={name} aria-current={i === step ? "step" : undefined}>{name}</li>)}</ol>
@@ -96,6 +101,9 @@ export default function ExternalClientsWorkspace(props: CatalogProps) {
             decline={() => void run(() => mcpNative.decline(request.id), () => {setNotice("Pairing request declined."); heading.current?.focus();})}/> :
           client ? <>{activeReview ? <GrantReview {...props} key={JSON.stringify([client.id,props.target?.sessionId,props.target?.connectionRevision])}
             client={client} reconnect={reconnect} busy={busy} run={run}/> : <Session client={client}/>}
+            {client.connected && !activeReview && <div className="mcp-actions"><button disabled={busy || unavailable} onClick={()=>{
+              setNotice("");setComparisonClient(client.id);
+            }}>{client.comparison ? "View comparison grant" : "Review comparison grant"}</button></div>}
             {canRevoke && <div className="mcp-actions">{client.status === "paired" && !activeReview &&
               <button className="mcp-primary" disabled={busy || !client.connected} onClick={() => {setReview(true); setNotice(""); heading.current?.focus();}}>Review metadata grant</button>}
               {activeReview ? <button disabled={busy} onClick={() => void run(() => mcpNative.decline(client.id), () => {
