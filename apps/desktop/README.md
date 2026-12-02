@@ -368,6 +368,16 @@ GRANT ds_ai_meta TO workbench_login WITH INHERIT FALSE, SET TRUE;
 
 DataStratum checks the effective PostgreSQL permissions for each turn. The metadata role needs zero row-reading and write privileges on the chosen table. Changes to its selected scope invalidate pending consent. After an interrupted send, read the turn status. A new send requires a fresh review. [Verification](../../docs/verification/postgres-ai-context.md)
 
+### Review a proposed PostgreSQL index
+
+Select a base table in a saved PostgreSQL connection and open **Configure one turn**. Set **Assistant task** to **Investigate a query for an index**. Choose three distinct columns for the returned value, bigint equality filter and descending order. Enter the filter value. The query asks PostgreSQL to estimate the first five matching rows. The first request review includes the identifiers and the filter value. **Allow one estimated plan** reads the selected definitions and runs `EXPLAIN` in a separate read-only session. **Send plan once** releases the reviewed estimate to the selected model.
+
+If the model requests an index, choose **Open index proposal**. Review the estimate, exact SQL, recorded writer and saved connection revision. On a **Staging** profile, **Review approval…** opens the final confirmation. **Approve and run once** authorizes that specific build. A normal PostgreSQL index build can block writes to the table. Approval expires after five minutes. A conflicting definition or a change to the bound table ends the proposal.
+
+Choose **Verify in fresh session** to check the index definition. If the connection failed during commit, an observed matching index establishes the current database state. Its creation by the original transaction remains unconfirmed. Reopening the assistant on the same table gives access to saved receipts.
+
+This workflow uses the `ds_ai_meta` privileges above. A database administrator also provisions `ds_plan_reader` with schema usage and `SELECT` on the three selected columns, and `ds_index_writer` as the staging table owner with schema usage and creation rights. Both are restricted `NOLOGIN` roles that the saved login can assume. The initial scope covers ordinary PostgreSQL heap tables with supported built-in types and index definitions. The application generates a quoted B-tree statement from the two selected keys. [Index review verification](../../docs/verification/postgres-ai-index-review.md)
+
 ### Create a private customer and order fixture
 
 From a saved PostgreSQL connection, select the database in Explorer and choose **Create private fixture…**. Select the sample size and a device key, or create a key in the system credential vault. Choose an unused local SQLite destination, then **Preview transformed rows**. The reader needs access to `public.customers.id`, `public.orders.id` and `public.orders.customer_id`.

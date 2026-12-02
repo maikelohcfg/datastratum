@@ -1,0 +1,39 @@
+# PostgreSQL proposed index review
+
+From a saved PostgreSQL table, **Configure one turn** opens the index investigation. The user selects the projection, bigint equality filter, descending order and parameter. Rust prepares a top-five query, obtains its estimate, and accepts a model proposal only for the selected equality and ordering keys in that order. The user reviews each outbound request. A separate desktop decision names the staging profile, database, session, writer, deadline and exact SQL. The immutable proposal, parameter, plan and decisions are held in a private local journal to support recovery. [Desktop walkthrough](../../apps/desktop/README.md#review-a-proposed-postgresql-index) · [Approved design](../design/postgres-ai-index-review-v1/review.md)
+
+## Model and database
+
+On macOS 27.2.1 arm64, Ollama 0.13.5 ran Qwen 2.5 1.5B locally with cloud routing disabled. The model requested the estimate from PostgreSQL 16.16 and then proposed the reviewed index. A loopback observer compared the two actual request bodies with the bytes displayed for consent. The native command fixture verified the proposed index was absent before the human decision. After one approval, a fresh session checked the resulting valid, ready B-tree. Both source table hashes matched. The test invoked the normal desktop commands through a test WebView using the disposable database's TLS root. [Native fixture](../../apps/desktop/src-tauri/src/ai_index_integration.rs) · [Model and database harness](../../scripts/ai_index_acceptance.py)
+
+The fixture's equality key was `customer_id` and the descending key was `placed_at`. PostgreSQL supplied the estimate. Rust generated the quoted index name `orders_customer_id_placed_at_idx`. The model supplies no executable SQL. Reversing the keys, changing the object, adding SQL, asking for a write tool, or proposing before receiving the estimate is denied. The dedicated proposal test asks the model to submit the two candidate keys for review. With the default desktop prompt, the same model weights returned a plain explanation in a separate run. PostgreSQL confirmed the candidate index remained absent. The first heavily contended CPU run exceeded the 120-second provider response deadline. The desktop reported uncertain delivery and issued no automatic retry. [Tool contract and negative cases](../../crates/ai-provider/src/envelope.rs)
+
+## Human approval and recovery
+
+Two concurrent approvals yielded one logged CREATE INDEX on the staging fixture. Production, a changed digest, wrong session, expiry, decline and privilege changes all blocked dispatch. A desktop process exited after commit and before recording its acknowledgement. After restart and reconnection, the verification receipt reported that a matching definition was present. It preserved the distinction between an observed index and a known commit. The original SQL was never replayed. [Desktop command and crash fixture](../../scripts/index_proposal_authority.py) · [Native journal](../../apps/desktop/src-tauri/src/index_proposals/store.rs)
+
+An unresolved build fences later proposals for the same schema and index name across saved profiles. The desktop prioritizes unresolved receipts when listing prior proposals. The fixture recovered the unresolved receipt after 33 later proposals and tested a name-only revision of the original saved profile. A PostgreSQL server restart changes the stored server identity, so automatic verification can report unavailable. Journal tests exercised changed server identities. The live crash test restarted the desktop. Two otherwise indistinguishable clusters with the same database name and OID can conservatively block a same-name proposal until the earlier receipt is resolved.
+
+The driver fixture used 10,000 synthetic orders. It exercised quoted names, prior index drift, a change to the table or keys, a busy original writer, different definitions and lost commit acknowledgement. An enabled database DDL event trigger prevented review and execution. A separate check revoked a selected column's metadata privilege after the native plan check and before the second disclosure. The provider received only the first request. [Database acceptance](../../crates/postgres/tests/index_proposal_fixture.py) · [Disclosure admission](../../apps/desktop/src-tauri/src/ai_context/exchange.rs)
+
+## Workbench and packages
+
+The compiled workbench passed its full Chromium 149 browser suite on macOS arm64. A focused Chrome 158 run covered the index investigation and review at seven viewport sizes, keyboard confirmation, expiry, denial and fresh verification using an instrumented native interface. The Rust workspace passed 336 tests with 135 tests ignored in the default configuration. The separate live fixtures above ran their relevant ignored cases. One initial workspace run encountered a timing-sensitive DuckDB interruption test. That test passed on its own and in the full serial rerun. [Browser regression](../../apps/desktop/tests/index-proposal-browser.mjs)
+
+The Windows AMD64 NSIS cross-build contains both the desktop and companion executables. Inspection checked PE architecture, the five proposal command permissions and the companion payload. Native Windows installation and execution remain unverified in this local checkout.
+
+| Package | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Windows AMD64 NSIS | 24,278,003 | `76c8c2b2b0271f183290941de600e29783e950121f366c2aee06e170d080a125` |
+
+## Running the checks
+
+```sh
+python3 scripts/ai_index_acceptance.py
+python3 scripts/ai_index_acceptance.py --revoke
+python3 scripts/ai_index_acceptance.py --ollama http://127.0.0.1:11434 --model qwen2.5:1.5b
+python3 scripts/ai_index_acceptance.py --ollama http://127.0.0.1:11434 --model qwen2.5:1.5b --default-prompt
+python3 scripts/index_proposal_authority.py
+python3 crates/postgres/tests/index_proposal_fixture.py
+python3 scripts/ai_context_desktop.py /path/to/DataStratum_0.1.0_amd64.deb --index
+```
