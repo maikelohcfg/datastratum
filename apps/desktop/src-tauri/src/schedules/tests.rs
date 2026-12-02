@@ -1,16 +1,19 @@
 use super::*;
-use crate::{
-    editor_commands::test_invoke, mongo_browser::MongoBrowser, profile_fixture,
-    workbench::Workbench,
-};
-use datastratum_core::ProfileEnvironment;
-use serde_json::json;
-use std::{env, fs, process::Command};
-use tauri::{WebviewWindowBuilder, async_runtime::block_on, test::mock_builder};
+use std::fs;
 
+#[cfg(feature = "fixtures")]
 #[test]
 #[ignore = "Run schedules/acceptance.py against the disposable PostgreSQL fixture."]
 fn live_schedule() {
+    use crate::{
+        editor_commands::test_invoke, mongo_browser::MongoBrowser, profile_fixture,
+        workbench::Workbench,
+    };
+    use datastratum_core::ProfileEnvironment;
+    use serde_json::json;
+    use std::{env, process::Command};
+    use tauri::{WebviewWindowBuilder, async_runtime::block_on, test::mock_builder};
+
     let temp = tempfile::tempdir().unwrap();
     let workspace = temp.path().join("workspace");
     let dir = temp.path().join("state");

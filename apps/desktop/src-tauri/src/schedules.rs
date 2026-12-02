@@ -1,5 +1,5 @@
 //! App-open local scheduling. Only a reviewed native activation can claim an occurrence.
-#[cfg(test)]
+#[cfg(all(test, feature = "fixtures"))]
 mod capacity_tests;
 pub(crate) mod commands;
 mod ledger;
