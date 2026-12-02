@@ -1,12 +1,10 @@
 //! Trusted desktop authority for a verified external bridge's PostgreSQL metadata grant.
-mod clock;
+use crate::private_state::clock;
 mod commands;
 mod host;
 mod store;
 #[cfg(test)]
 mod tests;
-#[cfg(windows)]
-mod windows_acl;
 
 pub(crate) use commands::*;
 #[cfg(all(test, feature = "fixtures"))]

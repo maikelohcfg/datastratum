@@ -1,5 +1,5 @@
 //! Validate an existing local state location before trusting its registration database.
-use super::{Result, store::PRIVATE};
+use super::{STORE_UNAVAILABLE as PRIVATE, StoreResult as Result};
 use std::{
     ffi::c_void,
     os::windows::{

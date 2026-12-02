@@ -1,18 +1,18 @@
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub(super) struct Clock {
+pub(crate) struct Clock {
     boot: String,
     started: Instant,
     continuous: bool,
 }
 #[derive(Clone, Copy)]
-pub(super) struct Now {
+pub(crate) struct Now {
     pub wall: u64,
     pub ticks: u64,
 }
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Deadline {
+pub(crate) struct Deadline {
     boot: String,
     issued: NowPair,
     end: NowPair,

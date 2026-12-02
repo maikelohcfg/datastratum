@@ -1,3 +1,6 @@
+pub(crate) mod clock;
+#[cfg(windows)]
+mod windows_acl;
 use std::{
     fs::{self, File},
     io::ErrorKind,
@@ -42,4 +45,55 @@ pub(crate) fn private_file(path: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+type StoreResult<T> = Result<T, String>;
+const STORE_UNAVAILABLE: &str = "The private application authority store is unavailable.";
+
+/// One desktop process owns the journal and its recovery transitions for its lifetime.
+pub(crate) fn open_authority_store(
+    directory: &Path,
+    db_name: &str,
+) -> StoreResult<(rusqlite::Connection, File)> {
+    private_dir(directory).map_err(|_| STORE_UNAVAILABLE)?;
+    let directory = directory.canonicalize().map_err(|_| STORE_UNAVAILABLE)?;
+    #[cfg(windows)]
+    windows_acl::check(&directory, true)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let uid = unsafe { libc::geteuid() };
+        // An untrusted ancestor must not be able to replace this directory.
+        // Sticky system temporary directories preserve ownership of existing entries.
+        for path in directory.ancestors().skip(1) {
+            let info = std::fs::symlink_metadata(path).map_err(|_| STORE_UNAVAILABLE)?;
+            if (info.uid() != uid && info.uid() != 0)
+                || (info.mode() & 0o022 != 0 && info.mode() & 0o1000 == 0)
+            {
+                return Err(STORE_UNAVAILABLE.into());
+            }
+        }
+        let meta = std::fs::symlink_metadata(&directory).map_err(|_| STORE_UNAVAILABLE)?;
+        if meta.permissions().mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+            return Err(STORE_UNAVAILABLE.into());
+        }
+    }
+    // Exclude other live desktop instances before doing startup recovery.
+    let lock_path = directory.join("authority.lock");
+    private_file(&lock_path).map_err(|_| STORE_UNAVAILABLE)?;
+    #[cfg(windows)]
+    windows_acl::check(&lock_path, true)?;
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .map_err(|_| STORE_UNAVAILABLE)?;
+    lock.try_lock()
+        .map_err(|_| "Another DataStratum instance owns this private authority store.")?;
+    let path = directory.join(db_name);
+    private_file(&path).map_err(|_| STORE_UNAVAILABLE)?;
+    #[cfg(windows)]
+    windows_acl::check(&path, true)?;
+    let db = rusqlite::Connection::open(path).map_err(|_| STORE_UNAVAILABLE)?;
+    Ok((db, lock))
 }

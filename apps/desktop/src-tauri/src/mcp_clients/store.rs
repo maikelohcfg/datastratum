@@ -1,5 +1,5 @@
 use super::{Grant, Result};
-use crate::private_state::{private_dir, private_file};
+use crate::private_state::open_authority_store;
 use rusqlite::{Connection, params};
 use std::path::Path;
 
@@ -37,46 +37,7 @@ pub(super) struct Store {
 impl Store {
     pub fn open(directory: &Path) -> Result<Self> {
         let directory = directory.join("external-mcp");
-        private_dir(&directory).map_err(|_| PRIVATE)?;
-        let directory = directory.canonicalize().map_err(|_| PRIVATE)?;
-        #[cfg(windows)]
-        super::windows_acl::check(&directory, true)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            let uid = unsafe { libc::geteuid() };
-            // An untrusted ancestor must not be able to replace this directory.
-            // Sticky system temporary directories preserve ownership of existing entries.
-            for path in directory.ancestors().skip(1) {
-                let info = std::fs::symlink_metadata(path).map_err(|_| PRIVATE)?;
-                if (info.uid() != uid && info.uid() != 0)
-                    || (info.mode() & 0o022 != 0 && info.mode() & 0o1000 == 0)
-                {
-                    return Err(PRIVATE.into());
-                }
-            }
-            let meta = std::fs::symlink_metadata(&directory).map_err(|_| PRIVATE)?;
-            if meta.permissions().mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
-                return Err(PRIVATE.into());
-            }
-        }
-        // Only one application may own paired sessions and their durable authority.
-        let lock_path = directory.join("authority.lock");
-        private_file(&lock_path).map_err(|_| PRIVATE)?;
-        #[cfg(windows)]
-        super::windows_acl::check(&lock_path, true)?;
-        let lock = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .open(lock_path)
-            .map_err(|_| PRIVATE)?;
-        lock.try_lock()
-            .map_err(|_| "Another DataStratum instance owns this MCP registration store.")?;
-        let path = directory.join("grants.sqlite");
-        private_file(&path).map_err(|_| PRIVATE)?;
-        #[cfg(windows)]
-        super::windows_acl::check(&path, true)?;
-        let db = Connection::open(path).map_err(|_| PRIVATE)?;
+        let (db, lock) = open_authority_store(&directory, "grants.sqlite")?;
         db.execute_batch("PRAGMA trusted_schema=OFF;
             CREATE TABLE IF NOT EXISTS registrations(id TEXT PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, grant_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, client TEXT NOT NULL, outcome TEXT NOT NULL, columns_count INTEGER NOT NULL);").map_err(|_| PRIVATE)?;
