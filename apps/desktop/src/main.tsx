@@ -72,6 +72,7 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
   const [sessionNotice, setSessionNotice] = useState("");
   const [disconnectReview, setDisconnectReview] = useState<{ resolve: (allow: boolean) => void } | null>(null);
   const editorRisk = useRef(false);
+  const administrationTab = useRef<{ target: Target; active: boolean } | null>(null);
   const flushDrafts = useRef<(() => Promise<void>) | null>(null);
   const disconnecting = useRef(false);
   const currentTarget = useRef<Target | null>(null);
@@ -143,7 +144,7 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
     </Suspense> : mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
       <MongoWorkbench key={key} target={mongo} checkCurrent={checkCurrent} profiles={explorerProfiles} />
     </Suspense> : <Workbench key={key} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
-      profiles={explorerProfiles} openAnalytics={openAnalytics} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
+      profiles={explorerProfiles} administrationTab={administrationTab} openAnalytics={openAnalytics} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
       sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />}
     {jobs.detailsId && <ExportDetails store={jobs}/>}
     {sheet && <ConnectionSheet profileId={sheet.id} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}

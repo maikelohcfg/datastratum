@@ -33,8 +33,8 @@ function Activity({s}: {s:BackupStatus}) {
     </Detail>
   </Panel>;
 }
-export default function BackupWorkspace({target, overview, opened, active, open}: {
-  target:Target; overview:boolean; opened:boolean; active:boolean; open:()=>void;
+export default function BackupWorkspace({target, overview, opened, active, open, openAdministration}: {
+  target:Target; overview:boolean; opened:boolean; active:boolean; open:()=>void; openAdministration:()=>void;
 }) {
   const model = useBackup(target,opened,active);
   const {s,entry,selecting,busy,error,uncertain,destination} = model;
@@ -55,6 +55,7 @@ export default function BackupWorkspace({target, overview, opened, active, open}
     <Panel title="Database"><Fact name={target.environmentLaunched ? "Connection" : "Saved profile"}>{label(target.connectionName)} · Revision {target.connectionRevision}</Fact>
       <Fact name="Server">{label(target.engine)}</Fact><Fact name="Endpoint"><code>{label(target.host)} · {target.port}</code></Fact>
       <Fact name="Schema"><code>{label(target.schema)}</code></Fact></Panel>
+    <Panel title="Administration"><div className="bk-pad"><p>Inspect this PostgreSQL server, database sessions and effective privileges.</p><Button run={openAdministration}>Open administration</Button></div></Panel>
   </Frame>;
   if (!opened || !active) return null;
   const source = s?.source ?? entry?.source;

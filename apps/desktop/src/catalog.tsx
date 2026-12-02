@@ -72,8 +72,8 @@ const categoryLabels = new Map([
   ["BASE TABLE", "Tables"], ["VIEW", "Views"], ["FOREIGN", "Foreign tables"], ["LOCAL TEMPORARY", "Temporary tables"],
 ]);
 
-export function CatalogExplorer({ target, visible, selected, inspect, inspectSchema, inspectDatabase, onRead, checkCurrent, profiles }: {
-  target: Target; visible: boolean; inspectDatabase: () => void; inspectSchema: (schema: string) => void; selected: string | null; inspect: (object: ObjectSummary) => void;
+export function CatalogExplorer({ target, visible, selected, inspect, inspectSchema, inspectDatabase, openAdministration, onRead, checkCurrent, profiles }: {
+  target: Target; visible: boolean; openAdministration: () => void; inspectDatabase: () => void; inspectSchema: (schema: string) => void; selected: string | null; inspect: (object: ObjectSummary) => void;
   onRead: (read: CatalogRead) => void; checkCurrent: () => void; profiles: ExplorerProfiles;
 }) {
   const [visited, setVisited] = useState(visible);
@@ -152,6 +152,7 @@ export function CatalogExplorer({ target, visible, selected, inspect, inspectSch
       <ul className="catalog-tree" aria-label="Database objects" onKeyDown={navigateTree}>
         <Branch name={target.connectionName} icon="database" connection caption={target.engine} {...branch("connection")}>
           <Branch name={target.database} icon="database" inspect={inspectDatabase} {...branch("database")}>
+            <li><button className="tree-item" data-tree-node onClick={openAdministration}><Icon name="activity" /><span>Administration</span></button></li>
             <Branch name="Schemas" icon="folder" {...branch("schemas")}>
             <Branch name={target.schema} icon="schema" inspect={() => inspectSchema(target.schema)} {...branch("schema")}>
               {Array.from(groups, ([kind, objects]) =>
