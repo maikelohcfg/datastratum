@@ -1,3 +1,5 @@
+import { listen } from "@tauri-apps/api/event";
+import type { ProposalCell } from "./mcp-change-native";
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, RefObject } from "react";
 import type { BuilderEditor, EditorCloseError, EditorSnapshot, ObjectSummary, PrivateDraftSummary, SnapshotReceipt } from "../../../packages/contracts/src/index";
@@ -177,6 +179,16 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const [adminOpening, setAdminOpening] = useState(0);
   const adminProfile = adminTarget ? profiles.list.find(p => p.id === adminTarget.connectionId) : null;
   const [externalOpen, setExternalOpen] = useState(false);
+  const [queuedChange,setQueuedChange]=useState<string|null>(null);
+  const [reviewClient,setReviewClient]=useState<{clientId:string}|null>(null);
+  useEffect(()=>{
+    let alive=true;
+    const registration=listen<string>("mcp-change-request",({payload})=>{
+      if(alive && typeof payload==="string" && payload)setQueuedChange(payload);
+    },{target:"main"}).catch(()=>null);
+    return ()=>{alive=false;void registration.then(remove=>remove?.()).catch(()=>{});};
+  },[]);
+  const [proposalCell,setProposalCell]=useState<ProposalCell|null>(null);
   const [preferredTable, setPreferredTable] = useState<{ schema: string; name: string; sessionId: string; revision: number } | null>(null);
   const [indexDocs, setIndexDocs] = useState<IndexDocument[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -685,6 +697,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   }
   function closeExternalClients() {
     setExternalOpen(false);
+    setProposalCell(null);setReviewClient(null);
     setPreferredTable(null);
     if (externalActive) {
       showObject(null);
@@ -747,6 +760,8 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         </>}
         {area === "Explorer" && <button className="tree-item history-nav" aria-current={externalActive ? "page" : undefined}
           onClick={openExternalClients}><Icon name="activity" />External clients</button>}
+        {area==="Explorer" && queuedChange && <button className="tree-item history-nav" onClick={()=>{setReviewClient({clientId:queuedChange});setQueuedChange(null);openExternalClients();}}>
+          <Icon name="activity"/>Review staging row change</button>}
         {area === "Explorer" && indexDocs.length > 0 && <section aria-label="Assistant proposals"><h2 className="side-section">Assistant</h2>
           {indexDocs.map(doc => <button key={doc.id} className="tree-item history-nav" aria-current={activeIndex?.id === doc.id ? "page" : undefined}
             onClick={() => showIndex(doc.id)}><Icon name="code"/>Index proposal · {catalogText(doc.table).text}</button>)}</section>}
@@ -1029,6 +1044,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
           aria-labelledby={`object-tab-${doc.key}`} hidden={!target || activeObject?.key !== doc.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening Data tab…</p>}>
             <TableWorkspace target={doc.target} table={doc.table} initialQuery={doc.query} active={!!target && activeObject?.key === doc.key}
+              onProposal={cell=>{if(importAvailable(doc)){setReviewClient(null);setProposalCell({...cell});openExternalClients();}}}
               onAi={() => openAi(doc)} importRefresh={doc.importRefresh} onExport={setExportSource} onImport={()=>openImport(doc)} onTransfer={() => openTransfer(doc)} onCompare={() => openCustomerCompare(doc)}
               onDesigner={()=>{setSnapshotNavigation(false);designer.open(doc);}} onBuilder={() => openBuilder(doc)}
               onReopen={() => data.inspect(doc, true, doc.schema)}
@@ -1038,7 +1054,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         {activeObject?.table && !target && <p role="status" className="side-note">Checking this Data tab’s connection…</p>}
         {externalOpen && <div className="workspace-dock" id="external-clients-panel" role="tabpanel" aria-labelledby="external-clients-tab" hidden={!externalActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening external clients…</p>}>
-            <ExternalClientsWorkspace active={externalActive} target={target} catalog={latest}
+            <ExternalClientsWorkspace reviewClient={reviewClient} proposalCell={target && proposalCell?.target.sessionId===target.sessionId && proposalCell.target.connectionRevision===target.connectionRevision ? proposalCell : null} active={externalActive} target={target} catalog={latest}
               preferred={target && preferredTable?.sessionId === target.sessionId && preferredTable.revision === target.connectionRevision ? preferredTable : null} />
           </Suspense></div>}
         {activeIndex && <div className="workspace-dock" key={activeIndex.id} role="tabpanel" id={"panel-" + indexDocKey(activeIndex.id)}

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { McpClientsState } from "../../../packages/contracts/src/index";
 import { Configuration, Identity, Pair, RevokeDialog, Session, statusName } from "./mcp-client-panels";
+import { McpChangeWorkspace, ChangeHistory } from "./mcp-change-workspace";
+import type { ProposalCell } from "./mcp-change-native";
 import { McpQueryWorkspace } from "./mcp-query-workspace";
 import { McpRowWorkspace } from "./mcp-row-workspace";
 import { McpComparisonWorkspace } from "./mcp-comparison-workspace";
@@ -10,12 +12,18 @@ import "./schema-snapshot.css";
 import "./mcp-clients.css";
 
 type Selection = { type: "configure" } | { type: "pending" | "client"; id: string };
-export default function ExternalClientsWorkspace(props: CatalogProps & {active:boolean}) {
+export default function ExternalClientsWorkspace(props: CatalogProps & {active:boolean;proposalCell:ProposalCell|null;reviewClient:{clientId:string}|null}) {
   const [view, setView] = useState<McpClientsState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [selection, select] = useState<Selection>({type:"configure"});
+  const usedCells=useRef(new WeakSet<ProposalCell>());
+  const [changeRoute,setChangeRoute]=useState<{clientId:string|null}|null>(null);
+  useEffect(()=>{
+    if(props.reviewClient)setChangeRoute(props.reviewClient);
+    else if(props.proposalCell)setChangeRoute({clientId:null});
+  },[props.proposalCell,props.reviewClient]);
   const [queryClient,setQueryClient]=useState<string|null>(null);
   const [rowClient,setRowClient]=useState<string|null>(null);
   const [comparisonClient,setComparisonClient] = useState<string|null>(null);
@@ -69,7 +77,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
   };
   function choose(next: Selection) {
     if (mutating.current) return;
-    select(next); setQueryClient(null); setRowClient(null); setComparisonClient(null); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
+    select(next); setChangeRoute(null); setQueryClient(null); setRowClient(null); setComparisonClient(null); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
     requestAnimationFrame(() => heading.current?.focus());
   }
   const request = selection.type === "pending" ? view?.pending.find(p => p.id === selection.id) : undefined;
@@ -77,6 +85,9 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
   const activeReview = review && client?.status === "paired" && client.connected && !unavailable;
   const step = selection.type === "configure" ? 0 : request ? 1 : activeReview ? 2 : 3;
   const canRevoke = client && ["active","paired"].includes(client.status) && !unavailable;
+  if(changeRoute && view && !unavailable) return <McpChangeWorkspace key={JSON.stringify([changeRoute.clientId,props.proposalCell?.rowId,props.proposalCell?.column,props.proposalCell?.tabId])}
+    cell={props.proposalCell} usedCells={usedCells.current} clients={view.clients} receipts={view.changeReceipts ?? []} initialClient={changeRoute.clientId} busy={busy} run={run} notice={notice}
+    back={()=>choose(changeRoute.clientId ? {type:"client",id:changeRoute.clientId} : {type:"configure"})}/>;
   if(client && queryClient===client.id && (client.connected || client.query) && !unavailable) return <McpQueryWorkspace {...props} key={client.id}
     client={client} busy={busy} run={run} notice={notice} back={()=>choose({type:"client",id:client.id})}/>;
   if(client && rowClient===client.id && (client.connected || client.rowRead) && !unavailable) return <McpRowWorkspace {...props} key={client.id}
@@ -119,6 +130,8 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
             {!activeReview && (client.connected || client.query) && <div className="mcp-actions">
               <button disabled={busy || unavailable} onClick={()=>{setQueryClient(client.id);setNotice("");}}>
                 {client.query ? "View query grant" : "Review query plan"}</button></div>}
+            {!activeReview && (client.change || props.proposalCell && client.connected) && <div className="mcp-actions">
+              <button disabled={busy || unavailable} onClick={()=>{setChangeRoute({clientId:client.id});setNotice("");}}>{client.change ? "View staging row proposal" : "Review selected staging cell"}</button></div>}
             {canRevoke && <div className="mcp-actions">{client.status === "paired" && !activeReview &&
               <button className="mcp-primary" disabled={busy || !client.connected} onClick={() => {setReview(true); setNotice(""); heading.current?.focus();}}>Review metadata grant</button>}
               {activeReview ? <button disabled={busy} onClick={() => void run(() => mcpNative.decline(client.id), () => {
@@ -128,6 +141,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
             <p>{selection.type === "pending" ? "The code expired, the request was declined, or the bridge disconnected. Start a new connection from the external client to pair." : "Choose an available registration to review its current state."}</p>
             <button onClick={() => choose({type:"configure"})}>Configure a client</button></div></>}
       </section></div>
+    {view && !unavailable && <ChangeHistory items={view.changeReceipts ?? []} busy={busy} run={run}/>}
     {view && <details className="mcp-audit"><summary>Local activity · {view.activity.length} {view.activity.length === 1 ? "event" : "events"}</summary>
       <ol>{view.activity.map((entry,i) => <li key={i}>{text(entry)}</li>)}</ol>
       <p>Recorded locally. Activity contains administrative outcomes and counts.</p></details>}

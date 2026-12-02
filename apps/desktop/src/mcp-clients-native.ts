@@ -1,3 +1,4 @@
+import { checkedChange, observations } from "./mcp-change-native";
 import { projectedPlan } from "./mcp-query-native";
 import { checkedRowScope, checkedRowWindow } from "./mcp-row-native";
 import { reviewedResult } from "./mcp-comparison-native";
@@ -41,10 +42,18 @@ async function state(command: string, args?: Record<string, unknown>): Promise<M
     check(Number.isInteger(query.review.nodeCount) && query.review.nodeCount>0 && query.review.nodeCount<=64);
     if(query.status==="active")projectedPlan(query.review);
   }
+  for(const client of view.clients)if(client.change)checkedChange(client.change);
+  if(view.changeReceipts)check(Array.isArray(view.changeReceipts) && view.changeReceipts.every(r=>r.jobId && r.approvalId &&
+    typeof r.status==="string" && (!r.sqlstate || /^[0-9A-Z]{5}$/.test(r.sqlstate)) && typeof r.canVerify==="boolean" && (r.observation===null || Object.hasOwn(observations,r.observation))));
   return view;
 }
 export const mcpNative = {
   state: () => state("mcp_clients_state"),
+  grantChange:(clientId:string,scopeId:string)=>state("mcp_change_grant",{clientId,scopeId,consent:true}),
+  revokeChange:(clientId:string,grantId:string)=>state("mcp_change_revoke",{clientId,grantId}),
+  decideChange:(clientId:string,approvalId:string,digest:string,approve:boolean)=>state("mcp_change_decide",{clientId,approvalId,digest,approve}),
+  verifyChange:(jobId:string)=>state("mcp_change_verify",{jobId}),
+  archiveChange:(jobId:string)=>state("mcp_change_archive",{jobId}),
   grantQuery:(clientId:string,reviewId:string,allowEditor:boolean)=>state("mcp_query_grant",{clientId,reviewId,consent:true,allowEditor}),
   revokeQuery:(clientId:string,grantId:string)=>state("mcp_query_revoke",{clientId,grantId}),
   grantRow: (clientId:string, reviewId:string, minutes:number) => state("mcp_row_grant",{clientId,reviewId,minutes,consent:true}),

@@ -7,6 +7,7 @@ import type {
   TableStagedChange,
 } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
+import { proposalCell, type ProposalCell } from "./mcp-change-native";
 import { Icon } from "./icons";
 import type { ExportSource } from "./export-formats";
 import { useTableController } from "./table-controller";
@@ -29,6 +30,7 @@ type Props = {
   onBuilder: () => void;
   onDesigner: () => void;
   onAi: () => void;
+  onProposal: (cell:ProposalCell) => void;
   onImport: () => void;
   onTransfer: () => void;
   onCompare: () => void;
@@ -58,6 +60,7 @@ function TableDocument({
   onExport,
   onDesigner,
   onAi,
+  onProposal,
   onBuilder,
   onImport,
   onTransfer,
@@ -102,6 +105,7 @@ function TableDocument({
   const row = page?.rows[selection.row],
     column = table.columns[selection.col],
     value = row?.values[selection.col];
+  const selectedProposal=proposalCell(target,table,row,selection.col);
   const staged = changes.find(c => c.id === row?.rowId);
   const receipt = watch?.receipt;
   const busy = working || reading || following;
@@ -479,6 +483,10 @@ function TableDocument({
               {table.kind === "table" && <button disabled={!active || !!target.environmentLaunched}
                 title={target.environmentLaunched ? "Requires a saved PostgreSQL profile" : undefined}
                 onClick={onAi}><Icon name="schema"/>Configure one turn</button>}
+              {!target.environmentLaunched && target.environment==="Staging" && table.kind==="table" && <button
+                disabled={!active || busy || locked || !!staged || controller.pageProblem || !selectedProposal}
+                title="Select a non-nullable text cell in a table with a bigint primary key"
+                onClick={()=>{if(selectedProposal)onProposal(selectedProposal);}}>Allow a row change proposal…</button>}
               <button id={"table-builder-"+table.tabId} disabled={!active || busy || locked} onClick={onBuilder}>
                 <Icon name="schema" />Query builder
               </button>
