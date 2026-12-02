@@ -8,6 +8,7 @@ import { verifyMigrationPlan } from "../tests/migration-plan-browser.mjs";
 import { verifySchemaComparison } from "../tests/schema-comparison-browser.mjs";
 import { verifyTableDesigner } from "../tests/table-designer-browser.mjs";
 import { verifyMcpComparison } from "../tests/mcp-comparison-browser.mjs";
+import {verifyPgCompletion} from "../tests/pg-completion-browser.mjs";
 import {verifyMcpCatalog} from "../tests/mcp-catalog-browser.mjs";
 import {verifyAppearance} from "../tests/appearance-browser.mjs";
 import {verifyDeferredEditors} from "../tests/deferred-editor-browser.mjs";
@@ -329,6 +330,7 @@ try {
   await verifyMcpChange(browser, origin, watch);
   await verifyPortableWorkspace(browser, origin, watch);
   await verifyM6Extensions(browser, origin, watch);
+  await verifyPgCompletion(browser, origin, watch);
   await verifyMcpCatalog(browser, origin, watch);
   await verifyAppearance(browser, origin, watch);
   await verifyDeferredEditors(browser, origin, watch);

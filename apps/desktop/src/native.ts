@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MetadataPage, WorkbenchContext } from "../../../packages/contracts/src/index";
+import type { MetadataColumns, MetadataPage, WorkbenchContext } from "../../../packages/contracts/src/index";
 
 export type Target = Extract<WorkbenchContext, { state: "connected" }>["target"];
 export function keyFamily(label: string) { return /^(Redis|Valkey)(?:\s|$)/.exec(label)?.[1]; }
@@ -91,4 +91,12 @@ export async function schemaObjects(target: Target, after: string | null): Promi
     throw new Error("The catalog response does not match the requested target.");
   }
   return page;
+}
+
+export async function schemaColumns(target:Target,schema:string,table:string){
+  const page=await invoke<MetadataColumns>("schema_columns",{sessionId:target.sessionId,schema,table});
+  if(page.sessionId!==target.sessionId || page.connectionRevision!==target.connectionRevision || page.schema!==schema || page.table!==table ||
+    typeof page.truncated!=="boolean" || !Array.isArray(page.columns) || page.columns.length>256 || new Set(page.columns.map(c=>c.name)).size!==page.columns.length ||
+    page.columns.some(c=>typeof c.name!=="string" || !c.name || typeof c.nativeType!=="string" || !c.nativeType))throw Error("Column metadata does not match the selected relation.");
+  return page.columns;
 }

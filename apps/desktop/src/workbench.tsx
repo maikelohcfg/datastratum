@@ -16,7 +16,8 @@ import { useMcpPlanHandoff } from "./use-mcp-plan-handoff";
 import { closeApply } from "./migration-apply-native";
 import { closedProfileMessage, type SessionContext, type Target } from "./native";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
-import { ExportDock, ExportHistory } from "./export-jobs";
+const ExportDock=lazy(()=>import("./export-jobs").then(m=>({default:m.ExportDock})));
+const ExportHistory=lazy(()=>import("./export-jobs").then(m=>({default:m.ExportHistory})));
 import type { ExportSource } from "./export-formats";
 import type { ExportJobs } from "./use-export-jobs";
 
@@ -794,7 +795,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           {queryTabs.map(tab => <button key={tab.id} className="tree-item" aria-current={activeQuery === tab.id ? "true" : undefined}
             onClick={() => setActiveQuery(tab.id)}><Icon name="code" />{tab.status.draftTitle ?? tab.name}</button>)}
           {!queryTabs.length && <p className="side-note"><Icon name="code" />{target ? "No SQL editor open." : "No saved queries to display."}</p>}</>}
-        {area === "Activity" && <><SideHeading name="Activity" /><ExportHistory store={jobs}/><h2 className="side-section">Current session</h2>
+        {area === "Activity" && <><SideHeading name="Activity" /><Suspense fallback={<p role="status">Opening export history…</p>}><ExportHistory store={jobs}/></Suspense><h2 className="side-section">Current session</h2>
           {latest ? <div className="side-note"><Icon name="check" /><span title={latest.operation}>Read schema {latest.schema}
             <small>{latest.count} {latest.count === 1 ? "object" : "objects"} on the last page</small></span></div>
             : <p className="side-note"><Icon name="activity" />No session activity to display.</p>}</>}
@@ -1128,7 +1129,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
             layout={{ visible: layout.resultsOpen, height: resultsHeight, min: resultsMin, max: resultsMax,
               resize: resultsHeight => setLayout(prev => ({ ...prev, resultsHeight })) }} revealResults={revealResults} update={updateQuery} verify={() => void newQuery(true)} />
         </Suspense>)}</div>
-        {showJobDock && <ExportDock store={jobs} canRetry={p => target?.sessionId === p.args.sessionId && objectTabs.some(t => t.table?.tabId === p.args.tabId)}/>}
+        {showJobDock && <Suspense fallback={<p role="status">Opening export activity…</p>}><ExportDock store={jobs} canRetry={p => target?.sessionId === p.args.sessionId && objectTabs.some(t => t.table?.tabId === p.args.tabId)}/></Suspense>}
       </main>
       {portableActive ? <footer className="status-bar" aria-label="Workspace status"><span className="status-field"><Icon name="workspace"/>{portable.view?.trusted ? "Reviewed workspace trusted" : "Inspection only"}</span>
         <span className="status-field"><Icon name="laptop"/>Local device</span><span className="session-status">{target ? catalogText(target.connectionName).text+" · Connected" : "Disconnected"}</span></footer> : fixtureActive && target ? <footer className="status-bar" aria-label="Session status">

@@ -8,17 +8,17 @@ import {usePortableWorkspace} from "./use-portable-workspace";
 import {ScheduleClose} from "./schedule-close";
 import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
-import { ConnectionSheet } from "./connection-sheet";
 import { mysqlFamily } from "./mysql-profile";
 import type { SourceStatus } from "./mysql-catalog-data";
 import { nativeMessage } from "./sql-native";
 import { useExportJobs } from "./use-export-jobs";
-import { ExportDetails } from "./export-jobs";
-import { SqliteWorkbench } from "./sqlite-workbench";
 import type { DuckdbSourceReceipt, DuckdbSourceKind } from "./duckdb-source-native";
 import type { FileReceipt } from "./sqlite-file-native";
 import "./workbench.css";
 
+const ConnectionSheet=lazy(()=>import("./connection-sheet").then(m=>({default:m.ConnectionSheet})));
+const SqliteWorkbench=lazy(()=>import("./sqlite-workbench").then(m=>({default:m.SqliteWorkbench})));
+const ExportDetails=lazy(()=>import("./export-jobs").then(m=>({default:m.ExportDetails})));
 const SqlServerWorkbench = lazy(() => import("./sqlserver-workbench"));
 const AnalyticsWorkbench = lazy(() => import("./analytics-workspace"));
 const DuckdbWorkbench = lazy(() => import("./duckdb-workbench"));
@@ -140,9 +140,9 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
     {duck ? <Suspense fallback={<div className="empty-workspace" role="status">Opening local source…</div>}>
       <DuckdbWorkbench key={duck.sessionId} receipt={duck} confirmed={context.state === "duckdb"} accept={accept}
         retired={context.state === "duckdb_closed" ? context.error : null} reselect={() => setSheet({ id: null, duckdb: duck.kind })}/>
-    </Suspense> : file ? <SqliteWorkbench key={file.sessionId} receipt={file} retired={context.state === "sqlite_closed" ? context.error : null}
+    </Suspense> : file ? <Suspense fallback={<div className="empty-workspace" role="status">Opening SQLite…</div>}><SqliteWorkbench key={file.sessionId} receipt={file} retired={context.state === "sqlite_closed" ? context.error : null}
       confirmed={context.state === "sqlite"} profiles={explorerProfiles} accept={accept} checkCurrent={checkCurrent}
-      reselect={() => setSheet({ id: null, sqlite: true })}/> : mysql ? <Suspense fallback={<div className="empty-workspace" role="status">Opening database connection…</div>}>
+      reselect={() => setSheet({ id: null, sqlite: true })}/></Suspense> : mysql ? <Suspense fallback={<div className="empty-workspace" role="status">Opening database connection…</div>}>
       <MysqlWorkbench key={JSON.stringify([mysql.connectionId,mysql.connectionRevision,mysql.database,mysql.sessionId])}
         target={mysql} profiles={explorerProfiles} editorRisk={editorRisk} status={mysqlStatus} checkCurrent={checkCurrent} onBrowse={() => { browsedMysql.current = mysql; }}/>
     </Suspense> : keys ? <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
@@ -154,9 +154,9 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
     </Suspense> : <Workbench key={key} portable={portable} acceptTarget={target=>accept({state:"connected",target})} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
       profiles={explorerProfiles} administrationTab={administrationTab} designerTab={designerTab} openAnalytics={openAnalytics} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
       sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />}
-    {jobs.detailsId && <ExportDetails store={jobs}/>}
-    {sheet && <ConnectionSheet profileId={sheet.id} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
-      reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} />}
+    {jobs.detailsId && <Suspense fallback={<p role="status">Opening export details…</p>}><ExportDetails store={jobs}/></Suspense>}
+    {sheet && <Suspense fallback={<p role="status">Opening connection profile…</p>}><ConnectionSheet profileId={sheet.id} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
+      reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} /></Suspense>}
     {disconnectReview && <CloseReview title="Disconnect this session?" action="Disconnect"
       body={mysql ? "Disconnecting closes this profile’s query and Table Data sessions. Unsent SQL, stored results and staged edits will be discarded. An open transaction may roll back. Verify changes whose acknowledgements are unavailable." :
         "Disconnecting closes this target’s tabs and discards temporary text, unconfirmed edits, staged changes and results. Confirmed private drafts stay on this device. PostgreSQL rolls back open transactions when those sessions end."}

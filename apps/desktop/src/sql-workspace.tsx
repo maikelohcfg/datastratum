@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import type { EditorParameterStatement, EditorScope, EditorSnapshot } from "../../../packages/contracts/src/index";
 import type { CatalogRead } from "./catalog";
 import { Icon } from "./icons";
-import type { Target } from "./native";
+import {schemaColumns,type Target} from "./native";
 import { blankDraft, createEditor, createSqlModel, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, scopeInput, type Draft } from "./sql-editor";
 import {readEditorFile} from "./sql-original-source";
 import { editorApi, nativeMessage, rangeLabel, transactionNames } from "./sql-native";
@@ -33,7 +33,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const retained=useRef<ReturnType<typeof createSqlModel>|null>(null);
   const viewState=useRef<ReturnType<ReturnType<typeof createEditor>["view"]["saveViewState"]>>(null);
   const latestCatalog = useRef(catalog);
-  latestCatalog.current = catalog;
+  latestCatalog.current = available && catalog?.sessionId===target.sessionId && catalog.revision===target.connectionRevision ? catalog : null;
   const [draft, setDraft] = useState(() => ({ ...blankDraft, source: initialSql }));
   const device = useSyncExternalStore(storage.subscribe, storage.snapshot);
   const [review, setReview] = useState<Review | null>(null);
@@ -79,7 +79,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
     const document=retained.current ??= createSqlModel(name,id,initialSql,"sql",preserveSource);
     const editor = createEditor(host.current, name, id, initialSql, () => latestCatalog.current, setFormatNote, () => {
       if (control.current) setDraft(readDraft(control.current.view));
-    },"sql",preserveSource,document);
+    },"sql",preserveSource,document,(schema,table)=>schemaColumns(target,schema,table));
     control.current = editor;
     editor.view.restoreViewState(viewState.current);
     const model = editor.view.getModel()!;

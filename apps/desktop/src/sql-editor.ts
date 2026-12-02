@@ -1,4 +1,7 @@
 /// <reference types="vite/client" />
+import {pgCompletionScope} from "./pg-completion";
+import {catalogText} from "./catalog-identifier";
+import type {Column} from "../../../packages/contracts/src/index";
 import {originalLines,preserveOriginalLines} from "./sql-original-source";
 import * as monaco from "monaco-editor/editor/editor.api.js";
 import "monaco-editor/languages/definitions/sql/register.js";
@@ -73,7 +76,8 @@ export function createSqlModel(name:string,id:string,source:string,language:Edit
   return {model,dispose:()=>{sourceChanges?.dispose();model.dispose();}};
 }
 export function createEditor(host: HTMLElement, name: string, id: string, initialSql: string, catalog: () => CatalogRead | null, inform: (note: string) => void,
-  changed: () => void, language:EditorLanguage = "sql", preserveSource=false, retained?:ReturnType<typeof createSqlModel>) {
+  changed: () => void, language:EditorLanguage = "sql", preserveSource=false, retained?:ReturnType<typeof createSqlModel>,
+  readColumns?:(schema:string,table:string)=>Promise<Column[]>) {
   const document=retained ?? createSqlModel(name,id,initialSql,language,preserveSource);
   const model=document.model;
   const view = monaco.editor.create(host, {
@@ -87,18 +91,30 @@ export function createEditor(host: HTMLElement, name: string, id: string, initia
   });
   const complete = monaco.languages.registerCompletionItemProvider("sql", {
     triggerCharacters: ["."],
-    provideCompletionItems(candidate, position) {
-      const page = catalog();
-      if (candidate !== model || !page) return { suggestions: [] };
-      const word = model.getWordUntilPosition(position);
-      const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
-      const quote = (value: string) => '"' + value.replaceAll('"', '""') + '"';
-      const prefix = model.getLineContent(position.lineNumber).slice(0, word.startColumn - 1);
-      const qualified = prefix.endsWith(".");
-      if (qualified && !prefix.endsWith(quote(page.schema) + ".") && !prefix.endsWith(page.schema + ".")) return { suggestions: [] };
-      return { suggestions: page.objects.map(object => ({ label: object.name, detail: `${page.schema} · ${object.kind}`,
-        kind: monaco.languages.CompletionItemKind.Struct, range,
-        insertText: qualified ? quote(object.name) : quote(page.schema) + "." + quote(object.name) })) };
+    async provideCompletionItems(candidate, position, _context, token) {
+      const page=catalog();
+      if(candidate!==model || !page || model.getValueLength()>128*1024)return {suggestions:[]};
+      const word=model.getWordUntilPosition(position);
+      const range=new monaco.Range(position.lineNumber,word.startColumn,position.lineNumber,word.endColumn);
+      const caret=model.getOffsetAt(position);
+      const scope=pgCompletionScope(model.getValue(),caret-(position.column-word.startColumn),caret,page.schema);
+      if(!scope)return {suggestions:[]};
+      const quote=(s:string)=>'"'+s.replaceAll('"','""')+'"';
+      if(scope.kind==="tables")return {suggestions:page.objects.map(object=>({
+        label:catalogText(object.name).text, filterText:object.name, detail:catalogText(page.schema).text+" · "+object.kind,
+        kind:monaco.languages.CompletionItemKind.Struct,range,insertText:scope.qualified?quote(object.name):quote(page.schema)+"."+quote(object.name),
+      }))};
+      if(!readColumns)return {suggestions:[]};
+      const version=model.getVersionId();
+      try{
+        const columns=await readColumns(scope.schema,scope.table);
+        if(token.isCancellationRequested || model.isDisposed() || model.getVersionId()!==version || catalog()!==page)return {suggestions:[]};
+        return {suggestions:columns.map(column=>({
+          label:catalogText(column.name).text, filterText:column.name,
+          detail:catalogText(scope.schema).text+"."+catalogText(scope.table).text+" · "+catalogText(column.nativeType).text,
+          kind:monaco.languages.CompletionItemKind.Field,range,insertText:quote(column.name),
+        }))};
+      }catch{return {suggestions:[]};}
     },
   });
   function paste(event: ClipboardEvent) {
