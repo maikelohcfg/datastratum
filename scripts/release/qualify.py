@@ -240,6 +240,15 @@ CHECKS = (
         "independently built Go package and live desktop commands",
         "examples/markdown-export/verify.py",
     ),
+    script(
+        "09",
+        "installed-plugin",
+        "installed Debian workbench, independent Go formatter and real PostgreSQL result page",
+        "scripts/release/debian_plugin.py",
+        DEB,
+        "--output",
+        "{run}/plugin",
+    ),
     Check(
         "09",
         "plugin-boundaries",
@@ -265,6 +274,15 @@ CHECKS = (
         "scheduled-backup",
         "native Tauri handler, live PostgreSQL and utility processes",
         "apps/desktop/src-tauri/src/schedules/acceptance.py",
+    ),
+    script(
+        "10",
+        "installed-schedule",
+        "installed Debian workbench, wall-clock triggers, offline restart and independent restore",
+        "scripts/release/debian_schedule.py",
+        DEB,
+        "--output",
+        "{run}/schedules",
     ),
     Check(
         "10",
@@ -353,7 +371,11 @@ def main():
         return
     check = next(item for item in CHECKS if item.name == args.check)
     folder = ROOT / "target" / "verification" / "release" / str(uuid.uuid4())
-    values = {"{run}/scale": str(folder / "scale")}
+    values = {
+        "{run}/scale": str(folder / "scale"),
+        "{run}/schedules": str(folder / "schedules"),
+        "{run}/plugin": str(folder / "plugin"),
+    }
     artifact = None
     metadata = None
     for token, value in ((DEB, args.deb), (DMG, args.dmg)):

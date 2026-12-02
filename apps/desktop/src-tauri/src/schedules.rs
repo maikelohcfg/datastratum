@@ -30,6 +30,7 @@ const STALE: &str =
     "The reviewed schedule, profile or output folder changed. Review activation again.";
 const PRIVATE: &str = "The private schedule history is unavailable.";
 const GAP: i64 = 15_000;
+const WORKER_LIMIT: usize = 3;
 fn now() -> Result<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -140,7 +141,7 @@ fn tick<R: Runtime>(app: &AppHandle<R>, at: i64) -> Result<()> {
             at,
             s.started_ms,
             awake,
-            4usize.saturating_sub(s.workers.len()),
+            WORKER_LIMIT.saturating_sub(s.workers.len()),
         )?;
         s.last_tick = at;
         Ok(claims

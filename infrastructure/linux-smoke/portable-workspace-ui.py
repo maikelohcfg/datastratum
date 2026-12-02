@@ -49,7 +49,7 @@ class Workspace(snapshot.SnapshotSurface):
             return any(n.get_state_set().contains(ui.Atspi.StateType.FOCUSED) for n in ui.accessible_nodes(node))
         return self.wait("active native " + (title or "workbench window"), active)
 
-    def save_disconnected(self):
+    def save_disconnected(self, persist_credential=False):
         name, host, database, role = "Development", "postgres.datastratum.test", "postgres", "ds_portable_reader"
         self.action("New connection")
         self.action("PostgreSQL")
@@ -59,7 +59,7 @@ class Workspace(snapshot.SnapshotSurface):
         self.key_action("Open native entry")
         secret = bytearray(os.environ.pop("PGPASSWORD").encode())
         try:
-            self.enter_secret(secret, False, (name, host, database, role))
+            self.enter_secret(secret, persist_credential, (name, host, database, role))
         finally:
             secret[:] = bytes(len(secret))
         self.label("Credential ready for this target")
@@ -68,9 +68,10 @@ class Workspace(snapshot.SnapshotSurface):
         self.action("Close connection setup")
         self.disconnected()
 
-    def choose_folder(self, directory):
-        self.key_action("Open workspace…")
-        active = self.toplevel(("dialog", "file chooser"), "Open workspace folder")
+    def choose_folder(self, directory, trigger="Open workspace…", title="Open workspace folder",
+                      accept="Open", disclosure="Portable files"):
+        self.key_action(trigger)
+        active = self.toplevel(("dialog", "file chooser"), title)
         if directory.parent != Path.home():
             raise RuntimeError("Expected a disposable directory inside the test user's home")
         # The GTK SelectFolder dialog initially shows Recent, whose location entry
@@ -87,8 +88,8 @@ class Workspace(snapshot.SnapshotSurface):
                     return node.is_row_selected(row)
             return False
         self.wait("selected fixture directory in the native file list", select_directory, active)
-        self.action("Open", active)
-        self.label("Portable files")
+        self.action(accept, active)
+        self.label(disclosure)
         self.toplevel(("window", "frame"))
         ui.progress("Selected the disposable workspace through the active native GTK folder chooser")
 

@@ -27,14 +27,18 @@ static NSDictionary *memorySnapshot(pid_t root) {
             for(int i=0;i<bytes/(int)sizeof(pid_t);i++) if(children[i]>1)[members addObject:@(children[i])];
         }
     } while(members.count>prior);
-    uint64_t rss=0, native=0;
+    uint64_t rss=0, native=0, footprint=0;
     NSMutableArray<NSString *> *helpers=[NSMutableArray array];
-    NSUInteger measured=0;
+    NSUInteger measured=0, footprintCount=0;
     for (NSNumber *number in members) {
         pid_t pid=number.intValue;
         struct proc_taskinfo info;
         if(proc_pidinfo(pid,PROC_PIDTASKINFO,0,&info,sizeof(info))!=sizeof(info)) continue;
         measured++;rss+=info.pti_resident_size;
+        struct rusage_info_v2 usage;
+        if(proc_pid_rusage(pid,RUSAGE_INFO_V2,(rusage_info_t *)&usage)==0){
+            footprint+=usage.ri_phys_footprint; footprintCount++;
+        }
         if(pid==root) {native=info.pti_resident_size;continue;}
         char path[PROC_PIDPATHINFO_MAXSIZE];
         if(proc_pidpath(pid,path,sizeof(path))>0){
@@ -44,6 +48,7 @@ static NSDictionary *memorySnapshot(pid_t root) {
     }
     require(native > 0, @"Couldn't measure the launched process");
     return @{@"appRssBytes":@(native), @"attributedRssBytes":@(rss), @"measuredProcesses":@(measured),
+             @"footprintProcesses":@(footprintCount), @"attributedFootprintBytes":@(footprint),
              @"attributedWebKit":helpers, @"responsibilityAvailable":@(responsible!=NULL)};
 }
 int main(int argc,const char *argv[]){

@@ -57,6 +57,13 @@ def main(dmg, dest):
             measurement["attributedRssMedianBytes"] = round(
                 statistics.median(s["attributedRssBytes"] for s in samples)
             )
+            measurement["completeFootprintMedianBytes"] = (
+                round(statistics.median(s["attributedFootprintBytes"] for s in samples))
+                if all(
+                    s["footprintProcesses"] == s["measuredProcesses"] for s in samples
+                )
+                else None
+            )
             measurement["rendererIdentified"] = all(
                 any("WebContent" in n for n in s["attributedWebKit"]) for s in samples
             )
