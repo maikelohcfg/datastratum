@@ -4,6 +4,8 @@ Run `python3 infrastructure/linux-smoke/check.py --arch amd64` from a checkout w
 
 The checker builds a cached Debian Bookworm toolchain image, snapshots the source files needed to package the desktop, then launches a detached build container with one Cargo job and a 9 GiB memory limit for the PostgreSQL grammar. It verifies the JavaScript and Rust lockfiles, extracts the generated DEB and starts the application as an unprivileged user under Xvfb. The React mount must invoke its Rust readiness command and exit with the expected code.
 
+To qualify a specific revision, pass `--source-root /path/to/clean/checkout`. The source archive and manifest then identify that checkout while the build reuses this project's dependency caches. For incremental builds with sufficient memory use `--jobs 2`.
+
 For amd64, `target/linux-x86_64/bundle/deb/` contains the verified DEB. For arm64, the output is under `target/linux-aarch64/`. Each run retains the source manifest, verification log and container ID under its `runs/` directory. A failed container is retained for inspection. Successful containers are removed. Architecture-specific dependency and Cargo build caches remain available for the next check.
 
 The same compilation packages a Fedora RPM under `target/linux-x86_64/bundle/rpm/`. The Debian smoke records DEB launch evidence. Install the RPM on Fedora using the clean distribution check in the [release record](../../docs/verification/release-candidate.md).

@@ -10,6 +10,8 @@ The fixture's equality key was `customer_id` and the descending key was `placed_
 
 ## Human approval and recovery
 
+On candidate `5941517`, Ollama 0.13.5 on Apple Silicon ran Qwen 2.5 7B with manifest SHA-256 `845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e`. Inference used the local Metal runtime. Both reviewed HTTP bodies matched the requests actually delivered. The model obtained the PostgreSQL 16.16 estimate and requested the expected staging index. The harness observed its absence before a separate desktop approval, then verified a valid, ready index in a fresh session and unchanged table hashes. With metadata privilege revoked after the estimate, the second request was withheld and the index remained absent. The 1.5B model returned a plain-language answer during the candidate rerun. Both models used the same operator-facing authority checks. [Model distribution](https://ollama.com/library/qwen2.5:7b)
+
 Two concurrent approvals yielded one logged CREATE INDEX on the staging fixture. Production, a changed digest, wrong session, expiry, decline and privilege changes all blocked dispatch. A desktop process exited after commit and before recording its acknowledgement. After restart and reconnection, the verification receipt reported that a matching definition was present. It preserved the distinction between an observed index and a known commit. The original SQL was never replayed. [Desktop command and crash fixture](../../scripts/index_proposal_authority.py) · [Native journal](../../apps/desktop/src-tauri/src/index_proposals/store.rs)
 
 An unresolved build fences later proposals for the same schema and index name across saved profiles. The desktop prioritizes unresolved receipts when listing prior proposals. The fixture recovered the unresolved receipt after 33 later proposals and tested a name-only revision of the original saved profile. A PostgreSQL server restart changes the stored server identity, so automatic verification can report unavailable. Journal tests exercised changed server identities. The live crash test restarted the desktop. Two otherwise indistinguishable clusters with the same database name and OID can conservatively block a same-name proposal until the earlier receipt is resolved.
@@ -39,6 +41,8 @@ python3 scripts/ai_index_acceptance.py
 python3 scripts/ai_index_acceptance.py --revoke
 python3 scripts/ai_index_acceptance.py --ollama http://127.0.0.1:11434 --model qwen2.5:1.5b
 python3 scripts/ai_index_acceptance.py --ollama http://127.0.0.1:11434 --model qwen2.5:1.5b --default-prompt
+python3 scripts/ai_index_acceptance.py --ollama http://127.0.0.1:11434 --model qwen2.5:7b
+python3 scripts/ai_index_acceptance.py --ollama http://127.0.0.1:11434 --model qwen2.5:7b --revoke
 python3 scripts/index_proposal_authority.py
 python3 crates/postgres/tests/index_proposal_fixture.py
 python3 scripts/ai_context_desktop.py /path/to/DataStratum_0.1.0_amd64.deb --index

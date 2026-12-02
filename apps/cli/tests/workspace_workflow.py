@@ -28,7 +28,9 @@ def exercise(binary):
             sql(db, f"CREATE ROLE cli_workflow LOGIN PASSWORD '{password}'")
             sql(
                 db,
-                """CREATE TABLE orders(id bigint PRIMARY KEY, amount numeric(24,4), note text);
+                """CREATE TABLE orders(id bigint PRIMARY KEY, amount numeric(24,4), note text,
+                    placed_at timestamptz NOT NULL DEFAULT '2026-01-01T00:00:00Z',
+                    total numeric(24,4) GENERATED ALWAYS AS (amount) STORED);
                 INSERT INTO orders VALUES (9007199254740993,35.0700,NULL),(9007199254740994,1.0000,'');
                 GRANT SELECT ON orders TO cli_workflow""",
                 "cli_fixture",
@@ -96,6 +98,11 @@ def exercise(binary):
                 if suffix == "parquet":
                     assert dest.read_bytes()[:4] == dest.read_bytes()[-4:] == b"PAR1"
             workspace = ROOT / "docs/design/workspace-schedules-v1/example"
+            (shared_query,) = (workspace / "queries").glob("*.sql")
+            monthly = call("query", "--file", shared_query)
+            assert len(monthly["rows"]) == 1
+            assert monthly["columns"][1]["name"] == "revenue"
+            assert monthly["rows"][0][1]["value"] == "36.0700"
             flags = ("--workspace", workspace, "--job", "daily-development-backup")
             review = call("job", "inspect", *flags)
             run = ("--reference", review["reference"], "--output-dir", ".")

@@ -83,13 +83,7 @@ jobs:
       - name: Launch the application from the disk image
         if: runner.os == 'macOS'
         run: |
-          # WebKit can read the normal /Volumes mount on macOS. Mounting inside
-          # a per-user temporary directory can prevent its sandbox from loading the bundle.
-          attachment="$RUNNER_TEMP/datastratum-attachment.plist"
-          hdiutil attach -readonly -nobrowse -plist target/release/bundle/dmg/*.dmg > "$attachment"
-          mountpoint=$(python3 -c 'import plistlib,sys; print(next(x["mount-point"] for x in plistlib.load(open(sys.argv[1],"rb"))["system-entities"] if "mount-point" in x))' "$attachment")
-          trap 'hdiutil detach "$mountpoint"' EXIT
-          DATASTRATUM_STATE_DIR="$RUNNER_TEMP/datastratum-state" pnpm desktop:smoke "$mountpoint/DataStratum.app/Contents/MacOS/datastratum-desktop"
+          python3 scripts/release/macos_bundle.py target/release/bundle/dmg/*.dmg --arch "$(uname -m)" --output target/release-candidate/macos-execution.json
           xcrun clang -fobjc-arc -fblocks -Wall -Werror -framework Cocoa apps/desktop/src-tauri/src/native_entry/tests/appkit.m -o "$RUNNER_TEMP/credential-sheet"
           "$RUNNER_TEMP/credential-sheet"
       - name: Verify the Fedora package on the same x64 Linux runner
@@ -109,6 +103,7 @@ jobs:
           $install = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
           pnpm desktop:smoke (Join-Path $destination 'datastratum-desktop.exe')
+          python scripts/release/installed_sidecars.py $destination
       - name: Exercise the Windows protected credential dialog
         if: runner.os == 'Windows'
         run: cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement
@@ -131,5 +126,6 @@ jobs:
             ${{ matrix.artifact }}
             target/release-candidate/*.sha256
             target/release-candidate/*.spdx.json
+            target/release-candidate/*-execution.json
           if-no-files-found: error
           retention-days: 14

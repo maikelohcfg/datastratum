@@ -47,15 +47,15 @@ def build_input(path):
     return parts[:3] == ("packages", "contracts", "src") and path.suffix == ".ts"
 
 
-def snapshot(directory):
-    names = run("git", "ls-files", "-co", "--exclude-standard", "-z", capture_output=True).stdout.split(b"\0")
+def snapshot(directory, source_root=ROOT):
+    names = run("git", "-C", str(source_root), "ls-files", "-co", "--exclude-standard", "-z", capture_output=True).stdout.split(b"\0")
     files = sorted({Path(os.fsdecode(name)) for name in names if name} - {Path(".")})
     manifest = []
     with tarfile.open(directory / "source.tar", "w") as archive:
         for rel in files:
             if not build_input(rel):
                 continue
-            path = ROOT / rel
+            path = source_root / rel
             if path.is_symlink() or not path.is_file():
                 raise RuntimeError(f"Unexpected build input {rel}")
             payload = path.read_bytes()
@@ -70,13 +70,15 @@ def snapshot(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=("amd64", "arm64"), default="amd64")
+    parser.add_argument("--source-root", type=Path, default=ROOT, help="Git checkout supplying the package inputs")
+    parser.add_argument("--jobs", type=int, choices=(1, 2), default=1, help="Concurrent Cargo jobs within the container")
     args = parser.parse_args()
     label = {"amd64": "x86_64", "arm64": "aarch64"}[args.arch]
     output = ROOT / "target" / f"linux-{label}"
     run_id = uuid.uuid4().hex[:10]
     evidence = output / "runs" / run_id
     evidence.mkdir(parents=True)
-    snapshot(evidence)
+    snapshot(evidence, args.source_root.resolve(strict=True))
     run(sys.executable, str(ROOT / "scripts/prepare_duckdb.py"), "--target", label + "-unknown-linux-gnu")
     native_asset = f"linux-{args.arch}/libduckdb-linux-{args.arch}.zip"
     native_archive = ROOT / "target/duckdb-native" / native_asset
@@ -90,7 +92,7 @@ def main():
         "docker", "run", "--detach", "--name", name, "--platform", platform,
         "--mount", f"type=bind,src={native_archive},dst=/work/target/duckdb-native/{native_asset},readonly",
         "--label", "org.datastratum.test=linux-package", "--cpus=4", "--memory=9g", "--memory-swap=9g",
-        "--shm-size=256m", "-e", "CARGO_BUILD_JOBS=1", "-e", "CI=true",
+        "--shm-size=256m", "-e", f"CARGO_BUILD_JOBS={args.jobs}", "-e", "CI=true",
         "--mount", f"type=bind,src={evidence / 'source.tar'},dst=/input/source.tar,readonly",
         "--mount", f"type=volume,src={cache}-registry,dst=/usr/local/cargo/registry",
         "--mount", f"type=volume,src={cache}-target,dst=/work/target",

@@ -229,7 +229,7 @@ fn real_native_interruption_is_confined_to_the_running_tab() {
     let mut independent = session.open_editor(grant).unwrap();
     let unit = busy
         .plan(
-            "SELECT metric FROM main.long_read WHERE metric>10 ORDER BY metric DESC",
+            "SELECT metric, COUNT(*) AS n FROM main.long_read GROUP BY metric ORDER BY n DESC",
             EditorScope::All,
             0,
             0,
@@ -238,11 +238,18 @@ fn real_native_interruption_is_confined_to_the_running_tab() {
     let token = Cancel::default();
     let signal = token.clone();
     let (started, dispatch) = mpsc::channel();
+    let (resume, ready) = mpsc::sync_channel(0);
     std::thread::scope(|scope| {
-        let actual = scope.spawn(|| busy.run(&unit[0], &token, || started.send(()).unwrap()));
+        let editor = &mut busy;
+        let actual = scope.spawn(move || {
+            editor.run(&unit[0], &token, || {
+                started.send(()).unwrap();
+                ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+        });
         dispatch.recv_timeout(Duration::from_secs(5)).unwrap();
-        std::thread::sleep(Duration::from_millis(7));
         signal.request();
+        resume.send(()).unwrap();
         assert_eq!(run(&mut independent, "SELECT 1").unwrap().rows.len(), 1);
         let err = actual.join().unwrap().unwrap_err();
         assert_eq!(err.kind, Failure::Interrupted);
