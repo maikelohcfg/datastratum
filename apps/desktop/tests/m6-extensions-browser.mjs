@@ -28,6 +28,16 @@ function extensionsBridge(definition){
     if(cmd==="portable_choose" || cmd==="portable_state")return structuredClone(workspace);
     if(cmd==="schedule_closing")return f.mode==="already-finished" ? [] : ["run"];
     if(cmd==="schedule_shutdown" || cmd==="plugin:window|close")return;
+    if(cmd==="schedule_history_jobs")return a.after ? [] : [job,{...job,id:"retired",name:"Retired daily backup"}];
+    if(cmd.startsWith("schedule_") && a.jobId==="retired"){
+      f.old ??= {review:{...r,jobId:"retired",name:"Retired daily backup",trusted:false,authorityId:null},phase:"historical",activationId:null,outputFolder:"/local/backups",runs:[
+        {id:"earlier-run",phase:"running",occurrence:"2026-12-01T23:00:00Z",startedAt:"2026-12-01T23:00:00Z",endedAt:null,reason:null,steps:[]}]};
+      if(cmd==="schedule_run_review")return {...f.old.review,timezone:"Etc/UTC",name:"Saved original name"};
+      if(cmd==="schedule_cancel")f.old.runs[0].phase="cancelled";
+      if(cmd==="schedule_verify")f.old.runs[0].reason="Checked the earlier local archive.";
+      if(!["schedule_view","schedule_run_review","schedule_cancel","schedule_verify"].includes(cmd))throw "Historical record cannot activate.";
+      return structuredClone(f.old);
+    }
     if(cmd.startsWith("schedule_")){
       if(a.workspaceId!=="w" || a.jobId!==job.id)throw "Wrong workspace";
       if(cmd==="schedule_run_review"){if(a.runId!=="run")throw "Unknown run";return {...r,name:"Original backup name",timezone:"Etc/UTC",definition:"# Historical definition\n"+definition};}
@@ -69,12 +79,19 @@ export async function verifyM6Extensions(browser,origin,watch){
   try{
     await p.addInitScript({content:[installSqlFixture,mcpEventFixture].map(fn=>"("+fn.toString()+")();").join("")+"("+extensionsBridge.toString()+")("+JSON.stringify(def)+");"});
     await p.goto(origin);await b("Open workspace…").click();await h("Ecommerce").waitFor();await b("Jobs and schedules").click();await h("Daily development backup").waitFor();
+    const choices=p.getByRole("combobox",{name:"Workspace job",exact:true});
+    await choices.selectOption("retired");await h("Retired daily backup").waitFor();assert.equal(await b("Review activation…").count(),0);
+    await b("View receipt").click();await p.getByText("Saved original name",{exact:true}).waitFor();
+    await b("Cancel run…").click();await b("Cancel run").click();await p.waitForFunction(()=>window.extensionsFixture.old.runs[0].phase==="cancelled");
+    await p.evaluate(()=>{window.extensionsFixture.old.runs[0].phase="uncertain";window.dispatchEvent(new Event("focus"));});
+    await b("Check output").click();await p.getByText("Checked the earlier local archive.").waitFor();
+    await choices.selectOption("daily-development-backup");await h("Daily development backup").waitFor();
     await b("Review activation…").click();assert(await b("Enable schedule").isDisabled());await b("Choose local folder…").click();
     const consent=p.getByRole("checkbox",{name:/Allow this job to run/});await consent.check();await b("Enable schedule").click();await b("Disable schedule…").waitFor();
-    assert.equal((await calls("schedule_enable")).length,1);assert.equal((await calls("schedule_cancel")).length,0);
+    assert.equal((await calls("schedule_enable")).length,1);assert.equal((await calls("schedule_cancel")).filter(c=>c.jobId!=="retired").length,0);
     await p.evaluate(()=>window.extensionsFixture.occurrence());await b("View receipt").click();await p.getByText("Original backup name",{exact:true}).waitFor();await p.getByText("Etc/UTC",{exact:true}).waitFor();
     await p.getByText("Portable job definition",{exact:true}).click();await p.getByText(/# Historical definition/).waitFor();await b("Cancel run…").click();await b("Go back").click();
-    assert.equal((await calls("schedule_cancel")).length,0);await b("Cancel run…").click();await b("Cancel run").click();await b("Back to schedule").click();
+    assert.equal((await calls("schedule_cancel")).filter(c=>c.jobId!=="retired").length,0);await b("Cancel run…").click();await b("Cancel run").click();await b("Back to schedule").click();
     await p.evaluate(()=>{window.extensionsFixture.schedule.runs[0].phase="uncertain";window.dispatchEvent(new Event("focus"));});
     await b("View receipt").click();await b("Check output").click();await p.getByText(/original worker exit unconfirmed/).waitFor();
     await b("Back to schedule").click();await b("Disable schedule…").click();await b("Disable schedule").click();await b("Review activation…").waitFor();

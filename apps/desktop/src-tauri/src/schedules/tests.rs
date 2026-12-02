@@ -18,15 +18,14 @@ fn live_schedule() {
     crate::private_state::private_dir(&output).unwrap();
     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../docs/design/workspace-schedules-v1/example");
-    for rel in [
-        "datastratum.yaml",
-        "jobs/daily-backup.yaml",
-        "queries/monthly-revenue.sql",
-        "connections/development.yaml",
-    ] {
-        let file = workspace.join(rel);
+    let example = datastratum_workspace::Folder::open(&example)
+        .unwrap()
+        .inspect()
+        .unwrap();
+    for source in example.files {
+        let file = workspace.join(source.path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::copy(example.join(rel), file).unwrap();
+        fs::write(file, source.content).unwrap();
     }
     let app = mock_builder()
         .manage(Profiles::with_fixture_ca(
@@ -42,6 +41,7 @@ fn live_schedule() {
             portable_workspace::portable_map,
             portable_workspace::portable_forget,
             commands::schedule_view,
+            commands::schedule_history_jobs,
             commands::schedule_run_review,
             commands::schedule_cancel,
             commands::schedule_enable,
@@ -220,6 +220,98 @@ fn live_schedule() {
     )
     .unwrap();
     assert_ne!(original["authorityId"], disabled["review"]["authorityId"]);
+    // Exercise local receipt authority after the shared definition is removed.
+    // Use the same observed run & archive from the live verification above.
+    let source = workspace.join("datastratum.yaml");
+    fs::write(
+        &source,
+        "version: 1\nname: Ecommerce\nconnections: []\nqueries: []\n",
+    )
+    .unwrap();
+    let page = call(
+        "schedule_history_jobs",
+        json!({"workspaceId":ws.id,"after":null}),
+    )
+    .unwrap();
+    assert_eq!(page[0]["id"], job.as_str());
+    assert_eq!(show()["phase"], "historical");
+    assert_eq!(show()["review"]["trusted"], false);
+    assert_eq!(
+        call(
+            "schedule_run_review",
+            json!({"workspaceId":ws.id,"jobId":job,"runId":uncertain})
+        )
+        .unwrap(),
+        original
+    );
+    assert!(call("schedule_enable",json!({"workspaceId":ws.id,"jobId":job,"fingerprint":ws.fingerprint,"reviewId":"old","consent":true})).is_err());
+    assert_eq!(
+        call(
+            "schedule_verify",
+            json!({"workspaceId":ws.id,"jobId":job,"runId":uncertain})
+        )
+        .unwrap()["phase"],
+        "historical"
+    );
+    // A retained in-flight claim has a worker cancellation token. The earlier
+    // occurrence exercised the real pg_restore waker and terminal transition.
+    let stop = Arc::new(AtomicBool::new(false));
+    let pending = sched
+        .access(|s| {
+            let ledger = s.db()?;
+            let (old, receipt, _) = ledger.run(uncertain)?;
+            let next = receipt
+                .occurrence
+                .parse::<jiff::Timestamp>()
+                .unwrap()
+                .as_millisecond()
+                + 86_400_000;
+            ledger.enable(&old, next - 1000)?;
+            let (_, rid, _permit) = ledger
+                .due(
+                    next,
+                    next - 1000,
+                    true,
+                    &crate::background_jobs::Jobs::default(),
+                )?
+                .pop()
+                .ok_or(STALE)?;
+            s.workers.insert(rid.clone(), stop.clone());
+            Ok(rid)
+        })
+        .unwrap();
+    assert!(
+        call(
+            "schedule_cancel",
+            json!({"workspaceId":ws.id,"jobId":"different","runId":pending})
+        )
+        .is_err()
+    );
+    assert!(!stop.load(Ordering::Acquire));
+    assert_eq!(
+        call(
+            "schedule_cancel",
+            json!({"workspaceId":ws.id,"jobId":job,"runId":pending})
+        )
+        .unwrap()["runs"][0]["phase"],
+        "cancelling"
+    );
+    assert!(stop.load(Ordering::Acquire));
+    let other = temp.path().join("different-workspace");
+    fs::create_dir(&other).unwrap();
+    fs::copy(&source, other.join("datastratum.yaml")).unwrap();
+    let other = block_on(portable_workspace::open_folder(app.handle(), other)).unwrap();
+    assert_eq!(
+        call("schedule_history_jobs", json!({"workspaceId":other.id})).unwrap(),
+        json!([])
+    );
+    assert!(
+        call(
+            "schedule_run_review",
+            json!({"workspaceId":other.id,"jobId":job,"runId":uncertain})
+        )
+        .is_err()
+    );
 }
 
 #[test]

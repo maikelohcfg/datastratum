@@ -1,5 +1,5 @@
 use super::*;
-use portable_workspace::{schedule_review, with_schedule_authority};
+use portable_workspace::{schedule_folder, schedule_review, with_schedule_authority};
 
 fn check_fingerprint(review: &ScheduleReview, fingerprint: &str) -> Result<()> {
     if !review.trusted
@@ -71,13 +71,52 @@ fn view<R: Runtime>(app: &AppHandle<R>, r: ScheduleReview) -> Result<ScheduleVie
     })
 }
 #[tauri::command]
+pub(crate) fn schedule_history_jobs<R: Runtime>(
+    app: AppHandle<R>,
+    workspace_id: String,
+    after: Option<String>,
+) -> Result<Vec<datastratum_core::PortableJob>> {
+    let folder = schedule_folder(&app, &workspace_id)?;
+    app.state::<Schedules>().access(|s| {
+        s.db()?
+            .history_jobs(&folder, after.as_deref().unwrap_or(""))
+    })
+}
+
+async fn current_or_history<R: Runtime>(
+    app: &AppHandle<R>,
+    workspace: &str,
+    job: &str,
+) -> Result<ScheduleView> {
+    let issue = match schedule_review(app, workspace, job).await {
+        Ok((r, _)) => return view(app, r),
+        Err(e) => e,
+    };
+    let folder = schedule_folder(app, workspace)?;
+    app.state::<Schedules>().access(|s|{
+        let ledger=s.db()?;
+        let old=ledger.activation(&folder,job)?.ok_or(issue)?;
+        let mut review=old.config.review;
+        if review.folder_identity!=folder || review.job_id!=job{return Err(STALE.into());}
+        review.workspace_id=workspace.to_owned();
+        // Even an unchanged historical fingerprint never confers activation authority.
+        review.trusted=false;
+        review.authority_id=None;
+        Ok(ScheduleView{
+            review,phase:"historical".into(),reason:Some("The current workspace definition is unavailable. This device retains the previously activated schedule and its run receipts.".into()),
+            next_at:None,review_id:None,activation_id:matches!(old.phase.as_str(),"active"|"suspended").then_some(old.config.activation),
+            output_folder:Some(old.config.output.path.to_string_lossy().into_owned()),runs:ledger.runs(&folder,job)?
+        })
+    })
+}
+
+#[tauri::command]
 pub(crate) async fn schedule_view<R: Runtime>(
     app: AppHandle<R>,
     workspace_id: String,
     job_id: String,
 ) -> Result<ScheduleView> {
-    let (r, _) = schedule_review(&app, &workspace_id, &job_id).await?;
-    view(&app, r)
+    current_or_history(&app, &workspace_id, &job_id).await
 }
 /// Get the immutable definition and mapped profile that the original worker saw.
 #[tauri::command]
@@ -87,10 +126,10 @@ pub(crate) async fn schedule_run_review<R: Runtime>(
     job_id: String,
     run_id: String,
 ) -> Result<ScheduleReview> {
-    let (current, _) = schedule_review(&app, &workspace_id, &job_id).await?;
+    let folder = schedule_folder(&app, &workspace_id)?;
     app.state::<Schedules>().access(|s| {
         let mut original = s.db()?.run(&run_id)?.0.review;
-        if scope(&current) != scope(&original) {
+        if original.folder_identity != folder || original.job_id != job_id {
             return Err(STALE.into());
         }
         original.workspace_id = workspace_id;
@@ -201,10 +240,10 @@ pub(crate) async fn schedule_disable<R: Runtime>(
     job_id: String,
     activation_id: String,
 ) -> Result<ScheduleView> {
-    let (r, _) = schedule_review(&app, &workspace_id, &job_id).await?;
+    let folder = schedule_folder(&app, &workspace_id)?;
     app.state::<Schedules>().access(|s| {
-        let key = scope(&r);
-        let c = s.db()?.activation(&key.0, &key.1)?.ok_or(STALE)?.config;
+        let key = (folder.clone(), job_id.clone());
+        let c = s.db()?.activation(&folder, &job_id)?.ok_or(STALE)?.config;
         if c.activation != activation_id {
             return Err(STALE.into());
         }
@@ -216,7 +255,7 @@ pub(crate) async fn schedule_disable<R: Runtime>(
         s.reviews.remove(&key);
         Ok(())
     })?;
-    view(&app, r)
+    current_or_history(&app, &workspace_id, &job_id).await
 }
 #[tauri::command]
 pub(crate) async fn schedule_cancel<R: Runtime>(
@@ -225,9 +264,13 @@ pub(crate) async fn schedule_cancel<R: Runtime>(
     job_id: String,
     run_id: String,
 ) -> Result<ScheduleView> {
-    let (r, _) = schedule_review(&app, &workspace_id, &job_id).await?;
+    let folder = schedule_folder(&app, &workspace_id)?;
     app.state::<Schedules>().access(|s| {
-        if scope(&s.db()?.run(&run_id)?.0.review) != scope(&r) {
+        let (c, receipt, _) = s.db()?.run(&run_id)?;
+        if c.review.folder_identity != folder
+            || c.review.job_id != job_id
+            || !matches!(receipt.phase.as_str(), "running" | "cancelling")
+        {
             return Err(STALE.into());
         }
         let stop = s
@@ -241,7 +284,7 @@ pub(crate) async fn schedule_cancel<R: Runtime>(
         stop.store(true, Ordering::Release);
         Ok(())
     })?;
-    view(&app, r)
+    current_or_history(&app, &workspace_id, &job_id).await
 }
 #[tauri::command]
 pub(crate) async fn schedule_verify<R: Runtime>(
@@ -250,11 +293,12 @@ pub(crate) async fn schedule_verify<R: Runtime>(
     job_id: String,
     run_id: String,
 ) -> Result<ScheduleView> {
-    let (r, _) = schedule_review(&app, &workspace_id, &job_id).await?;
+    let folder = schedule_folder(&app, &workspace_id)?;
     let schedules = app.state::<Schedules>();
     let (c, e, snapshot) = schedules.access(|s| {
         let (c, run, e) = s.db()?.run(&run_id)?;
-        if scope(&c.review) != scope(&r)
+        if c.review.folder_identity != folder
+            || c.review.job_id != job_id
             || run.phase != "uncertain"
             || s.workers.contains_key(&run_id)
         {
@@ -289,7 +333,7 @@ pub(crate) async fn schedule_verify<R: Runtime>(
     }
     folder.discard_partial(&run_id)?;
     schedules.access(|s| s.db()?.observe(&run_id, reason))?;
-    view(&app, r)
+    current_or_history(&app, &workspace_id, &job_id).await
 }
 #[tauri::command]
 pub(crate) async fn schedule_closing<R: Runtime>(app: AppHandle<R>) -> Result<Vec<String>> {

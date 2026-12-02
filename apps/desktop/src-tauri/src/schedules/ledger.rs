@@ -106,6 +106,27 @@ impl Ledger {
             params![c.review.folder_identity,c.review.job_id,c.activation,encode(c)?,next.date.to_string(),next.at]))?;
         db(tx.commit())
     }
+    pub fn history_jobs(
+        &self,
+        folder: &str,
+        after: &str,
+    ) -> Result<Vec<datastratum_core::PortableJob>> {
+        let mut query = db(self.db.prepare(
+            "SELECT job,json_extract(config,'$.review.name'),json_extract(config,'$.review.path'),
+             json_extract(config,'$.review.reference') FROM schedules
+             WHERE folder=? AND job>? ORDER BY job LIMIT 32",
+        ))?;
+        db(query.query_map(params![folder, after], |row| {
+            Ok(datastratum_core::PortableJob {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                path: row.get(2)?,
+                reference: row.get(3)?,
+            })
+        }))?
+        .map(db)
+        .collect()
+    }
     pub fn activation(&self, folder: &str, job: &str) -> Result<Option<Activation>> {
         let row: Option<(String, String, Option<String>, i64)> = db(self
             .db
@@ -129,7 +150,7 @@ impl Ledger {
         if db(self.db.execute("UPDATE schedules SET phase=?,reason=? WHERE activation=? AND phase IN ('active','suspended')",params![phase,reason,activation]))?==1{Ok(())}else{Err(STALE.into())}
     }
     pub fn runs(&self, folder: &str, job: &str) -> Result<Vec<ScheduleRun>> {
-        let mut q=db(self.db.prepare("SELECT receipt FROM schedule_runs WHERE folder=? AND job=? ORDER BY rowid DESC LIMIT 128"))?;
+        let mut q=db(self.db.prepare("SELECT receipt FROM (SELECT receipt,rowid AS n FROM schedule_runs WHERE folder=? AND job=? ORDER BY (phase IN ('running','cancelling') OR (phase='uncertain' AND observed=0)) DESC,rowid DESC LIMIT 128) ORDER BY n DESC"))?;
         db(q.query_map(params![folder, job], |r| r.get::<_, String>(0)))?
             .map(|r| decode(db(r)?))
             .collect()

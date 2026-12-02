@@ -1,6 +1,6 @@
 import {invoke} from "@tauri-apps/api/core";
 import {useCallback,useEffect,useRef,useState} from "react";
-import type {PortableWorkspaceView,ScheduleReview,ScheduleRun,ScheduleView} from "../../../packages/contracts/src/index";
+import type {PortableJob,PortableWorkspaceView,ScheduleReview,ScheduleRun,ScheduleView} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {ExactDisclosureBody} from "./exact-disclosure-body";
 import {nativeMessage} from "./sql-native";
@@ -9,7 +9,7 @@ import "./portable-workspace.css";
 import "./schedule-workspace.css";
 
 const label=(s:string)=>catalogText(s).text;
-const phases:Record<string,string>={inactive:"Inactive",active:"Active on this device",suspended:"Review required",disabled:"Disabled",
+const phases:Record<string,string>={historical:"Local history",inactive:"Inactive",active:"Active on this device",suspended:"Review required",disabled:"Disabled",
   running:"Running",cancelling:"Cancelling",completed:"Completed",failed:"Failed",cancelled:"Cancelled",missed:"Skipped while closed or asleep",
   overlap:"Skipped overlapping run",uncertain:"Outcome unconfirmed",skipped:"Skipped",pending:"Waiting"};
 const stepNames:Record<string,string>={snapshot:"Capture schema snapshot",backup:"Back up database",verify:"Verify archive contents"};
@@ -75,7 +75,7 @@ function Job({workspace,jobId,active}:{workspace:PortableWorkspaceView;jobId:str
   if(!data)return <div className="port-surface"><h1>Jobs and schedules</h1><p role="status">{error || "Reading the local schedule…"}</p>{error && <button className="port-button" onClick={()=>void refresh()}>Refresh schedule</button>}</div>;
   const {review:r}=data,available=!workspace.problem && !workspace.trustProblem && workspace.trusted && r.trusted && !!r.authorityId && !!r.profile &&
     r.workspaceFingerprint===workspace.fingerprint && workspace.files.some(f=>f.path===r.path && f.kind==="job" && f.contents===r.definition);
-  const reviewed=data.reviewId ?? "",run=data.runs.find(item=>item.id===runId),enabled=data.phase==="active";
+  const reviewed=data.reviewId ?? "",run=data.runs.find(item=>item.id===runId),historical=data.phase==="historical",enabled=data.phase==="active" || historical && !!data.activationId;
   const original=history?.id===runId ? history.review : undefined;
   const historyIssue=history?.id===runId ? history.error : undefined;
   const runZone=original?.timezone ?? "UTC";
@@ -108,8 +108,8 @@ function Job({workspace,jobId,active}:{workspace:PortableWorkspaceView;jobId:str
     <section className="port-card"><header><h2>Schedule on this device</h2><p>{label(r.path)}</p></header><div><dl><dt>Schedule</dt><dd>{frequency(r)}</dd>
       <dt>Time zone</dt><dd>{label(r.timezone)}</dd><dt>Missed or overlapping occurrence</dt><dd>Skip</dd><dt>Availability</dt><dd>Desktop open or minimized</dd>
       {data.nextAt && <><dt>Next occurrence</dt><dd>{when(data.nextAt,r.timezone)}</dd></>}</dl>
-      {!available && <p>Review the workspace trust and local profile mapping before enabling this schedule.</p>}</div>
-      <footer>{enabled ? <button className="port-button" disabled={busy || !data.activationId} onClick={()=>setDecision("disable")}>Disable schedule…</button> :
+      {!historical && !available && <p>Review the workspace trust and local profile mapping before enabling this schedule.</p>}</div>
+      <footer>{enabled ? <button className="port-button" disabled={busy || !data.activationId} onClick={()=>setDecision("disable")}>Disable schedule…</button> : !historical &&
         <button className="port-button port-primary" disabled={!available || busy} onClick={()=>{allow("");setScreen("review");}}>Review activation…</button>}</footer></section>}</div>
     {!run && screen==="overview" && <section className="port-card sched-history"><header><h2>Run history</h2><p>Local receipts · {label(r.timezone)}</p></header>
       <div>{data.runs.length ? <table><thead><tr><th>Scheduled</th><th>Outcome</th><th>Run receipt</th></tr></thead><tbody>{data.runs.map(item=><tr key={item.id}>
@@ -123,9 +123,28 @@ function Job({workspace,jobId,active}:{workspace:PortableWorkspaceView;jobId:str
 }
 export default function ScheduleWorkspace({workspace,active}:{workspace:PortableWorkspaceView;active:boolean}){
   const jobs=workspace.jobs ?? [],[choice,setChoice]=useState("");
-  const selected=jobs.find(j=>j.id===choice) ?? jobs[0];
-  return <div className="port-scroll">{jobs.length>1 && <label className="sched-selector">Workspace job<select aria-label="Workspace job" value={selected.id} onChange={e=>setChoice(e.target.value)}>
-    {jobs.map(j=><option key={j.id} value={j.id}>{label(j.name)}</option>)}</select></label>}
+  const [local,setLocal]=useState<PortableJob[]>([]),[after,setAfter]=useState<string|null>(null),[issue,setIssue]=useState(""),[loading,setLoading]=useState(false);
+  const serial=useRef(0),pending=useRef(false);
+  const read=useCallback(async(cursor:string|null)=>{
+    const id=++serial.current;pending.current=true;setLoading(true);
+    try{
+      const page=await invoke<PortableJob[]>("schedule_history_jobs",{workspaceId:workspace.id,after:cursor});
+      if(!Array.isArray(page) || page.length>32 || page.some(j=>!j.id || !j.name) || cursor && page.some(j=>j.id===cursor))throw Error("Invalid history page.");
+      if(id===serial.current){
+        setLocal(old=>cursor ? [...old,...page.filter(j=>!old.some(item=>item.id===j.id))] : page);
+        setAfter(page.length===32 ? page[page.length-1].id : null);setIssue("");
+      }
+    }catch(e){if(id===serial.current)setIssue(nativeMessage(e,"Local schedule history could not be read."));}
+    finally{if(id===serial.current){setLoading(false);pending.current=false;}}
+  },[workspace.id]);
+  useEffect(()=>{if(active)void read(null);return ()=>{serial.current++;pending.current=false;};},[active,workspace.fingerprint,workspace.problem,read]);
+  const previous=local.filter(j=>!jobs.some(v=>v.id===j.id)),all=[...jobs,...previous];
+  const selected=all.find(j=>j.id===choice) ?? all[0];
+  return <div className="port-scroll">{(all.length>1 || previous.length>0) && <label className="sched-selector">Workspace job<select aria-label="Workspace job" value={selected.id} onChange={e=>setChoice(e.target.value)}>
+    {jobs.length>0 && <optgroup label="Current definitions">{jobs.map(j=><option key={j.id} value={j.id}>{label(j.name)}</option>)}</optgroup>}
+    {previous.length>0 && <optgroup label="Earlier jobs on this device">{previous.map(j=><option key={j.id} value={j.id}>{label(j.name)} · {label(j.id)}</option>)}</optgroup>}</select></label>}
+    {issue && <p className="port-note" role="status">{issue} <button className="port-button" disabled={loading} onClick={()=>void read(after)}>Retry schedule history</button></p>}
+    {after && !issue && <button className="port-button" disabled={loading} onClick={()=>{if(!pending.current)void read(after);}}>Load more local schedules</button>}
     {selected ? <Job key={JSON.stringify([workspace.id,selected.id,workspace.fingerprint])} workspace={workspace} jobId={selected.id} active={active}/> :
-    <div className="port-surface"><h1>Jobs and schedules</h1><p>This workspace has no job definitions.</p></div>}</div>;
+    <div className="port-surface"><h1>Jobs and schedules</h1><p>{loading ? "Reading local schedule history…" : "This workspace has no job definitions."}</p></div>}</div>;
 }

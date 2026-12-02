@@ -769,9 +769,9 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           {context.state === "unavailable" && <button className="text-action side-retry" onClick={refresh}>Try again</button>}
         </>}
         {area==="Explorer" && profiles.available && <section aria-label="Portable workspaces"><h2 className="side-section">Workspace</h2>
-          {portable.view && !portable.view.problem && <button className="tree-item history-nav" aria-current={portableActive?"page":undefined} onClick={()=>showObject(null)}><Icon name="folder"/>{catalogText(portable.view.name).text}</button>}
+          {portable.view && <button className="tree-item history-nav" aria-current={portableActive?"page":undefined} onClick={()=>showObject(null)}><Icon name="folder"/>{catalogText(portable.view.name).text}</button>}
           <button className="tree-item history-nav" disabled={portable.busy} onClick={()=>{showObject(null);portable.choose();}}><Icon name="folder"/>Open workspace…</button>
-          {portable.view && !portable.view.problem && <button className="tree-item history-nav" aria-current={activeName==="workspace-schedules"?"page":undefined}
+          {portable.view && <button className="tree-item history-nav" aria-current={activeName==="workspace-schedules"?"page":undefined}
           onClick={()=>openUtility("workspace-schedules")}><Icon name="activity"/>Jobs and schedules</button>}
           <button className="tree-item history-nav" aria-current={activeName==="export-plugins"?"page":undefined} onClick={()=>openUtility("export-plugins")}><Icon name="plug"/>Export plugins</button></section>}
         {area === "Explorer" && <button className="tree-item history-nav" aria-current={externalActive ? "page" : undefined}
@@ -993,7 +993,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         </div>
         {utilities.map(key=><div key={key} className="workspace-dock" id={key+"-panel"} role="tabpanel" aria-labelledby={key+"-tab"} hidden={!utilityActive || activeName!==key}>
           <Suspense fallback={<p className="side-note">Loading…</p>}>{key==="export-plugins" ? <ExportPlugins active={utilityActive && activeName===key}/> :
-          portable.view && !portable.view.problem ? <ScheduleWorkspace workspace={portable.view} active={utilityActive && activeName===key}/> : <p className="side-note">Open a portable workspace to view its schedules.</p>}</Suspense></div>)}
+          portable.view ? <ScheduleWorkspace key={portable.view.id} workspace={portable.view} active={utilityActive && activeName===key}/> : <p className="side-note">Open a portable workspace to view its schedules.</p>}</Suspense></div>)}
         {portable.opened && <div className="workspace-dock" id="portable-workspace-panel" role="tabpanel" aria-labelledby="workspace-tab" hidden={!portableActive}>
           <Suspense fallback={<p className="side-note">Opening workspace…</p>}>
           <PortableWorkspace key={JSON.stringify([portable.view?.id,portable.view?.fingerprint])} store={portable} target={target} active={portableActive} accept={acceptTarget} disconnect={disconnect} receive={queryHandoff.receive}/></Suspense></div>}
