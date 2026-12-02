@@ -1,0 +1,5 @@
+FROM fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
+RUN dnf install -y --setopt=install_weak_deps=False webkit2gtk4.1 gtk3 libayatana-appindicator-gtk3 \
+    libxdo librsvg2 ca-certificates xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon \
+    gsettings-desktop-schemas at-spi2-core python3-gobject strace gnome-keyring procps-ng util-linux \
+    && dnf clean all && useradd --create-home qa

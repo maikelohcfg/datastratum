@@ -1,0 +1,7 @@
+FROM ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get -qq update && apt-get -qq install -y --no-install-recommends \
+    libwebkit2gtk-4.1-0 libgtk-3-0t64 libayatana-appindicator3-1 libxdo3 librsvg2-2 \
+    ca-certificates xvfb xauth dbus-x11 gsettings-desktop-schemas at-spi2-core \
+    python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 strace gnome-keyring \
+    && rm -rf /var/lib/apt/lists/* && useradd --create-home qa
