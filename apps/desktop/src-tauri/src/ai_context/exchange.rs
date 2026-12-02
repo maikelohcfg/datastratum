@@ -90,7 +90,13 @@ pub(super) async fn stop(t: &Turn) -> Result<AiTurn> {
     }).await
 }
 
-pub(super) async fn send(t: &Turn, w: &Workbench, p: &Profiles, consent: &str) -> Result<AiTurn> {
+pub(super) async fn send(
+    t: &Turn,
+    w: &Workbench,
+    p: &Profiles,
+    consent: &str,
+    proposals: Option<&crate::index_proposals::IndexProposals>,
+) -> Result<AiTurn> {
     if t.expired() {
         return t.expire().await;
     }
@@ -114,19 +120,34 @@ pub(super) async fn send(t: &Turn, w: &Workbench, p: &Profiles, consent: &str) -
     let response = dispatch_checked(&plan.envelope, route.bearer(), || async {
         // Preflight traffic contains only the model name. Recheck native authority after
         // the target socket and model are ready and immediately before releasing body bytes.
+        if let Err(e) = index::recheck(t, w, p).await {
+            *lock(&rejection) = Some(e);
+            return false;
+        }
+        #[cfg(all(test, feature = "fixtures"))]
+        if plan.phase == AiPhase::MetadataSending && t.view().index_query.is_some() {
+            crate::ai_index_integration::pause_after_plan_check().await;
+        }
         if let Err(e) = t.verify(w, p).await {
             *lock(&rejection) = Some(e);
             return false;
         }
-        let mut s = lock(&t.state);
-        if s.view.phase != plan.phase
-            || t.expired()
-            || t.current_route().is_err()
-            || t.context.source.check_profile(p).is_err()
-        {
+        let admitted = t
+            .context
+            .source
+            .with_authority(w, p, || {
+                let mut state = lock(&t.state);
+                if state.view.phase != plan.phase || t.expired() || t.current_route().is_err() {
+                    return Err(STALE.to_owned());
+                }
+                state.dispatched = true;
+                Ok(())
+            })
+            .await;
+        if let Err(e) = admitted {
+            *lock(&rejection) = Some(e);
             return false;
         }
-        s.dispatched = true;
         true
     });
     let result = tokio::select! {
@@ -172,6 +193,7 @@ pub(super) async fn send(t: &Turn, w: &Workbench, p: &Profiles, consent: &str) -
             .await;
     }
     match reply {
+        Reply::IndexRequested => index::register(t, w, p, proposals).await,
         Reply::Answer(answer) => t.end(AiPhase::Completed, &answer).await,
         Reply::Tool(call) => {
             if plan.phase != AiPhase::FirstSending {
@@ -193,8 +215,7 @@ pub(super) async fn send(t: &Turn, w: &Workbench, p: &Profiles, consent: &str) -
             s.view.phase = AiPhase::ToolRequested;
             s.dispatched = false;
             s.note("tool_requested");
-            s.view.message =
-                "The provider requested one read of the selected column definitions.".into();
+            s.view.message = if s.view.index_query.is_some() { "The provider requested the selected column definitions and a PostgreSQL estimate for the reviewed query." } else { "The provider requested one read of the selected column definitions." }.into();
             Ok(s.view.clone())
         }
     }
@@ -253,7 +274,26 @@ pub(super) async fn allow(t: &Turn, w: &Workbench, p: &Profiles) -> Result<AiTur
             nullable: c.nullable,
         })
         .collect::<Vec<_>>();
-    let second = match envelope.followup(&request, &columns) {
+    let investigation = t.view().index_query;
+    let review = if let Some(query) = investigation {
+        let read = tokio::select! {
+            biased;
+            _=cancelled.wait_for(|stop|*stop)=>return Ok(t.view()),
+            result=index::estimate(t,w,p,&query)=>result,
+        };
+        match read {
+            Ok(review) => Some(review),
+            Err(e) => return t.end(AiPhase::Unavailable, &e).await,
+        }
+    } else {
+        None
+    };
+    let nodes = review.as_ref().map(index::nodes).unwrap_or_default();
+    let followup = match review.as_ref() {
+        Some(review) => envelope.with_estimate(&request, &columns, &review.query, &nodes),
+        None => envelope.followup(&request, &columns),
+    };
+    let second = match followup {
         Ok(v) => v,
         Err(e) => return t.end(AiPhase::Withheld, &e.to_string()).await,
     };
@@ -267,6 +307,8 @@ pub(super) async fn allow(t: &Turn, w: &Workbench, p: &Profiles) -> Result<AiTur
     s.reading = false;
     s.view.phase = AiPhase::MetadataReview;
     s.view.metadata = metadata;
+    s.view.plan = nodes;
+    s.index_review = review;
     s.view.message = "Review the exact metadata request before sending it.".into();
     s.set_disclosure(second);
     s.note("metadata_reviewed");
@@ -316,6 +358,9 @@ mod tests {
                 body: "sensitive".into(),
                 bytes: 9,
             }),
+            plan: vec![],
+            index_query: None,
+            proposal_id: None,
             message: "sensitive".into(),
             events: vec!["completed".into()],
         };

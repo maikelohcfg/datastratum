@@ -1070,6 +1070,7 @@ dependencies = [
 name = "datastratum-ai-provider"
 version = "0.1.0"
 dependencies = [
+ "datastratum-core",
  "http-body-util",
  "hyper",
  "hyper-util",

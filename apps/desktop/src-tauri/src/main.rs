@@ -4,6 +4,8 @@ mod activity;
 mod ai_context;
 #[cfg(all(test, feature = "fixtures"))]
 mod ai_context_integration;
+#[cfg(all(test, feature = "fixtures"))]
+mod ai_index_integration;
 mod backup_commands;
 mod draft_commands;
 #[cfg(test)]
@@ -17,6 +19,7 @@ mod export_worker;
 mod history_commands;
 mod import_commands;
 mod import_file;
+mod index_proposals;
 mod key_browser;
 #[cfg(test)]
 mod key_edit_ipc_tests;
@@ -266,6 +269,7 @@ fn main() {
             app.manage(import_commands::Imports::open(&directory));
             app.manage(workbench::snapshots::Snapshots::open(&directory));
             app.manage(mcp_clients::McpClients::new(directory.clone()));
+            app.manage(index_proposals::IndexProposals::new(directory.clone()));
             app.manage(ai_context::AiContexts::new(directory.clone()));
             app.manage(private_fixture::PrivateFixtures::new(directory.clone()));
             app.manage(backup_commands::Backups::open(&directory));
@@ -326,6 +330,11 @@ fn main() {
             mcp_clients::mcp_clients_scope,
             mcp_clients::mcp_clients_grant,
             mcp_clients::mcp_clients_revoke,
+            index_proposals::index_proposal_list,
+            index_proposals::index_proposal_status,
+            index_proposals::index_proposal_approve,
+            index_proposals::index_proposal_decline,
+            index_proposals::index_proposal_verify,
             ai_context::ai_context_open,
             ai_context::ai_context_review,
             ai_context::ai_context_send,

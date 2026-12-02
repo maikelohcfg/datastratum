@@ -78,7 +78,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             assistant = {"role": "assistant", "content": ""}
-            if request["messages"][-1]["role"] == "tool":
+            tool = (request.get("tools") or [{}])[0].get("function", {}).get("name")
+            if tool in ("estimate_index_query", "propose_index"):
+                scope = dict(context["selected_scope"])
+                if tool == "propose_index":
+                    scope["columns"] = scope["columns"][1:]
+                assistant["tool_calls"] = [{"function":{"name":tool,"arguments":scope}}]
+            elif request["messages"][-1]["role"] == "tool":
                 assistant["content"] = "The selected PostgreSQL columns are required. The two identifiers are bigint."
             else:
                 name = "execute_read_query" if prompt == "row" else "describe_object"

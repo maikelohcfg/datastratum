@@ -47,6 +47,12 @@ pub struct AiTurn {
     pub columns: Vec<String>,
     pub disclosure: Option<AiDisclosure>,
     pub metadata: Vec<AiColumn>,
+    #[serde(default)]
+    pub index_query: Option<AiIndexQuery>,
+    #[serde(default)]
+    pub plan: Vec<IndexPlanNode>,
+    #[serde(default)]
+    pub proposal_id: Option<String>,
     pub message: String,
     pub events: Vec<String>,
 }
@@ -68,4 +74,69 @@ pub enum AiPhase {
     Uncertain,
     Withheld,
     Stopped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiIndexQuery {
+    pub projection: String,
+    pub equality: String,
+    pub ordering: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexPlanNode {
+    pub depth: u32,
+    pub node: String,
+    pub rows: String,
+    pub cost: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum IndexPhase {
+    Review,
+    Declined,
+    Expired,
+    Production,
+    Changed,
+    Running,
+    Stale,
+    Ack,
+    Unknown,
+    Verified,
+    Observed,
+    Absent,
+    Conflict,
+    Busy,
+    Unavailable,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexProposal {
+    pub id: String,
+    pub turn_id: String,
+    pub digest: String,
+    pub connection_name: String,
+    pub connection_revision: String,
+    pub environment: String,
+    pub database: String,
+    pub schema: String,
+    pub table: String,
+    pub writer: String,
+    pub planner: String,
+    pub index_name: String,
+    pub sql: String,
+    pub query: String,
+    pub parameter_type: String,
+    pub parameter_value: String,
+    pub message: String,
+    pub phase: IndexPhase,
+    pub remaining_seconds: u32,
+    pub plan: Vec<IndexPlanNode>,
+    pub events: Vec<String>,
 }

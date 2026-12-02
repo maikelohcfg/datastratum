@@ -1,6 +1,7 @@
 //! Single-turn, native PostgreSQL metadata disclosures from the primary desktop window.
 mod audit;
 mod exchange;
+mod index;
 mod routes;
 pub(crate) mod source;
 
@@ -135,6 +136,7 @@ struct TurnState {
     view: AiTurn,
     envelope: Option<Envelope>,
     request: Option<ToolCall>,
+    index_review: Option<datastratum_postgres::index_proposal::Review>,
     reading: bool,
     dispatched: bool,
 }
@@ -209,8 +211,12 @@ impl Turn {
         s.view.message = message.into();
         s.view.disclosure = None;
         s.view.metadata.clear();
+        s.view.plan.clear();
+        s.index_review = None;
         if phase != AiPhase::Completed {
             s.view.columns.clear();
+            s.view.index_query = None;
+            s.view.proposal_id = None;
         }
         s.envelope = None;
         s.request = None;
@@ -286,6 +292,9 @@ fn redact(mut view: AiTurn, detail: &str) -> AiTurn {
         view.message = detail.into();
     }
     view.columns.clear();
+    view.plan.clear();
+    view.index_query = None;
+    view.proposal_id = None;
     view.metadata.clear();
     view.disclosure = None;
     view
@@ -372,6 +381,7 @@ pub(crate) async fn ai_context_review(
     local_only: bool,
     prompt: String,
     columns: Vec<String>,
+    index_query: Option<datastratum_core::AiIndexQuery>,
 ) -> Result<AiTurn> {
     let _reader = state
         .readers
@@ -394,14 +404,14 @@ pub(crate) async fn ai_context_review(
         return Err("Choose one to three available columns.".into());
     }
     let object = context.object();
-    let envelope = Envelope::first(
-        &route.recipient,
-        &prompt,
-        Scope {
-            object,
-            columns: columns.clone(),
-        },
-    )
+    let scope = Scope {
+        object,
+        columns: columns.clone(),
+    };
+    let envelope = match &index_query {
+        Some(query) => Envelope::index(&route.recipient, &prompt, scope, query.clone()),
+        None => Envelope::first(&route.recipient, &prompt, scope),
+    }
     .map_err(|e| e.to_string())?;
     context.source.check(&workbench, &profiles).await?;
     let mut live = context.source.connect(&profiles).await?;
@@ -429,11 +439,15 @@ pub(crate) async fn ai_context_review(
             columns,
             disclosure: None,
             metadata: vec![],
+            index_query,
+            proposal_id: None,
+            plan: vec![],
             message: "Review the exact first request before sending it.".into(),
             events: vec!["first_reviewed".into()],
         },
         envelope: None,
         request: None,
+        index_review: None,
         reading: false,
         dispatched: false,
     };
@@ -461,7 +475,8 @@ pub(crate) async fn ai_context_review(
 }
 
 #[tauri::command]
-pub(crate) async fn ai_context_send(
+pub(crate) async fn ai_context_send<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AiContexts>,
     workbench: State<'_, Workbench>,
     profiles: State<'_, Profiles>,
@@ -470,7 +485,16 @@ pub(crate) async fn ai_context_send(
     consent_id: String,
 ) -> Result<AiTurn> {
     let turn = state.turn(uuid(&turn_id)?, &session_id)?;
-    exchange::send(&turn, &workbench, &profiles, &consent_id).await
+    use tauri::Manager;
+    let proposals = app.try_state::<crate::index_proposals::IndexProposals>();
+    exchange::send(
+        &turn,
+        &workbench,
+        &profiles,
+        &consent_id,
+        proposals.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -497,6 +521,9 @@ pub(crate) async fn ai_context_stop(
         view.message = "The provider already replied and the turn is closed.".into();
     }
     view.columns.clear();
+    view.plan.clear();
+    view.index_query = None;
+    view.proposal_id = None;
     Ok(view)
 }
 

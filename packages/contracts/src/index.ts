@@ -10,6 +10,14 @@ export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
 export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
+export type AiIndexQuery = { projection: string, equality: string, ordering: string, value: string, };
+
+export type IndexPlanNode = { depth: number, node: string, rows: string, cost: string, };
+
+export type IndexPhase = "review" | "declined" | "expired" | "production" | "changed" | "running" | "stale" | "ack" | "unknown" | "verified" | "observed" | "absent" | "conflict" | "busy" | "unavailable" | "failed";
+
+export type IndexProposal = { id: string, turnId: string, digest: string, connectionName: string, connectionRevision: string, environment: string, database: string, schema: string, table: string, writer: string, planner: string, indexName: string, sql: string, query: string, parameterType: string, parameterValue: string, message: string, phase: IndexPhase, remainingSeconds: number, plan: Array<IndexPlanNode>, events: Array<string>, };
+
 export type AiColumn = { name: string, nativeType: string, nullable: boolean, };
 
 export type McpPending = { id: string, label: string, keyFingerprint: string, remainingSeconds: number, attemptsLeft: number, clientKeyFingerprint: string | null, };
@@ -28,7 +36,7 @@ export type AiContextEntry = { id: string, role: string, columns: Array<AiColumn
 
 export type AiDisclosure = { id: string, body: string, bytes: number, };
 
-export type AiTurn = { id: string, contextId: string, phase: AiPhase, recipient: AiRecipient, columns: Array<string>, disclosure: AiDisclosure | null, metadata: Array<AiColumn>, message: string, events: Array<string>, };
+export type AiTurn = { id: string, contextId: string, phase: AiPhase, recipient: AiRecipient, columns: Array<string>, disclosure: AiDisclosure | null, metadata: Array<AiColumn>, indexQuery: AiIndexQuery | null, plan: Array<IndexPlanNode>, proposalId: string | null, message: string, events: Array<string>, };
 
 export type AiPhase = "firstReview" | "firstSending" | "toolRequested" | "metadataReview" | "metadataSending" | "completed" | "declined" | "kept" | "denied" | "stale" | "unavailable" | "uncertain" | "withheld" | "stopped";
 
