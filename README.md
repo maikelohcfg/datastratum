@@ -101,6 +101,8 @@ pnpm desktop:build
 
 Omit `--check` from the bindings command to regenerate the TypeScript contracts after a Rust schema change. CI builds and launches desktop packages and runs database checks against disposable project-owned fixtures. Database changes on a user-selected target belong to the desktop or CLI workflow. Keep database-driver debug/trace logging disabled in diagnostics so SQL and bound values stay private.
 
+Build the renderer once with `pnpm desktop:build`. Use `pnpm desktop:test --list` to see the browser test groups. For example, `pnpm desktop:test query-builder sqlserver` runs those two flows against the existing build in one browser. Running `pnpm desktop:test` without group names exercises the whole workbench. Set `CHROME_BIN` to use a local Chromium executable.
+
 ## Project references
 
 - [Product and architecture foundation](docs/foundation.md)

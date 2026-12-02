@@ -87,6 +87,7 @@ function installFixture({ firstSql, finalSql }) {
   }
   window.__TAURI_INTERNALS__ = { async invoke(command, args = {}) {
     f.calls.push({ command, args: clone(args) });
+    if (command === "sqlserver_launcher") return false;
     if (command === "workbench_context") return f.current ? { state: "connected", target: clone(f.current) } : { state: "disconnected" };
     if (command === "profiles_list" || command === "export_list") return [];
     if (command === "shell_ready" || command === "table_close" || command === "table_close_request") return null;
@@ -341,7 +342,10 @@ async function authorAndRun(page) {
   assert.notEqual(adoptions[0].editorId, adoptions[1].editorId);
   assert.match(await page.locator(".monaco-editor:visible .view-lines").innerText(), /pg_catalog\.sum/);
   await page.locator("#" + firstTab).click();
-  assert.match(await page.locator(".monaco-editor:visible .view-lines").innerText(), /manually_edited/);
+  // The active tab attaches its retained Monaco model on demand. Wait for the
+  // visible view to paint the edited draft before reading its text.
+  await page.locator(".monaco-editor:visible .view-lines")
+    .filter({hasText:"manually_edited"}).waitFor();
   assert.equal((await calls(page, "editor_start")).length, 1);
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k =>
     /paid|9007199254740993|SELECT|manually_edited/.test(k + localStorage[k]))), []);

@@ -59,6 +59,36 @@ import { verifyKeyEditing } from "../tests/key-edit-browser.mjs";
 import { verifyHashBrowser } from "../tests/hash-browser.mjs";
 import { verifyProfiles } from "./connection-profile-browser.mjs";
 
+// Each group opens its own synthetic workbench while sharing one preview server and browser.
+const suites = [
+  verifyShell, verifyProfiles, verifyMongoCollections, verifyMongoEditing,
+  verifyMongoAggregation, verifyKeyBrowser, verifyKeyProfiles, verifyMysqlProfiles,
+  verifySqliteFiles, verifyDuckdbSources, verifyDuckdbSql, verifyAnalytics,
+  verifySqliteCatalog, verifySqliteSql, verifyMysqlCatalog, verifyMysqlSql,
+  verifyMysqlTable, verifyKeyEditing, verifyHashBrowser, verifySqlWorkspace,
+  verifySqlParameters, verifySqlEstimate, verifyQueryHistory, verifyPrivateDrafts,
+  verifyTableData, verifyPostgresImport, verifyCustomerTransfer, verifyCustomerComparison,
+  verifyPostgresBackup, verifySchemaSnapshots, verifyPhysicalEr, verifyPostgresAdmin,
+  verifyPrivateFixture, verifyAiContext, verifyIndexProposal, verifyMcpClients,
+  verifyMcpComparison, verifyMcpRows, verifyMcpQuery, verifyMcpChange,
+  verifyPortableWorkspace, verifyM6Extensions, verifyPgCompletion, verifyMcpCatalog,
+  verifyAppearance, verifyDeferredEditors, verifySqlserver, verifyWorkbenchShortcuts,
+  verifyLargeResult, verifyTableDesigner, verifySchemaComparison, verifyMigrationPlan,
+  verifyMigrationApply, verifyExports, verifyQueryBuilder,
+];
+const byName = new Map(suites.map(suite => [
+  suite.name.slice("verify".length).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase(), suite,
+]));
+const requested = [...new Set(process.argv.slice(2))];
+if (requested.includes("--list")) {
+  console.log([...byName.keys()].join("\n"));
+  process.exit(0);
+}
+for (const name of requested) {
+  if (!byName.has(name)) throw new Error("Unknown browser suite " + name + ". Use --list to see the available suites.");
+}
+const selected = requested.length ? requested.map(name => byName.get(name)) : suites;
+
 const root = fileURLToPath(new URL("../", import.meta.url));
 const server = await preview({ root, logLevel: "silent", preview: { host: "127.0.0.1", port: 0, strictPort: true } });
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
@@ -74,9 +104,8 @@ function watch(page) {
   });
 }
 
-try {
+async function verifyShell() {
   await import("../tests/private-draft-saves.mjs");
-  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(page);
   await page.goto(origin);
@@ -288,62 +317,14 @@ try {
   const retries = await failure.evaluate(() => window.calls.filter(call => call.command === "workbench_context").map(call => call.args.retry));
   assert.deepEqual(retries.slice(0, 2), [false, true]);
   assert.ok(retries.slice(2).every(retried => !retried));
-  await verifyProfiles(browser, origin, watch);
-  await verifyMongoCollections(browser, origin, watch);
-  await verifyMongoEditing(browser, origin, watch);
-  await verifyMongoAggregation(browser, origin, watch);
-  await verifyKeyBrowser(browser, origin, watch);
-  await verifyKeyProfiles(browser, origin, watch);
-  await verifyMysqlProfiles(browser, origin, watch);
-  await verifySqliteFiles(browser, origin, watch);
-  await verifyDuckdbSources(browser, origin, watch);
-  await verifyDuckdbSql(browser, origin, watch);
-  await verifyAnalytics(browser, origin, watch);
-  await verifySqliteCatalog(browser, origin, watch);
-  await verifySqliteSql(browser, origin, watch);
-  await verifySqliteTable(browser,origin,watch);
-  await verifyMysqlCatalog(browser, origin, watch);
-  await verifyMysqlSql(browser, origin, watch);
-  await verifyMysqlTable(browser, origin, watch);
-  await verifyKeyEditing(browser, origin, watch);
-  await verifyHashBrowser(browser, origin, watch);
-  await verifySqlWorkspace(browser, origin, watch);
-  await verifySqlParameters(browser, origin, watch);
-  await verifySqlEstimate(browser, origin, watch);
-  await verifyQueryHistory(browser, origin, watch);
-  await verifyPrivateDrafts(browser, origin, watch);
-  await verifyTableData(browser, origin, watch);
-  await verifyPostgresImport(browser, origin, watch);
-  await verifyCustomerTransfer(browser, origin, watch);
-  await verifyCustomerComparison(browser, origin, watch);
-  await verifyPostgresBackup(browser, origin, watch);
-  await verifySchemaSnapshots(browser, origin, watch);
-  await verifyPhysicalEr(browser, origin, watch);
-  await verifyPostgresAdmin(browser, origin, watch);
-  await verifyPrivateFixture(browser, origin, watch);
-  await verifyAiContext(browser, origin, watch);
-  await verifyIndexProposal(browser, origin, watch);
-  await verifyMcpClients(browser, origin, watch);
-  await verifyMcpComparison(browser, origin, watch);
-  await verifyMcpRows(browser, origin, watch);
-  await verifyMcpQuery(browser, origin, watch);
-  await verifyMcpChange(browser, origin, watch);
-  await verifyPortableWorkspace(browser, origin, watch);
-  await verifyM6Extensions(browser, origin, watch);
-  await verifyPgCompletion(browser, origin, watch);
-  await verifyMcpCatalog(browser, origin, watch);
-  await verifyAppearance(browser, origin, watch);
-  await verifyDeferredEditors(browser, origin, watch);
-  await verifySqlserver(browser, origin, watch);
-  await verifyWorkbenchShortcuts(browser, origin, watch);
-  await verifyLargeResult(browser, origin, watch);
-  await verifyTableDesigner(browser, origin, watch);
-  await verifySchemaComparison(browser, origin, watch);
-  await verifyMigrationPlan(browser, origin, watch);
-  await verifyMigrationApply(browser, origin, watch);
-  await verifyExports(browser, origin, watch);
-  await verifyQueryBuilder(browser, origin, watch);
-  assert.deepEqual(errors, []);
+}
+
+try {
+  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
+  for (const suite of selected) {
+    await suite(browser, origin, watch);
+    assert.deepEqual(errors, [], "Unexpected browser errors in " + suite.name);
+  }
   console.log(`Workbench browser checks passed on ${process.platform}/${process.arch}, Chromium ${browser.version()}.`);
 } finally {
   await browser?.close();
