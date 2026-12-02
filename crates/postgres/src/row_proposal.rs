@@ -282,6 +282,26 @@ pub async fn capture(s: &mut Session, origin: &Identity, cell: &Cell) -> Result<
     .map_err(|_| DEADLINE)?
 }
 
+/// Revalidate native authority before the desktop admits a job. The row version
+/// is checked separately by the actual write so a concurrent user edit is a conflict.
+pub async fn check_authority(s: &mut Session, origin: &Identity, review: &Guard) -> Result<()> {
+    if origin != &review.origin {
+        return Err(STALE.into());
+    }
+    review.cell.validate()?;
+    timeout_at(Instant::now() + Duration::from_secs(5), async {
+        let tx = Tx::begin(s, origin, false).await?;
+        let current = binding(tx.client()?, &review.cell).await?;
+        if current != review.binding {
+            return Err(STALE.into());
+        }
+        lock_source(tx.client()?, &review.cell, &current, false).await?;
+        tx.rollback().await
+    })
+    .await
+    .map_err(|_| DEADLINE)?
+}
+
 pub struct Prepared<'a> {
     tx: Tx<'a>,
     deadline: Instant,
@@ -387,20 +407,42 @@ pub struct Commit<'a> {
     deadline: Instant,
     reply: Pin<Box<SimpleQueryStream>>,
 }
+#[derive(Debug, PartialEq, Eq)]
+pub enum DispatchFailure {
+    BeforeEnqueue(String),
+    Uncertain(String),
+}
+
 impl<'a> Prepared<'a> {
-    /// Call while the desktop's revocation, approval and source locks are held.
-    /// The pinned tokio-postgres driver queues this simple query on its first poll;
-    /// this function never waits on network I/O or holds those locks for a DB reply.
-    pub fn dispatch(self) -> Result<Commit<'a>> {
+    pub fn ready_to_dispatch(&self) -> Result<()> {
         if Instant::now() >= self.deadline {
             return Err(DEADLINE.into());
         }
-        let c = self.tx.client()?;
-        let reply = c
-            .simple_query_raw(&self.commit)
-            .now_or_never()
-            .ok_or("The staging commit could not be enqueued synchronously.")?
-            .map_err(native)?;
+        if self.tx.s.transaction_status() != TransactionStatus::Active {
+            return Err("The staging transaction is no longer active.".into());
+        }
+        Ok(())
+    }
+
+    /// Call while the desktop's revocation, approval and source locks are held.
+    /// The pinned tokio-postgres driver queues this simple query on its first poll;
+    /// this function never waits on network I/O or holds those locks for a DB reply.
+    pub fn dispatch(self) -> std::result::Result<Commit<'a>, DispatchFailure> {
+        self.ready_to_dispatch()
+            .map_err(DispatchFailure::BeforeEnqueue)?;
+        let client = self.tx.client().map_err(DispatchFailure::BeforeEnqueue)?;
+        let reply = match client.simple_query_raw(&self.commit).now_or_never() {
+            Some(Ok(reply)) => reply,
+            // In the pinned driver the only immediate errors originate from encoding
+            // the request or the local send queue rejecting it. Neither sends COMMIT.
+            Some(Err(error)) => return Err(DispatchFailure::BeforeEnqueue(native(error))),
+            // A different implementation could first enqueue and then yield.
+            None => {
+                return Err(DispatchFailure::Uncertain(
+                    "PostgreSQL commit dispatch could not be confirmed.".into(),
+                ));
+            }
+        };
         Ok(Commit {
             tx: self.tx,
             deadline: self.deadline,

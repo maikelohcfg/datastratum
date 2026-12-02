@@ -158,6 +158,12 @@ async fn guarded_writer() {
     ] {
         change(&mut admin, alter).await;
         assert!(capture(&mut f.open(false).await).await.is_err(), "{alter}");
+        assert!(
+            check_authority(&mut f.open(false).await, &id, &original)
+                .await
+                .is_err(),
+            "{alter}"
+        );
         change(&mut admin, restore).await;
     }
     for value in ["open", "a\0b", &"🙂".repeat(65)] {
@@ -176,6 +182,8 @@ async fn guarded_writer() {
         "UPDATE public.orders SET status='open' WHERE id=1044",
     )
     .await;
+    check_authority(&mut reader, &id, &original).await.unwrap();
+
     assert!(matches!(
         stage(&mut f.open(false).await, &id, &original, "paid", 731).await,
         Err(Failure::Conflict)
@@ -253,7 +261,11 @@ async fn guarded_writer() {
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(5100)).await;
-    assert!(expired.dispatch().is_err());
+    assert!(expired.ready_to_dispatch().is_err());
+    assert!(matches!(
+        expired.dispatch(),
+        Err(DispatchFailure::BeforeEnqueue(_))
+    ));
     assert!(
         matches!(verify(&mut reader,&id,&unchanged,733).await.unwrap(),Observation::Value(v) if v.is_empty())
     );
