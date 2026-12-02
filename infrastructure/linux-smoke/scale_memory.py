@@ -52,7 +52,7 @@ class ProcessMemory:
         except Exception as error:
             self.error = error
 
-    def _snapshot(self, at):
+    def _snapshot(self, at, proportional=False):
         # The container has one WebView application. Include reparented WebKit
         # helpers, and exclude Xvfb, the accessibility services and the driver.
         processes = {}
@@ -80,6 +80,19 @@ class ProcessMemory:
             if children <= members:
                 break
             members.update(children)
-        self.samples.append({"at": at, "appKiB": processes[self.pid][1], "processes": len(members),
-                             "webKit": len(webkit), "rssKiB": sum(processes[p][1] for p in members),
-                             "writing": any(self.destination.parent.glob(".datastratum-*.partial"))})
+        sample = {"at": at, "appKiB": processes[self.pid][1], "processes": len(members),
+                  "webKit": len(webkit), "rssKiB": sum(processes[p][1] for p in members),
+                  "writing": any(self.destination.parent.glob(".datastratum-*.partial"))}
+        if proportional:
+            pss = []
+            for pid in members:
+                try:
+                    for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+                        if line.startswith("Pss:"):
+                            pss.append(int(line.split()[1]))
+                            break
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    continue
+            sample["pssProcesses"] = len(pss)
+            sample["groupPssKiB"] = sum(pss) if len(pss) == len(members) else None
+        self.samples.append(sample)

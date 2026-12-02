@@ -73,6 +73,85 @@ class Scheduler(portable.Workspace):
         self.enabled("Disable schedule…", True)
 
 
+def run_cli(folder, credential, fingerprint):
+    environment = dict(
+        os.environ,
+        PGHOST="postgres.datastratum.test",
+        PGPORT="5432",
+        PGDATABASE="postgres",
+        PGUSER="ds_portable_reader",
+        PGPASSWORD=credential,
+        PGSSLROOTCERT="/input/ca.crt",
+    )
+    with tempfile.TemporaryDirectory(dir=Path.home(), prefix="cli-output-") as raw:
+        output = Path(raw)
+
+        def call(*args):
+            result = subprocess.run(
+                [
+                    "/usr/bin/datastratum",
+                    "--state-dir",
+                    str(output / "state"),
+                    *map(str, args),
+                ],
+                env=environment,
+                capture_output=True,
+                timeout=70,
+            )
+            if result.returncode:
+                raise RuntimeError(
+                    "Installed CLI failed: "
+                    + result.stderr.decode(errors="replace").replace(
+                        credential, "[redacted]"
+                    )[:512]
+                )
+            return json.loads(result.stdout)
+
+        page = call("query", "--file", folder / portable.QUERY)
+        if (
+            page["truncated"]
+            or len(page["rows"]) != 1
+            or page["rows"][0][1] != {"kind": "decimal", "value": "20.01"}
+        ):
+            raise RuntimeError(
+                "The installed CLI did not return the saved query's exact decimal"
+            )
+        selected = ("--workspace", folder, "--job", "daily-development-backup")
+        review = call("job", "inspect", *selected)
+        if review["definition"] != (folder / "jobs/daily-backup.yaml").read_text():
+            raise RuntimeError("The installed CLI inspected a different job definition")
+        result = call(
+            "job",
+            "run",
+            *selected,
+            "--trust",
+            review["fingerprint"],
+            "--reference",
+            review["reference"],
+            "--output-dir",
+            output,
+        )
+        job = Path(result["outputDirectory"])
+        if (
+            result["outcome"]["phase"] != "completed"
+            or job.parent != output
+            or json.loads((job / "receipt.json").read_text()) != result
+            or json.loads((job / "snapshot.json").read_text())["fingerprint"]
+            != fingerprint
+        ):
+            raise RuntimeError("The packaged CLI job and desktop snapshot disagreed")
+        with (job / "database.dump").open("rb") as source:
+            if source.read(5) != b"PGDMP":
+                raise RuntimeError("The CLI run did not publish a custom archive")
+        return {
+            "savedQueryRows": 1,
+            "savedQueryRevenue": "20.01",
+            "jobCompleted": True,
+            "workspaceFingerprint": review["fingerprint"],
+            "snapshotMatchesDesktop": True,
+        }
+
+
 def run():
     if os.geteuid() == 0:
         raise RuntimeError("The package must run as the disposable unprivileged user")
@@ -89,6 +168,7 @@ def run():
         ):
             folder, output = Path(raw), Path(dest)
             app.launch()
+            cli_credential = os.environ["PGPASSWORD"]
             app.save_disconnected()
             due, missed = fixture(folder)
             app.choose_folder(folder)
@@ -150,6 +230,9 @@ def run():
                     "The second occurrence passed while the desktop was still open"
                 )
             receipt["desktopStopped"] = datetime.now(timezone.utc).isoformat()
+            receipt["installedCli"] = run_cli(
+                folder, cli_credential, capture["fingerprint"]
+            )
             time.sleep(max(0, missed.timestamp() - time.time()) + 3)
             receipt["relaunchRequested"] = datetime.now(timezone.utc).isoformat()
             app.launch()

@@ -55,7 +55,9 @@ def main(package, tools, output):
                 """GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO ds_portable_reader;
                   CREATE TABLE public.schedule_items(id integer PRIMARY KEY, name text NOT NULL);
                   INSERT INTO public.schedule_items VALUES (1,'Alpha'),(2,'Beta');
-                  GRANT SELECT ON public.schedule_items TO ds_portable_reader;""",
+                  CREATE TABLE public.orders(placed_at timestamptz NOT NULL, total numeric(10,2) NOT NULL);
+                  INSERT INTO public.orders VALUES ('2026-01-01T00:00:00Z',20.01);
+                  GRANT SELECT ON public.schedule_items, public.orders TO ds_portable_reader;""",
             )
             run_guest(
                 network,

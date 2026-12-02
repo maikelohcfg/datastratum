@@ -22,6 +22,7 @@ def main(dmg, dest):
     dest.mkdir(parents=True, exist_ok=False)
     with dmg.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
+    initial_load = os.getloadavg()
     with (
         tempfile.TemporaryDirectory(prefix="ds-startup-") as temporary,
         package_executable(dmg) as binary,
@@ -75,6 +76,7 @@ def main(dmg, dest):
             packageBytes=dmg.stat().st_size,
             idleSettleSeconds=4,
             attribution="macOS process group, descendants and OS process responsibility",
+            hostLoadAverageAtStart=initial_load,
         )
         with dmg.open("rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != digest:

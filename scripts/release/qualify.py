@@ -164,6 +164,12 @@ CHECKS = (
     ),
     script(
         "06",
+        "codex-catalog",
+        "stock Codex and live PostgreSQL catalog and foreign-key disclosure",
+        "scripts/mcp_catalog_codex.py",
+    ),
+    script(
+        "06",
         "codex-proposal",
         "stock Codex and live native desktop commands",
         "scripts/mcp_change_codex.py",

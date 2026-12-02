@@ -24,7 +24,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def main(package, output):
+def main(package, output, baseline, completion):
     checksum = digest(package)
     # An exclusive result directory prevents a failed candidate from replacing prior evidence.
     output.mkdir(parents=True, exist_ok=False)
@@ -38,7 +38,7 @@ def main(package, output):
             sql(db, f"CREATE ROLE ds_benchmark_reader LOGIN PASSWORD '{password}'")
             sql(
                 db,
-                "CREATE TABLE public.capacity_fixture(id integer PRIMARY KEY); GRANT SELECT ON public.capacity_fixture TO ds_benchmark_reader",
+                "CREATE TABLE public.capacity_fixture(ds_capacity_column bigint PRIMARY KEY); GRANT SELECT ON public.capacity_fixture TO ds_benchmark_reader",
             )
             cmd = [
                 "docker",
@@ -87,10 +87,15 @@ def main(package, output):
                     DATASTRATUM_STATE_DIR=$(mktemp -d)
                     XDG_RUNTIME_DIR=$(mktemp -d)
                     export DATASTRATUM_STATE_DIR XDG_RUNTIME_DIR
-                    xvfb-run -a dbus-run-session -- /usr/bin/python3 /input/capacity.py
-                '
+                    xvfb-run -a dbus-run-session -- /usr/bin/python3 /input/capacity.py "$@"
+                ' _ "$@"
             """,
             ]
+            cmd.append("_")
+            if baseline:
+                cmd.append("--measure-earlier-build")
+            if completion:
+                cmd.append("--metadata-completion")
             with subprocess.Popen(cmd, stdin=subprocess.PIPE) as child:
                 child.stdin.write((password + "\n").encode())
                 child.stdin.close()
@@ -102,7 +107,12 @@ def main(package, output):
                                 continue
                             query = "SELECT count(*) FROM pg_stat_activity WHERE usename='ds_benchmark_reader'"
                             count = sql(db, query)
-                            if request.stem == "exit" and count != "0":
+                            expected = {
+                                "released": "20",
+                                "recovered": "21",
+                                "exit": "0",
+                            }.get(request.stem)
+                            if expected is not None and count != expected:
                                 continue
                             tmp = result.with_suffix(".new")
                             tmp.write_text(count)
@@ -136,9 +146,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--measure-earlier-build",
+        action="store_true",
+        help="Record earlier milestone capacity even when fewer than 51 documents fit",
+    )
+    parser.add_argument(
+        "--metadata-completion",
+        action="store_true",
+        help="Check live PostgreSQL alias-column suggestions in a candidate containing scoped completion",
+    )
     args = parser.parse_args()
     main(
         args.package.resolve(strict=True),
         args.output
         or ROOT / "target" / "verification" / "capacity" / str(uuid.uuid4()),
+        args.measure_earlier_build,
+        args.metadata_completion,
     )
