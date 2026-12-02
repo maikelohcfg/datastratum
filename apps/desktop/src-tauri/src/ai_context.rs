@@ -505,52 +505,60 @@ pub(crate) async fn ai_context_status(
     turn_id: String,
 ) -> Result<AiTurn> {
     let turn = state.turn(uuid(&turn_id)?, &session_id)?;
-    if turn.expired() {
-        return turn.expire().await;
-    }
-    let status = turn.view();
-    let authority = if status.phase == AiPhase::Completed {
-        // The live grant has already closed. Reopen a dedicated read-only connection
-        // before returning any cached model text to a desynchronised WebView.
-        let _permit = state
-            .readers
-            .try_acquire()
-            .map_err(|_| "Other AI metadata reads are in progress.")?;
-        async {
-            turn.current_route()?;
-            turn.context.source.check(&workbench, &profiles).await?;
-            let mut live = turn.context.source.connect(&profiles).await?;
-            let observed = turn
-                .context
-                .source
-                .observe(
-                    &mut live,
-                    &turn.context.table.schema,
-                    &turn.context.table.name,
-                    Some(&status.columns),
-                )
-                .await?;
-            if observed != turn.context.table.scope(&status.columns)? {
-                return Err(STALE.into());
-            }
-            turn.context.source.check(&workbench, &profiles).await
+    loop {
+        if turn.expired() {
+            return turn.expire().await;
         }
-        .await
-    } else if matches!(
-        status.phase,
-        AiPhase::FirstReview
-            | AiPhase::ToolRequested
-            | AiPhase::MetadataReview
-            | AiPhase::FirstSending
-            | AiPhase::MetadataSending
-    ) {
-        turn.verify(&workbench, &profiles).await.map(|_| ())
-    } else {
-        turn.context.source.check(&workbench, &profiles).await
-    };
-    match authority {
-        Ok(()) if !turn.expired() => Ok(turn.view()),
-        _ => Ok(redact(exchange::stale(&turn, STALE).await?, STALE)),
+        let status = turn.view();
+        let authority = if status.phase == AiPhase::Completed {
+            // The live grant has already closed. Reopen a dedicated read-only connection
+            // before returning any cached model text to a desynchronised WebView.
+            let _permit = state
+                .readers
+                .try_acquire()
+                .map_err(|_| "Other AI metadata reads are in progress.")?;
+            async {
+                turn.current_route()?;
+                turn.context.source.check(&workbench, &profiles).await?;
+                let mut live = turn.context.source.connect(&profiles).await?;
+                let observed = turn
+                    .context
+                    .source
+                    .observe(
+                        &mut live,
+                        &turn.context.table.schema,
+                        &turn.context.table.name,
+                        Some(&status.columns),
+                    )
+                    .await?;
+                if observed != turn.context.table.scope(&status.columns)? {
+                    return Err(STALE.into());
+                }
+                turn.context.source.check(&workbench, &profiles).await
+            }
+            .await
+        } else if matches!(
+            status.phase,
+            AiPhase::FirstReview
+                | AiPhase::ToolRequested
+                | AiPhase::MetadataReview
+                | AiPhase::FirstSending
+                | AiPhase::MetadataSending
+        ) {
+            turn.verify(&workbench, &profiles).await.map(|_| ())
+        } else {
+            turn.context.source.check(&workbench, &profiles).await
+        };
+        let observed = turn.view();
+        if observed.phase != status.phase {
+            // Completion or cancellation can release the operation connection during
+            // the authority check. Check the newly observed phase before returning it.
+            continue;
+        }
+        return match authority {
+            Ok(()) if !turn.expired() => Ok(observed),
+            _ => Ok(redact(exchange::stale(&turn, STALE).await?, STALE)),
+        };
     }
 }
 
