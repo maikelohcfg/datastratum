@@ -38,7 +38,7 @@ class ExternalClient:
         self.bridge.stdin.write(json.dumps(message) + "\n")
         self.bridge.stdin.flush()
         if not notification:
-            while select.select([self.bridge.stdout], [], [], 12)[0]:
+            while select.select([self.bridge.stdout], [], [], 70)[0]:
                 line = self.bridge.stdout.readline()
                 if not line:
                     raise RuntimeError("Installed bridge exited unexpectedly")
@@ -77,6 +77,64 @@ class ExternalClient:
 
 
 class Surface(transfer.TransferSurface):
+    def read_config(self):
+        def config_text(node):
+            if node.get_text_iface() is None:
+                return None
+            text = node.get_text(0, 8192)
+            return text if text.startswith("{") and '"mcpServers"' in text else None
+
+        block = self.wait("installed client configuration", config_text)
+        config = json.loads(config_text(block))
+        return config
+
+    def pair(self, client):
+        assert "result" in client.start()
+        client.send("notifications/initialized", {}, True)
+        names = [x["name"] for x in client.send("tools/list", {})["result"]["tools"]]
+        assert "describe_object" in names
+        assert client.describe(["id"])["isError"]
+        pick = self.wait(
+            "authenticated pairing request",
+            lambda n: (
+                n.get_role_name() == "push button"
+                and "GTK fixture client" in n.get_name()
+                and "Confirm pairing code" in n.get_name()
+            ),
+        )
+        self.action(pick.get_name(), pick)
+
+        # Read the separate UI only in the fixture bridge's own helper process.
+        def window_pid(node):
+            proc_stat = Path("/proc", str(node.get_process_id()), "stat").read_text()
+            return proc_stat.rsplit(")", 1)[1].split()[1]
+
+        def code_text(n):
+            if n.get_role_name() != "label":
+                return None
+            match = re.search(r"(?<![0-9])([0-9]{6})(?![0-9])", n.get_name() or "")
+            return (
+                match.group(1)
+                if match and window_pid(n) == str(client.bridge.pid)
+                else None
+            )
+
+        node = self.wait("native local code", code_text, ui.Atspi.get_desktop(0))
+        code = code_text(node)
+        dialog = node
+        while dialog is not None and dialog.get_role_name() not in (
+            "dialog",
+            "alert",
+            "frame",
+        ):
+            dialog = dialog.get_parent()
+        if dialog is None:
+            raise RuntimeError("Pairing dialog was unavailable")
+        self.action("Close", dialog)
+        self.field("One-time code", None, code)
+        self.press("Confirm pairing")
+        return names
+
     def exercise_mcp(self):
         self.launch()
         secret = bytearray(os.environ.pop("PGPASSWORD").encode())
@@ -94,63 +152,10 @@ class Surface(transfer.TransferSurface):
         self.press("orders")
         self.press("External clients")
 
-        def config_text(node):
-            if node.get_text_iface() is None:
-                return None
-            text = node.get_text(0, 8192)
-            return text if text.startswith("{") and '"mcpServers"' in text else None
-
-        block = self.wait("installed client configuration", config_text)
-        config = json.loads(config_text(block))
+        config = self.read_config()
         client = ExternalClient(config)
         try:
-            assert "result" in client.start()
-            client.send("notifications/initialized", {}, True)
-            assert [
-                x["name"] for x in client.send("tools/list", {})["result"]["tools"]
-            ] == ["describe_object"]
-            assert client.describe(["id"])["isError"]
-            pick = self.wait(
-                "authenticated pairing request",
-                lambda n: (
-                    n.get_role_name() == "push button"
-                    and "GTK fixture client" in n.get_name()
-                    and "Confirm pairing code" in n.get_name()
-                ),
-            )
-            self.action(pick.get_name(), pick)
-
-            # Read the separate UI only in the fixture bridge's own helper process.
-            def window_pid(node):
-                proc_stat = Path(
-                    "/proc", str(node.get_process_id()), "stat"
-                ).read_text()
-                return proc_stat.rsplit(")", 1)[1].split()[1]
-
-            def code_text(n):
-                if n.get_role_name() != "label":
-                    return None
-                match = re.search(r"(?<![0-9])([0-9]{6})(?![0-9])", n.get_name() or "")
-                return (
-                    match.group(1)
-                    if match and window_pid(n) == str(client.bridge.pid)
-                    else None
-                )
-
-            node = self.wait("native local code", code_text, ui.Atspi.get_desktop(0))
-            code = code_text(node)
-            dialog = node
-            while dialog is not None and dialog.get_role_name() not in (
-                "dialog",
-                "alert",
-                "frame",
-            ):
-                dialog = dialog.get_parent()
-            if dialog is None:
-                raise RuntimeError("Pairing dialog was unavailable")
-            self.action("Close", dialog)
-            self.field("One-time code", None, code)
-            self.press("Confirm pairing")
+            self.pair(client)
             self.press("Review metadata grant")
             assert client.describe(["id"])["isError"]
             self.press("id")

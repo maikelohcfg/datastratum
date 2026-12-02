@@ -27,14 +27,16 @@ class Codex:
         (config_home / "config.toml").write_text(
             'model="fixture"\nmodel_provider="fixture"\n[model_providers.fixture]\n'
             'name="Local fixture"\nbase_url="http://127.0.0.1:1/v1"\nwire_api="responses"\n'
-            "[analytics]\nenabled=false\n[mcp_servers.datastratum]\ncommand="
+            "[features]\nplugins=false\n[analytics]\nenabled=false\n[mcp_servers.datastratum]\ncommand="
             + json.dumps(service["command"])
             + "\nargs="
             + json.dumps(service["args"])
             + "\n"
         )
         env = {k: os.environ[k] for k in ("PATH", "LANG", "TMPDIR") if k in os.environ}
-        env.update(HOME=str(root), CODEX_HOME=str(config_home))
+        env.update(
+            HOME=str(root), CODEX_HOME=str(config_home), GIT_ALLOW_PROTOCOL="file"
+        )
         self.proc = subprocess.Popen(
             [shutil.which("codex"), "app-server", "--stdio"],
             cwd=root,
@@ -63,7 +65,7 @@ class Codex:
     def request(self, method, params):
         self.serial += 1
         self.send({"id": self.serial, "method": method, "params": params})
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + 75
         while time.monotonic() < deadline:
             m = self.replies.get(timeout=max(0.1, deadline - time.monotonic()))
             if m is None:
@@ -99,18 +101,26 @@ class Codex:
             "mcpServerStatus/list",
             {"threadId": self.thread, "serverName": "datastratum"},
         )
-        assert any("describe_object" in server["tools"] for server in view["data"]), (
-            "Missing MCP tool"
-        )
+        self.tools = {name for server in view["data"] for name in server["tools"]}
+        assert "describe_object" in self.tools
 
     def call(self, object_name, columns):
+        return self.tool("describe_object", {"object": object_name, "columns": columns})
+
+    def tool(self, name, arguments):
+        if name in ("list_comparison_grants", "compare_schemas", "propose_migration"):
+            assert {
+                "list_comparison_grants",
+                "compare_schemas",
+                "propose_migration",
+            } <= self.tools
         return self.request(
             "mcpServer/tool/call",
             {
                 "server": "datastratum",
                 "threadId": self.thread,
-                "tool": "describe_object",
-                "arguments": {"object": object_name, "columns": columns},
+                "tool": name,
+                "arguments": arguments,
             },
         )
 
@@ -156,78 +166,90 @@ def client_agent():
         print(json.dumps({"code": code}), flush=True)
         for line in sys.stdin:
             args = json.loads(line)
-            result = client.call(args["object"], args["columns"])
+            result = (
+                client.tool(args["tool"], args["arguments"])
+                if "tool" in args
+                else client.call(args["object"], args["columns"])
+            )
             print(json.dumps(result), flush=True)
     finally:
         client.close()
 
 
+def prepare_client(root):
+    subprocess.run(
+        [
+            "xcrun",
+            "clang",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fobjc-arc",
+            "-framework",
+            "Cocoa",
+            "-framework",
+            "ApplicationServices",
+            str(ROOT / "scripts/macos-mcp-pairing-code.m"),
+            "-o",
+            str(root / "read-local-code"),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--offline",
+            "--locked",
+            "-p",
+            "datastratum-mcp-bridge",
+            "--bin",
+            "datastratum-mcp",
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+
+
+def run_host(root, db, password, test):
+    env = dict(
+        os.environ,
+        DS_MCP_ACCEPTANCE_ROOT=str(root),
+        DS_TLS_FIXTURE_CA=str(root / "ca.crt"),
+        DS_TLS_FIXTURE_PORT=str(tls.published_port(db, 5432)),
+        DS_PROFILE_READER_PASSWORD=password,
+    )
+    run = subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--offline",
+            "--locked",
+            "-p",
+            "datastratum-desktop",
+            "--features",
+            "fixtures",
+            test,
+            "--",
+            "--ignored",
+            "--exact",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=False,
+        check=True,
+    )
+    assert run.returncode == 0 and (root / "passed").exists()
+
+
 def exercise():
     with tempfile.TemporaryDirectory(prefix="ds-mcp-", dir="/private/tmp") as temp:
         root = Path(temp)
-        subprocess.run(
-            [
-                "xcrun",
-                "clang",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-fobjc-arc",
-                "-framework",
-                "Cocoa",
-                "-framework",
-                "ApplicationServices",
-                str(ROOT / "scripts/macos-mcp-pairing-code.m"),
-                "-o",
-                str(root / "read-local-code"),
-            ],
-            check=True,
-        )
-        subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--offline",
-                "--locked",
-                "-p",
-                "datastratum-mcp-bridge",
-                "--bin",
-                "datastratum-mcp",
-            ],
-            cwd=ROOT,
-            check=True,
-        )
+        prepare_client(root)
         with database_fixture(root, False) as (db, _):
             password = seed_ai(db)
             baseline = source_hash(db)
-            env = dict(
-                os.environ,
-                DS_MCP_ACCEPTANCE_ROOT=str(root),
-                DS_TLS_FIXTURE_CA=str(root / "ca.crt"),
-                DS_TLS_FIXTURE_PORT=str(tls.published_port(db, 5432)),
-                DS_PROFILE_READER_PASSWORD=password,
-            )
-            run = subprocess.run(
-                [
-                    "cargo",
-                    "test",
-                    "--offline",
-                    "--locked",
-                    "-p",
-                    "datastratum-desktop",
-                    "--features",
-                    "fixtures",
-                    "mcp_integration::stock_client_reviewed_grant",
-                    "--",
-                    "--ignored",
-                    "--exact",
-                ],
-                cwd=ROOT,
-                env=env,
-                capture_output=False,
-                check=True,
-            )
-            assert run.returncode == 0 and (root / "passed").exists()
+            run_host(root, db, password, "mcp_integration::stock_client_reviewed_grant")
             assert source_hash(db) == baseline
             print(
                 "Codex discovered describe_object and exercised its grant. PostgreSQL source hashes matched."

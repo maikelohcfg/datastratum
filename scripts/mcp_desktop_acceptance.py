@@ -11,15 +11,24 @@ from ai_context_acceptance import seed_ai, source_hash
 from postgres_desktop_fixture import ROOT, database_fixture
 
 
-def run(package, screenshot):
+def run(package, screenshot, comparison=False):
     with tempfile.TemporaryDirectory(prefix="ds-mcp-gtk-") as temp:
         root = Path(temp)
         shared = root / "shared"
         shared.mkdir()
         shared.chmod(0o777)
         with database_fixture(root, True) as (db, network):
-            password = seed_ai(db)
-            before = source_hash(db)
+            if comparison:
+                from mcp_comparison_codex import comparison_baseline
+                from postgres_migration_plan_acceptance import STAGE, drift, seed
+
+                password = seed(db)
+                drift(db, STAGE)
+                observe = comparison_baseline
+            else:
+                password = seed_ai(db)
+                observe = source_hash
+            before = observe(db)
             args = [
                 "docker",
                 "run",
@@ -36,6 +45,7 @@ def run(package, screenshot):
             mounts = [(package, "/input/app.deb"), (root / "ca.crt", "/input/ca.crt")]
             for file in [
                 "mcp-clients-ui.py",
+                "mcp-comparison-ui.py",
                 "customer-transfer-ui.py",
                 "postgres-snapshot-ui.py",
                 "mongo-profile-ui.py",
@@ -68,15 +78,18 @@ def run(package, screenshot):
                     DATASTRATUM_STATE_DIR=$(mktemp -d)
                     XDG_RUNTIME_DIR=$(mktemp -d)
                     export DATASTRATUM_STATE_DIR XDG_RUNTIME_DIR
-                    xvfb-run -a dbus-run-session -- python3 /input/mcp-clients-ui.py /usr/bin/datastratum-desktop
+                    xvfb-run -a dbus-run-session -- python3 /input/TEST_UI /usr/bin/datastratum-desktop
                 '
-            """,
+            """.replace(
+                        "TEST_UI",
+                        "mcp-comparison-ui.py" if comparison else "mcp-clients-ui.py",
+                    ),
                 ]
             )
             subprocess.run(
                 args, input=(password + "\n").encode(), check=True, timeout=420
             )
-            assert before == source_hash(db)
+            assert before == observe(db)
             if screenshot:
                 shutil.copyfile(shared / "grant.png", screenshot)
     with package.open("rb") as binary:
@@ -87,5 +100,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
     parser.add_argument("--screenshot", type=Path)
+    parser.add_argument(
+        "--comparison",
+        action="store_true",
+        help="Exercise two captured databases and the linked migration review",
+    )
     args = parser.parse_args()
-    run(args.package.resolve(strict=True), args.screenshot)
+    run(args.package.resolve(strict=True), args.screenshot, args.comparison)
