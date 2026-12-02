@@ -227,7 +227,11 @@ pub(crate) async fn analytics_copy(
     let mut state = workbench.state.lock().await;
     let active = local(&mut state, &workspace_id)?;
     active
-        .start(request, jobs::Intent::Copy { review_id, alias })
+        .start(
+            &workbench.jobs,
+            request,
+            jobs::Intent::Copy { review_id, alias },
+        )
         .await
 }
 
@@ -241,7 +245,11 @@ pub(crate) async fn analytics_join(
     let mut state = workbench.state.lock().await;
     let active = local(&mut state, &workspace_id)?;
     active
-        .start(uuid(&request_id)?, jobs::Intent::Join(config))
+        .start(
+            &workbench.jobs,
+            uuid(&request_id)?,
+            jobs::Intent::Join(config),
+        )
         .await
 }
 

@@ -122,6 +122,7 @@ fn interrupted(error: &Error, requested: bool) -> bool {
 impl Local {
     pub(super) async fn start(
         &mut self,
+        jobs: &crate::background_jobs::Jobs,
         request: Uuid,
         intent: Intent,
     ) -> Result<AnalyticsSnapshot> {
@@ -147,6 +148,7 @@ impl Local {
                 "Open a new workspace to start more analytics jobs.",
             ));
         }
+        let permit = jobs.admit().map_err(|s| error(ErrorKind::Limit, s))?;
         let work = match intent {
             Intent::Copy { review_id, alias } => {
                 let (review, _) = self
@@ -232,6 +234,7 @@ impl Local {
         #[cfg(test)]
         let mut gate = self.receipt_gate.take();
         let task = tokio::spawn(async move {
+            let _permit = permit;
             let mut journal = journal.lock().await;
             if journal.begin_read(action, request).await.is_err() {
                 return Finished {

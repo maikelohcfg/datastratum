@@ -2,6 +2,7 @@ use super::*;
 use migration::{Outcome, Phase as DriverPhase};
 
 pub(super) async fn start(
+    jobs: &crate::background_jobs::Jobs,
     snaps: &Snapshots,
     profiles: &Profiles,
     key: Pair,
@@ -25,6 +26,7 @@ pub(super) async fn start(
     {
         return Err(stale());
     }
+    let permit = jobs.admit().map_err(|s| error(Kind::Limit, s))?;
     let plan = prep.plan.clone();
     if let Err(e) = plan.policy(profiles, true).await {
         issue(&mut prep.status, e);
@@ -66,6 +68,7 @@ pub(super) async fn start(
     let snaps = snaps.clone();
     let profiles = profiles.clone();
     tauri::async_runtime::spawn(async move {
+        let _permit = permit;
         // A Cancel from a second desktop is journaled there. Wake the original
         // writer even when it is currently waiting on a PostgreSQL table lock.
         let monitor = tokio::spawn(watch_cancel(snaps.clone(), key.clone(), id, cancel));

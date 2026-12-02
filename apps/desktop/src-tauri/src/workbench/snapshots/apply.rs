@@ -577,18 +577,19 @@ pub(crate) async fn migration_apply_check(
 }
 
 #[tauri::command]
-pub(crate) async fn migration_apply_start(
-    snapshots: tauri::State<'_, Snapshots>,
-    profiles: tauri::State<'_, Profiles>,
+pub(crate) async fn migration_apply_start<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     reference_id: String,
     target_id: String,
     approval_id: String,
     plan_fingerprint: String,
     sql_hash: String,
 ) -> Result<Status> {
+    use tauri::Manager;
     worker::start(
-        &snapshots,
-        &profiles,
+        &app.state::<crate::workbench::Workbench>().jobs,
+        &app.state::<Snapshots>(),
+        &app.state::<Profiles>(),
         pair(reference_id, target_id)?,
         approval_id,
         plan_fingerprint,

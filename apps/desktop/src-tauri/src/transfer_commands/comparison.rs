@@ -244,8 +244,9 @@ pub(crate) async fn customer_compare_start<R: Runtime>(
                 ));
             }
             let permit=comparisons.readers.clone().try_acquire_owned().map_err(|_|desktop("Two comparisons are still using database connections. Wait for one to finish."))?;
+            let global = w.jobs.admit().map_err(desktop)?;
             jobs.insert(run, new.clone());
-            Ok(permit)
+            Ok((permit, global))
         }
     };
     let permit = match admitted {

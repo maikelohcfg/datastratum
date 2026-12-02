@@ -276,6 +276,7 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
             .clone()
             .try_acquire_owned()
             .map_err(|_| "Other staging jobs are running. Review this decision again.")?;
+        let desktop_slot = app.state::<Workbench>().jobs.admit()?;
         let replacement = g.view.replacement.clone().ok_or(CHANGED)?;
         let job = new_id();
         let writer_key = getrandom::u64().map_err(|_| store::PRIVATE)? as i64;
@@ -309,7 +310,7 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
                 writer_key,
                 job,
             },
-            permit,
+            (permit, desktop_slot),
         )))
     };
     let work = if approve {

@@ -5,6 +5,7 @@ use std::fs::File;
 pub(super) async fn launch(
     app: &Backups,
     profiles: &Profiles,
+    jobs: &crate::background_jobs::Jobs,
     id: Uuid,
     mut r: Record,
     lease: File,
@@ -12,6 +13,7 @@ pub(super) async fn launch(
     let permit = app.workers.clone().try_acquire_owned().map_err(
         |_| "Two backup or restore jobs are already running. Wait for a utility to finish.",
     )?;
+    let global = jobs.admit()?;
     let restore = r.status.operation == Op::Restore;
     let (endpoint, auth) = if restore {
         (
@@ -68,7 +70,7 @@ pub(super) async fn launch(
     let app = app.clone();
     let profiles = profiles.clone();
     tauri::async_runtime::spawn(async move {
-        let (_lease, _permit) = (lease, permit);
+        let (_lease, _permit, _global) = (lease, permit, global);
         let original_id = r.status.id.clone();
         let on_commit = || {
             if stop.load(Ordering::Acquire) {

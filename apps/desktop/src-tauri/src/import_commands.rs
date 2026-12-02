@@ -446,15 +446,23 @@ pub async fn import_start(
     let source = capture(&workbench, owner).await?;
     let service = imports.inner().clone();
     // The dispatch owner outlives the renderer's acknowledgment of this command.
-    let job = tauri::async_runtime::spawn(start(service, source, owner, review, id))
-        .await
-        .map_err(|_| {
-            StartError::Unconfirmed("The import admission could not be acknowledged.".into())
-        })??;
+    let job = tauri::async_runtime::spawn(start(
+        service,
+        workbench.jobs.clone(),
+        source,
+        owner,
+        review,
+        id,
+    ))
+    .await
+    .map_err(|_| {
+        StartError::Unconfirmed("The import admission could not be acknowledged.".into())
+    })??;
     Ok(job)
 }
 async fn start(
     service: Imports,
+    jobs: crate::background_jobs::Jobs,
     source: TableExportSource,
     owner: Owner,
     review: Uuid,
@@ -465,11 +473,12 @@ async fn start(
     let ledger = service.ledger()?.clone();
     let admission = ledger
         .call(move |l| {
+            let mut r = registry.registry()?;
             if let Some(job) = l.replay(&scope, id, review)? {
                 return Ok((store::Admission::Existing(job), None));
             }
-            let mut r = registry.registry()?;
             let (selected, ticket) = r.reviewed(owner, review)?;
+            let permit = jobs.admit()?;
             let job = Job {
                 id: id.to_string(),
                 file_name: selected.file.name().into(),
@@ -499,13 +508,16 @@ async fn start(
             };
             let admission = l.admit(record.clone(), ticket.generation)?;
             r.retain_file(id, selected.file.clone());
-            Ok((admission, Some((source, selected.file, record))))
+            Ok((admission, Some((source, selected.file, record, permit))))
         })
         .await?;
     match admission {
         (store::Admission::Existing(job), _) => Ok(service.decorate(job)),
-        (store::Admission::New(lease, job), Some((source, file, record))) => {
-            tauri::async_runtime::spawn(worker::run(service, id, source, file, record, lease));
+        (store::Admission::New(lease, job), Some((source, file, record, permit))) => {
+            tauri::async_runtime::spawn(async move {
+                let _permit = permit;
+                worker::run(service, id, source, file, record, lease).await;
+            });
             Ok(job)
         }
         _ => Err(STALE.into()),

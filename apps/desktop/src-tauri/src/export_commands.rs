@@ -295,6 +295,7 @@ pub async fn export_start(
         elapsed_ms: 0,
         message: None,
     };
+    let permit = workbench.jobs.admit()?;
     let admission = store.admit(job, &signature, record.clone(), grant.chosen.clone())?;
     grants.remove(&token);
     match admission {
@@ -308,6 +309,7 @@ pub async fn export_start(
             }
             let run = Arc::new(run);
             tauri::async_runtime::spawn(async move {
+                let _permit = permit;
                 if let Err(reason) =
                     crate::export_worker::write(&run, source, format, columns, query).await
                 {

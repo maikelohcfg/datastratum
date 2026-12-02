@@ -151,6 +151,7 @@ async fn execute(
 #[tauri::command]
 pub async fn mongo_aggregate_run(
     browser: tauri::State<'_, MongoBrowser>,
+    workbench: tauri::State<'_, crate::workbench::Workbench>,
     session_id: String,
     collection: String,
     run_id: String,
@@ -171,7 +172,7 @@ pub async fn mongo_aggregate_run(
         .aggregation(&collection, &spec)
         .map_err(read_error)?;
     let (done, finished) = watch::channel(false);
-    {
+    let permit = {
         let mut runs = connection.aggregations.lock().await;
         connection.ensure_open()?;
         if runs.active.is_some() {
@@ -180,6 +181,7 @@ pub async fn mongo_aggregate_run(
             ));
         }
         runs.flush().await?;
+        let permit = workbench.jobs.admit().map_err(unavailable)?;
         if let Some(pos) = runs.early_cancels.iter().position(|key| *key == id) {
             runs.early_cancels.remove(pos);
             handle.request_cancel();
@@ -189,10 +191,12 @@ pub async fn mongo_aggregate_run(
             handle: handle.clone(),
             finished,
         });
-    }
+        permit
+    };
     let owner = Arc::clone(&connection);
     // The owner records the native outcome even if the requesting view is closed.
     let worker = tauri::async_runtime::spawn(async move {
+        let _permit = permit;
         let result = execute(&owner, id, handle, pipeline).await;
         owner.aggregations.lock().await.active.take();
         done.send_replace(true);

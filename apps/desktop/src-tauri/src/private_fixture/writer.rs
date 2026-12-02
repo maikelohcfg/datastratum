@@ -58,7 +58,7 @@ pub(crate) async fn private_fixture_create<R: Runtime>(
         .ok_or(STALE)?;
     review.source.check(&w, &profiles).await?;
     let flag = Arc::new(AtomicU8::new(PREPARING));
-    let (record, lease) = {
+    let (record, lease, permit) = {
         let mut state = fixtures.state()?;
         if let Some(record) = store.get(id)? {
             if record.session != session_id {
@@ -72,6 +72,7 @@ pub(crate) async fn private_fixture_create<R: Runtime>(
             .get(&choice_id)
             .filter(|c| c.generation == id && c.review.is_some())
             .ok_or(STALE)?;
+        let permit = w.jobs.admit()?;
         let lease = store
             .lease("writer.lock")?
             .ok_or("Another fixture file is being prepared. Wait for it to finish.")?;
@@ -97,10 +98,11 @@ pub(crate) async fn private_fixture_create<R: Runtime>(
         store.admit(&record)?;
         state.choices.remove(&choice_id);
         state.active.insert(id, flag.clone());
-        (record, lease)
+        (record, lease, permit)
     };
     let answer = record.receipt.clone();
     tauri::async_runtime::spawn(async move {
+        let _permit = permit;
         let fixtures = app.state::<PrivateFixtures>();
         let w = app.state::<Workbench>();
         let p = app.state::<Profiles>();

@@ -2,7 +2,9 @@
 //! references are private to this OS account and never written to the workspace.
 pub(crate) mod draft;
 mod schedules;
-pub(crate) use schedules::{schedule_folder, schedule_review, schedule_saved, with_schedule_authority};
+pub(crate) use schedules::{
+    schedule_folder, schedule_review, schedule_saved, with_schedule_authority,
+};
 mod store;
 
 use crate::{portable_profile, profiles::Profiles, workbench::Workbench};

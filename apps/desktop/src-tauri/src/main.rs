@@ -6,6 +6,7 @@ mod ai_context;
 mod ai_context_integration;
 #[cfg(all(test, feature = "fixtures"))]
 mod ai_index_integration;
+mod background_jobs;
 mod backup_commands;
 mod draft_commands;
 #[cfg(test)]

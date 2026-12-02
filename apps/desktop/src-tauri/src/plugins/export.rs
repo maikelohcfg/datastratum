@@ -192,6 +192,7 @@ pub(super) async fn start(
         })
         .ok_or(STALE)?;
     let plugin_id = r.view.plugin.id.clone();
+    let permit = w.jobs.admit()?;
     let package = state.db()?.load(&plugin_id, hash)?;
     let r = state.export.take().ok_or(STALE)?;
     let (cancel, receiver) = watch::channel(false);
@@ -215,6 +216,7 @@ pub(super) async fn start(
     let owner = plugins.clone();
     let rid = id.to_owned();
     tauri::async_runtime::spawn(async move {
+        let _permit = permit;
         let status = |rows| {
             if let Ok(mut state) = owner.lock()
                 && let Some(r) = state.runs.iter_mut().find(|r| r.receipt.id == rid)

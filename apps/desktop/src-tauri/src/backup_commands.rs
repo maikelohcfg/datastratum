@@ -339,7 +339,7 @@ pub(crate) async fn backup_start(
     if actual.oid != r.origin.oid || actual.cluster != r.origin.cluster {
         return Err(STALE.into());
     }
-    worker::launch(app.inner(), profiles.inner(), id, r, lease).await
+    worker::launch(app.inner(), profiles.inner(), &w.jobs, id, r, lease).await
 }
 
 #[tauri::command]
@@ -435,6 +435,7 @@ pub(crate) async fn backup_prepare(
 
 #[tauri::command]
 pub(crate) async fn backup_restore(
+    w: State<'_, Workbench>,
     app: State<'_, Backups>,
     profiles: State<'_, Profiles>,
     id: String,
@@ -451,7 +452,7 @@ pub(crate) async fn backup_restore(
     {
         return Err(STALE.into());
     }
-    worker::launch(app.inner(), profiles.inner(), id, r, lease).await
+    worker::launch(app.inner(), profiles.inner(), &w.jobs, id, r, lease).await
 }
 #[tauri::command]
 pub(crate) async fn backup_status(app: State<'_, Backups>, id: String) -> Result<BackupStatus> {

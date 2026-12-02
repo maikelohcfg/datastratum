@@ -268,6 +268,7 @@ fn live_revision_changed_while_aggregation_waited_for_admission() {
         let id = uuid::Uuid::new_v4().to_string();
         let run = crate::mongo_browser::aggregation::mongo_aggregate_run(
             app.state(),
+            app.state(),
             target.session_id,
             "activity".into(),
             id.clone(),

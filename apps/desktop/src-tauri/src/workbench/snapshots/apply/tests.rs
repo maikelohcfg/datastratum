@@ -18,6 +18,7 @@ struct Desktop {
 impl Desktop {
     fn open(dir: &Path, ca: Vec<u8>) -> Self {
         let app = mock_builder()
+            .manage(crate::workbench::Workbench::new(None))
             .manage(Snapshots::open(dir))
             .manage(Profiles::with_fixture_ca(dir.into(), ca))
             .invoke_handler(tauri::generate_handler![

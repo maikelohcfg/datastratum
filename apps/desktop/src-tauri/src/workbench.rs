@@ -43,6 +43,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 pub struct Workbench {
+    pub(crate) jobs: crate::background_jobs::Jobs,
     pub(crate) keys: crate::key_browser::KeyBrowser,
     launch: Option<(ConnectionMode, PathBuf)>,
     state: Arc<Mutex<State>>,
@@ -104,6 +105,7 @@ impl Workbench {
         };
         Self {
             launch: pending,
+            jobs: Default::default(),
             keys: Default::default(),
             file_choices: Default::default(),
             duck_choices: Default::default(),

@@ -18,7 +18,7 @@ rustc -Vv
 dpkg-query -W libwebkit2gtk-4.1-0
 pnpm install --frozen-lockfile --store-dir /cache/pnpm
 pnpm --filter @datastratum/desktop exec vite --version
-pnpm tauri build --ci --bundles deb -- --locked
+pnpm tauri build --ci --bundles deb,rpm -- --locked
 
 packages=(target/release/bundle/deb/*.deb)
 [[ ${#packages[@]} == 1 && -s "${packages[0]}" ]]
@@ -31,3 +31,9 @@ runuser -u smoketest -- env HOME=/home/smoketest XDG_RUNTIME_DIR=/tmp/datastratu
     xvfb-run -a dbus-run-session -- node apps/desktop/scripts/native-smoke.mjs \
     /tmp/unpacked/usr/bin/datastratum-desktop
 sha256sum "${packages[0]}"
+
+
+rpms=(target/release/bundle/rpm/*.rpm)
+[[ ${#rpms[@]} == 1 && -s "${rpms[0]}" ]]
+install -m 0644 "${rpms[0]}" /output/
+sha256sum "${rpms[0]}"

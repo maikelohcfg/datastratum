@@ -237,8 +237,8 @@ impl Ledger {
         at: i64,
         started: i64,
         awake: bool,
-        mut capacity: usize,
-    ) -> Result<Vec<(Config, String)>> {
+        jobs: &crate::background_jobs::Jobs,
+    ) -> Result<Vec<(Config, String, tokio::sync::OwnedSemaphorePermit)>> {
         let tx = db(self.db.unchecked_transaction())?;
         let mut todo = Vec::new();
         let mut claimed = Vec::new();
@@ -267,6 +267,7 @@ impl Ledger {
                 }
                 let old = at.saturating_sub(slot.at) > 32 * 86_400_000;
                 let blocks:bool=db(tx.query_row("SELECT EXISTS(SELECT 1 FROM schedule_runs WHERE folder=? AND job=? AND (phase IN ('running','cancelling') OR (phase='uncertain' AND observed=0)))",params![c.review.folder_identity,c.review.job_id],|r|r.get(0)))?;
+                let mut permit = None;
                 let (phase, reason) = if old {
                     (
                         "missed",
@@ -291,10 +292,17 @@ impl Ledger {
                         "overlap",
                         Some("An earlier run is active or has an unresolved output."),
                     )
-                } else if capacity == 0 {
-                    ("overlap", Some("All local schedule workers are in use."))
                 } else {
-                    ("running", None)
+                    match jobs.admit() {
+                        Ok(slot) => {
+                            permit = Some(slot);
+                            ("running", None)
+                        }
+                        Err(_) => (
+                            "overlap",
+                            Some("All three desktop background jobs are in use."),
+                        ),
+                    }
                 };
                 let run = ScheduleRun {
                     id: id(),
@@ -320,9 +328,10 @@ impl Ledger {
                 };
                 let inserted=db(tx.execute("INSERT INTO schedule_runs(id,folder,job,day,phase,receipt,config) VALUES(?,?,?,?,?,?,?)
                     ON CONFLICT(folder,job,day) DO NOTHING",params![run.id,c.review.folder_identity,c.review.job_id,day.to_string(),phase,encode(&run)?,encode(&c)?]))?;
-                if phase == "running" && inserted == 1 {
-                    capacity -= 1;
-                    claimed.push((c.clone(), run.id))
+                if inserted == 1
+                    && let Some(slot) = permit
+                {
+                    claimed.push((c.clone(), run.id, slot))
                 }
                 day = if old {
                     daily.next(at - 31 * 86_400_000)?.date

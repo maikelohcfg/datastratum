@@ -1,7 +1,22 @@
 {
   "bundle": {
     "linux": {
-      "deb": { "files": { "/usr/lib/datastratum/libduckdb.so": "../../../target/duckdb-runtime/linux/libduckdb.so" } }
+      "deb": {
+        "files": {
+          "/usr/lib/datastratum/libduckdb.so": "../../../target/duckdb-runtime/linux/libduckdb.so"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/lib/datastratum/libduckdb.so": "../../../target/duckdb-runtime/linux/libduckdb.so"
+        },
+        "depends": [
+          "gtk3",
+          "webkit2gtk4.1",
+          "libxdo",
+          "openssl-libs"
+        ]
+      }
     }
   }
 }

@@ -17,7 +17,9 @@ fn live_schedule() {
     let output = temp.path().join("output");
     crate::private_state::private_dir(&output).unwrap();
     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../docs/design/workspace-schedules-v1/example");
+        .join("../../../docs/design/workspace-schedules-v1/example")
+        .canonicalize()
+        .unwrap();
     let example = datastratum_workspace::Folder::open(&example)
         .unwrap()
         .inspect()
@@ -33,10 +35,13 @@ fn live_schedule() {
             fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
         ))
         .manage(Workbench::new(None))
+        .manage(crate::workbench::snapshots::Snapshots::open(&dir))
         .manage(MongoBrowser::new(None))
         .manage(portable_workspace::PortableWorkspace::new(dir.clone()))
         .manage(Schedules::new(dir))
         .invoke_handler(tauri::generate_handler![
+            crate::workbench::snapshots::snapshot_start,
+            crate::workbench::snapshots::snapshot_status,
             portable_workspace::portable_trust,
             portable_workspace::portable_map,
             portable_workspace::portable_forget,
@@ -165,6 +170,20 @@ fn live_schedule() {
     );
     fire(true);
     let cancellable = wait(&|v| v["runs"][0]["steps"][2]["phase"] == "running");
+    let catalog = block_on(crate::portable_profile::connect(
+        app.handle(),
+        &ws.profiles[0],
+        |publish| {
+            publish();
+            Ok(())
+        },
+    ))
+    .unwrap();
+    super::capacity_tests::manual_capture_during_scheduled_backup(
+        &w.jobs,
+        &catalog.session_id,
+        &call,
+    );
     call(
         "schedule_cancel",
         json!({"workspaceId":ws.id,"jobId":job,"runId":cancellable["runs"][0]["id"]}),
@@ -414,11 +433,12 @@ fn ledger_claims_once_logs_sleep_and_recovers_unknown_without_replay() {
     let db = ledger::Ledger::open(&root).unwrap();
     assert!(ledger::Ledger::open(&root).is_err());
     db.enable(&c, at - 1000).unwrap();
-    let one = db.due(at, at - 1000, true, 4).unwrap();
+    let jobs = crate::background_jobs::Jobs::default();
+    let one = db.due(at, at - 1000, true, &jobs).unwrap();
     assert_eq!(one.len(), 1);
     let id = &one[0].1;
-    assert!(db.due(at, at - 1000, true, 4).unwrap().is_empty());
-    assert!(db.due(at + day, at - 1000, true, 4).unwrap().is_empty());
+    assert!(db.due(at, at - 1000, true, &jobs).unwrap().is_empty());
+    assert!(db.due(at + day, at - 1000, true, &jobs).unwrap().is_empty());
     assert_eq!(db.runs("scope", "daily").unwrap()[0].phase, "overlap");
     db.edit(id, |r| {
         r.steps[0].phase = "completed".into();
@@ -442,20 +462,35 @@ fn ledger_claims_once_logs_sleep_and_recovers_unknown_without_replay() {
     assert_eq!(r.steps[2].phase, "skipped");
     assert_eq!(e.unwrap().bytes, 16);
     let next = at + 2 * day;
-    assert!(db.due(next, next - 10_000, true, 4).unwrap().is_empty());
+    assert!(db.due(next, next - 10_000, true, &jobs).unwrap().is_empty());
     assert_eq!(db.runs("scope", "daily").unwrap()[0].phase, "overlap");
     db.observe(
         id,
         "Original worker ended; no final archive was present.".into(),
     )
     .unwrap();
-    assert!(db.due(at + 3 * day, next, false, 4).unwrap().is_empty());
+    assert!(db.due(at + 3 * day, next, false, &jobs).unwrap().is_empty());
     assert_eq!(db.runs("scope", "daily").unwrap()[0].phase, "missed");
     assert!(
-        db.due(at + 4 * day, at + 4 * day + 500, true, 4)
+        db.due(at + 4 * day, at + 4 * day + 500, true, &jobs)
             .unwrap()
             .is_empty()
     );
     assert_eq!(db.runs("scope", "daily").unwrap()[0].phase, "missed");
-    assert_eq!(db.due(at + 5 * day, next, true, 4).unwrap().len(), 1);
+    drop(one);
+    let occupied: Vec<_> = (0..3).map(|_| jobs.admit().unwrap()).collect();
+    let full_day = at + 5 * day;
+    assert!(db.due(full_day, next, true, &jobs).unwrap().is_empty());
+    let skipped = &db.runs("scope", "daily").unwrap()[0];
+    assert_eq!(skipped.phase, "overlap");
+    assert!(
+        skipped
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("three desktop background jobs")
+    );
+    drop(occupied);
+    assert!(db.due(full_day, next, true, &jobs).unwrap().is_empty());
+    assert_eq!(db.due(full_day + day, next, true, &jobs).unwrap().len(), 1);
 }

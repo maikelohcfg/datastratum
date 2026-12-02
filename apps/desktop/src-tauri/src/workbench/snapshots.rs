@@ -303,6 +303,7 @@ impl Snapshots {
         {
             return Err(limit());
         }
+        let permit = workbench.jobs.admit().map_err(|s| error(Kind::Limit, s))?;
         let job = SnapshotJob {
             request_id: request.to_string(),
             session_id: session.to_string(),
@@ -324,10 +325,10 @@ impl Snapshots {
             // A dropped IPC listener never owns the job. A failed worker still leaves an observable outcome.
             let worker = service.clone();
             let control = switch.clone();
-            let task =
-                tauri::async_runtime::spawn(
-                    async move { worker.run(source, request, control).await },
-                );
+            let task = tauri::async_runtime::spawn(async move {
+                let _permit = permit;
+                worker.run(source, request, control).await
+            });
             let outcome = match task.await {
                 Ok(result) => result,
                 Err(_) => match service.lookup(session, request).await {

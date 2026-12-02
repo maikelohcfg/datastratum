@@ -6,6 +6,8 @@ The checker builds a cached Debian Bookworm toolchain image, snapshots the sourc
 
 For amd64, `target/linux-x86_64/bundle/deb/` contains the verified DEB. For arm64, the output is under `target/linux-aarch64/`. Each run retains the source manifest, verification log and container ID under its `runs/` directory. A failed container is retained for inspection. Successful containers are removed. Architecture-specific dependency and Cargo build caches remain available for the next check.
 
+The same compilation packages a Fedora RPM under `target/linux-x86_64/bundle/rpm/`. The Debian smoke records DEB launch evidence. Install the RPM on Fedora using the clean distribution check in the [release record](../../docs/verification/release-candidate.md).
+
 ### Verify a PostgreSQL object in the packaged explorer
 
 After an amd64 package build, run this from the checkout. It reuses the cached Debian image and the specified DEB.

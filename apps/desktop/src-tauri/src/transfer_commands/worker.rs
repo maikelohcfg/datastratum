@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use store::{Lease, Record, mark};
 
 pub(super) fn start(
+    jobs: &crate::background_jobs::Jobs,
     app: &Transfers,
     profiles: &Profiles,
     id: Uuid,
@@ -25,6 +26,7 @@ pub(super) fn start(
         return Err(STALE.into());
     }
     validate(profiles, &d.status, &d.plan)?;
+    let permit = jobs.admit()?;
     let store = app.ledger()?;
     let lease = store.lease(id)?;
     let mut s = d.status.clone();
@@ -54,6 +56,7 @@ pub(super) fn start(
     let app = app.clone();
     let profiles = profiles.clone();
     tauri::async_runtime::spawn(async move {
+        let _permit = permit;
         run(app, profiles, id, draft, lease, resume).await;
     });
     Ok(s)

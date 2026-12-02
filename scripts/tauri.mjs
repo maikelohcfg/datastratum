@@ -1,5 +1,5 @@
 // Tauri expects a target-suffixed executable when it bundles a sidecar.
-// Stage the matching Rust binary before launching the desktop build or dev server.
+// Stage the matching Rust binaries before launching the desktop build or dev server.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, renameSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -36,28 +36,47 @@ if (["dev", "build", "bundle"].includes(args[0]) && !options.some(a => ["--help"
   const runner = option("--runner", "-r") ?? "cargo";
   const release = args[0] === "dev" ? options.includes("--release") : !options.some(a => ["--debug", "-d"].includes(a));
   const profile = release ? "release" : "debug";
-  const stem = "../../../target/mcp-sidecars/" + profile + "/datastratum-mcp";
-  const stage = path.resolve(desktop, "src-tauri", stem);
-  mkdirSync(path.dirname(stage), {recursive: true});
+  const names = ["datastratum-mcp", "datastratum"];
+  const staging = "../../../target/mcp-sidecars/" + profile;
+  mkdirSync(path.resolve(desktop, "src-tauri", staging), {recursive: true});
   const suffix = target.includes("windows") ? ".exe" : "";
   const triples = target === "universal-apple-darwin" ? ["aarch64-apple-darwin", "x86_64-apple-darwin"] : [target];
-  const outputs = triples.map(triple => {
+  const built = triples.map(triple => {
     const cross = triple !== host || option("--target", "-t");
     const flags = ["--locked", ...(cargoArgs.includes("--offline") ? ["--offline"] : [])];
-    const stdout = run(runner, ["build", "-p", "datastratum-mcp-bridge", "--bin", "datastratum-mcp",
+    const stdout = run(runner, ["build", "-p", "datastratum-mcp-bridge", "-p", "datastratum-cli", "--bins",
       "--message-format=json-render-diagnostics", ...flags, ...(release ? ["--release"] : []),
       ...(cross ? ["--target", triple] : [])], root, true);
-    const artifacts = stdout.trim().split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
-    const exe = artifacts.find(a => a.reason === "compiler-artifact" && a.target.name === "datastratum-mcp" && a.executable)?.executable;
-    if (!exe) throw new Error("Cargo did not report the MCP bridge executable.");
-    return exe;
+    return stdout.trim().split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
   });
-  const staged = stage + "-" + target + suffix;
-  const partial = staged + "." + randomUUID();
-  if (outputs.length === 1) copyFileSync(outputs[0], partial);
-  else run("lipo", ["-create", ...outputs, "-output", partial]);
-  renameSync(partial, staged);
-  args.splice(split === -1 ? args.length : split, 0, "--config", JSON.stringify({bundle: {externalBin: [stem]}}));
+  const stems = names.map(name => {
+    const stem = staging + "/" + name;
+    const staged = path.resolve(desktop, "src-tauri", stem + "-" + target + suffix);
+    const executables = built.map(artifacts => {
+      const exe = artifacts.find(a => a.reason === "compiler-artifact" && a.target.name === name && a.executable)?.executable;
+      if (!exe) throw new Error("Cargo did not report the " + name + " executable.");
+      return exe;
+    });
+    const partial = staged + "." + randomUUID();
+    if (executables.length === 1) copyFileSync(executables[0], partial);
+    else run("lipo", ["-create", ...executables, "-output", partial]);
+    renameSync(partial, staged);
+    return stem;
+  });
+  const bundle = {externalBin: stems};
+  if (release && target.endsWith("-apple-darwin") && target !== "universal-apple-darwin") {
+    // Upstream distributes a universal DuckDB. Ship only the slice this app can load.
+    run("python3", ["scripts/prepare_duckdb.py", "--target", target, ...(cargoArgs.includes("--offline") ? ["--offline"] : [])]);
+    const library = "../../../target/duckdb-runtime/" + target + "/libduckdb.dylib";
+    const output = path.resolve(desktop, "src-tauri", library);
+    mkdirSync(path.dirname(output), {recursive:true});
+    const partial = output + "." + randomUUID();
+    const architecture = target.startsWith("aarch64-") ? "arm64" : "x86_64";
+    run("lipo", [path.join(root, "target/duckdb-runtime/macos/libduckdb.dylib"), "-thin", architecture, "-output", partial]);
+    renameSync(partial, output);
+    bundle.macOS = {frameworks: [library]};
+  }
+  args.splice(split === -1 ? args.length : split, 0, "--config", JSON.stringify({bundle}));
 }
 
 run(process.execPath, [cli, ...args], desktop);

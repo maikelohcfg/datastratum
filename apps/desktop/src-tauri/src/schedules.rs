@@ -1,4 +1,6 @@
 //! App-open local scheduling. Only a reviewed native activation can claim an occurrence.
+#[cfg(test)]
+mod capacity_tests;
 pub(crate) mod commands;
 mod ledger;
 mod output;
@@ -30,7 +32,6 @@ const STALE: &str =
     "The reviewed schedule, profile or output folder changed. Review activation again.";
 const PRIVATE: &str = "The private schedule history is unavailable.";
 const GAP: i64 = 15_000;
-const WORKER_LIMIT: usize = 3;
 fn now() -> Result<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -137,27 +138,24 @@ fn tick<R: Runtime>(app: &AppHandle<R>, at: i64) -> Result<()> {
             return Ok(vec![]);
         }
         let awake = s.last_tick <= at && at.saturating_sub(s.last_tick) <= GAP;
-        let claims = s.db()?.due(
-            at,
-            s.started_ms,
-            awake,
-            WORKER_LIMIT.saturating_sub(s.workers.len()),
-        )?;
+        let workbench = app.state::<crate::workbench::Workbench>();
+        let claims = s.db()?.due(at, s.started_ms, awake, &workbench.jobs)?;
         s.last_tick = at;
         Ok(claims
             .into_iter()
-            .map(|(config, run)| {
+            .map(|(config, run, permit)| {
                 let stop = Arc::new(AtomicBool::new(false));
                 s.workers.insert(run.clone(), stop.clone());
-                (config, run, stop)
+                (config, run, stop, permit)
             })
             .collect::<Vec<_>>())
     })?;
-    for (config, run, stop) in work {
+    for (config, run, stop, permit) in work {
         let handle = app.clone();
-        tauri::async_runtime::spawn(
-            async move { worker::execute(handle, config, run, stop).await },
-        );
+        tauri::async_runtime::spawn(async move {
+            let _permit = permit;
+            worker::execute(handle, config, run, stop).await
+        });
     }
     Ok(())
 }

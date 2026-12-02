@@ -15,8 +15,10 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            bundles: deb
-            artifact: target/release/bundle/deb/*.deb
+            bundles: deb,rpm
+            artifact: |
+              target/release/bundle/deb/*.deb
+              target/release/bundle/rpm/*.rpm
           - os: macos-15
             bundles: app,dmg
             artifact: target/release/bundle/dmg/*.dmg
@@ -90,6 +92,14 @@ jobs:
           DATASTRATUM_STATE_DIR="$RUNNER_TEMP/datastratum-state" pnpm desktop:smoke "$mountpoint/DataStratum.app/Contents/MacOS/datastratum-desktop"
           xcrun clang -fobjc-arc -fblocks -Wall -Werror -framework Cocoa apps/desktop/src-tauri/src/native_entry/tests/appkit.m -o "$RUNNER_TEMP/credential-sheet"
           "$RUNNER_TEMP/credential-sheet"
+      - name: Verify the Fedora package on the same x64 Linux runner
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          package=(target/release/bundle/rpm/*.rpm)
+          sha256sum "${package[0]}"
+          docker build --platform linux/amd64 -t datastratum-release-fedora:qa -f scripts/release/Dockerfile.fedora scripts/release
+          python3 scripts/release/distro.py fedora "${package[0]}"
       - name: Install and launch the Windows package
         if: runner.os == 'Windows'
         shell: pwsh
@@ -102,10 +112,24 @@ jobs:
       - name: Exercise the Windows protected credential dialog
         if: runner.os == 'Windows'
         run: cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement
+      - name: Inventory the tested installers
+        shell: bash
+        run: |
+          target_triple=$(rustc -vV | awk '$1 == "host:" {print $2}')
+          cargo fetch --locked --target "$target_triple"
+          shopt -s nullglob
+          installers=(target/release/bundle/{deb/*.deb,rpm/*.rpm,dmg/*.dmg,nsis/*.exe})
+          test "${#installers[@]}" -gt 0
+          for installer in "${installers[@]}"; do
+            python scripts/package-evidence.py "$installer" --target "$target_triple" --source-revision "$GITHUB_SHA" --output-dir target/release-candidate
+          done
       - name: Retain the tested package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: datastratum-${{ matrix.os }}-${{ github.sha }}
-          path: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}
+            target/release-candidate/*.sha256
+            target/release-candidate/*.spdx.json
           if-no-files-found: error
           retention-days: 14

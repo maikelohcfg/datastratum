@@ -605,12 +605,14 @@ pub(crate) async fn transfer_close(app: State<'_, Transfers>, id: String) -> Res
 }
 #[tauri::command]
 pub(crate) async fn transfer_start(
+    w: State<'_, Workbench>,
     app: State<'_, Transfers>,
     profiles: State<'_, Profiles>,
     id: String,
     approval_id: String,
 ) -> Result<TransferStatus> {
     worker::start(
+        &w.jobs,
         app.inner(),
         profiles.inner(),
         uuid(&id)?,
@@ -620,12 +622,14 @@ pub(crate) async fn transfer_start(
 }
 #[tauri::command]
 pub(crate) async fn transfer_resume(
+    w: State<'_, Workbench>,
     app: State<'_, Transfers>,
     profiles: State<'_, Profiles>,
     id: String,
     approval_id: String,
 ) -> Result<TransferStatus> {
     worker::start(
+        &w.jobs,
         app.inner(),
         profiles.inner(),
         uuid(&id)?,

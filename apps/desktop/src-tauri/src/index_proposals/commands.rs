@@ -150,6 +150,7 @@ pub(crate) async fn index_proposal_approve<R: Runtime>(
         .try_acquire_owned()
         .map_err(|_| "The desktop already has four index operations in progress.")?;
     let worker = proposals.workers.take(&proposal_id)?;
+    let desktop_slot = workbench.jobs.admit()?;
     let view = source
         .with_authority(&workbench, &profiles, || {
             proposals.decide(
@@ -163,6 +164,7 @@ pub(crate) async fn index_proposal_approve<R: Runtime>(
         .await?;
     tauri::async_runtime::spawn(async move {
         let _slot = slot;
+        let _desktop_slot = desktop_slot;
         let _worker = worker;
         run(&app, source, r).await;
     });

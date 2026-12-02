@@ -105,22 +105,25 @@ def main():
     if code != "0":
         raise RuntimeError(f"Container exited {code}. Inspect {evidence / 'verification.log'} and container {name}.")
     log = (evidence / "verification.log").read_text(encoding="utf-8", errors="replace")
-    checksum = re.search(r"(?m)^([a-f0-9]{64})  target/release/bundle/deb/(.+\.deb)$", log)
-    if not checksum or "The packaged WebView mounted React and signalled the Rust host." not in log:
-        raise RuntimeError("The package hash or readiness handshake is missing.")
-    filename = checksum.group(2)
-    if Path(filename).name != filename:
-        raise RuntimeError("Unexpected DEB filename.")
-    package = evidence / filename
-    run("docker", "cp", f"{container}:/output/{filename}", str(package))
-    if hashlib.sha256(package.read_bytes()).hexdigest() != checksum.group(1):
-        raise RuntimeError("The copied artifact digest differs from the tested package.")
-    destination = output / "bundle" / "deb"
-    destination.mkdir(parents=True, exist_ok=True)
-    os.replace(package, destination / filename)
+    if "The packaged WebView mounted React and signalled the Rust host." not in log:
+        raise RuntimeError("The DEB readiness handshake is missing.")
+    for kind in ("deb", "rpm"):
+        checksum = re.search(rf"(?m)^([a-f0-9]{{64}})  target/release/bundle/{kind}/(.+\.{kind})$", log)
+        if not checksum:
+            raise RuntimeError(f"The {kind.upper()} checksum is missing.")
+        filename = checksum.group(2)
+        if Path(filename).name != filename:
+            raise RuntimeError("Unexpected package filename.")
+        package = evidence / filename
+        run("docker", "cp", f"{container}:/output/{filename}", str(package))
+        if hashlib.sha256(package.read_bytes()).hexdigest() != checksum.group(1):
+            raise RuntimeError("The copied artifact digest differs from the build output.")
+        destination = output / "bundle" / kind
+        destination.mkdir(parents=True, exist_ok=True)
+        os.replace(package, destination / filename)
+        print(f"Copied {destination / filename} ({checksum.group(1)})")
     shutil.copyfile(evidence / "verification.log", output / "verification.log")
     run("docker", "rm", container, stdout=subprocess.DEVNULL)
-    print(f"Verified {destination / filename} ({checksum.group(1)})")
 
 
 if __name__ == "__main__":
