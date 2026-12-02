@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -91,9 +92,24 @@ class Comparison(transfer.TransferSurface):
 
 
 if __name__ == "__main__":
+    listener = ui.enable_accessibility()
     surface = Comparison(sys.argv[1])
     try:
         surface.run_comparison()
     finally:
         surface.stop()
         surface.keyboard.close()
+    state = Path(os.environ["DATASTRATUM_STATE_DIR"])
+    assert state.is_dir()
+    markers = [b"customer17@example.invalid", b"1000.17000002", b"+1-555-0100000"]
+    for path in state.rglob("*"):
+        if path.is_file():
+            data = path.read_bytes()
+            if any(marker in data for marker in markers):
+                raise RuntimeError(
+                    "Customer field evidence appeared in durable application state"
+                )
+    print(
+        "Three inspected customer value markers were absent from the desktop state directory.",
+        flush=True,
+    )

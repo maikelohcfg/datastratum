@@ -5,7 +5,11 @@
 
 static void saveTarget(NSDictionary *env) {
     NSString *port = env[@"DS_COMPARE_MYSQL_PORT"];
+    waitName(@"Disconnected", nil, NO);
+    raiseWorkbench();
+    step(@"Opening the saved MySQL connection form");
     press(mongoControl(@"New connection"));
+    waitName(@"Select a database engine.", nil, NO);
     press(mongoControl(@"MySQL"));
     profileText(@"Profile name", @"profile-name", @"Reporting");
     profileText(@"Database host", @"db-host", @"127.0.0.1");
