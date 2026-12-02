@@ -1,4 +1,4 @@
-import {useId,useRef,useState} from "react";
+import {useId,useLayoutEffect,useRef,useState} from "react";
 import type {CustomerCompareExample,CustomerCompareStatus} from "../../../packages/contracts/src/index";
 import {compareFields,fieldValue} from "./customer-comparison-native";
 
@@ -38,12 +38,19 @@ function Differences({s}:{s:CustomerCompareStatus}) {
   const [selected,setSelected]=useState<string|null>(()=>(r.examples.slice(0,4).find(e=>e.kind==="changed")??r.examples[0])?.key??null);
   const [equal,setEqual]=useState(false);
   const title=useRef<HTMLHeadingElement>(null), search=useRef<HTMLInputElement>(null);
+  const focusDetails=useRef(false);
+  useLayoutEffect(()=>{
+    if(focusDetails.current) title.current?.focus();
+    focusDetails.current=false;
+  },[selected]);
   const filtered=r.examples.filter(e=>(filter==="all" || filter===e.kind) && e.key.includes(query));
   const rows=filtered.slice(offset,offset+4), row=rows.find(e=>e.key===selected);
   function reset() {setOffset(0);setSelected(null);setEqual(false);}
   function page(to:number) {setOffset(to);setSelected(null);setEqual(false);search.current?.focus();}
   function pick(key:string) {
-    setSelected(key);setEqual(false);requestAnimationFrame(()=>title.current?.focus());
+    if(key===selected) title.current?.focus();
+    else focusDetails.current=true;
+    setSelected(key);setEqual(false);
   }
   return <>{r.examplesLimited && <div className="cc-note warning" role="status"><strong>Example limit reached</strong>
     <p>{format(BigInt(r.examples.length))} of {format(diffCount(r))} differences have retained field evidence. The totals include every compared key. Filters search the retained examples.</p></div>}

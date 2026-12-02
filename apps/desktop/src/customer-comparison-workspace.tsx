@@ -8,9 +8,9 @@ import "./schema-snapshot.css";
 import "./customer-comparison.css";
 
 const display=(v:string)=>catalogText(v).text;
-function Origin({value,mysql}:{value:TransferEndpoint|null;mysql?:boolean}) {
+function Origin({value,mysql,selectable}:{value:TransferEndpoint|null;mysql?:boolean;selectable?:boolean}) {
   return <div className="cc-origin"><small>{mysql?"Target · MySQL":"Source · PostgreSQL"} {value?.version && display(value.version)}</small>
-    <strong>{value?display(value.name):mysql?"Select a MySQL target":"Reading source…"}</strong>{value&&<>
+    <strong>{value?display(value.name):selectable?"Select a MySQL target":"No target selected"}</strong>{value&&<>
       <code>{mysql?display(value.database)+".customers":display(value.database)+" · "+display(value.schema)+"."+display(value.table)}</code>
       <span>Revision {value.revision} · {display(value.role)}</span></>}</div>;
 }
@@ -22,6 +22,9 @@ function ErrorDetail({error}:{error:CustomerCompareError}) {
 export default function CustomerComparisonWorkspace({target,table,active,available}:{target:Target;table:TableDataInfo;active:boolean;available:boolean}) {
   const flow=useCustomerComparison(target,table,active,available);
   const s=flow.status, e=flow.entry, dest=e?.targets.find(t=>t.profileId===flow.choice)??null;
+  const copiedSource:TransferEndpoint={profileId:target.connectionId,revision:target.connectionRevision,name:target.connectionName,
+    host:target.host,port:target.port,database:target.database,schema:table.schema,table:table.name,role:table.role,
+    version:target.engine.replace(/^PostgreSQL\s*/,"") || null};
   const step=!available?"unavailable":s?.phase??(flow.error?"error":flow.run?"reading":"setup");
   const title=useRef<HTMLHeadingElement>(null), previous=useRef(step);
   useLayoutEffect(()=>{
@@ -33,7 +36,7 @@ export default function CustomerComparisonWorkspace({target,table,active,availab
     <div className="snap-crumb">{display(target.connectionName)}　/　{display(target.database)}　/　{display(table.schema)}.{display(table.name)}</div>
     <div className="snap-title"><h1 ref={title} tabIndex={-1}>Customer data comparison</h1>
       {s?.phase==="completed" && <button className="snap-button" onClick={flow.restart}>New comparison…</button>}</div>
-    <div className="cc-origins" aria-label="Compared tables"><Origin value={s?.source??flow.run?.source??e?.source??null}/><Origin mysql value={s?.target??flow.run?.target??dest}/></div>
+    <div className="cc-origins" aria-label="Compared tables"><Origin value={s?.source??flow.run?.source??e?.source??copiedSource}/><Origin mysql selectable={step==="setup"} value={s?.target??flow.run?.target??dest}/></div>
     {!available?<div className="cc-note warning" role="status"><strong>Source table unavailable</strong><p>Open the original saved PostgreSQL connection and finish any staged Table Data changes before starting a new comparison.</p></div>:
       flow.error?<div className="cc-board"><header className="cc-lead"><h2>Comparison unavailable</h2>
         <p role="alert">{display(flow.error)}</p></header><div className="cc-actions">

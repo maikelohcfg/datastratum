@@ -117,6 +117,8 @@ export async function verifyCustomerComparison(browser,origin,watch) {
     assert.ok(await count("customer_compare_close")>=4);
     await tab("public.customers").click();await alter("wrongSource",true);await tab("Data comparison").click();
     await heading("Comparison unavailable").waitFor();assert.equal(await btn("Start comparison").count(),0);
+    const origins=panel.getByLabel("Compared tables");await origins.getByText("Development",{exact:true}).waitFor();
+    await origins.getByText("No target selected",{exact:true}).waitFor();
     await p.getByRole("button",{name:"Close comparison for public.customers"}).click();
     await p.getByRole("button",{name:"Close public.customers",exact:true}).click();
     await alter("dirty",true);await btn("customers").click();assert.equal(await btn("Compare with MySQL…").isDisabled(),true);
