@@ -346,10 +346,9 @@ pub(crate) async fn open_folder<R: Runtime>(
         }
         if let Some(f) = &folder
             && snapshot.is_none()
+            && let Err(error) = s.retire_trust(f.identity(), TrustChange::FilesChanged)
         {
-            if let Err(error) = s.retire_trust(f.identity(), TrustChange::FilesChanged) {
-                s.overlay_error = Some(error)
-            }
+            s.overlay_error = Some(error);
         }
         let path = folder.as_ref().map(|f| f.path().to_owned()).unwrap_or(path);
         s.active = Some(Active {
