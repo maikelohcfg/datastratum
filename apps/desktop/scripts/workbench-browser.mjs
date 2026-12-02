@@ -11,6 +11,7 @@ import { verifyPostgresAdmin } from "../tests/pg-admin-browser.mjs";
 import { verifyPhysicalEr } from "../tests/physical-er-browser.mjs";
 import { verifySchemaSnapshots } from "../tests/schema-snapshot-browser.mjs";
 import { verifyPostgresBackup } from "../tests/postgres-backup-browser.mjs";
+import {verifyCustomerComparison} from "../tests/customer-comparison-browser.mjs";
 import {verifyCustomerTransfer} from "../tests/customer-transfer-browser.mjs";
 import {verifyPostgresImport} from "../tests/postgres-import-browser.mjs";
 import { verifyTableData } from "./table-data-browser.mjs";
@@ -297,6 +298,7 @@ try {
   await verifyTableData(browser, origin, watch);
   await verifyPostgresImport(browser, origin, watch);
   await verifyCustomerTransfer(browser, origin, watch);
+  await verifyCustomerComparison(browser, origin, watch);
   await verifyPostgresBackup(browser, origin, watch);
   await verifySchemaSnapshots(browser, origin, watch);
   await verifyPhysicalEr(browser, origin, watch);
