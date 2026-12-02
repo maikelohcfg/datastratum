@@ -349,6 +349,12 @@ In **Saved schema snapshots**, select a capture and a table, then choose **Open 
 
 An external reference names a visible target outside the saved tables. If the capturing role could only see the constraint name, its target stays unavailable. Native definitions the diagram cannot map remain readable in the inspector. The diagram works offline with the same snapshot and records the role and profile revision that produced it. [Verification and package walkthrough](../../docs/verification/postgres-physical-er.md)
 
+### Compare PostgreSQL and MySQL customers
+
+Open `public.customers` in **Table Data** from a saved PostgreSQL profile, then choose **Compare with MySQL…**. Select the saved MySQL connection for its database’s `customers` table. Review the seven fields, choose UTC interpretation for MySQL’s timezone-free DATETIME(6), and start the read.
+
+Each database supplies its own read-only snapshot. **Differences** shows the number of equal, changed, source-only and target-only keys. Select a retained key to inspect exact field values. **Mapping & snapshots** shows how the native types were compared. A new comparison opens two fresh snapshots. Raw example values are held in memory for the open comparison. [Verification](../../docs/verification/postgres-mysql-customer-comparison.md)
+
 ### Add a column to a PostgreSQL table
 
 Select the table in Explorer and choose **Open table designer**. Enter a column name, select text, bigint, integer or boolean, and optionally give the new column a named UNIQUE constraint. **Review SQL…** shows the quoted statements and explains the exclusive table lock and any index build. Choose **Review and apply…** to confirm the database and table. Cancel returns to the SQL review.
