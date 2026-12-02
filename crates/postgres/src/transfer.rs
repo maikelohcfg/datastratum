@@ -218,28 +218,24 @@ pub(crate) async fn read_page(
             ],
         )
         .await?;
-    decode_rows(rows)
+    rows.into_iter().map(decode_row).collect()
 }
 
-pub(crate) fn decode_rows(rows: Vec<tokio_postgres::Row>) -> Result<Vec<TransferCustomer>> {
-    rows.into_iter()
-        .map(|r| {
-            if !r.try_get::<_, bool>(1)? {
-                return Err(TransferError::new(
-                    "A source value exceeds its destination text, decimal or UTC datetime limits.",
-                ));
-            }
-            Ok(TransferCustomer {
-                id: r.try_get(0)?,
-                name: r.try_get(2)?,
-                email: r.try_get(3)?,
-                credit_limit: r.try_get(4)?,
-                joined_at: r.try_get(5)?,
-                notes: r.try_get(6)?,
-                phone: r.try_get(7)?,
-            })
-        })
-        .collect()
+pub(crate) fn decode_row(r: tokio_postgres::Row) -> Result<TransferCustomer> {
+    if !r.try_get::<_, bool>(1)? {
+        return Err(TransferError::new(
+            "A source value exceeds its destination text, decimal or UTC datetime limits.",
+        ));
+    }
+    Ok(TransferCustomer {
+        id: r.try_get(0)?,
+        name: r.try_get(2)?,
+        email: r.try_get(3)?,
+        credit_limit: r.try_get(4)?,
+        joined_at: r.try_get(5)?,
+        notes: r.try_get(6)?,
+        phone: r.try_get(7)?,
+    })
 }
 
 // tokio-postgres includes bound values in trace output. The cursor is a customer key.

@@ -49,10 +49,19 @@ async fn pin(
         "SET SESSION lock_wait_timeout=5, max_execution_time=10000, time_zone='+00:00'",
     )
     .await?;
-    conn.query_drop("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+    conn.query_drop("START TRANSACTION READ ONLY").await?;
+
+    // InnoDB establishes a repeatable-read view on the first consistent read.
+    // Acquire the selected relation's metadata lock before pinning that view, so
+    // DDL cannot replace its physical table between snapshot start and table open.
+    let path = format!("{}.{}", quoted(database), quoted(table));
+    verify_access(connection, &path).await?;
+    let target = metadata::comparison_target(connection, database, table).await?;
+    connection
+        .conn
+        .query_drop(format!("SELECT 1 FROM {path} ORDER BY id LIMIT 1"))
         .await?;
 
-    // Record the local server time on the first statement after InnoDB pins its read view.
     // USER() identifies the requested login. CURRENT_USER() identifies the effective grant.
     let (observed_at, account, effective, read_only, isolation): (
         String,
@@ -60,7 +69,8 @@ async fn pin(
         String,
         u8,
         String,
-    ) = conn
+    ) = connection
+        .conn
         .query_first(
             "SELECT DATE_FORMAT(UTC_TIMESTAMP(6),'%Y-%m-%dT%H:%i:%s.%fZ'),
             USER(),CURRENT_USER(),@@session.transaction_read_only,@@session.transaction_isolation",
@@ -71,13 +81,6 @@ async fn pin(
         return Err(TableFailure::Changed.into());
     }
     let (login, _) = account.rsplit_once('@').ok_or(TableFailure::Changed)?;
-    let (authenticated, _) = effective.rsplit_once('@').ok_or(TableFailure::Changed)?;
-    if authenticated != login {
-        return Err(TableFailure::Changed.into());
-    }
-    let path = format!("{}.{}", quoted(database), quoted(table));
-    verify_access(connection, &path).await?;
-    let target = metadata::comparison_target(connection, database, table).await?;
     if effective != target.role {
         return Err(TableFailure::Changed.into());
     }

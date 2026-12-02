@@ -165,9 +165,9 @@ pub struct TableColumn {
     pub updatable: bool,
     type_schema: String,
     type_name: String,
-    type_modifier: i32,
+    pub(crate) type_modifier: i32,
     unmodified_type: String,
-    collation: u32,
+    pub(crate) collation: u32,
     default_oid: u32,
 }
 

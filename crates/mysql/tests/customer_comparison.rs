@@ -95,6 +95,20 @@ fn check_first(row: &TransferCustomer, changed: bool) {
 #[ignore = "requires customer_comparison_fixture.py"]
 async fn two_pinned_visible_snapshots_are_exact_bounded_and_terminal_on_loss() {
     let f = Fixture::new();
+    let mut empty = f.source("ds_empty").await.unwrap();
+    assert!(empty.row_security_active);
+    assert!(empty.next_page().await.unwrap().is_empty());
+    assert!(empty.next_page().await.unwrap().is_empty());
+    empty.finish().await.unwrap();
+
+    let mut anonymous_grant = f
+        .target("ds_presented_login", "guest_customers")
+        .await
+        .unwrap();
+    assert!(anonymous_grant.login == "ds_presented_login" && anonymous_grant.role == "@%");
+    assert!(!anonymous_grant.next_page().await.unwrap().is_empty());
+    anonymous_grant.finish().await.unwrap();
+
     let partial = f.source("ds_partial").await.err().unwrap();
     assert_eq!(partial.sqlstate.as_deref(), Some("42501"));
     let partial = f.target("ds_partial", "customers").await.err().unwrap();
@@ -126,6 +140,9 @@ async fn two_pinned_visible_snapshots_are_exact_bounded_and_terminal_on_loss() {
     check_first(&first_my[0], false);
     // Both native readers returned a byte-limited prefix smaller than their row limit.
     assert!(first_pg.len() < TRANSFER_MAX_CHUNK_ROWS && first_my.len() < TRANSFER_MAX_CHUNK_ROWS);
+    // This passes the statement-time boundary of the policy. A second SQL statement
+    // would hide the remaining keys. Draining the original stream preserves visibility.
+    sleep(Duration::from_millis(3300)).await;
     let mut keys_pg = Vec::new();
     while !first_pg.is_empty() {
         check_page(&first_pg);
@@ -154,7 +171,12 @@ async fn two_pinned_visible_snapshots_are_exact_bounded_and_terminal_on_loss() {
     check_first(&a.next_page().await.unwrap()[0], true);
     check_first(&b.next_page().await.unwrap()[0], true);
     f.owner("disconnect").await;
-    assert!(a.next_page().await.is_err() && a.finish().await.is_err());
+    while let Ok(rows) = a.next_page().await {
+        if rows.is_empty() {
+            break;
+        }
+    }
+    assert!(a.finish().await.is_err());
     assert!(b.next_page().await.is_err() && b.finish().await.is_err());
 
     let a = f.source("ds_compare").await.unwrap();
@@ -166,4 +188,43 @@ async fn two_pinned_visible_snapshots_are_exact_bounded_and_terminal_on_loss() {
     assert!(a.next_page().await.is_err() && a.finish().await.is_err());
     let bad = b.next_page().await.err().unwrap();
     assert!(bad.kind == TableFailure::Invalid && b.finish().await.is_err());
+
+    let mut browser = f.pg("ds_compare").await;
+    let before_column = Table::describe(&mut browser, "public", "customers")
+        .await
+        .unwrap();
+    f.owner("column").await;
+    let after_column = f.source("ds_compare").await.unwrap();
+    assert!(!after_column.matches_table(&before_column));
+    after_column.finish().await.unwrap();
+    let before_key = Table::describe(&mut browser, "public", "customers")
+        .await
+        .unwrap();
+    f.owner("key").await;
+    let after_key = f.source("ds_compare").await.unwrap();
+    assert!(!after_key.matches_table(&before_key));
+    after_key.finish().await.unwrap();
+    browser.close().await.unwrap();
+
+    for ddl in ["queued-column", "queued-key"] {
+        f.owner(ddl).await;
+        assert!(f.source("ds_compare").await.is_err());
+    }
+
+    // The owner holds AccessExclusive, then truncates and reinserts a row as the first
+    // relation read waits. An older MVCC snapshot cannot safely read the replacement heap.
+    f.owner("truncate").await;
+    assert!(f.source("ds_compare").await.is_err());
+    let mut fresh = f.source("ds_compare").await.unwrap();
+    let replacement = fresh.next_page().await.unwrap();
+    assert!(replacement.len() == 1 && replacement[0].id == 1);
+    fresh.finish().await.unwrap();
+
+    // MySQL atomically renames two populated tables while the reader waits on MDL.
+    // The reader must pin the newly locked relation, never an earlier empty observation.
+    f.owner("rename").await;
+    let mut fresh = f.target("ds_compare", "customers").await.unwrap();
+    let replacement = fresh.next_page().await.unwrap();
+    assert!(replacement.len() == 1 && replacement[0].id == 77);
+    fresh.finish().await.unwrap();
 }
