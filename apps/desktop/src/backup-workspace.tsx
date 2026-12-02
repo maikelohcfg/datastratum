@@ -33,8 +33,8 @@ function Activity({s}: {s:BackupStatus}) {
     </Detail>
   </Panel>;
 }
-export default function BackupWorkspace({target, overview, opened, active, open, openAdministration}: {
-  target:Target; overview:boolean; opened:boolean; active:boolean; open:()=>void; openAdministration:()=>void;
+export default function BackupWorkspace({target, overview, opened, active, open, openAdministration, openFixture}: {
+  target:Target; overview:boolean; opened:boolean; active:boolean; open:()=>void; openAdministration:()=>void; openFixture:()=>void;
 }) {
   const model = useBackup(target,opened,active);
   const {s,entry,selecting,busy,error,uncertain,destination} = model;
@@ -55,6 +55,8 @@ export default function BackupWorkspace({target, overview, opened, active, open,
     <Panel title="Database"><Fact name={target.environmentLaunched ? "Connection" : "Saved profile"}>{label(target.connectionName)} · Revision {target.connectionRevision}</Fact>
       <Fact name="Server">{label(target.engine)}</Fact><Fact name="Endpoint"><code>{label(target.host)} · {target.port}</code></Fact>
       <Fact name="Schema"><code>{label(target.schema)}</code></Fact></Panel>
+    <Panel title="Private fixture"><div className="bk-pad"><p>{target.environmentLaunched ? "Open a saved PostgreSQL connection to create a private fixture." : "Prepare a local development fixture from visible customer and order relationships."}</p>
+      <Button run={openFixture} disabled={!!target.environmentLaunched}>Create private fixture…</Button></div></Panel>
     <Panel title="Administration"><div className="bk-pad"><p>Inspect this PostgreSQL server, database sessions and effective privileges.</p><Button run={openAdministration}>Open administration</Button></div></Panel>
   </Frame>;
   if (!opened || !active) return null;

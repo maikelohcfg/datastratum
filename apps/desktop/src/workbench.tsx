@@ -37,6 +37,8 @@ const DesignerWorkspace = lazy(() => import("./table-designer-workspace"));
 const TableWorkspace = lazy(() => import("./table-workspace").then(module => ({ default: module.TableWorkspace })));
 const BuilderWorkspace = lazy(() => import("./builder-workspace").then(module => ({ default: module.BuilderWorkspace })));
 const BackupWorkspace = lazy(() => import("./backup-workspace"));
+const PrivateFixtureWorkspace = lazy(() => import("./private-fixture-workspace"));
+const fixtureDocument = "pg-private-fixture";
 const AdministrationWorkspace = lazy(() => import("./pg-admin-workspace"));
 const adminDocument = "pg-administration";
 const databaseDocument = "pg-database-overview";
@@ -174,6 +176,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   if (snapshotTarget) lastSnapshotTarget.current = snapshotTarget;
   const [databaseOpen, setDatabaseOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [fixtureOpen, setFixtureOpen] = useState(false);
   const [schemaOpen, setSchemaOpen] = useState(false);
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [diagram, setDiagram] = useState<{ receipt: SnapshotReceipt; initialFocus: string | null; opening: number } | null>(null);
@@ -235,11 +238,12 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const applyActive = !activeQuery && !!apply && activeName === applyDocument;
   const databaseActive = !activeQuery && databaseOpen && activeName === databaseDocument;
   const backupActive = !activeQuery && backupOpen && activeName === backupDocument;
+  const fixtureActive = !activeQuery && fixtureOpen && activeName === fixtureDocument;
   const adminActive = !activeQuery && !!adminTarget && activeName === adminDocument;
   useLayoutEffect(() => {
     administrationTab.current = adminTarget ? { target: adminTarget, active: adminActive } : null;
   }, [administrationTab, adminTarget, adminActive]);
-  const snapshotPanel = !!designer.active || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
+  const snapshotPanel = !!designer.active || fixtureActive || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
   const compactSnapshot = (snapshotPanel || !!activeCustomerCompare || !!activeTransfer) && window.matchMedia("(max-width:820px)").matches;
   const sideShown = compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
   const dedicatedPanel = snapshotPanel || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
@@ -263,6 +267,15 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     setSnapshotNavigation(false);
     showObject(backup ? backupDocument : databaseDocument);
     requestAnimationFrame(() => document.getElementById((backup ? backupDocument : databaseDocument) + "-tab")?.focus());
+  }
+  function showFixture() {
+    if (!target || target.environmentLaunched) return;
+    setFixtureOpen(true); setSnapshotNavigation(false); showObject(fixtureDocument);
+    requestAnimationFrame(() => document.getElementById(fixtureDocument + "-tab")?.focus());
+  }
+  function closeFixture() {
+    setFixtureOpen(false);
+    if (fixtureActive) returnToDatabase();
   }
   function openAdministration() {
     if (!target) return;
@@ -636,7 +649,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         </div>
       </header>
       <aside id="side-panel" className="side-panel" aria-label="Workspace navigation" hidden={!layout.sideOpen}>
-        {target && <CatalogExplorer target={target} visible={explorerVisible} selected={explorerSelection?.schema === target.schema ? explorerSelection.name : null} inspect={data.inspect} inspectSchema={showSchema} inspectDatabase={() => showDatabase(false)} openAdministration={openAdministration}
+        {target && <CatalogExplorer target={target} visible={explorerVisible} selected={explorerSelection?.schema === target.schema ? explorerSelection.name : null} inspect={data.inspect} inspectSchema={showSchema} inspectDatabase={() => showDatabase(false)} openAdministration={openAdministration} fixture={fixtureOpen ? {active:fixtureActive,open:showFixture} : undefined}
           onRead={setLatest} checkCurrent={checkCurrent} profiles={profiles} />}
         {!target && area === "Explorer" && <>
           <SideHeading name="Explorer"><NewConnection profiles={profiles} /></SideHeading><h2 className="side-section">Connections</h2>
@@ -680,6 +693,12 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
             <button className="table-close-tab" aria-label={tab.backup ? "Close backup and restore" : "Close database overview"}
               tabIndex={tab.active ? 0 : -1} onClick={() => closeDatabase(tab.backup)}><Icon name="close" /></button>
           </div>)}
+          {fixtureOpen && <div className="table-doc-tab">
+            <button role="tab" className="editor-tab" id={fixtureDocument + "-tab"} aria-controls="pg-fixture-panel" aria-selected={fixtureActive}
+              tabIndex={fixtureActive ? 0 : -1} onClick={showFixture}
+              onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closeFixture(); } }}><Icon name="table" />Private fixture</button>
+            <button className="table-close-tab" aria-label="Close private fixture" tabIndex={fixtureActive ? 0 : -1} onClick={closeFixture}><Icon name="close" /></button>
+          </div>}
           {adminTarget && <div className="table-doc-tab">
             <button role="tab" className="editor-tab" id={adminDocument + "-tab"} aria-controls="pg-admin-panel" aria-selected={adminActive}
               tabIndex={adminActive ? 0 : -1} onClick={() => showObject(adminDocument)}
@@ -821,7 +840,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         {(databaseOpen || backupOpen) && <div className="workspace-dock" id="pg-backup-panel" role="tabpanel"
           hidden={!databaseActive && !backupActive} aria-labelledby={(databaseActive ? databaseDocument : backupDocument) + "-tab"}>
           {target ? <Suspense fallback={<p className="side-note" role="status">Opening database…</p>}>
-            <BackupWorkspace target={target} overview={databaseActive} active={backupActive} opened={backupOpen} open={() => showDatabase(true)} openAdministration={openAdministration} />
+            <BackupWorkspace target={target} overview={databaseActive} active={backupActive} opened={backupOpen} open={() => showDatabase(true)} openAdministration={openAdministration} openFixture={showFixture} />
           </Suspense> : databaseActive && adminTarget ? <section className="snap-surface" aria-label="Database overview">
             <div className="snap-crumb">{catalogText(adminProfile?.fields.name ?? adminTarget.connectionName).text}</div>
             <header className="snap-title"><h1>{catalogText(adminProfile?.fields.database ?? adminTarget.database).text}</h1></header>
@@ -830,6 +849,10 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
             {adminProfile && <button className="snap-button" onClick={() => profiles.open(adminProfile.id)}>Open connection profile</button>}
           </section> : <p className="side-note" role="status">Reconnect the PostgreSQL profile to open its backup receipts.</p>}
         </div>}
+        {target && fixtureOpen && <div className="workspace-dock" role="tabpanel" id="pg-fixture-panel" aria-labelledby={fixtureDocument + "-tab"} hidden={!fixtureActive}>
+          <Suspense fallback={<p className="side-note" role="status">Opening private fixture…</p>}>
+            <PrivateFixtureWorkspace key={JSON.stringify([target.sessionId,target.connectionRevision])} target={target} active={fixtureActive}/>
+          </Suspense></div>}
         {adminTarget && <div className="workspace-dock" role="tabpanel" id="pg-admin-panel" aria-labelledby={adminDocument + "-tab"} hidden={!adminActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening administration…</p>}>
             <AdministrationWorkspace key={adminOpening} target={adminTarget} current={target} returnToDatabase={returnToDatabase} />
@@ -925,7 +948,10 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         </Suspense>)}</div>
         {showJobDock && <ExportDock store={jobs} canRetry={p => target?.sessionId === p.args.sessionId && objectTabs.some(t => t.table?.tabId === p.args.tabId)}/>}
       </main>
-      {adminActive && adminTarget ? <footer className="status-bar" aria-label="Session status">
+      {fixtureActive && target ? <footer className="status-bar" aria-label="Session status">
+        <span className="status-field"><Icon name="database"/>{catalogText(target.connectionName).text} · Revision {target.connectionRevision}</span>
+        <span className="status-field session-status"><Icon name="laptop"/>Local SQLite fixture</span>
+      </footer> : adminActive && adminTarget ? <footer className="status-bar" aria-label="Session status">
         <span className="status-field"><Icon name="laptop" />Local workspace</span>
         <span className="status-field session-status"><Icon name="database" />{catalogText(adminTarget.connectionName).text} · Revision {adminTarget.connectionRevision}</span>
       </footer> : backupActive ? <footer className="status-bar" aria-label="Session status">
