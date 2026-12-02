@@ -30,6 +30,7 @@ type Props = {
   onDesigner: () => void;
   onImport: () => void;
   onTransfer: () => void;
+  onCompare: () => void;
   onRisk: (dirty: boolean) => void;
   onSessionState?: (state: string) => void;
 };
@@ -58,6 +59,7 @@ function TableDocument({
   onBuilder,
   onImport,
   onTransfer,
+  onCompare,
   onRisk,
   onSessionState,
 }: Props) {
@@ -479,6 +481,8 @@ function TableDocument({
                 onClick={onImport}><Icon name="folder"/>Import…</button>
               <button id={"table-transfer-"+table.tabId} disabled={!active || busy || locked || table.kind !== "table"}
                 onClick={onTransfer}><Icon name="activity"/>Transfer to MySQL…</button>
+              <button id={"table-compare-"+table.tabId} disabled={!active || busy || locked || risk || !draft || table.kind !== "table" || table.schema !== "public" || table.name !== "customers"}
+                onClick={onCompare}><Icon name="table"/>Compare with MySQL…</button>
               <button id={"table-export-"+table.tabId} className="td-export" aria-label="Export…" disabled={!active || busy || locked || controller.pageProblem || !page}
                 onClick={() => onExport({ target, table, query:structuredClone(query) })}><Icon name="export"/>Export…</button>
             </div>
