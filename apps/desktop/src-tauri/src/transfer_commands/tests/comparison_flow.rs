@@ -103,8 +103,8 @@ fn saved_customer_comparison_pins_both_reads() {
     assert!(test_invoke(&d.window, "customer_compare_status", forged).is_err());
     let (new, _) = start(my, None);
     assert_eq!(wait_for(&d, &new)["result"]["changed"], "5");
-    let (q, _) = start(partial, None);
-    let denied = wait_for(&d, &q);
+    let (partial_query, _) = start(partial, None);
+    let denied = wait_for(&d, &partial_query);
     assert_eq!(denied["phase"], "incomplete");
     assert_eq!(denied["error"]["nativeCode"], 1143, "{}", denied["error"]);
     assert_eq!(denied["error"]["sqlstate"], "42000");
@@ -132,7 +132,11 @@ fn saved_customer_comparison_pins_both_reads() {
     }))
     .unwrap();
     assert_ne!(changed_revision, my.1);
-    assert!(test_invoke(&d.window, "customer_compare_status", new.clone()).is_err());
-    block_on(d.app.state::<Workbench>().close());
     assert!(test_invoke(&d.window, "customer_compare_status", new).is_err());
+    assert_eq!(
+        d.call("customer_compare_status", partial_query.clone()),
+        denied
+    );
+    block_on(d.app.state::<Workbench>().close());
+    assert!(test_invoke(&d.window, "customer_compare_status", partial_query).is_err());
 }
