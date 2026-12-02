@@ -13,3 +13,5 @@ Standard clients omit the extension. The companion authenticates its local OS-ac
 ## Response delivery and cancellation
 
 The desktop marks disclosure at the synchronous handoff of a complete frame to the authenticated external bridge session. Grant updates and this handoff share the native broker's lock. During catalog work and final revalidation the transport watches for a disconnected peer. An MCP cancellation closes that operation's private connection, retires the session and prevents a subsequent request from receiving an abandoned response. Once handed off, the external session owns the result. The desktop receives no acknowledgment of STDIO consumption or downstream use.
+
+While a connected client is idle, the host checks its pairing or grant every two seconds. Declining, expiring or revoking it releases the listener slot. If the terminal response reaches the bridge, subsequent calls return the host's denial reason.

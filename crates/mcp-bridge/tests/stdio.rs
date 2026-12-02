@@ -42,6 +42,13 @@ impl Broker for Fixture {
         self.peers.lock().unwrap().push(peer.clone());
         Ok(Pairing::Resumed)
     }
+    fn check_session(&self, _: &str) -> Result<(), Denial> {
+        if self.allow.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(Denial::new("permission_denied"))
+        }
+    }
     fn closed(&self, _: &str) {
         self.close_count.fetch_add(1, Ordering::SeqCst);
     }
@@ -78,11 +85,13 @@ impl Broker for Fixture {
     }
 }
 fn state_path() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    std::env::temp_dir().join(format!("ds-stdio-{}-{id}", std::process::id()))
+    std::env::temp_dir().join(format!("ds-stdio-{}-{id}-{serial}", std::process::id()))
 }
 struct Stdio {
     proc: Child,
@@ -305,4 +314,42 @@ async fn wait_for_listener(endpoint: &Endpoint) {
     })
     .await
     .expect("local IPC listener must be available");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_retired_connections_release_all_peer_slots() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut peers = Vec::new();
+    for _ in 0..32 {
+        let challenge = Challenge::begin(&endpoint, "Fixture".into(), None)
+            .await
+            .unwrap();
+        peers.push(challenge.prove(None).await.unwrap().0);
+    }
+    assert!(
+        Challenge::begin(&endpoint, "At capacity".into(), None)
+            .await
+            .is_err()
+    );
+    broker.allow.store(false, Ordering::SeqCst);
+    timeout(Duration::from_secs(6), async {
+        while broker.close_count.load(Ordering::SeqCst) < 32 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("retired idle peers must release listener permits without sending a request");
+    for mut client in peers {
+        assert!(matches!(client.call(None).await,Ok(Err(reason)) if reason == "permission_denied"));
+    }
+    broker.allow.store(true, Ordering::SeqCst);
+    let mut fresh = Stdio::open(&path);
+    assert!(fresh.initialize(json!({})).await["result"].is_object());
+    fresh.initialized().await;
+    fresh.close().await;
+    server.abort();
 }

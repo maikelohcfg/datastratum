@@ -63,6 +63,7 @@ pub(crate) enum Request {
 pub(crate) enum Reply {
     Opened(Pairing),
     Denied(String),
+    Retired(String),
     Columns(Vec<Column>),
 }
 

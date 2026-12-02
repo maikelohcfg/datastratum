@@ -2,7 +2,10 @@ use crate::{Column, Describe, Endpoint, Pairing, crypto, invalid, local::ClientS
 use std::{io, time::Duration};
 use tokio::time::timeout;
 
-pub struct Client(ClientSocket);
+pub struct Client {
+    socket: ClientSocket,
+    retired: Option<String>,
+}
 pub struct Challenge {
     socket: ClientSocket,
     offer: Offer,
@@ -49,7 +52,13 @@ impl Challenge {
             )
             .await?;
             match recv(&self.socket).await? {
-                Reply::Opened(pairing) => Ok((Client(self.socket), pairing)),
+                Reply::Opened(pairing) => Ok((
+                    Client {
+                        socket: self.socket,
+                        retired: None,
+                    },
+                    pairing,
+                )),
                 _ => Err(crate::private()),
             }
         })
@@ -61,17 +70,34 @@ impl Client {
         &mut self,
         request: Option<Describe>,
     ) -> io::Result<Result<Vec<Column>, String>> {
+        if let Some(code) = &self.retired {
+            return Ok(Err(code.clone()));
+        }
         let request = request.map(Request::Describe).unwrap_or(Request::Denied);
-        write(&self.0, &request).await?;
-        match timeout(Duration::from_secs(20), recv(&self.0)).await?? {
+        let reply = match write(&self.socket, &request).await {
+            Ok(()) => timeout(Duration::from_secs(20), recv(&self.socket)).await??,
+            Err(write_error) => {
+                // An idle peer may already have sent its terminal reason and closed the
+                // stream. Recover only that terminal frame, never an uncorrelated result.
+                match timeout(Duration::from_millis(250), recv(&self.socket)).await {
+                    Ok(Ok(terminal @ Reply::Retired(_))) => terminal,
+                    _ => return Err(write_error),
+                }
+            }
+        };
+        match reply {
             Reply::Columns(cols) if cols.len() <= 3 => Ok(Ok(cols)),
-            Reply::Denied(code)
-                if code.len() <= 64
-                    && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
-            {
+            Reply::Denied(code) if valid_reason(&code) => Ok(Err(code)),
+            Reply::Retired(code) if valid_reason(&code) => {
+                self.retired = Some(code.clone());
                 Ok(Err(code))
             }
             _ => Err(invalid()),
         }
     }
+}
+fn valid_reason(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
 }

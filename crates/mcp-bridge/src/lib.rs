@@ -66,6 +66,8 @@ impl Denial {
 pub trait Broker: Send + Sync + 'static {
     fn opened(&self, peer: &Peer) -> Result<Pairing, Denial>;
     fn closed(&self, session: &str);
+    /// Keep pending pairings and connected, live grants; reject retired sessions.
+    fn check_session(&self, session: &str) -> Result<(), Denial>;
     fn denied(&self, _session: &str) {}
     async fn describe(&self, session: &str, request: Describe) -> Result<Pending, Denial>;
     /// Commit disclosure while holding the authority which serializes grant invalidation.
@@ -127,8 +129,26 @@ async fn handle(
         }
     };
     write(&socket, &response).await?;
+    let period = Duration::from_secs(2);
+    let mut sweep = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        let request: Request = recv(&socket).await?;
+        // Retain the same frame decoder across liveness checks, including a tick between
+        // individual header bytes. Only a terminal decision discards the pending frame.
+        let frame = recv::<Request>(&socket);
+        tokio::pin!(frame);
+        let request = loop {
+            tokio::select! {
+                biased;
+                _ = sweep.tick() => {
+                    if let Err(denial) = broker.check_session(&session.1) {
+                        write(&socket, &Reply::Retired(denial.0.into())).await?;
+                        return Ok(());
+                    }
+                }
+                result = &mut frame => break result?,
+            }
+        };
         let denial = match request {
             Request::Denied => {
                 broker.denied(&session.1);
