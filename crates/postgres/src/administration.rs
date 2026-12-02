@@ -120,7 +120,7 @@ async fn read<T>(s: &mut Session, work: impl AsyncFnOnce(&Client) -> Result<T>) 
     result
 }
 
-async fn current(c: &Client) -> Result<Identity> {
+pub(crate) async fn current(c: &Client) -> Result<Identity> {
     let row = c.query_one(catalog::IDENTITY, &[]).await.map_err(native)?;
     Ok(Identity {
         database_oid: row.get(0),

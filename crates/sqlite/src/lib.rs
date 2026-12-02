@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod editor;
 mod location;
 mod platform;
+pub mod private_fixture;
 pub mod table;
 
 use location::Location;
