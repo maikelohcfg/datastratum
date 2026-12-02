@@ -64,11 +64,13 @@ function bridge() {
     if(args.reviewId!==v.reviewId || Object.hasOwn(args,"sql") || Object.hasOwn(args,"draft"))throw Error("incorrect capability or payload");
     if(cmd==="pg_designer_apply"){
       if(v.phase!=="reviewed")throw Error("write replay");
+      if(f.mode==="expired")throw err("expired","The review expired before admission.");
       if(f.mode==="lost-preflight")throw err("busy","Could not send.");
       const phase=f.mode==="lost-ack" || f.mode==="lost-status"?"unknown":f.mode==="lock" || f.mode==="drift"?"failed":f.mode==="progress"?"committing":"committed";
       v={...v,phase,error:f.mode==="lock"?err("database","The lock timed out.","55P03"):f.mode==="drift"?err("stale","The quantity default changed."):null};
       save(v);if(phase==="unknown")throw err("unavailable","Lost response");
     }else if(cmd==="pg_designer_status"){
+      if(f.mode==="expired")throw err("expired","The review has no admitted operation.");
       if(f.mode==="lost-status")throw err("unavailable","The native receipt is temporarily unavailable.");
       if(v.phase==="committing"){v={...v,phase:"committed"};save(v);}
     }else if(cmd==="pg_designer_verify"){
@@ -143,9 +145,13 @@ export async function verifyTableDesigner(browser,origin,watch) {
     await btn("Inspect current table").click();await note("Add a column");
     await fresh({denied:true,unavailableData:true});await note("Table ownership required");assert((await panel.innerText()).includes("42501"));assert.equal(await name.count(),0);
     await fresh({mode:"limit"});await note("The table definition exceeds the native size limit.");assert.equal(await btn("Review SQL…").count(),0);
-    await set({mode:"lost-preflight"});await btn("Read current table").click();await draft();await apply();await note("Apply not confirmed");assert.equal(await calls("pg_designer_apply"),1);
+    await set({mode:"expired"});await btn("Read current table").click();await draft();await apply();await note("SQL review expired");
+    assert.equal(await btn("Verify from fresh session").count(),0);assert.equal(await btn("Review and apply…").count(),0);
+    assert.equal(await panel.getByText("Receipt unconfirmed",{exact:true}).count(),0);assert.equal(await calls("pg_designer_apply"),1);
+    await set({mode:"lost-preflight"});await btn("Read current table").click();await note("Add a column");assert.equal(await calls("pg_designer_apply"),1);
+    await nextReview();await apply();await note("Apply not confirmed");assert.equal(await calls("pg_designer_apply"),2);
     await set({mode:"lost-status"});await apply();await note("Check transaction receipt");assert.equal(await btn("Review and apply…").count(),0);
-    await set({mode:"lost-ack"});await btn("Read transaction receipt").click();await note("Commit outcome unknown");assert.equal(await calls("pg_designer_apply"),2);
+    await set({mode:"lost-ack"});await btn("Read transaction receipt").click();await note("Commit outcome unknown");assert.equal(await calls("pg_designer_apply"),3);
     await page.evaluate(()=>{window.designerFixture.connected=false;window.dispatchEvent(new Event("focus"));});await note("Designer connection unavailable");
     assert((await panel.innerText()).includes("ADD COLUMN"));assert.equal(await btn("Verify from fresh session").count(),0);
     await page.reload();await open();await note("Commit outcome unknown");assert.equal(await calls("pg_designer_apply"),0);

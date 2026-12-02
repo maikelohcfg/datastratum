@@ -32,17 +32,18 @@ function Live({d,source,active,retain}: {d:DesignerDocument;source:DesignerSourc
   const [error,setError]=useState<DesignerError|null>(null);
   const [busy,setBusy]=useState("");
   const [uncertain,setUncertain]=useState(false);
+  const [expired,setExpired]=useState(false);
   const [confirm,setConfirm]=useState<DesignerView|null>(null);
   const [preview,setPreview]=useState<{for:DesignerDraft;baseline:string;sql:string[];error?:DesignerError}|null>(null);
   const epoch=useRef(0), lock=useRef(false), keep=useRef(retain), visible=useRef(active), live=useRef(true);
   keep.current=retain;visible.current=active;
-  const editor=!!view && (view.phase==="draft" || (view.phase==="reviewed" && editing)) && view.baseline.canAlter && !uncertain;
+  const editor=!!view && (view.phase==="draft" || (view.phase==="reviewed" && editing)) && view.baseline.canAlter && !uncertain && !expired;
   const readOnly=!!view && view.phase==="draft" && !view.baseline.canAlter;
-  const reviewing=view?.phase==="reviewed" && !editing && !uncertain;
+  const reviewing=view?.phase==="reviewed" && !editing && !uncertain && !expired;
   const baseline=view?.baselineId;
   const sql=preview?.for===draft && preview.baseline===baseline?preview:null;
   const publish=(v:DesignerView)=>{
-    setView(v);setError(null);setUncertain(false);setEditing(false);
+    setView(v);setError(null);setUncertain(false);setExpired(false);setEditing(false);
     if(v.draft)setDraft(v.draft);
     keep.current(v.phase==="draft" || v.phase==="reviewed"?null:v);
   };
@@ -50,7 +51,15 @@ function Live({d,source,active,retain}: {d:DesignerDocument;source:DesignerSourc
     if(lock.current)return;
     const at=++epoch.current;lock.current=true;setBusy(label);setError(null);
     try {const v=await job();if(live.current && epoch.current===at)publish(v);}
-    catch(e){if(live.current && epoch.current===at){const problem=reason(e);setError(problem);failed?.(problem);}}
+    catch(e){
+      if(live.current && epoch.current===at){
+        const problem=reason(e);
+        setError(problem);
+        if(problem.kind==="expired"){
+          setConfirm(null);setExpired(true);setUncertain(false);setDispatchNote("");keep.current(null);
+        } else failed?.(problem);
+      }
+    }
     finally{if(live.current && epoch.current===at){lock.current=false;setBusy("");}}
   }
   const open=(fresh:boolean)=>{
@@ -72,10 +81,10 @@ function Live({d,source,active,retain}: {d:DesignerDocument;source:DesignerSourc
     return ()=>{current=false;clearTimeout(timer);};
   },[source,baseline,editor,draft]);
   useEffect(()=>{
-    if(!active || !view || !isWriting(view) || busy || error || uncertain)return;
+    if(!active || !view || !isWriting(view) || busy || error || uncertain || expired)return;
     const timer=window.setTimeout(()=>void operate("Reading transaction receipt",()=>designerAction("status",view),()=>setUncertain(true)),650);
     return ()=>clearTimeout(timer);
-  },[active,view,busy,error,uncertain]);
+  },[active,view,busy,error,uncertain,expired]);
   useLayoutEffect(()=>{if(!active)setConfirm(null);},[active]);
   useEffect(()=>{
     const hide=()=>{if(document.hidden)setConfirm(null);};document.addEventListener("visibilitychange",hide);
@@ -101,13 +110,15 @@ function Live({d,source,active,retain}: {d:DesignerDocument;source:DesignerSourc
       }
     },()=>setUncertain(true));
   };
-  return <article ref={container}><Header d={d} v={view} stage={uncertain?"Receipt unconfirmed":stage}/>
+  return <article ref={container}><Header d={d} v={view} stage={expired?"Expired":uncertain?"Receipt unconfirmed":stage}/>
     {busy && <p className="side-note" role="status">{busy}…</p>}
-    {error && <Notice title={uncertain?"Transaction receipt unavailable":"Designer request unavailable"}>{errorText(error)}</Notice>}
+    {error && (!expired || !view) && <Notice title={uncertain?"Transaction receipt unavailable":"Designer request unavailable"}>{errorText(error)}</Notice>}
     {dispatchNote && reviewing && <Notice title="Apply not confirmed">{dispatchNote}</Notice>}
-    {(editor || reviewing) && (error?.kind==="stale" || sql?.error?.kind==="stale") && <Button run={()=>open(true)} disabled={!!busy}>Inspect current table</Button>}
+    {(editor || reviewing) && ([error?.kind,sql?.error?.kind].some(k=>k==="stale" || k==="expired")) && <Button run={()=>open(true)} disabled={!!busy}>Inspect current table</Button>}
     {!view && !busy && <Button run={()=>open(false)}>Read current table</Button>}
-    {view && <section className="dsnr-board">{uncertain ? <><Heading title="Check transaction receipt" description="A new read can recover the reviewed operation.">
+    {view && <section className="dsnr-board">{expired ? <><Heading title="SQL review expired" description="Read the current table definition, then review and confirm a new statement.">
+      <Button run={()=>open(true)} disabled={!!busy}>Read current table</Button></Heading>
+      {error && <div className="dsnr-card"><Notice title="Review closed">{errorText(error)}</Notice></div>}</> : uncertain ? <><Heading title="Check transaction receipt" description="A new read can recover the reviewed operation.">
       <Button run={()=>void operate("Reading transaction receipt",()=>designerAction("status",view),()=>setUncertain(true))} disabled={!!busy}>Read transaction receipt</Button></Heading></> :
       readOnly ? <><Heading title="Table details" description={"Connected as "+safe(view.baseline.role)+"."}/><div className="dsnr-card"><Notice title="Table ownership required">
         {view.error?errorText(view.error):"This connection can inspect the table. The effective role cannot alter its definition."}</Notice><Catalog b={view.baseline} expanded/></div></> :
