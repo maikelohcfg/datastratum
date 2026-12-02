@@ -16,7 +16,7 @@ pub const SESSION_BYTES: usize = 16 * 1024;
 pub const SCOPE_BYTES: usize = 32 * 1024;
 type Result<T> = std::result::Result<T, AdminError>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Identity {
     pub database_oid: u32,
     pub database: String,

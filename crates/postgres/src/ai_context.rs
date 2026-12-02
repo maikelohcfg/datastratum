@@ -12,7 +12,7 @@ const UNAVAILABLE: &str = "The table is unavailable to the dedicated PostgreSQL 
 const STALE: &str =
     "The PostgreSQL database, login, or table authority changed. Reopen AI context.";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Table {
     pub schema: String,
     pub name: String,
@@ -25,6 +25,13 @@ pub struct Table {
 }
 
 impl Table {
+    /// Includes relation, namespace, role, attribute and type identities as well as displayed metadata.
+    pub fn fingerprint(&self) -> Result<[u8; 32], String> {
+        use sha2::{Digest, Sha256};
+        let identity = serde_json::to_vec(self).map_err(|_| UNAVAILABLE)?;
+        Ok(Sha256::digest(identity).into())
+    }
+
     pub fn scope(&self, names: &[String]) -> Result<Self, String> {
         if !(1..=3).contains(&names.len())
             || names

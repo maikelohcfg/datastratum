@@ -121,6 +121,15 @@ impl Profiles {
         owner: (Uuid, u32),
         authority: &str,
     ) -> Result<(), String> {
+        self.with_migration_profile(owner, authority, || ())
+    }
+
+    pub(crate) fn with_migration_profile<T>(
+        &self,
+        owner: (Uuid, u32),
+        authority: &str,
+        action: impl FnOnce() -> T,
+    ) -> Result<T, String> {
         let state = self
             .state
             .lock()
@@ -132,7 +141,7 @@ impl Profiles {
         if revision != owner.1 || identity != authority {
             return Err("The verified profile changed.".into());
         }
-        Ok(())
+        Ok(action())
     }
 
     pub async fn run<T: Send + 'static>(

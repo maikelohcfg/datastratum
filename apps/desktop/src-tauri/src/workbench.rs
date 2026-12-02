@@ -219,7 +219,28 @@ impl Workbench {
     /// Cancellable workers use this fence and recheck native identity on their own session.
     pub(crate) async fn has_saved_postgres_binding(&self, target: &WorkbenchTarget) -> bool {
         let state = self.state.lock().await;
-        matches!(&*state, State::Connected(connection)
+        Self::saved_binding(&state, target)
+    }
+
+    pub(crate) async fn saved_postgres_target(&self) -> Option<WorkbenchTarget> {
+        let state = self.state.lock().await;
+        match &*state {
+            State::Connected(c) if Self::saved_binding(&state, &c.target) => Some(c.target.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn with_saved_postgres_binding<T>(
+        &self,
+        target: &WorkbenchTarget,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let state = self.state.lock().await;
+        Self::saved_binding(&state, target).then(action)
+    }
+
+    fn saved_binding(state: &State, target: &WorkbenchTarget) -> bool {
+        matches!(state, State::Connected(connection)
             if connection.target == *target
                 && matches!(connection.editors.source, EditorSource::Saved(_, _))
                 && connection.metadata.transaction_status() == TransactionStatus::Idle)

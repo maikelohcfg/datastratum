@@ -1,0 +1,370 @@
+use super::*;
+
+fn peer(n: u8, independent: Option<u8>) -> Peer {
+    Peer {
+        session: format!("{n:032x}"),
+        label: "Same test label".into(),
+        bridge_key: format!("{n:064x}"),
+        client_key: independent.map(|k| format!("{k:064x}")),
+    }
+}
+fn pair(r: &mut Registry, c: &Clock, now: Now, p: &Peer) -> (String, String) {
+    let Pairing::Code(code) = r.opened(c, now, p).unwrap() else {
+        panic!("fresh request required")
+    };
+    let id = r
+        .pairs
+        .values()
+        .find(|s| s.session == p.session)
+        .unwrap()
+        .view
+        .id
+        .clone();
+    (id, code)
+}
+#[test]
+fn one_time_codes_are_session_bound_and_expire() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    let (id, correct) = pair(&mut r, &c, now, &peer(1, None));
+    assert!(r.admitted(&peer(1, None).session).is_err());
+    for _ in 0..3 {
+        assert!(r.confirm(&id, "invalid").is_err());
+    }
+    assert!(r.confirm(&id, &correct).is_err());
+    let (id, correct) = pair(&mut r, &c, now, &peer(2, None));
+    r.prune(
+        &c,
+        Now {
+            wall: now.wall,
+            ticks: now.ticks + 90_000,
+        },
+    )
+    .unwrap();
+    assert!(r.confirm(&id, &correct).is_err());
+    let session = peer(3, Some(10));
+    let (id, correct) = pair(&mut r, &c, now, &session);
+    r.confirm(&id, &correct).unwrap();
+    assert!(r.confirm(&id, &correct).is_err());
+    assert!(r.admitted(&session.session).is_err());
+    r.close(&session.session).unwrap();
+    assert!(r.paired(&id).is_err());
+    assert!(
+        r.store
+            .activity()
+            .unwrap()
+            .iter()
+            .all(|s| !s.contains(&correct) && !s.contains("Same test label"))
+    );
+}
+fn grant(clock: &Clock, now: Now) -> Grant {
+    let deadline = clock.deadline(now, Duration::from_secs(900));
+    Grant {
+        id: new_id(),
+        owner: new_id(),
+        revision: 3,
+        environment: "development".into(),
+        authority: "test profile".into(),
+        native: Identity {
+            database_oid: 80,
+            database: "other".into(),
+            login_oid: 23,
+            login: "test".into(),
+            role_oid: 23,
+            role: "test".into(),
+            server_start: "2026".into(),
+        },
+        shape: [7; 32],
+        view: McpGrant {
+            connection_name: "test profile".into(),
+            connection_revision: "3".into(),
+            database: "other".into(),
+            schema: "a.b".into(),
+            table: "quote\"db".into(),
+            role: "ds_ai_meta".into(),
+            columns: vec!["id".into()],
+            expires_at: deadline.expires().unwrap(),
+            reconnect: true,
+        },
+        deadline,
+    }
+}
+#[test]
+fn matches_exact_components_in_quoted_and_plain_grant_names() {
+    let c = Clock::new();
+    let mut view = grant(&c, c.now().unwrap()).view;
+    view.schema = "public".into();
+    view.table = "order".into();
+    for allowed in [
+        "public.order",
+        r#"public."order""#,
+        r#""public".order"#,
+        r#""public"."order""#,
+    ] {
+        assert!(matches_object(&view, allowed))
+    }
+    for denied in [
+        r#""public.order""#,
+        r#"Public.order"#,
+        "public.orders",
+        "public.order.extra",
+        r#""Public".order"#,
+    ] {
+        assert!(!matches_object(&view, denied))
+    }
+    view.schema = "a.b".into();
+    view.table = "c\"d".into();
+    assert!(matches_object(&view, r#""a.b"."c""d""#));
+    for denied in [r#"a.b."c""d""#, r#""a"."b.c""d""#, r#""a.b"."c"d""#] {
+        assert!(!matches_object(&view, denied))
+    }
+    view.table = "line\nbreak".into();
+    assert!(matches_object(&view, "\"a.b\".\"line\nbreak\""));
+    assert!(!matches_object(&view, r#""a.b"."line\nbreak""#));
+}
+
+#[test]
+fn public_registration_resumes_only_verified_key_with_original_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let p = peer(1, Some(42));
+    let (id, code) = pair(&mut r, &c, now, &p);
+    r.confirm(&id, &code).unwrap();
+    let g = grant(&c, now);
+    assert!(matches_object(&g.view, "\"a.b\".\"quote\"\"db\""));
+    r.store.issue(&id, p.client_key.as_deref(), &g).unwrap();
+    assert!(
+        Registry::open(dir.path()).is_err(),
+        "a second desktop must not own the same authority"
+    );
+    drop(r);
+    let mut r = Registry::open(dir.path()).unwrap();
+    let matched = peer(2, Some(42));
+    assert!(matches!(
+        r.opened(&c, now, &matched).unwrap(),
+        Pairing::Resumed
+    ));
+    assert_eq!(
+        r.admitted(&matched.session).unwrap().2.view.expires_at,
+        g.view.expires_at
+    );
+    for other in [peer(3, None), peer(4, Some(43))] {
+        assert!(matches!(
+            r.opened(&c, now, &other).unwrap(),
+            Pairing::Code(_)
+        ));
+        assert!(r.admitted(&other.session).is_err());
+    }
+    r.held.insert(
+        matched.session.clone(),
+        Held {
+            audit: Audit::describe(&id, &g),
+            ready: true,
+            names: vec!["id".into()],
+            started: Instant::now(),
+        },
+    );
+    r.finish(&id, "revoked", "Client access revoked").unwrap();
+    assert!(r.admitted(&matched.session).is_err());
+    assert!(r.held.is_empty());
+    drop(r);
+    let mut r = Registry::open(dir.path()).unwrap();
+    assert!(r.store.load().unwrap().is_empty());
+    assert!(matches!(
+        r.opened(&c, now, &peer(5, Some(42))).unwrap(),
+        Pairing::Code(_)
+    ));
+}
+#[test]
+fn expiry_is_bounded_by_both_clocks_and_survives_wall_clock_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = Now {
+        wall: 1_000_000,
+        ticks: 500_000,
+    };
+    let g = grant(&c, now);
+    for crossed in [
+        Now {
+            wall: now.wall - 1,
+            ticks: now.ticks + 1,
+        },
+        Now {
+            wall: now.wall + 1,
+            ticks: now.ticks + 900_000,
+        },
+        Now {
+            wall: now.wall + 900_000,
+            ticks: now.ticks + 1,
+        },
+    ] {
+        assert_eq!(c.remaining(&g.deadline, crossed), 0);
+    }
+    r.store
+        .issue(&new_id(), Some(&format!("{:064x}", 42)), &g)
+        .unwrap();
+    drop(r);
+    let mut r = Registry::open(dir.path()).unwrap();
+    r.prune(
+        &c,
+        Now {
+            wall: now.wall + 1,
+            ticks: now.ticks + 900_000,
+        },
+    )
+    .unwrap();
+    assert!(r.store.load().unwrap().is_empty());
+    assert_eq!(r.clients.values().next().unwrap().view.status, "expired");
+}
+
+#[test]
+fn activity_migrates_earlier_rows_and_keeps_target_correlation_after_revoke() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("external-mcp");
+    crate::private_state::private_dir(&private).unwrap();
+    let path = private.join("grants.sqlite");
+    crate::private_state::private_file(&path).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE events(seq INTEGER PRIMARY KEY,client TEXT NOT NULL,outcome TEXT NOT NULL,columns_count INTEGER NOT NULL);
+                      INSERT INTO events VALUES(1,'legacy','Pairing confirmed',0);").unwrap();
+    drop(db);
+    let c = Clock::new();
+    let g = grant(&c, c.now().unwrap());
+    let id = new_id();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.issue(&id, Some(&format!("{:064x}", 10)), &g).unwrap();
+    let call = Audit::describe(&id, &g);
+    store
+        .scoped(&call, "describe_object authorized for dispatch", 1)
+        .unwrap();
+    store.scoped(&call, "describe_object delivered", 1).unwrap();
+    store
+        .end(&id, "Client access revoked", Some(&Audit::grant(&id, &g)))
+        .unwrap();
+    assert!(
+        store
+            .activity()
+            .unwrap()
+            .iter()
+            .any(|s| s.contains("Earlier event"))
+    );
+    assert!(store.load().unwrap().is_empty());
+    drop(store);
+    let db = rusqlite::Connection::open(path).unwrap();
+    let matched:i64=db.query_row("SELECT count(*) FROM events WHERE client=? AND grant_id=? AND profile_id=? AND revision=?
+       AND operation_id=? AND tool='describe_object' AND utc GLOB '????-??-??T??:??:??.???Z'",
+       rusqlite::params![id,g.id,g.owner,g.revision,call.operation],|r|r.get(0)).unwrap();
+    assert_eq!(matched, 2);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM events WHERE utc IS NULL AND client='legacy'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[cfg(feature = "fixtures")]
+#[test]
+#[ignore = "Run scripts/mcp_held_privilege.py with disposable TLS PostgreSQL"]
+fn native_authority_changes_before_delivery() {
+    use crate::{editor_commands::test_invoke, profile_fixture::connect_saved_fixture};
+    use serde_json::json;
+    use tauri::{Manager, WebviewWindowBuilder, async_runtime::block_on, test::mock_builder};
+    let root = PathBuf::from(std::env::var_os("DS_MCP_HELD_ROOT").unwrap());
+    let directory = root.join("state");
+    let app = mock_builder()
+        .manage(Profiles::with_fixture_ca(
+            directory.clone(),
+            std::fs::read(std::env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
+        ))
+        .manage(Workbench::new(None))
+        .manage(McpClients::new(directory))
+        .manage(crate::LaunchMode {
+            smoke_test: false,
+            connected_smoke: false,
+        })
+        .invoke_handler(tauri::generate_handler![
+            mcp_clients_confirm,
+            mcp_clients_scope,
+            mcp_clients_grant
+        ])
+        .build(crate::desktop_context())
+        .unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let (_, session) = block_on(connect_saved_fixture(
+        &app.state::<Workbench>(),
+        &app.state::<Profiles>(),
+        None,
+    ));
+    for (num, schema, table, field, change) in [
+        (1, "public", "orders", "placed_at", "revoke"),
+        (2, "reports", "orders", "archived_key", "replace"),
+    ] {
+        let state = app.state::<McpClients>();
+        let (id, code) = state
+            .access(|r, now| Ok(pair(r, &state.clock, now, &peer(num, None))))
+            .unwrap();
+        test_invoke(
+            &window,
+            "mcp_clients_confirm",
+            json!({"requestId":id,"code":code}),
+        )
+        .unwrap();
+        let scope = test_invoke(
+            &window,
+            "mcp_clients_scope",
+            json!({"clientId":id,"sessionId":session,"schema":schema,"table":table}),
+        )
+        .unwrap();
+        test_invoke(&window,"mcp_clients_grant",json!({"clientId":id,"scopeId":scope["id"],"columns":[field],"minutes":15,"reconnect":false,"consent":true})).unwrap();
+        if change == "revoke" {
+            // Simulate a full or damaged receipt store after the final handoff.
+            let db =
+                rusqlite::Connection::open(root.join("state/external-mcp/grants.sqlite")).unwrap();
+            db.execute_batch("CREATE TRIGGER refuse_delivery_receipt BEFORE INSERT ON events WHEN NEW.outcome='describe_object delivered' BEGIN SELECT RAISE(FAIL,'fixture'); END;").unwrap();
+            let delivery = block_on(hold_metadata(
+                app.handle(),
+                &id,
+                &format!("{schema}.{table}"),
+                &[field],
+            ));
+            assert!(
+                block_on(delivery),
+                "a completed handoff must remain successful"
+            );
+            assert!(state.view().unwrap().message.contains("final MCP activity"));
+            db.execute_batch("DROP TRIGGER refuse_delivery_receipt")
+                .unwrap();
+        }
+        let held = block_on(hold_metadata(
+            app.handle(),
+            &id,
+            &format!("{schema}.{table}"),
+            &[field],
+        ));
+        let started = Instant::now();
+        std::fs::write(root.join(format!("{change}-requested")), []).unwrap();
+        while !root.join(format!("{change}-observed")).is_file() {
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "fixture did not change the catalog in time"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!block_on(held), "metadata escaped its original scope");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "delivery should be denied by native authority within the five-second budget"
+        );
+    }
+}

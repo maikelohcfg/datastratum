@@ -1,0 +1,489 @@
+//! Trusted desktop authority for a verified external bridge's PostgreSQL metadata grant.
+mod clock;
+mod commands;
+mod host;
+mod store;
+#[cfg(test)]
+mod tests;
+#[cfg(windows)]
+mod windows_acl;
+
+pub(crate) use commands::*;
+#[cfg(all(test, feature = "fixtures"))]
+pub(crate) use host::hold_metadata;
+pub(crate) use host::start_mcp_host;
+
+use crate::{ai_context::source::Source, profiles::Profiles, workbench::Workbench};
+use clock::{Clock, Deadline, Now};
+use datastratum_core::{
+    McpClient, McpClientsState, McpGrant, McpPending, McpScope, WorkbenchTarget,
+};
+use datastratum_mcp_bridge::{Denial, Pairing, Peer};
+use datastratum_postgres::{administration::Identity, ai_context::Table};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use store::{Audit, Store};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, String>;
+const STALE: &str = "The reviewed PostgreSQL source changed. Open a fresh grant review.";
+const UNPAIRED: &str = "This client has no connected, paired session awaiting a grant.";
+const CODE_EXPIRED: &str = "This pairing request expired or ended. Start another bridge session.";
+const MAX_CLIENTS: usize = 128;
+const TOOL_LIMIT: Duration = Duration::from_secs(5);
+
+struct Pair {
+    view: McpPending,
+    // This value exists only in native memory for this live socket.
+    code: String,
+    deadline: Deadline,
+    session: String,
+    key: Option<String>,
+}
+struct Client {
+    view: McpClient,
+    key: Option<String>,
+    grant: Option<Grant>,
+    binding: Option<String>,
+    review: Option<Arc<Review>>,
+    reviewing: Option<String>,
+}
+struct Review {
+    view: McpScope,
+    source: Source,
+    table: Table,
+    opened: Instant,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Grant {
+    id: String,
+    view: McpGrant,
+    owner: String,
+    revision: u32,
+    environment: String,
+    authority: String,
+    native: Identity,
+    shape: [u8; 32],
+    deadline: Deadline,
+}
+#[derive(Clone)]
+struct Held {
+    audit: Audit,
+    ready: bool,
+    names: Vec<String>,
+    started: Instant,
+}
+struct Registry {
+    pairs: HashMap<String, Pair>,
+    clients: HashMap<String, Client>,
+    sessions: HashMap<String, String>,
+    held: HashMap<String, Held>,
+    store: Store,
+    retiring: HashMap<String, (&'static str, &'static str, Option<Audit>)>,
+    receipt_warning: bool,
+}
+pub(crate) struct McpClients {
+    directory: PathBuf,
+    bridge: Option<PathBuf>,
+    inner: Mutex<Option<Registry>>,
+    clock: Clock,
+    readers: Semaphore,
+    // An endpoint bind failure disables the connection instructions.
+    failure: Mutex<Option<String>>,
+}
+
+fn denied() -> Denial {
+    Denial::new("permission_denied")
+}
+fn new_id() -> String {
+    Uuid::new_v4().to_string()
+}
+fn code() -> Result<String> {
+    loop {
+        let n = getrandom::u32().map_err(|_| "The native random source is unavailable.")?;
+        // Reject the short remainder of the interval for uniform six-digit codes.
+        if n < u32::MAX - u32::MAX % 1_000_000 {
+            return Ok(format!("{:06}", n % 1_000_000));
+        }
+    }
+}
+fn fingerprint(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes: Vec<u8> = key
+        .as_bytes()
+        .chunks_exact(2)
+        .filter_map(|pair| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|p| u8::from_str_radix(p, 16).ok())
+        })
+        .collect();
+    Sha256::digest(bytes)
+        .chunks_exact(2)
+        .map(|p| format!("{:02X}{:02X}", p[0], p[1]))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+fn matches_object(view: &McpGrant, object: &str) -> bool {
+    // Consume each bound name before its delimiter. A dot or doubled quote in
+    // a quoted name belongs to that identifier only.
+    fn strip_ident<'a>(input: &'a str, name: &str) -> Option<&'a str> {
+        if input.starts_with('"') {
+            let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+            return input.strip_prefix(&quoted);
+        }
+        let plain = !name.is_empty()
+            && name.bytes().enumerate().all(|(i, b)| {
+                b == b'_' || b.is_ascii_lowercase() || (i > 0 && (b.is_ascii_digit() || b == b'$'))
+            });
+        if plain {
+            input.strip_prefix(name)
+        } else {
+            None
+        }
+    }
+    strip_ident(object, &view.schema)
+        .and_then(|tail| tail.strip_prefix('.'))
+        .and_then(|tail| strip_ident(tail, &view.table))
+        == Some("")
+}
+
+impl Grant {
+    fn matches_target(&self, t: &WorkbenchTarget) -> bool {
+        t.connection_id == self.owner
+            && t.connection_revision == self.revision
+            && t.database == self.native.database
+            && t.environment == self.environment
+            && !t.environment_launched
+    }
+    fn source(&self, target: WorkbenchTarget) -> Result<Source> {
+        if !self.matches_target(&target) {
+            return Err(STALE.into());
+        }
+        Ok(Source {
+            target,
+            owner: Uuid::parse_str(&self.owner).map_err(|_| STALE)?,
+            native: self.native.clone(),
+            authority: self.authority.clone(),
+        })
+    }
+}
+impl Registry {
+    fn open(directory: &Path) -> Result<Self> {
+        let store = Store::open(directory)?;
+        let mut clients = HashMap::new();
+        for (id, key, grant) in store.load()? {
+            if clients.len() >= MAX_CLIENTS || !grant.view.reconnect {
+                return Err(store::PRIVATE.into());
+            }
+            clients.insert(
+                id.clone(),
+                Client {
+                    view: McpClient {
+                        id,
+                        label: "Registered client".into(),
+                        key_fingerprint: String::new(),
+                        client_key_fingerprint: Some(fingerprint(&key)),
+                        connected: false,
+                        status: "active".into(),
+                        grant: Some(grant.view.clone()),
+                    },
+                    key: Some(key),
+                    grant: Some(grant),
+                    binding: None,
+                    review: None,
+                    reviewing: None,
+                },
+            );
+        }
+        Ok(Self {
+            pairs: HashMap::new(),
+            clients,
+            sessions: HashMap::new(),
+            held: HashMap::new(),
+            store,
+            retiring: HashMap::new(),
+            receipt_warning: false,
+        })
+    }
+    fn finish(&mut self, id: &str, status: &'static str, event: &'static str) -> Result<()> {
+        let client = self.clients.get_mut(id).ok_or(UNPAIRED)?;
+        let scope = client.grant.take().map(|g| Audit::grant(id, &g));
+        client.review = None;
+        client.view.grant = None;
+        client.view.status = "retiring".into();
+        client.view.connected = false;
+        self.sessions.retain(|session, owner| {
+            if owner == id {
+                if let Some(h) = self.held.remove(session) {
+                    self.receipt_warning |= self
+                        .store
+                        .scoped(&h.audit, "describe_object withheld", 0)
+                        .is_err();
+                }
+                false
+            } else {
+                true
+            }
+        });
+        self.retiring.insert(id.into(), (status, event, scope));
+        self.settle_retirements()
+    }
+    fn settle_retirements(&mut self) -> Result<()> {
+        // Disable live deliveries before touching disk. If the deletion fails, all
+        // subsequent access retries it and no success is reported to the reviewer.
+        for (id, (status, event, scope)) in self.retiring.clone() {
+            self.store.end(&id, event, scope.as_ref())?;
+            self.retiring.remove(&id);
+            self.clients.get_mut(&id).ok_or(UNPAIRED)?.view.status = status.into();
+        }
+        Ok(())
+    }
+    fn prune(&mut self, clock: &Clock, now: Now) -> Result<()> {
+        self.settle_retirements()?;
+        let expired_pairs: Vec<_> = self
+            .pairs
+            .iter()
+            .filter(|(_, p)| clock.remaining(&p.deadline, now) == 0)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired_pairs {
+            self.pairs.remove(&id);
+            self.store.event(&id, "Pairing expired", 0)?;
+        }
+        let expired: Vec<_> = self
+            .clients
+            .iter()
+            .filter(|(_, c)| {
+                c.grant
+                    .as_ref()
+                    .is_some_and(|g| clock.remaining(&g.deadline, now) == 0)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            self.finish(&id, "expired", "Grant expired")?;
+        }
+        Ok(())
+    }
+    fn paired(&self, id: &str) -> Result<&Client> {
+        self.clients
+            .get(id)
+            .filter(|c| c.view.status == "paired" && c.view.connected)
+            .ok_or_else(|| UNPAIRED.into())
+    }
+    fn admitted(&self, session: &str) -> Result<(&str, &Client, &Grant)> {
+        let owner = self.sessions.get(session).ok_or(UNPAIRED)?;
+        let c = self.clients.get(owner).ok_or(UNPAIRED)?;
+        let grant = c
+            .grant
+            .as_ref()
+            .filter(|_| c.view.status == "active" && c.view.connected)
+            .ok_or(UNPAIRED)?;
+        Ok((owner, c, grant))
+    }
+    fn opened(&mut self, clock: &Clock, now: Now, peer: &Peer) -> Result<Pairing> {
+        if self.sessions.contains_key(&peer.session)
+            || self.pairs.values().any(|p| p.session == peer.session)
+        {
+            return Err(UNPAIRED.into());
+        }
+        if let Some(key) = peer.client_key.as_ref()
+            && let Some((id, c)) = self.clients.iter_mut().find(|(_, c)| {
+                c.key.as_ref() == Some(key) && c.grant.as_ref().is_some_and(|g| g.view.reconnect)
+            })
+        {
+            self.store.event(id, "Verified client reconnected", 0)?;
+            self.sessions.insert(peer.session.clone(), id.clone());
+            c.view.connected = true;
+            c.view.label = peer.label.clone();
+            c.view.key_fingerprint = fingerprint(&peer.bridge_key);
+            return Ok(Pairing::Resumed);
+        }
+        if self.pairs.len() >= 32 {
+            return Err("Too many pending requests.".into());
+        }
+        let id = new_id();
+        let code = code()?;
+        self.pairs.insert(
+            id.clone(),
+            Pair {
+                view: McpPending {
+                    id,
+                    label: peer.label.clone(),
+                    key_fingerprint: fingerprint(&peer.bridge_key),
+                    client_key_fingerprint: peer.client_key.as_deref().map(fingerprint),
+                    remaining_seconds: 90,
+                    attempts_left: 3,
+                },
+                session: peer.session.clone(),
+                key: peer.client_key.clone(),
+                code: code.clone(),
+                deadline: clock.deadline(now, Duration::from_secs(90)),
+            },
+        );
+        Ok(Pairing::Code(code))
+    }
+    fn confirm(&mut self, id: &str, code: &str) -> Result<()> {
+        let pair = self.pairs.get_mut(id).ok_or(CODE_EXPIRED)?;
+        if pair.code != code {
+            pair.view.attempts_left -= 1;
+            if pair.view.attempts_left == 0 {
+                self.pairs.remove(id);
+                self.store.event(id, "Pairing attempts exhausted", 0)?;
+                return Err(CODE_EXPIRED.into());
+            }
+            return Err(format!(
+                "The code did not match. {} attempts remain.",
+                pair.view.attempts_left
+            ));
+        }
+        if self.clients.len() >= MAX_CLIENTS {
+            let old = self
+                .clients
+                .iter()
+                .find(|(_, c)| !c.view.connected && c.grant.is_none())
+                .map(|(k, _)| k.clone())
+                .ok_or("Revoke an unused client before pairing another.")?;
+            self.clients.remove(&old);
+        }
+        self.store.event(id, "Pairing confirmed", 0)?;
+        let pair = self.pairs.remove(id).ok_or(CODE_EXPIRED)?;
+        self.sessions.insert(pair.session, id.into());
+        self.clients.insert(
+            id.into(),
+            Client {
+                key: pair.key,
+                grant: None,
+                binding: None,
+                review: None,
+                reviewing: None,
+                view: McpClient {
+                    id: id.into(),
+                    label: pair.view.label,
+                    key_fingerprint: pair.view.key_fingerprint,
+                    client_key_fingerprint: pair.view.client_key_fingerprint,
+                    connected: true,
+                    status: "paired".into(),
+                    grant: None,
+                },
+            },
+        );
+        Ok(())
+    }
+    fn end_call(&mut self, session: &str, ticket: &str, event: &'static str, count: usize) {
+        if self
+            .held
+            .get(session)
+            .and_then(|h| h.audit.operation.as_deref())
+            == Some(ticket)
+            && let Some(held) = self.held.remove(session)
+        {
+            self.receipt_warning |= self.store.scoped(&held.audit, event, count).is_err();
+        }
+    }
+    fn close(&mut self, session: &str) -> Result<()> {
+        self.pairs.retain(|_, p| p.session != session);
+        if let Some(held) = self.held.remove(session) {
+            self.receipt_warning |= self
+                .store
+                .scoped(&held.audit, "describe_object cancelled", 0)
+                .is_err();
+        }
+        let Some(id) = self.sessions.remove(session) else {
+            return Ok(());
+        };
+        let Some(c) = self.clients.get_mut(&id) else {
+            return Ok(());
+        };
+        c.view.connected = self.sessions.values().any(|s| s == &id);
+        if !c.view.connected && !c.grant.as_ref().is_some_and(|g| g.view.reconnect) {
+            self.finish(&id, "disconnected", "Bridge disconnected")?;
+        }
+        Ok(())
+    }
+}
+impl McpClients {
+    pub(crate) fn new(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            bridge: None,
+            inner: Mutex::new(None),
+            clock: Clock::new(),
+            readers: Semaphore::new(4),
+            failure: Mutex::new(None),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn with_bridge(directory: PathBuf, path: PathBuf) -> Self {
+        Self {
+            bridge: Some(path),
+            ..Self::new(directory)
+        }
+    }
+    fn access<T>(&self, f: impl FnOnce(&mut Registry, Now) -> Result<T>) -> Result<T> {
+        let mut inner = self.inner.lock().map_err(|_| store::PRIVATE)?;
+        if inner.is_none() {
+            *inner = Some(Registry::open(&self.directory)?);
+        }
+        let r = inner.as_mut().ok_or(store::PRIVATE)?;
+        let now = self.clock.now()?;
+        r.prune(&self.clock, now)?;
+        f(r, now)
+    }
+    fn view(&self) -> Result<McpClientsState> {
+        let failure = self.failure.lock().map_err(|_| store::PRIVATE)?.clone();
+        let config = if failure.is_none() {
+            configuration(&self.directory, self.bridge.as_deref())
+        } else {
+            None
+        };
+        self.access(|r, now| {
+            let mut pending: Vec<_> = r
+                .pairs
+                .values()
+                .map(|p| {
+                    let mut view = p.view.clone();
+                    view.remaining_seconds =
+                        self.clock.remaining(&p.deadline, now).div_ceil(1000) as u32;
+                    view
+                })
+                .collect();
+            pending.sort_by(|a, b| a.id.cmp(&b.id));
+            let mut clients: Vec<_> = r.clients.values().map(|c| c.view.clone()).collect();
+            clients.sort_by(|a, b| a.id.cmp(&b.id));
+            Ok(McpClientsState {
+                message: failure.unwrap_or_else(|| {
+                    if r.receipt_warning {
+                        "A final MCP activity record could not be saved. Check the earlier dispatch record.".into()
+                    } else if config.is_some() {
+                        String::new()
+                    } else {
+                        "The installed MCP companion executable could not be found.".into()
+                    }
+                }),
+                configuration: config,
+                pending,
+                clients,
+                activity: r.store.activity()?,
+            })
+        })
+    }
+}
+fn configuration(dir: &Path, bridge: Option<&Path>) -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let name = format!("datastratum-mcp{}", std::env::consts::EXE_SUFFIX);
+    let companion = bridge
+        .map(PathBuf::from)
+        .unwrap_or(exe.parent()?.join(name));
+    if !companion.is_file() || !dir.is_absolute() {
+        return None;
+    }
+    serde_json::to_string_pretty(&serde_json::json!({"mcpServers":{"datastratum":{"command":companion.to_str()?,"args":["serve","--transport","stdio","--state-dir",dir.to_str()?]}}})).ok()
+}

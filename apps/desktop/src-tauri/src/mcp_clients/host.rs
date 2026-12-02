@@ -1,0 +1,389 @@
+use super::*;
+use datastratum_mcp_bridge::{Broker, Column, Describe, Endpoint, Pending};
+use tauri::{AppHandle, Manager, Runtime};
+use tokio::time::{timeout, timeout_at};
+
+struct Host<R: Runtime>(AppHandle<R>);
+pub(crate) fn start_mcp_host<R: Runtime>(
+    app: AppHandle<R>,
+) -> tauri::async_runtime::JoinHandle<()> {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<McpClients>();
+        if let Err(reason) = state.access(|_, _| Ok(())) {
+            if let Ok(mut f) = state.failure.lock() {
+                *f = Some(reason);
+            }
+            return;
+        }
+        let result = match Endpoint::for_state(&state.directory) {
+            Ok(endpoint) => {
+                datastratum_mcp_bridge::serve(endpoint, Arc::new(Host(app.clone()))).await
+            }
+            Err(e) => Err(e),
+        };
+        if result.is_err()
+            && let Ok(mut f) = state.failure.lock()
+        {
+            *f = Some("The desktop could not open its private MCP endpoint.".into());
+        }
+    })
+}
+
+#[derive(Clone)]
+struct Admission {
+    owner: String,
+    grant: Grant,
+    binding: Option<String>,
+}
+
+impl<R: Runtime> Host<R> {
+    async fn read(
+        &self,
+        session: &str,
+        a: &Admission,
+        names: &[String],
+    ) -> Result<(Source, Vec<Column>)> {
+        let w = self.0.state::<Workbench>();
+        let p = self.0.state::<Profiles>();
+        let state = self.0.state::<McpClients>();
+        let _permit = state
+            .readers
+            .try_acquire()
+            .map_err(|_| "Other metadata reads are in progress.")?;
+        let target = w
+            .saved_postgres_target()
+            .await
+            .ok_or(if a.binding.is_some() {
+                STALE
+            } else {
+                "Open the saved PostgreSQL connection."
+            })?;
+        if a.binding.is_none() && target.connection_id != a.grant.owner {
+            return Err("Open the saved PostgreSQL connection.".into());
+        }
+        if a.binding
+            .as_ref()
+            .is_some_and(|id| id != &target.session_id)
+        {
+            return Err(STALE.into());
+        }
+        let source = a.grant.source(target)?;
+        // A restored public registration may attach only to an already opened matching
+        // saved profile. The dedicated reader also verifies database, role and table identity.
+        source.check(&w, &p).await?;
+        state.access(|r, _| Self::check(r, session, a, &source))?;
+        let mut live = source.connect(&p).await?;
+        let g = &a.grant;
+        let table = source
+            .observe(
+                &mut live,
+                &g.view.schema,
+                &g.view.table,
+                Some(&g.view.columns),
+            )
+            .await?;
+        drop(live);
+        if table.fingerprint()? != g.shape {
+            return Err(STALE.into());
+        }
+        let columns = table
+            .scope(names)?
+            .columns
+            .into_iter()
+            .map(|c| Column {
+                name: c.name,
+                native_type: c.native_type,
+                nullable: c.nullable,
+            })
+            .collect::<Vec<_>>();
+        if serde_json::to_vec(&columns).map_err(|_| STALE)?.len() > 4096 {
+            return Err("The response exceeds the metadata byte limit.".into());
+        }
+        Ok((source, columns))
+    }
+    fn check(r: &mut Registry, session: &str, a: &Admission, source: &Source) -> Result<()> {
+        let (owner, client, grant) = r.admitted(session)?;
+        if owner != a.owner
+            || grant.id != a.grant.id
+            || client
+                .binding
+                .as_ref()
+                .is_some_and(|id| id != &source.target.session_id)
+        {
+            return Err(UNPAIRED.into());
+        }
+        r.clients.get_mut(&a.owner).ok_or(UNPAIRED)?.binding =
+            Some(source.target.session_id.clone());
+        Ok(())
+    }
+    fn admit(r: &Registry, session: &str) -> Result<Admission> {
+        let (id, client, g) = r.admitted(session)?;
+        Ok(Admission {
+            owner: id.into(),
+            grant: g.clone(),
+            binding: client.binding.clone(),
+        })
+    }
+    fn failure(&self, session: &str, admission: &Admission, ticket: &str, why: &str) -> Denial {
+        let timeout = why == "request_timeout";
+        let _ = self.0.state::<McpClients>().access(|r, _| {
+            r.end_call(
+                session,
+                ticket,
+                if timeout {
+                    "describe_object timed out"
+                } else {
+                    "describe_object withheld"
+                },
+                0,
+            );
+            if why == STALE
+                && r.admitted(session)
+                    .is_ok_and(|(id, _, g)| id == admission.owner && g.id == admission.grant.id)
+            {
+                r.finish(
+                    &admission.owner,
+                    "stale",
+                    "Source or column identity changed",
+                )?;
+            }
+            Ok(())
+        });
+        if timeout {
+            Denial::new("request_timeout")
+        } else {
+            denied()
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: Runtime> Broker for Host<R> {
+    fn opened(&self, peer: &Peer) -> std::result::Result<Pairing, Denial> {
+        let state = self.0.state::<McpClients>();
+        state
+            .access(|r, now| r.opened(&state.clock, now, peer))
+            .map_err(|_| denied())
+    }
+    fn check_session(&self, session: &str) -> std::result::Result<(), Denial> {
+        self.0
+            .state::<McpClients>()
+            .access(|r, _| {
+                if r.pairs.values().any(|p| p.session == session)
+                    || r.sessions
+                        .get(session)
+                        .and_then(|id| r.clients.get(id))
+                        .is_some_and(|c| {
+                            c.view.connected
+                                && matches!(c.view.status.as_str(), "paired" | "active")
+                        })
+                {
+                    Ok(())
+                } else {
+                    Err(UNPAIRED.into())
+                }
+            })
+            .map_err(|_| Denial::new("session_ended"))
+    }
+    fn closed(&self, session: &str) {
+        let _ = self.0.state::<McpClients>().access(|r, _| r.close(session));
+    }
+    fn denied(&self, session: &str) {
+        let _ = self.0.state::<McpClients>().access(|r, _| {
+            let id = r.sessions.get(session).map(String::as_str).or_else(|| {
+                r.pairs
+                    .iter()
+                    .find(|(_, p)| p.session == session)
+                    .map(|(id, _)| id.as_str())
+            });
+            if let Some(id) = id {
+                r.store.event(id, "Tool request denied", 0)?
+            }
+            Ok(())
+        });
+    }
+    async fn describe(
+        &self,
+        session: &str,
+        request: Describe,
+    ) -> std::result::Result<Pending, Denial> {
+        let started = Instant::now();
+        let state = self.0.state::<McpClients>();
+        let (admission, ticket) = state
+            .access(|r, _| {
+                let a = match Self::admit(r, session) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        let id = r.sessions.get(session).map(String::as_str).or_else(|| {
+                            r.pairs
+                                .iter()
+                                .find(|(_, p)| p.session == session)
+                                .map(|(id, _)| id.as_str())
+                        });
+                        if let Some(id) = id {
+                            r.store.event(id, "Ungranted metadata request denied", 0)?;
+                        }
+                        return Err(e);
+                    }
+                };
+                let audit = Audit::describe(&a.owner, &a.grant);
+                if r.held.contains_key(session)
+                    || !matches_object(&a.grant.view, &request.object)
+                    || !(1..=3).contains(&request.columns.len())
+                    || request.columns.iter().enumerate().any(|(i, n)| {
+                        !a.grant.view.columns.contains(n) || request.columns[..i].contains(n)
+                    })
+                {
+                    r.store.scoped(&audit, "describe_object denied", 0)?;
+                    return Err(UNPAIRED.into());
+                }
+                r.store.scoped(&audit, "describe_object admitted", 0)?;
+                let ticket = audit.operation.clone().ok_or(UNPAIRED)?;
+                r.held.insert(
+                    session.into(),
+                    Held {
+                        audit,
+                        ready: false,
+                        names: request.columns.clone(),
+                        started,
+                    },
+                );
+                Ok((a, ticket))
+            })
+            .map_err(|_| denied())?;
+        let (source, columns) =
+            timeout(TOOL_LIMIT, self.read(session, &admission, &request.columns))
+                .await
+                .map_err(|_| self.failure(session, &admission, &ticket, "request_timeout"))?
+                .map_err(|why| self.failure(session, &admission, &ticket, &why))?;
+        state
+            .access(|r, _| {
+                Self::check(r, session, &admission, &source)?;
+                let held = r
+                    .held
+                    .get_mut(session)
+                    .filter(|h| h.audit.operation.as_deref() == Some(&ticket))
+                    .ok_or(UNPAIRED)?;
+                held.ready = true;
+                Ok(())
+            })
+            .map_err(|why| self.failure(session, &admission, &ticket, &why))?;
+        Ok(Pending { ticket, columns })
+    }
+    async fn deliver(
+        &self,
+        session: &str,
+        pending: Pending,
+        send: &mut (dyn for<'col> FnMut(&'col [Column]) -> bool + Send),
+    ) -> std::result::Result<(), Denial> {
+        let state = self.0.state::<McpClients>();
+        let (admission, held) = state
+            .access(|r, _| {
+                let a = Self::admit(r, session)?;
+                let held = r
+                    .held
+                    .get_mut(session)
+                    .filter(|h| {
+                        h.ready
+                            && h.audit.operation.as_deref() == Some(&pending.ticket)
+                            && h.audit.grant == a.grant.id
+                    })
+                    .ok_or(UNPAIRED)?;
+                held.ready = false;
+                Ok((a, held.clone()))
+            })
+            .map_err(|_| denied())?;
+        let until = held.started + TOOL_LIMIT;
+        let outcome = timeout_at(until.into(), async {
+            // Read again after transport backpressure or a delayed delivery. Only a
+            // newly verified projection may reach the socket.
+            let (source, columns) = self.read(session, &admission, &held.names).await?;
+            let workbench = self.0.state::<Workbench>();
+            let profiles = self.0.state::<Profiles>();
+            source
+                .with_authority(&workbench, &profiles, || {
+                    state.access(|r, _| {
+                        Self::check(r, session, &admission, &source)?;
+                        // Revoke and close acquire the same native lock. The socket callback
+                        // attempts one bounded nonblocking write while this authority is held.
+                        r.store.scoped(
+                            &held.audit,
+                            "describe_object authorized for dispatch",
+                            columns.len(),
+                        )?;
+                        if Instant::now() >= until
+                            || state
+                                .clock
+                                .remaining(&admission.grant.deadline, state.clock.now()?)
+                                == 0
+                        {
+                            return Err(UNPAIRED.into());
+                        }
+                        if !send(&columns) {
+                            r.end_call(
+                                session,
+                                &pending.ticket,
+                                "describe_object delivery uncertain",
+                                0,
+                            );
+                            return Err("Delivery failed.".into());
+                        }
+                        // Handoff has happened. A receipt write failure cannot undo it.
+                        r.end_call(
+                            session,
+                            &pending.ticket,
+                            "describe_object delivered",
+                            columns.len(),
+                        );
+                        Ok(())
+                    })
+                })
+                .await
+        })
+        .await
+        .map_err(|_| self.failure(session, &admission, &pending.ticket, "request_timeout"))?;
+        outcome.map_err(|why| self.failure(session, &admission, &pending.ticket, &why))
+    }
+}
+
+#[cfg(all(test, feature = "fixtures"))]
+pub(crate) async fn hold_metadata<R: Runtime>(
+    app: &AppHandle<R>,
+    client_id: &str,
+    object: &str,
+    columns: &[&str],
+) -> impl std::future::Future<Output = bool> + use<R> {
+    let host = Host(app.clone());
+    let session = app
+        .state::<McpClients>()
+        .access(|r, _| {
+            r.sessions
+                .iter()
+                .find(|(_, id)| id.as_str() == client_id)
+                .map(|(s, _)| s.clone())
+                .ok_or_else(|| UNPAIRED.into())
+        })
+        .unwrap();
+    let held = host
+        .describe(
+            &session,
+            Describe {
+                object: object.into(),
+                columns: columns.iter().map(|n| n.to_string()).collect(),
+            },
+        )
+        .await
+        .ok()
+        .expect("admitted native metadata read");
+    async move {
+        let mut sent = false;
+        let outcome = host
+            .deliver(&session, held, &mut |_| {
+                sent = true;
+                true
+            })
+            .await;
+        assert_eq!(sent, outcome.is_ok());
+        sent
+    }
+}

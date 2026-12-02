@@ -5,11 +5,11 @@ use uuid::Uuid;
 
 use super::{Result, STALE, uuid};
 
-pub(super) struct Source {
+pub(crate) struct Source {
     pub target: WorkbenchTarget,
     pub owner: Uuid,
     pub native: Identity,
-    authority: String,
+    pub(crate) authority: String,
 }
 
 impl Source {
@@ -37,6 +37,26 @@ impl Source {
             return Err(STALE.into());
         }
         self.check_profile(p)
+    }
+
+    /// Hold both saved authorities until one synchronous publication finishes.
+    pub(crate) async fn with_authority<T>(
+        &self,
+        w: &Workbench,
+        p: &Profiles,
+        action: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let application = w
+            .with_saved_postgres_binding(&self.target, || {
+                p.with_migration_profile(
+                    (self.owner, self.target.connection_revision),
+                    &self.authority,
+                    action,
+                )
+            })
+            .await
+            .ok_or(STALE)?;
+        application?
     }
 
     pub fn check_profile(&self, p: &Profiles) -> Result<()> {
