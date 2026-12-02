@@ -4,6 +4,9 @@ use serde::Serialize;
 use std::time::Duration;
 use tokio_postgres::Client;
 
+mod estimate;
+pub use estimate::{Estimate, estimate};
+
 pub const ROLE: &str = "ds_mcp_reader";
 const UNAVAILABLE: &str =
     "The table or its column privileges are unavailable to the restricted PostgreSQL row reader.";
@@ -97,6 +100,27 @@ async fn catalog(
 }
 
 impl Options {
+    fn project(&self, names: &[String]) -> Result<Vec<&Column>, String> {
+        if !(1..=3).contains(&names.len())
+            || names[0] != self.key
+            || names
+                .iter()
+                .enumerate()
+                .any(|(i, name)| names[..i].contains(name))
+        {
+            return Err("Choose the bigint primary key first, followed by up to two distinct permitted columns.".into());
+        }
+        names
+            .iter()
+            .map(|name| {
+                self.columns
+                    .iter()
+                    .find(|c| &c.name == name)
+                    .ok_or_else(|| UNAVAILABLE.to_owned())
+            })
+            .collect()
+    }
+
     fn qualified(&self) -> String {
         format!("{}.{}", quote(&self.schema), quote(&self.table))
     }
@@ -242,27 +266,7 @@ pub async fn page(
         return Err("Choose one, three or five rows and up to three columns.".into());
     }
     observe(s, expected, schema, table, async |c, scope| {
-        if columns[0] != scope.key
-            || columns
-                .iter()
-                .enumerate()
-                .any(|(i, name)| columns[..i].contains(name))
-        {
-            return Err(
-                "Choose the bigint primary key first, followed by distinct permitted columns."
-                    .into(),
-            );
-        }
-        let selected = columns
-            .iter()
-            .map(|name| {
-                scope
-                    .columns
-                    .iter()
-                    .find(|column| &column.name == name)
-                    .ok_or(UNAVAILABLE)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let selected = scope.project(columns)?;
         let header = Header {
             schema,
             table,

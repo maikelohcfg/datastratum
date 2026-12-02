@@ -17,6 +17,16 @@ use tauri::{Manager, WebviewWindowBuilder, async_runtime::block_on, test::mock_b
 #[test]
 #[ignore = "Run scripts/mcp_row_read_codex.py with the disposable TLS fixture and stock Codex"]
 fn stock_client_reads_reviewed_page_once() {
+    exercise(false)
+}
+
+#[test]
+#[ignore = "Run scripts/mcp_row_read_codex.py --query-plan with the disposable TLS fixture and stock Codex"]
+fn stock_client_receives_estimate_and_opens_unsent_editor() {
+    exercise(true)
+}
+
+fn exercise(query: bool) {
     let root = PathBuf::from(env::var_os("DS_MCP_ACCEPTANCE_ROOT").unwrap());
     let directory = root.join("state");
     fs::create_dir(&directory).unwrap();
@@ -44,7 +54,13 @@ fn stock_client_reads_reviewed_page_once() {
             mcp_row_scope,
             mcp_row_review,
             mcp_row_grant,
-            mcp_row_revoke
+            mcp_row_revoke,
+            mcp_query_scope,
+            mcp_query_review,
+            mcp_query_grant,
+            mcp_query_revoke,
+            mcp_query_take,
+            mcp_query_opened
         ])
         .build(crate::desktop_context())
         .unwrap();
@@ -88,12 +104,24 @@ fn stock_client_reads_reviewed_page_once() {
         serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap()["grants"]
             .clone()
     };
-    denied(tool("list_row_read_grants", json!({})));
+    let discovery = if query {
+        "list_query_grants"
+    } else {
+        "list_row_read_grants"
+    };
+    denied(tool(discovery, json!({})));
     desktop(
         "mcp_clients_confirm",
         json!({"requestId":client,"code":code["code"]}),
     );
-    assert_eq!(grants(tool("list_row_read_grants", json!({}))), json!([]));
+    assert_eq!(grants(tool(discovery, json!({}))), json!([]));
+    if query {
+        crate::mcp_query_integration::exercise(&window, &session, client, &root, tool);
+        drop(input);
+        assert!(child.wait().unwrap().success());
+        fs::write(root.join("passed"), []).unwrap();
+        return;
+    }
     let scope = || {
         desktop(
             "mcp_row_scope",

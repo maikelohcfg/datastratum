@@ -44,6 +44,9 @@ pub struct McpClient {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub row_read: Option<McpRowGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub query: Option<McpQueryGrant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -131,4 +134,37 @@ pub struct McpRowGrant {
     pub expires_at: String,
     pub status: String,
     pub review: McpRowReview,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpQueryReview {
+    pub id: String,
+    pub scope: McpRowScope,
+    pub columns: Vec<String>,
+    pub after_key: String,
+    pub sql: String,
+    pub result_json: String,
+    pub node_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpQueryGrant {
+    pub id: String,
+    pub expires_at: String,
+    pub status: String,
+    pub allow_editor: bool,
+    pub review: McpQueryReview,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpQueryOpen {
+    pub editor: crate::EditorSnapshot,
+    pub sql: String,
+    pub sql_fingerprint: String,
+    pub session_id: String,
+    pub connection_id: String,
+    pub connection_revision: u32,
 }

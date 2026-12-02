@@ -36,7 +36,13 @@ export type McpRowReview = { id: string, scope: McpRowScope, columns: Array<stri
 
 export type McpRowGrant = { id: string, expiresAt: string, status: string, review: McpRowReview, };
 
-export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null, comparison?: McpComparisonGrant, rowRead?: McpRowGrant, };
+export type McpQueryReview = { id: string, scope: McpRowScope, columns: Array<string>, afterKey: string, sql: string, resultJson: string, nodeCount: number, };
+
+export type McpQueryGrant = { id: string, expiresAt: string, status: string, allowEditor: boolean, review: McpQueryReview, };
+
+export type McpQueryOpen = { editor: EditorSnapshot, sql: string, sqlFingerprint: string, sessionId: string, connectionId: string, connectionRevision: number, };
+
+export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null, comparison?: McpComparisonGrant, rowRead?: McpRowGrant, query?: McpQueryGrant, };
 
 export type McpScope = { id: string, connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<AiColumn>, };
 

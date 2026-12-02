@@ -35,6 +35,8 @@ mod mcp_comparison_integration;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 mod mcp_integration;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+mod mcp_query_integration;
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 mod mcp_reconnect_integration;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 mod mcp_row_integration;
@@ -345,6 +347,12 @@ fn main() {
             mcp_clients::mcp_row_review,
             mcp_clients::mcp_row_grant,
             mcp_clients::mcp_row_revoke,
+            mcp_clients::mcp_query_scope,
+            mcp_clients::mcp_query_review,
+            mcp_clients::mcp_query_grant,
+            mcp_clients::mcp_query_revoke,
+            mcp_clients::mcp_query_take,
+            mcp_clients::mcp_query_opened,
             index_proposals::index_proposal_list,
             index_proposals::index_proposal_status,
             index_proposals::index_proposal_approve,

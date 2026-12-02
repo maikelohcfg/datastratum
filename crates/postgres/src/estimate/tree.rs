@@ -24,6 +24,11 @@ impl<'a> FromSql<'a> for Json<'a> {
     }
 }
 
+pub(crate) fn decode_structure(row: &Row) -> Result<EditorPlanNode, EstimateError> {
+    let Json(raw) = row.try_get(0).map_err(|_| EstimateError::Structure)?;
+    structure(raw)
+}
+
 pub(crate) fn decode(row: &Row) -> Result<EstimatedPlan, EstimateError> {
     let Json(raw) = row.try_get(0).map_err(|_| EstimateError::Structure)?;
     let root = structure(raw)?;

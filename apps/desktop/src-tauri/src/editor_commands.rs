@@ -373,10 +373,14 @@ pub fn editor_attached(
     workbench: State<'_, Workbench>,
     session_id: String,
     editor_id: String,
+    only_adopted: Option<bool>,
 ) -> Result<bool, String> {
-    Ok(workbench
-        .attached_editor(id(&session_id)?, id(&editor_id)?)
-        .is_ok())
+    let state = workbench.editor_adopted(id(&session_id)?, id(&editor_id)?);
+    Ok(if only_adopted.unwrap_or(false) {
+        state == Some(true)
+    } else {
+        state.is_some()
+    })
 }
 
 pub(crate) fn byte_offset(text: &str, target: u32) -> Option<usize> {

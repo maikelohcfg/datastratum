@@ -129,6 +129,7 @@ pub(super) struct OpeningTab {
 }
 
 pub(super) enum DraftSource<'a> {
+    External,
     Builder(&'a TableTab, Arc<BuilderCatalog>),
     Library(&'a LibraryStamp),
 }
@@ -280,9 +281,25 @@ impl Workbench {
     }
 
     pub async fn open_editor(&self, catalog: Uuid) -> Result<EditorSnapshot, String> {
+        self.open_blank_editor(catalog, None).await
+    }
+
+    pub(crate) async fn open_external_draft(
+        &self,
+        catalog: Uuid,
+    ) -> Result<EditorSnapshot, String> {
+        self.open_blank_editor(catalog, Some(DraftSource::External))
+            .await
+    }
+
+    async fn open_blank_editor(
+        &self,
+        catalog: Uuid,
+        source: Option<DraftSource<'_>>,
+    ) -> Result<EditorSnapshot, String> {
         let opening = self.reserve_tab(catalog).await?;
         let live = opening.source.open().await?;
-        self.register_editor(catalog, opening, live, None).await
+        self.register_editor(catalog, opening, live, source).await
     }
 
     pub(super) async fn register_editor(
@@ -378,7 +395,7 @@ impl Workbench {
         Ok(entry.service.clone())
     }
 
-    pub(super) fn editor_adopted(&self, catalog: Uuid, id: Uuid) -> Option<bool> {
+    pub(crate) fn editor_adopted(&self, catalog: Uuid, id: Uuid) -> Option<bool> {
         self.handles
             .get(catalog, id)
             .map(|entry| entry.adopted.load(Ordering::Acquire))
@@ -390,7 +407,7 @@ impl Workbench {
         self.mark_editor_adopted(catalog, id)
     }
 
-    pub(super) fn mark_editor_adopted(&self, catalog: Uuid, id: Uuid) -> Result<(), String> {
+    pub(crate) fn mark_editor_adopted(&self, catalog: Uuid, id: Uuid) -> Result<(), String> {
         let entry = self
             .handles
             .get(catalog, id)

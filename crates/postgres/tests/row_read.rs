@@ -73,6 +73,28 @@ async fn read_reviewed_window() {
         ])
     );
     assert!(original == observe(&mut reader).await.unwrap());
+    let plan = estimate(
+        &mut reader,
+        &login,
+        "public",
+        "orders",
+        &columns,
+        9007199254740992,
+    )
+    .await
+    .unwrap();
+    assert!(plan.options == original.options);
+    assert_eq!(
+        plan.sql,
+        "SELECT \"id\", \"status\"\nFROM ONLY \"public\".\"orders\"\nWHERE \"id\" OPERATOR(pg_catalog.>) $1::pg_catalog.int8\nORDER BY \"id\" ASC\nLIMIT 5;"
+    );
+    let tree: Value = serde_json::from_str(&plan.result_json).unwrap();
+    assert_eq!(tree["nodes"][0]["type"], "Limit");
+    assert!(plan.node_count >= 2);
+    for hidden in ["orders", "id", "status", "9007199254740992"] {
+        assert!(!plan.result_json.contains(&format!("\"{hidden}\"")));
+    }
+
     let with_bool = page(
         &mut reader,
         &login,

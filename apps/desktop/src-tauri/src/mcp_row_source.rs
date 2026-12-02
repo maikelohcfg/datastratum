@@ -27,6 +27,8 @@ pub(crate) struct BoundPage {
     binding: row_read::Page,
 }
 
+pub(crate) type BoundEstimate = row_read::Estimate;
+
 impl RowSource {
     pub(crate) async fn capture(
         workbench: &Workbench,
@@ -140,6 +142,45 @@ impl RowSource {
         })
         .await
         .map_err(|_| "Reading the PostgreSQL row window exceeded five seconds.")?
+    }
+
+    pub(crate) fn session_id(&self) -> &str {
+        &self.source.target.session_id
+    }
+
+    pub(crate) async fn estimate(
+        &self,
+        workbench: &Workbench,
+        profiles: &Profiles,
+        columns: &[String],
+        after_key: &str,
+    ) -> Result<BoundEstimate> {
+        if !(1..=20).contains(&after_key.len()) {
+            return Err("Enter a signed bigint boundary.".into());
+        }
+        let after = after_key
+            .parse::<i64>()
+            .map_err(|_| "Enter a signed bigint boundary.")?;
+        tokio::time::timeout(DEADLINE, async {
+            self.source.check(workbench, profiles).await?;
+            let mut live = self.source.connect(profiles).await?;
+            let estimate = row_read::estimate(
+                &mut live.session,
+                &self.source.native,
+                &self.schema,
+                &self.table,
+                columns,
+                after,
+            )
+            .await?;
+            if self.options != estimate.options {
+                return Err(CHANGED.into());
+            }
+            self.source.check(workbench, profiles).await?;
+            Ok(estimate)
+        })
+        .await
+        .map_err(|_| "Estimating the PostgreSQL query exceeded five seconds.")?
     }
 
     pub(crate) async fn with_authority<T>(
