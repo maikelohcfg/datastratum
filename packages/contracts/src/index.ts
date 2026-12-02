@@ -28,6 +28,26 @@ export type ErKeyState = "captured" | "external" | "hidden" | "definition_only";
 
 export type ErKey = { source: string, name: string, state: ErKeyState, targetSchema: string | null, target: string | null, };
 
+export type FixtureCustomer = { reference: string, displayName: string, email: string, };
+
+export type FixtureOrder = { reference: string, customerReference: string, orderDate: string, totalCents: number, };
+
+export type FixtureRows = { customers: Array<FixtureCustomer>, orders: Array<FixtureOrder>, moreCustomers: boolean, moreOrders: boolean, };
+
+export type FixtureKey = { id: string, label: string, };
+
+export type FixtureDestination = { id: string, name: string, folder: string, };
+
+export type FixturePreset = "small" | "standard";
+
+export type FixturePhase = "writing" | "published" | "unverified" | "verified" | "cancelled" | "occupied" | "failed";
+
+export type FixturePreview = { id: string, key: FixtureKey, destination: FixtureDestination, preset: FixturePreset, rows: FixtureRows, };
+
+export type FixtureReceipt = { id: string, phase: FixturePhase, keyLabel: string, destinationName: string, destinationFolder: string, customers: number, orders: number, message: string, };
+
+export type FixtureEntry = { source: WorkbenchTarget, sourceRole: string, deviceKeysAvailable: boolean, keys: Array<FixtureKey>, recovery: FixtureReceipt | null, previous: Array<FixtureReceipt>, };
+
 export type CustomerCompareEntry = { source: TransferEndpoint, targets: Array<TransferEndpoint>, };
 
 export type CustomerCompareEngine = "postgresql" | "mysql" | "desktop";

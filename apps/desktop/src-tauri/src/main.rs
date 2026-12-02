@@ -41,6 +41,9 @@ mod mysql_sql_ipc_tests;
 #[cfg(test)]
 mod mysql_table_ipc_tests;
 mod native_entry;
+mod private_fixture;
+#[cfg(all(test, feature = "fixtures"))]
+mod private_fixture_integration;
 mod private_state;
 mod profile_commands;
 #[cfg(test)]
@@ -254,6 +257,7 @@ fn main() {
             app.manage(export_commands::Exports::open(&directory));
             app.manage(import_commands::Imports::open(&directory));
             app.manage(workbench::snapshots::Snapshots::open(&directory));
+            app.manage(private_fixture::PrivateFixtures::new(directory.clone()));
             app.manage(backup_commands::Backups::open(&directory));
             app.manage(transfer_commands::comparison::Comparisons::default());
             app.manage(transfer_commands::Transfers::open(&directory));
@@ -305,6 +309,16 @@ fn main() {
             backup_commands::backup_status,
             backup_commands::backup_stop,
             backup_commands::backup_verify,
+            private_fixture::private_fixture_open,
+            private_fixture::private_fixture_key,
+            private_fixture::private_fixture_choose,
+            private_fixture::private_fixture_preview,
+            private_fixture::private_fixture_discard,
+            private_fixture::private_fixture_create,
+            private_fixture::private_fixture_status,
+            private_fixture::private_fixture_cancel,
+            private_fixture::private_fixture_verify,
+            private_fixture::private_fixture_release,
             transfer_commands::comparison::customer_compare_open,
             transfer_commands::comparison::customer_compare_start,
             transfer_commands::comparison::customer_compare_status,
