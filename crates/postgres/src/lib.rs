@@ -10,6 +10,7 @@ pub mod backup;
 pub mod comparison;
 pub mod designer;
 mod estimate;
+pub mod index_proposal;
 pub mod migration;
 mod page;
 mod parameter;

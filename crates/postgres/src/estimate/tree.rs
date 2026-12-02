@@ -24,7 +24,7 @@ impl<'a> FromSql<'a> for Json<'a> {
     }
 }
 
-pub(super) fn decode(row: &Row) -> Result<EstimatedPlan, EstimateError> {
+pub(crate) fn decode(row: &Row) -> Result<EstimatedPlan, EstimateError> {
     let Json(raw) = row.try_get(0).map_err(|_| EstimateError::Structure)?;
     let root = structure(raw)?;
     let native_json = std::str::from_utf8(raw)

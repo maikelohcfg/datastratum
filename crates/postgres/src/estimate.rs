@@ -1,4 +1,4 @@
-mod tree;
+pub(crate) mod tree;
 
 use crate::{Session, ToSql, TransactionStatus, Transport, cancel_backend};
 use datastratum_core::EditorPlanNode;
