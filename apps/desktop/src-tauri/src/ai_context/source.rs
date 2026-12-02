@@ -33,10 +33,7 @@ impl Source {
     }
 
     pub async fn check(&self, w: &Workbench, p: &Profiles) -> Result<()> {
-        let (target, native) = w
-            .saved_postgres_origin(uuid(&self.target.session_id)?)
-            .await?;
-        if target != self.target || native != self.native {
+        if !w.has_saved_postgres_binding(&self.target).await {
             return Err(STALE.into());
         }
         self.check_profile(p)

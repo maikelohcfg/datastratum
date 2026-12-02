@@ -215,6 +215,16 @@ impl Workbench {
         }
     }
 
+    /// Check the Explorer's session binding without issuing any SQL on its shared connection.
+    /// Cancellable workers use this fence and recheck native identity on their own session.
+    pub(crate) async fn has_saved_postgres_binding(&self, target: &WorkbenchTarget) -> bool {
+        let state = self.state.lock().await;
+        matches!(&*state, State::Connected(connection)
+            if connection.target == *target
+                && matches!(connection.editors.source, EditorSource::Saved(_, _))
+                && connection.metadata.transaction_status() == TransactionStatus::Idle)
+    }
+
     pub(crate) async fn saved_postgres_origin(
         &self,
         session: Uuid,

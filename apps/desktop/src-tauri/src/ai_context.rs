@@ -197,6 +197,7 @@ impl Turn {
                 self.context.source.owner,
                 self.context.source.target.connection_revision,
                 event,
+                &self.route,
             )
             .await
     }
@@ -208,6 +209,9 @@ impl Turn {
         s.view.message = message.into();
         s.view.disclosure = None;
         s.view.metadata.clear();
+        if phase != AiPhase::Completed {
+            s.view.columns.clear();
+        }
         s.envelope = None;
         s.request = None;
         s.reading = false;
@@ -491,8 +495,8 @@ pub(crate) async fn ai_context_stop(
     let mut view = exchange::stop(&t).await?;
     if view.phase == AiPhase::Completed {
         view.message = "The provider already replied and the turn is closed.".into();
-        view.columns.clear();
     }
+    view.columns.clear();
     Ok(view)
 }
 

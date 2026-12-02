@@ -52,15 +52,27 @@ def provider(upstream, db, root):
         worker.start()
         stop = threading.Event()
 
-        def change_grant():
-            for name, stmt in [("revoke", "REVOKE REFERENCES (placed_at) ON public.orders FROM ds_ai_meta"),
+        def observe_fixture():
+            # An isolated PostgreSQL server and one active saved profile let us identify
+            # the Explorer backend independently of the desktop's native state.
+            explorer = None
+            query = """SELECT pid, query_start FROM pg_stat_activity
+                       WHERE usename='ds_shell_reader' AND backend_type='client backend'
+                       ORDER BY backend_start, pid LIMIT 1"""
+            for name, stmt in [("explorer-before", query), ("explorer-after", query),
+                               ("revoke", "REVOKE REFERENCES (placed_at) ON public.orders FROM ds_ai_meta"),
                                ("restore", "GRANT REFERENCES (placed_at) ON public.orders TO ds_ai_meta")]:
                 while not (root / (name + "-requested")).exists():
                     if stop.wait(0.02):
                         return
-                sql(db, stmt)
+                result = sql(db, stmt)
+                if name == "explorer-before":
+                    assert result and "|" in result
+                    explorer = result
+                if name == "explorer-after":
+                    assert result == explorer, "The AI turn issued SQL on, or retired, the Explorer backend"
                 (root / (name + "-observed")).touch()
-        acl = threading.Thread(target=change_grant, daemon=True)
+        acl = threading.Thread(target=observe_fixture, daemon=True)
         if not upstream:
             acl.start()
         try:

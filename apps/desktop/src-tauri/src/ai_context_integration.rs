@@ -18,9 +18,14 @@ fn saved_profile_two_disclosures() {
             state.clone(),
             fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
         ))
+        .manage(crate::LaunchMode {
+            smoke_test: false,
+            connected_smoke: false,
+        })
         .manage(Workbench::new(None))
         .manage(AiContexts::new(state))
         .invoke_handler(tauri::generate_handler![
+            crate::schema_objects,
             ai_context_open,
             ai_context_review,
             ai_context_send,
@@ -146,6 +151,18 @@ fn saved_profile_two_disclosures() {
 
     // The deterministic transport fixture also exercises withheld metadata and lost acknowledgements.
     if env::var_os("DS_AI_SCRIPTED").is_some() {
+        let fixture_action = |action: &str| {
+            fs::write(root.join(format!("{action}-requested")), []).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while !root.join(format!("{action}-observed")).exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Fixture observation timed out"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        };
+        fixture_action("explorer-before");
         let slow = review("slow");
         std::thread::scope(|scope| {
             let request = scope.spawn(|| call("ai_context_send", dispatch(&slow)));
@@ -165,31 +182,33 @@ fn saved_profile_two_disclosures() {
             let stopped = call("ai_context_stop", turn_args(&slow));
             fs::write(root.join("stopped-slow"), []).unwrap();
             assert_eq!(stopped["phase"], "uncertain");
+            assert_eq!(stopped["columns"], json!([]));
             assert_eq!(request.join().unwrap()["phase"], "uncertain");
         });
+        fixture_action("explorer-after");
+        let page = call(
+            "schema_objects",
+            json!({"sessionId":session,"schema":"public","after":null,"limit":32}),
+        );
+        assert!(
+            page["objects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["name"] == "orders")
+        );
         let pending = review("check pending metadata");
         call("ai_context_send", dispatch(&pending));
         assert_eq!(
             call("ai_context_allow", turn_args(&pending))["phase"],
             "metadataReview"
         );
-        let change_grant = |action: &str| {
-            fs::write(root.join(format!("{action}-requested")), []).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while !root.join(format!("{action}-observed")).exists() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "Fixture grant change timed out"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-        };
-        change_grant("revoke");
+        fixture_action("revoke");
         let redacted = call("ai_context_status", turn_args(&pending));
         assert_eq!(redacted["phase"], "stale");
         assert_eq!(redacted["metadata"], json!([]));
         assert!(redacted["disclosure"].is_null());
-        change_grant("restore");
+        fixture_action("restore");
         for (action, expected) in [
             ("decline", "declined"),
             ("keep", "kept"),
