@@ -73,6 +73,7 @@ export async function verifyCustomerComparison(browser,origin,watch) {
     await prepare();await btn("Start comparison").click();await heading("Reading customer keys").waitFor();
     await panel.getByText("48,000 source rows read · 48,001 target rows read").waitFor();
     await btn("Cancel comparison").click();await heading("Comparison cancelled").waitFor();
+    await panel.getByText("The partial scan has no final classification. Start a new comparison to read two fresh snapshots.").waitFor();
     assert.equal(await panel.locator(".cc-totals").count(),0);
     await btn("Review new comparison…").click();await newRun("denied");
     await heading("Comparison incomplete").waitFor();assert.match(await panel.innerText(),/1143 · SQLSTATE 42000/);

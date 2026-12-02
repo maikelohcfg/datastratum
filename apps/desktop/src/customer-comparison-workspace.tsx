@@ -47,7 +47,7 @@ export default function CustomerComparisonWorkspace({target,table,active,availab
         <div className="cc-note"><strong>In progress</strong><p>Final totals appear after both key streams reach their end.</p></div>
         <div className="cc-actions"><button className="snap-button" disabled={flow.pending} onClick={flow.cancel}>Cancel comparison</button></div></section>:
       s?.phase==="cancelled" || s?.phase==="incomplete"?<section className="cc-board"><header className="cc-lead"><h2>{s.phase==="cancelled"?"Comparison cancelled":"Comparison incomplete"}</h2>
-        <p>{s.phase==="cancelled"?"Both readers closed. The partial scan has no final classification.":"The two readers could not complete a stable comparison. Start a new observation to read both snapshots again."}</p></header>
+        <p>{s.phase==="cancelled"?"The partial scan has no final classification. Start a new comparison to read two fresh snapshots.":"The two readers could not complete a stable comparison. Start a new observation to read both snapshots again."}</p></header>
         {s.error && <div className="cc-note warning" role="status"><strong>{engine[s.error.engine]} observation</strong><ErrorDetail error={s.error}/></div>}
         <div className="cc-actions">{restart}</div></section>:
       !flow.run && e?<section className="cc-board"><header className="cc-lead"><h2>Review comparison</h2><p>Both connections read the existing customer tables. The signed primary key identifies each row.</p></header>
