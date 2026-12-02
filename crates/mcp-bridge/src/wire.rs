@@ -1,0 +1,121 @@
+use super::{Column, Describe, Pairing, invalid};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{future::Future, io, time::Duration};
+use tokio::time::timeout;
+
+pub(crate) const MAX_FRAME: usize = 8192;
+pub(crate) trait Socket: Sync {
+    fn readable(&self) -> impl Future<Output = io::Result<()>> + Send;
+    fn writable(&self) -> impl Future<Output = io::Result<()>> + Send;
+    fn try_read(&self, b: &mut [u8]) -> io::Result<usize>;
+    fn try_write(&self, b: &[u8]) -> io::Result<usize>;
+}
+macro_rules! socket_io {
+    ($ty:ty) => {
+        impl Socket for $ty {
+            async fn readable(&self) -> io::Result<()> {
+                self.readable().await
+            }
+            async fn writable(&self) -> io::Result<()> {
+                self.writable().await
+            }
+            fn try_read(&self, b: &mut [u8]) -> io::Result<usize> {
+                self.try_read(b)
+            }
+            fn try_write(&self, b: &[u8]) -> io::Result<usize> {
+                self.try_write(b)
+            }
+        }
+    };
+}
+socket_io!(super::local::ServerSocket);
+#[cfg(windows)]
+socket_io!(super::local::ClientSocket);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Hello {
+    pub label: String,
+    pub key: String,
+    pub nonce: String,
+    pub client: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Offer {
+    pub session: String,
+    pub host_key: String,
+    pub challenge: String,
+    pub signature: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Proof {
+    pub bridge: String,
+    pub client: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Request {
+    Describe(Describe),
+    Denied,
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Reply {
+    Opened(Pairing),
+    Denied(String),
+    Columns(Vec<Column>),
+}
+
+pub(crate) fn encode(value: &impl Serialize) -> io::Result<Vec<u8>> {
+    let payload = serde_json::to_vec(value).map_err(|_| invalid())?;
+    if payload.len() > MAX_FRAME {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::with_capacity(4 + payload.len());
+    bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    bytes.extend(payload);
+    Ok(bytes)
+}
+pub(crate) async fn write(socket: &impl Socket, value: &impl Serialize) -> io::Result<()> {
+    let bytes = encode(value)?;
+    timeout(Duration::from_secs(5), async {
+        let mut remaining = &bytes[..];
+        while !remaining.is_empty() {
+            socket.writable().await?;
+            match socket.try_write(remaining) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => remaining = &remaining[n..],
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+async fn exact(socket: &impl Socket, mut b: &mut [u8]) -> io::Result<()> {
+    while !b.is_empty() {
+        socket.readable().await?;
+        match socket.try_read(b) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => b = &mut b[n..],
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+pub(crate) async fn next_byte(socket: &impl Socket) -> io::Result<()> {
+    exact(socket, &mut [0u8; 1]).await
+}
+pub(crate) async fn recv<T: DeserializeOwned>(socket: &impl Socket) -> io::Result<T> {
+    let mut header = [0; 4];
+    exact(socket, &mut header).await?;
+    let len = u32::from_be_bytes(header) as usize;
+    if len == 0 || len > MAX_FRAME {
+        return Err(invalid());
+    }
+    let mut bytes = vec![0; len];
+    timeout(Duration::from_secs(5), exact(socket, &mut bytes)).await??;
+    serde_json::from_slice(&bytes).map_err(|_| invalid())
+}

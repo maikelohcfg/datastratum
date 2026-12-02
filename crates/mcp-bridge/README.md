@@ -1,0 +1,15 @@
+# DataStratum MCP companion
+
+The desktop resolves the installed companion and supplies the absolute state-directory path in its copyable configuration. A standard client launches `datastratum-mcp serve --transport stdio --state-dir DIRECTORY`. Its STDIO streams carry newline-delimited MCP JSON-RPC. The companion requires a running desktop and has no database driver. It supports the negotiated MCP initialization lifecycle through protocol revision `2025-11-25`.
+
+`describe_object` takes `object` (the qualified name shown in the desktop grant) and `columns` (one through three distinct column names). The grant controls which names can be disclosed. A successful call returns a text content block containing JSON with `columns`, each with `name`, `native_type` and `nullable`. A refusal returns an MCP tool error with a bounded reason code.
+
+## Optional client-held Ed25519 key
+
+A cooperating client advertises `capabilities.experimental["io.datastratum/pairing"] = {"publicKey":"…"}` during initialization. The value is its raw 32-byte Ed25519 public key in lowercase hex. The response supplies `capabilities.experimental["io.datastratum/pairing"].challenge`. Sign the exact UTF-8 bytes of that string, including embedded line breaks. After `notifications/initialized`, send the JSON-RPC request `io.datastratum/prove` with `{"signature":"…"}` containing the 64-byte signature in lowercase hex. The challenge expires after 90 seconds and binds the session, the separately generated bridge key, the desktop key, a fresh nonce, the public client key and the label digest. Keep the client's private key in its own protected storage. A proof alone conveys no grant.
+
+Standard clients omit the extension. The companion authenticates its local OS-account peer and proves possession of a fresh bridge key on each launch. The desktop authorizes the connected session. A native helper receives its six-digit challenge on a private inherited pipe and presents it locally. The helper exits on close, parent exit or the 90-second deadline. The desktop enforces code consumption and grant decisions.
+
+## Response delivery and cancellation
+
+The desktop marks disclosure at the synchronous handoff of a complete frame to the authenticated external bridge session. Grant updates and this handoff share the native broker's lock. During catalog work and final revalidation the transport watches for a disconnected peer. An MCP cancellation closes that operation's private connection, retires the session and prevents a subsequent request from receiving an abandoned response. Once handed off, the external session owns the result. The desktop receives no acknowledgment of STDIO consumption or downstream use.

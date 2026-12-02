@@ -1,0 +1,308 @@
+use datastratum_mcp_bridge::*;
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::Notify,
+    time::timeout,
+};
+
+struct Fixture {
+    peers: Mutex<Vec<Peer>>,
+    close_count: AtomicUsize,
+    allow: AtomicBool,
+    held: AtomicBool,
+    pending: Notify,
+    release: Notify,
+}
+impl Default for Fixture {
+    fn default() -> Self {
+        Self {
+            peers: Mutex::default(),
+            close_count: AtomicUsize::new(0),
+            allow: AtomicBool::new(true),
+            held: AtomicBool::new(false),
+            pending: Notify::new(),
+            release: Notify::new(),
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Broker for Fixture {
+    fn opened(&self, peer: &Peer) -> Result<Pairing, Denial> {
+        self.peers.lock().unwrap().push(peer.clone());
+        Ok(Pairing::Resumed)
+    }
+    fn closed(&self, _: &str) {
+        self.close_count.fetch_add(1, Ordering::SeqCst);
+    }
+    async fn describe(&self, _: &str, request: Describe) -> Result<Pending, Denial> {
+        if request.object != "\"odd.schema\".records"
+            || request.columns != ["id"]
+            || !self.allow.load(Ordering::SeqCst)
+        {
+            return Err(Denial::new("permission_denied"));
+        }
+        Ok(Pending {
+            ticket: "fixture".into(),
+            columns: vec![Column {
+                name: "id".into(),
+                native_type: "bigint".into(),
+                nullable: false,
+            }],
+        })
+    }
+    async fn deliver(
+        &self,
+        _: &str,
+        p: Pending,
+        send: &mut (dyn for<'col> FnMut(&'col [Column]) -> bool + Send),
+    ) -> Result<(), Denial> {
+        if self.held.load(Ordering::SeqCst) {
+            self.pending.notify_one();
+            self.release.notified().await;
+        }
+        if !self.allow.load(Ordering::SeqCst) || !send(&p.columns) {
+            return Err(Denial::new("permission_denied"));
+        }
+        Ok(())
+    }
+}
+fn state_path() -> PathBuf {
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!("ds-stdio-{}-{id}", std::process::id()))
+}
+struct Stdio {
+    proc: Child,
+    input: Option<ChildStdin>,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+impl Stdio {
+    fn open(path: &std::path::Path) -> Self {
+        let mut proc = Command::new(env!("CARGO_BIN_EXE_datastratum-mcp"))
+            .args(["serve", "--transport", "stdio", "--state-dir"])
+            .arg(path)
+            .stdin(StdioPipe::piped())
+            .stdout(StdioPipe::piped())
+            .stderr(StdioPipe::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let input = proc.stdin.take();
+        let lines = BufReader::new(proc.stdout.take().unwrap()).lines();
+        Self { proc, input, lines }
+    }
+    async fn send(&mut self, value: Value) {
+        let mut bytes = serde_json::to_vec(&value).unwrap();
+        bytes.push(b'\n');
+        self.input
+            .as_mut()
+            .unwrap()
+            .write_all(&bytes)
+            .await
+            .unwrap();
+    }
+    async fn rpc(&mut self, method: &str, params: Value, id: u32) {
+        self.send(json!({"jsonrpc":"2.0","method":method,"params":params,"id":id}))
+            .await;
+    }
+    async fn read(&mut self) -> Value {
+        let line = timeout(Duration::from_secs(5), self.lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("protocol response");
+        serde_json::from_str(&line).unwrap()
+    }
+    async fn initialize(&mut self, caps: Value) -> Value {
+        self.rpc("initialize",json!({"protocolVersion":"2025-11-25","clientInfo":{"name":"Fixture","version":"1"},"capabilities":caps}),1).await;
+        self.read().await
+    }
+    async fn initialized(&mut self) {
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await;
+    }
+    async fn close(mut self) {
+        drop(self.input.take());
+        timeout(Duration::from_secs(5), self.proc.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut stderr = Vec::new();
+        self.proc
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut stderr)
+            .await
+            .unwrap();
+        assert!(stderr.is_empty());
+    }
+    async fn describe(&mut self, id: u32) {
+        self.rpc("tools/call",json!({"name":"describe_object","arguments":{"object":"\"odd.schema\".records","columns":["id"]}}),id).await;
+    }
+}
+use std::process::Stdio as StdioPipe;
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut client = Stdio::open(&path);
+    assert!(client.initialize(json!({})).await["result"].is_object());
+    client.initialized().await;
+    client.rpc("tools/list", json!({}), 2).await;
+    let tools = client.read().await;
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "describe_object");
+    client.describe(3).await;
+    let result = client.read().await;
+    assert_eq!(
+        serde_json::from_str::<Value>(result["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["columns"][0]["native_type"],
+        "bigint"
+    );
+    client
+        .rpc("tools/call", json!({"name":"rows","arguments":{}}), 4)
+        .await;
+    assert_eq!(client.read().await["result"]["isError"], true);
+    broker.held.store(true, Ordering::SeqCst);
+    client.describe(5).await;
+    timeout(Duration::from_secs(5), broker.pending.notified())
+        .await
+        .unwrap();
+    broker.allow.store(false, Ordering::SeqCst);
+    broker.release.notify_one();
+    let result = client.read().await;
+    assert_eq!(result["result"]["content"][0]["text"], "permission_denied");
+    client.close().await;
+    let mut next = Stdio::open(&path);
+    assert!(next.initialize(json!({})).await["result"].is_object());
+    next.initialized().await;
+    next.close().await;
+    let peers = broker.peers.lock().unwrap();
+    assert_eq!(peers.len(), 2);
+    assert_ne!(peers[0].bridge_key, peers[1].bridge_key);
+    assert_ne!(peers[0].session, peers[1].session);
+    assert_eq!(peers[0].label, peers[1].label);
+    server.abort();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cooperating_client_proves_independent_key_on_each_new_process() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    let key = Ed25519KeyPair::from_seed_unchecked(&[57; 32]).unwrap();
+    let public = hex(key.public_key().as_ref());
+    let caps = json!({"experimental":{"io.datastratum/pairing":{"publicKey":public}}});
+    wait_for_listener(&endpoint).await;
+    let mut old_proof = None;
+    for replay in [false, true, false] {
+        let mut client = Stdio::open(&path);
+        let init = client.initialize(caps.clone()).await;
+        let challenge =
+            init["result"]["capabilities"]["experimental"]["io.datastratum/pairing"]["challenge"]
+                .as_str()
+                .unwrap();
+        let proof = hex(key.sign(challenge.as_bytes()).as_ref());
+        client.initialized().await;
+        client
+            .rpc(
+                "io.datastratum/prove",
+                json!({"signature":if replay{old_proof.as_ref().unwrap()}else{&proof}}),
+                2,
+            )
+            .await;
+        let result = client.read().await;
+        if replay {
+            assert_eq!(result["error"]["message"], "unverified_peer");
+        } else {
+            assert!(result["result"].is_object(), "extension result missing");
+        };
+        old_proof = Some(proof);
+        client.close().await;
+    }
+    let peers = broker.peers.lock().unwrap();
+    assert_eq!(peers.len(), 2);
+    assert!(
+        peers
+            .iter()
+            .all(|p| p.client_key.as_deref() == Some(&public))
+    );
+    assert_ne!(peers[0].bridge_key, peers[1].bridge_key);
+    server.abort();
+}
+#[tokio::test]
+async fn absent_desktop_returns_a_protocol_error_and_stderr_is_empty() {
+    let mut c = Stdio::open(&state_path());
+    assert_eq!(
+        c.initialize(json!({})).await["error"]["message"],
+        "application_not_running"
+    );
+    c.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_held_tool_call_retires_the_ipc_session() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    broker.held.store(true, Ordering::SeqCst);
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut client = Stdio::open(&path);
+    assert!(client.initialize(json!({})).await["result"].is_object());
+    client.initialized().await;
+    client.describe(23).await;
+    timeout(Duration::from_secs(5), broker.pending.notified())
+        .await
+        .unwrap();
+    client
+        .send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":23}}))
+        .await;
+    timeout(Duration::from_secs(5), async {
+        while broker.close_count.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    client.close().await;
+    server.abort();
+}
+
+async fn wait_for_listener(endpoint: &Endpoint) {
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if Challenge::begin(endpoint, "readiness".into(), None)
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("local IPC listener must be available");
+}

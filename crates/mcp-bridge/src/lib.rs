@@ -1,0 +1,225 @@
+//! Account-authenticated, process-scoped IPC between the desktop and its STDIO companion.
+mod client;
+mod crypto;
+mod local;
+mod wire;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use std::{io, path::Path, sync::Arc, time::Duration};
+use tokio::{sync::Semaphore, task::JoinSet, time::timeout};
+use wire::*;
+
+pub use client::{Challenge, Client};
+pub use local::Endpoint;
+
+#[derive(Clone)]
+pub struct Peer {
+    pub session: String,
+    /// Untrusted presentation text supplied by the external process.
+    pub label: String,
+    pub bridge_key: String,
+    pub client_key: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Pairing {
+    Code(String),
+    Resumed,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Describe {
+    pub object: String,
+    pub columns: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Column {
+    pub name: String,
+    pub native_type: String,
+    pub nullable: bool,
+}
+
+pub struct Pending {
+    pub ticket: String,
+    pub columns: Vec<Column>,
+}
+
+pub struct Denial(&'static str);
+impl Denial {
+    pub fn new(code: &'static str) -> Self {
+        if code.len() <= 64
+            && !code.is_empty()
+            && code.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
+        {
+            Self(code)
+        } else {
+            Self("permission_denied")
+        }
+    }
+}
+
+#[async_trait]
+pub trait Broker: Send + Sync + 'static {
+    fn opened(&self, peer: &Peer) -> Result<Pairing, Denial>;
+    fn closed(&self, session: &str);
+    fn denied(&self, _session: &str) {}
+    async fn describe(&self, session: &str, request: Describe) -> Result<Pending, Denial>;
+    /// Commit disclosure while holding the authority which serializes grant invalidation.
+    async fn deliver(
+        &self,
+        session: &str,
+        pending: Pending,
+        send: &mut (dyn for<'col> FnMut(&'col [Column]) -> bool + Send),
+    ) -> Result<(), Denial>;
+}
+
+/// Cancelling this future tears down its listener, active sessions and pending work.
+pub async fn serve(endpoint: Endpoint, broker: Arc<impl Broker>) -> io::Result<()> {
+    let mut listener = local::Listener::bind(&endpoint)?;
+    let key = Arc::new(crypto::key()?);
+    let slots = Arc::new(Semaphore::new(32));
+    let mut sessions = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_) = sessions.join_next() => {},
+            next = listener.accept() => {
+                let socket = match next {
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => continue,
+                    other => other?,
+                };
+                if let Ok(slot) = slots.clone().try_acquire_owned() {
+                    let broker = broker.clone();
+                    let key = key.clone();
+                    sessions.spawn(async move { let _slot = slot; let _ = handle(socket, broker.as_ref(), &key).await; });
+                }
+            }
+        }
+    }
+}
+
+struct Session<'a, B: Broker>(&'a B, String);
+impl<B: Broker> Drop for Session<'_, B> {
+    fn drop(&mut self) {
+        self.0.closed(&self.1);
+    }
+}
+
+async fn handle(
+    socket: local::ServerSocket,
+    broker: &impl Broker,
+    host_key: &crypto::Key,
+) -> io::Result<()> {
+    let hello: Hello = timeout(Duration::from_secs(5), recv(&socket)).await??;
+    let (offer, peer) = crypto::offer(hello, host_key)?;
+    write(&socket, &offer).await?;
+    let proof: Proof = timeout(Duration::from_secs(90), recv(&socket)).await??;
+    crypto::verify_peer(&offer, &peer, proof)?;
+    let session = Session(broker, peer.session.clone());
+    let response = match broker.opened(&peer) {
+        Ok(pairing) => Reply::Opened(pairing),
+        Err(err) => {
+            write(&socket, &Reply::Denied(err.0.into())).await?;
+            return Ok(());
+        }
+    };
+    write(&socket, &response).await?;
+    loop {
+        let request: Request = recv(&socket).await?;
+        let denial = match request {
+            Request::Denied => {
+                broker.denied(&session.1);
+                Denial::new("permission_denied")
+            }
+            Request::Describe(request) if request.valid() => {
+                let publish = async {
+                    let pending = broker.describe(&session.1, request).await?;
+                    socket
+                        .writable()
+                        .await
+                        .map_err(|_| Denial::new("connection_closed"))?;
+                    let mut published = false;
+                    let mut send = |cols: &[Column]| {
+                        if published || cols.len() > 3 {
+                            return false;
+                        }
+                        let Ok(bytes) = encode(&Reply::Columns(cols.to_vec())) else {
+                            return false;
+                        };
+                        if bytes.len() > 4096 {
+                            return false;
+                        }
+                        // A partial frame must retire the stream before any further reply.
+                        match socket.try_write(&bytes) {
+                            Ok(n) if n == bytes.len() => {
+                                published = true;
+                                true
+                            }
+                            Ok(_) => {
+                                published = true;
+                                false
+                            }
+                            Err(_) => false,
+                        }
+                    };
+                    let result = broker.deliver(&session.1, pending, &mut send).await;
+                    Ok::<_, Denial>((published, result))
+                };
+                let result = tokio::select! {
+                    biased;
+                    // This serial connection admits one operation at a time. EOF or concurrent
+                    // input retires its grant and drops any in-progress database future.
+                    _ = next_byte(&socket) => return Ok(()),
+                    result = timeout(Duration::from_secs(15),publish) => result,
+                };
+                match result {
+                    Ok(Ok((true, Ok(())))) => continue,
+                    Ok(Ok((true, Err(_)))) => return Ok(()),
+                    Ok(Err(e)) | Ok(Ok((false, Err(e)))) => e,
+                    Ok(Ok((false, Ok(())))) => Denial::new("delivery_failed"),
+                    Err(_) => Denial::new("request_timeout"),
+                }
+            }
+            Request::Describe(_) => {
+                broker.denied(&session.1);
+                Denial::new("permission_denied")
+            }
+        };
+        write(&socket, &Reply::Denied(denial.0.into())).await?;
+    }
+}
+
+impl Describe {
+    fn valid(&self) -> bool {
+        !self.object.is_empty()
+            && self.object.len() <= 259
+            && !self.object.contains('\0')
+            && (1..=3).contains(&self.columns.len())
+            && self.columns.iter().enumerate().all(|(i, c)| {
+                !c.is_empty()
+                    && c.len() <= 63
+                    && !c.contains('\0')
+                    && !self.columns[..i].contains(c)
+            })
+    }
+}
+
+pub(crate) fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid_protocol")
+}
+fn private() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "unverified_peer")
+}
+
+pub(crate) fn state_digest(path: &Path) -> io::Result<String> {
+    if !path.is_absolute() {
+        return Err(invalid());
+    }
+    Ok(crypto::hex(
+        &ring::digest::digest(&ring::digest::SHA256, path.as_os_str().as_encoded_bytes()).as_ref()
+            [..16],
+    ))
+}
