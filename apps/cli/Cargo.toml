@@ -17,9 +17,11 @@ clap = { version = "4", features = ["derive"] }
 datastratum-activity = { path = "../../crates/activity" }
 datastratum-application = { path = "../../crates/application", features = ["mongo"] }
 datastratum-core.workspace = true
+datastratum-postgres = { path = "../../crates/postgres" }
+datastratum-sql-text = { path = "../../crates/sql-text" }
 dirs = "6"
 serde_json.workspace = true
-tokio = { version = "1", features = ["macros","rt-multi-thread"] }
+tokio = { version = "1", features = ["macros","rt-multi-thread","signal"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

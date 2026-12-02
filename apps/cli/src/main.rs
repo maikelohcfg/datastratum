@@ -1,4 +1,5 @@
 mod documents;
+mod query;
 
 use clap::{Args, Parser, Subcommand};
 use datastratum_activity::{Actor, Journal};
@@ -16,7 +17,7 @@ use uuid::Uuid;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Browse PostgreSQL metadata and MongoDB documents with DataStratum"
+    about = "Run saved PostgreSQL queries and browse database metadata and documents"
 )]
 struct Cli {
     /// Directory for DataStratum's private local activity database.
@@ -35,6 +36,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run one saved PostgreSQL SELECT or VALUES query in a read-only transaction.
+    Query(query::Query),
     #[command(flatten)]
     Postgres(PostgresCommand),
     /// Browse the selected MongoDB database using its native document types.
@@ -112,15 +115,15 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     #[cfg(not(feature = "fixtures"))]
     let mode = ConnectionMode::VerifiedTls;
     let connection = cli.connection_id.unwrap_or_else(Uuid::new_v4);
-    let activity = Activity::new(journal);
     let command = match cli.command {
+        Command::Query(query) => return query::run(query, mode, connection, journal).await,
         Command::Postgres(command) => command,
         Command::Documents { command } => {
-            return documents::run(command, mode, connection, activity).await;
+            return documents::run(command, mode, connection, Activity::new(journal)).await;
         }
     };
     let (native, _endpoint) = connect_from_environment(mode).await?;
-    let mut session = MetadataSession::new(native, connection, 1, activity).await?;
+    let mut session = MetadataSession::new(native, connection, 1, Activity::new(journal)).await?;
     let operation = metadata(&mut session, command).await;
     let closed = session.close().await;
     let output = operation?;
