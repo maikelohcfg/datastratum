@@ -34,6 +34,8 @@ const comparisonDocument = "pg-schema-comparison";
 const schemaDocument = "pg-schema-overview";
 const snapshotDocument = "pg-schema-snapshots";
 const DesignerWorkspace = lazy(() => import("./table-designer-workspace"));
+const externalClientsDocument = "external-mcp-clients";
+const ExternalClientsWorkspace = lazy(() => import("./mcp-clients-workspace"));
 const AiContextWorkspace = lazy(() => import("./ai-context-workspace"));
 const TableWorkspace = lazy(() => import("./table-workspace").then(module => ({ default: module.TableWorkspace })));
 const BuilderWorkspace = lazy(() => import("./builder-workspace").then(module => ({ default: module.BuilderWorkspace })));
@@ -169,6 +171,8 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const [adminTarget, setAdminTarget] = useState<Target | null>(() => administrationTab.current?.target ?? null);
   const [adminOpening, setAdminOpening] = useState(0);
   const adminProfile = adminTarget ? profiles.list.find(p => p.id === adminTarget.connectionId) : null;
+  const [externalOpen, setExternalOpen] = useState(false);
+  const [preferredTable, setPreferredTable] = useState<{ schema: string; name: string; sessionId: string; revision: number } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [chosenSchema, setChosenSchema] = useState(target?.schema ?? "");
@@ -245,7 +249,8 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   useLayoutEffect(() => {
     administrationTab.current = adminTarget ? { target: adminTarget, active: adminActive } : null;
   }, [administrationTab, adminTarget, adminActive]);
-  const snapshotPanel = !!designer.active || fixtureActive || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
+  const externalActive = !activeQuery && externalOpen && activeName === externalClientsDocument;
+  const snapshotPanel = externalActive || !!designer.active || fixtureActive || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
   const compactSnapshot = (snapshotPanel || !!activeAi || !!activeCustomerCompare || !!activeTransfer) && window.matchMedia("(max-width:820px)").matches;
   const sideShown = compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
   const dedicatedPanel = snapshotPanel || !!activeAi || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
@@ -621,7 +626,25 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     if (!target) return;
     try { await disconnect(target); } catch { /* Desktop retains the native confirmation message across the context change. */ }
   }
+  function openExternalClients() {
+    if (explorerSelection?.kind === "BASE TABLE" && target && importAvailable(explorerSelection)) {
+      setPreferredTable({ schema: explorerSelection.schema, name: explorerSelection.name, sessionId: target.sessionId, revision: target.connectionRevision });
+    }
+    setExternalOpen(true);
+    setSnapshotNavigation(false);
+    showObject(externalClientsDocument);
+    requestAnimationFrame(() => document.getElementById("external-clients-tab")?.focus());
+  }
+  function closeExternalClients() {
+    setExternalOpen(false);
+    setPreferredTable(null);
+    if (externalActive) {
+      showObject(null);
+      requestAnimationFrame(() => document.getElementById("workspace-tab")?.focus());
+    }
+  }
   const commands: Command[] = [
+    { label: "Open external MCP clients", run: openExternalClients },
     { label: "Show Explorer", run: () => showArea("Explorer") },
     { label: "Show saved queries", run: () => showArea("Queries") },
     { label: "Show activity", run: () => showArea("Activity") },
@@ -674,6 +697,8 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
             {context.state === "unavailable" && context.sqlstate && <small className="error-code">SQLSTATE {context.sqlstate}</small>}</span></div>
           {context.state === "unavailable" && <button className="text-action side-retry" onClick={refresh}>Try again</button>}
         </>}
+        {area === "Explorer" && <button className="tree-item history-nav" aria-current={externalActive ? "page" : undefined}
+          onClick={openExternalClients}><Icon name="activity" />External clients</button>}
         {area === "Explorer" && <SavedProfiles profiles={profiles} activeId={target?.connectionId} />}
         {area === "Explorer" && !target && profiles.available && <button className="tree-item history-nav" onClick={() => showSnapshots(true)}><Icon name="folder" />Saved schema snapshots</button>}
         {area==="Explorer" && (context.state==="disconnected" || context.state==="profile_closed") && <section aria-label="Analytics">
@@ -709,6 +734,12 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
             <button className="table-close-tab" aria-label={tab.backup ? "Close backup and restore" : "Close database overview"}
               tabIndex={tab.active ? 0 : -1} onClick={() => closeDatabase(tab.backup)}><Icon name="close" /></button>
           </div>)}
+          {externalOpen && <div className="table-doc-tab">
+            <button role="tab" className="editor-tab" id="external-clients-tab" aria-controls="external-clients-panel" aria-selected={externalActive}
+              tabIndex={externalActive ? 0 : -1} onClick={() => showObject(externalClientsDocument)}
+              onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closeExternalClients(); } }}><Icon name="activity" />External clients</button>
+            <button className="table-close-tab" aria-label="Close external clients" tabIndex={externalActive ? 0 : -1} onClick={closeExternalClients}><Icon name="close" /></button>
+          </div>}
           {fixtureOpen && <div className="table-doc-tab">
             <button role="tab" className="editor-tab" id={fixtureDocument + "-tab"} aria-controls="pg-fixture-panel" aria-selected={fixtureActive}
               tabIndex={fixtureActive ? 0 : -1} onClick={showFixture}
@@ -936,6 +967,11 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
               onRisk={dirty => data.report(doc.key, "dirty", dirty)} onSessionState={state => data.report(doc.key, "status", state)} />
           </Suspense></div>)}
         {activeObject?.table && !target && <p role="status" className="side-note">Checking this Data tab’s connection…</p>}
+        {externalActive && <div className="workspace-dock" id="external-clients-panel" role="tabpanel" aria-labelledby="external-clients-tab">
+          <Suspense fallback={<p className="side-note" role="status">Opening external clients…</p>}>
+            <ExternalClientsWorkspace target={target} catalog={latest}
+              preferred={target && preferredTable?.sessionId === target.sessionId && preferredTable.revision === target.connectionRevision ? preferredTable : null} />
+          </Suspense></div>}
         {objectTabs.map(doc => doc.aiOpen && <div className="workspace-dock" key={aiContextKey(doc.key)} id={"panel-" + aiContextKey(doc.key)}
           role="tabpanel" aria-labelledby={"tab-" + aiContextKey(doc.key)} hidden={activeAi?.key !== doc.key}>
           {target && importAvailable(doc) ? <Suspense fallback={<p className="side-note" role="status">Opening assistant context…</p>}>

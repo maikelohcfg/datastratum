@@ -1,0 +1,38 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { McpClient, McpClientsState, McpScope } from "../../../packages/contracts/src/index";
+import type { Target } from "./native";
+
+function check(test: unknown): asserts test {
+  if (!test) throw new Error("Invalid external client receipt");
+}
+function separate(ids: string[]) {
+  return ids.every(id => typeof id === "string" && id.length > 0) && new Set(ids).size === ids.length;
+}
+async function state(command: string, args?: Record<string, unknown>): Promise<McpClientsState> {
+  const view = await invoke<McpClientsState>(command, args);
+  check(view && (view.configuration === null || typeof view.configuration === "string") && typeof view.message === "string");
+  check(Array.isArray(view.clients) && Array.isArray(view.pending) && Array.isArray(view.activity) && view.activity.every(s => typeof s === "string"));
+  check(separate(view.clients.map(c => c.id)) && separate(view.pending.map(r => r.id)));
+  const identity = (c: Pick<McpClient,"label" | "keyFingerprint" | "clientKeyFingerprint">) =>
+    typeof c.label === "string" && typeof c.keyFingerprint === "string" && (c.clientKeyFingerprint === null || typeof c.clientKeyFingerprint === "string");
+  check(view.pending.every(p => identity(p) && Number.isInteger(p.remainingSeconds) && Number.isInteger(p.attemptsLeft)));
+  check(view.clients.every(c => identity(c) && typeof c.connected === "boolean" && typeof c.status === "string" && (!c.grant ||
+    (Array.isArray(c.grant.columns) && c.grant.columns.length <= 3 && separate(c.grant.columns) && typeof c.grant.expiresAt === "string"))));
+  return view;
+}
+export const mcpNative = {
+  state: () => state("mcp_clients_state"),
+  confirm: (requestId: string, code: string) => state("mcp_clients_confirm", { requestId, code }),
+  decline: (requestId: string) => state("mcp_clients_decline", { requestId }),
+  revoke: (clientId: string) => state("mcp_clients_revoke", { clientId }),
+  async scope(clientId: string, target: Target, schema: string, table: string) {
+    const scope = await invoke<McpScope>("mcp_clients_scope", { clientId, sessionId: target.sessionId, schema, table });
+    check(scope && scope.id && scope.table === table && scope.schema === schema && scope.database === target.database &&
+      String(scope.connectionRevision) === String(target.connectionRevision) && scope.connectionName === target.connectionName && scope.role);
+    check(Array.isArray(scope.columns) && separate(scope.columns.map(c => c.name)) &&
+      scope.columns.every(c => typeof c.nativeType === "string" && typeof c.nullable === "boolean"));
+    return scope;
+  },
+  grant: (clientId: string, scopeId: string, columns: string[], minutes: number, reconnect: boolean, consent: boolean) =>
+    state("mcp_clients_grant", { clientId, scopeId, columns, minutes, reconnect, consent }),
+};

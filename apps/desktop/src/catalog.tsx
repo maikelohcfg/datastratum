@@ -8,7 +8,7 @@ import { NewConnection, type ExplorerProfiles } from "./profiles";
 
 type Cursor = { after: string | null; previous: (string | null)[] };
 type Reply = { cursor: Cursor; page: MetadataPage } | { cursor: Cursor; error: true; sqlstate?: string };
-export type CatalogRead = { operation: string; schema: string; count: number; objects: ObjectSummary[] };
+export type CatalogRead = { sessionId: string; revision: number; operation: string; schema: string; count: number; objects: ObjectSummary[] };
 
 export function SideHeading({ name, children }: { name: string; children?: ReactNode }) {
   return <div className="side-heading"><h1>{name}</h1>{children}</div>;
@@ -99,7 +99,7 @@ export function CatalogExplorer({ target, visible, selected, inspect, inspectSch
         return;
       }
       setReply({ cursor, page: result });
-      onRead({ operation: result.context.operationId, schema: result.schema, count: result.objects.length, objects: result.objects });
+      onRead({ sessionId: target.sessionId, revision: target.connectionRevision, operation: result.context.operationId, schema: result.schema, count: result.objects.length, objects: result.objects });
     }, (error: unknown) => {
       if (!current) return;
       setReply({ cursor, error: true, sqlstate: nativeSqlstate(error) });
