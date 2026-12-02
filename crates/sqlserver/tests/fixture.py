@@ -55,7 +55,9 @@ def certificates(directory):
 
 
 def running_service():
-    is_x64 = lambda arch: arch.lower() in {"amd64", "x86_64", "x86-64"}
+    def is_x64(arch):
+        return arch.lower() in {"amd64", "x86_64", "x86-64"}
+
     if not is_x64(platform.machine()) or not is_x64(command(["docker", "info", "--format", "{{.Architecture}}"])):
         raise ValueError("This runner requires a supported x64 host and x64 Docker engine.")
     cid = manage.compose("--profile", "sqlserver-x64", "ps", "-q", "sqlserver", capture=True).strip()

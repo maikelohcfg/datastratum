@@ -10,8 +10,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from postgres_desktop_fixture import database_fixture, tls
-from postgres_snapshot_acceptance import sql
+from postgres_desktop_fixture import database_fixture, tls  # noqa: E402
+from postgres_snapshot_acceptance import sql  # noqa: E402
 
 
 def main():
