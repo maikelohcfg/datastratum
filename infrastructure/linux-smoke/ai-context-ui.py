@@ -9,6 +9,7 @@ import secrets
 import ssl
 import sys
 import threading
+import time
 
 from ai_context_provider_fixture import ProviderFixture
 
@@ -65,6 +66,58 @@ class AssistantSurface(transfer.TransferSurface):
         payload = json_content(node).encode("utf-8")
         assert str(len(payload)) in summary.get_name()
         return payload
+
+    def exercise_index(self, provider, team):
+        self.launch()
+        secret = bytearray(os.environ.pop("PGPASSWORD").encode())
+        try:
+            self.save_profile("PostgreSQL", "Staging", "postgres.datastratum.test",
+                              "postgres", "ds_shell_reader", secret, environment="Staging")
+        finally:
+            secret[:] = bytes(len(secret))
+        self.press("orders")
+        self.press("Configure one turn")
+        self.label("Prepare an assistant turn")
+        self.select("Assistant task", "Investigate a query for an index")
+        for name, prefix in [("Return column", "i"), ("Equality column", "c"), ("Order by descending", "p")]:
+            combo = self.wait(name, lambda n: n.get_role_name() == "combo box" and (n.get_name() or "").startswith(name))
+            if not combo.grab_focus():
+                raise RuntimeError(f"Could not focus {name}")
+            self.keyboard.keys(prefix)
+        self.field("Equality value", None, "11")
+        self.press("Review first request")
+        first = self.read_payload()
+        query = json.loads(json.loads(first)["messages"][-1]["content"])["query"]
+        assert [query["projection"], query["equality"], query["descending_order"]] == ["id", "customer_id", "placed_at"]
+        assert query["parameter"] == {"type":"bigint","value":"11"}
+        assert not provider.chat
+        ui.progress("Reviewed the parameterized query before its first disclosure.")
+        self.press("Send first request once")
+        self.press("Allow one estimated plan")
+        self.label("Review plan disclosure")
+        follow_up = self.read_payload()
+        result = json.loads(json.loads(follow_up)["messages"][-1]["content"])
+        assert [c["name"] for c in result["columns"]] == ["id", "customer_id", "placed_at"]
+        assert {"Limit", "Sort"} <= {node["node"] for node in result["estimate"]["plan"]}
+        assert "$1" in result["estimate"]["query"]
+        assert provider.chat == [first]
+        ui.progress("Reviewed the PostgreSQL estimated plan before the second disclosure.")
+        self.press("Send plan once")
+        self.press("Open index proposal")
+        self.label("Estimated plan")
+        # AT-SPI receives the document before WebKit presents its next frame to Xvfb.
+        time.sleep(0.3)
+        self.capture_window("/shared/disclosure.png")
+        self.press("Review approval…")
+        self.label("Create this index in staging?")
+        ui.progress("Opened the native-backed proposal and its staging confirmation.")
+        self.press("Approve and run once")
+        self.label("Commit acknowledged")
+        self.press("Verify in fresh session")
+        self.label("Index verified")
+        assert provider.chat == [first, follow_up]
+        assert team.connections == 0
+        ui.progress("Confirmed two reviewed provider requests, one desktop approval and fresh index verification.")
 
     def exercise(self, provider, team, token):
         self.launch()
@@ -158,7 +211,10 @@ if __name__ == "__main__":
         os.environ["DATASTRATUM_AI_LOCAL_MODEL"] = "fixture-tools"
         surface = AssistantSurface(sys.argv[1])
         try:
-            surface.exercise(provider, team, token)
+            if os.environ.get("DS_INDEX_EXERCISE") == "1":
+                surface.exercise_index(provider, team)
+            else:
+                surface.exercise(provider, team, token)
         finally:
             surface.stop()
             surface.keyboard.close()

@@ -21,7 +21,7 @@ ui = snapshot.ui
 
 
 class TransferSurface(snapshot.SnapshotSurface):
-    def save_profile(self, engine, name, host, database, role, secret):
+    def save_profile(self, engine, name, host, database, role, secret, environment=None):
         self.action("New connection")
         self.action(engine)
         self.field("Profile name", "profile-name", name)
@@ -32,6 +32,8 @@ class TransferSurface(snapshot.SnapshotSurface):
             database,
         )
         self.field("Database user", "db-user", role)
+        if environment:
+            self.select("Environment", environment)
         if engine == "MySQL":
             ca = Path("/input/ca.crt")
             certificates.Profile.chooser(
