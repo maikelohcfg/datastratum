@@ -26,9 +26,11 @@ use datastratum_core::{
     ComparisonObject, ComparisonObservation, ComparisonPage,
 };
 use datastratum_core::{
-    DesignerBaseline, DesignerColumn, DesignerDefinition, DesignerDraft, DesignerError,
-    DesignerErrorKind, DesignerPhase, DesignerSource, DesignerType, DesignerVerification,
-    DesignerView,
+    CustomerCompareEngine, CustomerCompareEntry, CustomerCompareError, CustomerCompareExample,
+    CustomerCompareKind, CustomerComparePhase, CustomerCompareResult, CustomerCompareStatus,
+    CustomerCompareValues, DesignerBaseline, DesignerColumn, DesignerDefinition, DesignerDraft,
+    DesignerError, DesignerErrorKind, DesignerPhase, DesignerSource, DesignerType,
+    DesignerVerification, DesignerView,
 };
 use datastratum_core::{
     DraftTicketKind, MAX_PRIVATE_DRAFT_BYTES, PrivateDraftDocument, PrivateDraftError,
@@ -150,6 +152,15 @@ fn main() -> io::Result<()> {
         ErTable::decl(&config),
         ErKeyState::decl(&config),
         ErKey::decl(&config),
+        CustomerCompareEntry::decl(&config),
+        CustomerCompareEngine::decl(&config),
+        CustomerCompareError::decl(&config),
+        CustomerComparePhase::decl(&config),
+        CustomerCompareKind::decl(&config),
+        CustomerCompareValues::decl(&config),
+        CustomerCompareExample::decl(&config),
+        CustomerCompareResult::decl(&config),
+        CustomerCompareStatus::decl(&config),
         DesignerSource::decl(&config),
         DesignerType::decl(&config),
         DesignerDraft::decl(&config),

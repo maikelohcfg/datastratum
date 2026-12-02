@@ -1,4 +1,5 @@
 //! Native save-profile admission and single-use approval for customer transfer.
+pub(crate) mod comparison;
 mod scan;
 mod store;
 #[cfg(test)]
@@ -231,8 +232,15 @@ async fn source_entry(
 ) -> Result<(TableExportSource, TransferEndpoint, String)> {
     let source = w.capture_table_export(uuid(session)?, uuid(tab)?).await?;
     source.check_revision().await?;
-    let(f,auth)=profile(profiles,source.connection,source.revision,ProfileEngine::Postgresql,false).await
-      .map_err(|_|"Open the PostgreSQL table from its saved connection profile to use a recoverable transfer.")?;
+    let (f, auth) = profile(
+        profiles,
+        source.connection,
+        source.revision,
+        ProfileEngine::Postgresql,
+        false,
+    )
+    .await
+    .map_err(|_| "Open the PostgreSQL table from its saved connection profile.")?;
     let mut e = endpoint(
         source.connection,
         source.revision,
@@ -351,16 +359,8 @@ fn blocked(mut s: TransferStatus, message: String) -> TransferStatus {
     s.message = message;
     s
 }
-#[tauri::command]
-pub(crate) async fn transfer_open(
-    app: State<'_, Transfers>,
-    w: State<'_, Workbench>,
-    profiles: State<'_, Profiles>,
-    session_id: String,
-    tab_id: String,
-) -> Result<TransferEntry> {
-    let (_, source, _) = source_entry(&w, &profiles, &session_id, &tab_id).await?;
-    let dest = profiles
+async fn mysql_targets(profiles: &Profiles) -> Result<Vec<TransferEndpoint>> {
+    profiles
         .run(|r| {
             let mut result = Vec::new();
             let mut after = None;
@@ -374,8 +374,7 @@ pub(crate) async fn transfer_open(
                         result.push(endpoint(id, p.revision, &p.fields, &p.fields.database, ""));
                         if result.len() > 256 {
                             return Err(
-                                "This transfer picker supports up to 256 saved MySQL profiles."
-                                    .into(),
+                                "The target picker supports up to 256 saved MySQL profiles.".into(),
                             );
                         }
                     }
@@ -386,7 +385,18 @@ pub(crate) async fn transfer_open(
             }
             Ok(result)
         })
-        .await?;
+        .await
+}
+#[tauri::command]
+pub(crate) async fn transfer_open(
+    app: State<'_, Transfers>,
+    w: State<'_, Workbench>,
+    profiles: State<'_, Profiles>,
+    session_id: String,
+    tab_id: String,
+) -> Result<TransferEntry> {
+    let (_, source, _) = source_entry(&w, &profiles, &session_id, &tab_id).await?;
+    let dest = mysql_targets(&profiles).await?;
     let receipts = app.ledger()?.receipts(&source)?;
     Ok(TransferEntry {
         source,

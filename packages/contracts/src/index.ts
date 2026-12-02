@@ -28,6 +28,24 @@ export type ErKeyState = "captured" | "external" | "hidden" | "definition_only";
 
 export type ErKey = { source: string, name: string, state: ErKeyState, targetSchema: string | null, target: string | null, };
 
+export type CustomerCompareEntry = { source: TransferEndpoint, targets: Array<TransferEndpoint>, };
+
+export type CustomerCompareEngine = "postgresql" | "mysql" | "desktop";
+
+export type CustomerCompareError = { engine: CustomerCompareEngine, message: string, nativeCode: number | null, sqlstate: string | null, };
+
+export type CustomerComparePhase = "running" | "completed" | "cancelled" | "incomplete";
+
+export type CustomerCompareKind = "changed" | "source_only" | "target_only";
+
+export type CustomerCompareValues = { name: string, email: string, creditLimit: string, joinedAt: string, notes: string | null, phone: string | null, };
+
+export type CustomerCompareExample = { key: string, kind: CustomerCompareKind, source: CustomerCompareValues | null, target: CustomerCompareValues | null, };
+
+export type CustomerCompareResult = { equal: string, changed: string, sourceOnly: string, targetOnly: string, examplesLimited: boolean, exampleLimit: number, exampleByteLimit: number, examples: Array<CustomerCompareExample>, };
+
+export type CustomerCompareStatus = { runId: string, sessionId: string, tabId: string, source: TransferEndpoint, target: TransferEndpoint, phase: CustomerComparePhase, sourceRows: string, targetRows: string, sourceAt: string | null, targetAt: string | null, rowSecurityActive: boolean | null, error: CustomerCompareError | null, result: CustomerCompareResult | null, };
+
 export type DesignerSource = { connectionId: string, connectionRevision: number, sessionId: string, database: string, schema: string, table: string, };
 
 export type DesignerType = "text" | "bigint" | "integer" | "boolean";

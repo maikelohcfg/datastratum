@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "fixtures")]
+pub(super) mod comparison_flow;
 use crate::{editor_commands::test_invoke, native_entry::EntryChoice};
 use datastratum_core::{ProfileStorage, WorkbenchContext};
 use datastratum_credentials::SecretValue;
@@ -65,7 +67,13 @@ impl Desktop {
             .manage(Profiles::with_fixture_ca(dir.into(), ca))
             .manage(Workbench::new(None))
             .manage(Transfers::open(dir))
+            .manage(comparison::Comparisons::default())
             .invoke_handler(tauri::generate_handler![
+                comparison::customer_compare_open,
+                comparison::customer_compare_start,
+                comparison::customer_compare_status,
+                comparison::customer_compare_cancel,
+                comparison::customer_compare_close,
                 transfer_open,
                 transfer_tables,
                 transfer_prepare,
@@ -87,6 +95,14 @@ impl Desktop {
         test_invoke(&self.window, cmd, args).unwrap_or_else(|e| panic!("{cmd}: {e}"))
     }
     fn profile(&self, engine: ProfileEngine, existing: Option<Uuid>) -> (Uuid, u32) {
+        self.profile_as(engine, existing, "ds_transfer")
+    }
+    fn profile_as(
+        &self,
+        engine: ProfileEngine,
+        existing: Option<Uuid>,
+        mysql_user: &'static str,
+    ) -> (Uuid, u32) {
         block_on(self.app.state::<Profiles>().run(move |r| {
             let view = r.open_engine(existing, Some(engine))?;
             let draft = uuid(&view.draft_id)?;
@@ -115,7 +131,7 @@ impl Desktop {
                     "datastratum_fixture"
                 }
                 .into();
-                fields.username = if pg { "ds_reader" } else { "ds_transfer" }.into();
+                fields.username = if pg { "ds_reader" } else { mysql_user }.into();
                 if !pg {
                     fields = r
                         .select_ca(

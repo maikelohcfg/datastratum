@@ -255,6 +255,7 @@ fn main() {
             app.manage(import_commands::Imports::open(&directory));
             app.manage(workbench::snapshots::Snapshots::open(&directory));
             app.manage(backup_commands::Backups::open(&directory));
+            app.manage(transfer_commands::comparison::Comparisons::default());
             app.manage(transfer_commands::Transfers::open(&directory));
             let target = connection.map(|mode| (mode, directory));
             let (workbench, mongo) = match engine {
@@ -304,6 +305,11 @@ fn main() {
             backup_commands::backup_status,
             backup_commands::backup_stop,
             backup_commands::backup_verify,
+            transfer_commands::comparison::customer_compare_open,
+            transfer_commands::comparison::customer_compare_start,
+            transfer_commands::comparison::customer_compare_status,
+            transfer_commands::comparison::customer_compare_cancel,
+            transfer_commands::comparison::customer_compare_close,
             transfer_commands::transfer_open,
             transfer_commands::transfer_tables,
             transfer_commands::transfer_prepare,
