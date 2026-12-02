@@ -281,25 +281,29 @@ impl Workbench {
     }
 
     pub async fn open_editor(&self, catalog: Uuid) -> Result<EditorSnapshot, String> {
-        self.open_blank_editor(catalog, None).await
+        let opening = self.reserve_tab(catalog).await?;
+        let live = opening.source.open().await?;
+        self.register_editor(catalog, opening, live, None).await
     }
 
     pub(crate) async fn open_external_draft(
         &self,
         catalog: Uuid,
-    ) -> Result<EditorSnapshot, String> {
-        self.open_blank_editor(catalog, Some(DraftSource::External))
-            .await
-    }
-
-    async fn open_blank_editor(
-        &self,
-        catalog: Uuid,
-        source: Option<DraftSource<'_>>,
+        expected: &datastratum_postgres::administration::Identity,
     ) -> Result<EditorSnapshot, String> {
         let opening = self.reserve_tab(catalog).await?;
-        let live = opening.source.open().await?;
-        self.register_editor(catalog, opening, live, source).await
+        let mut live = opening.source.open().await?;
+        let observed = datastratum_postgres::administration::identity(&mut live.session)
+            .await
+            .map_err(|error| match error.sqlstate {
+                Some(code) => format!("{} (SQLSTATE {code})", error.message),
+                None => error.message,
+            })?;
+        if &observed != expected {
+            return Err("The new SQL session does not match the reviewed database and role. Reconnect and review the source again.".into());
+        }
+        self.register_editor(catalog, opening, live, Some(DraftSource::External))
+            .await
     }
 
     pub(super) async fn register_editor(

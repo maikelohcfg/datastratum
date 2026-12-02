@@ -149,6 +149,11 @@ use datastratum_core::{
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
 
+use datastratum_core::{
+    PortableDraft, PortableFile, PortableProfile, PortableProfilePage, PortableQuery,
+    PortableReference, PortableWorkspaceView,
+};
+
 fn main() -> io::Result<()> {
     let destination =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/contracts/src/index.ts");
@@ -173,6 +178,13 @@ fn main() -> io::Result<()> {
         McpChangeScope::decl(&config),
         McpChangeGrant::decl(&config),
         McpChangeReceipt::decl(&config),
+        PortableFile::decl(&config),
+        PortableProfile::decl(&config),
+        PortableProfilePage::decl(&config),
+        PortableReference::decl(&config),
+        PortableQuery::decl(&config),
+        PortableWorkspaceView::decl(&config),
+        PortableDraft::decl(&config),
         McpClient::decl(&config),
         McpScope::decl(&config),
         McpClientsState::decl(&config),

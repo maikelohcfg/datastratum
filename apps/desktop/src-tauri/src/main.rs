@@ -62,6 +62,11 @@ mod mysql_sql_ipc_tests;
 #[cfg(test)]
 mod mysql_table_ipc_tests;
 mod native_entry;
+#[cfg(all(test, feature = "fixtures"))]
+mod portable_integration;
+mod portable_picker;
+mod portable_profile;
+mod portable_workspace;
 mod private_fixture;
 #[cfg(all(test, feature = "fixtures"))]
 mod private_fixture_integration;
@@ -274,6 +279,9 @@ fn main() {
             } else {
                 directory
             };
+            app.manage(portable_workspace::PortableWorkspace::new(
+                directory.clone(),
+            ));
             app.manage(profiles::Profiles::new(directory.clone()));
             app.manage(export_commands::Exports::open(&directory));
             app.manage(import_commands::Imports::open(&directory));
@@ -356,6 +364,16 @@ fn main() {
             mcp_clients::mcp_query_revoke,
             mcp_clients::mcp_query_take,
             mcp_clients::mcp_query_opened,
+            portable_picker::portable_choose,
+            portable_workspace::portable_state,
+            portable_workspace::portable_trust,
+            portable_workspace::portable_forget,
+            portable_workspace::portable_map,
+            portable_profile::portable_profiles,
+            portable_workspace::portable_connect,
+            portable_workspace::draft::portable_draft,
+            portable_workspace::draft::portable_opened,
+            portable_workspace::draft::portable_release,
             mcp_clients::mcp_change_scope,
             mcp_clients::mcp_change_grant,
             mcp_clients::mcp_change_revoke,

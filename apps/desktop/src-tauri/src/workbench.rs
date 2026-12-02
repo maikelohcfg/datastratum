@@ -394,6 +394,21 @@ impl Workbench {
         fields: ProfileFields,
         profiles: &Profiles,
     ) -> Result<WorkbenchContext, String> {
+        self.connect_saved_when(live, owner, fields, profiles, |_, publish| {
+            publish();
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn connect_saved_when(
+        &self,
+        live: LiveDatabase,
+        owner: (Uuid, u32),
+        fields: ProfileFields,
+        profiles: &Profiles,
+        admit: impl FnOnce(&WorkbenchTarget, Box<dyn FnOnce() + '_>) -> Result<(), String>,
+    ) -> Result<WorkbenchContext, String> {
         let mut state = self.state.lock().await;
         if matches!(
             *state,
@@ -423,12 +438,16 @@ impl Workbench {
         };
         let connected = Connected::adopt(live, origin, profiles.directory()).await?;
         profiles.run(move |r| r.check_revision(owner)).await?;
-        let context = WorkbenchContext::Connected {
-            target: Box::new(connected.target.clone()),
-        };
-        self.duck_choices.lock().await.reset();
-        *state = State::Connected(Box::new(connected));
-        Ok(context)
+        let target = Box::new(connected.target.clone());
+        let mut choices = self.duck_choices.lock().await;
+        admit(
+            &target,
+            Box::new(|| {
+                choices.reset();
+                *state = State::Connected(Box::new(connected));
+            }),
+        )?;
+        Ok(WorkbenchContext::Connected { target })
     }
 
     async fn check_saved_source(&self, state: &mut State) -> Result<(), String> {

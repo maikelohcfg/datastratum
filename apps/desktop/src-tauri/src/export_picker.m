@@ -3,7 +3,7 @@
 #include <sys/stat.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-static bool ds_open_file(void *owner, NSString *title, NSString *message, NSString *extension, void *ctx,
+static bool ds_open_location(void *owner, NSString *title, NSString *message, NSString *extension, BOOL folder, void *ctx,
                          void (*finish)(void *, const char *)) {
     NSWindow *parent = (__bridge NSWindow *)owner;
     if (!parent || parent.attachedSheet) return false;
@@ -11,8 +11,8 @@ static bool ds_open_file(void *owner, NSString *title, NSString *message, NSStri
     panel.title = title;
     panel.message = message;
     panel.prompt = @"Open";
-    panel.canChooseFiles = YES;
-    panel.canChooseDirectories = NO;
+    panel.canChooseFiles = !folder;
+    panel.canChooseDirectories = folder;
     panel.allowsMultipleSelection = NO;
     if (extension) {
         if (@available(macOS 11.0, *)) {
@@ -31,22 +31,27 @@ static bool ds_open_file(void *owner, NSString *title, NSString *message, NSStri
     return true;
 }
 
+bool ds_workspace_folder(void *owner, void *ctx, void (*finish)(void *, const char *)) {
+    return ds_open_location(owner, @"Open workspace folder", @"Select the folder containing datastratum.yaml.",
+                            nil, YES, ctx, finish);
+}
+
 bool ds_profile_certificate(void *owner, void *ctx, void (*finish)(void *, const char *)) {
-    return ds_open_file(owner, @"Choose CA certificate",
-                        @"Choose the PEM certificate authority for this MongoDB connection.", nil, ctx, finish);
+    return ds_open_location(owner, @"Choose CA certificate",
+                        @"Choose the PEM certificate authority for this MongoDB connection.", nil, NO, ctx, finish);
 }
 
 bool ds_import_file(void *owner, const char *extension, void *ctx, void (*finish)(void *, const char *)) {
     NSString *suffix = [NSString stringWithUTF8String:extension];
     if (!suffix) return false;
-    return ds_open_file(owner, @"Choose import file", @"Select the file to preview and map to this table.",
-                        suffix, ctx, finish);
+    return ds_open_location(owner, @"Choose import file", @"Select the file to preview and map to this table.",
+                        suffix, NO, ctx, finish);
 }
 
 bool ds_duckdb_file(void *owner, bool parquet, void *ctx, void (*finish)(void *, const char *)) {
-    return ds_open_file(owner, parquet ? @"Choose Parquet file" : @"Choose DuckDB database",
+    return ds_open_location(owner, parquet ? @"Choose Parquet file" : @"Choose DuckDB database",
                         parquet ? @"Choose one file for the temporary workspace." : @"Choose an existing database to open read-only.",
-                        nil, ctx, finish);
+                        nil, NO, ctx, finish);
 }
 
 bool ds_export_save(void *owner, const char *name, const char *extension, void *ctx,

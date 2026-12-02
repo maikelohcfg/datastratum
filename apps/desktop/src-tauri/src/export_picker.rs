@@ -10,6 +10,7 @@ enum Purpose {
     Export(String, ExportFormat),
     Import(ExportFormat),
     Certificate,
+    Workspace,
     Backup,
     Duckdb(DuckdbSourceKind),
     Sqlite(SqliteFileIntent),
@@ -64,6 +65,10 @@ pub async fn choose_backup(window: tauri::WebviewWindow) -> Choice {
     choose_for(window, Purpose::Backup).await
 }
 
+pub async fn choose_workspace(window: tauri::WebviewWindow) -> Choice {
+    choose_for(window, Purpose::Workspace).await
+}
+
 pub async fn choose_ca(window: tauri::WebviewWindow) -> Choice {
     choose_for(window, Purpose::Certificate).await
 }
@@ -97,6 +102,11 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         fn ds_sqlite_file(
             owner: *mut c_void,
             create: bool,
+            ctx: *mut c_void,
+            callback: unsafe extern "C" fn(*mut c_void, *const c_char),
+        ) -> bool;
+        fn ds_workspace_folder(
+            owner: *mut c_void,
             ctx: *mut c_void,
             callback: unsafe extern "C" fn(*mut c_void, *const c_char),
         ) -> bool;
@@ -143,6 +153,7 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         Purpose::Sqlite(intent) => unsafe {
             ds_sqlite_file(owner, intent == SqliteFileIntent::Create, ctx, finish)
         },
+        Purpose::Workspace => unsafe { ds_workspace_folder(owner, ctx, finish) },
         Purpose::Backup => unsafe { ds_backup_file(owner, ctx, finish) },
         Purpose::Certificate => unsafe { ds_profile_certificate(owner, ctx, finish) },
         Purpose::Export(name, format) => {
@@ -186,6 +197,11 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             "Choose backup archive",
             FileChooserAction::Save,
             "Choose location",
+        ),
+        Purpose::Workspace => (
+            "Open workspace folder",
+            FileChooserAction::SelectFolder,
+            "Open",
         ),
         Purpose::Certificate => ("Choose CA certificate", FileChooserAction::Open, "Open"),
         Purpose::Export(..) => ("Export table", FileChooserAction::Save, "Save"),
@@ -247,6 +263,10 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             | Purpose::Sqlite(SqliteFileIntent::Open)
     );
     let (name, ext, filter, title, flags) = match purpose {
+        Purpose::Workspace => {
+            let _ = reply.send(workspace_folder_win(window.0));
+            return;
+        }
         Purpose::Import(format) => (
             String::new(),
             format.extension(),
@@ -350,4 +370,41 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         Err(UNAVAILABLE.into())
     };
     let _ = reply.send(choice);
+}
+
+#[cfg(windows)]
+fn workspace_folder_win(owner: windows_sys::Win32::Foundation::HWND) -> Choice {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{
+            BIF_NEWDIALOGSTYLE, BIF_NONEWFOLDERBUTTON, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
+            GPFIDL_DEFAULT, SHBrowseForFolderW, SHGetPathFromIDListEx,
+        },
+    };
+    let title: Vec<u16> = "Open workspace folder".encode_utf16().chain([0]).collect();
+    let mut display = [0u16; 260];
+    let selection = BROWSEINFOW {
+        hwndOwner: owner,
+        pszDisplayName: display.as_mut_ptr(),
+        lpszTitle: title.as_ptr(),
+        ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON,
+        ..Default::default()
+    };
+    let item = unsafe { SHBrowseForFolderW(&selection) };
+    if item.is_null() {
+        return Ok(None);
+    }
+    let mut path = vec![0u16; 32768];
+    let resolved = unsafe {
+        SHGetPathFromIDListEx(item, path.as_mut_ptr(), path.len() as u32, GPFIDL_DEFAULT)
+    };
+    unsafe {
+        CoTaskMemFree(item.cast());
+    }
+    if resolved == 0 {
+        return Err(UNAVAILABLE.into());
+    }
+    let end = path.iter().position(|&unit| unit == 0).ok_or(UNAVAILABLE)?;
+    Ok(Some(PathBuf::from(OsString::from_wide(&path[..end]))))
 }

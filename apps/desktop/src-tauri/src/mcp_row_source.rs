@@ -30,6 +30,10 @@ pub(crate) struct BoundPage {
 pub(crate) type BoundEstimate = row_read::Estimate;
 
 impl RowSource {
+    pub(crate) fn identity(&self) -> &datastratum_postgres::administration::Identity {
+        &self.source.native
+    }
+
     pub(crate) async fn capture(
         workbench: &Workbench,
         profiles: &Profiles,

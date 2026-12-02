@@ -485,3 +485,10 @@ For 15 minutes, the paired session can discover the opaque handle with `list_que
 4. If someone changed the row, inspect the conflict and use **Keep database value**. If the commit acknowledgement was lost, choose **Verify on fresh session**. Verification records what another connection sees once the original writer has ended. The original commit receipt remains uncertain.
 
 This revision supports one non-null PostgreSQL `text` field of up to 256 UTF-8 bytes on an ordinary table with a single `bigint` primary key. Empty text is valid. The native writer requires a restricted `ds_mcp_row_writer` role and checks the table for additional effects, including triggers, rules and dependent constraints. The client receives opaque handles and status. The current database value, row identity, SQL and credentials stay local. [Implementation and verification](../../docs/verification/mcp-postgres-row-proposal.md)
+
+
+### Open a portable workspace
+
+In Explorer, choose **Open workspace…** and select a folder containing `datastratum.yaml`. Select a listed file to inspect its contents. **Review workspace trust…** shows which files the decision covers and their combined fingerprint. Shared SQL or definition changes require a fresh review.
+
+To open a saved query, resolve its connection reference to a saved PostgreSQL profile with the same environment. Choose **Save local mapping**, then **Connect saved profile**. Select the SQL file and choose **Open as SQL draft**. Run the query explicitly from the new tab. Trust and profile mappings are stored on this device. You can choose **Forget workspace trust** to return to inspection. [Example workspace](../../docs/design/portable-workspace-v1/example/ecommerce-database/datastratum.yaml)

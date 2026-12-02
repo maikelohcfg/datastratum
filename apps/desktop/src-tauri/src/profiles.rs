@@ -116,6 +116,23 @@ impl Profiles {
             .check_revision(owner)
     }
 
+    pub(crate) fn with_workspace_profile<T>(
+        &self,
+        owner: Uuid,
+        action: impl FnOnce(u32, ProfileFields) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| "The native profile service stopped.")?;
+        let registry = state.as_ref().ok_or("The profile is unavailable.")?;
+        let saved = registry
+            .store
+            .get(owner)
+            .map_err(|error| error.to_string())?;
+        action(saved.revision, saved.fields)
+    }
+
     pub(crate) fn check_migration_profile(
         &self,
         owner: (Uuid, u32),

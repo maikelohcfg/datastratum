@@ -264,7 +264,7 @@ pub(crate) async fn mcp_query_take<R: Runtime>(
     let editor = if let Some(snapshot) = prior {
         snapshot
     } else {
-        let snapshot = w.open_external_draft(catalog).await?;
+        let snapshot = w.open_external_draft(catalog, source.identity()).await?;
         let mut draft = Some(Draft::new(app.clone(), catalog, snapshot.clone())?);
         let result = source
             .with_authority(&w, &app.state::<Profiles>(), || {

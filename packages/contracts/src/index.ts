@@ -48,6 +48,20 @@ export type McpChangeGrant = { id: string, canRevoke: boolean, scope: McpChangeS
 
 export type McpChangeReceipt = { jobId: string, approvalId: string, status: string, observation: string | null, canVerify: boolean, sqlstate?: string, };
 
+export type PortableFile = { path: string, kind: string, contents: string, };
+
+export type PortableProfile = { id: string, name: string, revision: number, database: string, environment: string, driver: string, };
+
+export type PortableProfilePage = { profiles: Array<PortableProfile>, after: string | null, };
+
+export type PortableReference = { id: string, path: string, driver: string, environment: string, mapping: PortableProfile | null, stale: boolean, };
+
+export type PortableQuery = { path: string, reference: string, };
+
+export type PortableWorkspaceView = { id: string, name: string, folder: string, version: number, fingerprint: string, trusted: boolean, changed: boolean, files: Array<PortableFile>, references: Array<PortableReference>, queries: Array<PortableQuery>, profiles: Array<PortableProfile>, profilesAfter: string | null, profileProblem: string | null, trustProblem: string | null, problem: string | null, };
+
+export type PortableDraft = { requestId: string, open: McpQueryOpen, };
+
 export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null, comparison?: McpComparisonGrant, rowRead?: McpRowGrant, query?: McpQueryGrant, change?: McpChangeGrant, };
 
 export type McpScope = { id: string, connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<AiColumn>, };

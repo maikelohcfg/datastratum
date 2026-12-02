@@ -12,6 +12,7 @@ ipc-benchmark = ["tauri/custom-protocol"]
 fixtures = ["datastratum-application/fixtures", "datastratum-keyvalue/fixtures"]
 
 [dependencies]
+datastratum-workspace = { path = "../../../crates/workspace" }
 async-trait = "0.1"
 datastratum-mcp-bridge = { path = "../../../crates/mcp-bridge" }
 time = { version = "0.3", features = ["formatting"] }
@@ -56,7 +57,7 @@ gtk = "0.18.2"
 # Tauri's build script copies the verified DLL into the desktop target.
 # A direct links dependency ensures the runtime is staged before that copy.
 datastratum-duckdb-native-sys = { path = "../../../crates/duckdb-native-sys" }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 zeroize = "1"
 
 [build-dependencies]
