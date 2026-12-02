@@ -48,7 +48,10 @@ export function useMcpQueryHandoff(options:Options) {
       if(!alive.current || state.place!==origin.place || !matches(origin.target,open) || !matches(state.target,open) || document.querySelector("dialog[open]"))return false;
       const acknowledge:typeof queryApi.opened=portableName===undefined ? queryApi.opened :
         (requestId,sqlFingerprint,editorId)=>invoke<void>("portable_opened",{requestId,sqlFingerprint,editorId});
-      const ticket={id,open,confirming:false,deadline,restore:state.restore,release,acknowledge};
+      // A workspace lease lasts 30 seconds from native allocation. The external
+      // MCP event is already on its 20-second clock when it reaches this hook.
+      const leaseDeadline=portableName===undefined ? deadline : performance.now()+31000;
+      const ticket={id,open,confirming:false,deadline:leaseDeadline,restore:state.restore,release,acknowledge};
       if(!state.install(open,portableName))return false;
       current.current=ticket;setRequest(ticket);release=undefined;
       return true;
@@ -82,7 +85,7 @@ export function useMcpQueryHandoff(options:Options) {
       finish(ticket,"opened");
     }catch{
       if(!ticket.confirming){finish(ticket,"retired");return;}
-      // Native allows twenty seconds for this handoff. A provisional editor may
+      // Each source has its own native deadline. A provisional editor may
       // still become adopted after its WebView reply times out. During that wait
       // the editor remains read-only. Never enable it based on presence alone.
       do {

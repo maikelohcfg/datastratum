@@ -61,8 +61,6 @@ export const portableApi={
     const file=v.files.find(f=>f.path===path && f.kind==="sql");
     const ref=v.references.find(r=>r.id===v.queries.find(q=>q.path===path)?.reference);
     requireMatch(v.trusted && file && onMapping(target,ref));
-    if(file.contents.includes("\r") && (/\r(?!\n)/.test(file.contents) || /(^|[^\r])\n/.test(file.contents)))
-      throw Error("The SQL editor cannot preserve this file’s mixed or lone carriage returns. Save it with consistent LF or CRLF endings and review the changed workspace.");
     const receipt=await invoke<PortableDraft>("portable_draft",{workspaceId:v.id,fingerprint:v.fingerprint,path,sessionId:target.sessionId});
     try{
       const {open}=receipt;

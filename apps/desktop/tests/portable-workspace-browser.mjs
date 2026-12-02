@@ -74,7 +74,7 @@ export async function verifyPortableWorkspace(browser,origin,watch){
     assert.equal(await scope.locator("pre").textContent(),files[2].contents);
     await b("Review workspace trust…").click();assert(await approve.isDisabled());await check.check();await b("Keep inspecting").click();
     await b("Review workspace trust…").click();assert(await approve.isDisabled());await check.check();
-    const changed="\uFEFFSELECT 1 AS \"Q\";\r\n";await p.evaluate(sql=>window.portableFixture.update(sql),changed);
+    const changed="\uFEFFselect '💾';\rselect 20;\r\nselect 30;\n";await p.evaluate(sql=>window.portableFixture.update(sql),changed);
     await scope.getByText(/Workspace contents changed/).waitFor();assert.equal(await approve.count(),0);
     await trust();await b("Resolve connection…").click();const sel=p.getByLabel("Local profile",{exact:true});
     assert(await b("Save local mapping").isDisabled());assert.equal(await sel.locator("option:disabled").count(),1);
@@ -85,6 +85,7 @@ export async function verifyPortableWorkspace(browser,origin,watch){
     assert.equal((await calls("portable_release")).length,1);
     for(const [width,height] of [[1440,900],[1240,780],[1024,720],[820,680],[760,500],[390,740],[360,640]]){
       await p.setViewportSize({width,height});
+      await p.waitForFunction(()=>{const el=document.querySelector(".port-scroll");return el && el.scrollWidth<=el.clientWidth+1 && document.documentElement.scrollWidth<=innerWidth+1;},null,{timeout:2500,polling:"raf"});
       const measure=await scope.evaluate(el=>({panel:el.scrollWidth,space:el.clientWidth,document:document.documentElement.scrollWidth,window:innerWidth,overflow:[...el.querySelectorAll("*")].filter(n=>n.getBoundingClientRect().right>el.getBoundingClientRect().right+2).slice(0,6).map(n=>[n.tagName,n.className,n.clientWidth])}));
       assert(measure.panel<=measure.space+1 && measure.document<=measure.window+1,JSON.stringify(measure));
     }
@@ -94,6 +95,22 @@ export async function verifyPortableWorkspace(browser,origin,watch){
     await p.evaluate(()=>window.portableFixture.resume());await p.waitForFunction(()=>window.portableFixture.adopted.length===1);
     await p.waitForFunction(()=>!document.querySelector(".sql-document:not([hidden]) button[title^='Run all']")?.disabled);
     assert.equal(await p.evaluate(()=>window.sqlCalls.filter(c=>["editor_start","editor_estimate"].includes(c.command)).length),0);
+    const sql=changed.slice(1),input=panel.locator("textarea.inputarea").first();
+    await input.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.press("ArrowLeft");
+    await p.keyboard.press("ArrowDown");await p.keyboard.press("Home");await p.keyboard.press("Shift+End");
+    await panel.getByRole("button",{name:/^Run selection/}).click();await p.waitForFunction(()=>window.sqlCalls.some(c=>c.command==="editor_start"));
+    const submitted=await p.evaluate(()=>window.sqlCalls.find(c=>c.command==="editor_start").args);
+    assert.equal(submitted.source,sql);assert.equal(submitted.start,sql.indexOf("select 20"));assert.equal(submitted.end,submitted.start+"select 20;".length);
+    await panel.getByRole("button",{name:"Run all",exact:true}).click();
+    await p.waitForFunction(s=>window.sqlCalls.some(c=>c.command==="editor_start" && c.args.scope==="all" && c.args.source===s),sql);
+    await input.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.press("ArrowLeft");
+    await panel.getByRole("button",{name:"Format SQL",exact:true}).click();await panel.getByRole("button",{name:"Undo formatting"}).click();
+    await p.waitForFunction(s=>window.sqlCalls.filter(c=>c.command==="editor_describe_parameters").at(-1)?.args.source===s,sql);
+    const formatted=await p.evaluate(()=>window.sqlCalls.filter(c=>c.command==="editor_validate_format").at(-1).args);
+    assert.equal(formatted.source,sql);
+    await input.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.press("ArrowLeft");await p.keyboard.press("ArrowDown");
+    await p.keyboard.press("End");await p.keyboard.insertText(" -- edited");
+    await p.waitForFunction(s=>window.sqlCalls.filter(c=>c.command==="editor_describe_parameters").at(-1)?.args.source===s,sql.replace("select 20;","select 20; -- edited"));
     await p.getByRole("tab",{name:"Workspace",exact:true}).click();await b("Forget workspace trust").click();assert(await draft.isDisabled());
     await p.evaluate(()=>{window.portableFixture.view.references[0].stale=true;window.dispatchEvent(new Event("focus"));});
     await scope.getByText(/Local profile changed/).waitFor();await b("Resolve connection…").click();assert(await b("Save local mapping").isDisabled());await b("Back to workspace").click();
@@ -102,6 +119,6 @@ export async function verifyPortableWorkspace(browser,origin,watch){
     await scope.getByRole("button",{name:"datastratum.yaml Manifest"}).click();assert.equal(await scope.locator("pre").textContent(),files[0].contents);
     await mode("bad-view");await choose.click();await scope.getByText(/receipt did not match/).waitFor();
     assert.equal((await calls("portable_opened")).length,1);
-    console.log("Portable workspace renderer passed exact files, changed trust and stale mapping, disabled incompatible profiles, explicit connect, released altered draft, visible BOM/CRLF Monaco handoff, no SQL execution and seven widths.");
+    console.log("Portable workspace renderer passed exact files, changed trust and stale mapping, disabled incompatible profiles, explicit connect, released altered draft, visible mixed-EOL/BOM Monaco handoff, no automatic execution, exact Run selection/Run all and formatting undo across seven widths.");
   }finally{await p.close();}
 }

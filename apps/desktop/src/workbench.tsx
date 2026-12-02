@@ -59,7 +59,7 @@ const CustomerComparisonWorkspace = lazy(() => import("./customer-comparison-wor
 const TransferWorkspace = lazy(() => import("./transfer-workspace"));
 const ImportWorkspace = lazy(() => import("./import-workspace"));
 const ExportSetup = lazy(() => import("./export-setup").then(module => ({ default: module.ExportSetup })));
-type QueryTab = { id: string; name: string; target: Target; initial: EditorSnapshot; initialSql: string; storage: PrivateDraftSession; status: DocStatus; handoffUnknown?:boolean; closing?: "pending" | "unconfirmed" };
+type QueryTab = { id: string; name: string; target: Target; initial: EditorSnapshot; initialSql: string; preserveSource?:boolean; storage: PrivateDraftSession; status: DocStatus; handoffUnknown?:boolean; closing?: "pending" | "unconfirmed" };
 
 export function CloseReview({ title, body, action, dismiss, apply }: {
   title: string; body: string; action: string; dismiss: () => void; apply: () => void;
@@ -495,7 +495,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     if (!latestTabs.current.some(tab => tab.id === initial.editorId)) {
       const name = kept?.title ?? suppliedName ?? `query-${++sequence.current}.sql`;
       const storage = new PrivateDraftSession(owner, initial.editorId, name, initialSql, kept);
-      const tab = { id: initial.editorId, target: owner, name, initial, initialSql, storage,
+      const tab = { id: initial.editorId, target: owner, name, initial, initialSql, preserveSource:suppliedName!==undefined, storage,
         status: { snapshot: initial, dirty: !kept && !!initialSql, busy: false, draftId: kept?.id, draftTitle: kept?.title } };
       latestTabs.current = [...latestTabs.current, tab];
       setQueryTabs(old => old.some(t => t.id === tab.id) ? old : [...old, tab]);
@@ -1109,7 +1109,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           </Suspense></div>)}
         {queryTabs.map(tab => <Suspense key={tab.id} fallback={activeQuery === tab.id ? <p className="side-note" role="status">Opening SQL editor…</p> : null}>
           <SqlWorkspace handoffId={queryHandoff.request?.open.editor.editorId===tab.id ? queryHandoff.request.id : undefined}
-            handoffUnknown={!!tab.handoffUnknown} checkHandoff={()=>void checkHandoff(tab)} confirmHandoff={queryHandoff.confirm} initial={tab.initial} initialSql={tab.initialSql} storage={tab.storage} name={tab.name} target={tab.target} closing={tab.closing} checkClosure={() => void checkClosure(tab)} available={!!target} checkConnection={refresh} visible={activeQuery === tab.id} catalog={target ? latest : null}
+            handoffUnknown={!!tab.handoffUnknown} checkHandoff={()=>void checkHandoff(tab)} confirmHandoff={queryHandoff.confirm} initial={tab.initial} initialSql={tab.initialSql} preserveSource={tab.preserveSource} storage={tab.storage} name={tab.name} target={tab.target} closing={tab.closing} checkClosure={() => void checkClosure(tab)} available={!!target} checkConnection={refresh} visible={activeQuery === tab.id} catalog={target ? latest : null}
             layout={{ visible: layout.resultsOpen, height: resultsHeight, min: resultsMin, max: resultsMax,
               resize: resultsHeight => setLayout(prev => ({ ...prev, resultsHeight })) }} revealResults={revealResults} update={updateQuery} verify={() => void newQuery()} />
         </Suspense>)}</div>

@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import {originalLines,preserveOriginalLines} from "./sql-original-source";
 import * as monaco from "monaco-editor/editor/editor.api.js";
 import "monaco-editor/languages/definitions/sql/register.js";
 import "monaco-editor/features/tokenization/register.js";
@@ -27,8 +28,10 @@ export function readDraft(view: SqlEditor): Draft {
   const model = view.getModel()!;
   const selection = view.getSelection()!;
   const pos = selection.getPosition();
-  return { source: model.getValue(), from: model.getOffsetAt(selection.getStartPosition()), to: model.getOffsetAt(selection.getEndPosition()),
-    caret: model.getOffsetAt(pos), line: pos.lineNumber, column: pos.column, version: model.getVersionId() };
+  const original=originalLines(model);
+  const offset=(p:monaco.IPosition)=>original ? original.offset(p)-original.bomLength : model.getOffsetAt(p);
+  return { source: original ? original.source.slice(original.bomLength) : model.getValue(), from: offset(selection.getStartPosition()), to: offset(selection.getEndPosition()),
+    caret: offset(pos), line: pos.lineNumber, column: pos.column, version: model.getVersionId() };
 }
 export function scopeInput(draft: Draft, scope: EditorScope): SourceRange {
   return { source: draft.source, scope, start: scope === "statement" ? draft.caret : draft.from, end: scope === "statement" ? draft.caret : draft.to };
@@ -41,11 +44,13 @@ export function markEditorScope(editor: ReturnType<typeof createEditor>, stateme
   const model = editor.view.getModel();
   if (!model) return;
   const marks: monaco.editor.IModelDeltaDecoration[] = [];
+  const original=originalLines(model);
+  const position=(n:number)=>original ? original.position(n+original.bomLength,model) : model.getPositionAt(n);
   for (const { range, occurrences } of statements) {
-    marks.push({ range: new monaco.Range(range.startLine, 1, range.endLine, 1),
+    marks.push({ range: new monaco.Range(original ? position(range.from).lineNumber : range.startLine, 1, original ? position(range.to).lineNumber : range.endLine, 1),
       options: { isWholeLine: true, linesDecorationsClassName: "sql-range-mark" } });
     for (const { from, to } of occurrences) {
-      marks.push({ range: monaco.Range.fromPositions(model.getPositionAt(from), model.getPositionAt(to)),
+      marks.push({ range: monaco.Range.fromPositions(position(from), position(to)),
         options: { inlineClassName: "sql-parameter-mark" } });
     }
   }
@@ -53,8 +58,9 @@ export function markEditorScope(editor: ReturnType<typeof createEditor>, stateme
 }
 
 export function createEditor(host: HTMLElement, name: string, id: string, initialSql: string, catalog: () => CatalogRead | null, inform: (note: string) => void,
-  changed: () => void, language: "sql" | "mysql" | "sqlite" | "duckdb" = "sql") {
+  changed: () => void, language: "sql" | "mysql" | "sqlite" | "duckdb" = "sql", preserveSource=false) {
   const model = monaco.editor.createModel(initialSql, language === "mysql" ? "mysql" : "sql", monaco.Uri.from({ scheme: "inmemory", path: `/${id}/${name}` }));
+  const sourceChanges=preserveSource ? preserveOriginalLines(model,initialSql) : undefined;
   const view = monaco.editor.create(host, {
     model, theme: "datastratum", ariaLabel: `SQL editor ${name}`, automaticLayout: true, minimap: { enabled: false },
     fontFamily: '"IBM Plex Mono", SFMono-Regular, Menlo, Consolas, monospace', fontSize: 14, lineHeight: 24,
@@ -124,7 +130,7 @@ export function createEditor(host: HTMLElement, name: string, id: string, initia
     host.removeEventListener("paste", paste, true);
     owner.removeEventListener("datastratum:editor-undo", menuUndo);
     owner.removeEventListener("datastratum:editor-redo", menuRedo);
-    complete.dispose(); selection.dispose(); content.dispose(); view.dispose(); model.dispose();
+    complete.dispose(); selection.dispose(); content.dispose(); view.dispose(); sourceChanges?.dispose();model.dispose();
   }
   return { view, decorations, dispose };
 }

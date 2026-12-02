@@ -4,6 +4,7 @@ import type { CatalogRead } from "./catalog";
 import { Icon } from "./icons";
 import type { Target } from "./native";
 import { blankDraft, createEditor, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, scopeInput, type Draft } from "./sql-editor";
+import {readEditorFile} from "./sql-original-source";
 import { editorApi, nativeMessage, rangeLabel, transactionNames } from "./sql-native";
 import { SqlParameters } from "./sql-parameters";
 import { SqlResults, type OutputLayout } from "./sql-results";
@@ -20,10 +21,10 @@ const noStatements: EditorParameterStatement[] = [];
 const mod = /Mac|iPhone|iPad/i.test(navigator.platform) ? "⌘" : "Ctrl";
 const maxSourceBytes = 512 * 1024;
 
-export default function SqlWorkspace({ initial, initialSql = "", handoffId, confirmHandoff, handoffUnknown, checkHandoff, storage, target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, revealResults, update, verify }: {
+export default function SqlWorkspace({ initial, initialSql = "", preserveSource=false, handoffId, confirmHandoff, handoffUnknown, checkHandoff, storage, target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, revealResults, update, verify }: {
   handoffUnknown?:boolean;checkHandoff?:()=>void;handoffId?:string;confirmHandoff?:(id:string,readVisible:()=>string|null)=>void;
   storage: PrivateDraftSession;
-  initial: EditorSnapshot; initialSql?: string; target: Target; available: boolean; checkConnection: () => void; name: string; visible: boolean; catalog: CatalogRead | null; layout: OutputLayout;
+  initial: EditorSnapshot; initialSql?: string; preserveSource?:boolean; target: Target; available: boolean; checkConnection: () => void; name: string; visible: boolean; catalog: CatalogRead | null; layout: OutputLayout;
   revealResults: () => void; update: (id: string, status: DocStatus) => void; verify: () => void; closing?: "pending" | "unconfirmed"; checkClosure: () => void;
 }) {
   const handoffLocked=!!handoffId || !!handoffUnknown;
@@ -74,13 +75,11 @@ export default function SqlWorkspace({ initial, initialSql = "", handoffId, conf
     if (!host.current) return;
     const editor = createEditor(host.current, name, id, initialSql, () => latestCatalog.current, setFormatNote, () => {
       if (control.current) setDraft(readDraft(control.current.view));
-    });
+    },"sql",preserveSource);
     control.current = editor;
     const model = editor.view.getModel()!;
     const history = model.onDidChangeContent(event => {
-      // The model keeps its leading Unicode BOM separately from execution offsets.
-      // Only durable draft text includes it.
-      storage.edit(model.getValue(undefined, true));
+      storage.edit(readEditorFile(model));
       const formatted = undo.current;
       if (!formatted) return;
       const version = model.getAlternativeVersionId();
@@ -89,7 +88,7 @@ export default function SqlWorkspace({ initial, initialSql = "", handoffId, conf
     });
     setDraft(readDraft(editor.view));
     return () => { control.current = null; formatJob.current?.abort(); history.dispose(); editor.dispose(); };
-  }, [id, name, initialSql, storage]);
+  }, [id, name, initialSql, storage,preserveSource]);
   useLayoutEffect(() => {
     control.current?.view.updateOptions({ readOnly: !!closing || handoffLocked });
   }, [closing,handoffLocked]);
@@ -105,7 +104,7 @@ export default function SqlWorkspace({ initial, initialSql = "", handoffId, conf
       if(!view?.hasTextFocus() || !panel?.isConnected || panel.closest("[hidden]") || !panel.getClientRects().length ||
           document.visibilityState!=="visible" || !document.getElementById("sql-tab-"+id)?.matches('[aria-selected="true"]') ||
           document.querySelector("dialog[open]") || run.snapshot.transaction!=="idle" || run.snapshot.batch || parameters.open)return null;
-      return view.getModel()?.getValue(undefined,true) ?? null;
+      const model=view.getModel();return model ? readEditorFile(model) : null;
     };
     const frame=requestAnimationFrame(()=>confirmHandoff(handoffId,readVisible));
     return ()=>cancelAnimationFrame(frame);
