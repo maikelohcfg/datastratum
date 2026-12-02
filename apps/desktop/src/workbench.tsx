@@ -13,6 +13,7 @@ import { ExportDock, ExportHistory } from "./export-jobs";
 import type { ExportSource } from "./export-formats";
 import type { ExportJobs } from "./use-export-jobs";
 
+import { useDesignerDocuments, type HeldDesigner } from "./use-designer-documents";
 import { builderKey, importKey, transferKey, useTableDocuments, type TableDocument } from "./use-table-documents";
 import { checkEditor, editorApi, nativeMessage, transactionNames } from "./sql-native";
 import type { DocStatus } from "./sql-workspace";
@@ -32,6 +33,7 @@ const migrationDocument = "pg-migration-plan";
 const comparisonDocument = "pg-schema-comparison";
 const schemaDocument = "pg-schema-overview";
 const snapshotDocument = "pg-schema-snapshots";
+const DesignerWorkspace = lazy(() => import("./table-designer-workspace"));
 const TableWorkspace = lazy(() => import("./table-workspace").then(module => ({ default: module.TableWorkspace })));
 const BuilderWorkspace = lazy(() => import("./builder-workspace").then(module => ({ default: module.BuilderWorkspace })));
 const BackupWorkspace = lazy(() => import("./backup-workspace"));
@@ -145,8 +147,9 @@ function ObjectDetails({ object, target, close }: { object: ObjectSummary; targe
   </div>;
 }
 
-export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disconnect, editorRisk, flushDrafts, sessionNotice, setSessionNotice, openAnalytics, administrationTab }: {
+export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disconnect, editorRisk, flushDrafts, sessionNotice, setSessionNotice, openAnalytics, administrationTab, designerTab }: {
   context: SessionContext; refresh: () => void; checkCurrent: () => void; profiles: ExplorerProfiles;
+  designerTab: RefObject<HeldDesigner|null>;
   administrationTab: RefObject<{ target: Target; active: boolean } | null>;
   jobs: ExportJobs; openAnalytics: () => void;
   disconnect: (target: Target) => Promise<boolean>; editorRisk: RefObject<boolean>; flushDrafts: RefObject<(() => Promise<void>) | null>; sessionNotice: string; setSessionNotice: (text: string) => void;
@@ -158,7 +161,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   useEffect(() => {
     if (!target || (exportSource && target.sessionId !== exportSource.target.sessionId)) setExportSource(null);
   }, [target, exportSource]);
-  const [activeName, setActiveName] = useState<string | null>(() => administrationTab.current?.active ? adminDocument : null);
+  const [activeName, setActiveName] = useState<string | null>(() => designerTab.current?.active ? designerTab.current.document.key : administrationTab.current?.active ? adminDocument : null);
   const [adminTarget, setAdminTarget] = useState<Target | null>(() => administrationTab.current?.target ?? null);
   const [adminOpening, setAdminOpening] = useState(0);
   const adminProfile = adminTarget ? profiles.list.find(p => p.id === adminTarget.connectionId) : null;
@@ -181,6 +184,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const [queryTabs, setQueryTabs] = useState<QueryTab[]>([]);
   const [activeQuery, setActiveQuery] = useState<string | null>(null);
   const showObject = useCallback((key: string | null) => { setActiveQuery(null); setActiveName(key); }, []);
+  const designer = useDesignerDocuments(designerTab,activeQuery ? null : activeName,showObject);
   const data = useTableDocuments(target, activeQuery ? null : activeName, showObject);
   const objectTabs = data.documents;
   const [sqlError, setSqlError] = useState("");
@@ -233,7 +237,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   useLayoutEffect(() => {
     administrationTab.current = adminTarget ? { target: adminTarget, active: adminActive } : null;
   }, [administrationTab, adminTarget, adminActive]);
-  const snapshotPanel = adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
+  const snapshotPanel = !!designer.active || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
   const compactSnapshot = (snapshotPanel || !!activeTransfer) && window.matchMedia("(max-width:820px)").matches;
   const sideShown = compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
   const dedicatedPanel = snapshotPanel || !!activeBuilder || !!activeImport || !!activeTransfer || libraryActive;
@@ -672,6 +676,13 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
               <Icon name={t.schema ? "schema" : "folder"} />{t.label}</button>
             <button className="table-close-tab" aria-label={"Close " + (t.schema ? "schema overview" : "schema snapshots")} tabIndex={t.active ? 0 : -1} onClick={() => closeSnapshotTab(t.schema)}><Icon name="close" /></button>
           </div>)}
+          {designer.docs.map(d=><div className="table-doc-tab" key={d.key}>
+            <button role="tab" className="editor-tab" id={"tab-"+d.key} aria-controls={"panel-"+d.key} aria-selected={designer.active?.key===d.key}
+              tabIndex={designer.active?.key===d.key?0:-1} onClick={()=>showObject(d.key)} onKeyDown={e=>{if(e.key==="Delete"){e.preventDefault();designer.close(d.key);}}}
+              title={catalogText(d.schema).text+"."+catalogText(d.table).text}><Icon name="schema"/>Table designer · {catalogText(d.table).text}</button>
+            <button aria-label={"Close table designer for "+catalogText(d.table).text} className="table-close-tab" tabIndex={designer.active?.key===d.key?0:-1}
+              onClick={()=>designer.close(d.key)}><Icon name="close"/></button>
+          </div>)}
           {diagram && <div className="table-doc-tab">
             <button role="tab" className="editor-tab" id="pg-diagram-tab" aria-selected={diagramActive} tabIndex={diagramActive ? 0 : -1}
               aria-controls="pg-diagram-panel" onClick={() => showObject(diagramDocument)}
@@ -765,6 +776,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         <div className="workspace-dock" ref={dock}>
         <div className="workspace-dock" id="workspace-panel" role="tabpanel" aria-labelledby={activeTabId} tabIndex={0} hidden={!!activeQuery || dedicatedPanel || !!activeObject?.table}>
           {activeObject && target ? <><ObjectDetails object={activeObject} target={target} close={() => void data.close(activeObject.key)} />
+            {activeObject.kind==="BASE TABLE" && <button className="text-action" onClick={()=>{setSnapshotNavigation(false);designer.open(activeObject);}}>Open table designer</button>}
             <div className="table-open-status" role="status">{activeObject.error ? <>{activeObject.error} <button className="text-action" onClick={() => void data.load(activeObject)}>Try again</button></> : "Opening Data session…"}</div></>
             : <EmptyWorkspace context={context} />}
           <section id="results-panel" className="results-panel" aria-label="Output" hidden={!resultsVisible}
@@ -802,6 +814,10 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
             <SchemaSnapshotWorkspace key={JSON.stringify([chosenSchema,globalSnapshots])} target={snapshotTarget} scopeTarget={lastSnapshotTarget.current} entry={schemaActive} visible={schemaActive || snapshotsActive} global={globalSnapshots} compare={showComparison} openDiagram={showDiagram}
               showSaved={() => showSnapshots(globalSnapshots)} showSchema={showSchema} openProfile={profiles.open} hasProfile={id => profiles.list.some(p => p.id === id)} />
           </Suspense></div>}
+        {designer.docs.map(d=><div className="workspace-dock" key={d.key} role="tabpanel" id={"panel-"+d.key} aria-labelledby={"tab-"+d.key} hidden={designer.active?.key!==d.key}>
+          <Suspense fallback={<p className="side-note" role="status">Opening table designer…</p>}>
+            <DesignerWorkspace document={d} active={designer.active?.key===d.key} current={target} retain={v=>designer.retain(d.key,v)}/>
+          </Suspense></div>)}
         {diagram && <div className="workspace-dock" id="pg-diagram-panel" role="tabpanel" aria-labelledby="pg-diagram-tab" hidden={!diagramActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening physical diagram…</p>}>
             <PhysicalErWorkspace key={diagram.opening} receipt={diagram.receipt} initialFocus={diagram.initialFocus} visible={diagramActive} />
@@ -841,7 +857,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
           <Suspense fallback={<p className="side-note" role="status">Opening Data tab…</p>}>
             <TableWorkspace target={doc.target} table={doc.table} initialQuery={doc.query} active={!!target && activeObject?.key === doc.key}
               importRefresh={doc.importRefresh} onExport={setExportSource} onImport={()=>openImport(doc)} onTransfer={() => openTransfer(doc)}
-              onBuilder={() => openBuilder(doc)}
+              onDesigner={()=>{setSnapshotNavigation(false);designer.open(doc);}} onBuilder={() => openBuilder(doc)}
               onReopen={() => data.inspect(doc, true, doc.schema)}
               onFollow={(row, fk) => data.follow(doc, row, fk)} onBack={doc.source && objectTabs.some(t => t.key === doc.source) ? () => showObject(doc.source!) : undefined}
               onRisk={dirty => data.report(doc.key, "dirty", dirty)} onSessionState={state => data.report(doc.key, "status", state)} />

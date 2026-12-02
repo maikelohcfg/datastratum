@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./native";
+import type { HeldDesigner } from "./use-designer-documents";
 import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
 import { ConnectionSheet } from "./connection-sheet";
@@ -72,6 +73,7 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
   const [sessionNotice, setSessionNotice] = useState("");
   const [disconnectReview, setDisconnectReview] = useState<{ resolve: (allow: boolean) => void } | null>(null);
   const editorRisk = useRef(false);
+  const designerTab = useRef<HeldDesigner|null>(null);
   const administrationTab = useRef<{ target: Target; active: boolean } | null>(null);
   const flushDrafts = useRef<(() => Promise<void>) | null>(null);
   const disconnecting = useRef(false);
@@ -144,7 +146,7 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
     </Suspense> : mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
       <MongoWorkbench key={key} target={mongo} checkCurrent={checkCurrent} profiles={explorerProfiles} />
     </Suspense> : <Workbench key={key} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
-      profiles={explorerProfiles} administrationTab={administrationTab} openAnalytics={openAnalytics} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
+      profiles={explorerProfiles} administrationTab={administrationTab} designerTab={designerTab} openAnalytics={openAnalytics} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
       sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />}
     {jobs.detailsId && <ExportDetails store={jobs}/>}
     {sheet && <ConnectionSheet profileId={sheet.id} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}

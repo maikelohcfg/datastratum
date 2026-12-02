@@ -27,6 +27,7 @@ type Props = {
   onReopen?: () => void;
   onExport: (source: ExportSource) => void;
   onBuilder: () => void;
+  onDesigner: () => void;
   onImport: () => void;
   onTransfer: () => void;
   onRisk: (dirty: boolean) => void;
@@ -53,6 +54,7 @@ function TableDocument({
   onBack,
   onReopen,
   onExport,
+  onDesigner,
   onBuilder,
   onImport,
   onTransfer,
@@ -300,6 +302,7 @@ function TableDocument({
             </button>
           ))}
         </div>
+        {table.kind==="table" && <button className="td-back" disabled={!active} onClick={onDesigner}>Open table designer</button>}
         {onBack && (
           <button className="td-back" onClick={onBack}>
             Back to source table
