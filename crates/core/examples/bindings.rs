@@ -88,6 +88,7 @@ use datastratum_core::{
     MongoErrorKind, MongoField, MongoInspection, MongoObservedKind, MongoPageEnd, MongoReadPage,
     MongoSlot,
 };
+use datastratum_core::{McpClient, McpClientsState, McpGrant, McpPending, McpScope};
 use datastratum_core::{
     MigrationApplyEvidence, MigrationApplyEvidencePage, MigrationApplyPhase, MigrationApplyStatus,
     MigrationEvidenceSection, MigrationVerification,
@@ -147,6 +148,11 @@ fn main() -> io::Result<()> {
     let config = Config::new();
     let types = [
         AiColumn::decl(&config),
+        McpPending::decl(&config),
+        McpGrant::decl(&config),
+        McpClient::decl(&config),
+        McpScope::decl(&config),
+        McpClientsState::decl(&config),
         AiRecipient::decl(&config),
         AiContextEntry::decl(&config),
         AiDisclosure::decl(&config),

@@ -6,7 +6,7 @@
   "packageManager": "pnpm@9.15.0",
   "engines": { "node": "24.21.0", "pnpm": "9.15.0" },
   "scripts": {
-    "tauri": "pnpm --filter @datastratum/desktop exec tauri",
+    "tauri": "node scripts/tauri.mjs",
     "desktop:build": "pnpm --filter @datastratum/desktop run build",
     "desktop:smoke": "node apps/desktop/scripts/native-smoke.mjs",
     "desktop:test": "pnpm --filter @datastratum/desktop run test:browser"

@@ -16,7 +16,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 ROOT_INPUTS = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "package.json",
-               "pnpm-lock.yaml", "pnpm-workspace.yaml", "LICENSE", "NOTICE", "scripts/prepare_duckdb.py",
+               "pnpm-lock.yaml", "pnpm-workspace.yaml", "LICENSE", "NOTICE", "scripts/prepare_duckdb.py", "scripts/tauri.mjs",
                "crates/duckdb-native-sys/THIRD-PARTY-NOTICES.txt"}
 DESKTOP_INPUTS = {"package.json", "index.html", "tsconfig.json", "vite.config.ts", "src-tauri/build.rs",
                   "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json", "src-tauri/tauri.linux.conf.json", "scripts/native-smoke.mjs"}
@@ -38,6 +38,8 @@ def build_input(path):
         return (rel.as_posix() in DESKTOP_INPUTS or rel.parts[:1] == ("src",)
                 or rel.parts[:2] in (("src-tauri", "src"), ("src-tauri", "icons"),
                                      ("src-tauri", "native"), ("src-tauri", "benchmark")))
+    if parts[:3] == ("crates", "mcp-bridge", "src") and path.suffix in (".m", ".c"):
+        return True
     if len(parts) >= 3 and parts[0] in ("apps", "crates"):
         return parts[2:] in (("Cargo.toml",), ("build.rs",)) or (
             parts[2] in ("src", "tests", "examples") and path.suffix in (".rs", ".sql")

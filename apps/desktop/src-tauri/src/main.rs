@@ -26,6 +26,9 @@ mod key_hash_ipc_tests;
 mod key_ipc_tests;
 #[cfg(test)]
 mod key_test_window;
+mod mcp_clients;
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+mod mcp_integration;
 #[cfg(test)]
 mod mongo_aggregation_ipc_tests;
 mod mongo_browser;
@@ -260,6 +263,7 @@ fn main() {
             app.manage(export_commands::Exports::open(&directory));
             app.manage(import_commands::Imports::open(&directory));
             app.manage(workbench::snapshots::Snapshots::open(&directory));
+            app.manage(mcp_clients::McpClients::new(directory.clone()));
             app.manage(ai_context::AiContexts::new(directory.clone()));
             app.manage(private_fixture::PrivateFixtures::new(directory.clone()));
             app.manage(backup_commands::Backups::open(&directory));
@@ -279,6 +283,7 @@ fn main() {
             };
             app.manage(MongoBrowser::new(mongo));
             app.manage(workbench);
+            mcp_clients::start_mcp_host(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -313,6 +318,12 @@ fn main() {
             backup_commands::backup_status,
             backup_commands::backup_stop,
             backup_commands::backup_verify,
+            mcp_clients::mcp_clients_state,
+            mcp_clients::mcp_clients_confirm,
+            mcp_clients::mcp_clients_decline,
+            mcp_clients::mcp_clients_scope,
+            mcp_clients::mcp_clients_grant,
+            mcp_clients::mcp_clients_revoke,
             ai_context::ai_context_open,
             ai_context::ai_context_review,
             ai_context::ai_context_send,

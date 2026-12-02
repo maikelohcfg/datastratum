@@ -12,6 +12,16 @@ export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
 export type AiColumn = { name: string, nativeType: string, nullable: boolean, };
 
+export type McpPending = { id: string, label: string, keyFingerprint: string, remainingSeconds: number, attemptsLeft: number, clientKeyFingerprint: string | null, };
+
+export type McpGrant = { connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<string>, expiresAt: string, reconnect: boolean, };
+
+export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null, };
+
+export type McpScope = { id: string, connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<AiColumn>, };
+
+export type McpClientsState = { configuration: string | null, message: string, pending: Array<McpPending>, clients: Array<McpClient>, activity: Array<string>, };
+
 export type AiRecipient = { id: string, label: string, endpoint: string, model: string, local: boolean, };
 
 export type AiContextEntry = { id: string, role: string, columns: Array<AiColumn>, recipients: Array<AiRecipient>, };
