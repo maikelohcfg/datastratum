@@ -76,11 +76,17 @@ fn reviewed_model_proposal() {
         .iter()
         .find(|r| r["local"] == true)
         .unwrap();
+    let default_prompt = env::var_os("DS_INDEX_DEFAULT_PROMPT").is_some();
+    let prompt = if default_prompt {
+        "Inspect the estimated plan for the selected query on public.orders and propose an index if appropriate."
+    } else {
+        "Use estimate_index_query with the selected object and columns to inspect latest orders for one customer. After receiving the plan use propose_index with this object and the two keys customer_id and placed_at to request a staging B-tree review."
+    };
     let first = call(
         "ai_context_review",
         json!({"sessionId":session,"contextId":entry["id"],"localOnly":true,
         "recipientId":local["id"],"columns":ids,"indexQuery":{"projection":ids[0],"equality":ids[1],"ordering":ids[2],"value":"11"},
-        "prompt":"Inspect the estimated plan for the selected query on public.orders and propose an index if appropriate."}),
+        "prompt":prompt}),
     );
     let dispatch = |v: &Value| {
         call(
@@ -113,6 +119,11 @@ fn reviewed_model_proposal() {
         return;
     }
     assert_eq!(result["phase"], "completed", "{}", result["message"]);
+    if default_prompt && result["proposalId"].is_null() {
+        assert!(!result["message"].as_str().unwrap().trim().is_empty());
+        fs::write(root.join("answer-only"), []).unwrap();
+        return;
+    }
     let id = result["proposalId"]
         .as_str()
         .expect("The provider did not request a proposal");

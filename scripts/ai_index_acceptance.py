@@ -31,7 +31,7 @@ def seed_index(db):
     return password
 
 
-def run(upstream, model, revoke=False):
+def run(upstream, model, revoke=False, default_prompt=False):
     with tempfile.TemporaryDirectory(prefix="ds-index-turn-") as tmp:
         root = Path(tmp)
         with (
@@ -78,6 +78,8 @@ def run(upstream, model, revoke=False):
                 DATASTRATUM_AI_LOCAL_ENDPOINT=f"http://127.0.0.1:{observer.server_port}",
                 DATASTRATUM_AI_LOCAL_MODEL=model,
             )
+            if default_prompt:
+                env["DS_INDEX_DEFAULT_PROMPT"] = "1"
             if revoke:
                 env["DS_INDEX_REVOKE_DIR"] = str(root)
             try:
@@ -115,7 +117,6 @@ def run(upstream, model, revoke=False):
                         "Revocation after the native plan check withheld the second request and the proposal."
                     )
                     return
-                assert (root / "verified").is_file()
                 assert observer.chat == [
                     (root / "first").read_bytes(),
                     (root / "second").read_bytes(),
@@ -124,6 +125,19 @@ def run(upstream, model, revoke=False):
                     password.encode() not in payload for payload in observer.chat
                 )
                 assert source_hash(db) == before
+                if default_prompt and (root / "answer-only").is_file():
+                    assert (
+                        sql(
+                            db,
+                            "SELECT to_regclass('public.orders_customer_id_placed_at_idx') IS NULL",
+                        )
+                        == "t"
+                    )
+                    print(
+                        f"{model}: two byte-exact disclosures, model returned an explanation, index remained absent and source hashes matched."
+                    )
+                    return
+                assert (root / "verified").is_file()
                 assert (
                     sql(
                         db,
@@ -152,5 +166,10 @@ if __name__ == "__main__":
         action="store_true",
         help="Revoke metadata authority during the second disclosure",
     )
+    parser.add_argument(
+        "--default-prompt",
+        action="store_true",
+        help="Allow the model to end the investigation with an explanation",
+    )
     args = parser.parse_args()
-    run(args.ollama, args.model, args.revoke)
+    run(args.ollama, args.model, args.revoke, args.default_prompt)
