@@ -1,0 +1,65 @@
+"""Exercise the installed AI metadata disclosure workflow in a disposable Debian desktop account."""
+
+import argparse
+import hashlib
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from postgres_desktop_fixture import ROOT, database_fixture
+from ai_context_acceptance import seed_ai, source_hash
+
+
+def run(package, screenshot):
+    with tempfile.TemporaryDirectory(prefix="ds-ai-gtk-") as temporary:
+        root = Path(temporary)
+        shared = root / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)  # Only the temporary desktop account and this harness share the mount.
+        with database_fixture(root, True) as (db, network):
+            password = seed_ai(db)
+            before = source_hash(db)
+            gtk = ROOT / "infrastructure/linux-smoke"
+            command = ["docker", "run", "--rm", "--init", "-i", "--pull=never", "--platform", "linux/amd64",
+                       "--network", network, "--shm-size=256m"]
+            mounts = [(package, "/input/app.deb"), (root / "ca.crt", "/input/ca.crt"),
+                      (root / "server/server.crt", "/input/server.crt"),
+                      (root / "server/server.key", "/input/server.key")]
+            for file in ["ai-context-ui.py", "customer-transfer-ui.py", "postgres-snapshot-ui.py",
+                         "mongo-profile-ui.py", "mongo-ui.py", "profile-ui.py"]:
+                mounts.append((gtk / file, "/input/" + file))
+            mounts.append((ROOT / "scripts/ai_context_provider_fixture.py", "/input/ai_context_provider_fixture.py"))
+            for source, target in mounts:
+                command.extend(["--mount", f"type=bind,src={source},dst={target},readonly"])
+            command += ["--mount", f"type=bind,src={shared},dst=/shared",
+                        "datastratum-linux-smoke-env:1.96.1-amd64", "timeout", "480", "bash", "-ec", """
+                dpkg -i /input/app.deb
+                dpkg-query -W -f='${Package} ${Version} ${Status}\\n' data-stratum libwebkit2gtk-4.1-0
+                install -m 0600 -o smoketest /input/server.key /tmp/ds-test-team-server.key
+                export SSL_CERT_FILE=/input/ca.crt
+                IFS= read -r PGPASSWORD
+                export PGPASSWORD GTK_MODULES=atk-bridge
+                unset NO_AT_BRIDGE
+                runuser -u smoketest -- bash -ec '
+                    DATASTRATUM_STATE_DIR=$(mktemp -d)
+                    XDG_RUNTIME_DIR=$(mktemp -d)
+                    export DATASTRATUM_STATE_DIR XDG_RUNTIME_DIR
+                    xvfb-run -a dbus-run-session -- python3 /input/ai-context-ui.py /usr/bin/datastratum-desktop
+                '
+            """]
+            subprocess.run(command, input=(password+"\n").encode(), check=True, timeout=540)
+            assert source_hash(db) == before
+            if screenshot:
+                shutil.copyfile(shared / "disclosure.png", screenshot)
+        with package.open("rb") as stream:
+            print("Installed package SHA-256", hashlib.file_digest(stream, "sha256").hexdigest())
+        print("Both PostgreSQL source tables retained their original contents.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("--screenshot", type=Path)
+    args = parser.parse_args()
+    run(args.package.resolve(strict=True), args.screenshot)
