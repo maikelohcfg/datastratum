@@ -28,6 +28,28 @@ export type ErKeyState = "captured" | "external" | "hidden" | "definition_only";
 
 export type ErKey = { source: string, name: string, state: ErKeyState, targetSchema: string | null, target: string | null, };
 
+export type DesignerSource = { connectionId: string, connectionRevision: number, sessionId: string, database: string, schema: string, table: string, };
+
+export type DesignerType = "text" | "bigint" | "integer" | "boolean";
+
+export type DesignerDraft = { column: string, dataType: DesignerType, uniqueName: string | null, };
+
+export type DesignerColumn = { name: string, nativeType: string, nullable: boolean, expression: string | null, };
+
+export type DesignerDefinition = { kind: string, name: string, definition: string, };
+
+export type DesignerBaseline = { database: string, schema: string, table: string, login: string, role: string, serverVersion: string, fingerprint: string, canAlter: boolean, maxIdentifierBytes: number, columns: Array<DesignerColumn>, definitions: Array<DesignerDefinition>, };
+
+export type DesignerPhase = "draft" | "reviewed" | "applying" | "committing" | "committed" | "unknown" | "failed";
+
+export type DesignerVerification = "unchecked" | "expected" | "original" | "different" | "writer_active" | "unavailable";
+
+export type DesignerErrorKind = "invalid" | "stale" | "denied" | "busy" | "unavailable" | "limit" | "database";
+
+export type DesignerError = { kind: DesignerErrorKind, message: string, sqlstate: string | null, };
+
+export type DesignerView = { source: DesignerSource, baselineId: string, reviewId: string | null, phase: DesignerPhase, draft: DesignerDraft | null, sql: Array<string>, baseline: DesignerBaseline, verification: DesignerVerification, observed: DesignerBaseline | null, error: DesignerError | null, };
+
 export type AdminSource = { connectionId: string, connectionRevision: number, sessionId: string, database: string, };
 
 export type AdminServer = { database: string, login: string, role: string, version: string, versionNumber: string, encoding: string, timeZone: string, startedAt: string, inRecovery: boolean, readOnly: boolean, };

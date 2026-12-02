@@ -41,7 +41,7 @@ pub(super) async fn start(
     }
     let writer = prep.writer.as_ref().ok_or_else(stale)?.clone();
     let id = Uuid::new_v4();
-    let lock = journal::WorkerLock::create(&snaps.apply.directory, id)?;
+    let lock = journal::WorkerLock::create(&snaps.apply.directory, "migration", id)?;
     let mut initial = prep.status.clone();
     initial.approval_id = None;
     initial.run_id = Some(id.to_string());

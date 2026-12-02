@@ -1,56 +1,7 @@
 //! The unique claim and commit intent survive process failure and concurrent desktop instances.
+pub(super) use super::super::lease::WorkerLock;
 use super::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::{
-    fs,
-    io::ErrorKind,
-    path::{Path, PathBuf},
-};
-
-pub(super) struct WorkerLock {
-    file: Option<fs::File>,
-    path: PathBuf,
-}
-impl WorkerLock {
-    fn path(directory: &Path, run: Uuid) -> PathBuf {
-        directory.join(format!("migration-{run}.lock"))
-    }
-    pub(super) fn create(directory: &Path, run: Uuid) -> Result<Self> {
-        let path = Self::path(directory, run);
-        let mut options = fs::OpenOptions::new();
-        options.read(true).write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = options.open(&path).map_err(|_| storage())?;
-        file.try_lock().map_err(|_| storage())?;
-        Ok(Self {
-            file: Some(file),
-            path,
-        })
-    }
-    pub(super) fn alive(directory: &Path, run: Uuid) -> Result<bool> {
-        let path = Self::path(directory, run);
-        let file = match fs::OpenOptions::new().read(true).write(true).open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(_) => return Err(storage()),
-        };
-        match file.try_lock() {
-            Ok(()) => Ok(false),
-            Err(fs::TryLockError::WouldBlock) => Ok(true),
-            Err(_) => Err(storage()),
-        }
-    }
-}
-impl Drop for WorkerLock {
-    fn drop(&mut self) {
-        drop(self.file.take());
-        let _ = fs::remove_file(&self.path);
-    }
-}
 
 fn encode<T: Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|_| storage())
@@ -103,7 +54,7 @@ pub(super) async fn recover(snaps: &Snapshots, key: Pair) -> Result<Option<Statu
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage())?;
         let Some(mut s) = status(&tx, &key)? else { return Ok(None); };
         let run = uuid(s.run_id.as_deref().ok_or_else(storage)?)?;
-        if active(s.phase) && !WorkerLock::alive(&directory, run)? {
+        if active(s.phase) && !WorkerLock::alive(&directory, "migration", run)? {
             if s.phase == Phase::Committing {
                 s.phase = Phase::Unknown;
                 s.message = "The original desktop stopped while awaiting the commit reply. Verify from a fresh connection.".into();

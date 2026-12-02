@@ -122,6 +122,8 @@ impl Store {
             tx.pragma_update(None, "user_version", 2)
                 .map_err(|_| storage())?;
         }
+        tx.execute_batch(include_str!("designer/journal.sql"))
+            .map_err(|_| storage())?;
         tx.commit().map_err(|_| storage())?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }

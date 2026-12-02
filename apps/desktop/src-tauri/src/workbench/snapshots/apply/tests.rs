@@ -346,7 +346,7 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
         let writer = prep.writer.take().unwrap();
         let live = prep.live.take().unwrap();
         let id = Uuid::new_v4();
-        let lock = journal::WorkerLock::create(dir.path(), id).unwrap();
+        let lock = journal::WorkerLock::create(dir.path(), "migration", id).unwrap();
         let mut state = prep.status.clone();
         state.phase = Phase::Running;
         state.run_id = Some(id.to_string());
@@ -530,7 +530,10 @@ async fn two_hosts_share_one_claim_and_an_unresolved_scope_blocks_a_new_pair() {
         let mut state = p.initial();
         state.run_id = Some(id.to_string());
         state.phase = Phase::Running;
-        (state, journal::WorkerLock::create(dir.path(), id).unwrap())
+        (
+            state,
+            journal::WorkerLock::create(dir.path(), "migration", id).unwrap(),
+        )
     };
     let (first, lock1) = admission(&plan);
     let (second, lock2) = admission(&plan);
