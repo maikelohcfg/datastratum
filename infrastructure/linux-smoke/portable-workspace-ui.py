@@ -17,6 +17,13 @@ CHANGED = "1cf4ec3ceac716b96e74b1ea88987656d2920fd00d270df3467025809b5889cd"
 QUERY = "queries/monthly-revenue.sql"
 
 
+def sql_receipts():
+    # A new desktop may create its activity database lazily on first connection.
+    if not (Path(os.environ["DATASTRATUM_STATE_DIR"]) / "activity.sqlite").exists():
+        return []
+    return ui.sql_receipts()
+
+
 def checkpoint(name):
     shared = Path("/shared")
     (shared / (name + ".request")).touch()
@@ -63,16 +70,23 @@ class Workspace(snapshot.SnapshotSurface):
 
     def choose_folder(self, directory):
         self.key_action("Open workspace…")
-        dialog = self.wait("native workspace directory chooser", lambda n: n.get_name() == "Open workspace folder"
-                           and n.get_role_name() in ("file chooser", "dialog"))
-        self.keyboard.keys("ctrl+l")
-        entry = self.wait("focused native folder location entry", lambda n: n.get_role_name() in ("entry", "text")
-                          and n.get_state_set().contains(ui.Atspi.StateType.FOCUSED)
-                          and n.get_state_set().contains(ui.Atspi.StateType.EDITABLE), dialog)
         active = self.toplevel(("dialog", "file chooser"), "Open workspace folder")
-        if entry.set_text_contents(str(directory)) is False:
-            raise RuntimeError("GTK refused the disposable workspace path")
-        self.wait("exact folder location", lambda n: n.get_text_iface() and n.get_text(0, 2048) == str(directory), active)
+        if directory.parent != Path.home():
+            raise RuntimeError("Expected a disposable directory inside the test user's home")
+        # The GTK SelectFolder dialog initially shows Recent, whose location entry
+        # does not select a row. Select the exact fixture from the Home file list.
+        self.keyboard.keys("alt+Home")
+        def select_directory(node):
+            if node.get_name() != "Files" or node.get_role_name() != "table":
+                return False
+            for row in range(node.get_n_rows()):
+                # GtkTreeView wraps the text and icon inside its Name cell.
+                cell = node.get_accessible_at(row, 0)
+                if cell and any(part.get_name() == directory.name for part in ui.accessible_nodes(cell)):
+                    node.add_row_selection(row)
+                    return node.is_row_selected(row)
+            return False
+        self.wait("selected fixture directory in the native file list", select_directory, active)
         self.action("Open", active)
         self.label("Portable files")
         self.toplevel(("window", "frame"))
@@ -103,15 +117,17 @@ class Workspace(snapshot.SnapshotSurface):
         self.reviewed_digest(REVIEWED)
         self.press("Trust these reviewed workspace files on this device.")
         self.press("Trust reviewed files")
-        self.label("Trusted on this device")
+        self.enabled("Forget workspace trust", True)
         self.press("Resolve connection…")
         self.select("Local profile", "Development · PostgreSQL · Development")
-        self.label("Development · revision 1")
+        self.wait("saved Development revision 1", lambda n: n.get_role_name() in
+                  ("description value", "definition", "static", "paragraph", "section")
+                  and ui.text_runs(n).strip() == "Development · revision 1")
         self.press("Save local mapping")
         self.enabled("Connect saved profile", True)
         checkpoint("before-connect")
         ui.progress("Trusted the exact reviewed digest and mapped the saved profile while PostgreSQL remained disconnected")
-        before = ui.sql_receipts()
+        before = sql_receipts()
         self.press("Connect saved profile")
         self.enabled("Open as SQL draft", True)
         self.toplevel(("window", "frame"))
@@ -122,7 +138,7 @@ class Workspace(snapshot.SnapshotSurface):
                            n.get_state_set().contains(ui.Atspi.StateType.EDITABLE))
         if not editor.grab_focus() or self.copy_focused_sql().encode() != (folder / QUERY).read_bytes():
             raise RuntimeError("Unsent editor content differs from the reviewed workspace bytes")
-        if ui.sql_receipts() != before:
+        if sql_receipts() != before:
             raise RuntimeError("Opening the workspace draft created SQL execution activity")
         checkpoint("unsent-draft")
         ui.progress("Opened the exact reviewed SQL in an idle editor without submitting it")
@@ -130,12 +146,12 @@ class Workspace(snapshot.SnapshotSurface):
         self.label("Workspace access")
         path = folder / QUERY
         path.write_bytes(path.read_bytes().replace(b"LIMIT 12", b"LIMIT 24"))
-        self.label("Workspace contents changed.")
+        self.enabled("Review workspace trust…", True)
         self.enabled("Open as SQL draft", False)
         self.press("Review workspace trust…")
         self.reviewed_digest(CHANGED)
         self.press("Keep inspecting")
-        if ui.sql_receipts() != before:
+        if sql_receipts() != before:
             raise RuntimeError("Workspace invalidation created SQL execution activity")
         ui.progress("Detected a changed query and required consent for its new fingerprint")
 
@@ -146,9 +162,9 @@ if __name__ == "__main__":
     listener = ui.enable_accessibility()
     surface = Workspace(sys.argv[1])
     try:
-        with tempfile.TemporaryDirectory(prefix="ds-reviewed-") as root:
-            folder = Path(root) / "ecommerce-database"
-            shutil.copytree("/input/example", folder)
+        with tempfile.TemporaryDirectory(prefix="ecommerce-database-", dir=Path.home()) as root:
+            folder = Path(root)
+            shutil.copytree("/input/example", folder, dirs_exist_ok=True)
             surface.exercise(folder)
     finally:
         surface.stop()
