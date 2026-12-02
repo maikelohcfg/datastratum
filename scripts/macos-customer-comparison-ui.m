@@ -30,35 +30,7 @@ static void saveTarget(NSDictionary *env) {
     step(@"Verified saved MySQL role with its private CA");
 }
 
-static void inspectSourceTrust(NSDictionary *env) {
-    NSString *port = env[@"PGPORT"];
-    press(mongoControl(@"New connection"));
-    press(mongoControl(@"PostgreSQL"));
-    profileText(@"Profile name", @"profile-name", @"Development");
-    profileText(@"Database host", @"db-host", @"localhost");
-    profileText(@"Port", @"db-port", port);
-    profileText(@"Database", @"db-name", @"postgres");
-    profileText(@"Database user", @"db-user", @"ds_reader");
-    protectedSessionEntry(@[@"Development", @"PostgreSQL", [@"localhost:" stringByAppendingString:port],
-                           @"ds_reader", @"postgres"], env[@"DS_PROOF_PASSWORD_FILE"]);
-    waitName(@"Credential ready for this target", nil, NO);
-    step(@"Connecting the saved PostgreSQL source");
-    press(mongoControl(@"Save profile"));
-    waitName(@"Profile saved on this device", nil, NO);
-    press(mongoControl(@"Connect"));
-    waitName(@"Connect could not complete", nil, NO);
-    press(mongoControl(@"Test connection"));
-    // The native driver may map the failed verified handshake to either diagnostic.
-    NSString *denial = await(@"rejection of untrusted PostgreSQL certificate", ^id {
-        if (lookup(@"Database TLS verification failed", nil, NO)) return @"Database TLS verification failed";
-        if (lookup(@"The TLS handshake failed. Verify the database hostname and trusted certificate authorities.", nil, NO))
-            return @"The TLS handshake failed.";
-        if (lookup(@"A verified database session could not be opened. Check the endpoint, authentication and route.", nil, NO))
-            return @"A verified database session could not be opened.";
-        return nil;
-    });
-    step(denial);
-}
+#include "macos-saved-postgres-trust.h"
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
@@ -71,7 +43,7 @@ int main(int argc, const char *argv[]) {
                     [env[@"PGHOSTADDR"] isEqualToString:@"127.0.0.1"], @"Use the isolated customer comparison fixture.");
             launch(binary, YES, NO, NO, NO, nil);
             saveTarget(env);
-            inspectSourceTrust(env);
+            inspectSourceTrust(env, @"ds_reader");
             closeProduct(); app=NULL;
             launch(binary, NO, NO, NO, NO, nil);
             press(mongoControl(@"customers"));
