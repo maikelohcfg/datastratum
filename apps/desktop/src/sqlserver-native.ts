@@ -1,0 +1,34 @@
+import {invoke} from "@tauri-apps/api/core";
+import type {SqlServerBatch,SqlServerCatalogColumn,SqlServerNativeError,SqlServerObjects,SqlServerOpened,SqlServerTransaction} from "../../../packages/contracts/src/index";
+
+export const server={
+  open:()=>invoke<SqlServerOpened>("sqlserver_open"),
+  close:(sessionId:string,discard:boolean)=>invoke<void>("sqlserver_close",{sessionId,discard}),
+  objects:(sessionId:string,afterId:number)=>invoke<SqlServerObjects>("sqlserver_objects",{sessionId,afterId,limit:50}),
+  columns:(sessionId:string,objectId:number)=>invoke<SqlServerCatalogColumn[]>("sqlserver_columns",{sessionId,objectId}),
+  execute:(sessionId:string,requestId:string,sql:string,scope:"batch"|"selection"|"all",start:number,end:number)=>
+    invoke<SqlServerBatch>("sqlserver_execute",{sessionId,requestId,sql,scope,start,end}),
+  format:(sql:string)=>invoke<string>("sqlserver_format",{sql}),
+  cancel:(sessionId:string,requestId:string)=>invoke<void>("sqlserver_cancel",{sessionId,requestId}),
+};
+const messages:Record<SqlServerNativeError["kind"],string>={
+  invalid:"The native driver rejected this SQL or batch range.",connection:"Connection unavailable.",tls:"Could not verify the encrypted connection.",
+  server:"SQL Server reported an error.",target_changed:"The server session or database identity changed.",closed:"The SQL Server session ended.",
+  limit:"The response exceeded the SQL Server driver limits.",unsupported_type:"The result contains an unsupported native type.",
+  money_projection_required:"Project money or smallmoney as decimal(19,4) to preserve its exact value.",cancelled:"Execution cancelled.",
+  timed_out:"Execution timed out.",outcome_unknown:"Execution outcome unknown.",
+};
+export function nativeError(e:unknown):SqlServerNativeError|null{
+  if(e && typeof e==="object" && "kind" in e && typeof e.kind==="string" && Object.hasOwn(messages,e.kind))return e as SqlServerNativeError;
+  return null;
+}
+export function problem(e:unknown,defaultText:string){
+  const detail=nativeError(e);if(!detail)return typeof e==="string" ? e.slice(0,512) : defaultText;
+  const facts=[detail.number!==null && "Number "+detail.number,detail.state!==null && "State "+detail.state,
+    detail.severity!==null && "Severity "+detail.severity,detail.line!==null && "Line "+detail.line].filter(Boolean);
+  return [messages[detail.kind],facts.join(" · ")].filter(Boolean).join(" ");
+}
+export function transactionName(tx:SqlServerTransaction|null){
+  if(!tx)return "Unconfirmed";
+  return tx.state===-1 ? "Rollback required" : tx.state===1 ? "Active" : "Idle";
+}

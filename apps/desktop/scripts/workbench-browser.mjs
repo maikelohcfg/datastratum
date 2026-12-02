@@ -8,6 +8,7 @@ import { verifyMigrationPlan } from "../tests/migration-plan-browser.mjs";
 import { verifySchemaComparison } from "../tests/schema-comparison-browser.mjs";
 import { verifyTableDesigner } from "../tests/table-designer-browser.mjs";
 import { verifyMcpComparison } from "../tests/mcp-comparison-browser.mjs";
+import {verifySqlserver} from "../tests/sqlserver-browser.mjs";
 import {verifyWorkbenchShortcuts} from "../tests/workbench-shortcuts-browser.mjs";
 import {verifyLargeResult} from "../tests/large-result-browser.mjs";
 import {verifyM6Extensions} from "../tests/m6-extensions-browser.mjs";
@@ -325,6 +326,7 @@ try {
   await verifyMcpChange(browser, origin, watch);
   await verifyPortableWorkspace(browser, origin, watch);
   await verifyM6Extensions(browser, origin, watch);
+  await verifySqlserver(browser, origin, watch);
   await verifyWorkbenchShortcuts(browser, origin, watch);
   await verifyLargeResult(browser, origin, watch);
   await verifyTableDesigner(browser, origin, watch);

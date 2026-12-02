@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import {invoke,isTauri} from "@tauri-apps/api/core";
 import { createRoot } from "react-dom/client";
 import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./native";
 import type { HeldDesigner } from "./use-designer-documents";
@@ -17,6 +18,7 @@ import type { DuckdbSourceReceipt, DuckdbSourceKind } from "./duckdb-source-nati
 import type { FileReceipt } from "./sqlite-file-native";
 import "./workbench.css";
 
+const SqlServerWorkbench = lazy(() => import("./sqlserver-workbench"));
 const AnalyticsWorkbench = lazy(() => import("./analytics-workspace"));
 const DuckdbWorkbench = lazy(() => import("./duckdb-workbench"));
 const MongoWorkbench = lazy(() => import("./mongo-workbench"));
@@ -161,6 +163,13 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
   </>;
 }
 
+function LaunchSurface(){
+  const [sqlServer,setSqlServer]=useState<boolean|null>(()=>isTauri()?null:false);
+  useEffect(()=>{let active=true;if(isTauri())void invoke<boolean>("sqlserver_launcher").then(value=>{if(active)setSqlServer(value===true);},()=>{if(active)setSqlServer(false);});
+    return ()=>{active=false;};},[]);
+  if(sqlServer===null)return <div className="empty-workspace" role="status">Opening workbench…</div>;
+  return sqlServer ? <Suspense fallback={<div className="empty-workspace" role="status">Opening SQL Server workbench…</div>}><SqlServerWorkbench/></Suspense> : <Desktop/>;
+}
 const container = document.getElementById("root");
 if (!container) throw new Error("Missing desktop root element");
-createRoot(container).render(<><Desktop/><ScheduleClose/></>);
+createRoot(container).render(<><LaunchSurface/><ScheduleClose/></>);

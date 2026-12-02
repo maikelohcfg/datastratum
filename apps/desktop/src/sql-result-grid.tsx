@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import type { Column, EditorPage, Value } from "../../../packages/contracts/src/index";
+import type { Column, Value } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 
 export function sqlValueText(value: Value, complete: boolean, mysql: boolean): string {
@@ -45,7 +45,7 @@ export function CellInspector({ value, column, row, close, query, sqlite = false
   </dialog>;
 }
 export function ResultGrid({ page, first, select, selected, inspect, turn, mysql = false, sqlite = false, duckdb = false }: {
-  page: EditorPage; first: bigint; selected: [number, number]; select: (cell: [number, number]) => void;
+  page: {columns:Column[];page:{rows:Value[][]}}; first: bigint; selected: [number, number]; select: (cell: [number, number]) => void;
   inspect: () => void; turn: (direction: number) => void; mysql?:boolean; sqlite?:boolean; duckdb?:boolean;
 }) {
   const table = useRef<HTMLTableElement>(null),box=useRef<HTMLDivElement>(null);

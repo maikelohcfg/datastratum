@@ -1,0 +1,142 @@
+import {useEffect,useLayoutEffect,useRef,useState} from "react";
+import type {SqlServerBatch,SqlServerCatalogColumn,SqlServerCatalogObject,SqlServerOpened,SqlServerTransaction} from "../../../packages/contracts/src/index";
+import {Icon} from "./icons";
+import {blankDraft,createEditor,isSameDraft,readDraft,replaceWithFormat} from "./sql-editor";
+import {catalogText} from "./catalog-identifier";
+import {TableDialog} from "./table-forms";
+import {nativeError,problem,server,transactionName} from "./sqlserver-native";
+import {ServerResults} from "./sqlserver-results";
+
+const text=(value:string)=>catalogText(value).text;
+type Action="format"|"catalog"|"columns"|"execute"|"close";
+export function ServerDocument({opened,name,visible,side,closeRequested,keep,remove,newQuery}:{
+  opened:SqlServerOpened;name:string;visible:boolean;side:boolean;closeRequested:boolean;keep:()=>void;remove:()=>void;newQuery:()=>void;
+}){
+  const {sessionId,identity}=opened,host=useRef<HTMLDivElement>(null),editor=useRef<ReturnType<typeof createEditor>|null>(null);
+  const [draft,setDraft]=useState(blankDraft),[tx,setTx]=useState<SqlServerTransaction|null>({depth:0,state:0}),[retired,setRetired]=useState(false);
+  const [batch,setBatch]=useState<SqlServerBatch|null>(null),[issue,setIssue]=useState(""),[note,setNote]=useState("");
+  const [action,working]=useState<Action|null>(null),lock=useRef<Action|null>(null),request=useRef(""),[canceling,setCanceling]=useState(false);
+  const [objects,setObjects]=useState<SqlServerCatalogObject[]|null>(null),[after,setAfter]=useState<number|null>(null);
+  const [object,setObject]=useState<SqlServerCatalogObject|null>(null),[columns,setColumns]=useState<SqlServerCatalogColumn[]|null>(null);
+  const [showTx,setShowTx]=useState(false),live=useRef(true);
+  const formatJob=useRef<AbortController|null>(null),undo=useRef<ReturnType<typeof replaceWithFormat>|null>(null);
+  useEffect(()=>{if(!visible)formatJob.current?.abort();return ()=>formatJob.current?.abort();},[visible]);
+  useEffect(()=>{live.current=true;return ()=>{live.current=false;};},[]);
+  useLayoutEffect(()=>{
+    if(!host.current)return;
+    const made=createEditor(host.current,name,sessionId,"",()=>null,setNote,()=>{if(editor.current)setDraft(readDraft(editor.current.view));});
+    editor.current=made;setDraft(readDraft(made.view));
+    return ()=>{editor.current=null;made.dispose();};
+  },[sessionId,name]);
+  useEffect(()=>{if(visible){const f=requestAnimationFrame(()=>{editor.current?.view.layout();if(!document.querySelector("dialog[open]"))editor.current?.view.focus();});return ()=>cancelAnimationFrame(f);}},[visible]);
+  const begin=(next:Action)=>{if(lock.current)return false;lock.current=next;working(next);setIssue("");return true;};
+  const end=()=>{lock.current=null;if(live.current)working(null);};
+  function failure(e:unknown,executing:boolean){
+    const err=nativeError(e);
+    if(err?.transaction)setTx(err.transaction);
+    if(err?.connectionRetired || executing && !err){setRetired(true);setTx(null);}
+    setIssue([problem(e,executing?"Execution receipt unavailable.":"Native operation unavailable."),
+      executing && err && err.completedBatches>0 ? err.completedBatches+" earlier batches completed.":"",
+      executing && (err?.mayHaveEffects || !err) ? "Earlier effects are possible. Verify from a fresh query before retrying.":""].filter(Boolean).join(" "));
+  }
+  async function browse(offset:number,item?:SqlServerCatalogObject){
+    if(retired || !begin(item?"columns":"catalog"))return;
+    if(item){setObject(item);setColumns(null);}
+    try{
+      if(item){const result=await server.columns(sessionId,item.id);if(live.current)setColumns(result);}
+      else{const page=await server.objects(sessionId,offset);if(live.current){setObjects(prev=>offset?[...(prev??[]),...page.items]:page.items);setAfter(page.after);
+        if(!offset){setObject(null);setColumns(null);}}}
+    }catch(e){if(live.current)failure(e,false);}finally{end();}
+  }
+  async function execute(scope:"batch"|"selection"|"all",sql?:string){
+    const captured=editor.current && readDraft(editor.current.view);
+    if(!visible || retired || !captured)return;
+    const source=sql ?? captured.source, start=sql || scope==="all"?0:scope==="selection"?captured.from:captured.caret;
+    const finish=sql || scope==="all"?0:scope==="selection"?captured.to:captured.caret;
+    if(!source.trim() || scope==="selection" && start===finish)return;
+    if(source.length>524288 || new TextEncoder().encode(source).length>524288){setIssue("The SQL draft exceeds 512 KiB.");return;}
+    if(!begin("execute"))return;
+    const token=crypto.randomUUID();request.current=token;setShowTx(false);setBatch(null);setNote("");setCanceling(false);
+    try{const receipt=await server.execute(sessionId,token,source,scope,start,finish);
+      if(live.current){setBatch(receipt);setTx(receipt.transaction);}
+    }catch(e){if(live.current)failure(e,true);}finally{request.current="";end();if(live.current)setCanceling(false);}
+  }
+  async function format(){
+    const view=editor.current?.view;if(!view || !visible || !begin("format"))return;
+    const saved=readDraft(view),job=new AbortController();formatJob.current=job;
+    try{
+      if(saved.source.length>524288 || new TextEncoder().encode(saved.source).length>524288)throw "The SQL draft exceeds 512 KiB.";
+      const formatted=await server.format(saved.source);
+      if(job.signal.aborted || !live.current || editor.current?.view!==view || !isSameDraft(saved,readDraft(view)))return;
+      if(formatted!==saved.source){
+        const model=view.getModel()!,before=view.getSelection()!,beforeVersion=model.getAlternativeVersionId();
+        view.pushUndoStop();view.executeEdits("format-document",[{range:model.getFullModelRange(),text:formatted}]);view.pushUndoStop();
+        view.setPosition(model.validatePosition(before.getPosition()));
+        undo.current={version:model.getAlternativeVersionId(),beforeVersion,before};
+      }
+      setNote(formatted===saved.source?"SQL is already formatted.":"Formatted document.");view.focus();
+    }catch(e){if(live.current && !job.signal.aborted)setNote(problem(e,"Could not preserve the T-SQL tokens and batch boundaries."));}
+    finally{formatJob.current=null;end();}
+  }
+  const canUndo=!!undo.current && undo.current.version===editor.current?.view.getModel()?.getAlternativeVersionId();
+  function undoFormat(){if(!canUndo || !editor.current || !undo.current)return;
+    const view=editor.current.view;view.trigger("format-toolbar","undo",null);view.setSelection(undo.current.before);view.focus();setNote("Formatting undone.");}
+  async function cancel(){
+    const token=request.current;if(!token || canceling)return;
+    setCanceling(true);try{await server.cancel(sessionId,token);}catch(e){if(live.current && request.current===token){setIssue(problem(e,"Cancellation was not confirmed."));setCanceling(false);}}
+  }
+  async function close(discard:boolean){
+    if(!begin("close"))return;
+    try{await server.close(sessionId,discard);remove();}
+    catch(e){if(live.current){setIssue(problem(e,"Closing the native session was not confirmed."));keep();}}finally{end();}
+  }
+  const risk=!!draft.source || !tx || tx.depth>0;
+  useEffect(()=>{if(visible && closeRequested && !risk && !lock.current)void close(false);},[visible,closeRequested,risk,action]);
+  const shortcuts=useRef(execute);shortcuts.current=execute;
+  useEffect(()=>{
+    if(!visible)return;
+    function key(e:KeyboardEvent){
+      if(!e.defaultPrevented && !e.isComposing && !e.repeat && !e.altKey && (e.ctrlKey || e.metaKey) && e.key==="Enter" &&
+        !document.querySelector("dialog[open]") && e.target instanceof Element && host.current?.contains(e.target)){
+        const selected=editor.current && !editor.current.view.getSelection()?.isEmpty();
+        e.preventDefault();e.stopPropagation();void shortcuts.current(e.shiftKey?"all":selected?"selection":"batch");
+      }
+    }
+    window.addEventListener("keydown",key,true);return ()=>window.removeEventListener("keydown",key,true);
+  },[visible]);
+  const allowed=!!draft.source.trim() && !action && !retired,selected=draft.from!==draft.to;
+  return <div className="tds-document" hidden={!visible}>
+    <aside className="side-panel" hidden={!side} aria-label={"Explorer · "+name}><div className="side-heading"><h1>Explorer</h1></div>
+      <div className="tds-source"><Icon name="database"/><div><strong>{text(identity.database)}</strong><small>SQL Server · SPID {identity.spid}</small></div></div>
+      <div className="tds-nav"><button className="text-action" disabled={!!action || retired} onClick={()=>void browse(0)}>{objects?"Refresh objects":"Browse objects"}</button>
+      {objects?.length===0 && <p>No visible tables or views.</p>}{objects?.map(item=><button className="tree-item" key={item.id} disabled={!!action || retired} aria-current={item.id===object?.id}
+        onClick={()=>void browse(0,item)}><Icon name={item.kind==="view"?"view":"table"}/><span>{text(item.schema)}.{text(item.name)}</span></button>)}
+      {after!==null && <button className="text-action" disabled={!!action || retired} onClick={()=>void browse(after)}>More objects</button>}
+      {object && <section className="tds-columns"><h2>{text(object.schema)}.{text(object.name)}</h2>{columns ? columns.length ? <dl>{columns.map(c=><div key={c.ordinal}>
+        <dt>{text(c.name)}</dt><dd>{text(c.typeSchema)}.{text(c.nativeType)} · {c.nullable?"NULL":"NOT NULL"}</dd>
+        <dd>Length {c.maxLength===-1?"max":c.maxLength} · Precision {c.precision} · Scale {c.scale}</dd></div>)}</dl> : <p>No visible columns.</p> : <p>{action==="columns"?"Reading columns…":"Column receipt unavailable."}</p>}</section>}</div></aside>
+    <section role="tabpanel" aria-labelledby={"tds-tab-"+sessionId} className="sql-document tds-pane">
+      <header className="target-bar sql-toolbar"><div className="sql-target-line"><span className="target-tag">{retired?"Session unavailable":"Verified TLS"}</span>
+      <strong className="target-connection">{text(identity.database)}</strong><span>{text(identity.databaseUser)} · SPID {identity.spid}</span></div>
+      <div className="sql-actions"><button className="sql-button sql-format" disabled={!!action || !draft.source.trim()} onClick={()=>void format()}><Icon name="format"/>{action==="format"?"Formatting…":"Format document"}</button>
+      <button className="sql-button" onClick={()=>setShowTx(true)} aria-haspopup="dialog" disabled={!!action || retired}><Icon name="transaction"/>Transaction · {transactionName(tx)}</button>
+      <button className="sql-button" disabled={action!=="execute" || canceling} onClick={()=>void cancel()}><Icon name="stop"/>{canceling?"Cancelling…":"Cancel"}</button>
+      <button className="sql-button sql-run-all" aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter" disabled={!allowed} onClick={()=>void execute("all")}><Icon name="runAll"/>Run all</button>
+      <button className="sql-button sql-primary" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={!allowed} onClick={()=>void execute(selected?"selection":"batch")}><Icon name="run"/>{selected?"Run selection":"Run batch"}</button></div></header>
+      <div className="sql-editor-area"><div className="sql-editor-host" ref={host}/></div>
+      <div className="sql-meta"><span>{selected?"Selected SQL":"Current GO-delimited batch"}</span>{canUndo && <button className="text-action" onClick={undoFormat}>Undo formatting</button>}<span className="sql-caret">Ln {draft.line}, Col {draft.column}</span></div>
+      {(issue || note) && <div role="status" className="sql-warning">{issue || note}{retired && <button className="text-action" onClick={newQuery}>Open fresh query</button>}</div>}
+      {batch ? <ServerResults batch={batch}/> : <section className="tds-results"><header><h2>Results</h2></header><div className="sql-empty-output" role="status">{action==="execute"?"Running…":issue?"No result receipt for this operation.":"Run SQL to see results."}</div></section>}
+    </section>
+    <footer className="status-bar"><span>{retired?"Unavailable":"SQL Server"} · {text(identity.edition)}</span><span>Login {text(identity.login)}</span>
+      <span>SPID {identity.spid}</span><span>Transaction · {transactionName(tx)}{tx && tx.depth>0?" · Depth "+tx.depth:""}</span></footer>
+    {showTx && <TableDialog compact title="Editor transaction" close={()=>setShowTx(false)} footer={<button onClick={()=>setShowTx(false)}>Close</button>}>
+      <p>{name} · SPID {identity.spid} · {transactionName(tx)}{tx && " · Depth "+tx.depth}</p><div className="tds-tx">
+        <button disabled={!!action || tx?.state!==0} onClick={()=>void execute("all","BEGIN TRANSACTION;")}>Begin transaction</button>
+        <button disabled={!!action || tx?.state!==1} onClick={()=>void execute("all","COMMIT TRANSACTION;")}>Commit transaction</button>
+        <button disabled={!!action || !tx?.depth} onClick={()=>void execute("all","ROLLBACK TRANSACTION;")}>Rollback transaction</button></div></TableDialog>}
+    {visible && closeRequested && (risk || action && action!=="close") && <TableDialog compact title={"Close "+name+"?"} close={keep}
+      footer={<><button autoFocus onClick={keep}>Keep editor</button><button disabled={!!action} onClick={()=>void close(true)}>Close editor</button></>}>
+      <p>{action && action!=="close"?"Wait for the current operation or cancel execution before closing.":!tx?"The session outcome is unconfirmed. Closing discards this draft and its results.":tx.depth?"Closing this session rolls back its open transaction and discards this draft and its results.":"Closing discards this draft and its results."}</p></TableDialog>}
+  </div>;
+}
