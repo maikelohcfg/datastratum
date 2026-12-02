@@ -285,10 +285,11 @@ impl Registry {
                     json!({"status":approval_status(g)})
                 }
             }
-            ChangeTool::Job { job } => {
-                let phase = self.store.job_phase(job)?;
-                let status = match phase.as_str() {
-                    "checking" | "dispatching" => "running",
+            ChangeTool::Job { .. } => {
+                // The live phase advances only after the journal write succeeds.
+                // Bounded disk history may rotate during a still-valid transport grant.
+                let status = match g.view.phase.as_str() {
+                    "running" => "running",
                     "committed" => "committed",
                     "conflict" | "archived" => "conflict",
                     "unknown" => "commit_unknown",
