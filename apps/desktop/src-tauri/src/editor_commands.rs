@@ -161,12 +161,44 @@ pub async fn editor_validate_format(
     .await
 }
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum EditorOpenError {
+    Existing(String),
+    Keyed(EditorStartError),
+}
+
 #[tauri::command]
 pub async fn editor_open(
     workbench: State<'_, Workbench>,
     session_id: String,
-) -> Result<EditorSnapshot, String> {
-    workbench.open_editor(id(&session_id)?).await
+    request_id: Option<String>,
+) -> Result<EditorSnapshot, EditorOpenError> {
+    if let Some(request) = request_id {
+        let rejected = |message| EditorOpenError::Keyed(EditorStartError::Rejected { message });
+        return workbench
+            .open_lazy_editor(
+                id(&session_id).map_err(rejected)?,
+                id(&request).map_err(rejected)?,
+            )
+            .await
+            .map_err(rejected);
+    }
+    workbench
+        .open_editor(id(&session_id).map_err(EditorOpenError::Existing)?)
+        .await
+        .map_err(EditorOpenError::Existing)
+}
+
+#[tauri::command]
+pub async fn editor_release_open(
+    workbench: State<'_, Workbench>,
+    session_id: String,
+    request_id: String,
+) -> Result<bool, String> {
+    workbench
+        .release_lazy_editor(id(&session_id)?, id(&request_id)?)
+        .await
 }
 
 #[tauri::command]

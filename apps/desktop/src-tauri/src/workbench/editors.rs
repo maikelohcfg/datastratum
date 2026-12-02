@@ -1,3 +1,4 @@
+mod lazy;
 use super::{State, Workbench, builder::LibraryStamp};
 use crate::{profile_network::LiveDatabase, profiles::Profiles, tunnel::Tunnel};
 use datastratum_application::{
@@ -96,6 +97,7 @@ impl EditorSource {
 }
 
 struct OpenEditor {
+    lazy: Option<Arc<lazy::Request>>,
     service: Editor,
     builder_catalog: Option<Arc<BuilderCatalog>>,
     adopted: AtomicBool,
@@ -111,6 +113,7 @@ impl OpenEditor {
 }
 
 pub(super) struct EditorRegistry {
+    lazy: HashMap<Uuid, Arc<lazy::Request>>,
     pub(super) source: EditorSource,
     connection: Uuid,
     revision: u32,
@@ -148,6 +151,7 @@ impl EditorRegistry {
             revision,
             activity,
             results: EditorResults::new(directory),
+            lazy: HashMap::new(),
             slots: Arc::new(Semaphore::new(20)),
         }
     }
@@ -217,11 +221,16 @@ impl Workbench {
             .current_editors(&mut state, catalog)
             .await
             .map_err(closed)?;
-        if editor.is_some_and(|id| self.editor_adopted(catalog, id) != Some(true)) {
-            return Err(PrivateDraftError::new(
-                PrivateDraftErrorKind::Closed,
-                "This SQL tab is closed or still opening.",
-            ));
+        if let Some(id) = editor {
+            let entry = self
+                .handles
+                .get(catalog, id)
+                .filter(|entry| entry.adopted.load(Ordering::Acquire))
+                .ok_or_else(|| closed("This SQL tab is closed or still opening.".into()))?;
+            if let Some(lazy) = &entry.lazy {
+                lazy.use_editor()
+                    .map_err(|_| closed("This SQL tab is closed or still opening.".into()))?;
+            }
         }
         let result = task(registry.private_drafts()?).await?;
         self.current_editors(&mut state, catalog)
@@ -313,6 +322,17 @@ impl Workbench {
         live: LiveDatabase,
         draft: Option<DraftSource<'_>>,
     ) -> Result<EditorSnapshot, String> {
+        self.register_editor_with_request(catalog, opening, live, draft, None)
+            .await
+    }
+    async fn register_editor_with_request(
+        &self,
+        catalog: Uuid,
+        opening: OpeningTab,
+        live: LiveDatabase,
+        draft: Option<DraftSource<'_>>,
+        lazy: Option<Arc<lazy::Request>>,
+    ) -> Result<EditorSnapshot, String> {
         let OpeningTab {
             source,
             connection,
@@ -350,6 +370,7 @@ impl Workbench {
         self.handles.0.lock().expect("editor handles").insert(
             (catalog, editor.editor_id()),
             Arc::new(OpenEditor {
+                lazy,
                 service: editor,
                 adopted: AtomicBool::new(draft.is_none()),
                 builder_catalog: match draft {
@@ -395,6 +416,9 @@ impl Workbench {
             .ok_or("The SQL editor is closed.")?;
         if !entry.adopted.load(Ordering::Acquire) {
             return Err("The SQL draft is still opening.".into());
+        }
+        if let Some(lazy) = &entry.lazy {
+            lazy.use_editor()?;
         }
         Ok(entry.service.clone())
     }
