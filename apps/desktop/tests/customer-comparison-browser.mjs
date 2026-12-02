@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 
 function bridge() {
   window.isTauri=true;
-  const source={profileId:"pg",revision:3,name:"Development",host:"pg.invalid",port:5432,database:"postgres",schema:"public",table:"customers",role:"ds_reader",version:null};
+  const source={profileId:"pg",revision:3,name:"Development",host:"PG.INVALID",port:5432,database:"postgres",schema:"public",table:"customers",role:"ds_reader",version:null};
   const mysql={profileId:"my",revision:2,name:"Reporting",host:"mysql.invalid",port:3306,database:"report",schema:"report",table:"customers",role:"ds_compare",version:null};
-  const target={connectionId:"pg",connectionRevision:3,sessionId:"pg-session",schema:"public",database:"postgres",connectionName:"Development",environment:"Development",host:source.host,port:5432,engine:"PostgreSQL 16",transaction:"Idle"};
+  const target={connectionId:"pg",connectionRevision:3,sessionId:"pg-session",schema:"public",database:"postgres",connectionName:"Development",environment:"Development",host:"pg.invalid",port:5432,engine:"PostgreSQL 16",transaction:"Idle"};
   const columns=[{name:"id",number:1,nativeType:"bigint",comparable:true,nullable:false,hasDefault:false,generated:false,identity:false,insertable:false,updatable:false}];
   const info={connectionId:"pg",connectionRevision:3,schema:"public",name:"customers",tabId:"pg-tab",kind:"table",role:"ds_reader",columns,keyColumns:[1],foreignKeys:[],canInsert:false,canDelete:false,canUpdate:false,readOnlyReason:null};
   const a={name:"Customer A",email:"a@example.invalid",creditLimit:"1000.17000001",joinedAt:"2024-01-01 12:45:00.000000",notes:null,phone:"+"};

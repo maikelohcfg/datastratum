@@ -1,3 +1,4 @@
+import {hostIdentity} from "./profile-host";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ProfileCaIdentity, ProfileCheck, ProfileDraft, ProfileEngine, ProfileFields, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { ConnectionPath, ProfilePanel, TransportPanel, validateFields, type SettingsTab } from "./connection-fields";
@@ -19,14 +20,6 @@ type SheetProps = {
   accept: (context: WorkbenchContext) => void; disconnect: (target: Target) => Promise<boolean>;
 };
 const safeMessage = (error: unknown) => typeof error === "string" ? error : "The native operation could not be completed.";
-function hostIdentity(host: string) {
-  if (!host.includes(":")) return host.toLowerCase();
-  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-  if (/^[a-f\d:.]+$/i.test(bare)) {
-    try { return new URL("http://[" + bare + "]").hostname; } catch { /* Incomplete IP while editing. */ }
-  }
-  return host;
-}
 const sshScope = (v: ProfileFields) => v.ssh ? JSON.stringify([hostIdentity(v.ssh.host), v.ssh.port, v.ssh.username]) : null;
 const credentialScope = (v: ProfileFields) => JSON.stringify([hostIdentity(v.host), v.port, v.database, v.username, v.storage, sshScope(v),
   profileEngine(v), v.mongo ? v.mongo.authDatabase ?? v.database : null, caFor(v)?.sha256 ?? null]);

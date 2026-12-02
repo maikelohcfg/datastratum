@@ -4,6 +4,7 @@ import type {
   CustomerCompareValues, TableDataInfo, TransferEndpoint,
 } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
+import {hostIdentity} from "./profile-host";
 
 export type CompareOwner = {sessionId:string; tabId:string};
 export const compareFields = [
@@ -31,7 +32,7 @@ function endpoint(e:TransferEndpoint) {
 export async function compareEntry(owner:CompareOwner,target:Target,table:TableDataInfo) {
   const entry=await invoke<CustomerCompareEntry>("customer_compare_open",owner);
   if(!endpoint(entry.source) || entry.source.profileId!==target.connectionId || entry.source.revision!==target.connectionRevision ||
-    entry.source.host!==target.host || entry.source.port!==target.port || entry.source.database!==target.database || entry.source.schema!==table.schema || entry.source.table!==table.name || entry.source.role!==table.role ||
+    hostIdentity(entry.source.host)!==hostIdentity(target.host) || entry.source.port!==target.port || entry.source.database!==target.database || entry.source.schema!==table.schema || entry.source.table!==table.name || entry.source.role!==table.role ||
     !Array.isArray(entry.targets) || !entry.targets.every(t=>endpoint(t) && t.schema===t.database && t.table==="customers") || new Set(entry.targets.map(t=>t.profileId)).size!==entry.targets.length) throw mismatch();
   return entry;
 }
