@@ -1,0 +1,9 @@
+# ADR-011 · External MCP pairing and grants
+
+DataStratum ships a separate STDIO companion so an external client can launch its own MCP process. The companion negotiates the protocol with the client and connects to the running desktop over local authenticated IPC. The desktop owns saved profiles, credentials, PostgreSQL sessions and disclosure decisions. Closing the desktop makes its tools unavailable to new sessions.
+
+A standard client proves control of its fresh bridge session key. The desktop verifies the peer’s local OS account and asks the user to match a code displayed in the bridge’s native window. The client-supplied name is a label. A new process must pair again. For a client with its own signing key, the optional protocol extension binds a fresh proof to the bridge session. Explicit reconnect consent lets that client resume within the original grant deadline. A private application store retains the public registration and grant. Filesystem permissions and Windows ACLs establish the OS account as the trust boundary. Native software with unrestricted access as that account belongs to the same boundary.
+
+A grant names one saved PostgreSQL profile revision, database, role, table and up to three columns. An authorized request obtains column definitions in a dedicated, read-only database session. The desktop rechecks current authority before handing the bounded response to the authenticated bridge. This handoff is the disclosure point. External software may retain or forward the result. The desktop records administrative events locally.
+
+The initial tool is `describe_object`. Schema comparison, change proposals and trusted write approval have separate acceptance criteria. [Wire protocol](../../crates/mcp-bridge/README.md) · [Desktop walkthrough](../../apps/desktop/README.md#pair-an-external-mcp-client)

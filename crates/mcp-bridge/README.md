@@ -4,6 +4,8 @@ The desktop resolves the installed companion and supplies the absolute state-dir
 
 `describe_object` takes `object` (the qualified name shown in the desktop grant) and `columns` (one through three distinct column names). The grant controls which names can be disclosed. A successful call returns a text content block containing JSON with `columns`, each with `name`, `native_type` and `nullable`. A refusal returns an MCP tool error with a bounded reason code.
 
+For quoted identifiers, use the original PostgreSQL component names and double embedded quotation marks. The desktop escapes control characters for display. A client must encode the original characters in its JSON string.
+
 ## Optional client-held Ed25519 key
 
 A cooperating client advertises `capabilities.experimental["io.datastratum/pairing"] = {"publicKey":"…"}` during initialization. The value is its raw 32-byte Ed25519 public key in lowercase hex. The response supplies `capabilities.experimental["io.datastratum/pairing"].challenge`. Sign the exact UTF-8 bytes of that string, including embedded line breaks. After `notifications/initialized`, send the JSON-RPC request `io.datastratum/prove` with `{"signature":"…"}` containing the 64-byte signature in lowercase hex. The challenge expires after 90 seconds and binds the session, the separately generated bridge key, the desktop key, a fresh nonce, the public client key and the label digest. Keep the client's private key in its own protected storage. A proof alone conveys no grant.
