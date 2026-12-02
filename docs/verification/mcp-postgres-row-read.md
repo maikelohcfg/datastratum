@@ -20,6 +20,10 @@ Seven companion transport tests passed, including exactly 4,096 bytes, cancellat
 
 Chrome 158.0.8127.107 on macOS arm64 exercised the compiled renderer with an instrumented native bridge at seven sizes from 360 × 640 to 1440 × 900. The browser checks covered exact bytes, control-character display, consent reset, large bigint keys, oversized and empty pages, grant expiry, revocation and uncertain delivery. Existing pairing and comparison workflows also passed. [Row review browser test](../../apps/desktop/tests/mcp-rows-browser.mjs)
 
+## Installed desktop
+
+The Debian amd64 package ran with WebKitGTK 2.50.6 in an unprivileged Debian 12 account on the local macOS arm64 host. Its actual WebView authorized five rows and three columns from a saved PostgreSQL 16.16 profile. The bundled companion returned the same 350 UTF-8 bytes as the desktop preview. A second request with that handle was denied. The package was 50,274,780 bytes with SHA-256 `399803dc0af6b7372aeb9b500a4140ce5b96058e79832f78c9e586f61ed9519b`. [Installed desktop](mcp-postgres-row-read-debian.png) · [Installed walkthrough](../../infrastructure/linux-smoke/mcp-row-ui.py)
+
 ```sh
 python3 scripts/mcp_row_read_codex.py
 python3 crates/postgres/tests/row_read_fixture.py

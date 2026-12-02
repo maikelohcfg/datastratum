@@ -468,3 +468,11 @@ GRANT ds_mcp_reader TO workbench_login WITH INHERIT FALSE, SET TRUE;
 ```
 
 The reader must have only explicit column read privileges on the table, must be separate from the table owner, and must have no elevated privileges, role memberships or schema creation rights. The desktop checks the ordinary heap table, its primary key and the effective privileges in a dedicated read-only transaction. Inherited and partitioned tables, row policies and generated columns fall outside this revision. [Row-read verification](../../docs/verification/mcp-postgres-row-read.md)
+
+### Share an estimate or open its SQL in a desktop tab
+
+Select an eligible PostgreSQL table in Explorer. Under **External clients**, choose a paired client and **Review query plan**. Choose the primary key and up to two other supported columns, enter a bigint starting key and choose **Preview estimate locally**. DataStratum estimates the generated five-row query through the same dedicated `ds_mcp_reader` role used for row-page reviews.
+
+Review the complete plan the client would receive. It contains node types, planner costs, estimated row counts and widths. Estimated counts can reveal table size or selectivity. The SQL text and bound value are displayed locally. To allow an editor handoff as well, check **Also allow opening this SQL as an unsent desktop draft**. Confirm the disclosure and choose **Grant access**.
+
+For 15 minutes, the paired session can discover the opaque handle with `list_query_grants` and call `explain_query` once. With editor permission it can then call `open_in_editor` once. The desktop opens and focuses a fresh SQL tab containing the reviewed statement and an empty parameter. Supply a value and use the ordinary **Run** actions if you want to execute it. Revocation, expiry, source changes and unconfirmed replies retire the affected permission. Check existing tabs after an uncertain handoff. [Verification](../../docs/verification/mcp-postgres-query-review.md)
