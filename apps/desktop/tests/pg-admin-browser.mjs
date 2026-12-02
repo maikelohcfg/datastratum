@@ -65,7 +65,7 @@ export async function verifyPostgresAdmin(browser,origin,watch) {
     assert.equal(await count(),1);
     await section("Server").focus();await page.keyboard.press("ArrowRight");await note("Database sessions",roster);
     await b("Inspect PID 4402",roster).press("Enter");await note("PID 4402",inspector);
-    assert(await inspector.getByRole("heading",{name:"PID 4402"}).evaluate(el=>el===document.activeElement));
+    await inspector.getByRole("heading",{name:"PID 4402"}).and(page.locator(":focus")).waitFor();
     assert.equal(await inspector.getByText("Restricted",{exact:true}).count(),4);
     await b("Inspect PID 4501",roster).click();await note("None reported",inspector);await note("This backend was active while it read the metadata.",inspector);
     await roster.getByLabel("Session filter").selectOption("mine");await note("2 observed rows",roster);
