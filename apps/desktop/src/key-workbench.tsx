@@ -1,3 +1,4 @@
+import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { SideHeading } from "./catalog";
 import { Icon, type IconName } from "./icons";
@@ -86,15 +87,9 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   useEffect(() => {
     const m = matchMedia("(max-width: 980px)"), resize = () => setSide(!m.matches);
     m.addEventListener("change", resize);
-    const keyboard = (e: globalThis.KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !document.querySelector("dialog[open]")) {
-        if (e.key.toLowerCase() === "k") { e.preventDefault(); setCommands(true); }
-        if (e.key.toLowerCase() === "b") { e.preventDefault(); setSide(on => !on); }
-      }
-    };
-    document.addEventListener("keydown", keyboard);
-    return () => { m.removeEventListener("change", resize); document.removeEventListener("keydown", keyboard); };
+    return () => m.removeEventListener("change", resize);
   }, []);
+  const keys=useWorkbenchShortcuts({palette:()=>setCommands(open=>!open),side:()=>setSide(open=>!open)});
   function back() {
     returningToList.current = true;
     setShowDetail(false);
@@ -158,11 +153,11 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   return <div className="workbench kb-shell" data-side={side}>
     <nav className="rail" aria-label="Workbench areas"><div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
       <button className="rail-button" aria-pressed={side} onClick={() => setSide(v => !v)}><Icon name="database"/>Explorer</button>
-      <button className="rail-button" disabled><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button></nav>
+      <button className="rail-button" disabled><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button><ShortcutPreferences/></nav>
     <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider"/><span className="workspace-name"><Icon name="workspace"/>Local workspace</span>
-      <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command" onClick={() => setCommands(true)}>
-        <Icon name="search"/><span>Find a command</span><kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd></button>
-        <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-pressed={side} aria-controls="kb-side" onClick={() => setSide(v => !v)}><Icon name="side"/></button></div></div></header>
+      <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={() => setCommands(true)}>
+        <Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+        <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={side} aria-controls="kb-side" onClick={() => setSide(v => !v)}><Icon name="side"/></button></div></div></header>
     <aside id="kb-side" className="side-panel" hidden={!side} aria-label="Workspace navigation"><SideHeading name="Explorer">
       {profiles && <div className="side-actions"><NewConnection profiles={profiles}/></div>}</SideHeading><h2 className="side-section">Connections</h2>
       <ul className="catalog-tree"><li className="tree-connection"><button className="tree-line connection-line" aria-expanded={serverExpanded} onClick={() => setServerExpanded(v => !v)}>

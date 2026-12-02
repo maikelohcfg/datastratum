@@ -1,3 +1,4 @@
+import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
@@ -49,14 +50,10 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   useEffect(() => {
     const narrow = window.matchMedia("(max-width: 960px)");
     const resize = () => setSide(!narrow.matches);
-    const shortcut = (event: KeyboardEvent) => {
-      if (document.querySelector("dialog[open]") || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-      if (event.key.toLowerCase() === "b") { event.preventDefault(); setSide(value => !value); }
-      if (event.key.toLowerCase() === "k") { event.preventDefault(); setPalette(true); }
-    };
-    narrow.addEventListener("change", resize); window.addEventListener("keydown", shortcut);
-    return () => { narrow.removeEventListener("change", resize); window.removeEventListener("keydown", shortcut); };
+    narrow.addEventListener("change", resize);
+    return () => narrow.removeEventListener("change", resize);
   }, []);
+  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>setSide(open=>!open)});
   const open = () => profiles.open(target.connectionId);
   function showPanel(next: string) {
     const firstRead = next === "catalog" && !opened;
@@ -73,12 +70,12 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <button className="rail-button" aria-controls="mysql-side" aria-pressed={side} onClick={() => setSide(value => !value)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled={!queries.docs.length && !canOpen}
         onClick={()=>queries.docs.length ? showPanel(queries.docs.at(-1)!.initial.editorId) : newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
-    </nav>
+    <ShortcutPreferences/></nav>
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span>
-      <div className="header-actions"><button id="open-commands" className="command-button" aria-label="Find a command" aria-haspopup="dialog" onClick={() => setPalette(true)}>
-        <Icon name="search"/><span>Find a command</span><kbd>{/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd></button>
-        <button className="icon-button" aria-label="Toggle side panel" aria-controls="mysql-side" aria-pressed={side} onClick={() => setSide(value => !value)}><Icon name="side"/></button></div>
+      <div className="header-actions"><button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} aria-haspopup="dialog" onClick={() => setPalette(true)}>
+        <Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+        <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-controls="mysql-side" aria-pressed={side} onClick={() => setSide(value => !value)}><Icon name="side"/></button></div>
     </header>
     <aside id="mysql-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>
       <SideHeading name="Explorer"><NewConnection profiles={profiles}/></SideHeading><h2 className="side-section">Connections</h2>

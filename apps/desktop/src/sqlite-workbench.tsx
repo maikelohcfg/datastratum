@@ -1,3 +1,4 @@
+import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { SqliteFileError, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { CommandPalette, navigateTabs } from "./layout";
@@ -63,14 +64,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
     compact.addEventListener("change", resize);
     return () => compact.removeEventListener("change", resize);
   }, []);
-  useEffect(()=>{
-    function key(event:KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="k" && !document.querySelector("dialog[open]")) {
-        event.preventDefault(); setPalette(true);
-      }
-    }
-    document.addEventListener("keydown",key); return ()=>document.removeEventListener("keydown",key);
-  },[]);
+  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>setSide(open=>!open)});
   function requestDisconnect() {
     if (queries.unsafe || tables.atRisk) setDisconnectReview(true); else void disconnect();
   }
@@ -100,11 +94,11 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
       <button className="rail-button" aria-controls="sqlite-explorer" aria-pressed={side} onClick={() => setSide(value => !value)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled={!queries.docs.length && !canOpen} onClick={()=>queries.docs.length ? visit(queries.docs.at(-1)!.initial.editorId) : newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
-    </nav>
+    <ShortcutPreferences/></nav>
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span><div className="header-actions">
-        <button id="open-commands" className="command-button" aria-label="Find a command" onClick={()=>setPalette(true)}><Icon name="search"/><span>Find a command</span></button>
-        <button className="icon-button" aria-label="Toggle side panel" aria-pressed={side} onClick={()=>setSide(old=>!old)}><Icon name="side"/></button></div></header>
+        <button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={()=>setPalette(true)}><Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+        <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={side} onClick={()=>setSide(old=>!old)}><Icon name="side"/></button></div></header>
     <aside className="side-panel" id="sqlite-explorer" hidden={!side} aria-label="Workspace navigation">
       <SideHeading name="Explorer"><NewConnection profiles={profiles}/></SideHeading><h2 className="side-section">Connections</h2>
       <div className="tree-line connection-line"><Icon name="database"/><div className="server-name">

@@ -1,3 +1,4 @@
+import {ShortcutPreferences,shortcutAria,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import {useCallback,useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from "react";
 import {analytics,analyticsError,type AnalyticsConfig,type AnalyticsDataset,type AnalyticsDefinition,type AnalyticsReview,
   type AnalyticsSelection,type AnalyticsSnapshot,type DuckdbSourceKind} from "./analytics-native";
@@ -31,6 +32,7 @@ export default function AnalyticsWorkbench({workspaceId,opened,closed,exit}:Prop
   const output=job?.state==="completed" && job.operation==="join" && snapshot?.output && config && sameConfig(snapshot.output.config,config)
     && edited?.invalidatedJob!==job.id && !unconfirmed?snapshot.output:null;
   const showSide=()=>setSide(s=>!s);
+  const keys=useWorkbenchShortcuts({side:showSide});
   useEffect(()=>{live.current=true;return ()=>{live.current=false;};},[]);
   const loadDefinitions=useCallback(async()=>{
     const ticket=++listRequest.current;
@@ -155,10 +157,10 @@ export default function AnalyticsWorkbench({workspaceId,opened,closed,exit}:Prop
     <nav className="rail" aria-label="Workbench areas"><div className="brand" aria-label="DataStratum"><span className="brand-mark"><b/><b/><b/></span></div>
       <button className="rail-button" aria-pressed={side} aria-controls="analytics-nav" onClick={showSide}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
-    </nav>
+    <ShortcutPreferences/></nav>
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/> Local workspace</span><div className="header-actions">
-        <button className="icon-button" aria-label="Toggle Explorer" aria-controls="analytics-nav" aria-expanded={side} onClick={showSide}><Icon name="side"/></button></div></header>
+        <button className="icon-button" aria-label="Toggle Explorer" aria-keyshortcuts={shortcutAria(keys.side)} aria-controls="analytics-nav" aria-expanded={side} onClick={showSide}><Icon name="side"/></button></div></header>
     <aside className="side-panel" id="analytics-nav" hidden={!side} aria-label="Workspace navigation">
       <div className="side-heading"><h1>Explorer</h1></div><h2 className="side-section">Analytics</h2>
       <div className="an-project"><span className="server-icon"><Icon name="workspace"/></span><div><b>Local analytics</b><small>DuckDB · In memory</small></div></div>

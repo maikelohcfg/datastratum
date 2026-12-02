@@ -250,3 +250,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .schema-tree-line { display:flex; align-items:center; }
 .schema-tree-line .schema-disclosure { flex:0 0 17px; width:17px; padding-left:6px; padding-right:1px; }
 .schema-tree-line .tree-line + .tree-line { min-width:0; padding-left:3px; }
+.rail .shortcut-settings { margin-top: auto; }
+.shortcut-rows { display: grid; gap: 2px; margin: 14px 0; }
+.shortcut-rows > div { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items:center; gap: 8px; border-bottom: 1px solid var(--line); padding: 9px 0; }
+.shortcut-rows .port-button[aria-pressed=true] { outline: 2px solid var(--rule); }

@@ -1,3 +1,4 @@
+import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { listen } from "@tauri-apps/api/event";
 import type {PortableController} from "./use-portable-workspace";
 import type { ProposalCell } from "./mcp-change-native";
@@ -80,7 +81,6 @@ export function CloseReview({ title, body, action, dismiss, apply }: {
 const areas = ["Explorer", "Queries", "Activity"] as const;
 type Area = typeof areas[number];
 const areaIcons: Record<Area, IconName> = { Explorer: "database", Queries: "code", Activity: "activity" };
-const modifier = /Mac|iPhone|iPad/i.test(navigator.platform) ? "⌘" : "Ctrl";
 
 function connectionState(context: SessionContext) {
   switch (context.state) {
@@ -470,18 +470,8 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   }, [activeObject, activeQuery, dedicatedPanel, expandJobs, setLayout]);
   const revealResults = useCallback(() => setLayout(previous => previous.resultsOpen ? previous : { ...previous, resultsOpen: true }), [setLayout]);
 
-  useEffect(() => {
-    function shortcut(event: globalThis.KeyboardEvent) {
-      if (document.querySelector("dialog[open]:not(.command-palette)")) return;
-      if ((!event.metaKey && !event.ctrlKey) || event.altKey || event.shiftKey || event.isComposing || event.repeat) return;
-      const key = event.key.toLowerCase();
-      if (key === "k") { event.preventDefault(); setPaletteOpen(open => !open); }
-      else if (key === "b" && !paletteOpen) { event.preventDefault(); toggleSide(); }
-      else if (key === "j" && !paletteOpen && !dedicatedPanel && (!activeObject || activeObject.table)) { event.preventDefault(); toggleResults(); }
-    }
-    window.addEventListener("keydown", shortcut);
-    return () => window.removeEventListener("keydown", shortcut);
-  }, [paletteOpen, toggleSide, toggleResults, activeObject, dedicatedPanel]);
+  const keys=useWorkbenchShortcuts({palette:()=>setPaletteOpen(open=>!open),side:toggleSide,
+    results:!dedicatedPanel && (!activeObject || activeObject.table) ? toggleResults : undefined});
 
   useEffect(() => { live.current = true; return () => {
     live.current = false; latestTabs.current.forEach(tab => tab.storage.dispose());
@@ -723,17 +713,17 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     ...(profiles.available ? [{ label: "Open saved schema snapshots", run: () => showSnapshots(true) }] : []),
     ...(profiles.available ? [{ label: "New connection", run: () => profiles.open(null) }] : []),
     ...(target ? [{ label: "Open query history", run: showHistory }, { label: "Open private drafts", run: showDrafts }, { label: "New SQL editor", run: () => void newQuery() }, { label: "Disconnect current session", run: () => void disconnectCurrent() }] : []),
-    { label: "Toggle side panel", shortcut: modifier + " B", run: toggleSide },
+    { label: "Toggle side panel", shortcut: shortcutText(keys.side), run: toggleSide },
     ...(activeObject?.table && target ? [{label:"Query builder", run:() => document.getElementById("table-builder-"+activeObject.table!.tabId)?.click()},
       {label:"Compare with MySQL…", run:() => document.getElementById("table-compare-"+activeObject.table!.tabId)?.click()},
       {label:"Transfer to MySQL…", run:() => document.getElementById("table-transfer-"+activeObject.table!.tabId)?.click()},
       {label:"Import…", run:() => document.getElementById("table-import-"+activeObject.table!.tabId)?.click()},
       {label:"Export…", run:() => document.getElementById("table-export-"+activeObject.table!.tabId)?.click()},
-      {label:"Toggle background jobs",shortcut:modifier+" J",run:toggleResults}] : []),
+      {label:"Toggle background jobs",shortcut:shortcutText(keys.results),run:toggleResults}] : []),
     ...(profiles.available ? [{label:"Open workspace…",run:()=>{showObject(null);portable.choose();}}] : []),
     ...(profiles.available ? [{label:"Export plugins",run:()=>openUtility("export-plugins")}] : []),
     ...(portable.view && !portable.view.problem ? [{label:"Jobs and schedules",run:()=>openUtility("workspace-schedules")}] : []),
-    ...(!activeObject && !dedicatedPanel ? [{ label: "Toggle results panel", shortcut: modifier + " J", run: toggleResults }] : []),
+    ...(!activeObject && !dedicatedPanel ? [{ label: "Toggle results panel", shortcut: shortcutText(keys.results), run: toggleResults }] : []),
     ...objectTabs.map(object => ({ label: `Inspect ${object.schema}.${object.name}`, run: () => showObject(object.key) })),
   ];
 
@@ -743,19 +733,20 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b /><b /><b /></span></div>
         {areas.map(name => <button className="rail-button" key={name} aria-controls="side-panel"
           aria-pressed={area === name && sideShown} onClick={() => openRailArea(name)}><Icon name={areaIcons[name]} />{name}</button>)}
+        <ShortcutPreferences/>
       </nav>
       <header className="top-bar">
         <strong className="wordmark">DataStratum</strong><span className="divider" />
         <span className="workspace-name"><Icon name="workspace" />{portable.view && !portable.view.problem ? catalogText(portable.view.name).text : "Local workspace"}</span>
         <div className="header-actions">
           <button id="open-commands" className="command-button" aria-haspopup="dialog" aria-expanded={paletteOpen}
-            aria-label="Find a command" aria-keyshortcuts="Control+K Meta+K" onClick={() => setPaletteOpen(true)}>
-            <Icon name="search" /><span>Find a command</span><kbd>{modifier} K</kbd></button>
+            aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={() => setPaletteOpen(true)}>
+            <Icon name="search" /><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
           <div className="panel-toggles" role="group" aria-label="Panel visibility">
             <button id="toggle-side" className="icon-button" aria-label="Toggle side panel" aria-controls="side-panel"
-              aria-keyshortcuts="Control+B Meta+B" title={`Toggle side panel (${modifier} B)`} aria-pressed={sideShown} onClick={toggleSide}><Icon name="side" /></button>
+              aria-keyshortcuts={shortcutAria(keys.side)} title={`Toggle side panel${keys.side ? " ("+shortcutText(keys.side)+")" : ""}`} aria-pressed={sideShown} onClick={toggleSide}><Icon name="side" /></button>
             {!dedicatedPanel && <button id="toggle-results" className="icon-button" aria-label={activeObject?.table ? "Toggle background jobs" : "Toggle results panel"} aria-controls={activeObject?.table ? "background-job-body" : activeQuery ? `sql-results-${activeQuery}` : "results-panel"}
-              aria-keyshortcuts="Control+J Meta+J" title={`Toggle ${activeObject?.table ? "background jobs" : "results panel"} (${modifier} J)`} aria-pressed={activeObject?.table ? jobs.expanded : resultsVisible}
+              aria-keyshortcuts={shortcutAria(keys.results)} title={`Toggle ${activeObject?.table ? "background jobs" : "results panel"}${keys.results ? " ("+shortcutText(keys.results)+")" : ""}`} aria-pressed={activeObject?.table ? jobs.expanded : resultsVisible}
               disabled={!!activeObject && !activeObject.table} onClick={toggleResults}><Icon name="bottom" /></button>}
           </div>
         </div>

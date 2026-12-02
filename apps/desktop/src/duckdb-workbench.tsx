@@ -1,3 +1,4 @@
+import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DuckdbSourceError, DuckdbSourceReceipt, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
@@ -113,26 +114,18 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     if(window.matchMedia("(max-width:680px)").matches)setSide(false);
     void queries.open();
   }
-  useEffect(()=>{
-    function keyboard(event:KeyboardEvent) {
-      if((event.metaKey||event.ctrlKey) && event.key.toLowerCase()==="k" && !document.querySelector("dialog[open]")) {
-        event.preventDefault();setPalette(true);
-      }
-    }
-    window.addEventListener("keydown",keyboard);
-    return ()=>window.removeEventListener("keydown",keyboard);
-  },[]);
+  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>setSide(open=>!open)});
   const problem = retired && sourceProblem(retired,receipt.kind);
   const status = retired ? "Session ended" : live ? "Connected" : "Session unconfirmed";
   return <div className="workbench sqlite-shell duck-shell" data-side={side}>
     <nav className="rail" aria-label="Workbench areas"><div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
       <button className="rail-button" aria-controls="duck-explorer" aria-pressed={side} onClick={() => setSide(old => !old)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled={!canOpen&&!queries.docs.length} onClick={()=>queries.docs.length?visit(queries.docs.at(-1)!.initial.editorId):newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
-    </nav>
+    <ShortcutPreferences/></nav>
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span><div className="header-actions">
-      <button id="open-commands" className="command-button" aria-label="Find a command" onClick={()=>setPalette(true)}><Icon name="search"/><span>Find a command</span></button>
-      <button className="icon-button" aria-label="Toggle side panel" aria-pressed={side} onClick={() => setSide(old => !old)}><Icon name="side"/></button></div></header>
+      <button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={()=>setPalette(true)}><Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+      <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={side} onClick={() => setSide(old => !old)}><Icon name="side"/></button></div></header>
     <aside className="side-panel" id="duck-explorer" hidden={!side} aria-label="Workspace navigation">
       <SideHeading name="Explorer"><button className="icon-button" aria-label="New connection" disabled><Icon name="plus"/></button></SideHeading>
       <h2 className="side-section">Connections</h2><div className="duck-tree"><Icon name={database ? "database" : "table"}/><b>{title}</b></div>

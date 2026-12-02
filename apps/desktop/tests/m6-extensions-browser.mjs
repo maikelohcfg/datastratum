@@ -30,6 +30,7 @@ function extensionsBridge(definition){
     if(cmd==="schedule_shutdown" || cmd==="plugin:window|close")return;
     if(cmd.startsWith("schedule_")){
       if(a.workspaceId!=="w" || a.jobId!==job.id)throw "Wrong workspace";
+      if(cmd==="schedule_run_review"){if(a.runId!=="run")throw "Unknown run";return {...r,name:"Original backup name",timezone:"Etc/UTC",definition:"# Historical definition\n"+definition};}
       if(cmd==="schedule_choose_output"){schedule.outputFolder="/local/backups";schedule.reviewId="review";}
       if(cmd==="schedule_enable"){
         if(a.reviewId!=="review" || !a.consent || a.fingerprint!==r.workspaceFingerprint)throw "Stale review";
@@ -71,7 +72,8 @@ export async function verifyM6Extensions(browser,origin,watch){
     await b("Review activation…").click();assert(await b("Enable schedule").isDisabled());await b("Choose local folder…").click();
     const consent=p.getByRole("checkbox",{name:/Allow this job to run/});await consent.check();await b("Enable schedule").click();await b("Disable schedule…").waitFor();
     assert.equal((await calls("schedule_enable")).length,1);assert.equal((await calls("schedule_cancel")).length,0);
-    await p.evaluate(()=>window.extensionsFixture.occurrence());await b("View receipt").click();await b("Cancel run…").click();await b("Go back").click();
+    await p.evaluate(()=>window.extensionsFixture.occurrence());await b("View receipt").click();await p.getByText("Original backup name",{exact:true}).waitFor();await p.getByText("Etc/UTC",{exact:true}).waitFor();
+    await p.getByText("Portable job definition",{exact:true}).click();await p.getByText(/# Historical definition/).waitFor();await b("Cancel run…").click();await b("Go back").click();
     assert.equal((await calls("schedule_cancel")).length,0);await b("Cancel run…").click();await b("Cancel run").click();await b("Back to schedule").click();
     await p.evaluate(()=>{window.extensionsFixture.schedule.runs[0].phase="uncertain";window.dispatchEvent(new Event("focus"));});
     await b("View receipt").click();await b("Check output").click();await p.getByText(/original worker exit unconfirmed/).waitFor();

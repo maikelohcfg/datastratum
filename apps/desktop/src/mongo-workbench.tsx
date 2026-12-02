@@ -1,3 +1,4 @@
+import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
@@ -64,15 +65,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  useEffect(() => {
-    const shortcut = (event: globalThis.KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || document.querySelector("dialog[open]")) return;
-      if (event.key.toLowerCase() === "k") { event.preventDefault(); setPalette(true); }
-      if (event.key.toLowerCase() === "b") { event.preventDefault(); setSide(s => !s); }
-    };
-    document.addEventListener("keydown", shortcut);
-    return () => document.removeEventListener("keydown", shortcut);
-  }, []);
+  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>setSide(open=>!open)});
   useLayoutEffect(() => {
     if (focusTab.current) {
       document.getElementById("tab-" + view)?.focus();
@@ -128,7 +121,6 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     }
     if (view === "collection") commands.push({ label: "Aggregation…", run: showAggregation });
   }
-  const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
   const displayTarget = view === "aggregation" && aggregation ? aggregation.owner : target;
   const session = view === "aggregation" && lease ? lease : displayTarget.sessionId;
   const environment = displayTarget.environment.charAt(0).toUpperCase() + displayTarget.environment.slice(1);
@@ -138,12 +130,12 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
       <button className="rail-button" aria-pressed={side} onClick={toggleSide}><Icon name="database" />Explorer</button>
       <button className="rail-button" disabled title="SQL editors are unavailable for this target"><Icon name="code" />Queries</button>
       <button className="rail-button" disabled><Icon name="activity" />Activity</button>
-    </nav>
+    <ShortcutPreferences/></nav>
     <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider" />
       <span className="workspace-name"><Icon name="workspace" />Local workspace</span>
-      <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command"
-        onClick={() => setPalette(true)}><Icon name="search" /><span>Find a command</span><kbd>{shortcut}</kbd></button>
-        <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-pressed={side}
+      <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)}
+        onClick={() => setPalette(true)}><Icon name="search" /><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+        <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={side}
           aria-controls="mg-side" onClick={toggleSide}><Icon name="side" /></button></div></div>
     </header>
     <aside id="mg-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>

@@ -36,8 +36,18 @@ function Job({workspace,jobId,active}:{workspace:PortableWorkspaceView;jobId:str
   const [data,setData]=useState<ScheduleView|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
   const [screen,setScreen]=useState<"overview"|"review">("overview"),[runId,setRunId]=useState(""),[consent,allow]=useState("");
   const [decision,setDecision]=useState<"disable"|"cancel"|null>(null);
+  const [history,setHistory]=useState<{id:string,review?:ScheduleReview,error?:string}|null>(null),[attempt,retry]=useState(0);
   const generation=useRef(0),pending=useRef(false),reading=useRef(false),live=useRef(true);
   const workspaceId=workspace.id;
+  useEffect(()=>{
+    if(!active || !runId)return;
+    let current=true;setHistory(null);
+    void invoke<ScheduleReview>("schedule_run_review",{workspaceId,jobId,runId}).then(value=>{
+      if(value.workspaceId!==workspaceId || value.jobId!==jobId)throw Error("The original definition belongs to a different job.");
+      if(current)setHistory({id:runId,review:value});
+    }).catch(e=>{if(current)setHistory({id:runId,error:nativeMessage(e,"Could not read the original job definition.")});});
+    return ()=>{current=false;};
+  },[active,workspaceId,jobId,runId,attempt]);
   const obtain=useCallback(async(command:string,args:Record<string,unknown>={})=>{
     const v=await invoke<ScheduleView|null>(command,{workspaceId,jobId,...args});
     if(v && (v.review.workspaceId!==workspaceId || v.review.jobId!==jobId || !Array.isArray(v.runs)))throw Error("The receipt belongs to a different schedule.");
@@ -66,18 +76,23 @@ function Job({workspace,jobId,active}:{workspace:PortableWorkspaceView;jobId:str
   const {review:r}=data,available=!workspace.problem && !workspace.trustProblem && workspace.trusted && r.trusted && !!r.authorityId && !!r.profile &&
     r.workspaceFingerprint===workspace.fingerprint && workspace.files.some(f=>f.path===r.path && f.kind==="job" && f.contents===r.definition);
   const reviewed=data.reviewId ?? "",run=data.runs.find(item=>item.id===runId),enabled=data.phase==="active";
+  const original=history?.id===runId ? history.review : undefined;
+  const historyIssue=history?.id===runId ? history.error : undefined;
+  const runZone=original?.timezone ?? "UTC";
   const localOutput=!!data.outputFolder;
   const ongoing=run && ["running","cancelling"].includes(run.phase);
   const showDefinition=()=>{setScreen("overview");setRunId("");allow("");setDecision(null);};
   return <div className="port-surface"><div className="port-crumb">Workspace / {label(workspace.name)} / Jobs and schedules</div>
     <header className="port-title"><h1>{run ? "Run receipt" : screen==="review" ? "Review schedule activation" : label(r.name)}</h1>
     <span>{phases[run?.phase ?? data.phase] ?? label(run?.phase ?? data.phase)}</span></header>
-    <p className="port-lead">{run ? label(r.name) : "Capture schema metadata, create a local backup and verify that its archive contents can be read."}</p>
-    {error && <p className="port-note" role="status">{error}</p>}{data.reason && <p className="port-note" role="status">{label(data.reason)}</p>}
-    <div className="port-layout"><Steps review={r} run={run}/>
-    {run ? <section className="port-card"><header><h2>Run on this device</h2><p>{label(r.name)}</p></header>
-      <div><p>{run.reason && label(run.reason)}</p><dl><dt>Scheduled occurrence</dt><dd>{when(run.occurrence,r.timezone)}</dd><dt>Run</dt><dd>{label(run.id)}</dd>
-      <dt>Started</dt><dd>{when(run.startedAt,r.timezone)}</dd><dt>Finished</dt><dd>{when(run.endedAt,r.timezone)}</dd>{run.archive && <><dt>Archive</dt><dd>{label(run.archive)}</dd></>}</dl></div>
+    <p className="port-lead">{run ? original ? label(original.name) : "Scheduled occurrence" : "Capture schema metadata, create a local backup and verify that its archive contents can be read."}</p>
+    {error && <p className="port-note" role="status">{error}</p>}{!run && data.reason && <p className="port-note" role="status">{label(data.reason)}</p>}
+    <div className="port-layout">{run && !original ? <section className="port-card"><header><h2>Original job definition</h2></header><div>
+      <p role="status">{historyIssue || "Reading the definition used for this run…"}</p>
+      {historyIssue && <button className="port-button" onClick={()=>retry(n=>n+1)}>Retry original definition</button>}</div></section> : <Steps review={original ?? r} run={run}/>}
+    {run ? <section className="port-card"><header><h2>Run on this device</h2><p>{label(runZone)}</p></header>
+      <div><p>{run.reason && label(run.reason)}</p><dl><dt>Scheduled occurrence</dt><dd>{when(run.occurrence,runZone)}</dd><dt>Run</dt><dd>{label(run.id)}</dd>
+      <dt>Started</dt><dd>{when(run.startedAt,runZone)}</dd><dt>Finished</dt><dd>{when(run.endedAt,runZone)}</dd>{run.archive && <><dt>Archive</dt><dd>{label(run.archive)}</dd></>}</dl></div>
       <footer><button className="port-button" onClick={showDefinition}>Back to schedule</button>{ongoing && <button className="port-button" disabled={busy || run.phase==="cancelling"} onClick={()=>setDecision("cancel")}>Cancel run…</button>}
       {run.phase==="uncertain" && <button className="port-button" disabled={busy} onClick={()=>void apply("schedule_verify",{runId:run.id})}>Check output</button>}</footer></section> :
     screen==="review" && !enabled ? <section className="port-card"><header><h2>Activate on this device</h2><p>{frequency(r)} · {label(r.timezone)}</p></header>
