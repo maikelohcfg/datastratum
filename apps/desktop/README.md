@@ -349,6 +349,14 @@ In **Saved schema snapshots**, select a capture and a table, then choose **Open 
 
 An external reference names a visible target outside the saved tables. If the capturing role could only see the constraint name, its target stays unavailable. Native definitions the diagram cannot map remain readable in the inspector. The diagram works offline with the same snapshot and records the role and profile revision that produced it. [Verification and package walkthrough](../../docs/verification/postgres-physical-er.md)
 
+### Create a private customer and order fixture
+
+From a saved PostgreSQL connection, select the database in Explorer and choose **Create private fixture…**. Select the sample size and a device key, or create a key in the system credential vault. Choose an unused local SQLite destination, then **Preview transformed rows**. The reader needs access to `public.customers.id`, `public.orders.id` and `public.orders.customer_id`.
+
+Inspect a customer or follow an order’s link to its transformed parent. The same key reproduces aliases for the same source IDs, so separate files made with that key can be linked. Names, email addresses, dates and totals in the output are generated. The SQLite file contains the previewed records in plaintext.
+
+Choose **Create SQLite file…**, confirm the destination, and use **Verify selected file** to reopen the result and check its rows, schema and relationships. If publication was interrupted, reopen the fixture from the same saved connection to verify the existing output. [Verification](../../docs/verification/private-customer-order-fixture.md)
+
 ### Compare PostgreSQL and MySQL customers
 
 Open `public.customers` in **Table Data** from a saved PostgreSQL profile, then choose **Compare with MySQL…**. Select the saved MySQL connection for its database’s `customers` table. Review the seven fields, choose UTC interpretation for MySQL’s timezone-free DATETIME(6), and start the read.
