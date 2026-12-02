@@ -57,6 +57,7 @@ pub(super) struct Pending {
     request: Request,
     started: Instant,
     draft: Option<Lease>,
+    source: Option<Arc<crate::ai_context::source::Source>>,
 }
 impl Pending {
     pub(super) fn mapping_is_stale(&self, view: &PortableWorkspaceView) -> bool {
@@ -148,6 +149,7 @@ pub(crate) async fn portable_draft<R: Runtime>(
             request: request.clone(),
             started: Instant::now(),
             draft: None,
+            source: None,
         });
         Ok((request, sql))
     })?;
@@ -163,13 +165,14 @@ pub(crate) async fn portable_draft<R: Runtime>(
     let w = app.state::<Workbench>();
     let p = app.state::<Profiles>();
     let result = async {
-        let source = portable_profile::source(&w, &p, &session_id, &request.profile).await?;
+        let source =
+            Arc::new(portable_profile::source(&w, &p, &session_id, &request.profile).await?);
         source
             .with_authority(&w, &p, || {
                 workspace.access(|s| s.validate_request(&request))
             })
             .await?;
-        let snapshot = w.open_external_draft(catalog).await?;
+        let snapshot = w.open_external_draft(catalog, &source.native).await?;
         let lease = Lease::new(app.clone(), catalog, snapshot.clone())?;
         let mut lease = Some(lease);
         let result = source
@@ -182,6 +185,7 @@ pub(crate) async fn portable_draft<R: Runtime>(
                     {
                         return Err(PROFILE.into());
                     }
+                    pending.source = Some(source.clone());
                     pending.draft = lease.take();
                     Ok(())
                 })
@@ -217,11 +221,15 @@ pub(crate) async fn portable_opened<R: Runtime>(
     editor_id: String,
 ) -> Result<()> {
     let workspace = app.state::<PortableWorkspace>();
-    let request = workspace.inspection(|s| {
+    let (request, original) = workspace.inspection(|s| {
         s.pending
             .as_ref()
             .filter(|p| p.request.id == request_id)
-            .map(|p| p.request.clone())
+            .and_then(|p| {
+                p.source
+                    .as_ref()
+                    .map(|source| (p.request.clone(), source.clone()))
+            })
             .ok_or_else(|| STALE.into())
     })?;
     let w = app.state::<Workbench>();
@@ -232,8 +240,14 @@ pub(crate) async fn portable_opened<R: Runtime>(
         if request.sql_hash != sql_fingerprint {
             return Err(STALE.into());
         }
-        let source = portable_profile::source(&w, &p, &request.session, &request.profile).await?;
-        source
+        let current = portable_profile::source(&w, &p, &request.session, &request.profile).await?;
+        if current.native != original.native
+            || current.authority != original.authority
+            || current.target != original.target
+        {
+            return Err(PROFILE.into());
+        }
+        original
             .with_authority(&w, &p, || {
                 workspace.access(|s| {
                     s.validate_request(&request)?;
