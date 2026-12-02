@@ -25,9 +25,12 @@ The reviewed product sources are at local revision `2b97a2b`. Subsequent commits
 | Package | Bytes | SHA-256 |
 | --- | ---: | --- |
 | macOS arm64 DMG | 58,307,431 | `842b7c6882dab73f24b2194541dbbce6caec9fa424ba7d91e85ed2fde553aaaf` |
+| Debian AMD64 DEB | 49,679,428 | `1eb6363ca260e8ba523601efa7655167fdaba85897ce4e26fcccf5037f13e685` |
 | Windows AMD64 NSIS | 24,082,898 | `9cbcc934e79726d6e2080f6c8c22b9b58237f81a7f83f02b051c0ceb6f509afb` |
 
 On macOS 27.2.1 arm64, the fixture mounted the DMG read-only and launched its workbench through Launch Services. Stock Codex used the displayed path to the companion in that same bundle. Accessibility drove the separate native code window, desktop pairing and revocation. The client was denied access before any metadata grant. [Mounted workbench](mcp-pairing-macos.png) · [macOS walkthrough](../../scripts/macos_mcp_desktop.py)
+
+The Debian AMD64 fixture installed the DEB and drove the packaged WebKitGTK workbench through pairing, granting selected column definitions, reading them through the bundled STDIO companion, revocation and the closed-desktop response. This ran under Linux AMD64 emulation on the macOS arm64 host. [Installed workbench](mcp-pairing-debian.png) · [Debian walkthrough](../../scripts/mcp_desktop_acceptance.py)
 
 The Windows cross-build produced the desktop and companion as AMD64 PE executables in the same installer directory. Extraction checked all six new desktop command permissions and verified the companion payload against the staged binary.
 
