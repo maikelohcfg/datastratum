@@ -91,7 +91,10 @@ use datastratum_core::{
     MongoErrorKind, MongoField, MongoInspection, MongoObservedKind, MongoPageEnd, MongoReadPage,
     MongoSlot,
 };
-use datastratum_core::{McpClient, McpClientsState, McpGrant, McpPending, McpScope};
+use datastratum_core::{
+    McpClient, McpClientsState, McpComparisonGrant, McpComparisonOpen, McpComparisonReview,
+    McpGrant, McpPending, McpScope,
+};
 use datastratum_core::{
     MigrationApplyEvidence, MigrationApplyEvidencePage, MigrationApplyPhase, MigrationApplyStatus,
     MigrationEvidenceSection, MigrationVerification,
@@ -157,6 +160,9 @@ fn main() -> io::Result<()> {
         AiColumn::decl(&config),
         McpPending::decl(&config),
         McpGrant::decl(&config),
+        McpComparisonReview::decl(&config),
+        McpComparisonGrant::decl(&config),
+        McpComparisonOpen::decl(&config),
         McpClient::decl(&config),
         McpScope::decl(&config),
         McpClientsState::decl(&config),

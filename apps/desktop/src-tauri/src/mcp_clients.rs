@@ -9,7 +9,7 @@ mod tests;
 
 pub(crate) use commands::*;
 pub(crate) use comparison::commands::*;
-#[cfg(all(test, feature = "fixtures"))]
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 pub(crate) use host::hold_metadata;
 pub(crate) use host::start_mcp_host;
 
@@ -97,7 +97,7 @@ pub(crate) struct McpClients {
     inner: Mutex<Option<Registry>>,
     clock: Clock,
     readers: Semaphore,
-    #[cfg(all(test, feature = "fixtures"))]
+    #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
     comparison_gate: Mutex<Option<comparison::FixturePause>>,
     // An endpoint bind failure disables the connection instructions.
     failure: Mutex<Option<String>>,
@@ -458,7 +458,7 @@ impl McpClients {
             inner: Mutex::new(None),
             clock: Clock::new(),
             readers: Semaphore::new(4),
-            #[cfg(all(test, feature = "fixtures"))]
+            #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
             comparison_gate: Mutex::default(),
             failure: Mutex::new(None),
         }

@@ -204,14 +204,14 @@ async fn recheck<R: Runtime>(app: &AppHandle<R>, review: &Review) -> Result<()> 
 }
 
 // The live fixture holds an admitted read before delivery to exercise revocation and privilege loss.
-#[cfg(all(test, feature = "fixtures"))]
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 pub(super) type FixturePause = (oneshot::Sender<()>, oneshot::Receiver<()>);
-#[cfg(all(test, feature = "fixtures"))]
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 pub(crate) struct HeldComparison {
     pub ready: oneshot::Receiver<()>,
     pub release: oneshot::Sender<()>,
 }
-#[cfg(all(test, feature = "fixtures"))]
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 impl McpClients {
     pub(crate) fn hold_next_comparison(&self) -> HeldComparison {
         let (arrived, ready) = oneshot::channel();

@@ -328,6 +328,16 @@ pub(super) fn list(
     schema: Option<&str>,
     offset: u32,
 ) -> Result<SnapshotReceiptPage> {
+    list_page(db, connection, schema, offset, PAGE_ROWS)
+}
+
+pub(super) fn list_page(
+    db: &Connection,
+    connection: Option<Uuid>,
+    schema: Option<&str>,
+    offset: u32,
+    limit: usize,
+) -> Result<SnapshotReceiptPage> {
     // The list is newest first. The continuation is the last returned sequence
     // so another process can add a capture without shifting the following page.
     let mut sql=db.prepare("SELECT seq,id,receipt FROM captures WHERE (?1 IS NULL OR connection=?1) AND (?2 IS NULL OR schema_name=?2) AND (?3=0 OR seq<?3) ORDER BY seq DESC LIMIT ?4").map_err(|_|storage())?;
@@ -336,14 +346,14 @@ pub(super) fn list(
             connection.map(|id| id.to_string()),
             schema,
             offset,
-            PAGE_ROWS as u32 + 1
+            limit as u32 + 1
         ])
         .map_err(|_| storage())?;
     let mut items = vec![];
     let mut after = 0;
     let mut next_offset = None;
     while let Some(row) = rows.next().map_err(|_| storage())? {
-        if items.len() == PAGE_ROWS {
+        if items.len() == limit {
             next_offset = Some(after);
             break;
         }

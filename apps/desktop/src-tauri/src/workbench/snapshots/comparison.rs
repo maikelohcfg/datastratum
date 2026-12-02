@@ -1,4 +1,5 @@
 //! Both receipts and their definitions are verified inside one SQLite read transaction.
+pub(crate) mod external;
 pub(crate) mod migration;
 use super::{Kind, Result, Snapshots, error, identifier, storage, uuid};
 use datastratum_application::comparison::Comparison;

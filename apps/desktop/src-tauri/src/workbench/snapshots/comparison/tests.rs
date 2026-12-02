@@ -480,3 +480,37 @@ fn offline_physical_diagram_revalidates_its_capture_on_graph_detail_and_column_r
         );
     }
 }
+
+#[test]
+fn external_result_hides_uncertain_names_and_refuses_partial_results() {
+    let dir = tempdir().unwrap();
+    let desktop = Desktop::open(dir.path());
+    let disclose = |left: String, right: String| {
+        block_on(
+            desktop
+                .app
+                .state::<Snapshots>()
+                .with_saved_pair(left, right, |pair, _| external::disclose(pair)),
+        )
+    };
+    let full = SnapshotCoverage::CapturedScope;
+    let uncertain = desktop.save(
+        content(vec![table("private table", &["private column"])], full),
+        "source",
+    );
+    let limited = desktop.save(content(vec![], SnapshotCoverage::Limited), "limited");
+    let payload = disclose(uncertain, limited).unwrap();
+    assert!(!payload.contains("private"));
+    let value: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(value["uncertainCount"], 1);
+    assert_eq!(value["observations"], json!([]));
+
+    let empty = desktop.save(content(vec![], full), "target");
+    for (n, prefix) in [(33, "t".to_string()), (32, "longname".repeat(7))] {
+        let tables = (0..n)
+            .map(|i| table(&format!("{prefix}{i:02}"), &["id"]))
+            .collect();
+        let left = desktop.save(content(tables, full), "source");
+        assert_eq!(disclose(left, empty.clone()).unwrap_err().kind, Kind::Limit);
+    }
+}

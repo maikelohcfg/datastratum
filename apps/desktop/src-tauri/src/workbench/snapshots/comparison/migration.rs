@@ -99,6 +99,14 @@ impl Cached {
             .map_err(Clone::clone)
     }
 
+    pub(super) fn external_plan_fingerprint(&self, db: &Connection) -> Result<Option<String>> {
+        if self.state(db)? != State::Ready {
+            return Ok(None);
+        }
+        let bound = self.bound_plan(db)?;
+        Ok((!bound.plan.steps.is_empty()).then(|| bound.fingerprint.clone()))
+    }
+
     fn state(&self, db: &Connection) -> Result<State> {
         if self.newer_target(db)?.is_some() {
             return Ok(State::Stale);

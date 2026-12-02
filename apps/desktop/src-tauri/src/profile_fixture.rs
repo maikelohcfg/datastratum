@@ -274,11 +274,21 @@ pub(crate) async fn connect_saved_fixture(
     profiles: &Profiles,
     prior: Option<uuid::Uuid>,
 ) -> (uuid::Uuid, String) {
+    connect_fixture_fields(workbench, profiles, prior, fields(false)).await
+}
+
+#[cfg(feature = "fixtures")]
+pub(crate) async fn connect_fixture_fields(
+    workbench: &Workbench,
+    profiles: &Profiles,
+    prior: Option<uuid::Uuid>,
+    new_fields: ProfileFields,
+) -> (uuid::Uuid, String) {
     let owner = profiles
         .run(move |r| {
             let v = r.open(prior)?;
             let draft = id(&v.draft_id)?;
-            let fields = prior.map(|_| v.fields).unwrap_or_else(|| fields(false));
+            let fields = prior.map(|_| v.fields).unwrap_or(new_fields);
             let entry = r.accept_entry(
                 draft,
                 fields.clone(),

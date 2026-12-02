@@ -31,6 +31,8 @@ mod key_ipc_tests;
 mod key_test_window;
 mod mcp_clients;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+mod mcp_comparison_integration;
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 mod mcp_integration;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 mod mcp_reconnect_integration;
@@ -330,6 +332,12 @@ fn main() {
             mcp_clients::mcp_clients_scope,
             mcp_clients::mcp_clients_grant,
             mcp_clients::mcp_clients_revoke,
+            mcp_clients::mcp_comparison_captures,
+            mcp_clients::mcp_comparison_review,
+            mcp_clients::mcp_comparison_grant,
+            mcp_clients::mcp_comparison_revoke,
+            mcp_clients::mcp_comparison_take,
+            mcp_clients::mcp_comparison_opened,
             index_proposals::index_proposal_list,
             index_proposals::index_proposal_status,
             index_proposals::index_proposal_approve,

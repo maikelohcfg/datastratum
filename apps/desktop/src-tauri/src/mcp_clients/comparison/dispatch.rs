@@ -82,7 +82,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
     };
     let result = async {
         validate(app, session, &grant, &review).await?;
-        #[cfg(all(test, feature = "fixtures"))]
+        #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
         if matches!(request, ComparisonTool::Compare { .. }) {
             state.pause_comparison_fixture().await;
         }

@@ -130,16 +130,25 @@ impl Profiles {
         authority: &str,
         action: impl FnOnce() -> T,
     ) -> Result<T, String> {
+        self.with_profile_authorities(&[(owner, authority)], action)
+    }
+
+    /// Publish under one lock even when two capabilities reference the same saved profile.
+    pub(crate) fn with_profile_authorities<T>(
+        &self,
+        bindings: &[((Uuid, u32), &str)],
+        action: impl FnOnce() -> T,
+    ) -> Result<T, String> {
         let state = self
             .state
             .lock()
             .map_err(|_| "The native profile service stopped.")?;
-        let (revision, _, _, identity) = state
-            .as_ref()
-            .ok_or("The profile is unavailable.")?
-            .migration_profile(owner.0)?;
-        if revision != owner.1 || identity != authority {
-            return Err("The verified profile changed.".into());
+        let registry = state.as_ref().ok_or("The profile is unavailable.")?;
+        for &((owner, expected_revision), expected_identity) in bindings {
+            let (revision, _, _, identity) = registry.migration_profile(owner)?;
+            if revision != expected_revision || identity != expected_identity {
+                return Err("The verified profile changed.".into());
+            }
         }
         Ok(action())
     }

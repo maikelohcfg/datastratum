@@ -1,5 +1,5 @@
 //! Desktop review of external MCP clients and bounded PostgreSQL metadata grants.
-use crate::AiColumn;
+use crate::{AiColumn, SnapshotReceipt};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -38,6 +38,9 @@ pub struct McpClient {
     pub connected: bool,
     pub status: String,
     pub grant: Option<McpGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub comparison: Option<McpComparisonGrant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -61,4 +64,33 @@ pub struct McpClientsState {
     pub pending: Vec<McpPending>,
     pub clients: Vec<McpClient>,
     pub activity: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpComparisonReview {
+    pub id: String,
+    pub reference: SnapshotReceipt,
+    pub target: SnapshotReceipt,
+    pub result_json: String,
+    pub can_propose: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpComparisonGrant {
+    pub id: String,
+    pub review: McpComparisonReview,
+    pub expires_at: String,
+    pub allow_proposal: bool,
+    pub delivered: bool,
+    pub opened: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpComparisonOpen {
+    pub reference: SnapshotReceipt,
+    pub target: SnapshotReceipt,
+    pub plan_fingerprint: String,
 }

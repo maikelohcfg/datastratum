@@ -1,6 +1,7 @@
 //! Scoped, read-only PostgreSQL capture jobs and their immutable local observations.
 pub(crate) mod apply;
 pub(crate) mod comparison;
+pub(crate) use comparison::external;
 pub(crate) mod designer;
 mod lease;
 pub(crate) mod physical_er;
