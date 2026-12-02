@@ -1,6 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState} from "react";
 import type {CustomerCompareEntry,CustomerCompareStatus,TableDataInfo} from "../../../packages/contracts/src/index";
-import {closeComparison, compareAction, compareEntry, type CompareRun} from "./customer-comparison-native";
+import {closeComparison, compareAction, compareEntry, rememberReaders, type CompareRun} from "./customer-comparison-native";
 import type {Target} from "./native";
 
 function describe(error:unknown) {
@@ -58,7 +58,7 @@ export function useCustomerComparison(target:Target, table:TableDataInfo, active
     setError("");
     try {
       const next=await compareAction(expected,action);
-      if(token===generation.current) setStatus(next);
+      if(token===generation.current) {rememberReaders(expected,next);setStatus(next);}
     } catch(e) {
       if(token===generation.current) {setStatus(null);setError(describe(e));}
     } finally {

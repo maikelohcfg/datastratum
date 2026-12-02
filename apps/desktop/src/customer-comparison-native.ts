@@ -31,8 +31,8 @@ function endpoint(e:TransferEndpoint) {
 export async function compareEntry(owner:CompareOwner,target:Target,table:TableDataInfo) {
   const entry=await invoke<CustomerCompareEntry>("customer_compare_open",owner);
   if(!endpoint(entry.source) || entry.source.profileId!==target.connectionId || entry.source.revision!==target.connectionRevision ||
-    entry.source.database!==target.database || entry.source.schema!==table.schema || entry.source.table!==table.name || entry.source.role!==table.role ||
-    !Array.isArray(entry.targets) || !entry.targets.every(t=>endpoint(t) && t.table==="customers") || new Set(entry.targets.map(t=>t.profileId)).size!==entry.targets.length) throw mismatch();
+    entry.source.host!==target.host || entry.source.port!==target.port || entry.source.database!==target.database || entry.source.schema!==table.schema || entry.source.table!==table.name || entry.source.role!==table.role ||
+    !Array.isArray(entry.targets) || !entry.targets.every(t=>endpoint(t) && t.schema===t.database && t.table==="customers") || new Set(entry.targets.map(t=>t.profileId)).size!==entry.targets.length) throw mismatch();
   return entry;
 }
 function values(row:CustomerCompareValues|null) {
@@ -64,14 +64,34 @@ function resultIsComplete(r:CustomerCompareResult, s:CustomerCompareStatus) {
   }
   return shown.changed<=BigInt(r.changed) && shown.source_only<=BigInt(r.sourceOnly) && shown.target_only<=BigInt(r.targetOnly);
 }
-export type CompareRun = {owner:CompareOwner; runId:string; source:TransferEndpoint; target:TransferEndpoint};
+export type CompareRun = {
+  owner:CompareOwner; runId:string; source:TransferEndpoint; target:TransferEndpoint;
+  sourcePin?:{at:string;version:string|null;rowSecurity:boolean|null};
+  targetPin?:{at:string;version:string|null;role:string};
+};
+function matchesReaders(run:CompareRun,s:CustomerCompareStatus) {
+  // Before pinning the native service echoes the saved username. At the pin it
+  // returns CURRENT_USER(), which identifies the effective grant account.
+  if(s.targetAt===null ? s.target.role!==run.target.role : !s.target.role.includes("@")) return false;
+  const a=run.sourcePin,b=run.targetPin;
+  return (!a || a.at===s.sourceAt && a.version===s.source.version && a.rowSecurity===s.rowSecurityActive) &&
+    (!b || b.at===s.targetAt && b.version===s.target.version && b.role===s.target.role);
+}
+export function rememberReaders(run:CompareRun,s:CustomerCompareStatus) {
+  if(s.sourceAt) run.sourcePin={at:s.sourceAt,version:s.source.version,rowSecurity:s.rowSecurityActive};
+  if(s.targetAt) run.targetPin={at:s.targetAt,version:s.target.version,role:s.target.role};
+}
 export async function compareAction(run:CompareRun, action:"start"|"status"|"cancel") {
   const {owner,runId,source,target}=run;
   const args=action==="start" ? {...owner,runId,targetId:target.profileId,targetRevision:target.revision,interpretUtc:true} : {...owner,runId};
   const s=await invoke<CustomerCompareStatus>("customer_compare_"+action,args);
   if(!s || s.runId!==runId || s.sessionId!==owner.sessionId || s.tabId!==owner.tabId || !endpoint(s.source) || !sameProfile(source,s.source) ||
      s.source.schema!==source.schema || s.source.table!==source.table || s.source.role!==source.role || !endpoint(s.target) || !sameProfile(target,s.target) ||
-     s.target.table!=="customers" || !["running","completed","cancelled","incomplete"].includes(s.phase) || ![s.sourceRows,s.targetRows].every(natural)) throw mismatch();
+     s.target.schema!==target.schema || s.target.table!==target.table || !matchesReaders(run,s) || !["running","completed","cancelled","incomplete"].includes(s.phase) || ![s.sourceRows,s.targetRows].every(natural)) throw mismatch();
+  if(s.error && (!(["postgresql","mysql","desktop"] as const).includes(s.error.engine) ||
+    typeof s.error.message!=="string" || s.error.message.length>2048 ||
+    s.error.sqlstate!==null && !/^[A-Z0-9]{5}$/.test(s.error.sqlstate) ||
+    s.error.nativeCode!==null && !Number.isSafeInteger(s.error.nativeCode))) throw mismatch();
   if(s.phase==="completed" ? (!s.sourceAt || !s.targetAt || !!s.error || !s.result || !resultIsComplete(s.result,s)) : s.result!==null) throw mismatch();
   return s;
 }

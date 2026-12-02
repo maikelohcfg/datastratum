@@ -21,8 +21,8 @@ function bridge() {
     if(f.mode==="limited"){r.examples=examples.slice(0,3);r.exampleLimit=3;r.examplesLimited=true;}
     if(f.mode==="wrong-key")r.examples=[{...examples[0],key:9007199254740992},...examples.slice(1)];
     return {runId:s.runId,sessionId:s.sessionId,tabId:s.tabId,source:{...source,version:"16.16"},
-      target:{...mysql,profileId:f.mode==="wrong-target"?"other":"my",revision:s.targetRevision,version:"8.4.13",role:"ds_compare@%"},
-      phase,sourceRows:completed?"100000":"48000",targetRows:completed?"100000":"48001",sourceAt:"2026-01-04T14:12:08.101029Z",targetAt:"2026-01-04T14:12:08.315120Z",
+      target:{...mysql,profileId:f.mode==="wrong-target"?"other":"my",revision:s.targetRevision,version:"8.4.13",role:f.mode==="opening"?"unrequested":f.mode==="wrong-role"?"other@%":f.mode==="wrong-grant"?"ds_compare@localhost":"ds_compare@%",schema:f.mode==="wrong-schema"?"other":"report"},
+      phase,sourceRows:completed?"100000":"48000",targetRows:completed?"100000":"48001",sourceAt:"2026-01-04T14:12:08.101029Z",targetAt:f.mode==="opening"?null:f.mode==="wrong-time"?"2026-01-04T14:12:08.315121Z":"2026-01-04T14:12:08.315120Z",
       rowSecurityActive:true,error:phase==="incomplete"?{engine:"mysql",message:"Access to credit_limit denied",nativeCode:1143,sqlstate:"42000"}:null,result:phase==="completed"?r:null};
   }
   window.__TAURI_INTERNALS__={async invoke(cmd,args={}) {
@@ -31,11 +31,11 @@ function bridge() {
     if(["profiles_list","shell_ready","export_list","table_close"].includes(cmd))return [];
     if(cmd==="schema_objects")return {context:{connectionId:"pg",connectionRevision:3,sessionId:"pg-session",operationId:"catalog"},schema:"public",objects:[{name:"customers",kind:"BASE TABLE"}],nextAfter:null};
     if(cmd==="table_open")return info;
-    if(cmd==="table_draft")return {version:0,changes:[]};
+    if(cmd==="table_draft")return {version:1,changes:f.dirty?[{id:"insert",action:"insert",fields:[],original:null,defaultValues:true}]:[]};
     if(cmd==="table_page")return {rows:[],hasMore:false,nextCursor:null};
     if(!cmd.startsWith("customer_compare_"))throw Error("Unsupported fixture command "+cmd);
     if(args.sessionId!=="pg-session" || args.tabId!=="pg-tab") throw Error("Wrong owner");
-    if(cmd==="customer_compare_open")return {source,targets:[{...mysql,revision:f.version}]};
+    if(cmd==="customer_compare_open")return {source:f.wrongSource?{...source,host:"another.invalid"}:source,targets:[{...mysql,revision:f.version}]};
     if(cmd==="customer_compare_close"){jobs.delete(args.runId);return;}
     if(cmd==="customer_compare_start"){
       if(!args.interpretUtc || args.targetId!==mysql.profileId || args.targetRevision!==f.version || !args.runId || jobs.has(args.runId)) throw Error("Wrong start");
@@ -98,11 +98,15 @@ export async function verifyCustomerComparison(browser,origin,watch) {
     await details.getByText("The target snapshot contains no row for this key.").waitFor();
     await panel.getByRole("tab",{name:"Differences"}).focus();await p.keyboard.press("End");
     await heading("Mapping and snapshot scope").waitFor();assert.equal(await panel.getByRole("table",{name:"Customer comparison mapping"}).locator("tbody tr").count(),7);
-    await panel.getByText(/row security was active/).waitFor();
+    await panel.getByText(/Policies that use volatile functions can return different rows on a later read/).waitFor();
     await p.keyboard.press("Home");await heading("Differences by key").waitFor();
     await tab("public.customers").click();await alter("mode","wrong-target");await tab("Data comparison").click();
     await heading("Comparison unavailable").waitFor();assert.equal(await panel.locator(".cc-totals").count(),0);
     await alter("mode","wrong-key");await btn("Read comparison status").click();await panel.getByText(/desktop reply did not match/).waitFor();
+    for(const mode of ["wrong-role","wrong-grant","wrong-schema","wrong-time","opening"]) {
+      await alter("mode",mode);await btn("Read comparison status").click();await panel.getByText(/desktop reply did not match/).waitFor();
+      assert.equal(await panel.locator(".cc-totals").count(),0);
+    }
     await alter("mode","complete");await btn("Read comparison status").click();await heading("Differences by key").waitFor();
     await btn("New comparison…").click();await newRun("limited");await panel.getByText("Example limit reached",{exact:true}).waitFor();
     await panel.getByLabel("Find").fill("7111");await panel.getByText("No retained keys match this filter.").waitFor();assert.match(await panel.innerText(),/3 of 8 differences/);
@@ -111,6 +115,11 @@ export async function verifyCustomerComparison(browser,origin,watch) {
     await p.getByRole("button",{name:"Close comparison for public.customers"}).click();await btn("Compare with MySQL…").click();
     await heading("Review comparison").waitFor();await p.waitForTimeout(750);assert.equal(await panel.locator(".cc-totals").count(),0);
     assert.ok(await count("customer_compare_close")>=4);
+    await tab("public.customers").click();await alter("wrongSource",true);await tab("Data comparison").click();
+    await heading("Comparison unavailable").waitFor();assert.equal(await btn("Start comparison").count(),0);
+    await p.getByRole("button",{name:"Close comparison for public.customers"}).click();
+    await p.getByRole("button",{name:"Close public.customers",exact:true}).click();
+    await alter("dirty",true);await btn("customers").click();assert.equal(await btn("Compare with MySQL…").isDisabled(),true);
   } finally {await p.close();}
   console.log("Customer comparison renderer passed · seven viewport sizes, UTC, cancellation, lost reply, exact values and keys, all rows, limited evidence, stale and retired reads.");
 }

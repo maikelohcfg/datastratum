@@ -18,7 +18,7 @@ export function MappingTable() {
 export function SnapshotNote({rowSecurity}:{rowSecurity?:boolean|null}) {
   return <div className="cc-note"><strong>Independent read snapshots</strong>
     <p>PostgreSQL and MySQL each pin a read-only, repeatable-read view. Changes between their start times can affect the comparison.</p>
-    {rowSecurity===true && <p>PostgreSQL row security was active. The source counts include only rows visible to this role.</p>}</div>;
+    {rowSecurity===true && <p>PostgreSQL row security was active. The source counts include the rows this read returned under the selected role. Policies that use volatile functions can return different rows on a later read.</p>}</div>;
 }
 function Value({value}:{value:string|null|undefined}) {
   if(value===undefined) return <span aria-label="Row absent">—</span>;
@@ -89,6 +89,6 @@ export function ComparisonResults({s}:{s:CustomerCompareStatus}) {
       <MappingTable/><SnapshotNote rowSecurity={s.rowSecurityActive}/>
       <p className="cc-mapping-note">Text is compared in UTF-8, including case and whitespace. The target DATETIME(6) is interpreted as UTC. SQL NULL and an empty string remain distinct.</p></div>
     <p className="cc-timing"><strong>Independent snapshots</strong> · Source <Stamp value={s.sourceAt!}/> · Target <Stamp value={s.targetAt!}/></p>
-    {s.rowSecurityActive && !mapping && <p className="cc-timing">PostgreSQL row security limited the source read to rows visible to this role.</p>}
+    {s.rowSecurityActive && !mapping && <p className="cc-timing">PostgreSQL row security was active. The source counts describe this read under the selected role.</p>}
     </section></>;
 }
