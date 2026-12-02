@@ -1,0 +1,22 @@
+// Generated from datastratum-sqlserver. Run cargo run -p datastratum-sqlserver --example bindings.
+import type { Column, Value } from "./index";
+
+export type SqlServerIdentity = { spid: number, database: string, login: string, databaseUser: string, version: string, edition: string, };
+
+export type SqlServerTransaction = { depth: number, state: number, };
+
+export type SqlServerErrorKind = "invalid" | "connection" | "tls" | "server" | "target_changed" | "closed" | "limit" | "unsupported_type" | "money_projection_required" | "cancelled" | "timed_out" | "outcome_unknown";
+
+export type SqlServerNativeError = { kind: SqlServerErrorKind, number: number | null, state: number | null, severity: number | null, line: number | null, transaction: SqlServerTransaction | null, connectionRetired: boolean, mayHaveEffects: boolean, completedBatches: number, };
+
+export type SqlServerCatalogObject = { id: number, schema: string, name: string, kind: string, };
+
+export type SqlServerCatalogColumn = { ordinal: number, name: string, typeSchema: string, nativeType: string, maxLength: number, precision: number, scale: number, nullable: boolean, };
+
+export type SqlServerObjects = { items: Array<SqlServerCatalogObject>, after: number | null, };
+
+export type SqlServerResultSet = { batchIndex: number, columns: Array<Column>, rows: Array<Array<Value>>, truncated: boolean, };
+
+export type SqlServerBatch = { sets: Array<SqlServerResultSet>, completedBatches: number, transaction: SqlServerTransaction, };
+
+export type SqlServerOpened = { sessionId: string, identity: SqlServerIdentity, };

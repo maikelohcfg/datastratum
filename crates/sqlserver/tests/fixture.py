@@ -1,0 +1,157 @@
+"""Qualify the already-running SQL Server service owned by this checkout."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts" / "fixtures"))
+import manage  # noqa: E402  (share the checkout-specific Compose project guard)
+
+
+DATABASE = "datastratum_driver_fixture"
+STAGING = "/var/opt/mssql/.datastratum-driver-qualification"
+CONFIG = "/var/opt/mssql/mssql.conf"
+
+
+def command(args, *, data=None, quiet=False, timeout=120):
+    result = subprocess.run(
+        args, cwd=ROOT, text=True, input=data, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, timeout=timeout, check=False,
+    )
+    if result.returncode:
+        # SQL setup can contain the throwaway password. Keep all engine output
+        # private, including failed sqlcmd batches.
+        raise RuntimeError(f"{args[0]} exited with status {result.returncode}")
+    return "" if quiet else result.stdout.strip()
+
+
+def certificates(directory):
+    def openssl(*args):
+        command(["openssl", *map(str, args)], quiet=True)
+
+    ca, ca_key = directory / "ca.crt", directory / "ca.key"
+    key, csr, cert = directory / "tls.key", directory / "server.csr", directory / "tls.crt"
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-sha256", "-nodes", "-days", "2",
+            "-subj", "/CN=DataStratum disposable fixture CA", "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-keyout", ca_key, "-out", ca)
+    openssl("req", "-newkey", "rsa:2048", "-sha256", "-nodes", "-subj", "/CN=localhost",
+            "-keyout", key, "-out", csr)
+    extension = directory / "extensions"
+    extension.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+                         "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n")
+    openssl("x509", "-req", "-sha256", "-in", csr, "-CA", ca, "-CAkey", ca_key,
+            "-CAcreateserial", "-days", "2", "-extfile", extension, "-out", cert)
+    openssl("verify", "-purpose", "sslserver", "-verify_hostname", "localhost", "-CAfile", ca, cert)
+    return ca, cert, key
+
+
+def running_service():
+    is_x64 = lambda arch: arch.lower() in {"amd64", "x86_64", "x86-64"}
+    if not is_x64(platform.machine()) or not is_x64(command(["docker", "info", "--format", "{{.Architecture}}"])):
+        raise ValueError("This runner requires a supported x64 host and x64 Docker engine.")
+    cid = manage.compose("--profile", "sqlserver-x64", "ps", "-q", "sqlserver", capture=True).strip()
+    if not cid:
+        raise ValueError("Start this checkout's licensed sqlserver-x64 fixture first.")
+    labels = json.loads(command(["docker", "inspect", "-f", "{{json .Config.Labels}}", cid]))
+    ports = json.loads(command(["docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", cid]))
+    mapping = ports.get("1433/tcp") or []
+    if (labels.get("com.docker.compose.project") != manage.PROJECT
+            or labels.get("com.docker.compose.service") != "sqlserver"
+            or len(mapping) != 1 or mapping[0]["HostIp"] != "127.0.0.1"):
+        raise ValueError("The running service is not this checkout's loopback-only SQL Server fixture.")
+    return cid, int(mapping[0]["HostPort"])
+
+
+def qualify(directory, major):
+    cid, port = running_service()
+    ca, cert, key = certificates(directory)
+    login = "ds_qualify_" + secrets.token_hex(8)
+    password = "Ds8!" + secrets.token_hex(24)
+    password_file = directory / "login"
+    password_file.write_text(password)
+    password_file.chmod(0o600)
+
+    def root(*args):
+        return command(["docker", "exec", "--user", "0", cid, *args])
+
+    def sql(script):
+        # sqlcmd's trust override is confined to the existing container bootstrap.
+        # The production adapter runs separately and requires the verified leaf.
+        command(["docker", "exec", "-i", cid, "/bin/bash", "-ec",
+                 'export SQLCMDPASSWORD="$(cat /run/secrets/password)"; '
+                 'exec /opt/mssql-tools18/bin/sqlcmd -b -C -l 2 -t 10 -S tcp:localhost,1433 -U sa -d master'],
+                data=script, quiet=True, timeout=15)
+
+    def restart():
+        command(["docker", "restart", cid], quiet=True)
+        deadline = time.monotonic() + 100
+        while time.monotonic() < deadline:
+            try:
+                sql("SELECT 1;\nGO\n")
+                return
+            except (RuntimeError, subprocess.TimeoutExpired):
+                time.sleep(2)
+        raise RuntimeError("SQL Server did not become ready after restarting the fixture service.")
+
+    # Never replace an earlier interrupted run, database, or saved config.
+    sql(f"IF DB_ID(N'{DATABASE}') IS NOT NULL THROW 51000, 'Existing fixture database', 1;\nGO\n")
+    root("mkdir", "-m", "0700", STAGING)
+    backup_ready = changed = created = login_created = False
+    try:
+        root("bash", "-ec", f'if [ -e "{CONFIG}" ]; then cp -p "{CONFIG}" "{STAGING}/previous.conf"; '
+             f'else touch "{STAGING}/previously-absent"; fi')
+        backup_ready = True
+        for source in (cert, key):
+            command(["docker", "cp", str(source), f"{cid}:{STAGING}/{source.name}"])
+        root("chown", "-R", "mssql:mssql", STAGING)
+        root("chmod", "0600", f"{STAGING}/tls.key")
+        changed = True
+        for setting, value in (("tlscert", f"{STAGING}/tls.crt"), ("tlskey", f"{STAGING}/tls.key"),
+                               ("forceencryption", "1")):
+            root("/opt/mssql/bin/mssql-conf", "set", f"network.{setting}", value)
+        restart()
+        sql(f"CREATE DATABASE [{DATABASE}];\nGO\n")
+        created = True
+        sql(f"CREATE LOGIN [{login}] WITH PASSWORD=N'{password}', DEFAULT_DATABASE=[{DATABASE}];\nGO\n")
+        login_created = True
+        sql(f"USE [{DATABASE}];\nGO\nCREATE USER [{login}] FOR LOGIN [{login}];\n"
+            f"GRANT CREATE TABLE TO [{login}];\nGRANT ALTER, SELECT ON SCHEMA::dbo TO [{login}];\nGO\n")
+        env = dict(os.environ, DS_SQLSERVER_FIXTURE="1", DS_SQLSERVER_FIXTURE_MAJOR=str(major),
+                   DS_SQLSERVER_FIXTURE_USER=login, DS_SQLSERVER_FIXTURE_PORT=str(port),
+                   DS_SQLSERVER_FIXTURE_CA_FILE=str(ca), DS_SQLSERVER_FIXTURE_PASSWORD_FILE=str(password_file))
+        subprocess.run(["cargo", "test", "--locked", "-p", "datastratum-sqlserver", "--test", "conformance",
+                        "--", "--ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
+    finally:
+        try:
+            if created:
+                sql(f"DROP DATABASE [{DATABASE}];\nGO\n")
+            if login_created:
+                sql(f"DROP LOGIN [{login}];\nGO\n")
+        finally:
+            if backup_ready and changed:
+                root("bash", "-ec", f'if [ -f "{STAGING}/previous.conf" ]; then cp -p "{STAGING}/previous.conf" "{CONFIG}"; '
+                     f'elif [ -f "{STAGING}/previously-absent" ]; then rm -f "{CONFIG}"; else exit 1; fi')
+                restart()
+            # Only the exclusive staging directory created by this process is removed.
+            root("rm", "-r", STAGING)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--major", type=int, choices=(16, 17), default=16,
+                        help="expected major version of the already-running fixture")
+    args = parser.parse_args()
+    try:
+        with tempfile.TemporaryDirectory(prefix="datastratum-tds-") as temporary:
+            qualify(Path(temporary), args.major)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

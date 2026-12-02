@@ -1,0 +1,181 @@
+//! Run only on an explicitly provisioned project-owned SQL Server.
+use datastratum_core::Value;
+use datastratum_sqlserver::{Batch, Connect, Kind, Limits, Session, Transaction};
+use std::{env, fs, path::PathBuf, time::Duration};
+use tokio::sync::watch;
+
+fn file_from_env(key: &str, limit: u64) -> Vec<u8> {
+    let path = PathBuf::from(env::var_os(key).expect(key));
+    assert!(fs::metadata(&path).unwrap().len() <= limit);
+    fs::read(path).unwrap()
+}
+fn fixture() -> Connect {
+    assert_eq!(env::var("DS_SQLSERVER_FIXTURE").as_deref(), Ok("1"));
+    let user = env::var("DS_SQLSERVER_FIXTURE_USER").unwrap_or_else(|_| "sa".into());
+    let password =
+        String::from_utf8(file_from_env("DS_SQLSERVER_FIXTURE_PASSWORD_FILE", 4096)).unwrap();
+    Connect {
+        host: "localhost".into(),
+        port: env::var("DS_SQLSERVER_FIXTURE_PORT")
+            .unwrap_or_else(|_| "11433".into())
+            .parse()
+            .unwrap(),
+        database: "datastratum_driver_fixture".into(),
+        user,
+        password: password.trim_end_matches(['\r', '\n']).to_owned(),
+        ca_pem: Some(file_from_env("DS_SQLSERVER_FIXTURE_CA_FILE", 256 * 1024)),
+    }
+}
+async fn run(session: &mut Session, sql: &str) -> Batch {
+    let (_sender, rx) = watch::channel(false);
+    session.execute(sql, Limits::default(), rx).await.unwrap()
+}
+#[tokio::test]
+#[ignore = "requires a project-owned TLS SQL Server on a supported x64 host"]
+async fn verified_tls_native_tsql_catalog_transactions_errors_and_attention() {
+    let mut unknown_ca = fixture();
+    unknown_ca.ca_pem = None;
+    assert!(
+        Session::connect(unknown_ca).await.is_err(),
+        "the local fixture needs a private CA absent from system trust"
+    );
+    let mut other_host = fixture();
+    other_host.host = "127.0.0.1".into();
+    assert!(
+        Session::connect(other_host).await.is_err(),
+        "the fixture certificate must have only the localhost DNS identity"
+    );
+    let mut session = Session::connect(fixture()).await.unwrap();
+    let id = session.identity().clone();
+    assert_eq!(id.database, "datastratum_driver_fixture");
+    let expected_major = env::var("DS_SQLSERVER_FIXTURE_MAJOR")
+        .expect("set to 16 for SQL Server 2022 or 17 for 2025");
+    assert!(matches!(expected_major.as_str(), "16" | "17"));
+    assert_eq!(id.version.split('.').next(), Some(expected_major.as_str()));
+    eprintln!(
+        "SQL Server {} {}, {} {}",
+        id.version,
+        id.edition,
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let result=run(&mut session,"SELECT CONVERT(decimal(38,4),'-9007199254740993.0100'),CONVERT(datetimeoffset(7),'2020-03-01T00:02:03.1234567+05:30'),CONVERT(varbinary(5),0x00ff),CONVERT(nvarchar(2),NULL),N''; SELECT CONVERT(bigint,9223372036854775807);\nGO\nSELECT N'Unicode λ';").await;
+    assert_eq!(result.completed_batches, 2);
+    assert_eq!(result.sets.len(), 3);
+    assert_eq!(result.sets[2].batch_index, 1);
+    assert_eq!(
+        result.sets[0].rows[0],
+        vec![
+            Value::Decimal("-9007199254740993.0100".into()),
+            Value::Temporal("2020-03-01T00:02:03.1234567+05:30".into()),
+            Value::Bytes(vec![0, 255]),
+            Value::Null,
+            Value::Text("".into())
+        ]
+    );
+    assert_eq!(
+        result.sets[1].rows[0],
+        vec![Value::Int64(i64::MAX.to_string())]
+    );
+    assert_eq!(
+        result.sets[2].rows[0],
+        vec![Value::Text("Unicode λ".into())]
+    );
+    let (_sender, rx) = watch::channel(false);
+    let budget = session
+        .execute(
+            "SELECT v FROM (VALUES(1),(2),(3)) s(v) ORDER BY v; SELECT 4;",
+            Limits {
+                rows: 2,
+                bytes: 2000,
+            },
+            rx.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(budget.sets[0].rows.len(), 2);
+    assert!(budget.sets[0].truncated && budget.sets[1].truncated);
+    let name = format!("ds_driver_probe_{}", id.spid);
+    // Transactional DDL rolls back if an assertion unwinds or the process dies.
+    assert_eq!(
+        run(&mut session, "BEGIN TRANSACTION;").await.transaction,
+        Transaction { depth: 1, state: 1 }
+    );
+    run(
+        &mut session,
+        &format!("CREATE TABLE dbo.[{name}](id bigint NOT NULL, exact decimal(38,4) NULL);"),
+    )
+    .await;
+    let mut after = 0;
+    let obj = loop {
+        let page = session.objects(after, 100).await.unwrap();
+        if let Some(obj) = page
+            .items
+            .into_iter()
+            .find(|o| o.name == name && o.schema == "dbo")
+        {
+            break obj;
+        }
+        after = page.after.expect("created fixture table must be visible");
+    };
+    let defs = session.columns(obj.id).await.unwrap();
+    assert_eq!(defs.len(), 2);
+    assert_eq!(
+        (
+            &defs[1].native_type,
+            defs[1].precision,
+            defs[1].scale,
+            defs[1].nullable
+        ),
+        (&"decimal".to_owned(), 38, 4, true)
+    );
+    assert_eq!(
+        run(&mut session, "ROLLBACK TRANSACTION;").await.transaction,
+        Transaction { depth: 0, state: 0 }
+    );
+    let err = session
+        .execute(
+            "SELECT * FROM dbo.ds_reserved_missing_conformance_table;",
+            Limits::default(),
+            rx.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, Kind::Server);
+    assert_eq!(err.number, Some(208));
+    assert!(err.severity.is_some() && err.state.is_some() && err.line.is_some());
+    assert_eq!(err.transaction, Some(Transaction { depth: 0, state: 0 }));
+    let (signal, cancel) = watch::channel(false);
+    let trigger = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        signal.send(true).unwrap();
+    });
+    let err = session
+        .execute(
+            "WAITFOR DELAY '00:00:08'; SELECT 1;",
+            Limits::default(),
+            cancel,
+        )
+        .await
+        .unwrap_err();
+    trigger.await.unwrap();
+    assert_eq!(err.kind, Kind::Cancelled);
+    assert!(!err.connection_retired);
+    assert_eq!(session.identity().spid, id.spid);
+    assert_eq!(
+        run(&mut session, "SELECT CONVERT(int,@@SPID);").await.sets[0].rows[0],
+        vec![Value::Int64(id.spid.to_string())]
+    );
+    // A context-changing batch retires its tab; it cannot silently retarget the next command.
+    let err = session
+        .execute(
+            "USE master;\nGO\nTHROW 51000, 'A retargeted batch must never run', 1;",
+            Limits::default(),
+            rx,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, Kind::TargetChanged);
+    assert_eq!(err.completed_batches, 1);
+    assert!(err.connection_retired && err.may_have_effects);
+}
