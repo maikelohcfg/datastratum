@@ -19,6 +19,7 @@ pub async fn observe(bastion: &SshSettings) -> Result<String, &'static str> {
     let host =
         datastratum_profiles::canonical_host(&bastion.host).ok_or("Invalid bastion host.")?;
     let mut scan = Command::new("ssh-keyscan");
+    scan.env_remove("DATASTRATUM_AI_REMOTE_BEARER");
     scan.args([
         "-T",
         "4",
@@ -108,6 +109,7 @@ impl Tunnel {
         let forward = format!("127.0.0.1:{port}:{remote}:{}", fields.port);
         drop(reservation);
         let mut ssh = Command::new("ssh");
+        ssh.env_remove("DATASTRATUM_AI_REMOTE_BEARER");
         ssh.args([
             "-F",
             NO_CONFIG,

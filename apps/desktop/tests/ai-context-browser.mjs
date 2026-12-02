@@ -49,7 +49,7 @@ function bridge() {
     if (action === "status") { if (f.mode === "lost-all") throw "Status unavailable"; return structuredClone(t); }
     if (action === "stop") {
       t.phase = ({metadataReview:"kept",toolRequested:"declined",firstReview:"stopped",firstSending:"uncertain",metadataSending:"uncertain"})[t.phase] ?? t.phase;
-      t.disclosure = null; t.message = "Turn closed.";
+      t.disclosure = null; t.columns = []; t.metadata = []; t.message = "Turn closed.";
     } else if (action === "allow") {
       if(t.phase !== "toolRequested") throw "Invalid tool grant";
       t.metadata = columns.filter(c => t.columns.includes(c.name));

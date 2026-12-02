@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
 import ipaddress
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ from urllib.parse import urlsplit
 
 
 class ProviderFixture(ThreadingHTTPServer):
-    def __init__(self, port=0, upstream=None, revoke=None, pause=None):
+    def __init__(self, port=0, upstream=None, revoke=None, pause=None, expected_bearer=None):
         self.upstream = None
         if upstream:
             url = urlsplit(upstream)
@@ -19,6 +20,7 @@ class ProviderFixture(ThreadingHTTPServer):
                     and ipaddress.ip_address(url.hostname).is_loopback):
                 raise ValueError("The test observer requires an HTTP loopback Ollama endpoint")
             self.upstream = (url.hostname, url.port or 80)
+        self.expected_auth = f"Bearer {expected_bearer}" if expected_bearer else ""
         self.pause = pause
         self.revoke = revoke
         self.chat = []
@@ -41,8 +43,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         size = int(self.headers.get("Content-Length", "-1"))
-        if self.path not in ("/api/chat", "/api/show") or not 0 <= size <= 32768 or self.headers.get("Authorization"):
+        if self.path not in ("/api/chat", "/api/show") or not 0 <= size <= 32768:
             self.send_error(400)
+            return
+        if not hmac.compare_digest(self.headers.get("Authorization", ""), self.server.expected_auth):
+            self.send_error(401)
             return
         body = self.rfile.read(size)
         if self.path == "/api/chat":

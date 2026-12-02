@@ -107,7 +107,7 @@ export default function AiContextWorkspace({ target, schema, table, active }: {t
   return <div className="ai-scroll"><div className="ai-layout">
     <aside className="ai-object" aria-label="Selected table"><div className="ai-crumb">{text(target.connectionName)} / {text(target.database)} / {text(schema)}</div>
       <h2>{text(table)}</h2><p>PostgreSQL table</p>
-      {entry && <section className="ai-catalog"><h3>Selected columns</h3><Columns columns={selected}/><p>Visible to {role}.</p></section>}</aside>
+      {entry && (!phase || selected.length > 0) && <section className="ai-catalog"><h3>Selected columns</h3><Columns columns={selected}/><p>Visible to {role}.</p></section>}</aside>
     <section className="ai-assistant" aria-label="Contextual assistant">
       <header className="ai-head"><div><span className="ai-crumb">Assistant</span><h1 ref={heading} tabIndex={-1}>AI context &amp; disclosure</h1></div>
         {entry && <button disabled={busy || sending} onClick={newTurn}>New turn…</button>}</header>

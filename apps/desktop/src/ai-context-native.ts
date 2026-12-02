@@ -30,8 +30,10 @@ export async function openContext(sessionId: string, schema: string, table: stri
 export type Choice = { recipient: AiRecipient; columns: string[] };
 function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) {
   ensure(t.id && t.contextId === entry.id && (!id || t.id === id) && phases.includes(t.phase));
-  ensure(sameRecipient(t.recipient, choice.recipient) && t.columns.length === choice.columns.length &&
-    t.columns.every((c, i) => c === choice.columns[i]));
+  ensure(sameRecipient(t.recipient, choice.recipient) && Array.isArray(t.columns));
+  const redacted = t.columns.length === 0 && !t.disclosure && t.metadata?.length === 0 &&
+    !["firstReview", "toolRequested", "metadataReview", "firstSending", "metadataSending"].includes(t.phase);
+  ensure(redacted || (t.columns.length === choice.columns.length && t.columns.every((c, i) => c === choice.columns[i])));
   ensure(Array.isArray(t.events) && t.events.every(e => typeof e === "string") && typeof t.message === "string");
   ensure(Array.isArray(t.metadata) && t.metadata.length <= t.columns.length &&
     new Set(t.metadata.map(c => c.name)).size === t.metadata.length &&

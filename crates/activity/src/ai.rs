@@ -10,6 +10,8 @@ impl Journal {
         connection: Uuid,
         revision: u32,
         event: &'static str,
+        local_recipient: bool,
+        recipient_digest: [u8; 32],
     ) -> Result<(), Error> {
         match event {
             "first_reviewed"
@@ -41,7 +43,16 @@ impl Journal {
                 revision INTEGER NOT NULL, event TEXT NOT NULL,
                 timestamp_ms INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER))
             ) STRICT;
-            CREATE INDEX IF NOT EXISTS ai_event_by_turn ON ai_turn_event(turn_id,seq);",
+            CREATE INDEX IF NOT EXISTS ai_event_by_turn ON ai_turn_event(turn_id,seq);
+            CREATE TABLE IF NOT EXISTS ai_turn_recipient (
+                turn_id TEXT PRIMARY KEY, local_only_endpoint INTEGER NOT NULL CHECK(local_only_endpoint IN (0,1)),
+                endpoint_model_digest BLOB NOT NULL CHECK(length(endpoint_model_digest)=32)
+            ) STRICT;",
+        )?;
+        tx.execute(
+            "INSERT INTO ai_turn_recipient(turn_id,local_only_endpoint,endpoint_model_digest) VALUES (?1,?2,?3)
+             ON CONFLICT(turn_id) DO NOTHING",
+            params![turn.to_string(), local_recipient, recipient_digest],
         )?;
         tx.execute(
             "INSERT INTO ai_turn_event(turn_id,connection_id,revision,event) VALUES(?1,?2,?3,?4)",
