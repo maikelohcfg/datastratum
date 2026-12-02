@@ -3,6 +3,7 @@ import type { McpClientsState } from "../../../packages/contracts/src/index";
 import { Configuration, Identity, Pair, RevokeDialog, Session, statusName } from "./mcp-client-panels";
 import { McpChangeWorkspace, ChangeHistory } from "./mcp-change-workspace";
 import type { ProposalCell } from "./mcp-change-native";
+import { McpCatalogWorkspace } from "./mcp-catalog-workspace";
 import { McpQueryWorkspace } from "./mcp-query-workspace";
 import { McpRowWorkspace } from "./mcp-row-workspace";
 import { McpComparisonWorkspace } from "./mcp-comparison-workspace";
@@ -24,6 +25,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
     if(props.reviewClient)setChangeRoute(props.reviewClient);
     else if(props.proposalCell)setChangeRoute({clientId:null});
   },[props.proposalCell,props.reviewClient]);
+  const [catalogClient,setCatalogClient]=useState<string|null>(null);
   const [queryClient,setQueryClient]=useState<string|null>(null);
   const [rowClient,setRowClient]=useState<string|null>(null);
   const [comparisonClient,setComparisonClient] = useState<string|null>(null);
@@ -77,7 +79,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
   };
   function choose(next: Selection) {
     if (mutating.current) return;
-    select(next); setChangeRoute(null); setQueryClient(null); setRowClient(null); setComparisonClient(null); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
+    select(next); setCatalogClient(null); setChangeRoute(null); setQueryClient(null); setRowClient(null); setComparisonClient(null); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
     requestAnimationFrame(() => heading.current?.focus());
   }
   const request = selection.type === "pending" ? view?.pending.find(p => p.id === selection.id) : undefined;
@@ -88,6 +90,9 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
   if(changeRoute && view && !unavailable) return <McpChangeWorkspace key={JSON.stringify([changeRoute.clientId,props.proposalCell?.rowId,props.proposalCell?.column,props.proposalCell?.tabId])}
     cell={props.proposalCell} usedCells={usedCells.current} clients={view.clients} receipts={view.changeReceipts ?? []} initialClient={changeRoute.clientId} busy={busy} run={run} notice={notice}
     back={()=>choose(changeRoute.clientId ? {type:"client",id:changeRoute.clientId} : {type:"configure"})}/>;
+  if(props.active && client && catalogClient===client.id && client.connected && ["paired","active"].includes(client.status) && !unavailable)
+    return <McpCatalogWorkspace key={JSON.stringify([client.id,props.target?.sessionId,props.target?.connectionRevision])}
+      client={client} target={props.target} preferred={props.preferred} back={()=>choose({type:"client",id:client.id})}/>;
   if(client && queryClient===client.id && (client.connected || client.query) && !unavailable) return <McpQueryWorkspace {...props} key={client.id}
     client={client} busy={busy} run={run} notice={notice} back={()=>choose({type:"client",id:client.id})}/>;
   if(client && rowClient===client.id && (client.connected || client.rowRead) && !unavailable) return <McpRowWorkspace {...props} key={client.id}
@@ -121,6 +126,8 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
             decline={() => void run(() => mcpNative.decline(request.id), () => {setNotice("Pairing request declined."); heading.current?.focus();})}/> :
           client ? <>{activeReview ? <GrantReview {...props} key={JSON.stringify([client.id,props.target?.sessionId,props.target?.connectionRevision])}
             client={client} reconnect={reconnect} busy={busy} run={run}/> : <Session client={client}/>}
+            {canRevoke && client.connected && !activeReview && <div className="mcp-actions"><button disabled={busy}
+              onClick={()=>{setNotice("");setCatalogClient(client.id);}}>Review catalog access</button></div>}
             {client.connected && !activeReview && <div className="mcp-actions"><button disabled={busy || unavailable} onClick={()=>{
               setNotice("");setComparisonClient(client.id);
             }}>{client.comparison ? "View comparison grant" : "Review comparison grant"}</button></div>}
