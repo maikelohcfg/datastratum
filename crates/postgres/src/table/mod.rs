@@ -7,6 +7,7 @@ pub mod changes;
 mod export;
 pub mod import;
 
+pub(crate) use browse::next_safe_xmin_cycle;
 pub use browse::{
     ForeignTarget, PageCursor, RowIdentity, RowVersion, TablePage, TableRow, VerificationKey,
 };

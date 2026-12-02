@@ -678,7 +678,11 @@ impl ReadPlan {
     }
 }
 
-fn next_safe_xmin_cycle(xmin: u32, snapshot_xmax: u64, oldest_running: Option<u64>) -> Option<u64> {
+pub(crate) fn next_safe_xmin_cycle(
+    xmin: u32,
+    snapshot_xmax: u64,
+    oldest_running: Option<u64>,
+) -> Option<u64> {
     let cycle = 1_u64 << 32;
     let epoch = snapshot_xmax & !(cycle - 1);
     let mut next = epoch | u64::from(xmin);
