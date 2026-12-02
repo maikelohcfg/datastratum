@@ -13,6 +13,7 @@ const phases:Record<FixturePhase,string>={writing:"Writing",verified:"Verified",
   occupied:"Stopped",failed:"Stopped",cancelled:"Cancelled"};
 function Setup({m,deviceKey}:{m:Model;deviceKey:()=>void}) {
   const {entry,key,file,busy}=m;
+  const keysNext=m.keyPage?m.keyPage.next:entry?.keysNext;
   const choose=useId(),sample=useId();
   if (!entry) return <div className="pf-heading"><h2>{busy?"Reading fixture settings…":"Fixture settings unavailable"}</h2>
     {!busy && <Button run={()=>void m.load()}>Read fixture settings</Button>}</div>;
@@ -23,8 +24,11 @@ function Setup({m,deviceKey}:{m:Model;deviceKey:()=>void}) {
         {(["standard","small"] as const).map(p=><option key={p} value={p}>{limits[p][0]} customers · {limits[p][1]} orders</option>)}</select>
         <p>Customers first by signed primary key, then their orders by order ID. Limits can omit further rows.</p></section>
       <section><h3>Device key</h3><label htmlFor={choose}>Saved in the system vault</label><select id={choose} value={m.keyId} disabled={!!busy || !entry.deviceKeysAvailable}
-        onChange={e=>m.selectKey(entry.keys.find(k=>k.id===e.target.value) ?? null)}><option value="">Choose a local key</option>
-          {entry.keys.map(k=><option value={k.id} key={k.id}>{label(k.label)}</option>)}</select>
+        onChange={e=>m.selectKey(m.shownKeys.find(k=>k.id===e.target.value) ?? null)}><option value="">Choose a local key</option>
+          {m.shownKeys.map(k=><option value={k.id} key={k.id}>{label(k.label)}</option>)}</select>
+        {(keysNext || m.keyPage) && <div className="pf-actions">
+          {m.keyPage && <Button disabled={!!busy} run={()=>void m.changeKeyPage(null)}>Recent keys</Button>}
+          {keysNext && <Button disabled={!!busy} run={()=>void m.changeKeyPage(keysNext)}>Earlier keys</Button>}</div>}
         <div><Button run={deviceKey} disabled={!!busy || !entry.deviceKeysAvailable}>Create device key…</Button></div>
         {!entry.deviceKeysAvailable && <div role="status"><p>Unlock the system credential vault to use a device key.</p><Button disabled={!!busy} run={()=>void m.load()}>Check device keys</Button></div>}
         <p>The same key and rules reproduce aliases for the same source identities. Reuse makes fixtures linkable.</p></section>
@@ -112,7 +116,8 @@ export default function PrivateFixtureWorkspace({target,active}:{target:Target;a
     if (active && previousStage.current!==status && !document.hidden) h1.current?.focus();
     previousStage.current=status;
   },[status,active]);
-  const earlier=entry && [entry.recovery,...entry.previous].filter((v):v is FixtureReceipt=>!!v && v.id!==r?.id && ["writing","published","unverified"].includes(v.phase));
+  const historyNext=m.historyPage?m.historyPage.next:entry?.historyNext;
+  const earlier=entry && (m.historyPage?.receipts ?? [entry.recovery,...entry.previous]).filter((v):v is FixtureReceipt=>!!v && v.id!==r?.id && ["writing","published","unverified"].includes(v.phase));
   return <section className="snap-workspace pf-workspace" aria-label="Private customer and order fixture">
     <div className="snap-scroll"><div className="snap-surface pf-surface">
       <div className="snap-crumb"><span>{label(target.connectionName)}</span><span>/</span><span>{label(target.database)}</span></div>
@@ -127,8 +132,10 @@ export default function PrivateFixtureWorkspace({target,active}:{target:Target;a
         <Setup m={m} deviceKey={()=>setDialog("key")}/>}
         {m.error && dialog!=="key" && <div className="pf-note warn" role="alert">{m.error}</div>}
         {m.busy && <p className="pf-busy" role="status">{m.busy}…</p>}</section>
-      {!!earlier?.length && !p && !m.unknown && !m.file && <section className="pf-earlier"><h2>Earlier fixture receipts</h2>{earlier.map(v=>
-        <button className="snap-button" key={v.id} disabled={!!m.busy} onClick={()=>m.recover(v)}>{label(v.destinationName)} · {label(v.destinationFolder)} · {phases[v.phase]}</button>)}</section>}
+      {earlier && (earlier.length>0 || !!historyNext || !!m.historyPage) && !p && !m.unknown && !m.file && <section className="pf-earlier"><h2>Earlier fixture receipts</h2>{earlier.map(v=>
+        <button className="snap-button" key={v.id} disabled={!!m.busy} onClick={()=>m.recover(v)}>{label(v.destinationName)} · {label(v.destinationFolder)} · {phases[v.phase]}</button>)}
+        {m.historyPage && <Button disabled={!!m.busy} run={()=>void m.changeHistoryPage(null)}>Recent pending receipts</Button>}
+        {historyNext && <Button disabled={!!m.busy} run={()=>void m.changeHistoryPage(historyNext)}>Earlier pending receipts</Button>}</section>}
     </div></div>{dialog && active && (dialog==="key"?!p&&!r:!!p&&!m.unknown&&!r) && <Decision mode={dialog} m={m} close={()=>setDialog(null)}/>}
   </section>;
 }

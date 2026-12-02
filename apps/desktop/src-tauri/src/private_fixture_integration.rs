@@ -38,6 +38,8 @@ impl Desktop {
             .invoke_handler(tauri::generate_handler![
                 private_fixture_open,
                 private_fixture_key,
+                private_fixture_keys,
+                private_fixture_history,
                 private_fixture_preview,
                 private_fixture_create,
                 private_fixture_status,
@@ -155,6 +157,12 @@ fn saved_profile_private_fixture_workflow() {
         json!({"sessionId":session,"label":"Development key"}),
     );
     let key = key["id"].as_str().unwrap();
+    let keys = d.call(
+        "private_fixture_keys",
+        json!({"sessionId":session,"before":null}),
+    );
+    assert_eq!(keys["keys"][0]["id"], key);
+    assert!(keys["next"].is_null());
     let path = output.join("accepted.sqlite");
     let p = d.preview(&session, key, &path, "standard");
     let rows = &p["rows"];
@@ -278,6 +286,11 @@ fn saved_profile_private_fixture_workflow() {
     let (_, fresh) = restarted.connect(Some(profile));
     let entry = restarted.call("private_fixture_open", json!({"sessionId":fresh}));
     assert_eq!(entry["recovery"]["id"], run);
+    let history = restarted.call(
+        "private_fixture_history",
+        json!({"sessionId":fresh,"before":null}),
+    );
+    assert_eq!(history["receipts"][0]["id"], run);
     let args = json!({"sessionId":fresh,"runId":run});
     let moved = output.join("original.sqlite");
     fs::rename(&path, &moved).unwrap();

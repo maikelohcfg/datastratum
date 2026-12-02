@@ -25,7 +25,15 @@ function bridge() {
     const name=cmd.slice("private_fixture_".length);
     f.calls.push([name,{...a}]);
     if(a.sessionId!==source.sessionId)throw Error("Wrong session");
-    if(name==="open")return {source:f.mode==="wrong"?{...source,connectionRevision:4}:source,sourceRole:"ds_fixture_reader",deviceKeysAvailable:f.vault,keys,recovery:f.recovery,previous:f.previous};
+    if(name==="keys"){
+      return a.before?{keys:[{id:"older",label:"Archive key"}],next:null}:{keys,next:keys.at(-1).id};
+    }
+    if(name==="history") {
+      const older={...f.recovery,id:"old-run",phase:"unverified",destinationName:"older.sqlite"};
+      runs.set(older.id,older);
+      return {receipts:[older],next:null};
+    }
+    if(name==="open")return {keysNext:"key-cursor",historyNext:f.historyCursor ?? null,source:f.mode==="wrong"?{...source,connectionRevision:4}:source,sourceRole:"ds_fixture_reader",deviceKeysAvailable:f.vault,keys,recovery:f.recovery,previous:f.previous};
     if(name==="key"){const k={id:"key"+(++number),label:a.label};keys.push(k);return k;}
     if(name==="choose"){
       if(f.pause){f.pause=false;await new Promise(res=>f.resume=res);}
@@ -71,6 +79,10 @@ export async function verifyPrivateFixture(browser,origin,watch) {
   try {
     await p.goto(origin);await b("postgres").click();await option("vault",false);await start();
     assert(await b("Create device key…").isDisabled());await option("vault",true);await b("Check device keys").click();
+    await b("Earlier keys").click();
+    assert.equal(await panel.getByRole("option",{name:"Archive key"}).count(),1);
+    await b("Recent keys").click();
+    await panel.getByRole("option",{name:"Support fixtures"}).waitFor({state:"attached"});
     await b("Create device key…").click();const dialog=p.getByRole("dialog");await dialog.getByLabel("Key label").fill("Support fixtures");
     await b("Create key").click();await dialog.getByText("A saved key already uses this label.").waitFor();
     await dialog.getByLabel("Key label").fill("QA fixtures");await b("Create key").click();
@@ -105,6 +117,12 @@ export async function verifyPrivateFixture(browser,origin,watch) {
     await b("New fixture…").click();await option("pause",true);await pick();await b("Close private fixture").click();
     const released=await count("release");await p.evaluate(()=>window.pfFixture.resume());
     await p.waitForFunction(previous=>window.pfFixture.calls.filter(([n])=>n==="release").length>previous,released);
+    await option("historyCursor","previous-run");
+    await b("Create private fixture…").click();await heading("Verification receipt").waitFor();
+    await b("Earlier pending receipts").click();
+    await panel.getByRole("button",{name:/older\.sqlite/}).click();await heading("Publication unconfirmed").waitFor();
+    assert.equal(await count("create"),created);
+    await b("Close private fixture").click();
     await option("mode","wrong");await b("Create private fixture…").click();await panel.getByText(/native reply does not match/).waitFor();assert.equal(await b("Create SQLite file…").count(),0);
   } finally {await p.close();}
   console.log("Private fixture renderer passed · saved database entry, device keys, seven widths, exact parent navigation, empty/denied reads, cancellation, collision, lost receipt, independent verification and recovery.");

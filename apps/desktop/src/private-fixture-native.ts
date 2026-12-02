@@ -1,6 +1,6 @@
 import {invoke} from "@tauri-apps/api/core";
 import type {
-  FixtureDestination, FixtureEntry, FixtureKey, FixturePreset, FixturePreview, FixtureReceipt
+  FixtureDestination, FixtureEntry, FixtureHistoryPage, FixtureKeyPage, FixtureKey, FixturePreset, FixturePreview, FixtureReceipt
 } from "../../../packages/contracts/src/index";
 import type {Target} from "./native";
 import {hostIdentity} from "./profile-host";
@@ -20,12 +20,31 @@ export async function openFixture(t:Target) {
   requireMatch(!!s && !s.environmentLaunched && s.sessionId===t.sessionId && s.connectionId===t.connectionId &&
     s.connectionRevision===t.connectionRevision && s.database===t.database && hostIdentity(s.host)===hostIdentity(t.host) &&
     s.port===t.port && s.connectionName===t.connectionName && text(e.sourceRole) &&
-    typeof e.deviceKeysAvailable==="boolean" && Array.isArray(e.keys) && e.keys.every(keyValid) &&
+    typeof e.deviceKeysAvailable==="boolean" && Array.isArray(e.keys) && e.keys.length<=64 && e.keys.every(keyValid) &&
     new Set(e.keys.map(k=>k.id)).size===e.keys.length);
   if (e.recovery) checkReceipt(e.recovery,e.recovery.id);
-  requireMatch(Array.isArray(e.previous));
+  requireMatch(Array.isArray(e.previous) && e.previous.length<=32 &&
+    (e.keysNext===null || text(e.keysNext,100)) && (e.historyNext===null || text(e.historyNext,100)));
   e.previous.forEach(r=>checkReceipt(r,r.id));
   return e;
+}
+export async function readKeyPage(sessionId:string,before:string|null) {
+  const page=await invoke<FixtureKeyPage>("private_fixture_keys",{sessionId,before});
+  requireMatch(Array.isArray(page.keys) && page.keys.length<=64 && page.keys.every(keyValid) &&
+    new Set(page.keys.map(k=>k.id)).size===page.keys.length &&
+    (page.next===null || (text(page.next,100) && page.next!==before && page.next===page.keys.at(-1)?.id)));
+  return page;
+}
+export async function readHistoryPage(sessionId:string,before:string|null) {
+  const page=await invoke<FixtureHistoryPage>("private_fixture_history",{sessionId,before});
+  requireMatch(Array.isArray(page.receipts) && page.receipts.length<=32 &&
+    new Set(page.receipts.map(r=>r.id)).size===page.receipts.length &&
+    (page.next===null || (text(page.next,100) && page.next!==before && page.next===page.receipts.at(-1)?.id)));
+  for (const receipt of page.receipts) {
+    checkReceipt(receipt,receipt.id);
+    requireMatch(["writing","published","unverified"].includes(receipt.phase));
+  }
+  return page;
 }
 export async function createKey(sessionId:string,label:string) {
   const k=await invoke<FixtureKey>("private_fixture_key",{sessionId,label});

@@ -114,6 +114,8 @@ fn main() {
         "backup_verify",
         "private_fixture_open",
         "private_fixture_key",
+        "private_fixture_keys",
+        "private_fixture_history",
         "private_fixture_choose",
         "private_fixture_preview",
         "private_fixture_discard",

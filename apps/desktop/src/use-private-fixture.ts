@@ -1,12 +1,14 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from "react";
-import type {FixtureDestination,FixtureEntry,FixtureKey,FixturePreset,FixturePreview,FixtureReceipt} from "../../../packages/contracts/src/index";
+import type {FixtureDestination,FixtureEntry,FixtureHistoryPage,FixtureKeyPage,FixtureKey,FixturePreset,FixturePreview,FixtureReceipt} from "../../../packages/contracts/src/index";
 import type {Target} from "./native";
-import {chooseDestination,createKey,discard,expectedReceipt,issue,openFixture,readPreview,readReceipt,release} from "./private-fixture-native";
+import {chooseDestination,createKey,discard,expectedReceipt,issue,openFixture,readHistoryPage,readKeyPage,readPreview,readReceipt,release} from "./private-fixture-native";
 
 export function usePrivateFixture(target:Target,active:boolean) {
   const session=target.sessionId;
   const [entry,setEntry]=useState<FixtureEntry|null>(null);
   const [keyId,setKeyId]=useState("");
+  const [keyPage,setKeyPage]=useState<FixtureKeyPage|null>(null);
+  const [historyPage,setHistoryPage]=useState<FixtureHistoryPage|null>(null);
   const [preset,setPreset]=useState<FixturePreset>("standard");
   const [file,setFile]=useState<FixtureDestination|null>(null);
   const [preview,setPreview]=useState<FixturePreview|null>(null);
@@ -41,7 +43,7 @@ export function usePrivateFixture(target:Target,active:boolean) {
     }
   },[]);
   const load=useCallback(()=>run("Reading fixture settings",()=>openFixture(currentTarget.current),e=>{
-    setEntry(e);setReceipt(e.recovery);setUnknown(false);
+    setEntry(e);setReceipt(e.recovery);setUnknown(false);setKeyPage(null);setHistoryPage(null);
     setKeyId(selected=>e.keys.some(k=>k.id===selected)?selected:"");
   }),[run]);
   useEffect(()=>{void load();},[load]);
@@ -49,9 +51,21 @@ export function usePrivateFixture(target:Target,active:boolean) {
     const old=heldFile.current;heldFile.current=f;setFile(f);
     if (old && old.id!==f?.id) void release(session,old.id).catch(()=>{});
   }
-  const key=entry?.keys.find(k=>k.id===keyId) ?? null;
+  const shownKeys=keyPage?.keys ?? entry?.keys ?? [];
+  const key=shownKeys.find(k=>k.id===keyId) ?? null;
+  const changeKeyPage=(before:string|null)=>run("Reading saved keys",()=>readKeyPage(session,before),page=>{
+    setKeyPage(page);setKeyId(id=>page.keys.some(k=>k.id===id)?id:"");
+  });
+  const changeHistoryPage=(before:string|null)=>run("Reading earlier receipts",()=>readHistoryPage(session,before),setHistoryPage);
   const addKey=(label:string)=>run("Creating device key",()=>createKey(session,label),k=>{
-    setEntry(e=>e && {...e,keys:[...e.keys.filter(existing=>existing.id!==k.id),k]});setKeyId(k.id);
+    setKeyPage(null);
+    setEntry(e=>{
+      if (!e) return e;
+      const all=[k,...e.keys.filter(existing=>existing.id!==k.id)];
+      const keys=all.slice(0,64);
+      return {...e,keys,keysNext:all.length>64?keys[63].id:e.keysNext};
+    });
+    setKeyId(k.id);
   });
   const choose=()=>run("Choosing destination",()=>chooseDestination(session),f=>{
     if (f) retain(f);
@@ -97,7 +111,7 @@ export function usePrivateFixture(target:Target,active:boolean) {
     if (locked.current) return;
     retain(null);setPreview(null);setReceipt(null);setError("");setUnknown(false);
   }
-  return {entry,key,keyId,preset,file,preview,receipt,unknown,busy,error,load,create,edit,addKey,choose,prepare,refreshReceipt,restart,recover,
+  return {entry,keyPage,shownKeys,changeKeyPage,historyPage,changeHistoryPage,key,keyId,preset,file,preview,receipt,unknown,busy,error,load,create,edit,addKey,choose,prepare,refreshReceipt,restart,recover,
     selectKey:(k:FixtureKey|null)=>{setKeyId(k?.id ?? "");setError("");},
     selectPreset:(p:FixturePreset)=>{setPreset(p);setError("");}};
 }

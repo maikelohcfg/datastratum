@@ -34,6 +34,8 @@
             "allow-backup-verify",
             "allow-private-fixture-open",
             "allow-private-fixture-key",
+            "allow-private-fixture-keys",
+            "allow-private-fixture-history",
             "allow-private-fixture-choose",
             "allow-private-fixture-preview",
             "allow-private-fixture-discard",

@@ -1,8 +1,8 @@
 use datastratum_core::{
     AdminData, AdminError, AdminErrorKind, AdminObservation, AdminPrivilege, AdminReadError,
     AdminScope, AdminScopeKind, AdminServer, AdminSession, AdminSource, FixtureCustomer,
-    FixtureDestination, FixtureEntry, FixtureKey, FixtureOrder, FixturePhase, FixturePreset,
-    FixturePreview, FixtureReceipt, FixtureRows,
+    FixtureDestination, FixtureEntry, FixtureHistoryPage, FixtureKey, FixtureKeyPage, FixtureOrder,
+    FixturePhase, FixturePreset, FixturePreview, FixtureReceipt, FixtureRows,
 };
 use datastratum_core::{
     AnalyticsConfig, AnalyticsDataset, AnalyticsDefinition, AnalyticsInput, AnalyticsJob,
@@ -164,6 +164,8 @@ fn main() -> io::Result<()> {
         FixturePreview::decl(&config),
         FixtureReceipt::decl(&config),
         FixtureEntry::decl(&config),
+        FixtureHistoryPage::decl(&config),
+        FixtureKeyPage::decl(&config),
         CustomerCompareEntry::decl(&config),
         CustomerCompareEngine::decl(&config),
         CustomerCompareError::decl(&config),

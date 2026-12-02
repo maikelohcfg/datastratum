@@ -412,6 +412,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -1151,6 +1152,7 @@ dependencies = [
  "datastratum-profiles",
  "datastratum-sql-text",
  "datastratum-sqlite",
+ "getrandom 0.4.3",
  "gtk",
  "rusqlite",
  "serde",
@@ -1284,6 +1286,8 @@ dependencies = [
  "datastratum-import",
  "datastratum-sql-text",
  "futures-util",
+ "hex",
+ "hmac",
  "libc",
  "log",
  "native-tls",
@@ -1292,6 +1296,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sha2 0.11.2",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -1349,7 +1354,11 @@ dependencies = [
  "datastratum-core",
  "libc",
  "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
  "tempfile",
+ "url",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 
@@ -1436,6 +1445,7 @@ dependencies = [
  "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]

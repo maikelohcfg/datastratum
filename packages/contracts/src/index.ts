@@ -46,7 +46,11 @@ export type FixturePreview = { id: string, key: FixtureKey, destination: Fixture
 
 export type FixtureReceipt = { id: string, phase: FixturePhase, keyLabel: string, destinationName: string, destinationFolder: string, customers: number, orders: number, message: string, };
 
-export type FixtureEntry = { source: WorkbenchTarget, sourceRole: string, deviceKeysAvailable: boolean, keys: Array<FixtureKey>, recovery: FixtureReceipt | null, previous: Array<FixtureReceipt>, };
+export type FixtureEntry = { source: WorkbenchTarget, sourceRole: string, deviceKeysAvailable: boolean, keys: Array<FixtureKey>, recovery: FixtureReceipt | null, previous: Array<FixtureReceipt>, historyNext: string | null, keysNext: string | null, };
+
+export type FixtureHistoryPage = { receipts: Array<FixtureReceipt>, next: string | null, };
+
+export type FixtureKeyPage = { keys: Array<FixtureKey>, next: string | null, };
 
 export type CustomerCompareEntry = { source: TransferEndpoint, targets: Array<TransferEndpoint>, };
 

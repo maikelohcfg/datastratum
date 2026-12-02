@@ -95,4 +95,20 @@ pub struct FixtureEntry {
     pub keys: Vec<FixtureKey>,
     pub recovery: Option<FixtureReceipt>,
     pub previous: Vec<FixtureReceipt>,
+    pub history_next: Option<String>,
+    pub keys_next: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FixtureHistoryPage {
+    pub receipts: Vec<FixtureReceipt>,
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FixtureKeyPage {
+    pub keys: Vec<FixtureKey>,
+    pub next: Option<String>,
 }

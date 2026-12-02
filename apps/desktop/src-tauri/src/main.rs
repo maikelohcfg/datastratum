@@ -311,6 +311,8 @@ fn main() {
             backup_commands::backup_verify,
             private_fixture::private_fixture_open,
             private_fixture::private_fixture_key,
+            private_fixture::private_fixture_keys,
+            private_fixture::private_fixture_history,
             private_fixture::private_fixture_choose,
             private_fixture::private_fixture_preview,
             private_fixture::private_fixture_discard,
