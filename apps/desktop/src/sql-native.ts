@@ -21,7 +21,7 @@ export const editorApi = {
   cancel: (key: EditorKey, runId: string) => invoke<EditorSnapshot>("editor_cancel", { ...key, runId }),
   page: (key: EditorKey, runId: string, statement: number, index: number) =>
     invoke<EditorPage>("editor_page", { ...key, runId, statement, index }),
-  attached: (key: EditorKey) => invoke<boolean>("editor_attached", key),
+  attached: (key: EditorKey, onlyAdopted = false) => invoke<boolean>("editor_attached", onlyAdopted ? { ...key, onlyAdopted } : key),
   close: (key: EditorKey) => invoke<void>("editor_close", key),
   preview: (input: SourceRange) => invoke<EditorRange[]>("editor_preview", { ...input }),
   describeParameters: async (input: SourceRange) => {

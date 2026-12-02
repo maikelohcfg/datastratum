@@ -58,13 +58,15 @@ export function reviewedRows(review: McpRowReview) {
   return {value,bytes};
 }
 
-export const rowApi = {
-  async scope(clientId:string, target:Target, schema:string, table:string) {
-    const scope=checkedRowScope(await invoke<McpRowScope>("mcp_row_scope",{clientId,sessionId:target.sessionId,schema,table}));
+export async function tableScope(command:"mcp_row_scope"|"mcp_query_scope",clientId:string, target:Target, schema:string, table:string) {
+    const scope=checkedRowScope(await invoke<McpRowScope>(command,{clientId,sessionId:target.sessionId,schema,table}));
     check(scope.connectionName===target.connectionName && String(target.connectionRevision)===scope.connectionRevision &&
       scope.database===target.database && scope.schema===schema && scope.table===table);
     return scope;
-  },
+  }
+
+export const rowApi = {
+  scope: (clientId:string,target:Target,schema:string,table:string) => tableScope("mcp_row_scope",clientId,target,schema,table),
   async preview(clientId:string, scope:McpRowScope, columns:string[], afterKey:string|null, limit:number) {
     const review=await invoke<McpRowReview>("mcp_row_review",{clientId,scopeId:scope.id,columns,afterKey,limit});
     check(review.scope.id===scope.id && review.scope.schema===scope.schema && review.scope.table===scope.table &&

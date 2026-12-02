@@ -6,6 +6,7 @@ import { CatalogExplorer, SideHeading, type CatalogRead } from "./catalog";
 import { PrivateDraftSession } from "./private-draft-session";
 import { Icon, type IconName } from "./icons";
 import { clamp, CommandPalette, navigateTabs, Splitter, useLayout, usePaneSize, type Command } from "./layout";
+import { editorAdoption, useMcpQueryHandoff } from "./use-mcp-query-handoff";
 import { useMcpPlanHandoff } from "./use-mcp-plan-handoff";
 import { closeApply } from "./migration-apply-native";
 import { closedProfileMessage, type SessionContext, type Target } from "./native";
@@ -54,7 +55,7 @@ const CustomerComparisonWorkspace = lazy(() => import("./customer-comparison-wor
 const TransferWorkspace = lazy(() => import("./transfer-workspace"));
 const ImportWorkspace = lazy(() => import("./import-workspace"));
 const ExportSetup = lazy(() => import("./export-setup").then(module => ({ default: module.ExportSetup })));
-type QueryTab = { id: string; name: string; target: Target; initial: EditorSnapshot; initialSql: string; storage: PrivateDraftSession; status: DocStatus; closing?: "pending" | "unconfirmed" };
+type QueryTab = { id: string; name: string; target: Target; initial: EditorSnapshot; initialSql: string; storage: PrivateDraftSession; status: DocStatus; handoffUnknown?:boolean; closing?: "pending" | "unconfirmed" };
 
 export function CloseReview({ title, body, action, dismiss, apply }: {
   title: string; body: string; action: string; dismiss: () => void; apply: () => void;
@@ -221,6 +222,13 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     return () => { flushDrafts.current = null; };
   }, [flushDrafts]);
   const selectedId = useRef(activeQuery); selectedId.current = activeQuery;
+  const queryHandoff=useMcpQueryHandoff({target,active:activeQuery,place:activeQuery ?? activeName,
+    install:open=>!!target && !latestTabs.current.some(t=>t.id===open.editor.editorId) && addEditor(target,open.editor,open.sql),
+    retire:id=>{const tab=latestTabs.current.find(t=>t.id===id);tab?.storage.dispose();setQueryTabs(items=>items.filter(t=>t.id!==id));},
+    unconfirmed:id=>setQueryTabs(tabs=>tabs.map(t=>t.id===id ? {...t,handoffUnknown:true} : t)),
+    restore:()=>{setActiveName(activeName);setActiveQuery(activeQuery);
+      requestAnimationFrame(()=>document.querySelector<HTMLElement>('.editor-tabs [role=tab][aria-selected="true"]')?.focus());}
+  });
   const [output, setOutput] = useState<"Results" | "Messages">("Results");
   const [latest, setLatest] = useState<CatalogRead | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -590,6 +598,14 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     } catch (error) { if (live.current) setSqlError(nativeMessage(error, "Couldn’t open an SQL editor on this target.")); }
     finally { openingNow.current = false; if (live.current) setOpening(false); }
   }
+  async function checkHandoff(tab: QueryTab) {
+    try{
+      const state=await editorAdoption(tab.target.sessionId,tab.id);
+      if(!live.current || !latestTabs.current.some(t=>t===tab || t.id===tab.id && t.handoffUnknown))return;
+      if(state==="retired")retireTab(tab);
+      if(state==="opened")setQueryTabs(tabs=>tabs.map(t=>t.id===tab.id ? {...t,handoffUnknown:false} : t));
+    }catch{ /* Keep the unsent draft read-only until native can confirm it. */ }
+  }
   function markClosing(id: string, state: QueryTab["closing"]) {
     setQueryTabs(tabs => tabs.map(tab => tab.id === id ? { ...tab, closing: state } : tab));
   }
@@ -620,6 +636,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     } finally { closing.current.delete(tab.id); }
   }
   async function closeQuery(id: string, approved = false) {
+    if(queryHandoff.request?.open.editor.editorId===id)return;
     let tab = latestTabs.current.find(t => t.id === id);
     if (!tab || closing.current.has(id)) return;
     if (tab.closing === "unconfirmed") { await checkClosure(tab); return; }
@@ -1065,7 +1082,8 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
               onDirty={dirty => data.report(doc.key, "builderDirty", dirty)} />
           </Suspense></div>)}
         {queryTabs.map(tab => <Suspense key={tab.id} fallback={activeQuery === tab.id ? <p className="side-note" role="status">Opening SQL editor…</p> : null}>
-          <SqlWorkspace initial={tab.initial} initialSql={tab.initialSql} storage={tab.storage} name={tab.name} target={tab.target} closing={tab.closing} checkClosure={() => void checkClosure(tab)} available={!!target} checkConnection={refresh} visible={activeQuery === tab.id} catalog={target ? latest : null}
+          <SqlWorkspace handoffId={queryHandoff.request?.open.editor.editorId===tab.id ? queryHandoff.request.id : undefined}
+            handoffUnknown={!!tab.handoffUnknown} checkHandoff={()=>void checkHandoff(tab)} confirmHandoff={queryHandoff.confirm} initial={tab.initial} initialSql={tab.initialSql} storage={tab.storage} name={tab.name} target={tab.target} closing={tab.closing} checkClosure={() => void checkClosure(tab)} available={!!target} checkConnection={refresh} visible={activeQuery === tab.id} catalog={target ? latest : null}
             layout={{ visible: layout.resultsOpen, height: resultsHeight, min: resultsMin, max: resultsMax,
               resize: resultsHeight => setLayout(prev => ({ ...prev, resultsHeight })) }} revealResults={revealResults} update={updateQuery} verify={() => void newQuery()} />
         </Suspense>)}</div>

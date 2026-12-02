@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mcpEventFixture } from "./mcp-event-fixture.mjs";
 import { savedComparison } from "./schema-comparison-browser.mjs";
 import { migrationFixture } from "./migration-plan-browser.mjs";
 
@@ -8,19 +9,15 @@ function grantedPair() {
   const client={id:"paired",label:"Codex CLI",keyFingerprint:"b".repeat(64),clientKeyFingerprint:null,connected:true,status:"paired",grant:null};
   const state={pending:[],clients:[client],activity:[],message:"",configuration:null};
   const f=window.grantTest={calls:[],ackFails:false,open:null};
-  let event,scope=0;
+  let scope=0;
   const originalRows=["quantity","ta\u202Ex","route","<packing>"].map(name=>({table:"Orders",kind:"column",name,classification:"changed"}));
   function review(r,t) {
     const limited=t.coverage==="limited";
     const result={schema:r.schema,reference:r.id,target:t.id,observations:limited?[]:originalRows,uncertainCount:limited?4:0};
     return {id:"review-"+ ++scope,reference:r,target:t,resultJson:JSON.stringify(result),canPropose:!limited};
   }
-  native.transformCallback=handler=>{event=handler; return 42;};
-  window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:()=>{}};
-  f.open=(id,bad=false)=>{f.bad=bad;event({event:"mcp-migration-request",payload:id});};
+  f.open=(id,bad=false)=>{f.bad=bad;window.emitMcpFixture("mcp-migration-request",id);};
   native.invoke=async(cmd,args={})=>{
-    if(cmd==="plugin:event|listen")return 1;
-    if(cmd==="plugin:event|unlisten")return;
     if(cmd==="mcp_clients_state")return structuredClone(state);
     if(!cmd.startsWith("mcp_comparison_"))return invoke(cmd,args);
     f.calls.push({cmd,args});
@@ -51,7 +48,7 @@ function grantedPair() {
 export async function verifyMcpComparison(browser,origin,watch) {
   const p=await browser.newPage({viewport:{width:1440,height:900}});watch(p);
   try{
-    await p.addInitScript({content:[savedComparison,migrationFixture,grantedPair].map(fn=>"("+fn.toString()+")();").join("")});
+    await p.addInitScript({content:[savedComparison,migrationFixture,mcpEventFixture,grantedPair].map(fn=>"("+fn.toString()+")();").join("")});
     await p.goto(origin);
     const b=name=>p.getByRole("button",{name,exact:true}), h=name=>p.getByRole("heading",{name,exact:true});
     const check=name=>p.getByRole("checkbox",{name,exact:true}), pick=p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/});

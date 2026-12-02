@@ -1,22 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { McpClient, McpRowGrant, McpRowReview, McpRowScope } from "../../../packages/contracts/src/index";
 import { ExactDisclosureBody } from "./exact-disclosure-body";
 import { RevokeDialog } from "./mcp-client-panels";
 import { mcpNative } from "./mcp-clients-native";
 import { type CatalogProps, type Run, text, objectName } from "./mcp-grant-review";
 import { bigintKey, reviewedRows, rowApi } from "./mcp-row-native";
+import { Heading, LoadScope, Projection, Source } from "./mcp-table-scope";
 import "./mcp-row.css";
 
-function Heading({title,description}:{title:string;description:string}) {
-  const h=useRef<HTMLHeadingElement>(null);
-  useLayoutEffect(()=>{h.current?.focus({preventScroll:true});},[title]);
-  return <><h1 tabIndex={-1} ref={h}>{title}</h1><p>{description}</p></>;
-}
-function Source({scope:s}:{scope:McpRowScope}) {
-  return <dl className="mr-source"><div><dt>Saved connection</dt><dd>{text(s.connectionName)} · revision {s.connectionRevision}</dd></div>
-    <div><dt>PostgreSQL table</dt><dd>{text(s.database)} · <code>{objectName(s.schema,s.table)}</code></dd></div>
-    <div><dt>Read-only role</dt><dd><code>{text(s.role)}</code></dd></div></dl>;
-}
 function WindowFacts({review}:{review:McpRowReview}) {
   return <p><b>Window</b> · <code>{text(review.scope.primaryKey)} ASC</code> · {review.afterKey===null ? "from first key" : "after "+review.afterKey} · up to {review.limit} {review.limit===1 ? "row" : "rows"}</p>;
 }
@@ -73,11 +64,7 @@ function ChooseWindow({scope,client,busy,run,reload}:{scope:McpRowScope;client:M
     <form className="mcp-card mr-setup" onSubmit={e=>{e.preventDefault();void preview();}}><header><h2>Read from {objectName(scope.schema,scope.table)}</h2>
       <p>Only supported columns visible to the restricted role are listed.</p></header>
       <fieldset className="mcp-section" disabled={busy || reading}><legend>Columns to share</legend>
-        {scope.columns.map(c=><label className="mcp-check" key={c.name}><input type="checkbox" checked={cols.includes(c.name)}
-          disabled={c.name===scope.primaryKey || (cols.length===3 && !cols.includes(c.name))}
-          onChange={e=>{const selected=new Set(cols);if(e.target.checked)selected.add(c.name);else selected.delete(c.name);
-            setCols([scope.primaryKey,...scope.columns.map(s=>s.name).filter(n=>n!==scope.primaryKey && selected.has(n))]);}}/>
-          <code>{text(c.name)}</code> · {text(c.nativeType)}{c.name===scope.primaryKey && " · primary key, included"}</label>)}
+        <Projection scope={scope} cols={cols} setCols={setCols}/>
         <label>Start after {text(scope.primaryKey)}<input type="text" ref={input} value={after} maxLength={20} aria-describedby={hint}
           onChange={e=>{setAfter(e.target.value);setError("");}} placeholder="From first key" spellCheck={false}/></label>
         <p id={hint}>Exclusive bigint boundary. Keys are sorted in ascending order.</p>
@@ -111,22 +98,6 @@ function Receipt({grant,client,busy,run,restart}:{grant:McpRowGrant;client:McpCl
           <button disabled={busy || !client.connected} onClick={restart}>Review another page</button>}</div></section>
       {confirm && grant.status==="active" && <RevokeDialog scope="row" label={client.label} close={yes=>{setConfirm(false);if(yes)void run(()=>mcpNative.revokeRow(client.id,grant.id));}}/>}</>;
 }
-function LoadScope({client,target,preferred,busy,run}:CatalogProps & {client:McpClient;busy:boolean;run:Run}) {
-  const [scope,setScope]=useState<McpRowScope|null>(null),[error,setError]=useState(""),[retry,setRetry]=useState(0);
-  useEffect(()=>{
-    let current=true;
-    if(!target || target.environmentLaunched || !preferred)return;
-    setScope(null);setError("");
-    rowApi.scope(client.id,target,preferred.schema,preferred.name).then(s=>{if(current)setScope(s);},e=>{
-      if(current)setError(typeof e==="string" ? text(e) : "The restricted database role could not read the selected table.");});
-    return ()=>{current=false;};
-  },[client.id,target?.sessionId,target?.connectionRevision,target?.environmentLaunched,preferred?.schema,preferred?.name,retry]);
-  if(scope)return <ChooseWindow key={scope.id} scope={scope} client={client} busy={busy} run={run} reload={()=>setRetry(r=>r+1)}/>;
-  return <><Heading title="Choose a row window" description={!target || target.environmentLaunched || !preferred ?
-    "Select a base table in a saved PostgreSQL connection in Explorer, then open External clients." : error || "Checking columns available to the restricted role…"}/>
-    {error && <button onClick={()=>setRetry(r=>r+1)}>Check selected table</button>}</>;
-}
-
 export function McpRowWorkspace({client,busy,run,back,notice,...catalog}:CatalogProps & {client:McpClient;busy:boolean;run:Run;back:()=>void;notice:string}) {
   const [previous,setPrevious]=useState<string|null>(null);
   const grant=client.rowRead;
@@ -134,6 +105,8 @@ export function McpRowWorkspace({client,busy,run,back,notice,...catalog}:Catalog
     <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>External clients</button> / {text(client.label)}</div>
     {notice && <p className="mcp-notice" role="status">{notice}</p>}
     {grant && grant.id!==previous ? <Receipt key={grant.id} grant={grant} client={client} busy={busy} run={run} restart={()=>setPrevious(grant.id)}/> :
-      <LoadScope {...catalog} key={JSON.stringify([catalog.target?.sessionId,catalog.target?.connectionRevision,catalog.preferred?.schema,catalog.preferred?.name])} client={client} busy={busy} run={run}/>}
+      <LoadScope {...catalog} key={JSON.stringify([catalog.target?.sessionId,catalog.target?.connectionRevision,catalog.preferred?.schema,catalog.preferred?.name])} client={client} title="Choose a row window" load={rowApi.scope}>
+        {(scope,reload)=><ChooseWindow key={scope.id} scope={scope} client={client} busy={busy} run={run} reload={reload}/>}
+      </LoadScope>}
   </main></div>;
 }

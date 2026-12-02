@@ -20,11 +20,13 @@ const noStatements: EditorParameterStatement[] = [];
 const mod = /Mac|iPhone|iPad/i.test(navigator.platform) ? "⌘" : "Ctrl";
 const maxSourceBytes = 512 * 1024;
 
-export default function SqlWorkspace({ initial, initialSql = "", storage, target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, revealResults, update, verify }: {
+export default function SqlWorkspace({ initial, initialSql = "", handoffId, confirmHandoff, handoffUnknown, checkHandoff, storage, target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, revealResults, update, verify }: {
+  handoffUnknown?:boolean;checkHandoff?:()=>void;handoffId?:string;confirmHandoff?:(id:string,readVisible:()=>string|null)=>void;
   storage: PrivateDraftSession;
   initial: EditorSnapshot; initialSql?: string; target: Target; available: boolean; checkConnection: () => void; name: string; visible: boolean; catalog: CatalogRead | null; layout: OutputLayout;
   revealResults: () => void; update: (id: string, status: DocStatus) => void; verify: () => void; closing?: "pending" | "unconfirmed"; checkClosure: () => void;
 }) {
+  const handoffLocked=!!handoffId || !!handoffUnknown;
   const host = useRef<HTMLDivElement>(null);
   const control = useRef<ReturnType<typeof createEditor> | null>(null);
   const latestCatalog = useRef(catalog);
@@ -47,10 +49,10 @@ export default function SqlWorkspace({ initial, initialSql = "", storage, target
   const exact = review && isSameDraft(draft, review.draft) ? review : null;
   const scopeValid = !!exact?.statements.length;
   const oversized = useMemo(() => draft.source.length > maxSourceBytes || new TextEncoder().encode(draft.source).byteLength > maxSourceBytes, [draft.source]);
-  const active = useRef(visible && available && !closing); active.current = visible && available && !closing;
+  const active = useRef(visible && available && !closing); active.current = visible && available && !closing && !handoffLocked;
   const runBusy = run.working || !!run.snapshot.batch?.active;
   const sqlOutcomeUnknown = run.snapshot.batch?.statements.some(s => s.state === "outcome_unknown") ?? false;
-  const runLocked = !available || !!closing || runBusy || run.uncertain || sqlOutcomeUnknown || run.snapshot.transaction === "unknown";
+  const runLocked = !available || !!closing || handoffLocked || runBusy || run.uncertain || sqlOutcomeUnknown || run.snapshot.transaction === "unknown";
   const estimateEnabled = !runLocked && run.snapshot.transaction !== "failed" && !oversized && !!draft.source.trim();
   const estimate = useSqlEstimate({ target, editorId: id, draft, active: active.current, enabled: estimateEnabled, onTransaction: run.refresh });
   const estimateLost = estimate.snapshot?.transaction === "unknown";
@@ -89,13 +91,25 @@ export default function SqlWorkspace({ initial, initialSql = "", storage, target
     return () => { control.current = null; formatJob.current?.abort(); history.dispose(); editor.dispose(); };
   }, [id, name, initialSql, storage]);
   useLayoutEffect(() => {
-    control.current?.view.updateOptions({ readOnly: !!closing });
-  }, [closing]);
+    control.current?.view.updateOptions({ readOnly: !!closing || handoffLocked });
+  }, [closing,handoffLocked]);
   useEffect(() => {
     if (!visible) { setMenu(null); return; }
     const frame = requestAnimationFrame(() => { control.current?.view.layout(); control.current?.view.focus(); });
     return () => cancelAnimationFrame(frame);
   }, [visible]);
+  useEffect(()=>{
+    if(!handoffId || !confirmHandoff || !visible || !available || closing)return;
+    const readVisible=()=>{
+      const view=control.current?.view, panel=host.current?.closest("[role=tabpanel]");
+      if(!view?.hasTextFocus() || !panel?.isConnected || panel.closest("[hidden]") || !panel.getClientRects().length ||
+          document.visibilityState!=="visible" || !document.getElementById("sql-tab-"+id)?.matches('[aria-selected="true"]') ||
+          document.querySelector("dialog[open]") || run.snapshot.transaction!=="idle" || run.snapshot.batch || parameters.open)return null;
+      return view.getModel()?.getValue(undefined,true) ?? null;
+    };
+    const frame=requestAnimationFrame(()=>confirmHandoff(handoffId,readVisible));
+    return ()=>cancelAnimationFrame(frame);
+  },[handoffId,confirmHandoff,id,visible,available,closing,run.snapshot,parameters.open]);
   const dirty = device.phase === "temporary" ? !!draft.source : device.phase !== "saved";
   useEffect(() => { update(id, { snapshot, dirty, busy: busy || run.uncertain, draftId: device.saved?.id, draftTitle: device.saved?.title }); },
     [update, id, snapshot, dirty, busy, run.uncertain, device.saved?.id, device.saved?.title]);
@@ -154,7 +168,7 @@ export default function SqlWorkspace({ initial, initialSql = "", storage, target
   }
   async function format() {
     const editor = control.current?.view;
-    if (!editor || formatJob.current || estimate.busy || !draft.source.trim()) return;
+    if (!editor || !active.current || formatJob.current || estimate.busy || !draft.source.trim()) return;
     const original = readDraft(editor);
     if (new TextEncoder().encode(original.source).byteLength > maxSourceBytes) { setFormatNote("SQL is too large to format."); return; }
     const whole = original.from === original.to;
@@ -235,10 +249,10 @@ export default function SqlWorkspace({ initial, initialSql = "", storage, target
         <Icon name="database" /><strong className="target-database">{target.database}</strong><span>/</span><span className="target-schema">{target.schema}</span>
       </div>
       <div className="sql-actions" ref={actions}>
-        <button className="sql-button sql-format" disabled={formatting || estimate.busy || !draft.source.trim()} onClick={() => void format()}
+        <button className="sql-button sql-format" disabled={handoffLocked || formatting || estimate.busy || !draft.source.trim()} onClick={() => void format()}
           aria-keyshortcuts="Alt+Shift+F" title="Format selection or document (Shift+Alt+F)"><Icon name="format" />{formatting ? "Formatting…" : "Format SQL"}</button>
         <button className="sql-button sql-parameters-trigger" aria-controls={`sql-parameters-${id}`} aria-expanded={parameters.open}
-          disabled={!available || !!closing} onClick={event => {
+          disabled={handoffLocked || !available || !!closing} onClick={event => {
             setMenu(null);
             if (parameters.open) closeParameters();
             else { parameterOrigin.current = event.currentTarget; void parameters.openSetup(); }
@@ -269,13 +283,15 @@ export default function SqlWorkspace({ initial, initialSql = "", storage, target
           </div>}</div>
       </div>
     </section>
+    {handoffUnknown && <div className="sql-warning" role="status">Editor handoff unconfirmed. This draft is read-only.
+      <button className="text-action" onClick={checkHandoff}>Check handoff status</button></div>}
     {closing && <div className="sql-warning" role="status">{closing === "pending" ? "Closing the editor…" : "Editor close remains unconfirmed."}
       {closing === "unconfirmed" && <button className="text-action" onClick={checkClosure}>Check close status</button>}</div>}
     {!available && <div className="sql-warning" role="status">Connection status unavailable. This editor retains its last verified target.
       <button className="text-action" onClick={checkConnection}>Check connection</button></div>}
     <div className="sql-parameter-layout">
       <div className="sql-parameter-document">
-        <PrivateDraftStrip session={storage} available={available && !closing} visible={visible} />
+        <PrivateDraftStrip session={storage} available={available && !closing && !handoffLocked} visible={visible} />
         <div className="sql-editor-area"><div ref={host} className="sql-editor-host" /></div>
         <div className="sql-meta"><span role="status" title={scopeError || label}><Icon name="code" />{label}</span>
           {formatNote && <span role="status" className="sql-format-note">{formatNote}</span>}
