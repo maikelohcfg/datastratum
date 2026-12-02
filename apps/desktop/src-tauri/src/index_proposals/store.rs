@@ -29,6 +29,8 @@ impl Store {
                 schema_name TEXT NOT NULL, table_name TEXT NOT NULL, digest TEXT NOT NULL, intent BLOB NOT NULL,
                 stage TEXT NOT NULL, message TEXT NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS proposals_target ON proposals(profile,revision,schema_name,table_name);
+            CREATE INDEX IF NOT EXISTS proposals_pending_check ON proposals(schema_name)
+                WHERE stage IN ('checking','running','ack','unknown','busy','unavailable');
             CREATE TABLE IF NOT EXISTS decisions (
                 seq INTEGER PRIMARY KEY, proposal TEXT NOT NULL, timestamp TEXT NOT NULL, actor TEXT NOT NULL,
                 outcome TEXT NOT NULL);
@@ -96,16 +98,18 @@ impl Store {
             }
             return Ok(id);
         }
-        let digest = hash(&blob);
-        let tx = self.db.transaction().map_err(|_| STORAGE)?;
-        let (stage, note) = if intent.environment == "Staging" {
-            ("review", "Awaiting a desktop decision.")
-        } else {
+        let (stage, note) = if intent.environment != "Staging" {
             (
                 "production",
                 "This operation requires a saved staging connection.",
             )
+        } else if self.pending_index(intent)? {
+            ("stale", CHECK_PREVIOUS)
+        } else {
+            ("review", "Awaiting a desktop decision.")
         };
+        let digest = hash(&blob);
+        let tx = self.db.transaction().map_err(|_| STORAGE)?;
         tx.execute(
             "INSERT INTO proposals(id,turn,profile,revision,schema_name,table_name,digest,intent,stage,message)
              VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -120,9 +124,43 @@ impl Store {
                 "desktop policy",
                 "Staging-only policy denied the write",
             )?;
+        } else if stage == "stale" {
+            Self::event(&tx, &intent.id, "desktop policy", note)?;
         }
         tx.commit().map_err(|_| STORAGE)?;
         Ok(intent.id.clone())
+    }
+
+    /// PostgreSQL index names share a schema namespace across tables. A fresh turn or a
+    /// second saved route to the same database must respect the first writer's receipt.
+    /// A matching database name and OID on an otherwise unidentified server is ambiguous.
+    /// In that case hold the schema-wide index name until the original receipt is verified.
+    pub fn pending_index(&self, intent: &Intent) -> Result<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(
+               SELECT 1 FROM proposals WHERE id<>?1 AND schema_name=?2
+               AND stage IN ('checking','running','ack','unknown','busy','unavailable')
+               AND json_extract(CAST(intent AS TEXT),'$.review.spec.index')=?3
+               AND ((json_extract(CAST(intent AS TEXT),'$.native.database_oid')=?4
+                     AND json_extract(CAST(intent AS TEXT),'$.native.server_start')=?5)
+                    OR json_extract(CAST(intent AS TEXT),'$.endpoint')=?8
+                    OR (json_extract(CAST(intent AS TEXT),'$.native.database')=?7 AND
+                        (profile=?6 OR json_extract(CAST(intent AS TEXT),'$.native.database_oid')=?4)))
+             )",
+                params![
+                    intent.id,
+                    intent.review.spec.schema,
+                    intent.review.spec.index,
+                    intent.native.database_oid,
+                    intent.native.server_start,
+                    intent.profile,
+                    intent.native.database,
+                    intent.endpoint
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|_| STORAGE.into())
     }
 
     fn event(tx: &Transaction<'_>, id: &str, actor: &str, event: &str) -> Result<()> {
@@ -175,24 +213,27 @@ impl Store {
 
     pub fn list(
         &self,
-        target: &WorkbenchTarget,
+        source: &Source,
         schema: Option<&str>,
         table: Option<&str>,
     ) -> Result<Vec<String>> {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT id FROM proposals WHERE profile=?1 AND revision=?2
+                "SELECT id FROM proposals WHERE profile=?1 AND revision<=?2
+            AND json_extract(CAST(intent AS TEXT),'$.authority')=?5
             AND (?3 IS NULL OR schema_name=?3) AND (?4 IS NULL OR table_name=?4)
-            ORDER BY rowid DESC LIMIT 32",
+            ORDER BY stage IN ('checking','running','ack','unknown','busy','unavailable') DESC,
+                     rowid DESC LIMIT 32",
             )
             .map_err(|_| STORAGE)?;
         stmt.query_map(
             params![
-                target.connection_id,
-                target.connection_revision,
+                source.target.connection_id,
+                source.target.connection_revision,
                 schema,
-                table
+                table,
+                source.authority
             ],
             |r| r.get(0),
         )
@@ -226,7 +267,7 @@ impl Store {
     }
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(super) fn hash(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }

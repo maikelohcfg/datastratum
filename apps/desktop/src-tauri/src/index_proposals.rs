@@ -12,7 +12,7 @@ use crate::{
     profiles::Profiles,
     workbench::Workbench,
 };
-use datastratum_core::{IndexPhase, IndexPlanNode, IndexProposal, WorkbenchTarget};
+use datastratum_core::{IndexPhase, IndexPlanNode, IndexProposal};
 use datastratum_postgres::{administration::Identity, index_proposal as driver};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -29,6 +29,7 @@ const STALE: &str = "The reviewed connection, session, role or policy changed.";
 const POLICY: &str = "postgres-staging-btree-v1";
 const DECIDED: &str = "This proposal no longer accepts an approval. Check its receipt.";
 const EXPIRED: &str = "The five-minute review period ended.";
+const CHECK_PREVIOUS: &str = "A previous proposal for this index is running or awaits verification. Open its receipt and check the original outcome before requesting this index again.";
 
 #[derive(Serialize, Deserialize)]
 struct Intent {
@@ -40,6 +41,8 @@ struct Intent {
     connection: String,
     environment: String,
     authority: String,
+    #[serde(default)]
+    endpoint: String,
     native: Identity,
     metadata_authority: [u8; 32],
     deadline: Deadline,
@@ -67,13 +70,28 @@ async fn metadata_authority(
         .fingerprint()
 }
 
+fn endpoint_key(fields: &datastratum_core::ProfileFields) -> Result<String> {
+    let host = |name: &str| name.trim_end_matches('.').to_ascii_lowercase();
+    let bastion = fields.ssh.as_ref().map(|ssh| (host(&ssh.host), ssh.port));
+    let route = (host(&fields.host), fields.port, &fields.database, bastion);
+    let bytes = serde_json::to_vec(&route).map_err(|_| UNAVAILABLE)?;
+    Ok(store::hash(&bytes))
+}
+
 impl Intent {
     fn matches(&self, source: &Source) -> bool {
+        self.revision == source.target.connection_revision && self.can_verify(source)
+    }
+    fn can_verify(&self, source: &Source) -> bool {
+        self.saved_route(source) && self.native == source.native
+    }
+    fn saved_route(&self, source: &Source) -> bool {
         self.profile == source.target.connection_id
-            && self.revision == source.target.connection_revision
+            && self.revision <= source.target.connection_revision
             && self.environment == source.target.environment
             && self.authority == source.authority
-            && self.native == source.native
+            && self.native.database == source.native.database
+            && self.native.login == source.native.login
             && self.policy == POLICY
     }
 }
@@ -131,6 +149,10 @@ impl IndexProposals {
         if expected_metadata != metadata_authority {
             return Err(STALE.into());
         }
+        let owner = source.owner;
+        let endpoint = p
+            .run(move |r| endpoint_key(&r.migration_profile(owner)?.1))
+            .await?;
         let ttl = Duration::from_secs(300);
         #[cfg(all(test, feature = "fixtures"))]
         let ttl = if self
@@ -151,6 +173,7 @@ impl IndexProposals {
             connection: source.target.connection_name.clone(),
             environment: source.target.environment.clone(),
             authority: source.authority.clone(),
+            endpoint,
             native: source.native.clone(),
             metadata_authority,
             deadline: self.clock.deadline(self.clock.now()?, ttl),
@@ -291,6 +314,10 @@ impl IndexProposals {
             if self.remaining(&r)? == 0 {
                 s.advance(id, "review", "expired", "desktop policy", EXPIRED)?;
                 return Err(EXPIRED.into());
+            }
+            if to == "checking" && s.pending_index(&r.intent)? {
+                s.advance(id, "review", "stale", "desktop policy", CHECK_PREVIOUS)?;
+                return Err(CHECK_PREVIOUS.into());
             }
             if !s.advance(id, "review", to, "desktop reviewer", note)? {
                 return Err(DECIDED.into());

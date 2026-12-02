@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) struct Faults {
     pub expire: AtomicBool,
     exit_after_commit: AtomicBool,
+    discard_ack: AtomicBool,
 }
 #[cfg(feature = "fixtures")]
 impl Faults {
@@ -18,6 +19,11 @@ impl Faults {
         {
             // The next desktop process must recover the journal and consult PostgreSQL.
             std::process::exit(86)
+        }
+        if self.discard_ack.swap(false, Ordering::SeqCst)
+            && matches!(o, driver::Outcome::Acknowledged)
+        {
+            return driver::Outcome::Unknown;
         }
         o
     }
@@ -167,6 +173,19 @@ fn approved_index_commands() {
             )
             .is_err()
         );
+        // A rename advances the revision. Read-only recovery still pins the original
+        // route, login, database and immutable index facts.
+        block_on(w.disconnect(profile, Uuid::parse_str(&session).unwrap())).unwrap();
+        block_on(p.run(move |r| {
+            let draft = r.open(Some(profile))?;
+            let mut fields = draft.fields;
+            fields.name = "Renamed staging acceptance".into();
+            r.save(Uuid::parse_str(&draft.draft_id).unwrap(), fields)?;
+            Ok(())
+        }))
+        .unwrap();
+        let (_, renamed_session) = block_on(connect_saved_fixture(&w, &p, Some(profile)));
+        let args = |id: &str| json!({"sessionId":renamed_session, "proposalId":id});
         let observed = call("index_proposal_verify", args(&receipt_id));
         assert_eq!(observed["phase"], "observed", "{observed}");
         assert_eq!(
@@ -318,6 +337,114 @@ fn approved_index_commands() {
             std::thread::sleep(Duration::from_millis(15));
         }
     };
+    let original = make("ix_authority_pending");
+    let queued = make("ix_authority_pending");
+    proposals.faults.discard_ack.store(true, Ordering::SeqCst);
+    call("index_proposal_approve", decision(&original));
+    assert_eq!(settled(&original.id)["phase"], "unknown");
+    fixture_change("remove-pending");
+    assert!(invoke("index_proposal_approve", decision(&queued)).is_err());
+    assert_eq!(
+        call("index_proposal_status", args(&queued.id))["phase"],
+        "stale"
+    );
+    assert_eq!(make("ix_authority_pending").phase, IndexPhase::Stale);
+    {
+        let mut other = proposals.read(&original.id).unwrap().intent;
+        let original_oid = other.native.database_oid;
+        other.id = Uuid::new_v4().to_string();
+        other.profile = Uuid::new_v4().to_string();
+        other.native.server_start = "a different boot".into();
+        other.native.database_oid = original_oid.wrapping_add(1);
+        assert!(
+            proposals.with_store(|s| s.pending_index(&other)).unwrap(),
+            "same saved endpoint after restart"
+        );
+        other.endpoint = "a previously unknown route".into();
+        assert!(!proposals.with_store(|s| s.pending_index(&other)).unwrap());
+        other.native.database_oid = original_oid;
+        assert!(
+            proposals.with_store(|s| s.pending_index(&other)).unwrap(),
+            "ambiguous database OID after restart"
+        );
+    }
+    block_on(async {
+        let mut live = source.connect(&p).await.unwrap();
+        let review = driver::review(
+            &mut live.session,
+            &source.native,
+            &spec("ix_authority_pending"),
+        )
+        .await
+        .unwrap();
+        let scope = metadata_authority(&source, &mut live, &review.spec)
+            .await
+            .unwrap();
+        for _ in 0..33 {
+            let stale = proposals
+                .register_guarded(
+                    &source,
+                    &w,
+                    &p,
+                    &Uuid::new_v4().to_string(),
+                    scope,
+                    review.clone(),
+                    |insert| insert(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(stale.phase, IndexPhase::Stale);
+        }
+    });
+    let recovery = call(
+        "index_proposal_list",
+        json!({"sessionId":session,"schema":"public","table":"orders"}),
+    );
+    assert_eq!(recovery.as_array().unwrap().len(), 32);
+    assert_eq!(recovery[0]["id"], original.id);
+    // A second saved account profile resolves to the same native PostgreSQL database.
+    block_on(async {
+        let alias = Workbench::new(None);
+        let (owner, session) = connect_saved_fixture(&alias, &p, None).await;
+        assert_ne!(owner, profile);
+        let connection = Source::capture(&alias, &p, &session).await.unwrap();
+        let mut live = connection.connect(&p).await.unwrap();
+        let review = driver::review(
+            &mut live.session,
+            &connection.native,
+            &spec("ix_authority_pending"),
+        )
+        .await
+        .unwrap();
+        let scope = metadata_authority(&connection, &mut live, &review.spec)
+            .await
+            .unwrap();
+        let receipt = proposals
+            .register_guarded(
+                &connection,
+                &alias,
+                &p,
+                &Uuid::new_v4().to_string(),
+                scope,
+                review,
+                |insert| insert(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.phase, IndexPhase::Stale);
+    });
+    assert_eq!(
+        call("index_proposal_verify", args(&original.id))["phase"],
+        "absent"
+    );
+    let fresh = make("ix_authority_pending");
+    assert_eq!(fresh.phase, IndexPhase::Review);
+    call("index_proposal_approve", decision(&fresh));
+    assert_eq!(settled(&fresh.id)["phase"], "ack");
+    assert_eq!(
+        call("index_proposal_verify", args(&fresh.id))["phase"],
+        "verified"
+    );
     let stale = make("ix_authority_stale");
     fixture_change("drift");
     call("index_proposal_approve", decision(&stale));

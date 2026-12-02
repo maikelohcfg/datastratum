@@ -13,14 +13,17 @@ async fn status(
     let matches = target.as_ref().is_some_and(|t| {
         t.session_id == session
             && t.connection_id == r.intent.profile
-            && t.connection_revision == r.intent.revision
+            && t.connection_revision >= r.intent.revision
             && t.environment == r.intent.environment
             && t.database == r.intent.native.database
     }) && p
         .check_migration_profile(
             (
                 Uuid::parse_str(&r.intent.profile).map_err(|_| UNAVAILABLE)?,
-                r.intent.revision,
+                target
+                    .as_ref()
+                    .map(|t| t.connection_revision)
+                    .unwrap_or(r.intent.revision),
             ),
             &r.intent.authority,
         )
@@ -30,14 +33,15 @@ async fn status(
             return Err(UNAVAILABLE.into());
         }
         let source = Source::capture(w, p, session).await?;
-        if !r.intent.matches(&source) {
+        if !r.intent.saved_route(&source) {
             return Err(UNAVAILABLE.into());
         }
         return source
             .with_authority(w, p, || proposals.session_view(r, false))
             .await;
     }
-    proposals.session_view(r, matches)
+    let original = matches && target.is_some_and(|t| t.connection_revision == r.intent.revision);
+    proposals.session_view(r, original)
 }
 
 impl IndexProposals {
@@ -72,11 +76,6 @@ pub(crate) async fn index_proposal_list(
     schema: Option<String>,
     table: Option<String>,
 ) -> Result<Vec<IndexProposal>> {
-    let target = workbench
-        .saved_postgres_target()
-        .await
-        .filter(|t| t.session_id == session_id)
-        .ok_or(UNAVAILABLE)?;
     if schema.is_some() != table.is_some()
         || [schema.as_ref(), table.as_ref()]
             .into_iter()
@@ -85,18 +84,16 @@ pub(crate) async fn index_proposal_list(
     {
         return Err(UNAVAILABLE.into());
     }
-    let ids = proposals.with_store(|s| s.list(&target, schema.as_deref(), table.as_deref()))?;
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
     let source = Source::capture(&workbench, &profiles, &session_id).await?;
     source
         .with_authority(&workbench, &profiles, || {
             let mut result = Vec::new();
+            let ids =
+                proposals.with_store(|s| s.list(&source, schema.as_deref(), table.as_deref()))?;
             for id in ids {
                 let r = proposals.read(&id)?;
-                if r.intent.matches(&source) {
-                    let original = r.intent.session == session_id;
+                if r.intent.saved_route(&source) {
+                    let original = r.intent.session == session_id && r.intent.matches(&source);
                     result.push(proposals.session_view(r, original)?);
                 }
             }
@@ -238,7 +235,16 @@ pub(crate) async fn index_proposal_verify(
         return Err("This receipt is not awaiting an index verification.".into());
     }
     let source = match Source::capture(&workbench, &profiles, &session_id).await {
-        Ok(source) if r.intent.matches(&source) => source,
+        Ok(source) if r.intent.can_verify(&source) => source,
+        Ok(source) if r.intent.saved_route(&source) => {
+            return source.with_authority(&workbench, &profiles, || {
+                proposals.with_store(|s| {
+                    s.advance(&proposal_id, &r.stage, "unavailable", "desktop verifier",
+                        "The saved route reopened, but its PostgreSQL server start or native identity changed. The original index outcome cannot be verified.")?;
+                    proposals.view(s.get(&proposal_id)?)
+                })
+            }).await;
+        }
         // The original session may be disconnected. Its receipt can report the failed read
         // without treating an unverified replacement connection as the original database.
         _ if session_id == r.intent.session => {

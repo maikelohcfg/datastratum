@@ -64,6 +64,7 @@ def exercise():
 
             def conflict():
                 for name, statement in (
+                    ("remove-pending", "DROP INDEX public.ix_authority_pending"),
                     ("drift", "CREATE INDEX ix_authority_stale ON public.orders(id)"),
                     ("revoke", "REVOKE ds_index_writer FROM ds_shell_reader"),
                     (
@@ -168,6 +169,7 @@ def exercise():
                     assert logs.count(f'CREATE INDEX "{index}"') == 1, (
                         "Writer dispatch count differed from one"
                     )
+                assert logs.count('CREATE INDEX "ix_authority_pending"') == 2
                 for suffix in (
                     "stale",
                     "declined",
