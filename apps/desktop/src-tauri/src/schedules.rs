@@ -1,0 +1,162 @@
+//! App-open local scheduling. Only a reviewed native activation can claim an occurrence.
+pub(crate) mod commands;
+mod ledger;
+mod output;
+mod scratch;
+#[cfg(test)]
+mod tests;
+mod timing;
+mod worker;
+
+use crate::{portable_workspace, profiles::Profiles};
+use datastratum_core::{ScheduleReview, ScheduleRun, ScheduleStep, ScheduleView};
+use datastratum_postgres::backup as pg;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Manager, Runtime};
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, String>;
+const CLOCK: &str = "The system clock is unavailable.";
+const STALE: &str =
+    "The reviewed schedule, profile or output folder changed. Review activation again.";
+const PRIVATE: &str = "The private schedule history is unavailable.";
+const GAP: i64 = 15_000;
+fn now() -> Result<i64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .ok_or_else(|| CLOCK.into())
+}
+fn id() -> String {
+    Uuid::new_v4().to_string()
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Config {
+    activation: String,
+    folder: PathBuf,
+    review: ScheduleReview,
+    output: output::Destination,
+    auth: String,
+    endpoint: datastratum_core::BackupEndpoint,
+    origin: pg::Database,
+    tools: pg::Utilities,
+}
+struct Preview {
+    config: Config,
+    id: String,
+    at: Instant,
+}
+struct State {
+    ledger: Option<ledger::Ledger>,
+    reviews: HashMap<(String, String), Preview>,
+    workers: HashMap<String, Arc<AtomicBool>>,
+    pending: HashMap<String, worker::Finish>,
+    closing: bool,
+    exiting: bool,
+    started_ms: i64,
+    last_tick: i64,
+    #[cfg(test)]
+    pause_verify: bool,
+}
+pub(crate) struct Schedules {
+    dir: PathBuf,
+    state: Mutex<State>,
+}
+impl Schedules {
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        let now = now().unwrap_or(i64::MAX);
+        Self {
+            dir,
+            state: Mutex::new(State {
+                ledger: None,
+                reviews: HashMap::new(),
+                workers: HashMap::new(),
+                pending: HashMap::new(),
+                exiting: false,
+                closing: false,
+                started_ms: now,
+                last_tick: now,
+                #[cfg(test)]
+                pause_verify: false,
+            }),
+        }
+    }
+    fn access<T>(&self, call: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
+        let mut s = self.state.lock().map_err(|_| PRIVATE)?;
+        if s.ledger.is_none() {
+            s.ledger = Some(ledger::Ledger::open(&self.dir)?)
+        }
+        s.reviews
+            .retain(|_, p| p.at.elapsed() < Duration::from_secs(300));
+        for (run, finish) in std::mem::take(&mut s.pending) {
+            if worker::finish(&s, &run, &finish).is_err() {
+                s.pending.insert(run, finish);
+            } else {
+                s.workers.remove(&run);
+            }
+        }
+        call(&mut s)
+    }
+    pub(crate) fn closing_request(&self) -> bool {
+        let Ok(mut s) = self.state.lock() else {
+            return true;
+        };
+        s.closing = true;
+        !s.exiting && !s.workers.is_empty()
+    }
+}
+impl State {
+    fn db(&self) -> Result<&ledger::Ledger> {
+        self.ledger.as_ref().ok_or_else(|| PRIVATE.into())
+    }
+}
+pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            let _ = tick(&app, now().unwrap_or_default());
+        }
+    });
+}
+fn tick<R: Runtime>(app: &AppHandle<R>, at: i64) -> Result<()> {
+    let work = app.state::<Schedules>().access(|s| {
+        if s.closing || at <= 0 {
+            return Ok(vec![]);
+        }
+        let awake = s.last_tick <= at && at.saturating_sub(s.last_tick) <= GAP;
+        let claims = s.db()?.due(
+            at,
+            s.started_ms,
+            awake,
+            4usize.saturating_sub(s.workers.len()),
+        )?;
+        s.last_tick = at;
+        Ok(claims
+            .into_iter()
+            .map(|(config, run)| {
+                let stop = Arc::new(AtomicBool::new(false));
+                s.workers.insert(run.clone(), stop.clone());
+                (config, run, stop)
+            })
+            .collect::<Vec<_>>())
+    })?;
+    for (config, run, stop) in work {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(
+            async move { worker::execute(handle, config, run, stop).await },
+        );
+    }
+    Ok(())
+}

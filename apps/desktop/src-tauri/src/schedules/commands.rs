@@ -1,0 +1,340 @@
+use super::*;
+use portable_workspace::{schedule_review, with_schedule_authority};
+
+fn check_fingerprint(review: &ScheduleReview, fingerprint: &str) -> Result<()> {
+    if !review.trusted
+        || review.authority_id.is_none()
+        || review.profile.is_none()
+        || review.workspace_fingerprint != fingerprint
+    {
+        return Err(STALE.into());
+    }
+    Ok(())
+}
+fn scope(r: &ScheduleReview) -> (String, String) {
+    (r.folder_identity.clone(), r.job_id.clone())
+}
+fn matches(a: &ScheduleReview, b: &ScheduleReview) -> bool {
+    let mut old = a.clone();
+    old.workspace_id.clone_from(&b.workspace_id);
+    old == *b
+}
+fn view<R: Runtime>(app: &AppHandle<R>, r: ScheduleReview) -> Result<ScheduleView> {
+    app.state::<Schedules>().access(|s| {
+        let key = scope(&r);
+        if s.reviews
+            .get(&key)
+            .is_some_and(|p| !matches(&p.config.review, &r))
+        {
+            s.reviews.remove(&key);
+        }
+        let mut phase = "inactive".to_owned();
+        let mut reason = None;
+        let mut next_at = None;
+        let mut activation_id = None;
+        let mut output_folder = None;
+        if let Some(ledger::Activation {
+            config: c,
+            phase: old,
+            reason: detail,
+            next,
+        }) = s.db()?.activation(&key.0, &key.1)?
+        {
+            phase = old;
+            reason = detail;
+            if phase == "active" && !matches(&c.review, &r) {
+                phase = "suspended".into();
+                reason = Some(STALE.into());
+                s.db()?.deactivate(&c.activation, &phase, STALE)?;
+            }
+            if phase == "active" {
+                next_at = Some(timing::iso(next)?);
+            }
+            activation_id = Some(c.activation);
+            output_folder = Some(c.output.path.to_string_lossy().into_owned());
+        }
+        let review_id = s.reviews.get(&key).map(|p| {
+            output_folder = Some(p.config.output.path.to_string_lossy().into_owned());
+            p.id.clone()
+        });
+        let runs = s.db()?.runs(&key.0, &key.1)?;
+        Ok(ScheduleView {
+            review: r,
+            phase,
+            reason,
+            next_at,
+            output_folder,
+            activation_id,
+            review_id,
+            runs,
+        })
+    })
+}
+#[tauri::command]
+pub(crate) async fn schedule_view<R: Runtime>(
+    app: AppHandle<R>,
+    workspace_id: String,
+    job_id: String,
+) -> Result<ScheduleView> {
+    let (r, _) = schedule_review(&app, &workspace_id, &job_id).await?;
+    view(&app, r)
+}
+/// Get the immutable definition and mapped profile that the original worker saw.
+#[tauri::command]
+pub(crate) async fn schedule_run_review<R: Runtime>(
+    app: AppHandle<R>,
+    workspace_id: String,
+    job_id: String,
+    run_id: String,
+) -> Result<ScheduleReview> {
+    let (current, _) = schedule_review(&app, &workspace_id, &job_id).await?;
+    app.state::<Schedules>().access(|s| {
+        let mut original = s.db()?.run(&run_id)?.0.review;
+        if scope(&current) != scope(&original) {
+            return Err(STALE.into());
+        }
+        original.workspace_id = workspace_id;
+        Ok(original)
+    })
+}
+#[tauri::command]
+pub(crate) async fn schedule_choose_output(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    workspace_id: String,
+    job_id: String,
+    fingerprint: String,
+) -> Result<Option<ScheduleView>> {
+    let (r, folder) = schedule_review(&app, &workspace_id, &job_id).await?;
+    check_fingerprint(&r, &fingerprint)?;
+    let Some(path) = crate::export_picker::choose_schedule_folder(window).await? else {
+        return Ok(None);
+    };
+    selected(&app, r, folder, path).await.map(Some)
+}
+pub(super) async fn selected<R: Runtime>(
+    app: &AppHandle<R>,
+    r: ScheduleReview,
+    folder: PathBuf,
+    path: PathBuf,
+) -> Result<ScheduleView> {
+    with_schedule_authority(app, &folder, &r, || Ok(()))?;
+    let dest = output::Destination::select(&path, &folder)?;
+    if !output::outside(&dest.path, &app.state::<Schedules>().dir)? {
+        return Err("Choose an output folder outside private application state.".into());
+    }
+    let c = worker::prepare(app, r.clone(), folder.clone(), dest).await?;
+    with_schedule_authority(app, &folder, &r, || {
+        app.state::<Schedules>().access(|s| {
+            if s.closing {
+                return Err("The desktop is closing.".into());
+            }
+            let key = scope(&r);
+            if s.db()?
+                .activation(&key.0, &key.1)?
+                .is_some_and(|a| a.phase == "active")
+            {
+                return Err("Disable the active schedule before changing its activation.".into());
+            }
+            if s.reviews.len() >= 16 && !s.reviews.contains_key(&key) {
+                return Err("Finish an existing schedule activation review first.".into());
+            }
+            s.reviews.insert(
+                key,
+                Preview {
+                    config: c,
+                    id: id(),
+                    at: Instant::now(),
+                },
+            );
+            Ok(())
+        })
+    })?;
+    view(app, r)
+}
+#[tauri::command]
+pub(crate) async fn schedule_enable<R: Runtime>(
+    app: AppHandle<R>,
+    workspace_id: String,
+    job_id: String,
+    fingerprint: String,
+    review_id: String,
+    consent: bool,
+) -> Result<ScheduleView> {
+    if !consent {
+        return Err("Confirm the reviewed local schedule activation.".into());
+    }
+    let (r, folder) = schedule_review(&app, &workspace_id, &job_id).await?;
+    check_fingerprint(&r, &fingerprint)?;
+    let key = scope(&r);
+    let schedules = app.state::<Schedules>();
+    let c = schedules.access(|s| {
+        s.reviews
+            .get(&key)
+            .filter(|p| p.id == review_id && p.config.review == r)
+            .map(|p| p.config.clone())
+            .ok_or_else(|| STALE.into())
+    })?;
+    worker::inspect(&app, &c).await?;
+    with_schedule_authority(&app, &folder, &r, || {
+        schedules.access(|s| {
+            c.output.open()?;
+            if s.closing
+                || s.reviews.get(&key).is_none_or(|p| p.id != review_id)
+                || s.db()?
+                    .activation(&key.0, &key.1)?
+                    .is_some_and(|a| a.phase == "active")
+            {
+                return Err(STALE.into());
+            }
+            s.db()?.enable(&c, now()?)?;
+            s.reviews.remove(&key);
+            Ok(())
+        })
+    })?;
+    view(&app, r)
+}
+#[tauri::command]
+pub(crate) async fn schedule_disable<R: Runtime>(
+    app: AppHandle<R>,
+    workspace_id: String,
+    job_id: String,
+    activation_id: String,
+) -> Result<ScheduleView> {
+    let (r, _) = schedule_review(&app, &workspace_id, &job_id).await?;
+    app.state::<Schedules>().access(|s| {
+        let key = scope(&r);
+        let c = s.db()?.activation(&key.0, &key.1)?.ok_or(STALE)?.config;
+        if c.activation != activation_id {
+            return Err(STALE.into());
+        }
+        s.db()?.deactivate(
+            &activation_id,
+            "disabled",
+            "Future occurrences have been disabled on this device.",
+        )?;
+        s.reviews.remove(&key);
+        Ok(())
+    })?;
+    view(&app, r)
+}
+#[tauri::command]
+pub(crate) async fn schedule_cancel<R: Runtime>(
+    app: AppHandle<R>,
+    workspace_id: String,
+    job_id: String,
+    run_id: String,
+) -> Result<ScheduleView> {
+    let (r, _) = schedule_review(&app, &workspace_id, &job_id).await?;
+    app.state::<Schedules>().access(|s| {
+        if scope(&s.db()?.run(&run_id)?.0.review) != scope(&r) {
+            return Err(STALE.into());
+        }
+        let stop = s
+            .workers
+            .get(&run_id)
+            .ok_or("The worker has already ended.")?;
+        s.db()?.edit(&run_id, |r| {
+            r.phase = "cancelling".into();
+            Ok(())
+        })?;
+        stop.store(true, Ordering::Release);
+        Ok(())
+    })?;
+    view(&app, r)
+}
+#[tauri::command]
+pub(crate) async fn schedule_verify<R: Runtime>(
+    app: AppHandle<R>,
+    workspace_id: String,
+    job_id: String,
+    run_id: String,
+) -> Result<ScheduleView> {
+    let (r, _) = schedule_review(&app, &workspace_id, &job_id).await?;
+    let schedules = app.state::<Schedules>();
+    let (c, e, snapshot) = schedules.access(|s| {
+        let (c, run, e) = s.db()?.run(&run_id)?;
+        if scope(&c.review) != scope(&r)
+            || run.phase != "uncertain"
+            || s.workers.contains_key(&run_id)
+        {
+            return Err("Wait for the original worker to end before checking its output.".into());
+        }
+        Ok((c, e, s.db()?.snapshot_digest(&run_id)?))
+    })?;
+    // Checking a completed or absent local file needs no connection credentials.
+    let scratch = scratch::Area::new(&schedules.dir)?;
+    let checked = worker::check_archive(
+        &c,
+        &run_id,
+        e.as_ref(),
+        Arc::new(AtomicBool::new(false)),
+        scratch.path(),
+    )
+    .await
+    .map_err(worker::Finish::message)?;
+    let reason = if checked.is_some() {
+        "The original worker has ended. Its archive bytes and table of contents were verified."
+    } else {
+        "The original worker has ended. No final archive was present at the original output."
+    };
+    let folder = c.output.open()?;
+    let mut reason = reason.to_owned();
+    if let Some(digest) = snapshot {
+        reason.push_str(if folder.snapshot_present(&run_id, &digest)? {
+            " The original schema snapshot fingerprint was verified."
+        } else {
+            " The recorded schema snapshot was absent."
+        });
+    }
+    folder.discard_partial(&run_id)?;
+    schedules.access(|s| s.db()?.observe(&run_id, reason))?;
+    view(&app, r)
+}
+#[tauri::command]
+pub(crate) async fn schedule_closing<R: Runtime>(app: AppHandle<R>) -> Result<Vec<String>> {
+    app.state::<Schedules>()
+        .access(|s| Ok(s.workers.keys().cloned().collect()))
+}
+#[tauri::command]
+pub(crate) async fn schedule_shutdown<R: Runtime>(app: AppHandle<R>, mode: String) -> Result<()> {
+    let schedules = app.state::<Schedules>();
+    match mode.as_str() {
+        "keep_open" => schedules.access(|s| {
+            s.closing = false;
+            Ok(())
+        }),
+        "leave_uncertain" => schedules.access(|s| {
+            let runs = s.workers.keys().cloned().collect::<Vec<_>>();
+            s.db()?.interrupt(&runs)?;
+            s.closing = true;
+            s.exiting = true;
+            for stop in s.workers.values() {
+                stop.store(true, Ordering::Release)
+            }
+            Ok(())
+        }),
+        "cancel_wait" => {
+            schedules.access(|s| {
+                s.closing = true;
+                for (run, stop) in &s.workers {
+                    if matches!(s.db()?.run(run)?.1.phase.as_str(), "running" | "cancelling") {
+                        s.db()?.edit(run, |r| {
+                            r.phase = "cancelling".into();
+                            Ok(())
+                        })?;
+                    }
+                    stop.store(true, Ordering::Release);
+                }
+                Ok(())
+            })?;
+            loop {
+                if schedules.access(|s| Ok(s.workers.is_empty()))? {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        _ => Err("Unknown desktop shutdown choice.".into()),
+    }
+}
