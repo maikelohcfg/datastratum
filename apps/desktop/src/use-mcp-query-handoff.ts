@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { McpQueryOpen } from "../../../packages/contracts/src/index";
@@ -6,8 +7,10 @@ import { fingerprint, queryApi } from "./mcp-query-native";
 import type { Target } from "./native";
 import { editorApi } from "./sql-native";
 
-type Ticket={id:string;open:McpQueryOpen;confirming:boolean;deadline:number;restore:()=>void};
-type Options={target:Target|null;active:string|null;place:string|null;install:(open:McpQueryOpen)=>boolean;
+type Ticket={id:string;open:McpQueryOpen;confirming:boolean;deadline:number;restore:()=>void;
+  acknowledge:typeof queryApi.opened; release?:()=>void};
+type DraftReceipt={requestId:string;open:McpQueryOpen};
+type Options={target:Target|null;active:string|null;place:string|null;install:(open:McpQueryOpen,name?:string)=>boolean;
   retire:(editorId:string)=>void;unconfirmed:(editorId:string)=>void;restore:()=>void};
 function matches(target:Target|null,open:McpQueryOpen) {
   return !!target && !target.environmentLaunched && target.sessionId===open.sessionId &&
@@ -20,7 +23,7 @@ export async function editorAdoption(sessionId:string,editorId:string) {
   return await acknowledged(editorApi.attached(key)) ? "pending" : "retired";
 }
 export function useMcpQueryHandoff(options:Options) {
-  const latest=useRef(options),current=useRef<Ticket|null>(null);
+  const latest=useRef(options),current=useRef<Ticket|null>(null),taking=useRef(false),alive=useRef(true);
   const [request,setRequest]=useState<Ticket|null>(null);
   latest.current=options;
   const finish=useCallback((ticket:Ticket,outcome:"opened"|"retired"|"unconfirmed")=>{
@@ -28,27 +31,36 @@ export function useMcpQueryHandoff(options:Options) {
     current.current=null;setRequest(null);
     const id=ticket.open.editor.editorId;
     if(outcome==="retired"){
+      ticket.release?.();
       const wasActive=latest.current.active===id;
       latest.current.retire(id);
       if(wasActive)ticket.restore();
     }else if(outcome==="unconfirmed")latest.current.unconfirmed(id);
   },[]);
-  useEffect(()=>{
-    let alive=true,taking=false;
-    const unsub=listen<string>("mcp-query-editor-request",async({payload:id})=>{
-      if(!alive || taking || current.current || typeof id!=="string" || document.querySelector("dialog[open]"))return;
-      taking=true;
-      const origin=latest.current,deadline=performance.now()+21000;
-      try{
-        const open=await queryApi.take(id),state=latest.current;
-        if(!alive || state.place!==origin.place || !matches(origin.target,open) || !matches(state.target,open) || document.querySelector("dialog[open]"))return;
-        const ticket={id,open,confirming:false,deadline,restore:state.restore};
-        if(state.install(open)){current.current=ticket;setRequest(ticket);}
-      }catch{ /* Native owns unclaimed editors and retires them when the request ends. */ }
-      finally{taking=false;}
-    },{target:"main"}).catch(()=>null);
-    return ()=>{alive=false;current.current=null;void unsub.then(remove=>remove?.()).catch(()=>{});};
+  const receive = useCallback(async (read:()=>Promise<DraftReceipt>, portableName?:string) => {
+    if(!alive.current || taking.current || current.current || document.querySelector("dialog[open]"))return false;
+    taking.current=true;
+    const origin=latest.current,deadline=performance.now()+21000;
+    let release:(()=>void)|undefined;
+    try{
+      const {requestId:id,open}=await read(),state=latest.current;
+      if(portableName!==undefined)release=()=>{void invoke("portable_release",{requestId:id}).catch(()=>{});};
+      if(!alive.current || state.place!==origin.place || !matches(origin.target,open) || !matches(state.target,open) || document.querySelector("dialog[open]"))return false;
+      const acknowledge:typeof queryApi.opened=portableName===undefined ? queryApi.opened :
+        (requestId,sqlFingerprint,editorId)=>invoke<void>("portable_opened",{requestId,sqlFingerprint,editorId});
+      const ticket={id,open,confirming:false,deadline,restore:state.restore,release,acknowledge};
+      if(!state.install(open,portableName))return false;
+      current.current=ticket;setRequest(ticket);release=undefined;
+      return true;
+    }finally{taking.current=false;release?.();}
   },[]);
+  useEffect(()=>{
+    alive.current=true;
+    const unsub=listen<string>("mcp-query-editor-request",({payload:id})=>{
+      if(typeof id==="string")void receive(async()=>({requestId:id,open:await queryApi.take(id)})).catch(()=>{});
+    },{target:"main"}).catch(()=>null);
+    return ()=>{alive.current=false;current.current?.release?.();current.current=null;void unsub.then(remove=>remove?.()).catch(()=>{});};
+  },[receive]);
   useEffect(()=>{
     if(!request || request.confirming)return;
     if(options.active!==request.open.editor.editorId || !matches(options.target,request.open)){finish(request,"retired");return;}
@@ -66,7 +78,7 @@ export function useMcpQueryHandoff(options:Options) {
       if(current.current!==ticket || ticket.confirming)return;
       if(digest!==open.sqlFingerprint || !eligible()){finish(ticket,"retired");return;}
       ticket.confirming=true;
-      await acknowledged(queryApi.opened(id,digest,editorId));
+      await acknowledged(ticket.acknowledge(id,digest,editorId));
       finish(ticket,"opened");
     }catch{
       if(!ticket.confirming){finish(ticket,"retired");return;}
@@ -85,5 +97,5 @@ export function useMcpQueryHandoff(options:Options) {
       finish(ticket,"unconfirmed");
     }
   },[finish]);
-  return {request,confirm};
+  return {request,confirm,receive};
 }

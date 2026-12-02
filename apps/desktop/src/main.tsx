@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./native";
 import type { HeldDesigner } from "./use-designer-documents";
+import {usePortableWorkspace} from "./use-portable-workspace";
 import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
 import { ConnectionSheet } from "./connection-sheet";
@@ -69,6 +70,7 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
   const { context, refresh, checkCurrent, accept } = workbench;
   const profiles = useProfileList();
   const jobs = useExportJobs();
+  const portable=usePortableWorkspace();
   const [sheet, setSheet] = useState<{ id: string | null; sqlite?: boolean; duckdb?: DuckdbSourceKind } | null>(null);
   const [sessionNotice, setSessionNotice] = useState("");
   const [disconnectReview, setDisconnectReview] = useState<{ resolve: (allow: boolean) => void } | null>(null);
@@ -145,7 +147,7 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
         checkCurrent={checkCurrent} />
     </Suspense> : mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
       <MongoWorkbench key={key} target={mongo} checkCurrent={checkCurrent} profiles={explorerProfiles} />
-    </Suspense> : <Workbench key={key} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
+    </Suspense> : <Workbench key={key} portable={portable} acceptTarget={target=>accept({state:"connected",target})} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
       profiles={explorerProfiles} administrationTab={administrationTab} designerTab={designerTab} openAnalytics={openAnalytics} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
       sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />}
     {jobs.detailsId && <ExportDetails store={jobs}/>}
