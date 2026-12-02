@@ -183,8 +183,8 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const [reviewClient,setReviewClient]=useState<{clientId:string}|null>(null);
   useEffect(()=>{
     let alive=true;
-    const registration=listen<string>("mcp-change-request",({payload})=>{
-      if(alive && typeof payload==="string" && payload)setQueuedChange(payload);
+    const registration=listen<{clientId:string}>("mcp-change-request",({payload})=>{
+      if(alive && typeof payload?.clientId==="string" && payload.clientId)setQueuedChange(payload.clientId);
     },{target:"main"}).catch(()=>null);
     return ()=>{alive=false;void registration.then(remove=>remove?.()).catch(()=>{});};
   },[]);

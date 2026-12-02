@@ -18,7 +18,7 @@ const headings:Record<string,[string,string]>={
   conflict:["Row changed before apply","The guarded update matched zero rows. The transaction rolled back."],
   archived:["Conflict reviewed","The database value was kept. A different change requires a fresh selection and approval."],
   unknown:["Commit outcome unknown","Verify on a fresh session before considering a new change. The original request cannot be replayed."],
-  declined:["Request declined","The desktop declined this proposal."],denied:["Request denied","The reviewed target or its writer authority is unavailable."],
+  declined:["Request declined","The desktop declined this proposal."],denied:["Request denied","The proposal no longer authorizes a change to this cell."],
   expired:["Proposal expired","The scope or decision deadline passed."],revoked:["Proposal scope revoked","The client’s remaining proposal permissions have ended."],
 };
 function CellValue({value}:{value:string}){
@@ -53,7 +53,7 @@ function ChangeDecision({grant:g,revoke,close}:{grant:McpChangeGrant;revoke:bool
   };},[]);
   return <dialog ref={modal} aria-labelledby={id} className="mcp-modal mch-modal" onCancel={e=>{e.preventDefault();close(false);}}>
     <h2 id={id}>{revoke ? "Revoke proposal scope?" : "Approve this staging change?"}</h2>
-    <p>{revoke ? "End the remaining permissions for this cell and paired client." : "This decision allows one guarded UPDATE in one transaction."}</p>
+    <p>{revoke ? g.phase==="running" ? "End this client’s access to the receipt. The desktop can still stop work before commit dispatch. A commit already sent to PostgreSQL can finish. Check the local job receipt for its outcome." : g.jobId ? "End this client’s access to the job status. The local receipt remains available." : "End the remaining permissions for this cell and paired client." : "This decision allows one guarded UPDATE in one transaction."}</p>
     <Source scope={g.scope}/><Identity scope={g.scope}/>
     {!revoke && <><Difference grant={g}/><ExactChange grant={g} expanded/></>}
     <div className="mcp-actions"><button ref={back} onClick={()=>close(false)}>Back to review</button>
@@ -86,8 +86,8 @@ export function ChangeHistory({items,busy,run}:{items:McpChangeReceipt[]}&Props)
 }
 function Grant({grant:g,client,receipts,reviewFresh,...props}:Props & {grant:McpChangeGrant;client:McpClient;receipts:McpChangeReceipt[];reviewFresh:(()=>void)|null}){
   const [dialog,show]=useState<"approve"|"revoke"|null>(null),deadline=Date.parse(g.decisionExpiresAt ?? g.expiresAt);
-  const decision=g.phase==="review" && !!g.approvalId && !!g.digest && Date.now()<deadline;
-  const revocable=["granted","proposed","review"].includes(g.phase);
+  const decision=g.canRevoke && g.phase==="review" && !!g.approvalId && !!g.digest && Date.now()<deadline;
+  const pending=["granted","proposed","review"].includes(g.phase);
   const receipt=receipts.find(r=>r.jobId===g.jobId);
   const [title,description]=headings[g.phase];
   const observation=g.observation ?? receipt?.observation;
@@ -100,16 +100,16 @@ function Grant({grant:g,client,receipts,reviewFresh,...props}:Props & {grant:Mcp
         {g.phase==="unknown" && <p>The original commit remains unconfirmed.</p>}</div>}
     </section><section className="mcp-card"><header><h2>{g.phase==="review" ? "Desktop decision" : "Request receipt"}</h2><p>{text(client.label)} · Staging</p></header>
       <div className="mcp-section"><p>One guarded UPDATE holds the row lock until commit or rollback.</p>
-        {revocable && <p>{g.phase==="review" ? "Decision expires" : "Scope expires"} · {new Date(deadline).toLocaleString()}</p>}
+        {pending && <p>{g.phase==="review" ? "Decision expires" : "Scope expires"} · {new Date(deadline).toLocaleString()}</p>}
         {g.jobId && <p>Job <code>{text(g.jobId)}</code></p>}{receipt?.sqlstate && <p>PostgreSQL · SQLSTATE <code>{text(receipt.sqlstate)}</code></p>}</div>
       <div className="mcp-actions">{g.phase==="review" && <><button className="mcp-primary" disabled={props.busy || !decision} onClick={()=>show("approve")}>Review approval…</button>
         <button disabled={props.busy || !decision} onClick={()=>decide(false)}>Decline</button></>}
-        {revocable && <button disabled={props.busy} onClick={()=>show("revoke")}>Revoke scope…</button>}
+        {g.canRevoke && <button disabled={props.busy} onClick={()=>show("revoke")}>Revoke scope…</button>}
         {receipt?.canVerify && g.jobId && <button disabled={props.busy} onClick={()=>void props.run(()=>mcpNative.verifyChange(g.jobId!))}>Verify on fresh session</button>}
         {g.phase==="conflict" && g.jobId && <button disabled={props.busy} onClick={()=>void props.run(()=>mcpNative.archiveChange(g.jobId!))}>Keep database value</button>}
-        {!revocable && !["running","unknown","conflict"].includes(g.phase) && (reviewFresh ? <button disabled={props.busy} onClick={reviewFresh}>Review selected cell</button> : <p>Select the current cell in Table Data to start a new proposal.</p>)}
+        {!pending && g.phase!=="running" && (reviewFresh || !["unknown","conflict"].includes(g.phase) || receipt?.canVerify===false) && (reviewFresh ? <button disabled={props.busy} onClick={reviewFresh}>Review selected cell</button> : <p>Select the current cell in Table Data to start a new proposal.</p>)}
       </div></section></div>
-    {((dialog==="approve" && decision) || (dialog==="revoke" && revocable)) && <ChangeDecision grant={g} revoke={dialog==="revoke"}
+    {((dialog==="approve" && decision) || (dialog==="revoke" && g.canRevoke)) && <ChangeDecision grant={g} revoke={dialog==="revoke"}
       close={yes=>{show(null);if(yes && !props.busy){if(dialog==="revoke")void props.run(()=>mcpNative.revokeChange(client.id,g.id));else decide(true);}}}/>}</>;
 }
 
@@ -118,12 +118,15 @@ export function McpChangeWorkspace({cell,usedCells,clients,initialClient,receipt
   const [choice,choose]=useState(initialClient ?? ""),[skip,setSkip]=useState("");
   const selected=candidates.find(c=>c.id===choice) ?? (!choice && candidates.length===1 ? candidates[0] : null);
   const grant=selected?.change,props={busy,run};
+  const pendingCell=cell && grant && ["unknown","conflict"].includes(grant.phase) && receipts.some(r=>r.jobId===grant.jobId && r.canVerify) &&
+    cell.target.connectionId===grant.scope.connectionId && cell.schema===grant.scope.schema && cell.table===grant.scope.table &&
+    cell.field===grant.scope.column && cell.keyValue===grant.scope.keyValue;
   return <div className="mcp-scroll"><div className="mcp-layout mcg-layout"><div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>External clients</button> / Staging row proposal</div>
     {notice && <p className="mcp-notice" role="status">{notice}</p>}
     {candidates.length>1 && <label>Paired client<select value={selected?.id ?? ""} disabled={busy} onChange={e=>{choose(e.target.value);setSkip("");}}>
       <option value="">Choose a client</option>{candidates.map(c=><option key={c.id} value={c.id}>{text(c.label)} · {text(c.id.slice(0,8))}</option>)}</select></label>}
-    {selected && grant && grant.id!==skip ? <Grant {...props} key={JSON.stringify([grant.id,grant.approvalId,grant.digest,grant.phase])} grant={grant} client={selected} receipts={receipts}
-      reviewFresh={cell && !usedCells.has(cell) && selected.connected ? ()=>setSkip(grant.id) : null}/> :
+    {selected && grant && grant.id!==skip ? <Grant {...props} key={JSON.stringify([grant.id,grant.approvalId,grant.digest,grant.phase,grant.canRevoke])} grant={grant} client={selected} receipts={receipts}
+      reviewFresh={cell && !pendingCell && !usedCells.has(cell) && selected.connected ? ()=>setSkip(grant.id) : null}/> :
       selected?.connected && cell ? <Scope {...props} key={selected.id} client={selected} cell={cell} consume={()=>usedCells.add(cell)}/> : <><Heading title="Proposal scope" description={candidates.length ? selected ? "Select an eligible staging cell in PostgreSQL Table Data." : "Choose the paired client that can propose one replacement." : "Pair a local MCP client to review this staging cell."}/>
         {!candidates.length && <button onClick={back}>Configure a client</button>}<ChangeHistory items={receipts} {...props}/></>}
   </div></div>;

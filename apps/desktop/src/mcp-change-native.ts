@@ -36,7 +36,7 @@ export const observations:Record<string,string>={
 };
 export function checkedChange(g:McpChangeGrant) {
   checkedScope(g.scope);
-  check(g.id && Number.isFinite(Date.parse(g.expiresAt)) && ["granted","proposed","review","running","committed","failed","conflict","archived","unknown","declined","denied","expired","revoked"].includes(g.phase));
+  check(g.id && typeof g.canRevoke==="boolean" && Number.isFinite(Date.parse(g.expiresAt)) && ["granted","proposed","review","running","committed","failed","conflict","archived","unknown","declined","denied","expired","revoked"].includes(g.phase));
   check(g.observation===null || Object.hasOwn(observations,g.observation));
   if(g.phase==="review")check(g.approvalId && g.proposalId && g.digest && g.decisionExpiresAt && Number.isFinite(Date.parse(g.decisionExpiresAt)) &&
     allowedText(g.replacement) && g.replacement!==g.scope.expected);
