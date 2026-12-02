@@ -2,12 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } 
 import type {
   EditorBinding, EditorParameterStatement, EditorPlanSnapshot, EditorRange, EditorStartError, EditorTransaction,
 } from "../../../packages/contracts/src/index";
+import type {DeferredEditor} from "./deferred-editor";
 import type { Target } from "./native";
 import type { Draft } from "./sql-editor";
 import { checkEditor, editorApi, editorOwner, nativeMessage, type EditorKey, type SourceRange } from "./sql-native";
 
 type Options = {
   target: Target;
+  deferred?:DeferredEditor;
   editorId: string;
   draft: Draft;
   active: boolean;
@@ -200,6 +202,7 @@ export function useSqlEstimate(options: Options) {
       if (!Number.isInteger(range.from) || !Number.isInteger(range.to) ||
           range.from < 0 || range.to <= range.from || range.to > input.source.length)
         throw "The estimated statement range could not be verified.";
+      if(options.deferred){session.key.editorId=(await options.deferred.ensure()).editorId;if(!eligible())return;}
       request = {
         id: crypto.randomUUID(), input: { ...input }, sameBindings, cancelSent: false, reading: null,
         capture: { scope: input.scope, range: { ...range }, text: input.source.slice(range.from, range.to) },

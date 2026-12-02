@@ -85,7 +85,7 @@ export function PhysicalGraph({ page, schema, selected, inspectKey, inspectTable
         e.preventDefault(); e.currentTarget.scrollBy(e.key === "ArrowLeft" ? -64 : e.key === "ArrowRight" ? 64 : 0, e.key === "ArrowUp" ? -64 : e.key === "ArrowDown" ? 64 : 0);
       }}>
       <svg role="group" aria-label="Directed graph of visible foreign keys" viewBox={`0 0 735 ${model.height}`} width={735 * fit * zoom} height={model.height * fit * zoom}>
-        <defs>{["#879bb9","#244eb6"].map((c,i) => <marker key={c} id={"er-arrow-"+i} viewBox="0 0 10 10" markerWidth="6" markerHeight="6" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill={c}/></marker>)}</defs>
+        <defs>{["var(--er-edge)","var(--action)"].map((c,i) => <marker key={c} id={"er-arrow-"+i} viewBox="0 0 10 10" markerWidth="6" markerHeight="6" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill={c}/></marker>)}</defs>
         {["Referencing","Focused table","Referenced"].map((s,i) => <text key={s} x={[14,275,538][i]} y={24} className="er-g-title">{s}</text>)}
         {model.lines.map(l => {
           const edge = l.edge, d = path(l, model.lines), chosen = selected && keyId(selected) === keyId(edge);

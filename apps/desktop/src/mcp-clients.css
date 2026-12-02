@@ -14,14 +14,14 @@
 .mcp-card dl {margin:0 0 12px;}
 .mcp-card dd {margin:2px 0 8px;unicode-bidi:isolate;}
 .mcp-layout code,.mcp-layout pre {font:12px var(--mono);unicode-bidi:isolate;}
-.mcp-peer {display:inline-block;background:#f0f6ff;border:1px solid #bfcee8;color:var(--emphasis);border-radius:4px;padding:2px 6px;font-size:11px;}
+.mcp-peer {display:inline-block;background:var(--dark-blue-surface, #f0f6ff);border:1px solid var(--dark-blue-edge, #bfcee8);color:var(--emphasis);border-radius:4px;padding:2px 6px;font-size:11px;}
 .mcp-steps,.mcp-actions,.mcp-checks {display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
 .mcp-steps {gap:14px;margin:0 0 12px;padding:0;list-style:none;font-size:12px;color:var(--muted);}
 .mcp-steps li + li::before {content:"›";margin-right:10px;color:var(--muted);}
 .mcp-steps [aria-current=step],.mcp-layout summary {color:var(--emphasis);font-weight:650;}
 .mcp-layout summary {cursor:pointer;}
 .mcp-layout button,.mcp-modal button {border:1px solid var(--line);background:var(--paper);color:var(--sub);border-radius:4px;font-size:12px;font-weight:600;padding:6px 10px;cursor:pointer;}
-.mcp-layout .mcp-primary,.mcp-modal .mcp-primary {background:var(--action);border-color:var(--action);color:white;}
+.mcp-layout .mcp-primary,.mcp-modal .mcp-primary {background:var(--dark-action-fill, var(--action));border-color:var(--action);color:white;}
 .mcp-layout button:disabled {opacity:.55;cursor:default;}
 .mcp-clients {display:grid;gap:6px;}
 .mcp-clients h3:not(:first-child) {margin:8px 0 0;}
@@ -37,7 +37,7 @@
 .mcp-check {display:flex;align-items:center;gap:5px;margin:5px 0;}
 .mcp-check input {accent-color:var(--action);flex:none;}
 .mcp-facts {display:grid;gap:10px;grid-template-columns:1fr 1fr;}
-.mcp-disclosure,.mcp-notice {background:#fffaef;border:1px solid #decbaa;border-radius:4px;padding:9px 11px;}
+.mcp-disclosure,.mcp-notice {background:var(--dark-amber-surface, #fffaef);border:1px solid var(--dark-amber-edge, #decbaa);border-radius:4px;padding:9px 11px;}
 .mcp-table {border-collapse:collapse;table-layout:fixed;width:100%;font-size:12px;text-align:start;}
 .mcp-table th,.mcp-table td {text-align:start;padding:7px 12px;border-bottom:1px solid var(--line);}
 .mcp-table th:first-child {width:34%;}

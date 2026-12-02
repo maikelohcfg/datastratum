@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import {initializeAppearance} from "./appearance";
 import {invoke,isTauri} from "@tauri-apps/api/core";
 import { createRoot } from "react-dom/client";
 import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./native";
@@ -170,6 +171,7 @@ function LaunchSurface(){
   if(sqlServer===null)return <div className="empty-workspace" role="status">Opening workbench…</div>;
   return sqlServer ? <Suspense fallback={<div className="empty-workspace" role="status">Opening SQL Server workbench…</div>}><SqlServerWorkbench/></Suspense> : <Desktop/>;
 }
+initializeAppearance();
 const container = document.getElementById("root");
 if (!container) throw new Error("Missing desktop root element");
 createRoot(container).render(<><LaunchSurface/><ScheduleClose/></>);

@@ -3,7 +3,7 @@ import type { EditorParameterStatement, EditorScope, EditorSnapshot } from "../.
 import type { CatalogRead } from "./catalog";
 import { Icon } from "./icons";
 import type { Target } from "./native";
-import { blankDraft, createEditor, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, scopeInput, type Draft } from "./sql-editor";
+import { blankDraft, createEditor, createSqlModel, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, scopeInput, type Draft } from "./sql-editor";
 import {readEditorFile} from "./sql-original-source";
 import { editorApi, nativeMessage, rangeLabel, transactionNames } from "./sql-native";
 import { SqlParameters } from "./sql-parameters";
@@ -30,6 +30,8 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const handoffLocked=!!handoffId || !!handoffUnknown;
   const host = useRef<HTMLDivElement>(null);
   const control = useRef<ReturnType<typeof createEditor> | null>(null);
+  const retained=useRef<ReturnType<typeof createSqlModel>|null>(null);
+  const viewState=useRef<ReturnType<ReturnType<typeof createEditor>["view"]["saveViewState"]>>(null);
   const latestCatalog = useRef(catalog);
   latestCatalog.current = catalog;
   const [draft, setDraft] = useState(() => ({ ...blankDraft, source: initialSql }));
@@ -43,8 +45,8 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const [formatting, setFormatting] = useState(false);
   const formatJob = useRef<AbortController | null>(null);
   const undo = useRef<ReturnType<typeof replaceWithFormat> | null>(null);
-  const run = useEditorRun(target, initial);
-  const id = run.snapshot.editorId;
+  const run = useEditorRun(target, initial,storage.deferred);
+  const id = initial.editorId;
   const selection = draft.from !== draft.to;
   const scope = selection ? "selection" : "statement";
   const exact = review && isSameDraft(draft, review.draft) ? review : null;
@@ -55,7 +57,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const sqlOutcomeUnknown = run.snapshot.batch?.statements.some(s => s.state === "outcome_unknown") ?? false;
   const runLocked = !available || !!closing || handoffLocked || runBusy || run.uncertain || sqlOutcomeUnknown || run.snapshot.transaction === "unknown";
   const estimateEnabled = !runLocked && run.snapshot.transaction !== "failed" && !oversized && !!draft.source.trim();
-  const estimate = useSqlEstimate({ target, editorId: id, draft, active: active.current, enabled: estimateEnabled, onTransaction: run.refresh });
+  const estimate = useSqlEstimate({ target, editorId: id, deferred:storage.deferred, draft, active: active.current, enabled: estimateEnabled, onTransaction: run.refresh });
   const estimateLost = estimate.snapshot?.transaction === "unknown";
   const snapshot = useMemo<EditorSnapshot>(() => estimateLost && run.snapshot.transaction !== "unknown"
     ? { ...run.snapshot, transaction: "unknown" } : run.snapshot, [estimateLost, run.snapshot]);
@@ -71,12 +73,15 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const marked = parameters.open ? parameters.statements : exact?.statements ?? noStatements;
   const count = useMemo(() => new Set(marked.flatMap(s => s.keys)).size, [marked]);
 
+  useEffect(()=>()=>{retained.current?.dispose();retained.current=null;viewState.current=null;},[id]);
   useLayoutEffect(() => {
-    if (!host.current) return;
+    if (!visible || !host.current) return;
+    const document=retained.current ??= createSqlModel(name,id,initialSql,"sql",preserveSource);
     const editor = createEditor(host.current, name, id, initialSql, () => latestCatalog.current, setFormatNote, () => {
       if (control.current) setDraft(readDraft(control.current.view));
-    },"sql",preserveSource);
+    },"sql",preserveSource,document);
     control.current = editor;
+    editor.view.restoreViewState(viewState.current);
     const model = editor.view.getModel()!;
     const history = model.onDidChangeContent(event => {
       storage.edit(readEditorFile(model));
@@ -87,11 +92,11 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
       if (event.isRedoing && version === formatted.version) setFormatNote(formatted.before.isEmpty() ? "Formatted document." : "Formatted selection.");
     });
     setDraft(readDraft(editor.view));
-    return () => { control.current = null; formatJob.current?.abort(); history.dispose(); editor.dispose(); };
-  }, [id, name, initialSql, storage,preserveSource]);
+    return () => { viewState.current=editor.view.saveViewState();control.current=null;formatJob.current?.abort();history.dispose();editor.dispose(); };
+  }, [id, name, initialSql, storage,preserveSource,visible]);
   useLayoutEffect(() => {
     control.current?.view.updateOptions({ readOnly: !!closing || handoffLocked });
-  }, [closing,handoffLocked]);
+  }, [closing,handoffLocked,visible]);
   useEffect(() => {
     if (!visible) { setMenu(null); return; }
     const frame = requestAnimationFrame(() => { control.current?.view.layout(); control.current?.view.focus(); });
@@ -126,7 +131,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   }, [draft, scope, visible, oversized]);
   useEffect(() => {
     if (control.current) markEditorScope(control.current, marked);
-  }, [marked]);
+  }, [marked,visible]);
   useEffect(() => {
     if (!menu) return;
     const dismiss = (event: PointerEvent) => { if (!actions.current?.contains(event.target as Node)) setMenu(null); };
@@ -189,7 +194,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
       if (!job.signal.aborted) setFormatNote(nativeMessage(error, "Couldn’t safely format this SQL."));
     } finally {
       if (formatJob.current === job) formatJob.current = null;
-      if (control.current) setFormatting(false);
+      setFormatting(false);
     }
   }
   const canUndo = !!undo.current && control.current?.view.getModel()?.getAlternativeVersionId() === undo.current.version;
@@ -305,15 +310,15 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
           {snapshot.transaction === "failed" && !locked && <button className="text-action" onClick={() => transaction("ROLLBACK")}>Roll back</button>}
         </div>}
         {snapshot.batch?.historyWarning && <div className="sql-warning" role="status"><Icon name="warning" />{snapshot.batch.historyWarning}</div>}
-        <SqlResults openPlugins={openPlugins} snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} parameterized={run.parameterizedRun}
-          planRequest={estimate.viewRequest} plan={{ snapshot: estimate.snapshot, originalSql: estimate.capture?.text ?? null, name, target, editorId: id,
+        <SqlResults documentId={id} openPlugins={openPlugins} snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} parameterized={run.parameterizedRun}
+          planRequest={estimate.viewRequest} plan={{ snapshot: estimate.snapshot, originalSql: estimate.capture?.text ?? null, name, target, editorId:storage.editorId,
             staleReason: earlierReason, notice: estimate.notice, issue: estimate.issue, uncertain: estimate.uncertain, working: estimate.working, cancelling: estimate.cancelling,
             transaction: snapshot.transaction, canEstimate, canCancel: estimate.canCancel, reviewingParameters: parameters.open && parameters.purpose === "estimate",
             onEstimate: () => requestEstimate(document.activeElement instanceof HTMLButtonElement ? document.activeElement : null),
             onCancel: () => void estimate.cancel(), onCheck: () => void estimate.refresh(), onEdit: () => control.current?.view.focus() }}
           active={visible} reveal={revealResults} layout={{ ...layout, visible: visible && layout.visible }} />
       </div>
-      {parameters.open && <SqlParameters controller={parameters} name={name} target={target} editorId={id} hasSelection={selection} onClose={closeParameters} />}
+      {parameters.open && <SqlParameters controller={parameters} name={name} target={target} documentId={id} editorId={storage.deferred && !storage.deferred.opened ? null : storage.editorId} hasSelection={selection} onClose={closeParameters} />}
     </div>
   </div>;
 }

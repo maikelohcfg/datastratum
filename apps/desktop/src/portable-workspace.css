@@ -18,7 +18,7 @@
 .port-files button:last-child{border-bottom:0}.port-card pre{font:12px/1.65 var(--mono,monospace);border:1px solid var(--line);padding:10px 12px;background:var(--side);border-radius:4px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto}
 .port-card dl{margin:10px 0}.port-card dd{margin:2px 0 8px}.port-button{padding:6px 10px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:4px;font-size:12px;font-weight:600}
 .port-card footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.port-primary{background:var(--action);color:white;border-color:var(--action)}.port-surface button:disabled{opacity:.5}
+.port-primary{background:var(--dark-action-fill, var(--action));color:white;border-color:var(--action)}.port-surface button:disabled{opacity:.5}
 .port-check{display:flex;gap:7px;align-items:baseline}
 .port-card select{display:block;margin:6px 0 12px;width:100%;border:1px solid var(--line);padding:6px;background:var(--paper);color:var(--ink)}
 .port-card summary{color:var(--emphasis);cursor:pointer}.port-note{background:var(--side);border-left:3px solid var(--action);padding:10px 12px}

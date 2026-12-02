@@ -2,8 +2,8 @@
 .pf-surface .snap-title { justify-content:flex-start; gap:10px; margin:9px 0 16px; }
 .pf-surface .snap-title h1 { font-size:27px; }
 .pf-phase { display:inline-block; border:1px solid var(--rule); border-radius:4px; background:var(--tint); color:var(--emphasis); padding:3px 6px; font-size:11px; font-weight:600; }
-.pf-phase.good,.pf-note.good { color:#315c45; background:#eef7f2; border-color:#6b947d; }
-.pf-phase.warn,.pf-note.warn { color:#68491e; background:#fff7e8; border-color:#bd9358; }
+.pf-phase.good,.pf-note.good { color:var(--dark-green-text, #315c45); background:var(--dark-green-surface, #eef7f2); border-color:var(--dark-green-edge, #6b947d); }
+.pf-phase.warn,.pf-note.warn { color:var(--dark-amber-text, #68491e); background:var(--dark-amber-surface, #fff7e8); border-color:var(--dark-amber-edge, #bd9358); }
 .pf-flow { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); background:var(--side); border:1px solid var(--line); border-radius:6px; margin-bottom:14px; }
 .pf-flow > div { padding:13px 15px; min-width:0; }
 .pf-flow > div + div { border-left:1px solid var(--line); }

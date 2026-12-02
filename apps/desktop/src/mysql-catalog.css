@@ -4,14 +4,14 @@
 .mysql-shell .mysql-receipt-foot code { margin-left:0; }
 .mysql-shell .mysql-receipt-foot .mc-button { margin-left:auto; }
 .mc-revision { margin-left:auto; font:11px var(--mono); }
-.mc-button,.mc-page { display:inline-flex; align-items:center; justify-content:center; gap:6px; flex:none; min-height:30px; padding:4px 10px; border:1px solid #abb9cf; border-radius:5px; background:var(--paper); font:500 12px var(--sans); }
+.mc-button,.mc-page { display:inline-flex; align-items:center; justify-content:center; gap:6px; flex:none; min-height:30px; padding:4px 10px; border:1px solid var(--dark-blue-edge, #abb9cf); border-radius:5px; background:var(--paper); font:500 12px var(--sans); }
 .mc-button .icon { width:14px; height:14px; }
 .mc-button:enabled:hover,.mc-page:enabled:hover { background:var(--soft); }
-.mc-button.primary { background:var(--action); border-color:var(--action); color:white; }
-.mc-button.primary:enabled:hover { background:#173b96; }
-.mc-button:disabled,.mc-page:disabled { color:#78869a; background:#f4f6f9; border-color:#dce3ed; }
+.mc-button.primary { background:var(--dark-action-fill, var(--action)); border-color:var(--action); color:white; }
+.mc-button.primary:enabled:hover { background:var(--dark-blue-fill, #173b96); }
+.mc-button:disabled,.mc-page:disabled { color:var(--dark-blue-text, #78869a); background:var(--dark-surface, #f4f6f9); border-color:var(--dark-blue-edge, #dce3ed); }
 #mysql-catalog { flex:1; min-height:0; display:flex; flex-direction:column; }
-.mysql-shell .mc-target { min-height:43px; padding:6px 19px; justify-content:space-between; gap:10px; background:#fbfcfe; }
+.mysql-shell .mc-target { min-height:43px; padding:6px 19px; justify-content:space-between; gap:10px; background:var(--dark-paper, #fbfcfe); }
 .mc-target > div,.mc-header,.mc-header > div,.mc-list-head,.mc-detail-title,.mc-columns > header,.mc-paging,.mc-paging > div { display:flex; align-items:center; }
 .mc-target > div { min-width:0; flex-wrap:wrap; gap:3px 8px; }
 .mc-target strong,.mc-target code,.mc-reported { overflow-wrap:anywhere; }
@@ -23,14 +23,14 @@
 .mc-header h1 { font-size:23px; letter-spacing:-.7px; line-height:1.2; }
 .mc-header p { margin-top:3px; font-size:12px; color:var(--muted); }
 .mc-body { flex:1; min-height:0; display:grid; grid-template-columns:minmax(215px,25%) minmax(0,1fr); }
-.mc-objects { min-height:0; min-width:0; display:flex; flex-direction:column; background:#f8fafd; border-right:1px solid var(--line); }
+.mc-objects { min-height:0; min-width:0; display:flex; flex-direction:column; background:var(--dark-surface, #f8fafd); border-right:1px solid var(--line); }
 .mc-list-head { flex:none; min-height:57px; padding:0 16px; gap:8px; }
 .mc-list-head h2,.mc-columns > header h3 { margin:0; font-size:15px; letter-spacing:-.2px; }
 .mc-tally { min-width:21px; text-align:center; padding:1px 5px; border:1px solid var(--line); border-radius:5px; color:var(--sub); font:600 11px/1.5 var(--mono); }
 .mc-object-content { flex:1; min-height:0; overflow:auto; padding:0 8px 10px; }
 .mc-object-row { display:flex; align-items:center; width:100%; gap:9px; padding:9px 8px; margin:1px 0 3px; text-align:left; border:1px solid transparent; border-radius:5px; }
 .mc-object-row:hover { background:var(--soft); }
-.mc-object-row[aria-current=true] { border-color:#b9cbed; background:var(--tint); box-shadow:inset 3px 0 var(--rule); }
+.mc-object-row[aria-current=true] { border-color:var(--dark-blue-edge, #b9cbed); background:var(--tint); box-shadow:inset 3px 0 var(--rule); }
 .mc-object-mark { flex:none; width:26px; height:29px; display:grid; place-items:center; color:var(--muted); }
 .mc-object-row[aria-current=true] .mc-object-mark { color:var(--action); }
 .mc-object-text { min-width:0; }
@@ -57,24 +57,24 @@
 .mc-columns table { width:100%; border-collapse:collapse; font-size:12px; }
 .mc-columns th { text-align:left; }
 .mc-columns thead th { background:var(--side); padding:8px 9px; border-block:1px solid var(--line); color:var(--sub); font-size:11px; font-weight:600; }
-.mc-columns tbody tr:nth-child(even) { background:#f9fbfe; }
-.mc-columns tbody :is(th,td) { padding:13px 9px; border-bottom:1px solid #e4eaf3; line-height:1.42; overflow-wrap:anywhere; }
+.mc-columns tbody tr:nth-child(even) { background:var(--dark-paper, #f9fbfe); }
+.mc-columns tbody :is(th,td) { padding:13px 9px; border-bottom:1px solid var(--dark-blue-edge, #e4eaf3); line-height:1.42; overflow-wrap:anywhere; }
 .mc-columns tbody tr:last-child > * { border-bottom:none; }
 .mc-columns table .mc-order { width:37px; padding-inline:12px 4px; color:var(--muted); font:11.5px var(--mono); }
 .mc-field { font-weight:570; }
-.mc-type { font-size:11.75px; color:#214f82; white-space:pre-wrap; }
+.mc-type { font-size:11.75px; color:var(--dark-blue-text, #214f82); white-space:pre-wrap; }
 /* Quoted identifiers can differ only in their interior whitespace. */
 .mc-object-text bdi,.mc-detail-title bdi,.mc-field bdi,.mc-type bdi,.mc-facts dd,.mc-target code,
 .mysql-shell .mysql-receipt-target code,.mysql-shell .mysql-receipt-facts bdi,.mc-message p { white-space:break-spaces; overflow-wrap:anywhere; }
-.mc-key { display:inline-flex; align-items:center; gap:5px; color:#724c15; font:550 11px var(--sans); }
+.mc-key { display:inline-flex; align-items:center; gap:5px; color:var(--dark-amber-text, #724c15); font:550 11px var(--sans); }
 .mc-key .icon { width:13px; height:13px; }
 .mc-compact-info { display:none; }
-.mc-message { padding:22px; border:1px dashed #c3d0e2; border-radius:7px; background:#f6f8fc; color:var(--sub); }
+.mc-message { padding:22px; border:1px dashed var(--dark-blue-edge, #c3d0e2); border-radius:7px; background:var(--dark-surface, #f6f8fc); color:var(--sub); }
 .mc-message h2 { margin:0; color:var(--ink); font-size:15px; }
 .mc-message p { margin-top:5px; font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
 .mc-message > .icon { color:var(--emphasis); margin-bottom:7px; }
-.mc-issue { background:#fdf9f0; border:1px solid #e5cfa7; }
-.mc-issue > .icon { color:#7e5015; }
+.mc-issue { background:var(--dark-amber-surface, #fdf9f0); border:1px solid var(--dark-amber-edge, #e5cfa7); }
+.mc-issue > .icon { color:var(--dark-amber-text, #7e5015); }
 .mc-issue small { display:block; margin-top:9px; font:11px var(--mono); }
 .mc-issue button { margin-top:13px; }
 .mc-objects .mc-message { padding:14px; }

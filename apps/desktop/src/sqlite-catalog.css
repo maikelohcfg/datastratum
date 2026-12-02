@@ -10,13 +10,13 @@
 .sc-glyph .icon { width:21px; height:21px; }
 .sc-header h1 { font-size:21px; letter-spacing:-.65px; line-height:1.15; }
 .sc-header p,.sc-placeholder p,.sc-note p { color:var(--muted); margin-top:4px; font-size:12px; }
-.sc-button { display:inline-flex; justify-content:center; align-items:center; gap:6px; align-self:center; border:1px solid #b4c2d8; border-radius:5px; padding:7px 11px; font-size:12px; font-weight:600; color:var(--sub); background:white; }
+.sc-button { display:inline-flex; justify-content:center; align-items:center; gap:6px; align-self:center; border:1px solid var(--dark-blue-edge, #b4c2d8); border-radius:5px; padding:7px 11px; font-size:12px; font-weight:600; color:var(--sub); background:var(--dark-paper, white); }
 .sc-button:hover:not(:disabled) { background:var(--soft); }
 .sc-button:disabled { opacity:.55; }
 .sc-header .sc-button { margin-left:auto; }
 .sc-body { min-height:0; display:grid; flex:1; grid-template-columns:clamp(175px,18vw,260px) minmax(0,1fr); }
 .sc-objects,.sc-detail { min-height:0; overflow:auto; }
-.sc-objects { border-right:1px solid var(--line); background:#fafbfd; padding:12px 10px; }
+.sc-objects { border-right:1px solid var(--line); background:var(--dark-paper, #fafbfd); padding:12px 10px; }
 .sc-objects>header,.sc-columns>header { display:flex; gap:8px; align-items:center; }
 .sc-objects>header { padding:4px 7px 10px; justify-content:space-between; }
 .sc-objects h2,.sc-columns h3 { margin:0; font-size:14px; }
@@ -53,7 +53,7 @@
 .sc-footnote { display:flex; align-items:flex-start; gap:7px; margin-top:12px; font-size:11.5px; color:var(--muted); }
 .sc-placeholder,.sc-note,.sc-issue { padding:15px 9px; overflow-wrap:anywhere; }
 .sc-placeholder { text-align:center; padding:clamp(25px,7vh,90px) 14px; }
-.sc-issue { background:#fff7e9; border:1px solid #efdbc1; border-radius:5px; color:#684916; }
+.sc-issue { background:var(--dark-amber-surface, #fff7e9); border:1px solid var(--dark-amber-edge, #efdbc1); border-radius:5px; color:var(--dark-amber-text, #684916); }
 .sc-issue h3,.sc-note h3,.sc-placeholder h2 { margin:4px 0; font-size:14px; }
 .sc-issue p,.sc-issue code { display:block; font-size:12px; }
 .sc-issue .sc-button { margin-top:11px; }

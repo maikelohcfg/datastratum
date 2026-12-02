@@ -14,17 +14,17 @@
   place-items: center;
   width: 29px;
   height: 30px;
-  border: 1px solid #c7d4eb;
+  border: 1px solid var(--dark-blue-edge, #c7d4eb);
   border-radius: 5px;
   color: var(--emphasis);
-  background: #f3f7ff;
+  background: var(--dark-blue-surface, #f3f7ff);
 }
 .draft-file-icon .icon { width: 16px; height: 16px; }
 .draft-save-info { flex: 1; min-width: 0; }
 .draft-save-info strong { display: block; overflow-wrap: anywhere; font-size: 14px; font-weight: 640; }
 .draft-save-info p { margin: 2px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.35; }
-.draft-save-strip:is([data-phase="conflict"], [data-phase="unknown"]) .draft-save-info p { color: #785014; }
-.draft-save-strip[data-phase="failed"] .draft-save-info p { color: #8a3843; }
+.draft-save-strip:is([data-phase="conflict"], [data-phase="unknown"]) .draft-save-info p { color: var(--dark-amber-text, #785014); }
+.draft-save-strip[data-phase="failed"] .draft-save-info p { color: var(--dark-rose-text, #8a3843); }
 .draft-save-detail { overflow-wrap: anywhere; }
 .draft-save-action { margin-left: auto; text-align: end; }
 
@@ -65,7 +65,7 @@
 .draft-retention-facts > div + div { border-top: 1px solid var(--line); }
 .draft-retention-facts dt { color: var(--sub); font-size: 12px; font-weight: 620; }
 .draft-retention-facts dd { margin: 0; color: var(--muted); font-size: 12px; }
-.sql-dialog.draft-save-dialog > footer { flex: none; flex-wrap: wrap; gap: 8px; margin: 0; padding: 12px 20px; border-top: 1px solid var(--line); background: #f8fafe; }
+.sql-dialog.draft-save-dialog > footer { flex: none; flex-wrap: wrap; gap: 8px; margin: 0; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--dark-surface, #f8fafe); }
 .draft-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
 .draft-side { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 5px; }
 .draft-side h3 { margin: 8px 10px 0; font-size: 13px; color: var(--ink); }
@@ -77,7 +77,7 @@
   padding: 8px 9px;
   overflow: auto;
   border-top: 1px solid var(--line);
-  background: #f8faff;
+  background: var(--dark-paper, #f8faff);
   font: 12px/1.65 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -86,8 +86,8 @@
 .draft-side code { font: inherit; }
 .draft-side small { display: block; padding: 4px 9px; }
 .draft-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.draft-line-changed { background: #e3ecff; box-shadow: -2px 0 var(--emphasis); }
-.draft-side-device .draft-line-changed { background: #f6eedc; box-shadow: -2px 0 #9d7025; }
+.draft-line-changed { background: var(--dark-blue-surface, #e3ecff); box-shadow: -2px 0 var(--emphasis); }
+.draft-side-device .draft-line-changed { background: var(--dark-amber-surface, #f6eedc); box-shadow: -2px 0 var(--dark-amber-edge, #9d7025); }
 @media (max-width: 700px) {
   .draft-save-strip { flex-wrap: wrap; gap: 6px; padding: 5px 8px; }
   .draft-file-icon { width: 23px; height: 25px; }

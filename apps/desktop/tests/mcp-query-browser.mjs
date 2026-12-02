@@ -119,7 +119,7 @@ export async function verifyMcpQuery(browser,origin,watch){
     assert(await p.evaluate(()=>window.queryFixture.visibleAtAck));assert.equal((await queryCalls("mcp_query_opened")).filter(c=>c.requestId==="adopt").length,1);
     await request("adopt");await request("duplicate");assert.equal(await p.locator(".sql-doc-tab").count(),2);
     await p.getByRole("tab",{name:"query-1.sql",exact:true}).click();await editor(p,1).waitFor();
-    assert((await p.locator(".sql-document:visible .view-lines").innerText()).includes("operator"));
+    await p.locator(".sql-document:visible .view-lines").filter({hasText:"operator"}).waitFor();
     await p.getByRole("tab",{name:"External clients",exact:true}).click();await h("SQL draft opened").waitFor();
     for(const [status,title] of [["uncertainEditor","Handoff unconfirmed"],["uncertainEstimate","Plan delivery unconfirmed"],["changed","Review required"],["expired","Query grant expired"]]){
       await terminal(status);await h(title).waitFor();assert.equal(await b("Grant access").count(),0);

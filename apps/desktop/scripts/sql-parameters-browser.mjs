@@ -358,7 +358,7 @@ async function switchDuringFinalPreflight(page) {
   await enter(panel, ":value", "second tab only");
   await button(panel, "Run statement").click();
   const second = await submitted(page, 1);
-  assert.equal(second.editorId, "editor-2");
+  assert.equal(second.editorId, "editor-1");
   checkBindings(second, [[":value", "second tab only"]]);
   await page.getByRole("tab", { name: "Statement 1, Completed" }).waitFor();
   await documentTab(page, 1).click();

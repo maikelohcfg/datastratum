@@ -1,5 +1,6 @@
 import {useEffect,useMemo,useRef,useState,useSyncExternalStore} from "react";
 import type {KeyboardEvent as ReactKey} from "react";
+import {AppearanceButton} from "./appearance";
 import {Icon} from "./icons";
 import {TableDialog} from "./table-forms";
 
@@ -80,7 +81,7 @@ export function ShortcutPreferences(){
   };
   return <><button type="button" className="rail-button shortcut-settings" aria-label="Keyboard shortcuts" title="Keyboard shortcuts"
     onClick={()=>{setDraft({...bindings});setNotice("");}}><Icon name="sliders"/><span>Shortcuts</span></button>
-    {draft && <TableDialog compact title="Keyboard shortcuts" close={dismiss} footer={<>
+    <AppearanceButton/>{draft && <TableDialog compact title="Keyboard shortcuts" close={dismiss} footer={<>
       <button type="button" className="port-button" onClick={dismiss}>Cancel</button><button type="button" className="port-button td-primary" disabled={!!record} onClick={save}>Save shortcuts</button></>}>
       <p>Customize workbench commands on this device.</p>
       <div className="shortcut-rows">{ids.map(id=><div key={id}><span>{commands[id]}</span>

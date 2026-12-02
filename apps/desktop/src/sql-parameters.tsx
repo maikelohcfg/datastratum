@@ -194,13 +194,15 @@ export function SqlParameters({
   name,
   target,
   editorId,
+  documentId,
   hasSelection,
   onClose,
 }: {
   controller: SqlParameterController;
   name: string;
   target: Target;
-  editorId: string;
+  editorId: string|null;
+  documentId:string;
   hasSelection: boolean;
   onClose: () => void;
 }) {
@@ -284,7 +286,7 @@ export function SqlParameters({
   return (
     <aside
       className="sql-parameter-panel"
-      id={`sql-parameters-${editorId}`}
+      id={`sql-parameters-${documentId}`}
       ref={panel}
       aria-labelledby={heading}
       onKeyDown={keyDown}
@@ -393,8 +395,8 @@ export function SqlParameters({
       <footer className="sql-param-footer">
         <div className="sql-param-session">
           <Icon name="session" />
-          <span className="sql-param-session-id" title={editorId}>
-            Editor {editorId}
+          <span className="sql-param-session-id" title={editorId ?? undefined}>
+            {editorId ? "Editor "+editorId : "Unsent editor"}
           </span>
           <span aria-hidden="true">·</span>
           <span title={targetLabel + " / " + target.database}>

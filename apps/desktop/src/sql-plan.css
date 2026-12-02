@@ -94,7 +94,7 @@
 }
 .sql-plan-quiet:enabled:hover,
 .sql-plan-mobile-details:enabled:hover {
-  background: #eaf1ff;
+  background: var(--dark-blue-surface, #eaf1ff);
 }
 .sql-plan-quiet:disabled {
   color: var(--muted);
@@ -141,8 +141,8 @@
   top: 0;
   min-height: 26px;
   border-block: 1px solid var(--line);
-  background: #f2f5fa;
-  color: #52627b;
+  background: var(--dark-blue-surface, #f2f5fa);
+  color: var(--dark-blue-text, #52627b);
   font-size: 10.5px;
   font-weight: 600;
 }
@@ -161,18 +161,18 @@
 }
 .sql-plan-row {
   min-height: 41px;
-  border-bottom: 1px solid #e5ebf4;
+  border-bottom: 1px solid var(--dark-blue-edge, #e5ebf4);
   color: var(--ink);
   cursor: default;
   scroll-margin-top: 26px;
 }
 .sql-plan-row:hover {
-  background: #f6f8fd;
+  background: var(--dark-blue-surface, #f6f8fd);
 }
 .sql-plan-row[aria-selected="true"] {
-  background: #eaf1ff;
+  background: var(--dark-blue-surface, #eaf1ff);
   box-shadow: inset 3px 0 var(--rule);
-  color: #1b3d8f;
+  color: var(--dark-blue-text, #1b3d8f);
 }
 .sql-plan-row:focus-visible,
 .sql-plan-details h3:focus-visible {
@@ -199,13 +199,13 @@
   width: 18px;
   height: 27px;
   border-radius: 3px;
-  color: #486080;
+  color: var(--dark-blue-text, #486080);
 }
 .sql-plan-twist[data-plan-toggle] {
   cursor: pointer;
 }
 .sql-plan-twist[data-plan-toggle]:hover {
-  background: #cfddf6;
+  background: var(--dark-blue-surface, #cfddf6);
 }
 .sql-plan-twist .icon {
   width: 10px;
@@ -217,18 +217,18 @@
 .sql-plan-op-icon {
   width: 21px;
   height: 21px;
-  border: 1px solid #d4deec;
+  border: 1px solid var(--dark-blue-edge, #d4deec);
   border-radius: 4px;
-  background: #f4f7fc;
-  color: #4d6589;
+  background: var(--dark-blue-surface, #f4f7fc);
+  color: var(--dark-blue-text, #4d6589);
 }
 .sql-plan-op-icon .icon {
   width: 13px;
   height: 13px;
 }
 .sql-plan-row[aria-selected="true"] .sql-plan-op-icon {
-  border-color: #b6c8ed;
-  background: #e1ebff;
+  border-color: var(--dark-blue-edge, #b6c8ed);
+  background: var(--dark-blue-surface, #e1ebff);
   color: var(--emphasis);
 }
 .sql-plan-op-name {
@@ -259,7 +259,7 @@
   padding: 13px 15px;
   overflow: auto;
   border-left: 1px solid var(--line);
-  background: #f7f9fd;
+  background: var(--dark-surface, #f7f9fd);
   scrollbar-width: thin;
 }
 .sql-plan-details-top {
@@ -289,7 +289,7 @@
   align-items: baseline;
   gap: 8px;
   padding: 5px 0;
-  border-top: 1px solid #e0e7f1;
+  border-top: 1px solid var(--dark-blue-edge, #e0e7f1);
 }
 .sql-plan-details dt {
   color: var(--sub);
@@ -322,13 +322,13 @@
 }
 .sql-plan-notice,
 .sql-plan-earlier-source {
-  color: #694d1d;
+  color: var(--dark-amber-text, #694d1d);
 }
 .sql-plan-notice {
   flex: none;
   padding: 6px 15px;
-  border-bottom: 1px solid #ddc99f;
-  background: #fbf5e9;
+  border-bottom: 1px solid var(--dark-amber-edge, #ddc99f);
+  background: var(--dark-amber-surface, #fbf5e9);
   font-size: 11.5px;
 }
 .sql-plan-notice button {
@@ -354,9 +354,9 @@
   width: 35px;
   height: 35px;
   margin-bottom: 3px;
-  border: 1px solid #c4d3ef;
+  border: 1px solid var(--dark-blue-edge, #c4d3ef);
   border-radius: 7px;
-  background: #eaf1ff;
+  background: var(--dark-blue-surface, #eaf1ff);
   color: var(--emphasis);
 }
 .sql-plan-empty-icon .icon {

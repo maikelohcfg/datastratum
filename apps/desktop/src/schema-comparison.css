@@ -27,9 +27,9 @@
 .cmp-list code { font-size:11px; }
 .cmp-list small { display:block; margin-top:1px; color:var(--muted); font-size:10px; }
 .cmp-dot { display:inline-block; align-self:start; margin-top:5px; width:6px; height:6px; background:var(--rule); border-radius:50%; flex-shrink:0; }
-.cmp-dot.reference_only { border:1.4px solid #586e8f; background:transparent; }
-.cmp-dot.target_only { background:#3c7270; }
-.cmp-dot.uncertain { background:#9c731e; }
+.cmp-dot.reference_only { border:1.4px solid var(--dark-blue-edge, #586e8f); background:transparent; }
+.cmp-dot.target_only { background:var(--dark-green-fill, #3c7270); }
+.cmp-dot.uncertain { background:var(--dark-amber-fill, #9c731e); }
 .cmp-detail { padding:18px 18px 22px; min-width:0; }
 .cmp-detail h3 { margin:4px 0 18px; font-size:17px; line-height:1.35; }
 .cmp-detail h4 { margin:15px 0 7px; font-size:12px; }
@@ -57,7 +57,7 @@
 .cmp-inputs label { display:block; font-size:12px; font-weight:650; margin-bottom:6px; }
 .cmp-inputs select { width:100%; min-width:0; }
 .cmp-inputs .cmp-input-info { font-size:11px; margin:4px 0 0; color:var(--muted); }
-.cmp-dialog .cmp-pair-warning { color:#795117; margin:6px 0 0; }
+.cmp-dialog .cmp-pair-warning { color:var(--dark-amber-text, #795117); margin:6px 0 0; }
 @container (max-width:680px) {
   .snap-title { flex-wrap:wrap; }
   .snap-actions { flex-wrap:wrap; }

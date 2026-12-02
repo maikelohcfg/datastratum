@@ -1,0 +1,20 @@
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+  --paper: #192538; --side: #142033; --soft: #233248; --line: #40516b;
+  --ink: #e4ecfa; --sub: #c7d4e7; --muted: #a5b4c9;
+  --active: #2a4063; --emphasis: #bed2ff; --action: #aac5ff;
+  --tint: #233857; --tint-line: #5273a3; --guide: #354761;
+  --rail: #101b2d; --rail-ink: #cad9f3; --rail-select: #2e4874; --rail-hover: #243957;
+  --accent: #bed4ff; --rule: #a4c2ff; --rail-focus: #e1ecff; --connected: #8dabef;
+  --dark-action-fill: #365fa9;
+  --dark-paper: var(--paper); --dark-surface: var(--soft); --dark-edge: #52637d;
+  --dark-blue-surface: #233551; --dark-blue-text: #b7d0ff; --dark-blue-edge: #4b6488; --dark-blue-fill: #365fa9;
+  --dark-green-surface: #203b39; --dark-green-text: #a3decc; --dark-green-edge: #4c766a; --dark-green-fill: #38665a;
+  --dark-amber-surface: #3c3226; --dark-amber-text: #f2cf98; --dark-amber-edge: #8f7550; --dark-amber-fill: #805d2c;
+  --dark-rose-surface: #412d39; --dark-rose-text: #fab8c4; --dark-rose-edge: #8a5b68; --dark-rose-fill: #854558;
+  --dark-violet-surface: #332e4c; --dark-violet-text: #d4c1ff; --dark-violet-edge: #73628d;
+}
+.appearance-options {border:0;margin:0;padding:0;}
+.appearance-options legend {font-weight:650;color:var(--ink);margin-bottom:8px;}
+.appearance-options label {display:flex;align-items:center;gap:8px;min-height:34px;color:var(--ink);}
+.appearance-options input {accent-color:var(--action);}

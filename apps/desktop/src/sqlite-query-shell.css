@@ -7,7 +7,7 @@
 .sqlite-query-notice { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:7px 14px; font-size:12px; background:var(--soft); }
 .sqlite-receipt-actions { justify-content:flex-start; flex-wrap:wrap; }
 .sqlite-receipt-actions .primary { margin-left:auto; }
-.sc-header .sc-button.sc-new-query { margin-left:0; color:white; background:var(--action); border-color:var(--action); }
+.sc-header .sc-button.sc-new-query { margin-left:0; color:white; background:var(--dark-action-fill, var(--action)); border-color:var(--action); }
 .sc-new-query .icon { color:white; }
 .sqlite-storage-class { display:block; font:10px/1.4 var(--sans); color:var(--muted); }
 @media(max-width:690px) {

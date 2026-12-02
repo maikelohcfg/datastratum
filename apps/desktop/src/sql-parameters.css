@@ -22,8 +22,8 @@
 .sql-parameters-count {
   padding: 1px 4px;
   border-radius: 3px;
-  background: #dce6fb;
-  color: #294995;
+  background: var(--dark-blue-surface, #dce6fb);
+  color: var(--dark-blue-text, #294995);
   font: 600 10px var(--mono);
 }
 .sql-parameter-panel {
@@ -32,7 +32,7 @@
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  border-left: 1px solid #bdcce3;
+  border-left: 1px solid var(--dark-blue-edge, #bdcce3);
   box-shadow: -2px 0 6px #162b4c07;
   background: var(--paper);
 }
@@ -51,7 +51,7 @@
   width: 34px;
   height: 34px;
   place-items: center;
-  border: 1px solid #c1d0ee;
+  border: 1px solid var(--dark-blue-edge, #c1d0ee);
   border-radius: 7px;
   background: var(--tint);
   color: var(--emphasis);
@@ -84,9 +84,9 @@
 }
 .sql-param-scope {
   padding: 9px 12px;
-  border: 1px solid #d1ddee;
+  border: 1px solid var(--dark-blue-edge, #d1ddee);
   border-radius: 6px;
-  background: #f1f5fc;
+  background: var(--dark-blue-surface, #f1f5fc);
 }
 .sql-param-scope-top,
 .sql-param-section-title,
@@ -102,7 +102,7 @@
   font-size: 11px;
 }
 .sql-param-scope-top small {
-  color: #4b607f;
+  color: var(--dark-blue-text, #4b607f);
   font: 10.5px var(--mono);
 }
 .sql-param-scope-select {
@@ -133,10 +133,10 @@
 .sql-param-notice {
   margin-top: 11px;
   padding: 8px 10px;
-  border: 1px solid #decaa1;
+  border: 1px solid var(--dark-amber-edge, #decaa1);
   border-radius: 5px;
-  background: #fcf7ed;
-  color: #654a1b;
+  background: var(--dark-amber-surface, #fcf7ed);
+  color: var(--dark-amber-text, #654a1b);
   font-size: 11.5px;
   overflow-wrap: anywhere;
 }
@@ -171,7 +171,7 @@
   margin-top: 8px;
 }
 .sql-param-field[data-error="true"] {
-  border-color: #af5c63;
+  border-color: var(--dark-rose-edge, #af5c63);
 }
 .sql-param-field-title label {
   color: var(--emphasis);
@@ -194,7 +194,7 @@
   box-sizing: border-box;
   min-width: 0;
   width: 100%;
-  border: 1px solid #abbad1;
+  border: 1px solid var(--dark-blue-edge, #abbad1);
   border-radius: 4px;
   background: var(--paper);
   color: var(--ink);
@@ -216,14 +216,14 @@
 .sql-param-controls textarea:disabled {
   background: var(--side);
   opacity: 1;
-  color: #50617b;
+  color: var(--dark-blue-text, #50617b);
   -webkit-text-fill-color: #50617b;
 }
 .sql-param-controls textarea::placeholder {
-  color: #62728a;
+  color: var(--dark-blue-text, #62728a);
 }
 .sql-param-controls textarea[aria-invalid="true"] {
-  border-color: #a94f58;
+  border-color: var(--dark-rose-edge, #a94f58);
 }
 .sql-parameter-panel :is(select, textarea):focus-visible {
   outline: 2px solid var(--rule);
@@ -235,12 +235,12 @@
   overflow-wrap: anywhere;
 }
 .sql-param-hint code {
-  color: #454e62;
+  color: var(--dark-blue-text, #454e62);
   font: 11px var(--mono);
 }
 .sql-param-field-error {
   margin-top: 4px;
-  color: #8c303a;
+  color: var(--dark-rose-text, #8c303a);
   font-size: 11.25px;
 }
 .sql-param-type-note {
@@ -259,7 +259,7 @@
 .sql-param-empty {
   margin-bottom: 12px;
   padding: 12px;
-  border: 1px dashed #bcc9db;
+  border: 1px dashed var(--dark-blue-edge, #bcc9db);
   border-radius: 5px;
   color: var(--muted);
   font-size: 12px;
@@ -279,7 +279,7 @@
   align-items: start;
   column-gap: 8px;
   padding: 7px 0;
-  border-bottom: 1px solid #e5eaf3;
+  border-bottom: 1px solid var(--dark-blue-edge, #e5eaf3);
 }
 .sql-param-usage li:last-child {
   border-bottom: 0;
@@ -313,8 +313,8 @@
 .sql-param-footer {
   flex: none;
   padding: 9px 17px 11px;
-  border-top: 1px solid #cad5e5;
-  background: #f8faff;
+  border-top: 1px solid var(--dark-blue-edge, #cad5e5);
+  background: var(--dark-paper, #f8faff);
 }
 .sql-param-session {
   display: flex;
@@ -352,20 +352,20 @@
 }
 .sql-button.sql-param-primary {
   border-color: var(--action);
-  background: var(--action);
+  background: var(--dark-action-fill, var(--action));
   color: white;
 }
 .sql-button.sql-param-primary:hover:enabled {
-  background: #1d439d;
+  background: var(--dark-blue-fill, #1d439d);
 }
 .sql-button.sql-param-primary:focus-visible {
-  outline-color: white;
+  outline-color: var(--dark-edge, white);
   outline-offset: -4px;
 }
 .sql-button.sql-param-primary:disabled {
   border-color: var(--line);
-  background: #e1e7f0;
-  color: #526075;
+  background: var(--dark-blue-surface, #e1e7f0);
+  color: var(--dark-blue-text, #526075);
 }
 .sql-param-primary .icon {
   width: 13px;

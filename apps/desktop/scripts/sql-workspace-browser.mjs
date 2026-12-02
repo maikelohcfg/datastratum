@@ -211,7 +211,7 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   await editor(1).waitFor();
   assert.equal(await button("Run all").isDisabled(), true);
   assert.equal(await editor(1).getAttribute("aria-multiline"), "true");
-  await page.getByRole("contentinfo").getByText("editor-1", { exact: true }).waitFor();
+  await page.getByRole("contentinfo").getByText("Unsent editor · No database session", { exact: true }).waitFor();
   const sql = "select 1;\nselect 2;\nselect 3;";
   await setText(1, sql);
   await page.getByRole("button", { name: /^Run statement/ }).waitFor();
@@ -384,7 +384,7 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   await runAll();
   await button("Open verification editor").click();
   await editor(3).waitFor();
-  await page.getByRole("contentinfo").getByText("editor-3", { exact: true }).waitFor();
+  await page.getByRole("contentinfo").getByText("editor-2", { exact: true }).waitFor();
   await tab("query-1.sql").click();
   assert.ok(await button("Run all").isDisabled());
   await button("Close query-1.sql").click();
@@ -424,7 +424,7 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   await page.getByRole("gridcell", { name: "9007199254740993" }).waitFor();
   await page.evaluate(() => { window.contextError = false; });
   await button("Check connection").click();
-  await page.getByRole("contentinfo").getByText("editor-2", { exact: true }).waitFor();
+  await page.getByRole("contentinfo").getByText("editor-3", { exact: true }).waitFor();
   await runAll();
   assert.equal((await starts()).at(-1).source, "select 292;");
   const beforeSize = (await starts()).length;
@@ -443,7 +443,13 @@ export async function verifySqlWorkspace(browser, origin, watch) {
     assert.ok(box && box.x >= 0 && box.x + box.width <= width, "Run statement off screen at " + width);
   }
   await page.setViewportSize({ width: 1440, height: 900 });
-  await newDoc.click(); await editor(4).waitFor();
+  async function openAttachedBlank(n){
+    await newDoc.click();await editor(n).waitFor();
+    await button("Transaction · Idle").click();await button("Begin transaction").click();
+    await button("Transaction · Active").click();await button("Roll back transaction").click();
+    await button("Transaction · Idle").waitFor();
+  }
+  await openAttachedBlank(4);
   await page.evaluate(() => { window.closeMode = "still_attached"; });
   await button("Close query-4.sql").click();
   await button("Check close status").click();
@@ -453,7 +459,7 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   await tab("query-4.sql").waitFor({ state: "detached" });
   await page.getByRole("status").filter({ hasText: "Fixture audit retirement unconfirmed." }).waitFor();
   await button("Dismiss session notice").click();
-  await newDoc.click(); await editor(5).waitFor();
+  await openAttachedBlank(5);
   await page.evaluate(() => { window.closeMode = "lost"; window.probeUnavailable = true; });
   await button("Close query-5.sql").click();
   const closeCalls = (await calls("editor_close")).length;

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { EditorBinding, EditorSnapshot, EditorStartError } from "../../../packages/contracts/src/index";
+import type {DeferredEditor} from "./deferred-editor";
 import type { Target } from "./native";
 import { checkEditor, editorApi, nativeMessage, type SourceRange } from "./sql-native";
 
-export function useEditorRun(target: Target, initial: EditorSnapshot) {
+export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:DeferredEditor) {
   const [snapshot, setSnapshot] = useState(initial);
   const current = useRef(initial);
   const issued = useRef(0);
@@ -16,6 +17,7 @@ export function useEditorRun(target: Target, initial: EditorSnapshot) {
   const sources = useRef(new Map<string, { source: string; parameterized: boolean }>());
   const editorId = initial.editorId;
   const sessionId = target.sessionId;
+  const nativeKey=useCallback(()=>({sessionId,editorId:deferred?.opened?.editorId ?? editorId}),[sessionId,editorId,deferred]);
   const owner = JSON.stringify([sessionId, editorId, target.connectionId, target.connectionRevision,
     target.engine, target.database, target.schema, target.host, target.port]);
   const ownerNow = useRef(owner);
@@ -32,7 +34,7 @@ export function useEditorRun(target: Target, initial: EditorSnapshot) {
     };
   }, [owner]);
   const accept = useCallback((reply: EditorSnapshot, number: number) => {
-    checkEditor(reply, target, editorId);
+    checkEditor(reply, target, nativeKey().editorId);
     if (!isLive() || number !== issued.current) return;
     current.current = reply;
     const wanted = pending.current;
@@ -43,13 +45,13 @@ export function useEditorRun(target: Target, initial: EditorSnapshot) {
     }
     if (!pending.current) setUncertain(false);
     setSnapshot(reply);
-  }, [target, editorId, isLive]);
+  }, [target, nativeKey, isLive]);
 
   const refresh = useCallback(async () => {
     if (!isLive()) return;
     const number = ++issued.current;
     try {
-      const reply = await editorApi.peek({ editorId, sessionId });
+      const reply = await editorApi.peek(nativeKey());
       accept(reply, number);
       if (isLive() && number === issued.current) {
         if (pending.current) setNotice("Start was not confirmed. Check status or open a verification editor.");
@@ -61,7 +63,7 @@ export function useEditorRun(target: Target, initial: EditorSnapshot) {
         setNotice(nativeMessage(error, "Editor status unavailable. Check status or open a verification editor."));
       }
     }
-  }, [editorId, sessionId, accept, isLive]);
+  }, [nativeKey, accept, isLive]);
 
   useEffect(() => {
     if ((!snapshot.batch?.active && !uncertain) || working) return;
@@ -86,7 +88,7 @@ export function useEditorRun(target: Target, initial: EditorSnapshot) {
     action.current = true; setWorking(true); setNotice("");
     let sent = false;
     try {
-      checkEditor(pinned, target, editorId);
+      checkEditor(pinned, target);
       // Resolve once more on the exact document snapshot immediately before dispatch.
       const statements = await editorApi.describeParameters(input);
       if (!isLive() || !stillCurrent() || !statements.length) return;
@@ -96,12 +98,13 @@ export function useEditorRun(target: Target, initial: EditorSnapshot) {
           [...required].some(key => !supplied.has(key))) {
         setNotice("Review the parameters for this SQL before running."); return;
       }
+      if(deferred){await deferred.ensure();if(!isLive() || !stillCurrent())return;}
       const id = crypto.randomUUID();
       const previous = pinned.batch?.id ?? null;
       pending.current = { id, source: input.source, parameterized: required.size > 0 };
       const number = ++issued.current;
       sent = true;
-      const reply = await editorApi.start({ editorId, sessionId }, id, previous, input, bindings);
+      const reply = await editorApi.start(nativeKey(), id, previous, input, bindings);
       accept(reply, number);
       if (isLive() && pending.current) {
         setUncertain(true); setNotice("Start was not confirmed. Check status or open a verification editor.");
@@ -130,7 +133,7 @@ export function useEditorRun(target: Target, initial: EditorSnapshot) {
     action.current = true; setWorking(true);
     const number = ++issued.current;
     try {
-      const reply = await editorApi.cancel({ editorId, sessionId }, batch.id);
+      const reply = await editorApi.cancel(nativeKey(), batch.id);
       accept(reply, number);
     } catch {
       if (isLive()) { setUncertain(true); setNotice("Cancellation was not confirmed. Checking status."); await refresh(); }

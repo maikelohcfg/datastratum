@@ -1,4 +1,5 @@
 import type { PrivateDraftDocument, PrivateDraftSummary } from "../../../packages/contracts/src/index";
+import type {DeferredEditor} from "./deferred-editor";
 import { acknowledged } from "./editor-handoff";
 import { draftErrorKind, draftErrorMessage, privateDraftApi as api } from "./private-draft-native";
 import type { Target } from "./native";
@@ -21,8 +22,9 @@ export class PrivateDraftSession {
   private disposed = false;
   source: string;
 
-  constructor(readonly target: Target, readonly editorId: string, readonly title: string,
-    initial: string, saved: PrivateDraftSummary | null) {
+  get editorId(){return this.deferred?.opened?.editorId ?? this.documentId;}
+  constructor(readonly target: Target, readonly documentId: string, readonly title: string,
+    initial: string, saved: PrivateDraftSummary | null,readonly deferred?:DeferredEditor) {
     this.source = initial;
     this.confirmed = saved ? initial : null;
     this.status = { phase: saved ? "saved" : "temporary", saved, message: "" };
@@ -79,6 +81,7 @@ export class PrivateDraftSession {
     const session = this.target.sessionId;
     let submitted = false;
     try {
+      if(this.deferred){await this.deferred.ensure();if(epoch!==this.epoch)return;}
       if (!op.base && !op.generation) {
         op.generation = await acknowledged(api.prepare(session, this.editorId));
         if (epoch !== this.epoch) return;

@@ -75,11 +75,11 @@ function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index,
   </>;
 }
 
-export function SqlResults({ openPlugins,snapshot, sessionId, source, layout, parameterized, plan, planRequest, active, reveal }: {
-  openPlugins:()=>void;snapshot: EditorSnapshot; sessionId: string; source?: string; layout: OutputLayout;
+export function SqlResults({ documentId,openPlugins,snapshot, sessionId, source, layout, parameterized, plan, planRequest, active, reveal }: {
+  documentId:string;openPlugins:()=>void;snapshot: EditorSnapshot; sessionId: string; source?: string; layout: OutputLayout;
   parameterized: boolean; plan: SqlPlanProps; planRequest: number; active: boolean; reveal: () => void;
 }) {
-  const id = snapshot.editorId, batch = snapshot.batch;
+  const id = documentId, batch = snapshot.batch;
   const [choice, setChoice] = useState<{ id: string; index: number } | null>(null);
   const [view, setView] = useState<"Results" | "Messages" | "Plan">("Results");
   const presented = useRef({ id: "", finished: false, follow: false });
@@ -123,7 +123,7 @@ export function SqlResults({ openPlugins,snapshot, sessionId, source, layout, pa
   }, [active, id, planRequest, reveal]);
   const index = choice?.id === batch?.id ? choice?.index ?? 0 : 0;
   const selected = batch?.statements[index];
-  const owner = { editorId: id, sessionId };
+  const owner = { editorId:snapshot.editorId, sessionId };
   return <section id={`sql-results-${id}`} className="results-panel sql-results" aria-label="SQL output" hidden={!layout.visible} style={{ height: layout.height }}>
     <Splitter side={false} value={layout.height} min={layout.min} max={layout.max} onResize={layout.resize} controls={`sql-results-${id}`} />
     <div className="output-tabs" role="tablist" aria-label="SQL output panels" onKeyDown={navigateTabs}>

@@ -14,7 +14,7 @@ function checkSourceSize(input: SourceRange) {
 }
 
 export const editorApi = {
-  open: (sessionId: string) => invoke<EditorSnapshot>("editor_open", { sessionId }),
+  open: (sessionId: string,requestId?:string) => invoke<EditorSnapshot>("editor_open", { sessionId,...(requestId ? {requestId} : {}) }),
   peek: (key: EditorKey) => invoke<EditorSnapshot>("editor_peek", key),
   start: (key: EditorKey, requestId: string, previousRunId: string | null, input: SourceRange, bindings?: EditorBinding[]) =>
     invoke<EditorSnapshot>("editor_start", { ...key, requestId, previousRunId, ...input, ...(bindings ? { bindings } : {}) }),

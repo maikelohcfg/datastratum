@@ -29,19 +29,19 @@
   place-items: center;
   width: 28px;
   height: 32px;
-  border: 1px solid #bdcbe2;
+  border: 1px solid var(--dark-blue-edge, #bdcbe2);
   border-radius: 4px;
   color: var(--emphasis);
-  background: #f8faff;
+  background: var(--dark-paper, #f8faff);
 }
 .private-file .icon {
   width: 15px;
   height: 15px;
 }
 .private-row[aria-selected="true"] .private-file {
-  color: #214496;
-  background: #f2f6ff;
-  border-color: #a7bbdf;
+  color: var(--dark-blue-text, #214496);
+  background: var(--dark-blue-surface, #f2f6ff);
+  border-color: var(--dark-blue-edge, #a7bbdf);
 }
 .private-row-text {
   display: flex;
@@ -58,7 +58,7 @@
   overflow-wrap: anywhere;
 }
 .private-row[aria-selected="true"] strong {
-  color: #203f86;
+  color: var(--dark-blue-text, #203f86);
 }
 .private-row-facts {
   display: flex;
@@ -107,18 +107,18 @@
   min-height: 64px;
 }
 .private-sql-keyword {
-  color: #5142a3;
+  color: var(--dark-violet-text, #5142a3);
   font-weight: 600;
 }
 .private-sql-parameter {
-  color: #244ba9;
+  color: var(--dark-blue-text, #244ba9);
   font-weight: 570;
 }
 .private-sql-comment {
-  color: #596881;
+  color: var(--dark-blue-text, #596881);
 }
 .private-sql-literal {
-  color: #91421d;
+  color: var(--dark-amber-text, #91421d);
 }
 .private-large-sql {
   padding-inline: 10px;
@@ -134,7 +134,7 @@
   border: 1px solid var(--line);
   color: var(--muted);
   border-radius: 5px;
-  background: #f8faff;
+  background: var(--dark-paper, #f8faff);
   font-size: 12px;
 }
 .private-empty-source::before {

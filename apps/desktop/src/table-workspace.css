@@ -7,13 +7,13 @@
   overflow: hidden;
   background: var(--paper);
   color: var(--ink);
-  --td-change: #4d45a1;
+  --td-change: var(--dark-blue-text, #4d45a1);
 }
 .td-workspace button,
 .td-dialog button {
   font: 600 12px/1.3 var(--sans);
   color: var(--sub);
-  border: 1px solid #b9c8df;
+  border: 1px solid var(--dark-blue-edge, #b9c8df);
   border-radius: 4px;
   background: var(--paper);
   padding: 5px 9px;
@@ -40,13 +40,13 @@
 }
 .td-workspace button.td-primary,
 .td-dialog button.td-primary {
-  background: var(--action);
+  background: var(--dark-action-fill, var(--action));
   border-color: var(--action);
   color: white;
 }
 .td-workspace button.td-primary:hover:enabled,
 .td-dialog button.td-primary:hover:enabled {
-  background: #183c91;
+  background: var(--dark-blue-fill, #183c91);
 }
 .td-target,
 .td-heading,
@@ -208,11 +208,11 @@
   text-overflow: ellipsis;
 }
 .td-grid-row [aria-selected="true"] {
-  background: #edf2ff;
+  background: var(--dark-blue-surface, #edf2ff);
   box-shadow: inset 0 0 0 2px var(--rule);
 }
 .td-grid-row[data-deleted="true"] .td-grid-cell {
-  background: #fff4f4;
+  background: var(--dark-rose-surface, #fff4f4);
 }
 .td-grid-row .td-marker,
 .td-grid-head .td-marker {
@@ -366,14 +366,14 @@
   display: block;
 }
 .td-warning {
-  background: #fff8e9;
-  color: #694619;
-  border-color: #cab47b;
+  background: var(--dark-amber-surface, #fff8e9);
+  color: var(--dark-amber-text, #694619);
+  border-color: var(--dark-amber-edge, #cab47b);
 }
 .td-info {
-  background: #edf3ff;
-  color: #274b83;
-  border-color: #b4c8e9;
+  background: var(--dark-blue-surface, #edf3ff);
+  color: var(--dark-blue-text, #274b83);
+  border-color: var(--dark-blue-edge, #b4c8e9);
 }
 .td-structure {
   overflow: auto;
@@ -384,7 +384,7 @@
   max-width: calc(100vw - 32px);
   max-height: calc(100dvh - 36px);
   padding: 0;
-  border: 1px solid #acbdd3;
+  border: 1px solid var(--dark-blue-edge, #acbdd3);
   border-radius: 8px;
   background: var(--paper);
   color: var(--ink);
@@ -554,8 +554,8 @@
 .td-dialog :is(select, input:not([type="checkbox"], [type="radio"]), textarea) {
   min-width: 0;
   width: 100%;
-  border: 1px solid #acbdd3;
-  background: white;
+  border: 1px solid var(--dark-blue-edge, #acbdd3);
+  background: var(--dark-paper, white);
   color: var(--ink);
   border-radius: 4px;
   font: 12px var(--mono);
@@ -590,7 +590,7 @@
   justify-content: center;
 }
 .td-form-error {
-  color: #8d3445;
+  color: var(--dark-rose-text, #8d3445);
 }
 .td-observation {
   border-top: 1px solid var(--line);

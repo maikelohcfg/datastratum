@@ -12,14 +12,14 @@
 .ma-list h3 { font-size:13px; margin:0 0 2px; }
 .ma-list p { color:var(--sub); line-height:1.5; font-size:12px; }
 .ma-marker { background:var(--soft); border-radius:4px; display:grid; place-items:center; width:21px; height:21px; font-size:12px; font-weight:600; color:var(--emphasis); }
-.ma-check { color:#266744; background:#e8f5ed; border-radius:50%; }
+.ma-check { color:var(--dark-green-text, #266744); background:var(--dark-green-surface, #e8f5ed); border-radius:50%; }
 .ma-card footer { padding:10px 14px; background:var(--side); color:var(--sub); font-size:12px; border-top:1px solid var(--line); }
-.ma-lock { padding:10px 13px; margin:14px 0!important; background:#fff9eb; color:#60451e; border-left:3px solid #a56f24; font-size:12px; line-height:1.5; }
+.ma-lock { padding:10px 13px; margin:14px 0!important; background:var(--dark-amber-surface, #fff9eb); color:var(--dark-amber-text, #60451e); border-left:3px solid var(--dark-amber-edge, #a56f24); font-size:12px; line-height:1.5; }
 .ma-notice { margin:10px 0 16px; padding:14px 16px; }
 .ma-notice h2 { font-size:17px; }
 .ma-notice p { line-height:1.5; margin-top:5px; }
 .ma-notice .snap-button, .ma-actions { margin-top:10px; }
-.ma-good { background:#f1faf5; border-color:#77a58c; }
+.ma-good { background:var(--dark-green-surface, #f1faf5); border-color:var(--dark-green-edge, #77a58c); }
 .ma-receipt { margin:13px 0; font-size:12px; }
 .ma-receipt summary { color:var(--emphasis); font-weight:600; cursor:pointer; }
 .ma-receipt dl { padding:13px; margin:8px 0; display:grid; grid-template-columns:max-content minmax(0,1fr); gap:8px 14px; background:var(--side); border:1px solid var(--line); border-radius:5px; }

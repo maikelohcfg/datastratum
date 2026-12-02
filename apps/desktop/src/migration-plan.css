@@ -30,7 +30,7 @@
 .mp-list button:hover { background:var(--soft); }
 .mp-list button[aria-pressed=true] { background:var(--active); color:var(--emphasis); box-shadow:inset 2px 0 var(--rule); }
 .mp-number { display:grid; place-items:center; flex:0 0 21px; min-height:21px; border:1px solid var(--line); border-radius:4px; background:var(--paper); font:600 11px var(--mono); }
-.mp-list button[aria-pressed=true] .mp-number { color:white; background:var(--action); border-color:var(--action); }
+.mp-list button[aria-pressed=true] .mp-number { color:white; background:var(--dark-action-fill, var(--action)); border-color:var(--action); }
 .mp-list strong, .mp-list code { display:block; }
 .mp-list strong { font-size:13px; font-weight:620; }
 .mp-list code, .mp-path { color:var(--sub); font:12px/1.5 var(--mono); }
@@ -40,12 +40,12 @@
 .mp-sqlbox h3 { font-size:11px; color:var(--sub); margin:0; padding:7px 10px; border-bottom:1px solid var(--line); }
 .mp-sqlbox pre, .mp-dialog pre { margin:0; padding:12px 13px; color:var(--ink); font:13px/1.65 var(--mono); overflow-wrap:anywhere; white-space:pre-wrap; user-select:text; }
 .mp-sqlbox pre code { font:inherit; }
-.mp-dialog ::highlight(mp-keyword) { color:#2f4ca5; }
-.mp-dialog ::highlight(mp-identifier) { color:#663e80; }
-.mp-dialog ::highlight(mp-literal) { color:#805417; }
-.mp-keyword { color:#2f4ca5; font-weight:600; }
-.mp-identifier { color:#663e80; }
-.mp-literal { color:#805417; }
+.mp-dialog ::highlight(mp-keyword) { color:var(--dark-blue-text, #2f4ca5); }
+.mp-dialog ::highlight(mp-identifier) { color:var(--dark-violet-text, #663e80); }
+.mp-dialog ::highlight(mp-literal) { color:var(--dark-amber-text, #805417); }
+.mp-keyword { color:var(--dark-blue-text, #2f4ca5); font-weight:600; }
+.mp-identifier { color:var(--dark-violet-text, #663e80); }
+.mp-literal { color:var(--dark-amber-text, #805417); }
 .mp-facts { display:grid; grid-template-columns:92px minmax(0,1fr); gap:0 10px; margin:4px 0; font-size:12px; line-height:1.55; }
 .mp-facts dt, .mp-facts dd { padding:6px 0; border-top:1px solid var(--line); }
 .mp-facts dt:first-of-type, .mp-facts dd:first-of-type { border-top:0; }

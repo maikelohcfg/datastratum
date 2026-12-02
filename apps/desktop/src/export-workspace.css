@@ -33,7 +33,7 @@
   gap: 8px;
   min-height: 49px;
   padding: 7px 9px;
-  border: 1px solid #b9c6d8;
+  border: 1px solid var(--dark-blue-edge, #b9c6d8);
   border-radius: 5px;
   color: var(--sub);
 }
@@ -73,13 +73,13 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  border: 1px solid #8b9cb4;
+  border: 1px solid var(--dark-blue-edge, #8b9cb4);
   margin-left: auto;
   flex: none;
 }
 .ex-tile:has(:checked) .ex-radio {
   border: 4px solid var(--rule);
-  background: white;
+  background: var(--dark-paper, white);
 }
 .ex-mapping {
   padding: 9px 11px;
@@ -121,7 +121,7 @@
 }
 .ex-scope label:has(:checked) {
   border-color: var(--tint-line);
-  background: #f3f6ff;
+  background: var(--dark-blue-surface, #f3f6ff);
 }
 .ex-scope input {
   accent-color: var(--action);
@@ -182,7 +182,7 @@
 }
 .ex-error {
   font-size: 12px;
-  color: #7c3426;
+  color: var(--dark-rose-text, #7c3426);
   margin: 7px 0 0;
   overflow-wrap: anywhere;
 }
@@ -192,7 +192,7 @@
   min-height: 34px;
   max-height: 45%;
   flex: 0 1 auto;
-  border-top: 1px solid #b7c6db;
+  border-top: 1px solid var(--dark-blue-edge, #b7c6db);
   background: var(--paper);
 }
 .ex-dock h2,
@@ -261,7 +261,7 @@
   height: 39px;
   background: var(--tint);
   color: var(--emphasis);
-  border: 1px solid #c1cef2;
+  border: 1px solid var(--dark-blue-edge, #c1cef2);
   border-radius: 6px;
 }
 .ex-file-icon .icon {
@@ -307,7 +307,7 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  border: 1px solid #b9c8df;
+  border: 1px solid var(--dark-blue-edge, #b9c8df);
   border-radius: 5px;
   padding: 5px 8px;
   background: var(--paper);
@@ -377,7 +377,7 @@
   position: relative;
   overflow: hidden;
   border-radius: 2px;
-  background: #dbe4f5;
+  background: var(--dark-blue-surface, #dbe4f5);
   margin-top: 6px;
 }
 .ex-track::after {
@@ -385,7 +385,7 @@
   position: absolute;
   inset: 0 auto 0 0;
   width: 26%;
-  background: #365fc4;
+  background: var(--dark-blue-edge, #365fc4);
   animation: ex-travel 2.2s ease-in-out infinite alternate;
 }
 @keyframes ex-travel {
@@ -401,7 +401,7 @@
     animation: none;
     inset: 0;
     width: 100%;
-    background: repeating-linear-gradient(90deg, #4568b2 0 6px, #dbe4f5 6px 12px);
+    background: repeating-linear-gradient(90deg, var(--dark-blue-edge, #4568b2) 0 6px, var(--dark-blue-surface, #dbe4f5) 6px 12px);
   }
 }
 .ex-record-footer {
@@ -436,7 +436,7 @@
 }
 .ex-side-list button[aria-pressed="true"] {
   background: var(--active);
-  border-color: #c5d5f7;
+  border-color: var(--dark-blue-edge, #c5d5f7);
 }
 .ex-side-list span {
   min-width: 0;
@@ -473,8 +473,8 @@
   flex-wrap: wrap;
   gap: 8px;
   padding: 8px 14px;
-  background: #fff6e9;
-  color: #694312;
+  background: var(--dark-amber-surface, #fff6e9);
+  color: var(--dark-amber-text, #694312);
   font-size: 11.5px;
   overflow-wrap: anywhere;
 }

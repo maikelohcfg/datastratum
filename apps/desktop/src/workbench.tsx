@@ -1,3 +1,4 @@
+import {DeferredEditor} from "./deferred-editor";
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { listen } from "@tauri-apps/api/event";
 import type {PortableController} from "./use-portable-workspace";
@@ -110,7 +111,7 @@ function TargetBar({ context }: { context: SessionContext }) {
   );
 }
 
-function SessionStatus({ context, editor, data, builder, history, drafts, importing, snapshot }: { snapshot?: "Explorer" | "Saved metadata"; importing?: boolean; context: SessionContext; editor?: EditorSnapshot; data?: TableDocument; builder?: boolean; history?: boolean; drafts?: boolean }) {
+function SessionStatus({ context, editor, pendingEditor, data, builder, history, drafts, importing, snapshot }: { pendingEditor?:boolean;snapshot?: "Explorer" | "Saved metadata"; importing?: boolean; context: SessionContext; editor?: EditorSnapshot; data?: TableDocument; builder?: boolean; history?: boolean; drafts?: boolean }) {
   const target = context.state === "connected" ? context.target : null;
   const sessionId = data?.table?.tabId ?? editor?.editorId ?? target?.sessionId;
   const transaction = importing ? data?.importStatus ?? "Checking jobs" : data?.table ? data.status : editor ? transactionNames[editor.transaction] : target?.transaction;
@@ -121,12 +122,12 @@ function SessionStatus({ context, editor, data, builder, history, drafts, import
         <span className="status-host" title="Server address">{target.host.includes(":") ? `[${target.host}]` : target.host}:{target.port}</span>
         <span className="status-engine" title="Database engine">{target.engine}</span>
       </>}
-      {history || drafts || snapshot ? <span className="status-field session-status"><Icon name="laptop" />{snapshot || (drafts ? "This device" : "Local history")}</span> :
+      {pendingEditor ? <span className="status-field session-status"><Icon name="code"/>Unsent editor · No database session</span> : history || drafts || snapshot ? <span className="status-field session-status"><Icon name="laptop" />{snapshot || (drafts ? "This device" : "Local history")}</span> :
       <span className="status-field session-status"><Icon name="session" />
         {target ? <><span>{importing ? "Import target" : builder ? "Builder draft" : data?.table ? "Data session" : editor ? "Editor session" : "Session"}</span><span className="session-id" title={sessionId}>{sessionId}</span></>
           : <span>{context.state === "disconnected" || context.state === "profile_closed" ? "No active session" : "Session unknown"}</span>}
       </span>}
-      {target && !history && !drafts && !snapshot && <span className="status-field status-transaction" title="Transaction state">
+      {target && !pendingEditor && !history && !drafts && !snapshot && <span className="status-field status-transaction" title="Transaction state">
         <Icon name={transaction === "Idle" ? "check" : "activity"} /><span>{importing ? "Import" : data?.table && transaction !== "Idle" ? "Data session" : "Transaction"}</span><span>{transaction}</span>
       </span>}
     </footer>
@@ -483,14 +484,14 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       return tabs.map(tab => tab.id === id ? { ...tab, status } : tab);
     });
   }, []);
-  function addEditor(owner: Target, initial: EditorSnapshot, initialSql = "", kept: PrivateDraftSummary | null = null, suppliedName?:string) {
+  function addEditor(owner: Target, initial: EditorSnapshot, initialSql = "", kept: PrivateDraftSummary | null = null, suppliedName?:string,deferred?:DeferredEditor) {
     const current = connectedNow.current;
     if (!live.current || !current || current.sessionId !== owner.sessionId ||
         current.connectionId !== owner.connectionId || current.connectionRevision !== owner.connectionRevision) return false;
     if (kept && latestTabs.current.some(tab => tab.storage.snapshot().saved?.id === kept.id && tab.id !== initial.editorId)) return false;
     if (!latestTabs.current.some(tab => tab.id === initial.editorId)) {
       const name = kept?.title ?? suppliedName ?? `query-${++sequence.current}.sql`;
-      const storage = new PrivateDraftSession(owner, initial.editorId, name, initialSql, kept);
+      const storage = new PrivateDraftSession(owner, initial.editorId, name, initialSql, kept,deferred);
       const tab = { id: initial.editorId, target: owner, name, initial, initialSql, preserveSource:suppliedName!==undefined, storage,
         status: { snapshot: initial, dirty: !kept && !!initialSql, busy: false, draftId: kept?.id, draftTitle: kept?.title } };
       latestTabs.current = [...latestTabs.current, tab];
@@ -600,8 +601,13 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       requestAnimationFrame(() => document.getElementById("table-builder-" + doc.table?.tabId)?.focus());
     }
   }
-  async function newQuery() {
+  async function newQuery(verification=false) {
     if (!target || openingNow.current) return;
+    if(!verification){
+      const lazy=new DeferredEditor(target,()=>{if(live.current)setQueryTabs(old=>[...old]);});
+      addEditor(target,lazy.initial,"",null,undefined,lazy);
+      return;
+    }
     openingNow.current = true; setOpening(true); setSqlError("");
     try {
       const initial = checkEditor(await editorApi.open(target.sessionId), target);
@@ -633,7 +639,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     if (closing.current.has(tab.id)) return;
     closing.current.add(tab.id);
     try {
-      const attached = await editorApi.attached({ editorId: tab.id, sessionId: tab.target.sessionId });
+      const attached = tab.storage.deferred ? await tab.storage.deferred.stillAttached() : await editorApi.attached({ editorId: tab.id, sessionId: tab.target.sessionId });
       if (!live.current) return;
       if (attached === false) {
         retireTab(tab);
@@ -667,7 +673,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     }
     closing.current.add(id); markClosing(id, "pending"); setSqlError("");
     try {
-      await editorApi.close({ editorId: id, sessionId: tab.target.sessionId });
+      if(tab.storage.deferred)await tab.storage.deferred.close();else await editorApi.close({ editorId: id, sessionId: tab.target.sessionId });
       retireTab(tab);
     } catch (error) {
       if (!live.current) return;
@@ -1120,7 +1126,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           <SqlWorkspace openPlugins={()=>openUtility("export-plugins")} handoffId={queryHandoff.request?.open.editor.editorId===tab.id ? queryHandoff.request.id : undefined}
             handoffUnknown={!!tab.handoffUnknown} checkHandoff={()=>void checkHandoff(tab)} confirmHandoff={queryHandoff.confirm} initial={tab.initial} initialSql={tab.initialSql} preserveSource={tab.preserveSource} storage={tab.storage} name={tab.name} target={tab.target} closing={tab.closing} checkClosure={() => void checkClosure(tab)} available={!!target} checkConnection={refresh} visible={activeQuery === tab.id} catalog={target ? latest : null}
             layout={{ visible: layout.resultsOpen, height: resultsHeight, min: resultsMin, max: resultsMax,
-              resize: resultsHeight => setLayout(prev => ({ ...prev, resultsHeight })) }} revealResults={revealResults} update={updateQuery} verify={() => void newQuery()} />
+              resize: resultsHeight => setLayout(prev => ({ ...prev, resultsHeight })) }} revealResults={revealResults} update={updateQuery} verify={() => void newQuery(true)} />
         </Suspense>)}</div>
         {showJobDock && <ExportDock store={jobs} canRetry={p => target?.sessionId === p.args.sessionId && objectTabs.some(t => t.table?.tabId === p.args.tabId)}/>}
       </main>
@@ -1143,7 +1149,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       </footer> : applyActive && apply ? <footer className="status-bar" aria-label="Session status">
         <span className="status-field"><Icon name="laptop"/>Local workspace</span>
         <span className="status-field session-status"><Icon name="database"/>Migration target · {apply.target.connectionName} · {apply.target.role}</span>
-      </footer> : <SessionStatus context={context} editor={selectedQuery?.status.snapshot} data={explorerSelection} builder={!!activeBuilder} importing={!!activeImport} snapshot={schemaActive ? "Explorer" : (snapshotsActive || diagramActive || comparisonActive || planActive) ? "Saved metadata" : undefined} history={historyActive} drafts={draftsActive} />}
+      </footer> : <SessionStatus context={context} pendingEditor={!!selectedQuery?.storage.deferred && !selectedQuery.storage.deferred.opened} editor={selectedQuery?.storage.deferred?.opened && selectedQuery.status.snapshot.editorId===selectedQuery.id ? selectedQuery.storage.deferred.opened : selectedQuery?.status.snapshot} data={explorerSelection} builder={!!activeBuilder} importing={!!activeImport} snapshot={schemaActive ? "Explorer" : (snapshotsActive || diagramActive || comparisonActive || planActive) ? "Saved metadata" : undefined} history={historyActive} drafts={draftsActive} />}
       {confirmBuilder && <CloseReview title="Close query builder?" action="Close query builder"
         body="Closing discards this builder draft. SQL tabs you already opened keep their own copy."
         dismiss={() => setConfirmBuilder(null)} apply={() => { const doc = objectTabs.find(t => t.key === confirmBuilder); if (doc) closeBuilder(doc, true); }} />}

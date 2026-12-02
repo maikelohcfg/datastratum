@@ -21,6 +21,15 @@ monaco.editor.defineTheme("datastratum", {
   colors: { "editor.foreground": "#17223A", "editor.background": "#FFFFFF", "editor.lineHighlightBackground": "#EEF3FF",
     "editor.selectionBackground": "#CDDCFF", "editorLineNumber.foreground": "#56677F", "editorLineNumber.activeForeground": "#244AAB" },
 });
+monaco.editor.defineTheme("datastratum-dark",{
+  base:"vs-dark",inherit:true,
+  rules:[{token:"keyword",foreground:"C9B7FF",fontStyle:"bold"},{token:"comment",foreground:"A5B4C9",fontStyle:"italic"},
+    {token:"number",foreground:"F5BB8E"},{token:"string",foreground:"9CD7BD"}],
+  colors:{"editor.foreground":"#E4ECFA","editor.background":"#192538","editor.lineHighlightBackground":"#22324B",
+    "editor.selectionBackground":"#334F7B","editorLineNumber.foreground":"#A5B4C9","editorLineNumber.activeForeground":"#B8CFFF"},
+});
+const editorTheme=()=>document.documentElement.dataset.appearance==="dark"?"datastratum-dark":"datastratum";
+window.addEventListener("datastratum:appearance",()=>monaco.editor.setTheme(editorTheme()));
 export type SqlEditor = monaco.editor.IStandaloneCodeEditor;
 export type Draft = { source: string; from: number; to: number; caret: number; line: number; column: number; version: number };
 export const blankDraft: Draft = { source: "", from: 0, to: 0, caret: 0, line: 1, column: 1, version: 0 };
@@ -57,12 +66,18 @@ export function markEditorScope(editor: ReturnType<typeof createEditor>, stateme
   editor.decorations.set(marks);
 }
 
+type EditorLanguage="sql" | "mysql" | "sqlite" | "duckdb";
+export function createSqlModel(name:string,id:string,source:string,language:EditorLanguage="sql",preserveSource=false){
+  const model=monaco.editor.createModel(source,language==="mysql"?"mysql":"sql",monaco.Uri.from({scheme:"inmemory",path:`/${id}/${name}`}));
+  const sourceChanges=preserveSource ? preserveOriginalLines(model,source) : undefined;
+  return {model,dispose:()=>{sourceChanges?.dispose();model.dispose();}};
+}
 export function createEditor(host: HTMLElement, name: string, id: string, initialSql: string, catalog: () => CatalogRead | null, inform: (note: string) => void,
-  changed: () => void, language: "sql" | "mysql" | "sqlite" | "duckdb" = "sql", preserveSource=false) {
-  const model = monaco.editor.createModel(initialSql, language === "mysql" ? "mysql" : "sql", monaco.Uri.from({ scheme: "inmemory", path: `/${id}/${name}` }));
-  const sourceChanges=preserveSource ? preserveOriginalLines(model,initialSql) : undefined;
+  changed: () => void, language:EditorLanguage = "sql", preserveSource=false, retained?:ReturnType<typeof createSqlModel>) {
+  const document=retained ?? createSqlModel(name,id,initialSql,language,preserveSource);
+  const model=document.model;
   const view = monaco.editor.create(host, {
-    model, theme: "datastratum", ariaLabel: `SQL editor ${name}`, automaticLayout: true, minimap: { enabled: false },
+    model, theme: editorTheme(), ariaLabel: `SQL editor ${name}`, automaticLayout: true, minimap: { enabled: false },
     fontFamily: '"IBM Plex Mono", SFMono-Regular, Menlo, Consolas, monospace', fontSize: 14, lineHeight: 24,
     lineNumbersMinChars: 3, lineDecorationsWidth: 12, padding: { top: 14, bottom: 12 }, scrollBeyondLastLine: false,
     tabSize: 2, tabFocusMode: true, wordWrap: "off", renderLineHighlight: "all", folding: false,
@@ -130,7 +145,7 @@ export function createEditor(host: HTMLElement, name: string, id: string, initia
     host.removeEventListener("paste", paste, true);
     owner.removeEventListener("datastratum:editor-undo", menuUndo);
     owner.removeEventListener("datastratum:editor-redo", menuRedo);
-    complete.dispose(); selection.dispose(); content.dispose(); view.dispose(); sourceChanges?.dispose();model.dispose();
+    complete.dispose(); selection.dispose(); content.dispose(); decorations.clear();view.dispose();if(!retained)document.dispose();
   }
   return { view, decorations, dispose };
 }

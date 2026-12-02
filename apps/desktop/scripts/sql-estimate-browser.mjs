@@ -342,13 +342,13 @@ async function lateReplyAndReplacement(page) {
   await estimate(page).click();
   await page.waitForFunction(() => typeof window.releasePlanPoll === "function");
   await documentTab(page, 1).click();
-  await page.evaluate(() => { window.settleEstimate("editor-2","completed"); window.releasePlanPoll(); });
+  await page.evaluate(() => { window.settleEstimate("editor-1","completed"); window.releasePlanPoll(); });
   await tab(page, "Plan").click();
   assert.equal(await tree(page).count(), 0);
   await documentTab(page, 2).click();
   await tab(page, "Plan").click();
   await tree(page).waitFor();
-  assert.equal((await submitted(page))[0].editorId, "editor-2");
+  assert.equal((await submitted(page))[0].editorId, "editor-1");
   await page.evaluate(() => { window.replaceSqlFixtureSession(); window.dispatchEvent(new Event("focus")); });
   await documentTab(page, 2).waitFor({ state:"detached" });
   await button(page, "New SQL editor").click();
