@@ -43,7 +43,7 @@ class PrivateFixture(transfer.TransferSurface):
         self.action("Choose location", chooser)
         self.label("reviewed.sqlite")
 
-    def exercise(self):
+    def exercise(self, collection):
         self.launch()
         secret = bytearray(os.environ.pop("PGPASSWORD").encode())
         try:
@@ -58,8 +58,16 @@ class PrivateFixture(transfer.TransferSurface):
         self.press("Create device key…")
         self.field("Key label", None, "Support fixtures")
         self.press("Create key")
-        self.label("Key · Support fixtures")
+        # The PostgreSQL credential was session-only. The one new, opaque item
+        # in this freshly unlocked collection belongs to the selected fixture key.
+        self.wait(
+            "new Secret Service item",
+            lambda node: node.get_role_name() == "application"
+            and len(ui.collection_property(collection, "Items")) == 1,
+        )
+        ui.progress("Confirmed the fixture key's native Secret Service entry")
         self.choose_file()
+        ui.progress("Selected the unused SQLite destination through GTK")
         self.press("Preview transformed rows")
         self.label("Transformed preview")
         self.label("Customers · 6")
@@ -74,6 +82,7 @@ class PrivateFixture(transfer.TransferSurface):
         self.press("Create SQLite file…")
         self.label("Create local SQLite fixture?")
         self.press("Cancel")
+        ui.progress("Inspected the transformed parent and cancelled the first confirmation")
         assert not Path("/shared/reviewed.sqlite").exists()
         self.press("Create SQLite file…")
         self.press("Create fixture")
@@ -96,7 +105,7 @@ if __name__ == "__main__":
     collection = ui.start_private_keyring()
     surface = PrivateFixture(sys.argv[1])
     try:
-        surface.exercise()
+        surface.exercise(collection)
     finally:
         surface.stop()
         surface.keyboard.close()
