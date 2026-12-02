@@ -44,7 +44,7 @@ export type DesignerPhase = "draft" | "reviewed" | "applying" | "committing" | "
 
 export type DesignerVerification = "unchecked" | "expected" | "original" | "different" | "writer_active" | "unavailable";
 
-export type DesignerErrorKind = "invalid" | "stale" | "denied" | "busy" | "unavailable" | "limit" | "database";
+export type DesignerErrorKind = "expired" | "invalid" | "stale" | "denied" | "busy" | "unavailable" | "limit" | "database";
 
 export type DesignerError = { kind: DesignerErrorKind, message: string, sqlstate: string | null, };
 

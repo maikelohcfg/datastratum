@@ -48,23 +48,24 @@ pub(crate) async fn pg_designer_status(
     review_id: String,
 ) -> Result<DesignerView> {
     let bound = source::bind(&workbench, &source).await?;
-    if let Some(r) = journal::read(&snapshots, bound.owner.clone(), Some(review_id.clone()))
+    let slots = snapshots.designer.entries.lock().await;
+    if let Some(r) = journal::read(&snapshots, bound.owner.clone(), review_id.clone())
         .await
         .map_err(local)?
     {
+        drop(slots);
         return receipt(&bound, &workbench, &source, &r).await;
     }
-    let slot = snapshots.designer.entry.lock().await;
-    let entry = slot
-        .as_ref()
-        .filter(|e| {
+    let entry = slots
+        .iter()
+        .find(|e| {
             e.view.source == source
                 && e.view.review_id.as_ref() == Some(&review_id)
                 && e.prepared
                     .as_ref()
                     .is_some_and(|p| Instant::now() < p.expires)
         })
-        .ok_or_else(stale)?;
+        .ok_or_else(expired)?;
     bound.matches(&entry.baseline)?;
     Ok(entry.view.clone())
 }
@@ -79,23 +80,24 @@ pub(crate) async fn pg_designer_apply(
     let bound = source::bind(&workbench, &source).await?;
     let uuid = super::super::uuid(&review_id).map_err(|_| stale())?;
     let (lease, mut prepared) = {
-        let mut slot = snapshots.designer.entry.lock().await;
-        if let Some(r) = journal::read(&snapshots, bound.owner.clone(), Some(review_id.clone()))
+        let mut slot = snapshots.designer.entries.lock().await;
+        if let Some(r) = journal::read(&snapshots, bound.owner.clone(), review_id.clone())
             .await
             .map_err(local)?
         {
             return receipt(&bound, &workbench, &source, &r).await;
         }
-        let entry = slot
-            .as_mut()
-            .filter(|e| e.view.source == source && e.view.review_id.as_ref() == Some(&review_id))
-            .ok_or_else(stale)?;
+        let position = slot
+            .iter()
+            .position(|e| e.view.source == source && e.view.review_id.as_ref() == Some(&review_id))
+            .ok_or_else(expired)?;
+        let entry = &mut slot[position];
         bound.matches(&entry.baseline)?;
         let prepared = entry
             .prepared
             .take()
             .filter(|p| Instant::now() < p.expires)
-            .ok_or_else(stale)?;
+            .ok_or_else(expired)?;
         let lease = journal::lock(&snapshots.designer, uuid).map_err(local)?;
         let mut view = entry.view.clone();
         view.phase = Phase::Applying;
@@ -108,7 +110,7 @@ pub(crate) async fn pg_designer_apply(
         )
         .await
         .map_err(local)?;
-        *slot = None;
+        slot.remove(position);
         (lease, prepared)
     };
     let outcome = designer::apply(&mut prepared.writer.session, &prepared.plan, |hash| {
@@ -143,7 +145,7 @@ pub(crate) async fn pg_designer_verify(
     review_id: String,
 ) -> Result<DesignerView> {
     let bound = source::bind(&workbench, &source).await?;
-    let r = journal::read(&snapshots, bound.owner.clone(), Some(review_id.clone()))
+    let r = journal::read(&snapshots, bound.owner.clone(), review_id.clone())
         .await
         .map_err(local)?
         .ok_or_else(stale)?;
@@ -156,7 +158,6 @@ pub(crate) async fn pg_designer_verify(
             "The designer transaction is still running.",
         ));
     }
-    bound.matches(&r.plan.baseline)?;
     let mut reader = bound.open().await?;
     bound.check_receipt(&mut reader, &r.plan).await?;
     let proof = designer::verify(&mut reader.session, &r.plan, r.after_hash.as_deref())

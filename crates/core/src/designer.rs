@@ -89,6 +89,7 @@ pub enum DesignerVerification {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum DesignerErrorKind {
+    Expired,
     Invalid,
     Stale,
     Denied,

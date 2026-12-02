@@ -14,6 +14,7 @@ use datastratum_postgres::{
     migration::{Failure, MigrationError},
 };
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -26,13 +27,13 @@ type Result<T> = std::result::Result<T, DesignerError>;
 #[derive(Clone)]
 pub(super) struct Runtime {
     directory: PathBuf,
-    entry: Arc<Mutex<Option<Entry>>>,
+    entries: Arc<Mutex<VecDeque<Entry>>>,
 }
 impl Runtime {
     pub(super) fn new(path: &Path) -> Self {
         Self {
             directory: path.to_owned(),
-            entry: Default::default(),
+            entries: Default::default(),
         }
     }
 }
@@ -77,6 +78,12 @@ fn stale() -> DesignerError {
         "The reviewed source or table changed. Read the current definition again.",
     )
 }
+fn expired() -> DesignerError {
+    problem(
+        Kind::Expired,
+        "No transaction was admitted for this review. Read the current table and review the SQL again.",
+    )
+}
 fn local(e: super::Error) -> DesignerError {
     if e.kind == datastratum_core::SnapshotErrorKind::Stale {
         return stale();
@@ -102,12 +109,12 @@ fn native(e: MigrationError) -> DesignerError {
     }
 }
 fn draft_entry<'a>(
-    slot: &'a mut Option<Entry>,
+    slot: &'a mut VecDeque<Entry>,
     source: &DesignerSource,
     id: &str,
 ) -> Result<&'a mut Entry> {
-    slot.as_mut()
-        .filter(|e| e.view.source == *source && e.view.baseline_id == id)
+    slot.iter_mut()
+        .find(|e| e.view.source == *source && e.view.baseline_id == id)
         .ok_or_else(stale)
 }
 
@@ -118,21 +125,31 @@ pub(crate) async fn pg_designer_open(
     source: DesignerSource,
     fresh: bool,
 ) -> Result<DesignerView> {
-    let mut slot = snapshots.designer.entry.lock().await;
+    let mut slot = snapshots.designer.entries.lock().await;
     let bound = source::bind(&workbench, &source).await?;
     let mut reader = bound.open().await?;
-    let prior = journal::read(&snapshots, bound.owner.clone(), None)
+    let current = designer::authority(&mut reader.session, &source.schema, &source.table)
+        .await
+        .map_err(native)?;
+    bound.matches(&current)?;
+    let prior = journal::latest(&snapshots, bound.owner.clone(), &current)
         .await
         .map_err(local)?;
-    if let Some(r) = &prior
-        && (!fresh || !journal::may_start(&r.view))
-    {
-        bound.check_receipt(&mut reader, &r.plan).await?;
-        bound.current(&workbench, &source).await?;
-        let mut view = r.view.clone();
-        view.source = source;
-        *slot = None;
-        return Ok(view);
+    if let Some(r) = &prior {
+        let settled = journal::may_start(&r.view);
+        if r.plan.baseline.same_verification_target(&current) {
+            if !fresh || !settled {
+                bound.current(&workbench, &source).await?;
+                let mut view = r.view.clone();
+                view.source = source;
+                return Ok(view);
+            }
+        } else if !settled {
+            return Err(problem(
+                Kind::Stale,
+                "An unresolved receipt exists for this table. The original PostgreSQL cluster identity could not be verified.",
+            ));
+        }
     }
     let b = designer::capture(&mut reader.session, &source.schema, &source.table)
         .await
@@ -151,7 +168,11 @@ pub(crate) async fn pg_designer_open(
         observed: None,
         error: None,
     };
-    *slot = Some(Entry {
+    const OPEN_BASELINES: usize = 32;
+    if slot.len() >= OPEN_BASELINES {
+        slot.pop_front();
+    }
+    slot.push_back(Entry {
         baseline: b,
         view: view.clone(),
         previous: prior.and_then(|r| r.view.review_id),
@@ -168,7 +189,7 @@ pub(crate) async fn pg_designer_preview(
     baseline_id: String,
     draft: DesignerDraft,
 ) -> Result<Vec<String>> {
-    let mut slot = snapshots.designer.entry.lock().await;
+    let mut slot = snapshots.designer.entries.lock().await;
     let entry = draft_entry(&mut slot, &source, &baseline_id)?;
     source::check_selection(&workbench, &source).await?;
     designer::preview(&entry.baseline, &draft).map_err(native)
@@ -182,7 +203,7 @@ pub(crate) async fn pg_designer_review(
     baseline_id: String,
     draft: DesignerDraft,
 ) -> Result<DesignerView> {
-    let mut slot = snapshots.designer.entry.lock().await;
+    let mut slot = snapshots.designer.entries.lock().await;
     let entry = draft_entry(&mut slot, &source, &baseline_id)?;
     entry.prepared = None;
     let bound = source::bind(&workbench, &source).await?;
@@ -203,11 +224,15 @@ pub(crate) async fn pg_designer_review(
         plan,
         expires,
     });
-    let shared = Arc::downgrade(&snapshots.designer.entry);
+    let shared = Arc::downgrade(&snapshots.designer.entries);
     tokio::spawn(async move {
         tokio::time::sleep_until(expires).await;
         if let Some(shared) = shared.upgrade()
-            && let Some(entry) = shared.lock().await.as_mut()
+            && let Some(entry) = shared
+                .lock()
+                .await
+                .iter_mut()
+                .find(|e| e.view.baseline_id == baseline_id)
             && entry.view.review_id.as_ref() == Some(&id)
         {
             entry.prepared = None;

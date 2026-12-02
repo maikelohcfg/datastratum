@@ -40,7 +40,7 @@ def build_input(path):
                                      ("src-tauri", "native"), ("src-tauri", "benchmark")))
     if len(parts) >= 3 and parts[0] in ("apps", "crates"):
         return parts[2:] in (("Cargo.toml",), ("build.rs",)) or (
-            parts[2] in ("src", "tests", "examples") and path.suffix == ".rs"
+            parts[2] in ("src", "tests", "examples") and path.suffix in (".rs", ".sql")
         )
     return parts[:3] == ("packages", "contracts", "src") and path.suffix == ".ts"
 

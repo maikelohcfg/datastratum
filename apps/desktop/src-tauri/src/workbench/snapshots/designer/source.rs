@@ -147,11 +147,11 @@ impl Bound {
     }
     pub async fn check_receipt(&self, reader: &mut LiveDatabase, plan: &Plan) -> Result<()> {
         let b = &plan.baseline;
-        self.matches(b)?;
         let current = designer::authority(&mut reader.session, &b.schema, &b.table)
             .await
             .map_err(native)?;
-        if !b.same_target(&current) {
+        self.matches(&current)?;
+        if !b.same_verification_target(&current) {
             return Err(stale());
         }
         Ok(())
