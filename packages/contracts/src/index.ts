@@ -10,6 +10,18 @@ export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
 export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
+export type AiColumn = { name: string, nativeType: string, nullable: boolean, };
+
+export type AiRecipient = { id: string, label: string, endpoint: string, model: string, local: boolean, };
+
+export type AiContextEntry = { id: string, role: string, columns: Array<AiColumn>, recipients: Array<AiRecipient>, };
+
+export type AiDisclosure = { id: string, body: string, bytes: number, };
+
+export type AiTurn = { id: string, contextId: string, phase: AiPhase, recipient: AiRecipient, columns: Array<string>, disclosure: AiDisclosure | null, metadata: Array<AiColumn>, message: string, events: Array<string>, };
+
+export type AiPhase = "firstReview" | "firstSending" | "toolRequested" | "metadataReview" | "metadataSending" | "completed" | "declined" | "kept" | "denied" | "stale" | "unavailable" | "uncertain" | "withheld" | "stopped";
+
 export type BackupOperation = "backup" | "restore";
 
 export type BackupPhase = "selected" | "dumping" | "incomplete" | "saved" | "blocked" | "ready" | "restoring" | "stopping" | "restored" | "failed" | "unknown" | "writer_active" | "verified" | "partial" | "empty" | "different" | "unavailable";

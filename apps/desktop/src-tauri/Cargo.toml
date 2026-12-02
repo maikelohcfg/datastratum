@@ -14,6 +14,7 @@ fixtures = ["datastratum-application/fixtures", "datastratum-keyvalue/fixtures"]
 [dependencies]
 getrandom = "0.4"
 datastratum-duckdb = { path = "../../../crates/duckdb" }
+datastratum-ai-provider = { path = "../../../crates/ai-provider" }
 datastratum-activity = { path = "../../../crates/activity" }
 datastratum-application = { path = "../../../crates/application", features = ["mongo"] }
 datastratum-core.workspace = true

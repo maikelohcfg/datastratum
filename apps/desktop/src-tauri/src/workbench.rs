@@ -215,7 +215,7 @@ impl Workbench {
         }
     }
 
-    pub(crate) async fn fixture_origin(
+    pub(crate) async fn saved_postgres_origin(
         &self,
         session: Uuid,
     ) -> Result<
@@ -228,7 +228,7 @@ impl Workbench {
         let mut state = self.state.lock().await;
         self.check_saved_source(&mut state).await?;
         let State::Connected(c) = &mut *state else {
-            return Err("Open a saved PostgreSQL database to prepare a private fixture.".into());
+            return Err("Open the database through its saved PostgreSQL profile.".into());
         };
         if c.metadata.session_id() != session
             || c.editors.source.revision_guard().is_none()

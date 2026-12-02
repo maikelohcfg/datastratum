@@ -266,3 +266,50 @@ async fn replacement_bastion_blocks_saved_profile() {
     assert_eq!(result.status, ProfileCheckStatus::ChangedHostKey);
     assert_ne!(result.pinned_fingerprint, result.presented_fingerprint);
 }
+
+/// Start a saved TLS profile using the disposable fixture role and session credential.
+#[cfg(feature = "fixtures")]
+pub(crate) async fn connect_saved_fixture(
+    workbench: &Workbench,
+    profiles: &Profiles,
+    prior: Option<uuid::Uuid>,
+) -> (uuid::Uuid, String) {
+    let owner = profiles
+        .run(move |r| {
+            let v = r.open(prior)?;
+            let draft = id(&v.draft_id)?;
+            let fields = prior.map(|_| v.fields).unwrap_or_else(|| fields(false));
+            let entry = r.accept_entry(
+                draft,
+                fields.clone(),
+                Some(EntryChoice {
+                    storage: ProfileStorage::Session,
+                    secret: SecretValue::new(
+                        env::var("DS_PROFILE_READER_PASSWORD").unwrap().into_bytes(),
+                    ),
+                }),
+            )?;
+            let saved = if prior.is_some() {
+                entry
+            } else {
+                r.save(draft, fields)?
+            };
+            Ok((id(saved.profile_id.as_deref().unwrap())?, saved.revision))
+        })
+        .await
+        .unwrap();
+    let material = profiles
+        .run(move |r| r.saved_material(owner))
+        .await
+        .unwrap();
+    let fields = material.fields.clone();
+    let live = material.connect(profiles.fixture_ca()).await.unwrap();
+    let WorkbenchContext::Connected { target } = workbench
+        .connect_saved(live, owner, fields, profiles)
+        .await
+        .unwrap()
+    else {
+        panic!("missing saved PostgreSQL session")
+    };
+    (owner.0, target.session_id)
+}

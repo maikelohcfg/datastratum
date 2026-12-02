@@ -4,6 +4,7 @@ use datastratum_core::{
     FixtureDestination, FixtureEntry, FixtureHistoryPage, FixtureKey, FixtureKeyPage, FixtureOrder,
     FixturePhase, FixturePreset, FixturePreview, FixtureReceipt, FixtureRows,
 };
+use datastratum_core::{AiColumn, AiContextEntry, AiDisclosure, AiPhase, AiRecipient, AiTurn};
 use datastratum_core::{
     AnalyticsConfig, AnalyticsDataset, AnalyticsDefinition, AnalyticsInput, AnalyticsJob,
     AnalyticsJobState, AnalyticsOperation, AnalyticsOutput, AnalyticsReview, AnalyticsSelection,
@@ -145,6 +146,12 @@ fn main() -> io::Result<()> {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/contracts/src/index.ts");
     let config = Config::new();
     let types = [
+        AiColumn::decl(&config),
+        AiRecipient::decl(&config),
+        AiContextEntry::decl(&config),
+        AiDisclosure::decl(&config),
+        AiTurn::decl(&config),
+        AiPhase::decl(&config),
         BackupOperation::decl(&config),
         BackupPhase::decl(&config),
         BackupEndpoint::decl(&config),

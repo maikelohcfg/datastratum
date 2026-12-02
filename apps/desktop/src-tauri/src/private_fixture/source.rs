@@ -11,7 +11,7 @@ pub(super) struct Origin {
 }
 impl Origin {
     pub async fn capture(w: &Workbench, p: &Profiles, session: &str) -> Result<Self> {
-        let (target, native) = w.fixture_origin(parse(session)?).await?;
+        let (target, native) = w.saved_postgres_origin(parse(session)?).await?;
         let owner = parse(&target.connection_id)?;
         let (rev, fields, _, auth) = p.run(move |r| r.migration_profile(owner)).await?;
         if target.connection_revision != rev

@@ -1,13 +1,7 @@
 use crate::{
-    editor_commands::test_invoke,
-    native_entry::EntryChoice,
-    private_fixture::*,
-    profile_fixture,
-    profiles::{Profiles, id},
+    editor_commands::test_invoke, private_fixture::*, profile_fixture, profiles::Profiles,
     workbench::Workbench,
 };
-use datastratum_core::{ProfileStorage, WorkbenchContext};
-use datastratum_credentials::SecretValue;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -56,51 +50,11 @@ impl Desktop {
         Self { window, app }
     }
     fn connect(&self, prior: Option<Uuid>) -> (Uuid, String) {
-        block_on(async {
-            let profiles = self.app.state::<Profiles>();
-            let owner = profiles
-                .run(move |r| {
-                    let v = r.open(prior)?;
-                    let draft = id(&v.draft_id)?;
-                    let fields = prior
-                        .map(|_| v.fields)
-                        .unwrap_or_else(|| profile_fixture::fields(false));
-                    let entry = r.accept_entry(
-                        draft,
-                        fields.clone(),
-                        Some(EntryChoice {
-                            storage: ProfileStorage::Session,
-                            secret: SecretValue::new(
-                                env::var("DS_PROFILE_READER_PASSWORD").unwrap().into_bytes(),
-                            ),
-                        }),
-                    )?;
-                    let saved = if prior.is_some() {
-                        entry
-                    } else {
-                        r.save(draft, fields)?
-                    };
-                    Ok((id(saved.profile_id.as_deref().unwrap())?, saved.revision))
-                })
-                .await
-                .unwrap();
-            let material = profiles
-                .run(move |r| r.saved_material(owner))
-                .await
-                .unwrap();
-            let fields = material.fields.clone();
-            let live = material.connect(profiles.fixture_ca()).await.unwrap();
-            let WorkbenchContext::Connected { target } = self
-                .app
-                .state::<Workbench>()
-                .connect_saved(live, owner, fields, &profiles)
-                .await
-                .unwrap()
-            else {
-                panic!("missing saved PostgreSQL session")
-            };
-            (owner.0, target.session_id)
-        })
+        block_on(profile_fixture::connect_saved_fixture(
+            &self.app.state::<Workbench>(),
+            &self.app.state::<Profiles>(),
+            prior,
+        ))
     }
     fn call(&self, cmd: &str, args: Value) -> Value {
         test_invoke(&self.window, cmd, args).unwrap_or_else(|error| panic!("{cmd} failed: {error}"))

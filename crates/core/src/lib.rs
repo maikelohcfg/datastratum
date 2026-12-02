@@ -1,6 +1,7 @@
 //! Platform-independent contracts shared by DataStratum adapters.
 
 mod administration;
+mod ai_context;
 mod analytics;
 mod backup;
 mod builder;
@@ -35,6 +36,7 @@ mod table;
 mod transfer;
 
 pub use administration::*;
+pub use ai_context::*;
 pub use analytics::*;
 pub use backup::*;
 pub use builder::*;

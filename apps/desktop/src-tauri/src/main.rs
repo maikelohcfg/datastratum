@@ -1,6 +1,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod activity;
+mod ai_context;
+#[cfg(all(test, feature = "fixtures"))]
+mod ai_context_integration;
 mod backup_commands;
 mod draft_commands;
 #[cfg(test)]
@@ -257,6 +260,7 @@ fn main() {
             app.manage(export_commands::Exports::open(&directory));
             app.manage(import_commands::Imports::open(&directory));
             app.manage(workbench::snapshots::Snapshots::open(&directory));
+            app.manage(ai_context::AiContexts::new(directory.clone()));
             app.manage(private_fixture::PrivateFixtures::new(directory.clone()));
             app.manage(backup_commands::Backups::open(&directory));
             app.manage(transfer_commands::comparison::Comparisons::default());
@@ -309,6 +313,13 @@ fn main() {
             backup_commands::backup_status,
             backup_commands::backup_stop,
             backup_commands::backup_verify,
+            ai_context::ai_context_open,
+            ai_context::ai_context_review,
+            ai_context::ai_context_send,
+            ai_context::ai_context_allow,
+            ai_context::ai_context_stop,
+            ai_context::ai_context_status,
+            ai_context::ai_context_release,
             private_fixture::private_fixture_open,
             private_fixture::private_fixture_key,
             private_fixture::private_fixture_keys,

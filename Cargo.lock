@@ -1067,6 +1067,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "datastratum-ai-provider"
+version = "0.1.0"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "native-tls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-native-tls",
+ "url",
+]
+
+[[package]]
 name = "datastratum-application"
 version = "0.1.0"
 dependencies = [
@@ -1137,6 +1153,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "datastratum-activity",
+ "datastratum-ai-provider",
  "datastratum-application",
  "datastratum-core",
  "datastratum-credentials",

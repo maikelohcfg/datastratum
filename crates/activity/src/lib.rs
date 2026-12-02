@@ -1,6 +1,7 @@
 //! Persistent operation metadata. The native application owns the private
 //! directory and calls this synchronous store from its blocking worker.
 
+mod ai;
 mod drafts;
 mod history;
 mod leases;

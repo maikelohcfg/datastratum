@@ -1,0 +1,94 @@
+"""In-memory Ollama-shaped fixture and optional loopback observer for synthetic test requests."""
+
+from argparse import ArgumentParser
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+class ProviderFixture(ThreadingHTTPServer):
+    def __init__(self, port=0, upstream=None, revoke=None, pause=None):
+        self.upstream = None
+        if upstream:
+            url = urlsplit(upstream)
+            if not (url.scheme == "http" and url.path in ("", "/") and not url.username
+                    and not url.password and not url.query and not url.fragment
+                    and ipaddress.ip_address(url.hostname).is_loopback):
+                raise ValueError("The test observer requires an HTTP loopback Ollama endpoint")
+            self.upstream = (url.hostname, url.port or 80)
+        self.pause = pause
+        self.revoke = revoke
+        self.chat = []
+        super().__init__(("127.0.0.1", port), Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def write_response(self, status, data):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length", "-1"))
+        if self.path not in ("/api/chat", "/api/show") or not 0 <= size <= 32768 or self.headers.get("Authorization"):
+            self.send_error(400)
+            return
+        body = self.rfile.read(size)
+        if self.path == "/api/chat":
+            self.server.chat.append(body)
+        if self.server.upstream:
+            conn = HTTPConnection(*self.server.upstream, timeout=120)
+            try:
+                conn.request("POST", self.path, body=body, headers={"Content-Type": "application/json"})
+                reply = conn.getresponse()
+                data = reply.read(4 * 1024 * 1024 + 1)
+                assert len(data) <= 4 * 1024 * 1024
+                self.write_response(reply.status, data)
+            finally:
+                conn.close()
+            return
+        if self.path == "/api/show":
+            response = {"capabilities": ["tools"], "details": {"format": "gguf"},
+                        "model_info": {"general.architecture": "fixture"}}
+        else:
+            request = json.loads(body)
+            context = json.loads(request["messages"][1]["content"])
+            prompt = context["prompt"]
+            if prompt == "slow" and self.server.pause:
+                self.server.pause()
+                self.close_connection = True
+                return
+            if prompt == "disconnect":
+                self.close_connection = True
+                return
+            assistant = {"role": "assistant", "content": ""}
+            if request["messages"][-1]["role"] == "tool":
+                assistant["content"] = "The selected PostgreSQL columns are required. The two identifiers are bigint."
+            else:
+                name = "execute_read_query" if prompt == "row" else "describe_object"
+                assistant["tool_calls"] = [{"function": {"name": name, "arguments": context["selected_scope"]}}]
+                if prompt == "drift" and self.server.revoke:
+                    self.server.revoke()
+            response = {"model": request["model"], "done": True, "message": assistant}
+        self.write_response(200, json.dumps(response).encode())
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--ready", type=Path, required=True)
+    args = parser.parse_args()
+    with ProviderFixture(port=args.port) as server:
+        args.ready.touch()
+        server.serve_forever()
