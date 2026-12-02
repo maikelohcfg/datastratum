@@ -5,6 +5,7 @@
 //! A dropped operation with an in-flight request retires the physical session.
 
 pub mod administration;
+pub mod ai_context;
 pub mod backup;
 pub mod comparison;
 pub mod designer;

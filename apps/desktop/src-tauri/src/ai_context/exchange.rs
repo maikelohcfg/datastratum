@@ -1,0 +1,332 @@
+use super::*;
+use datastratum_ai_provider::{Column, Delivery, Reply, dispatch_checked};
+
+struct SendPlan {
+    phase: AiPhase,
+    authorized: &'static str,
+    dispatched: &'static str,
+    envelope: Envelope,
+}
+
+fn claim(t: &Turn, consent: &str) -> Result<SendPlan> {
+    let mut s = lock(&t.state);
+    if s.view.disclosure.as_ref().is_none_or(|d| d.id != consent) || t.expired() {
+        return Err("This disclosure has expired or has already been consumed.".into());
+    }
+    let (phase, authorized, dispatched) = match s.view.phase {
+        AiPhase::FirstReview => (
+            AiPhase::FirstSending,
+            "first_authorized",
+            "first_dispatched",
+        ),
+        AiPhase::MetadataReview => (
+            AiPhase::MetadataSending,
+            "metadata_authorized",
+            "metadata_dispatched",
+        ),
+        _ => return Err("This disclosure has already been consumed.".into()),
+    };
+    let envelope = s.envelope.clone().ok_or(STALE)?;
+    s.view.phase = phase;
+    s.view.disclosure = None;
+    s.dispatched = false;
+    s.view.message = "Waiting for the selected provider.".into();
+    Ok(SendPlan {
+        phase,
+        authorized,
+        dispatched,
+        envelope,
+    })
+}
+
+// Cancellation, uncertainty and expiry all compete for one state transition under this lock.
+async fn terminate(
+    t: &Turn,
+    decide: impl FnOnce(&TurnState) -> (AiPhase, String),
+) -> Result<AiTurn> {
+    let (view, changed) = {
+        let mut s = lock(&t.state);
+        let changed = !s.terminal();
+        if changed {
+            let (phase, message) = decide(&s);
+            t.end_locked(&mut s, phase, &message);
+        }
+        (s.view.clone(), changed)
+    };
+    if changed {
+        t.record(outcome_event(view.phase)).await?;
+    }
+    t.live.lock().await.take();
+    Ok(view)
+}
+fn invalidation(phase: AiPhase, dispatched: bool, detail: &str) -> (AiPhase, String) {
+    if dispatched && matches!(phase, AiPhase::FirstSending | AiPhase::MetadataSending) {
+        (
+            AiPhase::Uncertain,
+            "Local authority ended after dispatch. Delivery is unconfirmed.".into(),
+        )
+    } else {
+        (AiPhase::Stale, detail.into())
+    }
+}
+
+pub(super) async fn stale(t: &Turn, detail: &str) -> Result<AiTurn> {
+    terminate(t, |s| invalidation(s.view.phase, s.dispatched, detail)).await
+}
+pub(super) async fn stop(t: &Turn) -> Result<AiTurn> {
+    terminate(t, |s| {
+        let (phase,message) = match s.view.phase {
+            AiPhase::ToolRequested if !s.reading => (AiPhase::Declined,
+                "The metadata read was declined. The first request was already sent."),
+            AiPhase::MetadataReview => (AiPhase::Kept,
+                "The metadata result stayed on this device. The first request was already sent."),
+            AiPhase::FirstSending | AiPhase::MetadataSending if s.dispatched => (AiPhase::Uncertain,
+                "Stopped waiting after dispatch. The recipient may already have received the reviewed request."),
+            AiPhase::FirstReview | AiPhase::FirstSending => (AiPhase::Withheld,
+                "Stopped before dispatching the first request."),
+            _ => (AiPhase::Stopped, "The first request was sent. Further reads and disclosures have stopped."),
+        };
+        (phase,message.into())
+    }).await
+}
+
+pub(super) async fn send(t: &Turn, w: &Workbench, p: &Profiles, consent: &str) -> Result<AiTurn> {
+    if t.expired() {
+        return t.expire().await;
+    }
+    let plan = claim(t, consent)?;
+    let mut cancelled = t.stop.subscribe();
+    if let Err(e) = t.record(plan.authorized).await {
+        return t.end(AiPhase::Unavailable, &e).await;
+    }
+    {
+        let mut s = lock(&t.state);
+        if s.view.phase != plan.phase {
+            return Ok(s.view.clone());
+        }
+        s.note(plan.authorized);
+    }
+    let route = match t.current_route() {
+        Ok(r) => r,
+        Err(e) => return stale(t, &e).await,
+    };
+    let rejection = Mutex::new(None::<String>);
+    let response = dispatch_checked(&plan.envelope, route.bearer(), || async {
+        // Preflight traffic contains only the model name. Recheck native authority after
+        // the target socket and model are ready and immediately before releasing body bytes.
+        if let Err(e) = t.verify(w, p).await {
+            *lock(&rejection) = Some(e);
+            return false;
+        }
+        let mut s = lock(&t.state);
+        if s.view.phase != plan.phase
+            || t.expired()
+            || t.current_route().is_err()
+            || t.context.source.check_profile(p).is_err()
+        {
+            return false;
+        }
+        s.dispatched = true;
+        true
+    });
+    let result = tokio::select! {
+        biased;
+        _=cancelled.wait_for(|cancel|*cancel)=>return Ok(t.view()),
+        value=response=>value,
+    };
+    if t.view().phase != plan.phase {
+        return Ok(t.view());
+    }
+    // Record known dispatch independently of receiving a valid tool request. A cancelled
+    // pending transport is conservatively uncertain; it is never automatically retried.
+    if lock(&t.state).dispatched {
+        if let Err(e) = t.record(plan.dispatched).await {
+            return t.end(AiPhase::Uncertain, &e).await;
+        }
+        let mut s = lock(&t.state);
+        if s.view.phase != plan.phase {
+            return Ok(s.view.clone());
+        }
+        s.note(plan.dispatched);
+    }
+    let reply = match result {
+        Err(e) => {
+            let phase = match (e.code(), e.delivery()) {
+                ("context_changed", _) | ("stale", _) => AiPhase::Stale,
+                ("tool_denied", _) => AiPhase::Denied,
+                (_, Delivery::Unconfirmed) => AiPhase::Uncertain,
+                (_, _) => AiPhase::Unavailable,
+            };
+            let message = lock(&rejection).take().unwrap_or_else(|| e.to_string());
+            return t.end(phase, &message).await;
+        }
+        Ok(r) => r,
+    };
+    // The provider may have taken time. A revoked source cannot introduce a new grant.
+    if let Err(detail) = t.verify(w, p).await {
+        return t
+            .end(
+                AiPhase::Stale,
+                &format!("The recipient replied, but authority changed. {detail}"),
+            )
+            .await;
+    }
+    match reply {
+        Reply::Answer(answer) => t.end(AiPhase::Completed, &answer).await,
+        Reply::Tool(call) => {
+            if plan.phase != AiPhase::FirstSending {
+                return t
+                    .end(
+                        AiPhase::Denied,
+                        "A second tool request is outside this turn.",
+                    )
+                    .await;
+            }
+            if let Err(e) = t.record("tool_requested").await {
+                return t.end(AiPhase::Unavailable, &e).await;
+            }
+            let mut s = lock(&t.state);
+            if s.view.phase != plan.phase {
+                return Ok(s.view.clone());
+            }
+            s.request = Some(call);
+            s.view.phase = AiPhase::ToolRequested;
+            s.dispatched = false;
+            s.note("tool_requested");
+            s.view.message =
+                "The provider requested one read of the selected column definitions.".into();
+            Ok(s.view.clone())
+        }
+    }
+}
+
+pub(super) async fn allow(t: &Turn, w: &Workbench, p: &Profiles) -> Result<AiTurn> {
+    if t.expired() {
+        return t.expire().await;
+    }
+    let (envelope, request) = {
+        let mut s = lock(&t.state);
+        if s.view.phase != AiPhase::ToolRequested || s.reading {
+            return Err("The metadata grant is unavailable or has already been used.".into());
+        }
+        let request = s.request.take().ok_or(STALE)?;
+        if request.scope().object != t.context.object() || request.scope().columns != s.view.columns
+        {
+            return Err(STALE.into());
+        }
+        let envelope = s.envelope.clone().ok_or(STALE)?;
+        s.reading = true;
+        (envelope, request)
+    };
+    if let Err(e) = t.record("tool_authorized").await {
+        return t.end(AiPhase::Unavailable, &e).await;
+    }
+    {
+        let mut s = lock(&t.state);
+        if s.view.phase != AiPhase::ToolRequested {
+            return Ok(s.view.clone());
+        }
+        s.note("tool_authorized");
+    }
+    let mut cancelled = t.stop.subscribe();
+    let result = tokio::select! {
+        biased;
+        _=cancelled.wait_for(|cancel|*cancel)=>return Ok(t.view()),
+        result=t.verify(w,p)=>result,
+    };
+    let table = match result {
+        Ok(v) => v,
+        Err(e) => return t.end(AiPhase::Stale, &e).await,
+    };
+    let mut metadata = Vec::with_capacity(request.scope().columns.len());
+    for name in &request.scope().columns {
+        let Some(column) = table.columns.iter().find(|col| col.name == *name) else {
+            return t.end(AiPhase::Denied, STALE).await;
+        };
+        metadata.push(column.clone());
+    }
+    let columns = metadata
+        .iter()
+        .map(|c| Column {
+            name: c.name.clone(),
+            r#type: c.native_type.clone(),
+            nullable: c.nullable,
+        })
+        .collect::<Vec<_>>();
+    let second = match envelope.followup(&request, &columns) {
+        Ok(v) => v,
+        Err(e) => return t.end(AiPhase::Withheld, &e.to_string()).await,
+    };
+    if let Err(e) = t.record("metadata_reviewed").await {
+        return t.end(AiPhase::Unavailable, &e).await;
+    }
+    let mut s = lock(&t.state);
+    if s.view.phase != AiPhase::ToolRequested || !s.reading {
+        return Ok(s.view.clone());
+    }
+    s.reading = false;
+    s.view.phase = AiPhase::MetadataReview;
+    s.view.metadata = metadata;
+    s.view.message = "Review the exact metadata request before sending it.".into();
+    s.set_disclosure(second);
+    s.note("metadata_reviewed");
+    Ok(s.view.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_admission_retains_uncertain_delivery() {
+        for phase in [AiPhase::FirstSending, AiPhase::MetadataSending] {
+            assert_eq!(
+                invalidation(phase, false, EXPIRED),
+                (AiPhase::Stale, EXPIRED.into())
+            );
+            assert_eq!(invalidation(phase, true, EXPIRED).0, AiPhase::Uncertain);
+        }
+        assert_eq!(
+            invalidation(AiPhase::MetadataReview, false, EXPIRED).0,
+            AiPhase::Stale
+        );
+    }
+
+    #[test]
+    fn stale_status_cannot_reveal_an_earlier_answer_or_review() {
+        let previous = AiTurn {
+            id: "turn".into(),
+            context_id: "context".into(),
+            phase: AiPhase::Completed,
+            recipient: AiRecipient {
+                id: "local".into(),
+                label: "Local".into(),
+                endpoint: "http://127.0.0.1/api/chat".into(),
+                model: "model".into(),
+                local: true,
+            },
+            columns: vec!["hidden".into()],
+            metadata: vec![datastratum_core::AiColumn {
+                name: "hidden".into(),
+                native_type: "integer".into(),
+                nullable: true,
+            }],
+            disclosure: Some(AiDisclosure {
+                id: "old".into(),
+                body: "sensitive".into(),
+                bytes: 9,
+            }),
+            message: "sensitive".into(),
+            events: vec!["completed".into()],
+        };
+        let receipt = redact(previous, STALE);
+        assert_eq!(receipt.phase, AiPhase::Stale);
+        assert_eq!(receipt.message, STALE);
+        assert!(
+            receipt.columns.is_empty()
+                && receipt.metadata.is_empty()
+                && receipt.disclosure.is_none()
+        );
+        assert_eq!(receipt.events, ["completed"]);
+    }
+}
