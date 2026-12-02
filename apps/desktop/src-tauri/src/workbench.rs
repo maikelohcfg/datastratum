@@ -204,6 +204,51 @@ impl Workbench {
         result.map_err(|e| e.to_string())
     }
 
+    /// An admitted fixture's local verification can finish after disconnecting its
+    /// owner. Switching the workbench to a different database retires that session.
+    pub(crate) async fn permits_fixture_receipt(&self, session: Uuid) -> bool {
+        let state = self.state.lock().await;
+        match &*state {
+            State::Connected(c) => c.metadata.session_id() == session,
+            State::Disconnected | State::ProfileClosed { .. } | State::Failed(_) => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) async fn fixture_origin(
+        &self,
+        session: Uuid,
+    ) -> Result<
+        (
+            WorkbenchTarget,
+            datastratum_postgres::administration::Identity,
+        ),
+        String,
+    > {
+        let mut state = self.state.lock().await;
+        self.check_saved_source(&mut state).await?;
+        let State::Connected(c) = &mut *state else {
+            return Err("Open a saved PostgreSQL database to prepare a private fixture.".into());
+        };
+        if c.metadata.session_id() != session
+            || c.editors.source.revision_guard().is_none()
+            || c.metadata.transaction_status() != TransactionStatus::Idle
+        {
+            return Err(
+                "Reopen the selected database through its saved PostgreSQL profile.".into(),
+            );
+        }
+        let identity = c
+            .metadata
+            .administration_identity()
+            .await
+            .map_err(|error| match error.sqlstate {
+                Some(code) => format!("{} [PostgreSQL SQLSTATE {code}]", error.message),
+                None => error.message,
+            })?;
+        Ok((c.target.clone(), identity))
+    }
+
     pub(crate) async fn backup_source(
         &self,
         session: Uuid,
