@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AiContextEntry, AiPhase, AiRecipient, AiTurn } from "../../../packages/contracts/src/index";
+import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiTurn } from "../../../packages/contracts/src/index";
+
+import { validIndexPlan } from "./index-proposal-native";
 
 const encoder = new TextEncoder();
 const phases: AiPhase[] = ["firstReview", "toolRequested", "metadataReview", "firstSending", "metadataSending",
@@ -27,7 +29,7 @@ export async function openContext(sessionId: string, schema: string, table: stri
   return entry;
 }
 
-export type Choice = { recipient: AiRecipient; columns: string[] };
+export type Choice = { recipient: AiRecipient; columns: string[]; indexQuery?: AiIndexQuery | null };
 function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) {
   ensure(t.id && t.contextId === entry.id && (!id || t.id === id) && phases.includes(t.phase));
   ensure(sameRecipient(t.recipient, choice.recipient) && Array.isArray(t.columns));
@@ -38,7 +40,17 @@ function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) 
   ensure(Array.isArray(t.metadata) && t.metadata.length <= t.columns.length &&
     new Set(t.metadata.map(c => c.name)).size === t.metadata.length &&
     t.metadata.every(c => t.columns.includes(c.name) && c.nativeType && typeof c.nullable === "boolean"));
-  if (t.phase === "metadataReview") ensure(t.metadata.length === t.columns.length);
+  if (!redacted && choice.indexQuery) {
+    const q = t.indexQuery;
+    ensure(q && q.projection === choice.indexQuery.projection && q.equality === choice.indexQuery.equality &&
+      q.ordering === choice.indexQuery.ordering && q.value === choice.indexQuery.value);
+  } else if (!choice.indexQuery) ensure(!t.indexQuery && !t.proposalId);
+  ensure(!t.proposalId || (t.phase === "completed" && typeof t.proposalId === "string"));
+  ensure(!t.plan || validIndexPlan(t.plan));
+  if (t.phase === "metadataReview") {
+    ensure(t.metadata.length === t.columns.length);
+    if (t.indexQuery) ensure(t.plan.length > 0);
+  }
   if (t.phase === "firstReview" || t.phase === "metadataReview") {
     const disclosure = t.disclosure;
     ensure(disclosure && disclosure.id && disclosure.body && Number.isSafeInteger(disclosure.bytes) &&
@@ -51,7 +63,7 @@ export async function reviewContext(sessionId: string, entry: AiContextEntry, ch
   ensure((!localOnly || choice.recipient.local) && entry.recipients.some(r => sameRecipient(r, choice.recipient)));
   ensure(choice.columns.length >= 1 && choice.columns.length <= 3 && choice.columns.every(c => entry.columns.some(v => v.name === c)));
   const turn = await invoke<AiTurn>("ai_context_review", { sessionId, contextId: entry.id, recipientId: choice.recipient.id,
-    columns: choice.columns, localOnly, prompt });
+    columns: choice.columns, localOnly, prompt, indexQuery: choice.indexQuery ?? null });
   return checked(turn, entry, choice);
 }
 

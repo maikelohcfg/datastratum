@@ -36,6 +36,9 @@ const snapshotDocument = "pg-schema-snapshots";
 const DesignerWorkspace = lazy(() => import("./table-designer-workspace"));
 const externalClientsDocument = "external-mcp-clients";
 const ExternalClientsWorkspace = lazy(() => import("./mcp-clients-workspace"));
+const indexDocKey = (id: string) => "index-proposal-" + id;
+type IndexDocument = {id: string; sourceKey: string; sourceSession: string; connectionId: string; revision: number; table: string};
+const IndexProposalWorkspace = lazy(() => import("./index-proposal-workspace"));
 const AiContextWorkspace = lazy(() => import("./ai-context-workspace"));
 const TableWorkspace = lazy(() => import("./table-workspace").then(module => ({ default: module.TableWorkspace })));
 const BuilderWorkspace = lazy(() => import("./builder-workspace").then(module => ({ default: module.BuilderWorkspace })));
@@ -173,6 +176,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const adminProfile = adminTarget ? profiles.list.find(p => p.id === adminTarget.connectionId) : null;
   const [externalOpen, setExternalOpen] = useState(false);
   const [preferredTable, setPreferredTable] = useState<{ schema: string; name: string; sessionId: string; revision: number } | null>(null);
+  const [indexDocs, setIndexDocs] = useState<IndexDocument[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [chosenSchema, setChosenSchema] = useState(target?.schema ?? "");
@@ -232,6 +236,9 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const libraryActive = historyActive || draftsActive;
   const activeObject = activeQuery ? undefined : objectTabs.find(object => object.key === activeName);
   const activeBuilder = activeQuery ? undefined : objectTabs.find(doc => doc.builderOpen && builderKey(doc.key) === activeName);
+  const activeIndex = activeQuery ? undefined : indexDocs.find(d => activeName === indexDocKey(d.id));
+  const indexSession = target && target.connectionId === activeIndex?.connectionId && target.connectionRevision === activeIndex.revision
+    ? target.sessionId : null;
   const activeAi = activeQuery ? undefined : objectTabs.find(doc => doc.aiOpen && aiContextKey(doc.key) === activeName);
   const activeCustomerCompare = activeQuery ? undefined : objectTabs.find(doc => doc.compareOpen && customerCompareKey(doc.key) === activeName);
   const activeTransfer = activeQuery ? undefined : objectTabs.find(doc => doc.transferOpen && transferKey(doc.key) === activeName);
@@ -250,7 +257,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     administrationTab.current = adminTarget ? { target: adminTarget, active: adminActive } : null;
   }, [administrationTab, adminTarget, adminActive]);
   const externalActive = !activeQuery && externalOpen && activeName === externalClientsDocument;
-  const snapshotPanel = externalActive || !!designer.active || fixtureActive || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
+  const snapshotPanel = !!activeIndex || externalActive || !!designer.active || fixtureActive || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
   const compactSnapshot = (snapshotPanel || !!activeAi || !!activeCustomerCompare || !!activeTransfer) && window.matchMedia("(max-width:820px)").matches;
   const sideShown = compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
   const dedicatedPanel = snapshotPanel || !!activeAi || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
@@ -479,6 +486,26 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
       target.connectionId === doc.target.connectionId && target.connectionRevision === doc.target.connectionRevision &&
       !doc.closing && !["Session lost", "Session status unknown", "Outcome unknown"].includes(doc.status);
   }
+  function showIndex(id: string) {
+    setSnapshotNavigation(false);
+    showObject(indexDocKey(id));
+    requestAnimationFrame(() => document.getElementById("tab-" + indexDocKey(id))?.focus());
+  }
+  function openIndex(doc: TableDocument, id: string) {
+    if (!importAvailable(doc)) return;
+    setIndexDocs(existing => existing.some(p => p.id === id) ? existing : [...existing,
+      {id, sourceKey:doc.key, sourceSession:doc.target.sessionId, connectionId:doc.target.connectionId, revision:doc.target.connectionRevision, table:doc.name}]);
+    showIndex(id);
+  }
+  function closeIndex(doc: IndexDocument) {
+    setIndexDocs(existing => existing.filter(p => p.id !== doc.id));
+    if (activeIndex?.id !== doc.id) return;
+    const source = objectTabs.find(t => t.key === doc.sourceKey);
+    const key = source?.aiOpen ? aiContextKey(source.key) : source?.key ?? null;
+    showObject(key);
+    const tab = source?.aiOpen ? "tab-" + key : source ? "object-tab-" + source.key : "workspace-tab";
+    requestAnimationFrame(() => document.getElementById(tab)?.focus());
+  }
   function openAi(doc: TableDocument) {
     if (doc.target.environmentLaunched || !importAvailable(doc)) return;
     data.report(doc.key, "aiOpen", true);
@@ -699,6 +726,9 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         </>}
         {area === "Explorer" && <button className="tree-item history-nav" aria-current={externalActive ? "page" : undefined}
           onClick={openExternalClients}><Icon name="activity" />External clients</button>}
+        {area === "Explorer" && indexDocs.length > 0 && <section aria-label="Assistant proposals"><h2 className="side-section">Assistant</h2>
+          {indexDocs.map(doc => <button key={doc.id} className="tree-item history-nav" aria-current={activeIndex?.id === doc.id ? "page" : undefined}
+            onClick={() => showIndex(doc.id)}><Icon name="code"/>Index proposal · {catalogText(doc.table).text}</button>)}</section>}
         {area === "Explorer" && <SavedProfiles profiles={profiles} activeId={target?.connectionId} />}
         {area === "Explorer" && !target && profiles.available && <button className="tree-item history-nav" onClick={() => showSnapshots(true)}><Icon name="folder" />Saved schema snapshots</button>}
         {area==="Explorer" && (context.state==="disconnected" || context.state==="profile_closed") && <section aria-label="Analytics">
@@ -802,6 +832,12 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
               onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closeHistory(); } }}><Icon name="history" />Query history</button>
             <button className="table-close-tab" aria-label="Close query history" tabIndex={historyActive ? 0 : -1} onClick={closeHistory}><Icon name="close" /></button>
           </div>}
+          {indexDocs.map(doc => <div className="table-doc-tab" key={doc.id}><button className="editor-tab" role="tab"
+            id={"tab-" + indexDocKey(doc.id)} aria-controls={"panel-" + indexDocKey(doc.id)} aria-selected={activeIndex?.id === doc.id}
+            tabIndex={activeIndex?.id === doc.id ? 0 : -1} onClick={() => showIndex(doc.id)}
+            onKeyDown={e => {if(e.key === "Delete"){e.preventDefault(); closeIndex(doc);}}}><Icon name="code"/>Index proposal · {catalogText(doc.table).text}</button>
+            <button className="table-close-tab" aria-label={"Close index proposal for " + catalogText(doc.table).text} tabIndex={activeIndex?.id === doc.id ? 0 : -1}
+              onClick={() => closeIndex(doc)}><Icon name="close"/></button></div>)}
           {objectTabs.map(object => <Fragment key={object.key}><div className="table-doc-tab">
             <button role="tab" className="editor-tab" id={`object-tab-${object.key}`} aria-selected={activeObject?.key === object.key}
               tabIndex={activeObject?.key === object.key ? 0 : -1} title={`${object.schema}.${object.name}`}
@@ -972,10 +1008,15 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
             <ExternalClientsWorkspace target={target} catalog={latest}
               preferred={target && preferredTable?.sessionId === target.sessionId && preferredTable.revision === target.connectionRevision ? preferredTable : null} />
           </Suspense></div>}
+        {activeIndex && <div className="workspace-dock" key={activeIndex.id} role="tabpanel" id={"panel-" + indexDocKey(activeIndex.id)}
+          aria-labelledby={"tab-" + indexDocKey(activeIndex.id)}>
+          <Suspense fallback={<p className="side-note" role="status">Opening index proposal…</p>}>
+            <IndexProposalWorkspace proposalId={activeIndex.id} connected={!!indexSession} sessionId={indexSession ?? activeIndex.sourceSession}/>
+          </Suspense></div>}
         {objectTabs.map(doc => doc.aiOpen && <div className="workspace-dock" key={aiContextKey(doc.key)} id={"panel-" + aiContextKey(doc.key)}
           role="tabpanel" aria-labelledby={"tab-" + aiContextKey(doc.key)} hidden={activeAi?.key !== doc.key}>
           {target && importAvailable(doc) ? <Suspense fallback={<p className="side-note" role="status">Opening assistant context…</p>}>
-            <AiContextWorkspace target={doc.target} schema={doc.schema} table={doc.name} active={activeAi?.key === doc.key} />
+            <AiContextWorkspace target={doc.target} schema={doc.schema} table={doc.name} active={activeAi?.key === doc.key} openProposal={id => openIndex(doc,id)}/>
           </Suspense> : <p className="side-note" role="status">The connection changed. This turn’s context has expired.</p>}</div>)}
         {objectTabs.map(doc => doc.table && doc.compareOpen && <div className="workspace-dock" key={customerCompareKey(doc.key)} id={"panel-" + customerCompareKey(doc.key)}
           role="tabpanel" aria-labelledby={"tab-" + customerCompareKey(doc.key)} hidden={activeCustomerCompare?.key !== doc.key}>

@@ -40,7 +40,9 @@
 .ai-assistant form > label:not(.ai-check), .ai-assistant legend { display: block; margin: 12px 0 5px; color: var(--sub); font-weight: 600; }
 .ai-check { display: inline-flex; align-items: center; gap: 6px; }
 .ai-check input { margin: 0; accent-color: var(--action); }
-.ai-assistant select, .ai-assistant textarea { display: block; width: 100%; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 4px;
+.ai-index-fields label { display:block; margin:8px 0; }
+.ai-index-fields label select, .ai-index-fields label input { margin-top:3px; }
+.ai-index-fields input, .ai-assistant select, .ai-assistant textarea { display: block; width: 100%; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 4px;
   background: var(--paper); color: var(--ink); font: inherit; }
 .ai-assistant textarea { min-height: 58px; resize: vertical; }
 .ai-assistant fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }

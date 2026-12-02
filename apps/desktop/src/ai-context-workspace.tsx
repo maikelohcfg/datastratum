@@ -3,6 +3,8 @@ import type { AiColumn, AiDisclosure, AiPhase, AiRecipient } from "../../../pack
 import type { Target } from "./native";
 import { catalogText, displayPgIdentifier } from "./catalog-identifier";
 import { useAiContext } from "./use-ai-context";
+import { emptyIndexQuery, IndexFields, SavedProposals, validIndexQuery } from "./ai-index-context";
+import { IndexPlan } from "./index-plan";
 import "./ai-context.css";
 
 const text = (s: string) => catalogText(s).text;
@@ -14,6 +16,14 @@ const eventNames: Record<string, string> = {
   completed: "Provider replied · turn closed", declined: "Tool declined", kept: "Metadata kept locally",
   denied: "Tool denied", stale: "Context expired", unavailable: "Provider request failed", uncertain: "Delivery unconfirmed",
   withheld: "Content withheld", stopped: "Turn stopped", released: "Context released",
+};
+const indexEvents: Record<string, string> = {
+  tool_requested: "estimate_index_query requested", tool_authorized: "One estimated plan authorized",
+  metadata_reviewed: "Estimated plan ready for review", metadata_authorized: "Plan disclosure authorized",
+  metadata_dispatched: "Reviewed plan dispatched", kept: "Plan kept locally",
+};
+const indexTitles: Partial<Record<AiPhase,string>> = {
+  declined: "Estimated plan declined", kept: "Plan kept on this device", withheld: "Plan withheld",
 };
 const steps = ["Context", "Request", "Tool", "Disclosure", "Outcome"];
 const titles: Partial<Record<AiPhase, string>> = {
@@ -63,11 +73,12 @@ function RemoteChoice({ close }: { close: (allow: boolean) => void }) {
       <button className="ai-primary" onClick={() => close(true)}>Enable remote selection</button></div></dialog>;
 }
 
-export default function AiContextWorkspace({ target, schema, table, active }: {target: Target; schema: string; table: string; active: boolean}) {
+export default function AiContextWorkspace({ target, schema, table, active, openProposal }: {target: Target; schema: string; table: string; active: boolean; openProposal: (id:string)=>void}) {
   const m = useAiContext(target.sessionId, schema, table);
   const { turn, entry } = m;
   const object = displayPgIdentifier(schema) + "." + displayPgIdentifier(table);
   const defaultPrompt = "Explain the selected columns of " + object + ".";
+  const [indexMode,setIndexMode] = useState(false), [indexQuery,setIndexQuery] = useState(emptyIndexQuery);
   const [prompt, setPrompt] = useState(defaultPrompt);
   const [columns, setColumns] = useState<string[] | null>(null);
   const [recipientId, setRecipientId] = useState("");
@@ -78,7 +89,10 @@ export default function AiContextWorkspace({ target, schema, table, active }: {t
   const sending = m.busy === "Waiting for the provider" || phase === "firstSending" || phase === "metadataSending";
   const busy = !!m.busy;
   const recipient = turn?.recipient ?? entry?.recipients.find(r => r.id === recipientId && (!localOnly || r.local)) ?? entry?.recipients.find(r => r.local);
-  const chosen = turn?.columns ?? (columns ?? entry?.columns.slice(0, 3).map(c => c.name) ?? []).filter(name => entry?.columns.some(c => c.name === name));
+  const estimating = !!turn?.indexQuery || indexMode;
+  const title = phase && ((estimating ? indexTitles[phase] : undefined) ?? titles[phase]);
+  const formColumns = indexMode ? [indexQuery.projection,indexQuery.equality,indexQuery.ordering].filter(Boolean) : columns;
+  const chosen = turn?.columns ?? (formColumns ?? entry?.columns.slice(0, 3).map(c => c.name) ?? []).filter(name => entry?.columns.some(c => c.name === name));
   const role = entry ? text(entry.role) : "Metadata role";
   const selected = entry?.columns.filter(c => chosen.includes(c.name)) ?? [];
   const step = sending ? (phase === "firstReview" || phase === "firstSending" ? 1 : 3) : !phase ? 0 : phase === "firstReview" ? 1 : phase === "toolRequested" ? 2 : phase === "metadataReview" ? 3 : 4;
@@ -97,7 +111,12 @@ export default function AiContextWorkspace({ target, schema, table, active }: {t
     else if (included.size < 3) included.add(name);
     setColumns(entry!.columns.filter(c => included.has(c.name)).map(c => c.name));
   }
+  function changeTask(index: boolean) {
+    setIndexMode(index);
+    setPrompt(index ? "Inspect the estimated plan for the selected query on " + object + " and propose an index if appropriate." : defaultPrompt);
+  }
   function newTurn() {
+    setIndexMode(false); setIndexQuery(emptyIndexQuery);
     setLocalOnly(true); setRecipientId(""); setPrompt(defaultPrompt); setColumns(null); setConfirmRemote(false);
     void m.restart();
   }
@@ -121,43 +140,48 @@ export default function AiContextWorkspace({ target, schema, table, active }: {t
             <progress aria-label="Waiting for reply"/><div className="ai-actions"><button disabled={busy && m.busy !== "Waiting for the provider"} onClick={() => void m.action("stop")}>Stop waiting</button>
             {!busy && <button onClick={() => void m.action("status")}>Check turn status</button>}</div></Panel>
         : !turn ? <Panel title="Prepare an assistant turn" body="Choose the recipient and context for this turn.">
-            <form onSubmit={e => { e.preventDefault(); if (recipient && !busy && prompt.trim() && chosen.length) void m.review({ recipient, columns: chosen }, localOnly, prompt); }}>
+            <form onSubmit={e => { e.preventDefault(); if (recipient && !busy && prompt.trim() && chosen.length && (!indexMode || validIndexQuery(indexQuery))) void m.review({ recipient, columns: chosen, indexQuery: indexMode ? indexQuery : null }, localOnly, prompt); }}>
               <label className="ai-check"><input type="checkbox" checked={localOnly} disabled={busy || !entry.recipients.some(r => !r.local)}
                 onChange={e => { if (!e.target.checked) setConfirmRemote(true); else { setLocalOnly(true); setRecipientId(""); } }}/>Local endpoints only</label>
               <label htmlFor={formId + "-provider"}>Provider and model</label>
               <select id={formId + "-provider"} value={recipient?.id ?? ""} disabled={busy} onChange={e => setRecipientId(e.target.value)}>
                 {!recipient && <option value="">Select a recipient</option>}
                 {entry.recipients.map(r => <option key={r.id} value={r.id} disabled={localOnly && !r.local}>{text(r.label)} · {text(r.model)}</option>)}</select>
+              <label htmlFor={formId + "-task"}>Assistant task</label><select id={formId + "-task"} value={indexMode ? "index" : "metadata"} disabled={busy} onChange={e=>changeTask(e.target.value === "index")}>
+                <option value="metadata">Explain column metadata</option><option value="index">Investigate a query for an index</option></select>
               <label htmlFor={formId + "-prompt"}>Prompt</label><textarea id={formId + "-prompt"} maxLength={500} value={prompt} disabled={busy} onChange={e => setPrompt(e.target.value)} />
-              <fieldset disabled={busy}><legend>Selected columns from {object}</legend><div className="ai-choices">
+              {indexMode ? <IndexFields columns={entry.columns} query={indexQuery} change={setIndexQuery} busy={busy}/> : <><fieldset disabled={busy}><legend>Selected columns from {object}</legend><div className="ai-choices">
                 {entry.columns.map(c => <label className="ai-check" key={c.name}><input type="checkbox" checked={chosen.includes(c.name)}
                   disabled={!chosen.includes(c.name) && chosen.length >= 3} onChange={() => toggleColumn(c.name)}/>{text(c.name)}</label>)}</div>
                 {!entry.columns.length && <p>The metadata role has no visible columns on this table.</p>}</fieldset>
-              <p>Choose up to three columns. Row access is off. The desktop asks before reading or sharing metadata.</p>
-              <button className="ai-primary" disabled={!recipient || busy || !prompt.trim() || !chosen.length}>Review first request</button>
-            </form></Panel>
+              <p>Choose up to three columns. Row access is off. The desktop asks before reading or sharing metadata.</p></>}
+              <button className="ai-primary" disabled={!recipient || busy || !prompt.trim() || !chosen.length || (indexMode && !validIndexQuery(indexQuery))}>Review first request</button>
+            </form><SavedProposals sessionId={target.sessionId} schema={schema} table={table} active={active} open={openProposal}/></Panel>
         : phase === "firstReview" && turn.disclosure ? <Panel title="Review first request" body={route}>
-            <strong>Prompt</strong><p className="ai-plain">{prompt}</p><p><b>Tool offered</b> · describe_object · {object}</p><p><b>Columns</b> · {chosen.map(text).join(", ")}</p>
+            <strong>Prompt</strong><p className="ai-plain">{prompt}</p><p><b>Tool offered</b> · {estimating ? "estimate_index_query" : "describe_object"} · {object}</p><p><b>Columns</b> · {chosen.map(text).join(", ")}</p>
+            {turn.indexQuery && <p><b>Query parameter</b> · $1 · bigint · <code>{text(turn.indexQuery.value)}</code></p>}
             <Payload disclosure={turn.disclosure}/><div className="ai-actions"><button className="ai-primary" disabled={busy} onClick={() => void m.action("send")}>Send first request once</button>
               <button disabled={busy} onClick={() => void m.restart()}>Edit context</button><button disabled={busy} onClick={() => void m.action("stop")}>Cancel turn</button></div></Panel>
-        : phase === "toolRequested" ? <Panel title="Allow this metadata read?" body={"The provider requested one structured tool. The catalog read runs in the desktop under " + role + "."}>
-            <code className="ai-tag">describe_object</code><p><b>Object</b> · {object}</p><p><b>Columns</b> · {chosen.map(text).join(", ")}</p>
-            <p>One call · 3 columns maximum · 4 KiB result · 5 seconds · 0 data rows</p><div className="ai-actions">
-              <button className="ai-primary" disabled={busy} onClick={() => void m.action("allow")}>Allow one metadata read</button>
+        : phase === "toolRequested" ? <Panel title={estimating ? "Allow this estimated plan?" : "Allow this metadata read?"} body={estimating ? "The desktop runs read-only EXPLAIN under ds_plan_reader. It reads the selected column definitions and returns zero data rows." : "The provider requested one structured tool. The catalog read runs in the desktop under " + role + "."}>
+            <code className="ai-tag">{estimating ? "estimate_index_query" : "describe_object"}</code><p><b>Object</b> · {object}</p><p><b>Columns</b> · {chosen.map(text).join(", ")}</p>
+            <p>{estimating ? "One estimated plan · 3 selected columns · 0 data rows" : "One call · 3 columns maximum · 4 KiB result · 5 seconds · 0 data rows"}</p><div className="ai-actions">
+              <button className="ai-primary" disabled={busy} onClick={() => void m.action("allow")}>{estimating ? "Allow one estimated plan" : "Allow one metadata read"}</button>
               <button disabled={busy} onClick={() => void m.action("stop")}>Decline tool</button></div></Panel>
-        : phase === "metadataReview" && turn.disclosure ? <><Panel title="Review metadata disclosure" body="The requested catalog result is held on this device. Review exactly what the provider would receive.">
-            <div className="ai-tools"><code className="ai-tag">describe_object</code><span>{turn.metadata.length} columns · 0 data rows</span></div>
-            <Columns columns={turn.metadata} nullable/><p>The next request includes the earlier prompt, requested arguments and the reviewed column definitions.</p>
-            <Payload disclosure={turn.disclosure}/><div className="ai-actions"><button className="ai-primary" disabled={busy} onClick={() => void m.action("send")}>Send metadata once</button>
+        : phase === "metadataReview" && turn.disclosure ? <><Panel title={estimating ? "Review plan disclosure" : "Review metadata disclosure"} body="The requested result is held on this device. Review exactly what the provider would receive.">
+            <div className="ai-tools"><code className="ai-tag">{estimating ? "estimate_index_query" : "describe_object"}</code><span>{turn.metadata.length} columns · 0 data rows</span></div>
+            <Columns columns={turn.metadata} nullable/>{estimating && <IndexPlan plan={turn.plan}/>}
+            <p>{estimating ? "The next request includes the selected query, parameter, column definitions and estimated plan. The provider can propose an index for desktop review." : "The next request includes the earlier prompt, requested arguments and the reviewed column definitions."}</p>
+            <Payload disclosure={turn.disclosure}/><div className="ai-actions"><button className="ai-primary" disabled={busy} onClick={() => void m.action("send")}>{estimating ? "Send plan once" : "Send metadata once"}</button>
               <button disabled={busy} onClick={() => void m.action("stop")}>Keep result local</button></div></Panel>
             <div className={"ai-callout" + (recipient?.local ? "" : " remote")}><b>{recipient?.local ? "Local recipient" : "Remote disclosure"}</b><p>{route}</p></div></>
-        : <Panel title={titles[turn.phase] ?? "Turn ended"}><p className="ai-plain">{turn.message}</p>
-            <button className="ai-primary" disabled={busy} onClick={newTurn}>Prepare new turn</button></Panel>}
+        : <Panel title={turn.proposalId ? "Proposed index" : title ?? "Turn ended"}><p className="ai-plain">{turn.message}</p>
+            {turn.proposalId && <button className="ai-primary" disabled={busy} onClick={()=>openProposal(turn.proposalId!)}>Open index proposal</button>}
+            <button className={turn.proposalId ? undefined : "ai-primary"} disabled={busy} onClick={newTurn}>Prepare new turn</button></Panel>}
       {m.error && <p role="alert" className="ai-alert">{m.error}</p>}
       <details className="ai-log"><summary>Local activity · {turn?.events.length ?? 0} events</summary>
-        {turn?.events.length ? <ol>{turn.events.map((event, i) => <li key={i}>{eventNames[event] ?? text(event)}</li>)}</ol> : <p>No events recorded.</p>}
+        {turn?.events.length ? <ol>{turn.events.map((event, i) => <li key={i}>{(estimating ? indexEvents[event] : undefined) ?? eventNames[event] ?? text(event)}</li>)}</ol> : <p>No events recorded.</p>}
         <p>History is off for this turn.</p></details>
-      <span className="ai-sr-only" role="status">{m.busy || (phase ? titles[phase] : "")}</span>
+      <span className="ai-sr-only" role="status">{m.busy || title}</span>
       {confirmRemote && active && <RemoteChoice close={allow => { setConfirmRemote(false); if (allow) setLocalOnly(false); }}/>}
     </section></div></div>;
 }

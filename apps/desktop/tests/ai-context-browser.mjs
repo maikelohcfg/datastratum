@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 // Compiled WebView with an instrumented native bridge. Count sends separately
 // from local catalog reads and give each reviewed request its own consent.
-function bridge() {
+export function aiContextBridge() {
   window.isTauri = true;
   const target = { connectionId:"pg", connectionRevision:3, sessionId:"pg-session", schema:"public", database:"postgres", connectionName:"Development",
     environment:"Development", environmentLaunched:false, host:"pg.invalid", port:5432, engine:"PostgreSQL 16", transaction:"Idle" };
@@ -12,7 +12,8 @@ function bridge() {
     {id:"remote", label:"Team endpoint", endpoint:"https://team.invalid/api/chat", model:"team-tools", local:false}
   ];
   const f = window.aiFixture = { calls:[], mode:"normal", offline:false, contexts:0, request:0, released:[], source:target };
-  const turns = new Map(), contexts = new Map();
+  const turns = new Map(), contexts = new Map(), proposals = new Map();
+  f.proposals = proposals;
   const body = (id, value) => { const raw = JSON.stringify(value); return {id, body:raw, bytes:new TextEncoder().encode(raw).length}; };
   window.__TAURI_INTERNALS__ = {async invoke(cmd, a = {}) {
     if (cmd === "workbench_context") return f.offline ? {state:"unavailable"} : {state:"connected", target};
@@ -26,6 +27,24 @@ function bridge() {
     }
     if (cmd === "table_draft") return {version:1,changes:[]};
     if (cmd === "table_page") return {rows:[],hasMore:false,nextCursor:null};
+    if (cmd.startsWith("index_proposal_") && a.sessionId === target.sessionId) {
+      const action = cmd.slice("index_proposal_".length);
+      f.calls.push(["index_" + action,a]);
+      if (action === "list") return structuredClone([...proposals.values()].reverse().filter(r => r.schema === a.schema && r.table === a.table));
+      const p = proposals.get(a.proposalId);
+      if (!p) throw "Invalid proposal";
+      if (action === "approve" || action === "decline") {
+        if (p.phase !== "review" || !p.remainingSeconds || a.digest !== p.digest || p.environment !== "Staging") throw "Proposal changed";
+        p.phase = action === "approve" ? (f.mode === "lost-commit" ? "unknown" : "running") : "declined";
+        p.events.push(action + " received");
+        p.remainingSeconds = 0;
+        if (f.mode === "lost-commit") throw "Approval response lost";
+      } else if (action === "verify") {
+        p.phase = f.verifyPhase || (p.phase === "ack" ? "verified" : "observed");
+      } else if (action === "status" && p.phase === "running") p.phase = "ack";
+      p.message = "Native proposal is " + p.phase + ".";
+      return structuredClone(p);
+    }
     if (!cmd.startsWith("ai_context_") || a.sessionId !== target.sessionId) throw Error("Unexpected command " + cmd);
     const action = cmd.slice("ai_context_".length);
     f.calls.push([action,a]);
@@ -40,7 +59,7 @@ function bridge() {
       if (!context || (a.localOnly && a.recipientId !== "local") || a.columns.length > 3) throw "Invalid fixture review";
       const id = "turn-" + ++f.request;
       const t = {id,contextId:a.contextId,recipient:recipients.find(r => r.id===a.recipientId),columns:a.columns,message:"",events:[],metadata:[],
-        phase:"firstReview",disclosure:body(id+"-1",{prompt:a.prompt,schema:context.schema,table:context.table,columns:a.columns})};
+        indexQuery:a.indexQuery,proposalId:null,plan:[],phase:"firstReview",disclosure:body(id+"-1",{prompt:a.prompt,schema:context.schema,table:context.table,columns:a.columns,...(a.indexQuery && {query:a.indexQuery})})};
       turns.set(id,t);
       return structuredClone(t);
     }
@@ -53,7 +72,9 @@ function bridge() {
     } else if (action === "allow") {
       if(t.phase !== "toolRequested") throw "Invalid tool grant";
       t.metadata = columns.filter(c => t.columns.includes(c.name));
-      t.disclosure = body(t.id+"-2",{messages:[{prompt:"original"},{tool:"describe_object",columns:t.metadata}]});
+      if (t.indexQuery) t.plan = [{depth:0,node:"Limit",rows:"5",cost:"29.48"},{depth:1,node:"Sort",rows:"100",cost:"29.72"}];
+      t.disclosure = body(t.id+"-2",{messages:[{prompt:"original"},{tool:t.indexQuery ? "estimate_index_query" : "describe_object",
+        columns:t.metadata,...(t.indexQuery && {plan:t.plan,query:t.indexQuery})}]});
       t.phase = f.mode === "stale" ? "stale" : "metadataReview";
       t.events.push("Metadata read completed");
     } else if (action === "send") {
@@ -65,6 +86,15 @@ function bridge() {
         if (t.phase !== prior) return structuredClone(t);
       }
       t.phase = f.mode === "denied" ? "denied" : first ? "toolRequested" : "completed";
+      if (!first && t.phase === "completed" && t.indexQuery) {
+        const id = t.id + "-proposal";
+        t.proposalId = id;
+        proposals.set(id,{id,turnId:t.id,digest:"sha256-" + t.id,connectionName:"Staging",connectionRevision:"3",
+          environment:"Staging",database:"postgres",schema:"public",table:"orders",writer:"ds_index_writer",planner:"ds_plan_reader",
+          indexName:"orders_customer_id_placed_at_idx",sql:'CREATE INDEX "orders_customer_id_placed_at_idx"\nON "public"."orders" USING btree ("customer_id", "placed_at" DESC);',
+          query:'SELECT "id" FROM "public"."orders" WHERE "customer_id" = $1 ORDER BY "placed_at" DESC LIMIT 5',
+          parameterType:"bigint",parameterValue:t.indexQuery.value,plan:t.plan,events:["Proposed"],phase:"review",remainingSeconds:300,message:"Review the staging target."});
+      }
       t.message = "A literal <img src=x> provider reply.";
       t.events.push("Reviewed content dispatched");
       if (f.mode.startsWith("lost")) throw "Reply lost";
@@ -75,7 +105,7 @@ function bridge() {
 
 export async function verifyAiContext(browser, origin, watch) {
   const p = await browser.newPage({viewport:{width:1440,height:900}});
-  watch(p); await p.addInitScript(bridge);
+  watch(p); await p.addInitScript(aiContextBridge);
   const b = n => p.getByRole("button",{name:n,exact:true});
   const h = n => p.getByRole("heading",{name:n,exact:true});
   const toggle = n => p.getByRole("checkbox",{name:n,exact:true});
