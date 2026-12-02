@@ -15,6 +15,7 @@ pub mod migration;
 mod page;
 mod parameter;
 pub mod private_fixture;
+pub mod row_read;
 pub mod snapshot;
 pub mod table;
 pub mod transfer;
