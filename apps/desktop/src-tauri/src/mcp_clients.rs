@@ -420,7 +420,7 @@ impl McpClients {
             failure: Mutex::new(None),
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
     pub(crate) fn with_bridge(directory: PathBuf, path: PathBuf) -> Self {
         Self {
             bridge: Some(path),

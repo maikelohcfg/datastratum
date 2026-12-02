@@ -29,6 +29,8 @@ mod key_test_window;
 mod mcp_clients;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 mod mcp_integration;
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+mod mcp_reconnect_integration;
 #[cfg(test)]
 mod mongo_aggregation_ipc_tests;
 mod mongo_browser;

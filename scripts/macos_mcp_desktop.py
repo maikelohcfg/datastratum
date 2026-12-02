@@ -92,4 +92,7 @@ if __name__ == "__main__":
     parser.add_argument("package", type=Path)
     parser.add_argument("--screenshot", type=Path)
     args = parser.parse_args()
-    run(args.package.resolve(strict=True), args.screenshot)
+    run(
+        args.package.resolve(strict=True),
+        args.screenshot.resolve() if args.screenshot else None,
+    )
