@@ -1,5 +1,6 @@
 """Exercise native DDL and fresh verification against an isolated PostgreSQL TLS fixture."""
 
+import importlib
 import os
 from pathlib import Path
 import runpy
@@ -10,8 +11,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
-from postgres_desktop_fixture import database_fixture, tls
-from postgres_snapshot_acceptance import sql
+_fixture = importlib.import_module("postgres_desktop_fixture")
+database_fixture, tls = _fixture.database_fixture, _fixture.tls
+sql = importlib.import_module("postgres_snapshot_acceptance").sql
 
 
 def native(root, db, case):

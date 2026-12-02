@@ -349,6 +349,12 @@ In **Saved schema snapshots**, select a capture and a table, then choose **Open 
 
 An external reference names a visible target outside the saved tables. If the capturing role could only see the constraint name, its target stays unavailable. Native definitions the diagram cannot map remain readable in the inspector. The diagram works offline with the same snapshot and records the role and profile revision that produced it. [Verification and package walkthrough](../../docs/verification/postgres-physical-er.md)
 
+### Add a column to a PostgreSQL table
+
+Select the table in Explorer and choose **Open table designer**. Enter a column name, select text, bigint, integer or boolean, and optionally give the new column a named UNIQUE constraint. **Review SQL…** shows the quoted statements and explains the exclusive table lock and any index build. Choose **Review and apply…** to confirm the database and table. Cancel returns to the SQL review.
+
+After application, choose **Verify from fresh session** to read the actual column, constraint, index and preserved definitions. If the app closes during commit, reconnect to the original database and reopen the same table’s designer. Its saved receipt can distinguish the reviewed shape, the original shape, a different definition and a writer that is still active. [Verification](../../docs/verification/postgres-table-designer.md)
+
 ### Compare two saved PostgreSQL schemas
 
 Open **Saved schema snapshots** in Explorer, select a capture, then choose **Compare captures…**. The selected capture is the reference. Choose a target with the same exact schema name. The captures may come from different databases, connections or roles. The comparison also works offline.
