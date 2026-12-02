@@ -20,10 +20,16 @@ The driver fixture used 10,000 synthetic orders. It exercised quoted names, prio
 
 The compiled workbench passed its full Chromium 149 browser suite on macOS arm64. A focused Chrome 158 run covered the index investigation and review at seven viewport sizes, keyboard confirmation, expiry, denial and fresh verification using an instrumented native interface. The Rust workspace passed 336 tests with 135 tests ignored in the default configuration. The separate live fixtures above ran their relevant ignored cases. One initial workspace run encountered a timing-sensitive DuckDB interruption test. That test passed on its own and in the full serial rerun. [Browser regression](../../apps/desktop/tests/index-proposal-browser.mjs)
 
+On macOS 27.2.1 arm64, the fixture mounted the DMG read-only, launched the workbench and exercised the saved-profile requirement on a selected PostgreSQL table. The saved profile correctly rejected the fixture’s untrusted certificate. Full macOS model and database checks used the native command harness with its fixture-only CA. [Mounted application walkthrough](../../scripts/mac_private_fixture_acceptance.py)
+
+On Debian AMD64 with WebKitGTK 2.50.6 under emulation, the fixture installed the final DEB, created a saved staging profile through native credential entry and drove the production workbench using accessibility. A scripted loopback provider received the two reviewed payloads. The desktop approved the write and displayed the fresh verification result. An independent PostgreSQL connection checked the index definition, validity and readiness. Source hashes matched. [Installed proposal screen](postgres-ai-index-debian.png) · [Debian walkthrough](../../scripts/ai_context_desktop.py)
+
 The Windows AMD64 NSIS cross-build contains both the desktop and companion executables. Inspection checked PE architecture, the five proposal command permissions and the companion payload. Native Windows installation and execution remain unverified in this local checkout.
 
 | Package | Bytes | SHA-256 |
 | --- | ---: | --- |
+| macOS arm64 DMG | 58,605,181 | `b6e9ac06ff25ee5866ebe97c457f080c62366038845a68e1047fcb0d383b35ac` |
+| Debian AMD64 DEB | 49,943,402 | `23760e9e76f7c98103d88a82b251a5a9eb78c47c57642828d8f4683f8b8ab507` |
 | Windows AMD64 NSIS | 24,278,003 | `76c8c2b2b0271f183290941de600e29783e950121f366c2aee06e170d080a125` |
 
 ## Running the checks
