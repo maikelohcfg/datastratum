@@ -94,6 +94,23 @@ pub(super) struct Binding {
     ordering: Attr,
 }
 
+/// An enabled DDL event trigger can execute additional work when CREATE INDEX runs.
+/// Keep read-only recovery available even if an administrator later enables a trigger.
+pub(super) async fn check_ddl_scope(c: &Client) -> Result<()> {
+    let enabled: bool = c
+        .query_one(
+            "SELECT EXISTS (SELECT FROM pg_catalog.pg_event_trigger WHERE evtenabled <> 'D')",
+            &[],
+        )
+        .await
+        .map_err(native)?
+        .get(0);
+    if enabled {
+        return Err("Enabled database DDL event triggers exceed this reviewed index build.".into());
+    }
+    Ok(())
+}
+
 async fn attr(c: &Client, relation: u32, name: &str) -> Result<Attr> {
     let r = c
         .query_opt(ATTR, &[&relation, &name])

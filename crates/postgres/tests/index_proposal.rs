@@ -72,6 +72,28 @@ async fn review_build_and_verify() {
             .is_err()
     );
     let mut admin = f.open(true).await;
+    sql(&mut admin, "CREATE FUNCTION public.fixture_ddl_notice() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN RETURN; END $$").await;
+    sql(&mut admin, "CREATE EVENT TRIGGER fixture_ddl ON ddl_command_start WHEN TAG IN ('CREATE INDEX') EXECUTE FUNCTION public.fixture_ddl_notice()").await;
+    let denied = review(&mut f.open(false).await, &identity, &spec)
+        .await
+        .unwrap_err();
+    assert!(denied.contains("event triggers"), "{denied}");
+    assert!(matches!(
+        stage(&mut f.open(false).await, &identity, &review1, 719).await,
+        Err(message) if message.contains("event triggers")
+    ));
+    sql(&mut admin, "ALTER EVENT TRIGGER fixture_ddl DISABLE").await;
+    let mut staged = f.open(false).await;
+    let writer = stage(&mut staged, &identity, &review1, 719).await.unwrap();
+    sql(&mut admin, "ALTER EVENT TRIGGER fixture_ddl ENABLE").await;
+    assert!(
+        matches!(writer.execute().await, Outcome::RolledBack(message) if message.contains("event triggers"))
+    );
+    assert_eq!(
+        verify(&mut reader, &identity, &review1, 719).await.unwrap(),
+        Verification::Absent
+    );
+    sql(&mut admin, "DROP EVENT TRIGGER fixture_ddl").await;
     sql(
         &mut admin,
         "ALTER INDEX public.account_existing RENAME TO delayed_rename",

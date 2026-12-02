@@ -215,6 +215,7 @@ pub async fn review(s: &mut Session, expected: &Identity, spec: &Spec) -> Result
         let c = tx.client()?;
         reader(c).await?;
         let binding = locked_binding(c, spec).await?;
+        catalog::check_ddl_scope(c).await?;
         let prior_indexes = catalog::inputs(c, &binding, &spec.index).await?;
         let query = spec.query();
         let prepared = c
@@ -316,6 +317,7 @@ pub async fn stage<'a>(
         if catalog::index(c, &review.spec, &review.binding).await? != Verification::Absent {
             return Err("A relation now uses the reviewed index name.".into());
         }
+        catalog::check_ddl_scope(c).await?;
         Ok(Writer {
             tx,
             review: review.clone(),
@@ -333,9 +335,11 @@ impl Writer<'_> {
             if catalog::binding(c, &self.review.spec).await? != self.review.binding {
                 return Err(STALE.into());
             }
+            catalog::check_ddl_scope(c).await?;
             c.batch_execute(&self.review.spec.ddl())
                 .await
                 .map_err(native)?;
+            catalog::check_ddl_scope(c).await?;
             if catalog::binding(c, &self.review.spec).await? != self.review.binding
                 || catalog::index(c, &self.review.spec, &self.review.binding).await?
                     != Verification::Matches
