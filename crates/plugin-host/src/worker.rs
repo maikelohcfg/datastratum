@@ -184,6 +184,140 @@ async fn protocol(
     Err(BAD)
 }
 
+#[cfg(unix)]
+fn worker_directory() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .prefix("datastratum-worker-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
+#[cfg(windows)]
+struct WorkerDirectory(std::path::PathBuf);
+#[cfg(windows)]
+impl WorkerDirectory {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+#[cfg(windows)]
+impl Drop for WorkerDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+#[cfg(windows)]
+fn worker_directory() -> std::io::Result<WorkerDirectory> {
+    use std::{
+        io,
+        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+        ptr,
+    };
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            SECURITY_ATTRIBUTES,
+        },
+        Storage::FileSystem::{
+            CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, GetVolumeInformationByHandleW,
+        },
+    };
+    let parent = std::env::temp_dir();
+    datastratum_workspace::windows_acl::check(&parent, true).map_err(io::Error::other)?;
+    let handle = std::fs::File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&parent)?;
+    let mut flags = 0;
+    // FILE_PERSISTENT_ACLS. A drive without ACL support cannot create private worker files.
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            handle.as_raw_handle(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut flags,
+            ptr::null_mut(),
+            0,
+        )
+    } == 0
+        || flags & 8 == 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Private worker storage requires persistent ACLs.",
+        ));
+    }
+    // Protect the directory at creation. Its owner-only ACE also applies to
+    // child directories and files before any executable content is written.
+    let descriptor_text = windows_sys::core::w!("D:P(A;OICI;FA;;;OW)");
+    let mut descriptor = ptr::null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            descriptor_text,
+            SDDL_REVISION_1,
+            &mut descriptor,
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let security = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let path = parent.join(format!("datastratum-worker-{}", uuid::Uuid::new_v4()));
+    let name = path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    // Both the descriptor and the NUL-terminated path outlive this call.
+    let ok = unsafe { CreateDirectoryW(name.as_ptr(), &security) };
+    let error = io::Error::last_os_error();
+    unsafe {
+        LocalFree(descriptor);
+    }
+    if ok == 0 {
+        return Err(error);
+    }
+    Ok(WorkerDirectory(path))
+}
+
+fn worker_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o700);
+    }
+    options.open(path)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn staging_is_owner_only_before_executable_bytes_exist() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = worker_directory().unwrap();
+    assert_eq!(
+        dir.path().metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let path = dir.path().join("formatter");
+    let file = worker_file(&path).unwrap();
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    assert!(worker_file(&path).is_err());
+}
+
 pub async fn run(
     package: Package,
     input: Input,
@@ -196,23 +330,14 @@ pub async fn run(
         return Err(CANCELLED);
     }
     let (temp, path) = tokio::task::spawn_blocking(move || {
-        let dir = tempfile::Builder::new()
-            .prefix("datastratum-worker-")
-            .tempdir()
-            .map_err(|_| CRASH)?;
+        let dir = worker_directory().map_err(|_| CRASH)?;
         let path = dir.path().join(if cfg!(windows) {
             "formatter.exe"
         } else {
             "formatter"
         });
-        let mut file = std::fs::File::create_new(&path).map_err(|_| CRASH)?;
+        let mut file = worker_file(&path).map_err(|_| CRASH)?;
         file.write_all(package.executable()).map_err(|_| CRASH)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o700))
-                .map_err(|_| CRASH)?;
-        }
         Ok::<_, &'static str>((dir, path))
     })
     .await

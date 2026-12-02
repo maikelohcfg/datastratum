@@ -8,9 +8,9 @@ use datastratum_sql_text::{MAX_SQL_BYTES, Scope, Statement, plan, validate_diale
 use serde_json::json;
 use std::{
     error::Error,
-    fmt, fs,
+    fmt,
     future::{Future, ready},
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     pin::Pin,
     time::{Duration, Instant},
@@ -31,20 +31,9 @@ pub struct Query {
 }
 
 fn source(path: &Path) -> Result<Statement, Box<dyn Error>> {
-    if !fs::metadata(path)?.is_file() {
-        return Err("the SQL source must be a regular file".into());
-    }
-    let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err("the SQL source must be a regular file".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_SQL_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_SQL_BYTES {
-        return Err("the saved SQL file exceeds 512 KiB".into());
-    }
+    let bytes = crate::artifacts::read_regular(path, MAX_SQL_BYTES)?;
     let sql = std::str::from_utf8(&bytes).map_err(|_| "the saved SQL file must be UTF-8")?;
+    let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
     let mut statements = plan(sql, 0, 0, Scope::All)?;
     if statements.len() != 1 || !statements[0].parameters().is_empty() {
         return Err("choose one complete saved query without unbound parameters".into());
@@ -200,6 +189,7 @@ pub async fn run(
     let (mut session, _) = connect_from_environment(mode).await?;
     let (major, strings, encoding) = session.editor_dialect()?;
     validate_dialect(major, strings, &encoding)?;
+    datastratum_sql_text::validate_server_syntax(std::slice::from_ref(&statement), major)?;
     let lease = journal.register_session()?;
     let context = OperationContext {
         operation_id: Uuid::new_v4().to_string(),
