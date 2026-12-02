@@ -14,6 +14,17 @@ Chrome 158 on macOS arm64 exercised the compiled workbench at seven viewport siz
 
 Six real STDIO companion tests passed on macOS, including a full 4,096-byte comparison, cancellation and closed-desktop behavior. Targeted native tests checked that an uncertain-only name stays out of the JSON, and that the desktop refuses both an over-count comparison and a UTF-8 payload over the byte budget. The result contains identifiers and classifications. Native SQL expressions and data rows stay local. [Companion tests](../../crates/mcp-bridge/tests/stdio.rs) · [Native projection](../../apps/desktop/src-tauri/src/workbench/snapshots/comparison/external.rs)
 
+## Installed packages
+
+The macOS arm64 DMG launched from a read-only mount and used its bundled companion to pair and revoke a stock Codex session. The full database comparison and migration review on macOS ran in the command harness described above. This revision has no native Windows execution evidence.
+
+The installed Debian amd64 application (WebKitGTK 2.50.6) captured both PostgreSQL 16.16 sources through saved profiles. Its bundled STDIO client received all eight reviewed differences and opened the matching migration plan in the desktop. Revoke blocked the next request. Schema and fixture-row hashes matched at the end. [Installed walkthrough](../../infrastructure/linux-smoke/mcp-comparison-ui.py) · [Installed desktop screenshot](mcp-schema-comparison-debian.png)
+
+| Package | Bytes | SHA-256 |
+| --- | ---: | --- |
+| macOS arm64 DMG | 58,803,784 | `f6940e342b5e48e276ff8cd898a134bb1e77f7f48f88a610be0291650c402c72` |
+| Debian amd64 DEB | 50,216,720 | `64ad1113a3fe5522d440b356d9f7ee4d6b43c67ec900b2a3d77294b226405eb8` |
+
 ```sh
 python3 scripts/mcp_comparison_codex.py
 cargo test --locked --offline -p datastratum-mcp-bridge --test stdio
