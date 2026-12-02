@@ -1,3 +1,4 @@
+import PluginPageExport from "./plugin-page-export";
 import { useEffect, useRef, useState } from "react";
 import type { EditorBatch, EditorPage, EditorSnapshot, EditorState, EditorStatement } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
@@ -15,9 +16,10 @@ function summary(batch: EditorBatch): EditorState {
     ?? (batch.statements.some(s => s.state === "not_run") ? "not_run" : "completed");
 }
 
-function StoredResult({ owner, batchId, index, statement, visible }: {
-  owner: EditorKey; batchId: string; index: number; statement: EditorStatement; visible: boolean;
+function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index, statement, visible }: {
+  openPlugins:()=>void;connectionId:string;revision:number;owner: EditorKey; batchId: string; index: number; statement: EditorStatement; visible: boolean;
 }) {
+  const [exporting,setExporting]=useState(false);
   const [requested, setRequested] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{ page: EditorPage; index: number } | null>(null);
@@ -65,13 +67,16 @@ function StoredResult({ owner, batchId, index, statement, visible }: {
       <span className="sql-page-actions"><button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search" />Inspect value</button>
         <button aria-label="Previous result page" disabled={pos === 0} onClick={() => turn(-1)}>‹</button><span>Page {pos + 1} of {pages}</span>
         <button aria-label="Next result page" disabled={pos + 1 >= pages} onClick={() => turn(1)}>›</button></span></footer>
+    {visible && loaded && loaded.index===requested && loaded.page.columns.length>0 && statement.state==="completed" && <button className="text-action plugin-export-action" onClick={()=>setExporting(true)}>Export page with plugin…</button>}
+    {exporting && visible && loaded && loaded.index===requested && <PluginPageExport source={{connectionId,connectionRevision:revision,sessionId,editorId,runId:batchId,statement:index,index:pos,
+      firstRow:loaded.page.firstRow,rows:count,columns:loaded.page.columns}} close={()=>setExporting(false)} manage={openPlugins}/>}
     {inspecting && value && loaded && <CellInspector value={value} column={loaded.page.columns[selected[1]]}
       row={String(first + BigInt(selected[0]))} close={() => setInspecting(false)} />}
   </>;
 }
 
-export function SqlResults({ snapshot, sessionId, source, layout, parameterized, plan, planRequest, active, reveal }: {
-  snapshot: EditorSnapshot; sessionId: string; source?: string; layout: OutputLayout;
+export function SqlResults({ openPlugins,snapshot, sessionId, source, layout, parameterized, plan, planRequest, active, reveal }: {
+  openPlugins:()=>void;snapshot: EditorSnapshot; sessionId: string; source?: string; layout: OutputLayout;
   parameterized: boolean; plan: SqlPlanProps; planRequest: number; active: boolean; reveal: () => void;
 }) {
   const id = snapshot.editorId, batch = snapshot.batch;
@@ -141,7 +146,7 @@ export function SqlResults({ snapshot, sessionId, source, layout, parameterized,
     <div className="sql-result-body" role="tabpanel" id={`sql-output-${id}`} aria-labelledby={`sql-output-${id}-${view}`}>
       <div className="sql-plan-host" hidden={view !== "Plan"}><SqlPlan {...plan} /></div>
       {!selected || !batch ? view !== "Plan" && <div className="sql-empty-output">{view === "Results" ? "No query results." : "No execution messages."}</div> : <>
-        <div className="sql-stored-result" hidden={view !== "Results"}><StoredResult key={`${batch.id}-${index}`} owner={owner} batchId={batch.id}
+        <div className="sql-stored-result" hidden={view !== "Results"}><StoredResult key={`${batch.id}-${index}`} openPlugins={openPlugins} connectionId={snapshot.connectionId} revision={snapshot.connectionRevision} owner={owner} batchId={batch.id}
           index={index} statement={selected} visible={layout.visible && view === "Results"} /></div>
         {view === "Messages" && <dl className="sql-messages">
           <dt>Statement {index + 1}</dt><dd>{stateNames[selected.state]} · {rangeLabel(selected.range.startLine, selected.range.endLine)}</dd>

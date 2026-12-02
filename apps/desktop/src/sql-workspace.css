@@ -110,3 +110,6 @@
   .sql-range-mark { border-color: Highlight; }
   .sql-editor-host .sql-parameter-mark { border-bottom-color: LinkText; }
 }
+.sql-grid.sql-grid-virtual .sql-spacer{padding:0;border:0}
+.sql-grid.sql-grid-virtual td:not(.sql-spacer),.sql-grid.sql-grid-virtual th{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sql-grid.sql-grid-virtual .row-number{position:sticky;left:0;z-index:1}.sql-grid.sql-grid-virtual thead .row-number{z-index:2}

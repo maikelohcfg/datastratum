@@ -22,6 +22,8 @@ import { useDesignerDocuments, type HeldDesigner } from "./use-designer-document
 import { aiContextKey, builderKey, customerCompareKey, importKey, transferKey, useTableDocuments, type TableDocument } from "./use-table-documents";
 import { checkEditor, editorApi, nativeMessage, transactionNames } from "./sql-native";
 import type { DocStatus } from "./sql-workspace";
+const ScheduleWorkspace=lazy(()=>import("./schedule-workspace"));
+const ExportPlugins=lazy(()=>import("./export-plugins"));
 const PortableWorkspace=lazy(()=>import("./portable-workspace"));
 const SqlWorkspace = lazy(() => import("./sql-workspace"));
 const QueryHistory = lazy(() => import("./query-history"));
@@ -180,6 +182,9 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const [adminTarget, setAdminTarget] = useState<Target | null>(() => administrationTab.current?.target ?? null);
   const [adminOpening, setAdminOpening] = useState(0);
   const adminProfile = adminTarget ? profiles.list.find(p => p.id === adminTarget.connectionId) : null;
+  const [utilities,setUtilities]=useState<string[]>([]);
+  const openUtility=(key:string)=>{setUtilities(old=>old.includes(key)?old:[...old,key]);showObject(key);};
+  const closeUtility=(key:string)=>{setUtilities(old=>old.filter(v=>v!==key));if(activeName===key)showObject(null);};
   const [externalOpen, setExternalOpen] = useState(false);
   const [queuedChange,setQueuedChange]=useState<string|null>(null);
   const [reviewClient,setReviewClient]=useState<{clientId:string}|null>(null);
@@ -287,7 +292,8 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const compactSnapshot = (snapshotPanel || !!activeAi || !!activeCustomerCompare || !!activeTransfer) && window.matchMedia("(max-width:820px)").matches;
   const sideShown = compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
   const portableActive=portable.opened && !activeQuery && activeName===null;
-  const dedicatedPanel = portableActive || snapshotPanel || !!activeAi || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
+  const utilityActive=!activeQuery && !!activeName && utilities.includes(activeName);
+  const dedicatedPanel = utilityActive || portableActive || snapshotPanel || !!activeAi || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
   const explorerSelection = activeObject ?? activeAi ?? activeBuilder ?? activeImport ?? activeTransfer ?? activeCustomerCompare;
   const activeTabId = activeObject ? `object-tab-${activeObject.key}` : "workspace-tab";
   const resultsVisible = !activeObject && !dedicatedPanel && layout.resultsOpen;
@@ -725,6 +731,8 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       {label:"Export…", run:() => document.getElementById("table-export-"+activeObject.table!.tabId)?.click()},
       {label:"Toggle background jobs",shortcut:modifier+" J",run:toggleResults}] : []),
     ...(profiles.available ? [{label:"Open workspace…",run:()=>{showObject(null);portable.choose();}}] : []),
+    ...(profiles.available ? [{label:"Export plugins",run:()=>openUtility("export-plugins")}] : []),
+    ...(portable.view && !portable.view.problem ? [{label:"Jobs and schedules",run:()=>openUtility("workspace-schedules")}] : []),
     ...(!activeObject && !dedicatedPanel ? [{ label: "Toggle results panel", shortcut: modifier + " J", run: toggleResults }] : []),
     ...objectTabs.map(object => ({ label: `Inspect ${object.schema}.${object.name}`, run: () => showObject(object.key) })),
   ];
@@ -764,7 +772,10 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         </>}
         {area==="Explorer" && profiles.available && <section aria-label="Portable workspaces"><h2 className="side-section">Workspace</h2>
           {portable.view && !portable.view.problem && <button className="tree-item history-nav" aria-current={portableActive?"page":undefined} onClick={()=>showObject(null)}><Icon name="folder"/>{catalogText(portable.view.name).text}</button>}
-          <button className="tree-item history-nav" disabled={portable.busy} onClick={()=>{showObject(null);portable.choose();}}><Icon name="folder"/>Open workspace…</button></section>}
+          <button className="tree-item history-nav" disabled={portable.busy} onClick={()=>{showObject(null);portable.choose();}}><Icon name="folder"/>Open workspace…</button>
+          {portable.view && !portable.view.problem && <button className="tree-item history-nav" aria-current={activeName==="workspace-schedules"?"page":undefined}
+          onClick={()=>openUtility("workspace-schedules")}><Icon name="activity"/>Jobs and schedules</button>}
+          <button className="tree-item history-nav" aria-current={activeName==="export-plugins"?"page":undefined} onClick={()=>openUtility("export-plugins")}><Icon name="plug"/>Export plugins</button></section>}
         {area === "Explorer" && <button className="tree-item history-nav" aria-current={externalActive ? "page" : undefined}
           onClick={openExternalClients}><Icon name="activity" />External clients</button>}
         {area==="Explorer" && queuedChange && <button className="tree-item history-nav" onClick={()=>{setReviewClient({clientId:queuedChange});setQueuedChange(null);openExternalClients();}}>
@@ -807,6 +818,10 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
             <button className="table-close-tab" aria-label={tab.backup ? "Close backup and restore" : "Close database overview"}
               tabIndex={tab.active ? 0 : -1} onClick={() => closeDatabase(tab.backup)}><Icon name="close" /></button>
           </div>)}
+          {utilities.map(key=><div className="table-doc-tab" key={key}><button role="tab" className="editor-tab" id={key+"-tab"} aria-controls={key+"-panel"}
+            aria-selected={utilityActive && activeName===key} tabIndex={utilityActive && activeName===key?0:-1} onClick={()=>showObject(key)}
+            onKeyDown={e=>{if(e.key==="Delete"){e.preventDefault();closeUtility(key);}}}><Icon name={key==="export-plugins"?"plug":"activity"}/>{key==="export-plugins"?"Export plugins":"Jobs and schedules"}</button>
+            <button className="table-close-tab" aria-label={"Close "+(key==="export-plugins"?"export plugins":"jobs and schedules")} onClick={()=>closeUtility(key)}><Icon name="close"/></button></div>)}
           {externalOpen && <div className="table-doc-tab">
             <button role="tab" className="editor-tab" id="external-clients-tab" aria-controls="external-clients-panel" aria-selected={externalActive}
               tabIndex={externalActive ? 0 : -1} onClick={() => showObject(externalClientsDocument)}
@@ -978,6 +993,9 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
             </div>
           </section>
         </div>
+        {utilities.map(key=><div key={key} className="workspace-dock" id={key+"-panel"} role="tabpanel" aria-labelledby={key+"-tab"} hidden={!utilityActive || activeName!==key}>
+          <Suspense fallback={<p className="side-note">Loading…</p>}>{key==="export-plugins" ? <ExportPlugins active={utilityActive && activeName===key}/> :
+          portable.view && !portable.view.problem ? <ScheduleWorkspace workspace={portable.view} active={utilityActive && activeName===key}/> : <p className="side-note">Open a portable workspace to view its schedules.</p>}</Suspense></div>)}
         {portable.opened && <div className="workspace-dock" id="portable-workspace-panel" role="tabpanel" aria-labelledby="workspace-tab" hidden={!portableActive}>
           <Suspense fallback={<p className="side-note">Opening workspace…</p>}>
           <PortableWorkspace key={JSON.stringify([portable.view?.id,portable.view?.fingerprint])} store={portable} target={target} active={portableActive} accept={acceptTarget} disconnect={disconnect} receive={queryHandoff.receive}/></Suspense></div>}
@@ -1108,7 +1126,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
               onDirty={dirty => data.report(doc.key, "builderDirty", dirty)} />
           </Suspense></div>)}
         {queryTabs.map(tab => <Suspense key={tab.id} fallback={activeQuery === tab.id ? <p className="side-note" role="status">Opening SQL editor…</p> : null}>
-          <SqlWorkspace handoffId={queryHandoff.request?.open.editor.editorId===tab.id ? queryHandoff.request.id : undefined}
+          <SqlWorkspace openPlugins={()=>openUtility("export-plugins")} handoffId={queryHandoff.request?.open.editor.editorId===tab.id ? queryHandoff.request.id : undefined}
             handoffUnknown={!!tab.handoffUnknown} checkHandoff={()=>void checkHandoff(tab)} confirmHandoff={queryHandoff.confirm} initial={tab.initial} initialSql={tab.initialSql} preserveSource={tab.preserveSource} storage={tab.storage} name={tab.name} target={tab.target} closing={tab.closing} checkClosure={() => void checkClosure(tab)} available={!!target} checkConnection={refresh} visible={activeQuery === tab.id} catalog={target ? latest : null}
             layout={{ visible: layout.resultsOpen, height: resultsHeight, min: resultsMin, max: resultsMax,
               resize: resultsHeight => setLayout(prev => ({ ...prev, resultsHeight })) }} revealResults={revealResults} update={updateQuery} verify={() => void newQuery()} />

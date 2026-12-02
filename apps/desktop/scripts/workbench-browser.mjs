@@ -8,6 +8,8 @@ import { verifyMigrationPlan } from "../tests/migration-plan-browser.mjs";
 import { verifySchemaComparison } from "../tests/schema-comparison-browser.mjs";
 import { verifyTableDesigner } from "../tests/table-designer-browser.mjs";
 import { verifyMcpComparison } from "../tests/mcp-comparison-browser.mjs";
+import {verifyLargeResult} from "../tests/large-result-browser.mjs";
+import {verifyM6Extensions} from "../tests/m6-extensions-browser.mjs";
 import { verifyPortableWorkspace } from "../tests/portable-workspace-browser.mjs";
 import { verifyMcpChange } from "../tests/mcp-change-browser.mjs";
 import { verifyMcpQuery } from "../tests/mcp-query-browser.mjs";
@@ -321,6 +323,8 @@ try {
   await verifyMcpQuery(browser, origin, watch);
   await verifyMcpChange(browser, origin, watch);
   await verifyPortableWorkspace(browser, origin, watch);
+  await verifyM6Extensions(browser, origin, watch);
+  await verifyLargeResult(browser, origin, watch);
   await verifyTableDesigner(browser, origin, watch);
   await verifySchemaComparison(browser, origin, watch);
   await verifyMigrationPlan(browser, origin, watch);

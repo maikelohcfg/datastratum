@@ -16,7 +16,7 @@ function FileList({view,path,select}:{view:PortableWorkspaceView;path:string;sel
   const file=view.files.find(f=>f.path===path);
   return <section className="port-card"><header><h2>Portable files</h2><p>{show(view.folder)} · version {view.version}</p></header>
     <div className="port-files">{view.files.map(f=><button key={f.path} aria-pressed={path===f.path} onClick={()=>select(f.path)}>
-      <strong>{show(f.path)}</strong><small>{{manifest:"Manifest",reference:"Reference",sql:"SQL"}[f.kind]}</small></button>)}</div>
+      <strong>{show(f.path)}</strong><small>{{manifest:"Manifest",reference:"Reference",sql:"SQL",job:"Job",model:"Model",snapshot:"Snapshot",migration:"Migration",chart:"Chart",document:"Document"}[f.kind]}</small></button>)}</div>
     {file && <div><h3>{show(file.path)}</h3><ExactDisclosureBody body={file.contents} multiline/></div>}</section>;
 }
 function Connection({r,connected,resolve,locked}:{r:WorkspaceReference;connected:boolean;resolve:()=>void;locked:boolean}){
@@ -70,7 +70,7 @@ export default function PortableWorkspace({store,target,active,accept,disconnect
       <footer><button className="port-button port-primary" disabled={store.busy} onClick={store.choose}>Choose folder…</button></footer></section> :
     step==="trust" ? <><p className="port-lead">Review the exact contents before allowing this folder to supply work to DataStratum.</p>
       <div className="port-layout">{fileList}<section className="port-card"><header><h2>Trust reviewed contents</h2><p>{show(v.folder)} · {v.files.length} files</p></header>
-      <div><h3>What becomes available</h3><p>A saved query can open as an unsent draft on its mapped local connection. You choose when to run it.</p>
+      <div><h3>What becomes available</h3><p>A saved query can open as an unsent draft on its mapped local connection. You choose when to run it. {v.jobs?.length ? "Each imported job requires separate activation on this device." : ""}</p>
       <p>A changed file returns this workspace to inspection. Credentials and connection mappings stay on this device.</p>
       <details><summary>Reviewed contents fingerprint</summary><code>{v.fingerprint}</code></details></div>
       <div><label className="port-check"><input type="checkbox" checked={consent} disabled={locked} onChange={e=>allow(e.target.checked)}/>Trust these reviewed workspace files on this device.</label></div>

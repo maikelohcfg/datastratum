@@ -1,0 +1,9 @@
+.sched-steps{margin:0;padding:0;list-style:none}.sched-steps li{padding:12px 15px;display:flex;align-items:flex-start;gap:10px;border-top:1px solid var(--line)}
+.sched-steps li>div{flex:1;min-width:0}.sched-steps li p{margin-top:5px}.sched-steps small{color:var(--muted)}
+.sched-dot{flex:none;width:11px;height:11px;margin-top:3px;border-radius:50%;background:var(--line)}
+.sched-dot.working{background:var(--action)}.sched-dot.done{background:#477064}
+.sched-history{margin-top:16px}.sched-history table{width:100%;border-collapse:collapse;table-layout:fixed}
+.sched-history td,.sched-history th{padding:6px;text-align:left;vertical-align:top}.sched-history th{color:var(--sub);font-size:12px}
+.sched-selector{display:block;padding:14px 22px 0}.sched-selector select{margin-left:8px;max-width:100%}
+.plugin-export-dialog .td-dialog-content{overflow-wrap:anywhere}.plugin-export-dialog dd{margin:2px 0 8px}.plugin-export-dialog summary{cursor:pointer;color:var(--emphasis)}
+.plugin-export-action{align-self:flex-start;margin:5px 10px}.plugin-run{overflow-wrap:anywhere}

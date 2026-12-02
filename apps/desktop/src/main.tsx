@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./native";
 import type { HeldDesigner } from "./use-designer-documents";
 import {usePortableWorkspace} from "./use-portable-workspace";
+import {ScheduleClose} from "./schedule-close";
 import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
 import { ConnectionSheet } from "./connection-sheet";
@@ -162,4 +163,4 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
 
 const container = document.getElementById("root");
 if (!container) throw new Error("Missing desktop root element");
-createRoot(container).render(<Desktop />);
+createRoot(container).render(<><Desktop/><ScheduleClose/></>);

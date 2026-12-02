@@ -21,8 +21,8 @@ const noStatements: EditorParameterStatement[] = [];
 const mod = /Mac|iPhone|iPad/i.test(navigator.platform) ? "⌘" : "Ctrl";
 const maxSourceBytes = 512 * 1024;
 
-export default function SqlWorkspace({ initial, initialSql = "", preserveSource=false, handoffId, confirmHandoff, handoffUnknown, checkHandoff, storage, target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, revealResults, update, verify }: {
-  handoffUnknown?:boolean;checkHandoff?:()=>void;handoffId?:string;confirmHandoff?:(id:string,readVisible:()=>string|null)=>void;
+export default function SqlWorkspace({ openPlugins,initial, initialSql = "", preserveSource=false, handoffId, confirmHandoff, handoffUnknown, checkHandoff, storage, target, available, checkConnection, closing, checkClosure, name, visible, catalog, layout, revealResults, update, verify }: {
+  openPlugins:()=>void;handoffUnknown?:boolean;checkHandoff?:()=>void;handoffId?:string;confirmHandoff?:(id:string,readVisible:()=>string|null)=>void;
   storage: PrivateDraftSession;
   initial: EditorSnapshot; initialSql?: string; preserveSource?:boolean; target: Target; available: boolean; checkConnection: () => void; name: string; visible: boolean; catalog: CatalogRead | null; layout: OutputLayout;
   revealResults: () => void; update: (id: string, status: DocStatus) => void; verify: () => void; closing?: "pending" | "unconfirmed"; checkClosure: () => void;
@@ -305,7 +305,7 @@ export default function SqlWorkspace({ initial, initialSql = "", preserveSource=
           {snapshot.transaction === "failed" && !locked && <button className="text-action" onClick={() => transaction("ROLLBACK")}>Roll back</button>}
         </div>}
         {snapshot.batch?.historyWarning && <div className="sql-warning" role="status"><Icon name="warning" />{snapshot.batch.historyWarning}</div>}
-        <SqlResults snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} parameterized={run.parameterizedRun}
+        <SqlResults openPlugins={openPlugins} snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} parameterized={run.parameterizedRun}
           planRequest={estimate.viewRequest} plan={{ snapshot: estimate.snapshot, originalSql: estimate.capture?.text ?? null, name, target, editorId: id,
             staleReason: earlierReason, notice: estimate.notice, issue: estimate.issue, uncertain: estimate.uncertain, working: estimate.working, cancelling: estimate.cancelling,
             transaction: snapshot.transaction, canEstimate, canCancel: estimate.canCancel, reviewingParameters: parameters.open && parameters.purpose === "estimate",

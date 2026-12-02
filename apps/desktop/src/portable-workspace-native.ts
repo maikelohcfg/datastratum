@@ -23,21 +23,22 @@ async function viewReceipt(v:View,id?:string):Promise<View>{
   requireMatch(v && typeof v.id==="string" && v.id && (!id || v.id===id) && typeof v.folder==="string" && typeof v.name==="string" && Array.isArray(v.files) &&
     Array.isArray(v.references) && Array.isArray(v.queries) && Array.isArray(v.profiles) && typeof v.trusted==="boolean" && typeof v.changed==="boolean");
   if(v.problem){requireMatch(typeof v.problem==="string" && !v.trusted);return v;}
-  requireMatch(v.version===1 && /^[a-f0-9]{64}$/.test(v.fingerprint) && v.files.length<=97 && v.references.length<=32 && v.queries.length<=64);
+  requireMatch(v.version===1 && /^[a-f0-9]{64}$/.test(v.fingerprint) && v.files.length<=193 && v.references.length<=32 && v.queries.length<=64 && (v.jobs?.length ?? 0)<=32);
   // The portable format orders paths by their UTF-16 code units on every host.
   const sorted=[...v.files].sort((a,b)=>a.path<b.path ? -1 : a.path>b.path ? 1 : 0);
   let total=0;
   const hashes=await Promise.all(sorted.map(async(f,index)=>{
     requireMatch(typeof f.path==="string" && f.path && !f.path.includes("\0") && index===sorted.findIndex(other=>other.path===f.path));
-    requireMatch(["manifest","reference","sql"].includes(f.kind) && typeof f.contents==="string" && !f.contents.includes("\0"));
+    requireMatch(["manifest","reference","sql","job","model","snapshot","migration","chart","document"].includes(f.kind) && typeof f.contents==="string" && !f.contents.includes("\0"));
     const count=byteLength(f.contents);total+=count;
-    requireMatch(count<=(f.kind==="sql" ? 512 : 64)*1024 && total<=2*1024*1024);
+    requireMatch(count<=(["manifest","reference","job"].includes(f.kind) ? 64 : 512)*1024 && total<=2*1024*1024);
     return f.path+"\0"+await fingerprint(f.contents)+"\n";
   }));
   requireMatch(await fingerprint(hashes.join(""))===v.fingerprint);
   requireMatch(v.references.every(r=>r.id && v.files.some(f=>f.path===r.path && f.kind==="reference") &&
     (!r.mapping || r.stale || compatible(r.mapping,r))) && v.queries.every(q=>
     v.files.some(f=>f.path===q.path && f.kind==="sql") && v.references.some(r=>r.id===q.reference)));
+  requireMatch((v.jobs ?? []).every(j=>j.id && v.files.some(f=>f.path===j.path && f.kind==="job") && v.references.some(r=>r.id===j.reference)));
   return v;
 }
 const mutation=(command:string,workspaceId:string,args:Record<string,unknown>={})=>invoke<View>(command,{workspaceId,...args}).then(v=>viewReceipt(v,workspaceId));
