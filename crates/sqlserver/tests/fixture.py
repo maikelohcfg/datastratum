@@ -114,7 +114,12 @@ def qualify(directory, major):
         backup_ready = True
         for source in (cert, key):
             command(["docker", "cp", str(source), f"{cid}:{STAGING}/{source.name}"])
-        root("chown", "-R", "mssql:mssql", STAGING)
+        uid, gid = root("id", "-u", "mssql"), root("id", "-g", "mssql")
+        if not uid.isdecimal() or not gid.isdecimal():
+            raise ValueError("The fixture SQL Server account has no local UID/GID.")
+        root("chown", f"0:{gid}", STAGING)
+        root("chmod", "0710", STAGING)
+        root("chown", f"{uid}:{gid}", f"{STAGING}/tls.crt", f"{STAGING}/tls.key")
         root("chmod", "0600", f"{STAGING}/tls.key")
         changed = True
         for setting, value in (("tlscert", f"{STAGING}/tls.crt"), ("tlskey", f"{STAGING}/tls.key"),
