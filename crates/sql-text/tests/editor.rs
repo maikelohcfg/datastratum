@@ -200,7 +200,15 @@ fn dialect_guards_are_checked_for_every_plan_scope() {
     );
     assert!(all("SELECT (ARRAY[1, 2, 3])[1:2]").is_ok());
     assert!(validate_dialect(16, true, "UTF8").is_ok());
-    assert!(validate_dialect(18, true, "UTF8").is_err());
+    for major in 15..=18 {
+        assert!(validate_dialect(major, true, "UTF8").is_ok());
+    }
+    for major in [14, 19] {
+        assert!(validate_dialect(major, true, "UTF8").is_err());
+    }
+    let numeric_separator = datastratum_sql_text::plan("SELECT 1_000", 0, 0, Scope::All).unwrap();
+    assert!(datastratum_sql_text::validate_server_syntax(&numeric_separator, 15).is_err());
+    assert!(datastratum_sql_text::validate_server_syntax(&numeric_separator, 16).is_ok());
     assert!(validate_dialect(16, false, "UTF8").is_err());
     assert!(validate_dialect(16, true, "LATIN1").is_err());
     for prefix in [

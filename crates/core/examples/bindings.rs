@@ -23,9 +23,9 @@ use datastratum_core::{
     BuilderQuery, BuilderRelationInfo, BuilderRelationship, BuilderSide, BuilderSort,
 };
 use datastratum_core::{
-    CapabilityStatus, Column, Document, KeyExpiry, KeyMetadata, MetadataPage, ObjectSummary,
-    OperationContext, OperationState, ResultPage, Value, WIRE_VERSION, WorkbenchContext,
-    WorkbenchTarget,
+    CapabilityStatus, Column, Document, KeyExpiry, KeyMetadata, MetadataColumns, MetadataPage,
+    ObjectSummary, OperationContext, OperationState, ResultPage, Value, WIRE_VERSION,
+    WorkbenchContext, WorkbenchTarget,
 };
 use datastratum_core::{
     ComparisonClass, ComparisonCounts, ComparisonDetail, ComparisonEvidence, ComparisonKind,
@@ -92,6 +92,10 @@ use datastratum_core::{
     MongoSlot,
 };
 use datastratum_core::{
+    McpCatalogEdge, McpCatalogGrant, McpCatalogObject, McpCatalogPair, McpCatalogReview,
+    McpCatalogScope,
+};
+use datastratum_core::{
     McpChangeGrant, McpChangeReceipt, McpChangeScope, McpClient, McpClientsState,
     McpComparisonGrant, McpComparisonOpen, McpComparisonReview, McpGrant, McpPending,
     McpQueryGrant, McpQueryOpen, McpQueryReview, McpRowGrant, McpRowReview, McpRowScope, McpScope,
@@ -150,8 +154,10 @@ use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
 
 use datastratum_core::{
-    PortableDraft, PortableFile, PortableProfile, PortableProfilePage, PortableQuery,
-    PortableReference, PortableWorkspaceView,
+    InstalledPlugin, PluginExportReview, PluginInfo, PluginReview, PluginRun, PortableDraft,
+    PortableFile, PortableJob, PortableProfile, PortableProfilePage, PortableQuery,
+    PortableReference, PortableWorkspaceView, ScheduleReview, ScheduleRun, ScheduleStep,
+    ScheduleView,
 };
 
 fn main() -> io::Result<()> {
@@ -175,6 +181,12 @@ fn main() -> io::Result<()> {
         McpQueryReview::decl(&config),
         McpQueryGrant::decl(&config),
         McpQueryOpen::decl(&config),
+        McpCatalogObject::decl(&config),
+        McpCatalogPair::decl(&config),
+        McpCatalogEdge::decl(&config),
+        McpCatalogScope::decl(&config),
+        McpCatalogReview::decl(&config),
+        McpCatalogGrant::decl(&config),
         McpChangeScope::decl(&config),
         McpChangeGrant::decl(&config),
         McpChangeReceipt::decl(&config),
@@ -185,6 +197,16 @@ fn main() -> io::Result<()> {
         PortableQuery::decl(&config),
         PortableWorkspaceView::decl(&config),
         PortableDraft::decl(&config),
+        ScheduleReview::decl(&config),
+        ScheduleStep::decl(&config),
+        ScheduleRun::decl(&config),
+        ScheduleView::decl(&config),
+        PluginInfo::decl(&config),
+        PluginReview::decl(&config),
+        InstalledPlugin::decl(&config),
+        PluginExportReview::decl(&config),
+        PluginRun::decl(&config),
+        PortableJob::decl(&config),
         McpClient::decl(&config),
         McpScope::decl(&config),
         McpClientsState::decl(&config),
@@ -401,6 +423,7 @@ fn main() -> io::Result<()> {
         MongoAggregateStatus::decl(&config),
         MongoAggregateRun::decl(&config),
         ObjectSummary::decl(&config),
+        MetadataColumns::decl(&config),
         MetadataPage::decl(&config),
         MysqlCatalogSource::decl(&config),
         MysqlCatalogObject::decl(&config),
@@ -540,6 +563,7 @@ fn main() -> io::Result<()> {
             output.push('\n');
         }
     }
+    output.push_str("\nexport type * from './sqlserver';\n");
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
         [] => {

@@ -149,6 +149,22 @@ impl<'a> Source<'a> {
         self.tokens.get(first..end).unwrap_or_default()
     }
 
+    /// PostgreSQL 18 rejects a positional number outside int32 in its lexer.
+    /// Classify the authored bind key inside the requested scope, before parsing.
+    pub fn check_parameter_tokens(&self, span: &Range<usize>) -> Result<(), Error> {
+        for token in self.tokens_in(span) {
+            if token.kind == TokenKind::LexicalError
+                && let Some(rest) = self.text[token.span.start..span.end].strip_prefix('$')
+            {
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                if digits != 0 && rest[..digits].parse::<u16>().is_err() {
+                    return Err(Error::ParameterKey);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn safe_cut(&self, byte: usize) -> bool {
         let index = self.tokens.partition_point(|t| t.span.end <= byte);
         let comment = self.comments.partition_point(|c| c.end <= byte);

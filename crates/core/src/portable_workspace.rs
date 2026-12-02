@@ -1,6 +1,6 @@
 //! Local desktop inspection of versioned workspace files and their device-local mapping.
 use crate::McpQueryOpen;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 #[derive(Clone, Serialize, TS)]
@@ -11,7 +11,7 @@ pub struct PortableFile {
     pub contents: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PortableProfile {
     pub id: String,
@@ -60,6 +60,7 @@ pub struct PortableWorkspaceView {
     pub files: Vec<PortableFile>,
     pub references: Vec<PortableReference>,
     pub queries: Vec<PortableQuery>,
+    pub jobs: Vec<PortableJob>,
     pub profiles: Vec<PortableProfile>,
     pub profiles_after: Option<String>,
     pub profile_problem: Option<String>,
@@ -72,4 +73,13 @@ pub struct PortableWorkspaceView {
 pub struct PortableDraft {
     pub request_id: String,
     pub open: McpQueryOpen,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PortableJob {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub reference: String,
 }

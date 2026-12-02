@@ -16,6 +16,7 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
   const [draft,setDraft]=useState(blankDraft),[tx,setTx]=useState<SqlServerTransaction|null>({depth:0,state:0}),[retired,setRetired]=useState(false);
   const [batch,setBatch]=useState<SqlServerBatch|null>(null),[issue,setIssue]=useState(""),[note,setNote]=useState("");
   const [action,working]=useState<Action|null>(null),lock=useRef<Action|null>(null),request=useRef(""),[canceling,setCanceling]=useState(false);
+  const sequence=useRef(0);
   const [objects,setObjects]=useState<SqlServerCatalogObject[]|null>(null),[after,setAfter]=useState<number|null>(null);
   const [object,setObject]=useState<SqlServerCatalogObject|null>(null),[columns,setColumns]=useState<SqlServerCatalogColumn[]|null>(null);
   const [showTx,setShowTx]=useState(false),live=useRef(true);
@@ -57,7 +58,7 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
     if(source.length>524288 || new TextEncoder().encode(source).length>524288){setIssue("The SQL draft exceeds 512 KiB.");return;}
     if(!begin("execute"))return;
     const token=crypto.randomUUID();request.current=token;setShowTx(false);setBatch(null);setNote("");setCanceling(false);
-    try{const receipt=await server.execute(sessionId,token,source,scope,start,finish);
+    try{const receipt=await server.execute(sessionId,token,++sequence.current,source,scope,start,finish);
       if(live.current){setBatch(receipt);setTx(receipt.transaction);}
     }catch(e){if(live.current)failure(e,true);}finally{request.current="";end();if(live.current)setCanceling(false);}
   }

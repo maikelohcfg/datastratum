@@ -303,7 +303,7 @@ fn validate_session(session: &Session, recovery: bool) -> Result<(), EditorError
     // ROLLBACK consists entirely of invariant ASCII and has no quoted tokens.
     // It must remain available to unwind SET LOCAL inside a pinned transaction.
     if recovery
-        && major == 16
+        && (15..=18).contains(&major)
         && matches!(
             status,
             TransactionStatus::Active | TransactionStatus::Failed

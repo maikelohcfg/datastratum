@@ -6,8 +6,8 @@ export const server={
   close:(sessionId:string,discard:boolean)=>invoke<void>("sqlserver_close",{sessionId,discard}),
   objects:(sessionId:string,afterId:number)=>invoke<SqlServerObjects>("sqlserver_objects",{sessionId,afterId,limit:50}),
   columns:(sessionId:string,objectId:number)=>invoke<SqlServerCatalogColumn[]>("sqlserver_columns",{sessionId,objectId}),
-  execute:(sessionId:string,requestId:string,sql:string,scope:"batch"|"selection"|"all",start:number,end:number)=>
-    invoke<SqlServerBatch>("sqlserver_execute",{sessionId,requestId,sql,scope,start,end}),
+  execute:(sessionId:string,requestId:string,sequence:number,sql:string,scope:"batch"|"selection"|"all",start:number,end:number)=>
+    invoke<SqlServerBatch>("sqlserver_execute",{sessionId,requestId,sequence,sql,scope,start,end}),
   format:(sql:string)=>invoke<string>("sqlserver_format",{sql}),
   cancel:(sessionId:string,requestId:string)=>invoke<void>("sqlserver_cancel",{sessionId,requestId}),
 };

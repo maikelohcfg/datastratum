@@ -327,6 +327,37 @@ impl Session {
         })
     }
 
+    /// Bounded discoverable column names on the current connection. An absent
+    /// table and a table with no readable columns yield the same result.
+    pub async fn completion_columns(
+        &mut self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<Column>, Error> {
+        let mut columns = Vec::new();
+        self.operation()?.run(
+            "SELECT a.attname::text,t.typname::text
+             FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid
+             JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
+             JOIN pg_catalog.pg_type t ON t.oid=a.atttypid
+             WHERE n.nspname::text=$1 AND c.relname::text=$2 AND c.relkind IN ('r','p','v','m','f')
+             AND a.attnum>0 AND NOT a.attisdropped AND pg_catalog.has_schema_privilege(n.oid,'USAGE')
+             AND pg_catalog.has_column_privilege(c.oid,a.attnum,'SELECT')
+             ORDER BY a.attnum LIMIT 257",
+            &[&schema,&table], PageLimits::default(), |event| {
+                if let Event::Page(page)=event {
+                    for row in page.rows {
+                        if let [datastratum_core::Value::Text(name),datastratum_core::Value::Text(native_type)] = row.as_slice() {
+                            columns.push(Column{name:name.clone(),native_type:native_type.clone()});
+                        }
+                    }
+                }
+                std::future::ready(Ok(()))
+            }
+        ).await?;
+        Ok(columns)
+    }
+
     /// Lists visible tables/views in one schema, in deterministic keyset order.
     pub async fn relations(
         &mut self,

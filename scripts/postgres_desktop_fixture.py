@@ -16,7 +16,7 @@ spec.loader.exec_module(tls)
 
 
 @contextmanager
-def database_fixture(work, linux):
+def database_fixture(work, linux, *, image=None):
     with ExitStack() as stack:
         assets = work / "server"
         assets.mkdir()
@@ -38,7 +38,10 @@ def database_fixture(work, linux):
         stack.callback(
             tls.run, "docker", "network", "rm", network, stdout=subprocess.DEVNULL
         )
-        sql_image = tls.pinned_image("core", "postgres-dev", "postgres")
+        sql_image = image or tls.pinned_image("core", "postgres-dev", "postgres")
+        name, _, digest = sql_image.partition("@sha256:")
+        if name.split(":")[0] != "postgres" or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("A fixture requires an official, digest-pinned PostgreSQL image.")
         startup = """set -eu
 install -d -m 0700 -o postgres -g postgres /run/ds
 install -m 0600 -o postgres -g postgres /fixture/password /run/ds/password

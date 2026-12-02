@@ -19,3 +19,43 @@ The standalone fixture builds the CLI and exercises its normal TLS path, native 
 ```sh
 python3 apps/cli/tests/saved_query_fixture.py
 ```
+
+## Capture a schema, compare files and export a table
+
+The installed CLI accepts the same verified PostgreSQL launcher settings as a saved query. Snapshots contain role-visible schema metadata and a deterministic content fingerprint. A diff reads both files locally. It reports changes relative to the reference and returns up to 32 observations per page. Pass the returned `nextOffset` to `--offset` for subsequent pages. Each output filename must be unused.
+
+```sh
+datastratum snapshot --schema public --output before.json
+datastratum snapshot --schema public --output after.json
+datastratum diff --reference before.json --target after.json
+datastratum export --schema public --table orders --output orders.csv
+datastratum export --schema public --table orders --output orders.json
+datastratum export --schema public --table orders --output orders.parquet
+```
+
+Exports use a dedicated PostgreSQL read snapshot and the desktop format writers. Ctrl+C cancels the read. An output file becomes visible only after the encoder finishes.
+
+## Run a workspace job once
+
+Inspect the checked-in [example workspace](../../docs/design/workspace-schedules-v1/example/datastratum.yaml) and its exact definition. The explicit `--reference` maps that reference to the PostgreSQL environment of this invocation. The selected database role needs read access to the objects included by pg_dump. Install matching pg_dump and pg_restore, or set `DATASTRATUM_POSTGRES_BIN` to their absolute directory.
+
+```sh
+datastratum job inspect --workspace ./example --job daily-development-backup
+datastratum job run --workspace ./example --job daily-development-backup \
+  --trust <reviewed-fingerprint> --reference ecommerce-development --output-dir ./backups
+```
+
+Use the fingerprint printed by inspect and an existing output directory outside the workspace. Each run creates a new private subdirectory for its snapshot, custom archive and outcome receipt. The verification step checks the archive digest and reads its table of contents with pg_restore. The CLI process runs once. Desktop schedule activation is a separate local decision.
+
+## Connect to SQL Server
+
+Use a local launcher or secret manager to supply `MSSQL_HOST`, `MSSQL_DATABASE`, `MSSQL_USER` and `MSSQL_PASSWORD`. `MSSQL_PORT` defaults to 1433. Set `MSSQL_CA_FILE` for a private CA. The TDS client requires TLS with server identity verification.
+
+```sh
+datastratum sqlserver test
+datastratum sqlserver objects --limit 25
+datastratum sqlserver columns --object 12345
+datastratum sqlserver query --file report.sql
+```
+
+A query runs the file's T-SQL batches on one connection and reports ordered result sets and transaction state. Finish any transaction within that invocation. An open transaction is rolled back when the CLI disconnects. Check native SQL Server qualification in the [implementation plan](../../docs/implementation-plan.md#milestone-work-packages).

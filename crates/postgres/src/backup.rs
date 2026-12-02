@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 use tokio_postgres::Client;
-pub use utility::{Access, Utilities, discover};
+pub use utility::{Access, Utilities, discover, verify_archive_toc};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]

@@ -1,8 +1,11 @@
 //! Bounded, non-executing reader for versioned, Git-shareable workspaces.
 mod disk;
+pub mod job;
 mod manifest;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+pub mod windows_acl;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -55,7 +58,14 @@ pub struct QueryRef {
     pub connection: String,
 }
 #[derive(Clone, PartialEq, Eq)]
+pub struct Artifact {
+    pub path: String,
+    pub kind: &'static str,
+}
+#[derive(Clone, PartialEq, Eq)]
 pub struct Snapshot {
+    pub jobs: Vec<job::Job>,
+    pub artifacts: Vec<Artifact>,
     pub name: String,
     pub fingerprint: String,
     pub files: Vec<WorkspaceFile>,
@@ -95,11 +105,22 @@ impl Folder {
     pub fn path(&self) -> &Path {
         &self.path
     }
+    pub fn same_directory(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+
     pub fn identity(&self) -> &str {
         &self.identity
     }
     pub fn inspect(&self) -> Result<Snapshot> {
         self.inspect_with(|| {})
+    }
+    pub fn clone_directory_handle(&self) -> Result<File> {
+        self.current()?;
+        self.handle.try_clone().map_err(|_| Error::Unavailable)
+    }
+    pub fn is_current(&self) -> Result<()> {
+        self.current()
     }
     fn current(&self) -> Result<()> {
         let current = disk::open_root(&self.path)
@@ -139,6 +160,19 @@ impl Folder {
             read.file(&query.path, MAX_SQL_BYTES)?;
             queries.push(query);
         }
+        let mut jobs: Vec<job::Job> = Vec::new();
+        for path in &manifest.jobs {
+            let job = job::read(path, read.file(path, MAX_YAML_BYTES)?)?;
+            if jobs.iter().any(|old| old.id == job.id)
+                || !connections.iter().any(|r| r.id == job.reference)
+            {
+                return Err(Error::Invalid);
+            }
+            jobs.push(job);
+        }
+        for artifact in &manifest.artifacts {
+            read.file(&artifact.path, MAX_SQL_BYTES)?;
+        }
         // Reopen each name from the pinned folder. A file or intermediate directory
         // replaced during the snapshot must never lend its old stamp to new bytes.
         during();
@@ -161,6 +195,8 @@ impl Folder {
         self.current()?;
         let fingerprint = fingerprint(&read.files);
         Ok(Snapshot {
+            jobs,
+            artifacts: manifest.artifacts,
             name: manifest.name,
             fingerprint,
             files: read.files,

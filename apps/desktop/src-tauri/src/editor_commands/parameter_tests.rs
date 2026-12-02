@@ -10,6 +10,7 @@ pub(super) fn host(workbench: Workbench) -> App<MockRuntime> {
         .manage(crate::mongo_browser::MongoBrowser::new(None))
         .invoke_handler(tauri::generate_handler![
             crate::workbench_context,
+            crate::schema_columns,
             super::editor_draft_ticket,
             super::editor_describe_parameters,
             super::editor_describe_estimate,
@@ -109,21 +110,63 @@ fn workbench_can_describe_parameters_offline_in_original_editor_coordinates() {
 #[test]
 #[ignore = "uses the local disposable PostgreSQL reader"]
 fn normal_editor_commands_bind_the_scoped_values_and_return_exact_results() {
-    use datastratum_application::connection::ConnectionMode;
+    scoped_values(datastratum_application::connection::ConnectionMode::LoopbackFixture);
+}
+
+#[cfg(feature = "fixtures")]
+#[test]
+#[ignore = "Runs against the four disposable TLS servers in scripts/postgres-versions.py."]
+fn postgres_versions_verified_tls() {
+    scoped_values(datastratum_application::connection::ConnectionMode::VerifiedTls);
+}
+
+#[cfg(feature = "fixtures")]
+fn scoped_values(mode: datastratum_application::connection::ConnectionMode) {
     use std::time::{Duration, Instant};
     use tauri::Manager;
     use uuid::Uuid;
 
     let directory = tempfile::tempdir().unwrap();
-    let app = host(Workbench::new(Some((
-        ConnectionMode::LoopbackFixture,
-        directory.path().into(),
-    ))));
+    let app = host(Workbench::new(Some((mode, directory.path().into()))));
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .unwrap();
     let ctx = invoke(&window, "workbench_context", json!({})).unwrap();
     let session = ctx["target"]["sessionId"].as_str().unwrap();
+    if matches!(
+        mode,
+        datastratum_application::connection::ConnectionMode::VerifiedTls
+    ) {
+        let columns = |table| {
+            invoke(
+                &window,
+                "schema_columns",
+                json!({"sessionId":session,"schema":"public","table":table}),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            columns("mixed.Name")["columns"],
+            json!([{"name":"Readable Name","nativeType":"int8"}])
+        );
+        let wide = columns("wide_columns");
+        assert_eq!(wide["columns"].as_array().unwrap().len(), 256);
+        assert_eq!(wide["truncated"], true);
+        assert!(
+            columns("not_present")["columns"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            invoke(
+                &window,
+                "schema_columns",
+                json!({"sessionId":Uuid::new_v4(),"schema":"public","table":"wide_columns"})
+            )
+            .is_err()
+        );
+    }
     let editor = invoke(&window, "editor_open", json!({"sessionId":session})).unwrap();
     let key = json!({"sessionId":session, "editorId":editor["editorId"]});
     let source =

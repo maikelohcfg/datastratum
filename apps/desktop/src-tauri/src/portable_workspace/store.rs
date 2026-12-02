@@ -20,7 +20,16 @@ impl Overlay {
                folder TEXT NOT NULL, reference TEXT NOT NULL, profile_id TEXT NOT NULL,
                profile_revision INTEGER NOT NULL, name TEXT NOT NULL, db_name TEXT NOT NULL,
                environment TEXT NOT NULL, driver TEXT NOT NULL,
-               PRIMARY KEY(folder,reference));",
+               PRIMARY KEY(folder,reference));
+            CREATE TABLE IF NOT EXISTS schedule_authorities(
+               folder TEXT NOT NULL, reference TEXT NOT NULL, token TEXT NOT NULL,
+               PRIMARY KEY(folder,reference));
+            CREATE TRIGGER IF NOT EXISTS changed_workspace_trust AFTER UPDATE ON workspace_trust
+                BEGIN DELETE FROM schedule_authorities WHERE folder=OLD.folder; END;
+            CREATE TRIGGER IF NOT EXISTS removed_workspace_trust AFTER DELETE ON workspace_trust
+                BEGIN DELETE FROM schedule_authorities WHERE folder=OLD.folder; END;
+            CREATE TRIGGER IF NOT EXISTS changed_workspace_mapping AFTER UPDATE ON workspace_mapping
+                BEGIN DELETE FROM schedule_authorities WHERE folder=OLD.folder AND reference=OLD.reference; END;",
         )
         .map_err(|_| FAILED)?;
         Ok(Self { db, _lock: lock })
@@ -63,6 +72,17 @@ impl Overlay {
             .execute("DELETE FROM workspace_trust WHERE folder=?", [folder])
             .map_err(|_| FAILED)?;
         Ok(())
+    }
+    pub fn schedule_authority(&self, folder: &str, reference: &str) -> Result<String> {
+        self.db.execute("INSERT INTO schedule_authorities(folder,reference,token) VALUES(?,?,?) ON CONFLICT(folder,reference) DO NOTHING",
+            params![folder,reference,Uuid::new_v4().to_string()]).map_err(|_|FAILED)?;
+        self.db
+            .query_row(
+                "SELECT token FROM schedule_authorities WHERE folder=? AND reference=?",
+                params![folder, reference],
+                |r| r.get(0),
+            )
+            .map_err(|_| FAILED.into())
     }
     pub fn mapping(&self, folder: &str, reference: &str) -> Result<Option<PortableProfile>> {
         self.db

@@ -37,6 +37,17 @@ pub struct MetadataPage {
     pub next_after: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataColumns {
+    pub session_id: String,
+    pub connection_revision: u32,
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<crate::Column>,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbenchTarget {

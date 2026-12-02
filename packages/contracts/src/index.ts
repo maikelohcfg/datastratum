@@ -42,6 +42,18 @@ export type McpQueryGrant = { id: string, expiresAt: string, status: string, all
 
 export type McpQueryOpen = { editor: EditorSnapshot, sql: string, sqlFingerprint: string, sessionId: string, connectionId: string, connectionRevision: number, };
 
+export type McpCatalogObject = { schema: string, table: string, };
+
+export type McpCatalogPair = { from: string, to: string, };
+
+export type McpCatalogEdge = { constraint: string, from: McpCatalogObject, to: McpCatalogObject, pairs: Array<McpCatalogPair>, };
+
+export type McpCatalogScope = { id: string, connectionName: string, connectionRevision: number, database: string, role: string, from: McpCatalogObject, to: McpCatalogObject, edges: Array<McpCatalogEdge>, };
+
+export type McpCatalogReview = { id: string, scope: McpCatalogScope, edge: McpCatalogEdge, disclosureJson: string, };
+
+export type McpCatalogGrant = { id: string, status: string, expiresUtc: string, };
+
 export type McpChangeScope = { id: string, connectionId: string, connectionName: string, connectionRevision: number, database: string, schema: string, table: string, keyColumn: string, keyValue: string, column: string, expected: string, writer: string, relationOid: string, xmin: string, wrapBoundary: string, sql: string, };
 
 export type McpChangeGrant = { id: string, canRevoke: boolean, scope: McpChangeScope, phase: string, expiresAt: string, proposalId: string | null, approvalId: string | null, jobId: string | null, digest: string | null, decisionExpiresAt: string | null, replacement: string | null, observed: string | null, observation: string | null, };
@@ -58,9 +70,29 @@ export type PortableReference = { id: string, path: string, driver: string, envi
 
 export type PortableQuery = { path: string, reference: string, };
 
-export type PortableWorkspaceView = { id: string, name: string, folder: string, version: number, fingerprint: string, trusted: boolean, changed: boolean, files: Array<PortableFile>, references: Array<PortableReference>, queries: Array<PortableQuery>, profiles: Array<PortableProfile>, profilesAfter: string | null, profileProblem: string | null, trustProblem: string | null, problem: string | null, };
+export type PortableWorkspaceView = { id: string, name: string, folder: string, version: number, fingerprint: string, trusted: boolean, changed: boolean, files: Array<PortableFile>, references: Array<PortableReference>, queries: Array<PortableQuery>, jobs: Array<PortableJob>, profiles: Array<PortableProfile>, profilesAfter: string | null, profileProblem: string | null, trustProblem: string | null, problem: string | null, };
 
 export type PortableDraft = { requestId: string, open: McpQueryOpen, };
+
+export type ScheduleReview = { workspaceId: string, folderIdentity: string, jobId: string, name: string, path: string, definition: string, workspaceFingerprint: string, jobFingerprint: string, reference: string, schema: string, cron: string, timezone: string, profile: PortableProfile | null, trusted: boolean, authorityId: string | null, };
+
+export type ScheduleStep = { id: string, phase: string, detail: string | null, sqlstate: string | null, exitCode: number | null, };
+
+export type ScheduleRun = { id: string, occurrence: string, phase: string, reason: string | null, startedAt: string | null, endedAt: string | null, archive: string | null, steps: Array<ScheduleStep>, };
+
+export type ScheduleView = { review: ScheduleReview, phase: string, reason: string | null, nextAt: string | null, outputFolder: string | null, activationId: string | null, reviewId: string | null, runs: Array<ScheduleRun>, };
+
+export type PluginInfo = { id: string, name: string, publisher: string, version: string, extension: string, fingerprint: string, signer: string | null, protocol: number, };
+
+export type PluginReview = { reviewId: string, plugin: PluginInfo, };
+
+export type InstalledPlugin = { plugin: PluginInfo, enabled: boolean, };
+
+export type PluginExportReview = { reviewId: string, plugin: PluginInfo, destination: string, connectionId: string, connectionRevision: number, sessionId: string, editorId: string, runId: string, statement: number, index: number, firstRow: string, rows: number, inputBytes: number, columns: Array<Column>, };
+
+export type PluginRun = { id: string, pluginId: string, phase: string, rows: number, bytes: number, message: string | null, };
+
+export type PortableJob = { id: string, name: string, path: string, reference: string, };
 
 export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null, comparison?: McpComparisonGrant, rowRead?: McpRowGrant, query?: McpQueryGrant, change?: McpChangeGrant, };
 
@@ -530,6 +562,8 @@ export type MongoAggregateRun = { runId: string, sessionId: string, pipeline: st
 
 export type ObjectSummary = { name: string, kind: string, };
 
+export type MetadataColumns = { sessionId: string, connectionRevision: number, schema: string, table: string, columns: Array<Column>, truncated: boolean, };
+
 export type MetadataPage = { context: OperationContext, schema: string, objects: Array<ObjectSummary>, nextAfter: string | null, };
 
 export type MysqlCatalogSource = { connectionId: string, connectionRevision: number, sessionId: string, database: string, };
@@ -842,3 +876,5 @@ export type ImportJob = { id: string, format: ExportFormat, fileName: string, sc
  * Key labels are available only during a live verification.
  */
 observations: Array<ImportObservation>, };
+
+export type * from './sqlserver';

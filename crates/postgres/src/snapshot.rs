@@ -483,3 +483,42 @@ impl Section {
         Ok(false)
     }
 }
+
+/// Portable capture used by CLI and scheduled jobs. It contains schema metadata only.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PortableCapture {
+    pub format_version: u32,
+    pub fingerprint: String,
+    pub content: SnapshotContent,
+}
+
+impl From<CapturedSchema> for PortableCapture {
+    fn from(schema: CapturedSchema) -> Self {
+        Self {
+            format_version: 1,
+            fingerprint: schema.fingerprint,
+            content: schema.content,
+        }
+    }
+}
+
+impl PortableCapture {
+    pub fn verify(&self) -> Result<(), SnapshotError> {
+        if self.format_version != 1
+            || self.content.format_version != 1
+            || self.content.tables.len() > TABLE_LIMIT
+            || self
+                .content
+                .tables
+                .iter()
+                .map(|t| t.columns.len() + t.indexes.len() + t.keys.len())
+                .sum::<usize>()
+                > ENTRY_LIMIT
+            || fingerprint(&self.content)? != self.fingerprint
+        {
+            return Err(SnapshotError::Changed);
+        }
+        Ok(())
+    }
+}

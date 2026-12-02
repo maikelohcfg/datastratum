@@ -14,7 +14,7 @@ bytes = "1"
 hex = "0.4"
 hmac = { version = "0.13", features = ["zeroize"] }
 sha2-current = { package = "sha2", version = "0.11", features = ["zeroize"] }
-pgtk-sql = { version = "=0.1.1", default-features = false, features = ["pg16", "spans"] }
+pgtk-sql = { version = "=0.1.1", default-features = false, features = ["pg18", "spans"] }
 datastratum-core.workspace = true
 datastratum-import = { path = "../import" }
 sha2 = "0.10"

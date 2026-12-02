@@ -12,6 +12,9 @@ ipc-benchmark = ["tauri/custom-protocol"]
 fixtures = ["datastratum-application/fixtures", "datastratum-keyvalue/fixtures"]
 
 [dependencies]
+jiff = "0.2.46"
+cap-primitives = "=4.0.3"
+datastratum-plugin-host = { path = "../../../crates/plugin-host" }
 datastratum-workspace = { path = "../../../crates/workspace" }
 async-trait = "0.1"
 datastratum-mcp-bridge = { path = "../../../crates/mcp-bridge" }
@@ -30,6 +33,7 @@ datastratum-mysql = { path = "../../../crates/mysql" }
 datastratum-keyvalue = { path = "../../../crates/keyvalue" }
 datastratum-profiles = { path = "../../../crates/profiles" }
 datastratum-mongodb = { path = "../../../crates/mongodb" }
+datastratum-sqlserver = { path = "../../../crates/sqlserver" }
 datastratum-postgres = { path = "../../../crates/postgres" }
 datastratum-sqlite = { path = "../../../crates/sqlite" }
 datastratum-sql-text = { path = "../../../crates/sql-text" }

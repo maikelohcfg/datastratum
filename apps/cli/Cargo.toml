@@ -13,12 +13,20 @@ path = "src/main.rs"
 fixtures = ["datastratum-application/fixtures"]
 
 [dependencies]
+cap-primitives = "=4.0.3"
+same-file = "1"
+sha2 = "0.10"
 clap = { version = "4", features = ["derive"] }
 datastratum-activity = { path = "../../crates/activity" }
 datastratum-application = { path = "../../crates/application", features = ["mongo"] }
 datastratum-core.workspace = true
+datastratum-sqlserver = { path = "../../crates/sqlserver" }
 datastratum-postgres = { path = "../../crates/postgres" }
 datastratum-sql-text = { path = "../../crates/sql-text" }
+datastratum-export = { path = "../../crates/export" }
+datastratum-workspace = { path = "../../crates/workspace" }
+serde.workspace = true
+tempfile = "3"
 dirs = "6"
 serde_json.workspace = true
 tokio = { version = "1", features = ["macros","rt-multi-thread","signal"] }
@@ -26,4 +34,6 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 rusqlite = "0.41"
-tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

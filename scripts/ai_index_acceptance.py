@@ -31,7 +31,7 @@ def seed_index(db):
     return password
 
 
-def run(upstream, model, revoke=False, default_prompt=False):
+def run(upstream, model, revoke=False, default_prompt=False, desktop_test=None):
     with tempfile.TemporaryDirectory(prefix="ds-index-turn-") as tmp:
         root = Path(tmp)
         with (
@@ -83,8 +83,11 @@ def run(upstream, model, revoke=False, default_prompt=False):
             if revoke:
                 env["DS_INDEX_REVOKE_DIR"] = str(root)
             try:
-                subprocess.run(
-                    [
+                test_name = "ai_index_integration::reviewed_model_proposal"
+                command = (
+                    [str(desktop_test), test_name, "--ignored", "--exact"]
+                    if desktop_test
+                    else [
                         "cargo",
                         "test",
                         "--offline",
@@ -93,15 +96,13 @@ def run(upstream, model, revoke=False, default_prompt=False):
                         "datastratum-desktop",
                         "--features",
                         "fixtures",
-                        "ai_index_integration::reviewed_model_proposal",
+                        test_name,
                         "--",
                         "--ignored",
                         "--exact",
-                    ],
-                    env=env,
-                    cwd=ROOT,
-                    check=True,
+                    ]
                 )
+                subprocess.run(command, env=env, cwd=ROOT, check=True, timeout=300)
                 if revoke:
                     assert (root / "revoked").is_file()
                     assert observer.chat == [(root / "first").read_bytes()]
@@ -162,6 +163,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--model", default="fixture-tools")
     parser.add_argument(
+        "--desktop-test",
+        type=Path,
+        help="Reuse the already compiled native desktop fixture executable",
+    )
+    parser.add_argument(
         "--revoke",
         action="store_true",
         help="Revoke metadata authority during the second disclosure",
@@ -172,4 +178,10 @@ if __name__ == "__main__":
         help="Allow the model to end the investigation with an explanation",
     )
     args = parser.parse_args()
-    run(args.ollama, args.model, args.revoke, args.default_prompt)
+    run(
+        args.ollama,
+        args.model,
+        args.revoke,
+        args.default_prompt,
+        args.desktop_test.resolve(strict=True) if args.desktop_test else None,
+    )

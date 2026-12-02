@@ -4,11 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "PostgreSQL 16 editor statement boundaries and SQL format validation"
+description = "PostgreSQL editor statement boundaries and SQL format validation"
 
 [dependencies]
 datastratum-core.workspace = true
-pgtk-sql = { version = "=0.1.1", default-features = false, features = ["pg16", "spans"] }
+pgtk-sql = { version = "=0.1.1", default-features = false, features = ["pg18", "spans"] }
 recursa = { version = "=0.1.7", default-features = false }
 thiserror.workspace = true
 

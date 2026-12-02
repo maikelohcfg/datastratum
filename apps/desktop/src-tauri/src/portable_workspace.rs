@@ -1,6 +1,8 @@
 //! One operator-selected folder, inspected by native handles. Trust and profile
 //! references are private to this OS account and never written to the workspace.
 pub(crate) mod draft;
+mod schedules;
+pub(crate) use schedules::{schedule_folder, schedule_review, schedule_saved, with_schedule_authority};
 mod store;
 
 use crate::{portable_profile, profiles::Profiles, workbench::Workbench};
@@ -192,6 +194,7 @@ impl State {
             fingerprint: String::new(),
             trusted: false,
             changed: false,
+            jobs: vec![],
             files: vec![],
             references: vec![],
             queries: vec![],
@@ -222,6 +225,10 @@ impl State {
                 "manifest"
             } else if s.connections.iter().any(|c| c.path == f.path) {
                 "reference"
+            } else if s.jobs.iter().any(|j| j.path == f.path) {
+                "job"
+            } else if let Some(a) = s.artifacts.iter().find(|a| a.path == f.path) {
+                a.kind
             } else {
                 "sql"
             };
@@ -258,6 +265,16 @@ impl State {
                 r.mapping = None;
             }
         }
+        view.jobs = s
+            .jobs
+            .iter()
+            .map(|j| datastratum_core::PortableJob {
+                id: j.id.clone(),
+                name: j.name.clone(),
+                path: j.path.clone(),
+                reference: j.reference.clone(),
+            })
+            .collect();
         view.queries = s
             .queries
             .iter()

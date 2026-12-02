@@ -6,7 +6,7 @@ Deliver a working, Apache-2.0 desktop database workbench for developers and DBAs
 
 Navicat is a reference for eventual feature coverage. DataStratum gets its own interaction design. The Tauri 2 desktop app hosts a React/TypeScript interface that issues typed commands. The platform-independent Rust core owns database sessions and connects directly to the databases the user selects. Core workflows work with AI disabled and without a DataStratum account or hosted service. Initial builds ship without telemetry, and update checks are optional. All first-party functionality is free. Project CI builds, tests with synthetic fixtures and produces packages. Users review and execute schema changes in the desktop workbench.
 
-The scope comes from the foundation’s feature matrix, engine contracts, POC scenarios and release gates, plus the supplied *Engineering Implementation Directive*, especially §§4, 7, 17, 20 and 24. The maintainer’s requirement for explicit approval of every visual concept applies from the first product screen. [DataStratum foundation v0.1](https://docs.google.com/document/d/1-e8S4xI8-BBef-Pf2hOWBlb6Zb9ETK44QR1mEIEnOH8/edit)
+The scope comes from the foundation’s feature matrix, engine contracts, POC scenarios and release gates, plus the supplied *Engineering Implementation Directive*, especially §§4, 7, 17, 20 and 24. The December 2 delivery instruction delegates routine visual decisions to the dedicated design agent. [DataStratum foundation v0.1](https://docs.google.com/document/d/1-e8S4xI8-BBef-Pf2hOWBlb6Zb9ETK44QR1mEIEnOH8/edit)
 
 ## How the work fits together
 
@@ -26,7 +26,7 @@ M0–M1 and the early M3 experiments determine the shared contracts. M2 and the 
 
 ## Sub-agent assignments
 
-The coordinating agent owns integration, shared Rust contracts and generated TypeScript bindings, architectural decisions, and the acceptance record. It reconciles cross-cutting changes in the root manifests, lockfiles and CI configuration with the assigned platform engineer. The maintainer owns product scope, visual approvals and release exceptions. Use **up to three concurrent sub-agents plus the coordinator**. An assignment can span multiple sessions. The dedicated design agent retains the concept history when it returns for another review.
+The coordinating agent owns integration, shared Rust contracts and generated TypeScript bindings, architectural decisions, and the acceptance record. It reconciles cross-cutting changes in the root manifests, lockfiles and CI configuration with the assigned platform engineer. The maintainer owns product scope and release exceptions. The design agent owns routine visual decisions. Use **up to three concurrent sub-agents plus the coordinator**. An assignment can span multiple sessions. The dedicated design agent retains the concept history when it returns for another review.
 
 | Work interval | Sub-agent 1 | Sub-agent 2 | Sub-agent 3 |
 |---|---|---|---|
@@ -47,12 +47,11 @@ In the proposed repository, the platform engineer owns the Tauri host and native
 
 **Each handoff records what actually ran.** Include the change or commit, tests and fixture versions, supported behavior, failure results, limitations and the next dependency this unlocks. A different engineer or agent reviews execution, credential, migration and authorization changes before integration. Integrate in dependency order and run the affected cross-module workflow on the combined revision.
 
-## Visual design and approval
+## Visual design and delivery
 
-1. **Brief one concept.** The coordinator gives the dedicated design sub-agent a real task, representative fixture data, relevant database capabilities and the states a user must distinguish. The first two concepts are the workbench shell and the connection flow.
-2. **Review a visible artifact together.** The designer produces a desktop-scale, versioned mockup or clickable prototype. The maintainer reviews it in the chat and iterates with the designer through the coordinator. Show focus order, keyboard actions and meaningful operating states. Identify the database and environment in text wherever a user can execute a change. For example, a grid needs to show which session owns an edit, how to apply it and what a concurrent-edit conflict looks like.
-3. **Record explicit approval.** Keep the reviewed artifact, revision, included screens/states and the maintainer’s decision together. Each concept requires its own approval. Shared styling can carry forward. A materially changed interaction or layout returns for review.
-4. **Implement and compare.** A frontend engineer builds the approved revision with actual Rust commands and fixture data. QA compares native screenshots with the approved concept and checks keyboard behavior, light/dark appearance, resizing and the relevant failure states. During concept review, core services, fixtures, native builds and nonvisual IPC measurements can proceed.
+On December 2, 2026, the maintainer asked the team to proceed through the outstanding plan without pausing for each visual concept. The dedicated design agent uses the established Cobalt workbench, reviews real task states and accessibility, and implements the surface alongside the native service. Prior individual approvals remain recorded with their concepts. The desktop operator still controls trust, credentials, disclosures and execution of reviewed database changes.
+
+Group fixture and integration checks by shared runtime or workflow. Validate changed code through its normal entry point, reuse evidence for unaffected paths and build installers from the integrated revision.
 
 | Review window | Concepts to bring to the maintainer |
 |---|---|
@@ -171,7 +170,7 @@ The desktop implements DuckDB local sources revision 1. Explorer opens a selecte
 
 The desktop implements DuckDB SQL workspace revision 1. **New query** opens a read-only tab bound to the selected table or Parquet file. Users can run the current statement, a complete selection or the whole tab, format with undo, cancel one tab and inspect exact typed results. Replacing a source withdraws the results and preserves the unsent draft. [Verification](verification/duckdb-sql.md) · [Approved design](design/duckdb-sql-v1/review.md)
 
-SQL Server conformance remains open in M3 and requires supported x64 infrastructure.
+SQL Server has a Rust TDS adapter and explicit environment-backed CLI and desktop entry points. Native engine conformance remains open until the documented fixture runs on a supported x64 host. [Driver and fixture](../crates/sqlserver/README.md)
 
 ### M4 · Database engineering, transfer and analytics
 
@@ -232,13 +231,15 @@ The desktop implements **PostgreSQL AI context and disclosure revision 1**, appr
 
 **Portable workspace opening and local trust revision 1, approved and implemented December 2, 2026.** The operator can inspect a shared folder, trust the reviewed files on this device, map a PostgreSQL connection reference and open saved SQL in an unsent tab. [Implementation and verification](verification/portable-workspace.md) · [Interactive review](design/portable-workspace-v1/index.html) · [Review scope](design/portable-workspace-v1/review.md)
 
-**App-open schedules and job review revision 1 is proposed for approval.** The operator reviews a daily development backup, activates it on this device and can inspect per-step outcomes or close during a run. [Interactive concept](design/workspace-schedules-v1/index.html) · [Review notes](design/workspace-schedules-v1/review.md)
+**App-open schedules and job review revision 1 is implemented.** The operator reviews a daily development backup, activates it on this device and can inspect per-step outcomes or close during a run. [Interactive concept](design/workspace-schedules-v1/index.html) · [Review notes](design/workspace-schedules-v1/review.md)
 
-**CLI saved query.** `datastratum query --file queries/report.sql --limit 25` executes a trusted local PostgreSQL query using explicit environment connection settings. The disposable PostgreSQL 16.16 TLS fixture on macOS arm64 verified native cell types, bounded and empty results, cancellation, and rejected writes. The desktop supports device-local workspace mappings. Scheduled jobs have a separate review. [CLI guide and reproduction](../apps/cli/README.md)
+**CLI saved query.** `datastratum query --file queries/report.sql --limit 25` executes a trusted local PostgreSQL query using explicit environment connection settings. The disposable PostgreSQL 16.16 TLS fixture on macOS arm64 verified native cell types, bounded and empty results, cancellation, and rejected writes. The desktop supports device-local workspace mappings. Scheduled jobs have a separate review. The CLI also supports PostgreSQL snapshot, offline diff, CSV/JSON/Parquet export and a one-shot reviewed workspace job. [CLI guide and reproduction](../apps/cli/README.md)
 
 - **Workspace and CLI.** Version deterministic Git-friendly queries, connection references, models, snapshots, migrations, jobs and charts. Resolve endpoints and vault references with local overlays. Test atomic writes, concurrent desktop/CLI access, format migration, imported workspace trust and sensitive history retention. Demonstrate explicit CLI commands for connection testing, a saved query, snapshot/diff, export and a fixture job. Use the shared core, explicit credential sources, machine-readable results and meaningful exit codes.
 - **Desktop scheduling.** Extend the M2 job service with persisted schedules, timezones, dependencies between steps and failure policies. Jobs can run while the app is open or minimized. Skip missed runs by default, avoid overlapping runs and handle sleep, DST and shutdown explicitly. Check both a completed scheduled run and a trigger due after app exit. A deliberately invoked CLI job has its own lifecycle.
 - **Plugin host.** Version the manifest, handshake, capabilities, request/response, progress, cancellation and errors. Install a trusted, independently built export formatter from a local package, run it on real results and remove it. Run native executables out of process, validate archive paths and compatibility, verify integrity, and make publisher/trust decisions visible. Test incompatible versions, cancellation and worker crashes while the desktop remains usable. Document the SDK and how to build the example independently.
+
+The desktop installs reviewed local formatter packages and exports one retained PostgreSQL result page through a native worker. The example builds independently with Go and can be installed without a package registry. [Plugin SDK](plugin-development/README.md) · [Example](../examples/markdown-export/main.go) · [M6 verification](verification/workspace-jobs-plugins-cli.md)
 
 ### M7 · Validate a release candidate
 

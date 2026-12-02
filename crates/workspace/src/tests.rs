@@ -284,3 +284,35 @@ fn racing_directory_link_cannot_read_an_external_query() {
     });
     assert_eq!(folder.inspect().unwrap().fingerprint, REVIEWED);
 }
+
+#[test]
+fn scheduled_workspaces_bind_definitions_artifacts_and_connections_to_the_review() {
+    let (_tmp, folder) = fixture();
+    let root = folder.path();
+    let job =
+        include_str!("../../../docs/design/workspace-schedules-v1/example/jobs/daily-backup.yaml");
+    fs::create_dir(root.join("jobs")).unwrap();
+    fs::write(root.join("jobs/daily.yaml"), job).unwrap();
+    fs::create_dir(root.join("models")).unwrap();
+    fs::write(root.join("models/orders.json"), "{}").unwrap();
+    let original = fs::read_to_string(root.join(MANIFEST)).unwrap();
+    fs::write(
+        root.join(MANIFEST),
+        format!("{original}jobs: [jobs/daily.yaml]\nmodels: [models/orders.json]\n"),
+    )
+    .unwrap();
+    let accepted = folder.inspect().unwrap();
+    assert_eq!(accepted.jobs[0].schema, "public");
+    assert_eq!(accepted.artifacts[0].kind, "model");
+    fs::write(root.join("models/orders.json"), "{ }").unwrap();
+    assert_ne!(folder.inspect().unwrap().fingerprint, accepted.fingerprint);
+    for changed in [
+        job.replace("ecommerce-development", "missing"),
+        job.replace("dependsOn: [backup]", "dependsOn: [snapshot]"),
+        job.replace("archive_toc", "shell"),
+        job.replace("0 18", "60 18"),
+    ] {
+        fs::write(root.join("jobs/daily.yaml"), changed).unwrap();
+        assert!(folder.inspect().is_err());
+    }
+}

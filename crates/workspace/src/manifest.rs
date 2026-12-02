@@ -15,8 +15,22 @@ struct Version {
 struct ManifestV1 {
     version: u64,
     name: String,
+    #[serde(default)]
     connections: Bounded<String, MAX_CONNECTIONS>,
+    #[serde(default)]
     queries: Bounded<SavedQuery, MAX_QUERIES>,
+    #[serde(default)]
+    jobs: Bounded<String, 32>,
+    #[serde(default)]
+    models: Bounded<String, 64>,
+    #[serde(default)]
+    schemas: Bounded<String, 64>,
+    #[serde(default)]
+    migrations: Bounded<String, 64>,
+    #[serde(default)]
+    charts: Bounded<String, 64>,
+    #[serde(default)]
+    documents: Bounded<String, 64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,11 +50,18 @@ pub(super) struct Manifest {
     pub name: String,
     pub connections: Vec<String>,
     pub queries: Vec<QueryRef>,
+    pub jobs: Vec<String>,
+    pub artifacts: Vec<super::Artifact>,
 }
 
 enum Bounded<T, const N: usize> {
     Items(Vec<T>),
     TooMany,
+}
+impl<T, const N: usize> Default for Bounded<T, N> {
+    fn default() -> Self {
+        Self::Items(Vec::new())
+    }
 }
 impl<T, const N: usize> Bounded<T, N> {
     fn items(self) -> Result<Vec<T>> {
@@ -79,17 +100,17 @@ impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for Bounded<T, N
         d.deserialize_seq(BoundedVisitor::<T, N>(PhantomData))
     }
 }
-fn decode<T: DeserializeOwned>(body: &str) -> Result<T> {
+pub(super) fn decode<T: DeserializeOwned>(body: &str) -> Result<T> {
     let version: Version = serde_yaml::from_str(body).map_err(|_| Error::Invalid)?;
     if version.version != 1 {
         return Err(Error::Incompatible(version.version));
     }
     serde_yaml::from_str(body).map_err(|_| Error::Invalid)
 }
-fn label(value: &str) -> bool {
+pub(super) fn label(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
-fn identifier(value: &str) -> bool {
+pub(super) fn identifier(value: &str) -> bool {
     !value.trim().is_empty()
         && value.trim() == value
         && value.len() <= 128
@@ -168,8 +189,43 @@ pub(super) fn manifest(body: &str) -> Result<Manifest> {
             return Err(Error::Invalid);
         }
     }
+    let jobs = m.jobs.items()?;
+    for path in &jobs {
+        add(
+            &mut names,
+            path,
+            path.ends_with(".yaml") || path.ends_with(".yml"),
+        )?;
+    }
+    let groups = [
+        (m.models.items()?, "model", ".json"),
+        (m.schemas.items()?, "snapshot", ".json"),
+        (m.migrations.items()?, "migration", ".sql"),
+        (m.charts.items()?, "chart", ".json"),
+        (m.documents.items()?, "document", ".md"),
+    ];
+    if groups
+        .iter()
+        .map(|(paths, _, _)| paths.len())
+        .sum::<usize>()
+        > 64
+    {
+        return Err(Error::Limit);
+    }
+    let mut artifacts = Vec::new();
+    for (paths, kind, extension) in &groups {
+        for path in paths {
+            add(&mut names, path, path.ends_with(extension))?;
+            artifacts.push(super::Artifact {
+                path: path.clone(),
+                kind,
+            });
+        }
+    }
     Ok(Manifest {
         name: m.name,
+        jobs,
+        artifacts,
         connections,
         queries: queries
             .into_iter()

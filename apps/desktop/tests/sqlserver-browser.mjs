@@ -51,6 +51,7 @@ export async function verifySqlserver(browser,origin,watch){
     await p.getByRole("dialog",{name:"Inspect value"}).getByText("00 FF",{exact:true}).waitFor();await p.keyboard.press("Escape");
     await area.focus();await p.keyboard.press("End");await p.keyboard.press("Shift+Home");await b("Run selection").click();
     const selected=(await calls("sqlserver_execute")).at(-1);assert.equal(selected.scope,"selection");assert.equal(source.slice(selected.start,selected.end),"SELECT 2;");
+    assert.ok(selected.sequence > dispatch.sequence && dispatch.sequence >= 1);
     await b("Transaction · Idle").click();await b("Begin transaction").click();await b("Transaction · Active").waitFor();await b("New SQL editor").click();
     await b("Transaction · Idle").waitFor();await p.getByRole("tab",{name:"Query 1",exact:true}).click();await b("Transaction · Active").waitFor();
     await mode("fail");await b("Run all").click();await doc().getByText(/Number 2627 · State 1 · Severity 14 · Line 3/).waitFor();

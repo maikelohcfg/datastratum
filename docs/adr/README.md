@@ -7,9 +7,12 @@ The coordinator owns shared contracts and records evidence before a provisional 
 | ADR-001, ADR-002, ADR-003 | Local-first architecture, Tauri/React/Rust and shared-core dependency direction are adopted for M0. [Desktop architecture](0001-local-desktop.md) |
 | ADR-004, ADR-005, ADR-006, ADR-007 | Implemented initial contracts for three native data shapes, bounded result storage and PostgreSQL execution. Additional drivers and native IPC measurements will inform the SDK surface. [Native results and execution](0004-native-results.md) |
 | ADR-008 | Implemented native password entry, OS and session-only storage, revision-bound profiles and verified PostgreSQL TLS with optional pinned SSH forwarding. [Credentials and transport](0008-credentials-and-transport.md) |
+| ADR-009, ADR-013, ADR-014 | Portable file format, device-local trust and mappings, scheduled occurrences and out-of-process formatter protocol. [Workspaces, jobs and plugins](0009-workspaces-jobs-plugins.md) |
+| ADR-010, ADR-012 | Provider context, disclosure and one-time native approval. [AI disclosure](0010-provider-disclosure.md) |
 | ADR-011 | Local authenticated STDIO companion, per-session pairing, optional client-key reconnect and native PostgreSQL metadata grants. [External pairing and grants](0011-external-mcp-pairing.md) |
-| ADR-015 | Implemented PostgreSQL schema snapshot format 1, scoped read-only collection, deterministic fingerprints and immutable local receipts. Migration planning and application remain open. [Schema verification](0015-schema-verification.md) |
+| ADR-015 | Implemented PostgreSQL schema snapshot format 1, scoped read-only collection, deterministic fingerprints and immutable local receipts. Migration planning and one-time application use a staging-bound writer and fresh-session verification. [Schema verification](0015-schema-verification.md) |
 | ADR-016 | Adopted installed PostgreSQL tools for portable custom archives and an application-owned restore transaction. [Native utilities](0016-postgres-native-utilities.md) |
+| ADR-017, ADR-019, ADR-020 | Platform packaging, measured certification and reusable core boundaries. [Desktop distribution](0017-local-release.md) |
 | ADR-018 | Adopted Apache-2.0, maintainer-led governance and DCO contributor sign-off. [Repository governance](../../GOVERNANCE.md) |
 
 The [implementation plan](../implementation-plan.md) assigns the other decisions to the milestones that exercise them.

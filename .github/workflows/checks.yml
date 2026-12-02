@@ -21,6 +21,7 @@ jobs:
         run: |
           cargo test --locked --workspace --exclude datastratum-desktop
           cargo run --locked -p datastratum-core --example bindings -- --check
+          cargo run --locked -p datastratum-sqlserver --example bindings -- --check
       - name: Start disposable fixtures and verify seeds
         run: |
           python3 scripts/fixtures/manage.py init

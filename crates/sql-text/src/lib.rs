@@ -1,4 +1,4 @@
-//! Source-preserving PostgreSQL 16 editor operations.
+//! Source-preserving PostgreSQL editor operations.
 //!
 //! The native caller checks the live dialect before each dispatch. Planning never
 //! connects to a database. Every returned statement holds the same immutable draft.
@@ -56,14 +56,16 @@ pub enum Error {
     Empty,
     #[error("Select complete PostgreSQL statements, including all of their clauses.")]
     IncompleteSelection,
-    #[error("The SQL is incomplete or invalid for PostgreSQL 16.")]
+    #[error("The SQL is incomplete or invalid for the supported PostgreSQL grammar.")]
     Syntax,
     #[error("This editor cannot run psql commands or a COPY data stream.")]
     ClientScript,
     #[error("This command can change the SQL parsing settings required by the editor.")]
     LexicalSetting,
-    #[error("The editor requires PostgreSQL 16, UTF8 and standard-conforming strings.")]
+    #[error("The editor requires PostgreSQL 15 through 18, UTF8 and standard-conforming strings.")]
     Dialect,
+    #[error("This statement requires a newer PostgreSQL server.")]
+    NewerSyntax,
     #[error("Formatting would change SQL tokens, comments, or statement boundaries.")]
     FormatChanged,
     #[error(
@@ -171,7 +173,7 @@ pub fn validate_dialect(
     standard_conforming_strings: bool,
     client_encoding: &str,
 ) -> Result<(), Error> {
-    if server_major == 16
+    if (15..=18).contains(&server_major)
         && standard_conforming_strings
         && client_encoding.eq_ignore_ascii_case("UTF8")
     {
@@ -183,6 +185,31 @@ pub fn validate_dialect(
 
 /// Plan source ranges and their native bind slots. A semicolon belongs to its preceding statement. Trivia
 /// between statements belongs to the next, and trailing trivia to the last.
+/// Check the grammar and token features against the session before sending any
+/// statement in the submitted scope. Named parameters have already been rewritten.
+pub fn validate_server_syntax(statements: &[Statement], major: u32) -> Result<(), Error> {
+    use pgtk_sql::{MinimumVersion, TargetVersion, minimum_version::lexical_minimum_version_above};
+    let target = match major {
+        15 => TargetVersion::Pg15,
+        16 => TargetVersion::Pg16,
+        17 => TargetVersion::Pg17,
+        18 => return Ok(()),
+        _ => return Err(Error::Dialect),
+    };
+    for statement in statements {
+        let sql = statement.sql();
+        let parsed = parse_sql(sql).map_err(|_| Error::Syntax)?;
+        if parsed
+            .items()
+            .any(|item| item.minimum_version_above(target).is_some())
+            || lexical_minimum_version_above(pgtk_sql::lex(sql).tokens(), target).is_some()
+        {
+            return Err(Error::NewerSyntax);
+        }
+    }
+    Ok(())
+}
+
 pub fn plan(sql: &str, start: u32, end: u32, scope: Scope) -> Result<Vec<Statement>, Error> {
     let source = Source::new(sql)?;
     let selected = source.bytes(start, end)?;
@@ -199,6 +226,7 @@ pub fn plan(sql: &str, start: u32, end: u32, scope: Scope) -> Result<Vec<Stateme
                 .min(whole.len().saturating_sub(1));
             let current = whole.get(index).ok_or(Error::Empty)?;
             if current.rejected {
+                source.check_parameter_tokens(&current.span)?;
                 return Err(Error::Syntax);
             }
             if current.core.is_none() {
@@ -265,6 +293,7 @@ struct Island {
 }
 
 fn strict(source: &Source<'_>) -> Result<Vec<Island>, Error> {
+    source.check_parameter_tokens(&(0..source.text.len()))?;
     let doc = match parse_sql(source.text) {
         Ok(doc) => doc,
         Err(_) if source.tokens.iter().any(|t| t.kind == TokenKind::COLON) => {
@@ -442,6 +471,7 @@ fn selection(
     if !source.safe_cut(range.start) || !source.safe_cut(range.end) {
         return Err(Error::IncompleteSelection);
     }
+    source.check_parameter_tokens(&range)?;
     let mut expected = Vec::new();
     for i in whole {
         if i.lexical_change && i.span.start < range.end {

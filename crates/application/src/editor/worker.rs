@@ -186,10 +186,14 @@ async fn accept(
         EditorScope::Selection => Scope::Selection,
         EditorScope::All => Scope::All,
     };
-    let statements =
-        tokio::task::spawn_blocking(move || datastratum_sql_text::plan(&source, start, end, mode))
-            .await
-            .map_err(|_| EditorError::Worker)??;
+    let (major, _, _) = session.editor_dialect().map_err(|_| EditorError::Dialect)?;
+    let statements = tokio::task::spawn_blocking(move || {
+        let statements = datastratum_sql_text::plan(&source, start, end, mode)?;
+        datastratum_sql_text::validate_server_syntax(&statements, major)?;
+        Ok::<_, datastratum_sql_text::Error>(statements)
+    })
+    .await
+    .map_err(|_| EditorError::Worker)??;
     // Check the complete selected scope before reserving a receipt or dispatching
     // an earlier statement that could independently commit.
     bindings.check_scope(&statements)?;

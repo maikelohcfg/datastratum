@@ -54,30 +54,12 @@ bool ds_duckdb_file(void *owner, bool parquet, void *ctx, void (*finish)(void *,
                         nil, NO, ctx, finish);
 }
 
-bool ds_export_save(void *owner, const char *name, const char *extension, void *ctx,
-                    void (*finish)(void *, const char *)) {
-    NSWindow *parent = (__bridge NSWindow *)owner;
-    if (!parent || parent.attachedSheet) return false;
-    NSSavePanel *panel = [NSSavePanel savePanel];
-    panel.title = @"Export table";
-    panel.nameFieldStringValue = [NSString stringWithUTF8String:name];
-    NSString *suffix = [NSString stringWithUTF8String:extension];
-    if (@available(macOS 11.0, *)) {
-        UTType *type = [UTType typeWithFilenameExtension:suffix];
-        if (type) panel.allowedContentTypes = @[type];
-    } else {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        panel.allowedFileTypes = @[suffix];
-#pragma clang diagnostic pop
-    }
-    panel.allowsOtherFileTypes = NO;
-    panel.extensionHidden = NO;
-    panel.canCreateDirectories = YES;
-    [panel beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
-        finish(ctx, response == NSModalResponseOK ? panel.URL.fileSystemRepresentation : NULL);
-    }];
-    return true;
+bool ds_schedule_folder(void *owner, void *ctx, void (*finish)(void *, const char *)) {
+    return ds_open_location(owner, @"Choose schedule output folder", @"Select a private folder for snapshots and backups.", nil, YES, ctx, finish);
+}
+
+bool ds_plugin_file(void *owner, void *ctx, void (*finish)(void *, const char *)) {
+    return ds_open_location(owner, @"Choose formatter plugin", @"Select a DataStratum plugin package to review.", @"dsplugin", NO, ctx, finish);
 }
 
 @interface DSUnusedDatabaseName : NSObject <NSOpenSavePanelDelegate>
@@ -93,6 +75,35 @@ bool ds_export_save(void *owner, const char *name, const char *extension, void *
     return NO;
 }
 @end
+
+bool ds_export_save(void *owner, const char *name, const char *extension, bool plugin, void *ctx,
+                    void (*finish)(void *, const char *)) {
+    NSWindow *parent = (__bridge NSWindow *)owner;
+    if (!parent || parent.attachedSheet) return false;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    DSUnusedDatabaseName *validator = plugin ? [DSUnusedDatabaseName new] : nil;
+    panel.delegate = validator;
+    panel.title = plugin ? @"Export result page" : @"Export table";
+    panel.nameFieldStringValue = [NSString stringWithUTF8String:name];
+    NSString *suffix = [NSString stringWithUTF8String:extension];
+    if (@available(macOS 11.0, *)) {
+        UTType *type = [UTType typeWithFilenameExtension:suffix];
+        if (type) panel.allowedContentTypes = @[type];
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        panel.allowedFileTypes = @[suffix];
+#pragma clang diagnostic pop
+    }
+    panel.allowsOtherFileTypes = NO;
+    panel.extensionHidden = NO;
+    panel.canCreateDirectories = YES;
+    [panel beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
+        (void)validator;
+        finish(ctx, response == NSModalResponseOK ? panel.URL.fileSystemRepresentation : NULL);
+    }];
+    return true;
+}
 
 bool ds_sqlite_file(void *owner, bool create, void *ctx, void (*finish)(void *, const char *)) {
     NSWindow *parent = (__bridge NSWindow *)owner;

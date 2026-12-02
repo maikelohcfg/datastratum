@@ -431,13 +431,43 @@ pub(super) async fn restore_sql(
     stop: &AtomicBool,
 ) -> Result<String> {
     check_tools(tools).await?;
+    decode_sql(checked_scratch(archive).await?, tools, stop).await
+}
+
+async fn checked_scratch(archive: &Archive) -> Result<File> {
     let mut f = private_scratch()?;
     let mut output = tokio::fs::File::from_std(f.try_clone().map_err(io)?);
     checked_copy(archive, &mut output).await?;
     drop(output);
     f.rewind().map_err(io)?;
-    decode_sql(f, tools, stop).await
+    Ok(f)
 }
+
+/// Verify the bytes and list the custom archive with a matching local pg_restore.
+pub async fn verify_archive_toc(
+    archive: &Archive,
+    tools: &Utilities,
+    stop: &AtomicBool,
+) -> Result<()> {
+    check_tools(tools).await?;
+    let input = checked_scratch(archive).await?;
+    let mut cmd = command(&tools.restore);
+    cmd.args(["--format=custom", "--list"])
+        .stdin(Stdio::from(input));
+    let (bytes, _) = run(
+        cmd,
+        &mut tokio::io::sink(),
+        16 * 1024 * 1024,
+        stop,
+        "pg_restore",
+    )
+    .await?;
+    if bytes == 0 {
+        return Err(Error::new("pg_restore returned an empty archive listing."));
+    }
+    Ok(())
+}
+
 async fn decode_sql(f: File, tools: &Utilities, stop: &AtomicBool) -> Result<String> {
     let token = Uuid::new_v4().simple().to_string();
     let mut c = command(&tools.restore);

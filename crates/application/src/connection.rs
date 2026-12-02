@@ -24,6 +24,7 @@ pub struct Endpoint {
 pub struct LauncherConnection {
     config: Config,
     ca: Option<Vec<u8>>,
+    hostaddr: Option<String>,
     mode: ConnectionMode,
     pub endpoint: Endpoint,
 }
@@ -40,6 +41,8 @@ pub enum ConnectError {
     Port,
     #[error("could not read the configured PostgreSQL CA certificate")]
     CaFile,
+    #[error("PostgreSQL utility jobs require a verified TLS connection.")]
+    UtilityTls,
     #[error(transparent)]
     Database(#[from] datastratum_postgres::Error),
 }
@@ -80,7 +83,8 @@ impl LauncherConnection {
             .user(required("PGUSER")?)
             .dbname(required("PGDATABASE")?)
             .connect_timeout(Duration::from_secs(5));
-        if let Ok(address) = env::var("PGHOSTADDR") {
+        let hostaddr = env::var("PGHOSTADDR").ok();
+        if let Some(address) = &hostaddr {
             cfg.hostaddr(address.parse().map_err(|_| ConnectError::HostAddress)?);
         }
         if let Ok(password) = env::var("PGPASSWORD") {
@@ -96,9 +100,34 @@ impl LauncherConnection {
         };
         Ok(Self {
             config: cfg,
+            hostaddr,
             ca,
             mode,
             endpoint: Endpoint { host, port },
+        })
+    }
+
+    /// Use the same verified native connection settings for the matching pg_dump.
+    pub fn backup_access(&self) -> Result<datastratum_postgres::backup::Access<'_>, ConnectError> {
+        match self.mode {
+            ConnectionMode::VerifiedTls => {}
+            #[cfg(feature = "fixtures")]
+            ConnectionMode::LoopbackFixture => return Err(ConnectError::UtilityTls),
+        }
+        Ok(datastratum_postgres::backup::Access {
+            host: &self.endpoint.host,
+            hostaddr: self.hostaddr.as_deref(),
+            port: self.endpoint.port,
+            database: self
+                .config
+                .get_dbname()
+                .ok_or(ConnectError::Missing("PGDATABASE"))?,
+            user: self
+                .config
+                .get_user()
+                .ok_or(ConnectError::Missing("PGUSER"))?,
+            password: self.config.get_password().unwrap_or_default(),
+            ca_pem: self.ca.as_deref(),
         })
     }
 

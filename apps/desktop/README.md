@@ -492,3 +492,15 @@ This revision supports one non-null PostgreSQL `text` field of up to 256 UTF-8 b
 In Explorer, choose **Open workspace…** and select a folder containing `datastratum.yaml`. Select a listed file to inspect its contents. **Review workspace trust…** shows which files the decision covers and their combined fingerprint. Shared SQL or definition changes require a fresh review.
 
 To open a saved query, resolve its connection reference to a saved PostgreSQL profile with the same environment. Choose **Save local mapping**, then **Connect saved profile**. Select the SQL file and choose **Open as SQL draft**. Run the query explicitly from the new tab. Trust and profile mappings are stored on this device. You can choose **Forget workspace trust** to return to inspection. [Example workspace](../../docs/design/portable-workspace-v1/example/ecommerce-database/datastratum.yaml)
+
+### Run and inspect a workspace schedule
+
+Open a workspace that declares a job and inspect its schedule, timezone, database reference and ordered steps. The example captures a schema, writes a PostgreSQL custom backup and checks its table of contents. After trusting the files, map its development reference to a saved profile, select a private output folder and enable it on this device. DataStratum checks the profile again at execution. Missed occurrences and the outcomes of individual steps appear in the local history. Keep the desktop open or minimized for scheduled execution. For a terminal invocation, the packaged `datastratum job` command uses explicit local trust and mapping. [Example](../../docs/design/workspace-schedules-v1/example/datastratum.yaml) · [CLI usage](../cli/README.md) · [Verification](../../docs/verification/workspace-jobs-plugins-cli.md)
+
+### Export a query page with a local formatter
+
+Build or obtain a `.dsplugin` for your operating system and CPU. Open **Export formatters**, select the package and inspect its publisher, permissions and executable fingerprint. Trust it only if you are willing to run its native code under your local account. From a completed PostgreSQL query result, select the formatter, review the retained page and choose an unused output path. The formatter receives the selected page. The bundled SQL table exporter also supports CSV, JSON and Parquet for larger jobs. [Formatter SDK and independent Go example](../../docs/plugin-development/README.md)
+
+### Open the SQL Server workbench
+
+Launch `datastratum-desktop --connect-env --engine sqlserver` with the environment fields described in the CLI guide. Each query tab opens a hostname-verified TDS connection. The editor supports T-SQL batches, ordered result sets, an explicit cancellation request and transaction state for that tab. SQL Server 2022 and 2025 live qualification requires the supported x64 fixture. [Connection settings](../cli/README.md) · [Driver limits and conformance procedure](../../crates/sqlserver/README.md)

@@ -7,7 +7,9 @@ type Reply = oneshot::Sender<Choice>;
 const UNAVAILABLE: &str = "The system file dialog could not be opened.";
 
 enum Purpose {
-    Export(String, ExportFormat),
+    Export(String, String, bool),
+    Plugin,
+    ScheduleFolder,
     Import(ExportFormat),
     Certificate,
     Workspace,
@@ -46,7 +48,11 @@ pub fn filename(suggestion: Option<&str>, table: &str, format: ExportFormat) -> 
 }
 
 pub async fn choose(window: tauri::WebviewWindow, name: String, format: ExportFormat) -> Choice {
-    choose_for(window, Purpose::Export(name, format)).await
+    choose_for(
+        window,
+        Purpose::Export(name, format.extension().into(), false),
+    )
+    .await
 }
 
 pub async fn choose_import(window: tauri::WebviewWindow, format: ExportFormat) -> Choice {
@@ -63,6 +69,33 @@ pub async fn choose_duckdb(window: tauri::WebviewWindow, kind: DuckdbSourceKind)
 
 pub async fn choose_backup(window: tauri::WebviewWindow) -> Choice {
     choose_for(window, Purpose::Backup).await
+}
+
+pub async fn choose_schedule_folder(window: tauri::WebviewWindow) -> Choice {
+    choose_for(window, Purpose::ScheduleFolder).await
+}
+
+pub async fn choose_plugin(window: tauri::WebviewWindow) -> Choice {
+    choose_for(window, Purpose::Plugin).await
+}
+
+pub async fn choose_plugin_output(
+    window: tauri::WebviewWindow,
+    name: String,
+    extension: String,
+) -> Choice {
+    if extension.is_empty()
+        || extension.len() > 16
+        || !extension.bytes().all(|c| c.is_ascii_alphanumeric())
+        || name.len() > 160
+        || !name.ends_with(&format!(".{extension}"))
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_ .".contains(&c))
+    {
+        return Err("Invalid plugin export filename.".into());
+    }
+    choose_for(window, Purpose::Export(name, extension, true)).await
 }
 
 pub async fn choose_workspace(window: tauri::WebviewWindow) -> Choice {
@@ -105,6 +138,16 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             ctx: *mut c_void,
             callback: unsafe extern "C" fn(*mut c_void, *const c_char),
         ) -> bool;
+        fn ds_schedule_folder(
+            owner: *mut c_void,
+            ctx: *mut c_void,
+            callback: unsafe extern "C" fn(*mut c_void, *const c_char),
+        ) -> bool;
+        fn ds_plugin_file(
+            owner: *mut c_void,
+            ctx: *mut c_void,
+            callback: unsafe extern "C" fn(*mut c_void, *const c_char),
+        ) -> bool;
         fn ds_workspace_folder(
             owner: *mut c_void,
             ctx: *mut c_void,
@@ -119,6 +162,7 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             owner: *mut c_void,
             name: *const c_char,
             extension: *const c_char,
+            plugin: bool,
             ctx: *mut c_void,
             callback: unsafe extern "C" fn(*mut c_void, *const c_char),
         ) -> bool;
@@ -153,13 +197,15 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         Purpose::Sqlite(intent) => unsafe {
             ds_sqlite_file(owner, intent == SqliteFileIntent::Create, ctx, finish)
         },
+        Purpose::Plugin => unsafe { ds_plugin_file(owner, ctx, finish) },
+        Purpose::ScheduleFolder => unsafe { ds_schedule_folder(owner, ctx, finish) },
         Purpose::Workspace => unsafe { ds_workspace_folder(owner, ctx, finish) },
         Purpose::Backup => unsafe { ds_backup_file(owner, ctx, finish) },
         Purpose::Certificate => unsafe { ds_profile_certificate(owner, ctx, finish) },
-        Purpose::Export(name, format) => {
-            match (CString::new(name), CString::new(format.extension())) {
+        Purpose::Export(name, extension, plugin) => {
+            match (CString::new(name), CString::new(extension)) {
                 (Ok(name), Ok(ext)) => unsafe {
-                    ds_export_save(owner, name.as_ptr(), ext.as_ptr(), ctx, finish)
+                    ds_export_save(owner, name.as_ptr(), ext.as_ptr(), plugin, ctx, finish)
                 },
                 _ => false,
             }
@@ -178,6 +224,13 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         return;
     };
     let (title, action, accept) = match &purpose {
+        Purpose::ScheduleFolder => (
+            "Choose schedule output folder",
+            FileChooserAction::SelectFolder,
+            "Choose",
+        ),
+        Purpose::Plugin => ("Choose formatter plugin", FileChooserAction::Open, "Open"),
+        Purpose::Export(_, _, true) => ("Export result page", FileChooserAction::Save, "Choose"),
         Purpose::Import(_) => ("Choose import file", FileChooserAction::Open, "Open"),
         Purpose::Duckdb(DuckdbSourceKind::Database) => {
             ("Choose DuckDB database", FileChooserAction::Open, "Open")
@@ -214,6 +267,12 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         Some("Cancel"),
     );
     dialog.set_local_only(true);
+    if matches!(purpose, Purpose::Plugin) {
+        let filter = FileFilter::new();
+        filter.set_name(Some("DataStratum plugin"));
+        filter.add_pattern("*.dsplugin");
+        dialog.add_filter(filter);
+    }
     if let Purpose::Import(format) = &purpose {
         let filter = FileFilter::new();
         filter.set_name(Some(&format.extension().to_uppercase()));
@@ -227,12 +286,12 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     if matches!(purpose, Purpose::Backup) {
         dialog.set_current_name("database.dump");
     }
-    if let Purpose::Export(name, format) = purpose {
-        dialog.set_do_overwrite_confirmation(true);
+    if let Purpose::Export(name, extension, plugin) = purpose {
+        dialog.set_do_overwrite_confirmation(!plugin);
         dialog.set_current_name(&name);
         let filter = FileFilter::new();
-        filter.set_name(Some(&format.extension().to_uppercase()));
-        filter.add_pattern(&format!("*.{}", format.extension()));
+        filter.set_name(Some(&extension.to_uppercase()));
+        filter.add_pattern(&format!("*.{}", extension));
         dialog.add_filter(filter);
     }
     // The GTK nested event loop continues to dispatch events on the main thread.
@@ -258,13 +317,27 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     let opening = matches!(
         purpose,
         Purpose::Certificate
+            | Purpose::Plugin
             | Purpose::Import(_)
             | Purpose::Duckdb(_)
             | Purpose::Sqlite(SqliteFileIntent::Open)
     );
+    let output_extension;
     let (name, ext, filter, title, flags) = match purpose {
-        Purpose::Workspace => {
-            let _ = reply.send(workspace_folder_win(window.0));
+        Purpose::Plugin => (
+            String::new(),
+            "dsplugin",
+            "DataStratum plugin\0*.dsplugin\0\0".into(),
+            "Choose formatter plugin",
+            OFN_FILEMUSTEXIST,
+        ),
+        Purpose::Workspace | Purpose::ScheduleFolder => {
+            let title = if matches!(purpose, Purpose::Workspace) {
+                "Open workspace folder"
+            } else {
+                "Choose schedule output folder"
+            };
+            let _ = reply.send(workspace_folder_win(window.0, title));
             return;
         }
         Purpose::Import(format) => (
@@ -322,14 +395,19 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             "Choose CA certificate",
             OFN_FILEMUSTEXIST,
         ),
-        Purpose::Export(name, format) => {
-            let ext = format.extension();
+        Purpose::Export(name, extension, plugin) => {
+            output_extension = extension;
+            let ext = output_extension.as_str();
             (
                 name,
                 ext,
                 format!("{}\0*.{}\0\0", ext.to_uppercase(), ext),
-                "Export table",
-                OFN_OVERWRITEPROMPT | OFN_NOTESTFILECREATE,
+                if plugin {
+                    "Export result page"
+                } else {
+                    "Export table"
+                },
+                OFN_NOTESTFILECREATE | if plugin { 0 } else { OFN_OVERWRITEPROMPT },
             )
         }
     };
@@ -373,7 +451,7 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
 }
 
 #[cfg(windows)]
-fn workspace_folder_win(owner: windows_sys::Win32::Foundation::HWND) -> Choice {
+fn workspace_folder_win(owner: windows_sys::Win32::Foundation::HWND, title: &str) -> Choice {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows_sys::Win32::{
         System::Com::CoTaskMemFree,
@@ -382,7 +460,7 @@ fn workspace_folder_win(owner: windows_sys::Win32::Foundation::HWND) -> Choice {
             GPFIDL_DEFAULT, SHBrowseForFolderW, SHGetPathFromIDListEx,
         },
     };
-    let title: Vec<u16> = "Open workspace folder".encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
     let mut display = [0u16; 260];
     let selection = BROWSEINFOW {
         hwndOwner: owner,

@@ -131,6 +131,28 @@ impl MetadataSession {
         Ok(())
     }
 
+    pub async fn columns(
+        &mut self,
+        schema: &str,
+        table: &str,
+    ) -> Result<datastratum_core::MetadataColumns, Error> {
+        let (context, mut columns) = self
+            .inspect(Actor::Desktop, async |native| {
+                native.completion_columns(schema, table).await
+            })
+            .await?;
+        let truncated = columns.len() > 256;
+        columns.truncate(256);
+        Ok(datastratum_core::MetadataColumns {
+            session_id: context.session_id,
+            connection_revision: context.connection_revision,
+            schema: schema.to_owned(),
+            table: table.to_owned(),
+            columns,
+            truncated,
+        })
+    }
+
     pub async fn list(
         &mut self,
         actor: Actor,

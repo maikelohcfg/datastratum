@@ -50,15 +50,16 @@ pub(crate) fn private_file(path: &Path) -> std::io::Result<()> {
 type StoreResult<T> = Result<T, String>;
 const STORE_UNAVAILABLE: &str = "The private application authority store is unavailable.";
 
-/// One desktop process owns the journal and its recovery transitions for its lifetime.
-pub(crate) fn open_authority_store(
-    directory: &Path,
-    db_name: &str,
-) -> StoreResult<(rusqlite::Connection, File)> {
-    private_dir(directory).map_err(|_| STORE_UNAVAILABLE)?;
-    let directory = directory.canonicalize().map_err(|_| STORE_UNAVAILABLE)?;
+/// Check an existing private directory without modifying its ownership or permissions.
+pub(crate) fn check_output_dir(path: &Path) -> StoreResult<()> {
+    const PRIVATE: &str = "Choose a directory owned by your account with private access.";
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Err(PRIVATE.into());
+    }
+    let absolute = path.canonicalize().map_err(|_| PRIVATE)?;
+    let directory = absolute.as_path();
     #[cfg(windows)]
-    windows_acl::check(&directory, true)?;
+    windows_acl::check(directory, true)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -66,18 +67,29 @@ pub(crate) fn open_authority_store(
         // An untrusted ancestor must not be able to replace this directory.
         // Sticky system temporary directories preserve ownership of existing entries.
         for path in directory.ancestors().skip(1) {
-            let info = std::fs::symlink_metadata(path).map_err(|_| STORE_UNAVAILABLE)?;
+            let info = std::fs::symlink_metadata(path).map_err(|_| PRIVATE)?;
             if (info.uid() != uid && info.uid() != 0)
                 || (info.mode() & 0o022 != 0 && info.mode() & 0o1000 == 0)
             {
-                return Err(STORE_UNAVAILABLE.into());
+                return Err(PRIVATE.into());
             }
         }
-        let meta = std::fs::symlink_metadata(&directory).map_err(|_| STORE_UNAVAILABLE)?;
-        if meta.permissions().mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
-            return Err(STORE_UNAVAILABLE.into());
+        let meta = std::fs::symlink_metadata(directory).map_err(|_| PRIVATE)?;
+        if meta.permissions().mode() & 0o077 != 0 || meta.uid() != uid {
+            return Err(PRIVATE.into());
         }
     }
+    Ok(())
+}
+
+/// One desktop process owns the journal and its recovery transitions for its lifetime.
+pub(crate) fn open_authority_store(
+    directory: &Path,
+    db_name: &str,
+) -> StoreResult<(rusqlite::Connection, File)> {
+    private_dir(directory).map_err(|_| STORE_UNAVAILABLE)?;
+    let directory = directory.canonicalize().map_err(|_| STORE_UNAVAILABLE)?;
+    check_output_dir(&directory).map_err(|_| STORE_UNAVAILABLE)?;
     // Exclude other live desktop instances before doing startup recovery.
     let lock_path = directory.join("authority.lock");
     private_file(&lock_path).map_err(|_| STORE_UNAVAILABLE)?;
