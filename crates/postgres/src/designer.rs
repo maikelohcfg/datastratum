@@ -141,7 +141,7 @@ fn qualified(schema: &str, table: &str) -> String {
     format!("{}.{}", quote(schema), quote(table))
 }
 impl Baseline {
-    pub fn same_target(&self, b: &Self) -> bool {
+    fn same_object_and_role(&self, b: &Self) -> bool {
         self.database_oid == b.database_oid
             && self.schema_oid == b.schema_oid
             && self.table_oid == b.table_oid
@@ -153,11 +153,42 @@ impl Baseline {
             && self.login == b.login
             && self.role == b.role
             && self.server == b.server
+    }
+
+    pub fn same_target(&self, b: &Self) -> bool {
+        self.same_object_and_role(b)
             && self.server_start == b.server_start
             && self
                 .cluster
                 .as_ref()
                 .is_none_or(|id| b.cluster.as_ref() == Some(id))
+    }
+
+    fn cluster_id(&self) -> Option<u64> {
+        self.cluster.as_ref()?.parse().ok().filter(|id| *id != 0)
+    }
+
+    /// A fresh read can cross a postmaster restart when both observations prove
+    /// the same cluster. Reviewed writes remain tied to their original incarnation.
+    pub fn same_verification_target(&self, live: &Self) -> bool {
+        self.same_target(live)
+            || (self.same_object_and_role(live)
+                && self
+                    .cluster_id()
+                    .is_some_and(|id| Some(id) == live.cluster_id()))
+    }
+
+    /// Distinct physical objects cannot inherit each other's operation receipts.
+    /// A changed server start alone does not establish that a target was replaced.
+    pub fn different_object(&self, live: &Self) -> bool {
+        let same_cluster = match (self.cluster_id(), live.cluster_id()) {
+            (Some(prior), Some(current)) if prior != current => return true,
+            (Some(_), Some(_)) => true,
+            _ => self.server == live.server && self.server_start == live.server_start,
+        };
+        same_cluster
+            && (self.database_oid, self.schema_oid, self.table_oid)
+                != (live.database_oid, live.schema_oid, live.table_oid)
     }
 }
 pub fn preview(base: &Baseline, d: &DesignerDraft) -> Result<Vec<String>> {
@@ -320,8 +351,7 @@ pub async fn prepare(s: &mut Session, b: &Baseline, d: &DesignerDraft) -> Result
 }
 
 async fn reviewed_shape(c: &Client, seen: &catalog::Observed, plan: &Plan) -> Result<bool> {
-    if !plan.baseline.same_target(&seen.base)
-        || seen.fingerprint(Some(&plan.draft)) != plan.baseline.fingerprint
+    if seen.fingerprint(Some(&plan.draft)) != plan.baseline.fingerprint
         || !seen
             .base
             .columns
@@ -385,7 +415,7 @@ where
             client.execute(stmt.as_str(), &[]).await?;
         }
         let after = catalog::inspect(client, &b.schema, &b.table).await?;
-        if !reviewed_shape(client, &after, plan).await? {
+        if !b.same_target(&after.base) || !reviewed_shape(client, &after, plan).await? {
             return Err(error(
                 Failure::Stale,
                 "PostgreSQL did not produce the exact reviewed table shape.",
@@ -468,7 +498,9 @@ pub async fn verify(s: &mut Session, p: &Plan, after_hash: Option<&str>) -> Resu
     // Use a new snapshot after the original writer is known to have ended.
     let active=reading(s,async |c|{
         // Inspect authority without waiting on the original writer’s ACCESS EXCLUSIVE lock.
-        if !b.same_target(&catalog::authority(c,&b.schema,&b.table).await?) {return Err(stale());}
+        let live = catalog::authority(c,&b.schema,&b.table).await?;
+        if !b.same_verification_target(&live) {return Err(stale());}
+        if b.server_start != live.server_start { return Ok(false); }
         let r=c.query_one("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1 AND (backend_start IS NULL OR extract(epoch FROM backend_start)::numeric(30,6)::text=$2))",&[&p.writer.pid,&p.writer.backend_start]).await?;
         Ok(r.try_get::<_,bool>(0)?)
     }).await?;
@@ -481,7 +513,7 @@ pub async fn verify(s: &mut Session, p: &Plan, after_hash: Option<&str>) -> Resu
     let observed = reading(s, async |c| {
         lock(c, &b.schema, &b.table, false).await?;
         let live = catalog::inspect(c, &b.schema, &b.table).await?;
-        if !b.same_target(&live.base) {
+        if !b.same_verification_target(&live.base) {
             return Err(stale());
         }
         let status = if live.base.fingerprint == b.fingerprint {

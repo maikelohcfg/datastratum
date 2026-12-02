@@ -20,9 +20,14 @@ SELECT current_database()::text,session_user::text,current_user::text,
          AND c.relam=(SELECT oid FROM pg_am WHERE amname='heap')
          AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
          AND NOT EXISTS (SELECT FROM pg_depend WHERE classid='pg_class'::regclass AND objid=c.oid AND deptype='e'),
-       NOT EXISTS (SELECT FROM pg_constraint k JOIN pg_class f ON f.oid=k.confrelid
-         WHERE k.conrelid=c.oid AND k.contype='f' AND
-         NOT (has_schema_privilege(f.relnamespace,'USAGE') AND has_table_privilege(f.oid,'SELECT')))
+       NOT EXISTS (SELECT FROM (
+         SELECT k.confrelid AS oid FROM pg_constraint k WHERE k.conrelid=c.oid AND k.contype='f'
+         UNION ALL
+         SELECT k.conrelid FROM pg_constraint k WHERE k.confrelid=c.oid AND k.contype='f'
+         UNION ALL
+         SELECT g.tgconstrrelid FROM pg_trigger g WHERE g.tgrelid=c.oid AND g.tgconstrrelid<>0
+       ) related JOIN pg_class f ON f.oid=related.oid
+       WHERE NOT (has_schema_privilege(f.relnamespace,'USAGE') AND has_table_privilege(f.oid,'SELECT')))
 FROM pg_database d,pg_roles l,pg_roles r,pg_namespace n JOIN pg_class c ON c.relnamespace=n.oid
 WHERE d.datname=current_database() AND l.rolname=session_user AND r.rolname=current_user
  AND n.nspname::text COLLATE "C"=$1 AND c.relname::text COLLATE "C"=$2
@@ -95,7 +100,7 @@ pub(super) async fn authority(c: &Client, schema: &str, table: &str) -> Result<B
     if !r.try_get::<_, bool>(15)? {
         return Err(error(
             Failure::Denied,
-            "The complete foreign-key definitions are unavailable to this role.",
+            "Related constraint definitions are unavailable to this role.",
             None,
         ));
     }
