@@ -36,7 +36,7 @@ async function state(command: string, args?: Record<string, unknown>): Promise<M
   for(const {query} of view.clients){
     if(!query)continue;
     check(query.id && Number.isFinite(Date.parse(query.expiresAt)) && typeof query.allowEditor==="boolean" &&
-      ["active","delivered","opened","revoked","expired","changed","uncertainEstimate","uncertainEditor"].includes(query.status));
+      ["active","pendingEstimate","delivered","pendingEditor","opened","revoked","expired","changed","uncertainEstimate","uncertainEditor"].includes(query.status));
     checkedRowScope(query.review.scope);
     check(Number.isInteger(query.review.nodeCount) && query.review.nodeCount>0 && query.review.nodeCount<=64);
     if(query.status==="active")projectedPlan(query.review);

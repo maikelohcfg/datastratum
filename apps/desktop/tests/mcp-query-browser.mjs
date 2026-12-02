@@ -32,14 +32,14 @@ function queryBridge(){
       case "mcp_query_review":{
         if(a.scopeId!==scope.id || a.columns[0]!=="id")throw "Wrong projection";
         if(f.mode==="limit")throw "The complete estimate exceeds the 4 KiB disclosure limit.";
-        const sql='SELECT '+a.columns.map(n=>'"'+n+'"').join(", ")+'\nFROM ONLY "public"."type_cases"\nWHERE "id" > $1::pg_catalog.int8\nORDER BY "id" ASC\nLIMIT 5;';
+        const sql='SELECT '+a.columns.map(n=>'"'+n+'"').join(", ")+'\nFROM ONLY "public"."type_cases"\nWHERE "id" OPERATOR(pg_catalog.>) $1::pg_catalog.int8\nORDER BY "id" ASC\nLIMIT 5;';
         const resultJson=JSON.stringify({nodes:[{depth:0,type:"Limit",startupCost:"0.28",totalCost:"0.47",rows:"5",width:"15"},
           {depth:1,type:"Index Scan",startupCost:"0.28",totalCost:"148.42",rows:"4008",width:"15"}]});
         f.sql=sql;f.review={id:"review-"+ ++f.n,scope,columns:a.columns,afterKey:a.afterKey,sql,resultJson,nodeCount:2};return structuredClone(f.review);
       }
       case "mcp_query_grant":
         if(a.reviewId!==f.review.id || !a.consent)throw "Stale consent";client.query={id:"grant-"+f.n,review:structuredClone(f.review),expiresAt:"2099-01-01T00:00:00Z",allowEditor:a.allowEditor,status:"active"};break;
-      case "mcp_query_revoke":f.terminal("revoked");break;
+      case "mcp_query_revoke":f.terminal(client.query.status==="pendingEditor" ? "uncertainEditor" : "revoked");break;
       case "mcp_query_take":{
         if(client.query?.status!=="delivered" || !client.query.allowEditor || f.used.has(a.requestId))throw "Grant ended";
         f.used.add(a.requestId);
@@ -92,6 +92,7 @@ export async function verifyMcpQuery(browser,origin,watch){
     }
     await p.setViewportSize({width:1440,height:900});assert(await b("Grant access").isDisabled());await consent.check();await optional.check();assert(!(await consent.isChecked()));
     await optional.uncheck();await consent.check();await b("Grant access").click();await h("Query grant active").waitFor();
+    await terminal("pendingEstimate");await h("Sending estimate").waitFor();assert(await b("Revoke grant…").isEnabled());assert.equal(await b("Review another estimate").count(),0);
     await terminal("delivered");await h("Estimate delivered").waitFor();await request("denied");assert.equal((await queryCalls("mcp_query_opened")).length,0);
     await b("Review another estimate").click();await after.fill("9007199254740992");await cb(/status · text/).check();await b("Preview estimate locally").click();
     await optional.check();await consent.check();await b("Grant access").click();await h("Query grant active").waitFor();
@@ -125,7 +126,11 @@ export async function verifyMcpQuery(browser,origin,watch){
     }
     await b("Review another estimate").click();await after.fill("0");await b("Preview estimate locally").click();await consent.check();await b("Grant access").click();
     await b("Revoke grant…").click();await b("Revoke query access").click();await h("Query grant revoked").waitFor();
-    assert.equal((await queryCalls("mcp_query_revoke")).length,1);
+    await b("Review another estimate").click();await after.fill("0");await b("Preview estimate locally").click();await optional.check();await consent.check();await b("Grant access").click();
+    await terminal("pendingEditor");await h("Opening SQL draft").waitFor();assert.equal(await b("Review another estimate").count(),0);
+    await b("Revoke grant…").click();await b("Revoke query access").click();await h("Handoff unconfirmed").waitFor();
+    await request("after revoke");assert.equal(await p.locator(".sql-doc-tab").count(),2);
+    assert.equal((await queryCalls("mcp_query_revoke")).length,2);
     console.log("MCP query renderer passed 7 viewports, projection limits, exact plan, separate consent, fresh visible Monaco tab, empty binding, denied duplicate and unchanged previous editor.");
   }finally{await p.close();}
 }

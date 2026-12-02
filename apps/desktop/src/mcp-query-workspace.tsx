@@ -70,7 +70,9 @@ function Configure({scope,reload,...props}:Props & {scope:McpRowScope;reload:()=
 }
 const states:Record<string,[string,string]>={
   active:["Query grant active","The paired client can request the exact reviewed estimate once."],
+  pendingEstimate:["Sending estimate","The bridge is waiting for the estimate’s STDIO receipt. You can revoke the remaining permissions."],
   delivered:["Estimate delivered","The bridge wrote the estimate to the client’s STDIO stream."],
+  pendingEditor:["Opening SQL draft","The bridge is waiting for the desktop and the client to confirm the handoff. You can revoke the remaining permissions."],
   opened:["SQL draft opened","The desktop confirmed a new, unsent query tab on the reviewed connection."],
   revoked:["Query grant revoked","Remaining permissions have ended. The client may retain an earlier disclosure."],
   expired:["Query grant expired","The 15-minute deadline passed. Review a fresh estimate to authorize another request."],
@@ -81,7 +83,7 @@ const states:Record<string,[string,string]>={
 function Receipt({client,grant,busy,run,again}:Props & {grant:McpQueryGrant;again:()=>void}) {
   const [dialog,confirm]=useState(false);
   const [title,description]=states[grant.status];
-  const pending=grant.status==="active" || grant.status==="delivered" && grant.allowEditor;
+  const pending=["active","pendingEstimate","pendingEditor"].includes(grant.status) || grant.status==="delivered" && grant.allowEditor;
   return <><Heading title={title} description={description}/><Source scope={grant.review.scope}/>
     <section className="mcp-card mr-setup"><header><h2>Reviewed permissions</h2><p>{text(client.label)} · Current paired session</p></header>
     <div className="mcp-section"><p><b>Estimate</b> · {grant.review.nodeCount} {grant.review.nodeCount===1?"plan node":"plan nodes"}</p>
