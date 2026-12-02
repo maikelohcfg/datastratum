@@ -1,6 +1,7 @@
 """Verify two native disclosure decisions with disposable TLS PostgreSQL and a loopback provider."""
 
 import argparse
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -119,6 +120,14 @@ def run(upstream, model):
             with sqlite3.connect((state / "activity.sqlite").as_uri()+"?mode=ro", uri=True) as journal:
                 events = {r[0] for r in journal.execute("SELECT event FROM ai_turn_event")}
                 assert {"first_authorized", "tool_authorized", "metadata_authorized", "completed"} <= events
+                endpoint = f"http://127.0.0.1:{observer.server_port}/api/chat"
+                digest = hashlib.sha256(endpoint.encode() + b"\0" + model.encode()).digest()
+                recipients = journal.execute(
+                    "SELECT DISTINCT local_only_endpoint,endpoint_model_digest FROM ai_turn_recipient").fetchall()
+                assert recipients == [(1, digest)]
+                assert not journal.execute(
+                    "SELECT 1 FROM ai_turn_event LEFT JOIN ai_turn_recipient USING(turn_id) "
+                    "WHERE endpoint_model_digest IS NULL LIMIT 1").fetchone()
             for file in state.rglob("*"):
                 if file.is_file():
                     assert all(x.encode() not in file.read_bytes() for x in

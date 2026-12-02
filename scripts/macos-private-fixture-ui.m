@@ -6,7 +6,8 @@
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 3 || !AXIsProcessTrusted()) return 2;
+        BOOL aiContext = argc == 4 && [@(argv[3]) isEqualToString:@"--ai-context"];
+        if ((argc != 3 && !aiContext) || !AXIsProcessTrusted()) return 2;
         NSDictionary *env = NSProcessInfo.processInfo.environment;
         NSString *binary = @(argv[1]);
         @try {
@@ -21,15 +22,23 @@ int main(int argc, const char *argv[]) {
             closeProduct(); app = NULL;
 
             launch(binary, NO, NO, NO, NO, nil);
-            step(@"Checking the fixture entry in the connected database overview");
-            press(mongoControl(@"postgres"));
-            waitName(@"Private fixture", @"AXHeading", NO);
-            id action = waitName(@"Create private fixture…", @"AXButton", NO);
+            NSString *actionName;
+            if (aiContext) {
+                step(@"Checking the contextual assistant entry on the selected table");
+                press(waitName(@"orders", @"AXButton", NO));
+                actionName = @"Configure one turn";
+            } else {
+                step(@"Checking the fixture entry in the connected database overview");
+                press(mongoControl(@"postgres"));
+                waitName(@"Private fixture", @"AXHeading", NO);
+                actionName = @"Create private fixture…";
+                waitName(@"Open a saved PostgreSQL connection to create a private fixture.", nil, NO);
+            }
+            id action = waitName(actionName, @"AXButton", NO);
             require(![attribute((__bridge AXUIElementRef)action, kAXEnabledAttribute) boolValue],
-                    @"The environment launcher must require a saved profile for fixture keys.");
-            waitName(@"Open a saved PostgreSQL connection to create a private fixture.", nil, NO);
+                    @"The feature must require a saved PostgreSQL profile.");
             screenshot(@(argv[2]));
-            step(@"The mounted app required a saved PostgreSQL profile for private fixtures");
+            step(@"The mounted app required a saved PostgreSQL profile for the selected feature");
         } @catch (NSException *error) {
             fprintf(stderr, "Fixture walkthrough stopped at %s: %s\n", stage.UTF8String, error.reason.UTF8String);
             closeProduct();

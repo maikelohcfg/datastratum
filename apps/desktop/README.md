@@ -349,6 +349,25 @@ In **Saved schema snapshots**, select a capture and a table, then choose **Open 
 
 An external reference names a visible target outside the saved tables. If the capturing role could only see the constraint name, its target stays unavailable. Native definitions the diagram cannot map remain readable in the inspector. The diagram works offline with the same snapshot and records the role and profile revision that produced it. [Verification and package walkthrough](../../docs/verification/postgres-physical-er.md)
 
+### Review an AI request about a PostgreSQL table
+
+In a saved PostgreSQL connection, select a base table in Explorer and choose **Configure one turn**. Choose up to three columns, the recipient and the question. Expand **Inspect complete disclosure** to see the exact JSON body and byte count. **Send first request once** sends the prompt and selected identifiers to the displayed model. If the provider asks for `describe_object`, **Allow one metadata read** reads the selected column definitions locally. Review the second request, then choose **Send metadata once** or **Keep result local**. The tool reads catalog entries only. Returned text is displayed in the assistant.
+
+The local recipient uses Ollama at `http://127.0.0.1:11434` with `qwen2.5:1.5b` by default. Install a local model with tool support. To select an existing local installation or model, set `DATASTRATUM_AI_LOCAL_ENDPOINT` and `DATASTRATUM_AI_LOCAL_MODEL` in the desktop process environment before launching. Local-only turns use a literal loopback IP and check the local model's tool capabilities.
+
+For a team Ollama-compatible service, set both `DATASTRATUM_AI_REMOTE_ENDPOINT` (HTTPS) and `DATASTRATUM_AI_REMOTE_MODEL`. If it requires bearer authentication, supply `DATASTRATUM_AI_REMOTE_BEARER` to the native process. The assistant starts each new turn in local-only mode. To send to a team service, enable remote selection and review that recipient’s request. Native transport uses the operating system’s trusted certificates.
+
+A database administrator provisions the dedicated `ds_ai_meta` role and grants it `USAGE` on the selected schema and `REFERENCES` on the permitted columns. The saved login must be able to assume that role and see the selected table. For example, on PostgreSQL 16 the following grants enable metadata for three order columns. Replace `workbench_login` with the intended saved login. Run these statements as your database administrator.
+
+```sql
+CREATE ROLE ds_ai_meta NOLOGIN;
+GRANT USAGE ON SCHEMA public TO ds_ai_meta;
+GRANT REFERENCES (id, customer_id, placed_at) ON public.orders TO ds_ai_meta;
+GRANT ds_ai_meta TO workbench_login WITH INHERIT FALSE, SET TRUE;
+```
+
+DataStratum checks the effective PostgreSQL permissions for each turn. The metadata role needs zero row-reading and write privileges on the chosen table. Changes to its selected scope invalidate pending consent. After an interrupted send, read the turn status. A new send requires a fresh review. [Verification](../../docs/verification/postgres-ai-context.md)
+
 ### Create a private customer and order fixture
 
 From a saved PostgreSQL connection, select the database in Explorer and choose **Create private fixture…**. Select the sample size and a device key, or create a key in the system credential vault. Choose an unused local SQLite destination, then **Preview transformed rows**. The reader needs access to `public.customers.id`, `public.orders.id` and `public.orders.customer_id`.
