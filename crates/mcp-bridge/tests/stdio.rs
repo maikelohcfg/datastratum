@@ -81,6 +81,18 @@ impl Broker for Fixture {
     fn closed(&self, _: &str) {
         self.close_count.fetch_add(1, Ordering::SeqCst);
     }
+    async fn catalog(
+        &self,
+        _: &str,
+        tool: CatalogTool,
+        send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        if matches!(tool, CatalogTool::Connections) && send("{\"connections\":[]}") {
+            Ok(())
+        } else {
+            Err(Denial::new("permission_denied"))
+        }
+    }
     async fn describe(&self, _: &str, request: Describe) -> Result<Pending, Denial> {
         if request.object != "\"odd.schema\".records"
             || request.columns != ["id"]
@@ -363,8 +375,25 @@ async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
     client.rpc("tools/list", json!({}), 2).await;
     let tools = client.read().await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 18);
+    for name in [
+        "list_connections",
+        "get_connection_capabilities",
+        "list_objects",
+        "get_relationships",
+    ] {
+        assert!(tools.iter().any(|t| t["name"] == name));
+    }
     assert_eq!(tools[0]["name"], "describe_object");
+    let catalog = client.tool("list_connections", json!({})).await;
+    assert_eq!(catalog["content"][0]["text"], "{\"connections\":[]}");
+    assert_eq!(
+        client
+            .tool("list_connections", json!({"scope":"other"}))
+            .await["isError"],
+        true
+    );
+
     client.describe(3).await;
     let result = client.read().await;
     assert_eq!(

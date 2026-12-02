@@ -32,8 +32,14 @@ fn stock_client_proposes_one_desktop_approved_staging_change() {
     exercise(Feature::Change)
 }
 
+#[test]
+#[ignore = "Run scripts/mcp_catalog_codex.py against the disposable PostgreSQL TLS fixture"]
+fn stock_client_reads_only_reviewed_physical_relationship() {
+    exercise(Feature::Catalog)
+}
 #[derive(PartialEq)]
 enum Feature {
+    Catalog,
     Read,
     Estimate,
     Change,
@@ -62,8 +68,15 @@ fn exercise(feature: Feature) {
         .manage(Workbench::new(None))
         .manage(McpClients::with_bridge(directory, bridge))
         .invoke_handler(tauri::generate_handler![
+            crate::mcp_clients::catalog::mcp_catalog_scope,
+            crate::mcp_clients::catalog::mcp_catalog_review,
+            crate::mcp_clients::catalog::mcp_catalog_grant,
+            crate::mcp_clients::catalog::mcp_catalog_status,
+            crate::mcp_clients::catalog::mcp_catalog_revoke,
             mcp_clients_state,
             mcp_clients_confirm,
+            mcp_clients_scope,
+            mcp_clients_grant,
             mcp_row_scope,
             mcp_row_review,
             mcp_row_grant,
@@ -126,6 +139,7 @@ fn exercise(feature: Feature) {
             .clone()
     };
     let discovery = match feature {
+        Feature::Catalog => "list_connections",
         Feature::Read => "list_row_read_grants",
         Feature::Estimate => "list_query_grants",
         Feature::Change => "list_change_grants",
@@ -135,6 +149,13 @@ fn exercise(feature: Feature) {
         "mcp_clients_confirm",
         json!({"requestId":client,"code":code["code"]}),
     );
+    if feature == Feature::Catalog {
+        catalog_check(&window, &session, client, &root, tool);
+        drop(input);
+        assert!(child.wait().unwrap().success());
+        fs::write(root.join("passed"), []).unwrap();
+        return;
+    }
     assert_eq!(grants(tool(discovery, json!({}))), json!([]));
     if feature != Feature::Read {
         if feature == Feature::Change {
@@ -257,4 +278,115 @@ fn exercise(feature: Feature) {
     drop(input);
     assert!(child.wait().unwrap().success());
     fs::write(root.join("passed"), []).unwrap();
+}
+
+fn catalog_check(
+    window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    session: &str,
+    client: Value,
+    root: &std::path::Path,
+    mut tool: impl FnMut(&str, Value) -> Value,
+) {
+    let desktop = |cmd, args| test_invoke(window, cmd, args).unwrap();
+    let payload = |v: Value| {
+        assert_ne!(v["isError"], true, "{}", v["content"]);
+        serde_json::from_str::<Value>(v["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let empty = |v: Value| assert_eq!(payload(v), json!({"connections":[]}));
+    empty(tool("list_connections", json!({})));
+    let old_scope = desktop(
+        "mcp_clients_scope",
+        json!({"clientId":client,"sessionId":session,"schema":"public","table":"orders"}),
+    );
+    desktop(
+        "mcp_clients_grant",
+        json!({"clientId":client,"scopeId":old_scope["id"],"columns":["id"],"minutes":15,"reconnect":false,"consent":true}),
+    );
+    empty(tool("list_connections", json!({})));
+    let create = || {
+        let scope = desktop(
+            "mcp_catalog_scope",
+            json!({"clientId":client,"sessionId":session,"fromSchema":"public","fromTable":"order_lines","toSchema":"public","toTable":"orders"}),
+        );
+        assert_eq!(scope["edges"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            scope["edges"][0]["pairs"],
+            json!([{"from":"tenant","to":"tenant"},{"from":"order_id","to":"id"}])
+        );
+        let review = desktop(
+            "mcp_catalog_review",
+            json!({"clientId":client,"scopeId":scope["id"],"constraint":"line_order"}),
+        );
+        let make = |consent| json!({"clientId":client,"reviewId":review["id"],"consent":consent});
+        assert!(test_invoke(window, "mcp_catalog_grant", make(false)).is_err());
+        let grant = desktop("mcp_catalog_grant", make(true));
+        (
+            grant,
+            serde_json::from_str::<Value>(review["disclosureJson"].as_str().unwrap()).unwrap(),
+        )
+    };
+    let action = |name: &str| {
+        fs::write(root.join(name), []).unwrap();
+        let until = Instant::now() + Duration::from_secs(15);
+        while !root.join(format!("{name}.done")).exists() {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(30));
+        }
+    };
+    let (grant, preview) = create();
+    let ops = [
+        "list_connections",
+        "get_connection_capabilities",
+        "list_objects",
+        "get_relationships",
+    ];
+    for name in ops {
+        let args = if name == "list_connections" {
+            json!({})
+        } else {
+            json!({"connection":grant["id"]})
+        };
+        assert_eq!(payload(tool(name, args)), preview[name]);
+    }
+    assert_eq!(
+        tool("list_objects", json!({"connection":uuid::Uuid::new_v4()}))["isError"],
+        true
+    );
+    assert_eq!(
+        tool(
+            "get_relationships",
+            json!({"connection":grant["id"],"table":"private_table"})
+        )["isError"],
+        true
+    );
+    action("restrict-pair");
+    assert_eq!(
+        tool("get_relationships", json!({"connection":grant["id"]}))["isError"],
+        true
+    );
+    assert_eq!(
+        desktop("mcp_catalog_status", json!({"clientId":client}))["status"],
+        "changed"
+    );
+    empty(tool("list_connections", json!({})));
+    action("restore-pair");
+    let (second, _) = create();
+    action("replace-fk");
+    assert_eq!(
+        tool("list_objects", json!({"connection":second["id"]}))["isError"],
+        true
+    );
+    let (third, _) = create();
+    assert_eq!(
+        desktop(
+            "mcp_catalog_revoke",
+            json!({"clientId":client,"grantId":third["id"]})
+        )["status"],
+        "revoked"
+    );
+    assert_eq!(
+        tool("get_relationships", json!({"connection":third["id"]}))["isError"],
+        true
+    );
+    empty(tool("list_connections", json!({})));
 }

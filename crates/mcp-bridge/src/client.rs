@@ -1,6 +1,6 @@
 use crate::{
-    ChangeTool, Column, ComparisonTool, Describe, Endpoint, FlushReceipt, Pairing, QueryTool,
-    RowTool, crypto, invalid, local::ClientSocket, wire::*,
+    CatalogTool, ChangeTool, Column, ComparisonTool, Describe, Endpoint, FlushReceipt, Pairing,
+    QueryTool, RowTool, crypto, invalid, local::ClientSocket, wire::*,
 };
 use std::{io, time::Duration};
 use tokio::time::timeout;
@@ -94,6 +94,13 @@ impl Client {
         }
     }
 
+    pub async fn catalog(&mut self, request: CatalogTool) -> io::Result<Result<String, String>> {
+        match self.exchange(Request::Catalog(request)).await? {
+            Ok(Reply::Catalog(raw)) if raw.get().len() <= 4096 => Ok(Ok(raw.get().to_owned())),
+            Err(code) => Ok(Err(code)),
+            _ => Err(invalid()),
+        }
+    }
     pub async fn row(&mut self, request: RowTool) -> io::Result<Result<String, String>> {
         match self.exchange(Request::Row(request)).await? {
             Ok(Reply::Row(raw)) if raw.get().len() <= 4096 => Ok(Ok(raw.get().to_owned())),
@@ -153,6 +160,7 @@ impl Client {
         };
         match reply {
             value @ (Reply::Columns(_)
+            | Reply::Catalog(_)
             | Reply::Comparison(_)
             | Reply::Row(_)
             | Reply::Query(_)

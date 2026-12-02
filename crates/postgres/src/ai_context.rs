@@ -1,4 +1,5 @@
 //! Fixed PostgreSQL metadata tool. No model-supplied SQL or row data enters this path.
+pub mod edges;
 use crate::{
     Session, TransactionStatus,
     administration::{self, Identity},

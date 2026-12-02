@@ -22,6 +22,17 @@ When the user has granted proposal permission and this session has received the 
 
 The host records the one-use handoff before writing to the authenticated companion. The companion confirms the delivery after the SDK flushes the complete response to the external client's STDIO pipe. A partial write, broken pipe or missing acknowledgement leaves a consumed grant with an uncertain outcome. The client controls subsequent processing and retention.
 
+## Reviewed PostgreSQL catalog discovery
+
+A separate catalog grant authorizes four metadata responses for the current paired session for 15 minutes. In **Review catalog access**, select the referencing and referenced tables, choose one physical foreign key, and review the exact JSON for each response. The desktop verifies PostgreSQL constraint, table and column identities and both authorities. It requires the dedicated metadata role to have REFERENCES access on every reviewed column and the saved login to be able to see both ends. Each read rechecks the schema, privileges, profile revision and live session before releasing those bytes.
+
+- `list_connections` accepts `{}` and lists the current catalog grant's opaque connection handle. A paired session without catalog access receives an empty list.
+- `get_connection_capabilities` accepts `{"connection":"<handle>"}` and returns the authorized tool names.
+- `list_objects` takes the same handle and returns the two reviewed schema/table names. A self-reference appears once.
+- `get_relationships` takes the same handle and returns the selected constraint name and ordered source/target column pairs.
+
+The scope supports 1–8 column pairs and a maximum four KiB across the four reviewed responses. Revocation, changed metadata or privileges, expiry and disconnect withhold subsequent results. The embedded AI context and prior describe-only grants keep their existing scopes. The macOS acceptance command `python3 scripts/mcp_catalog_codex.py` runs the stock local Codex STDIO client against a disposable PostgreSQL TLS fixture.
+
 ## Reviewed query estimates and editor handoffs
 
 `list_query_grants` takes `{}` and returns opaque handles and authorized operations for the current paired session. The desktop plans a generated, parameterized PostgreSQL query as its restricted reader. The reviewer sees the exact projected plan and can also allow opening the query as an unsent SQL draft. Grants expire after 15 minutes.

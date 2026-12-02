@@ -1,6 +1,7 @@
 use super::denied;
 use datastratum_mcp_bridge::{
-    ChangeTool, Client, ComparisonTool, Describe, FlushReceipt, QueryTool, Replacement, RowTool,
+    CatalogTool, ChangeTool, Client, ComparisonTool, Describe, FlushReceipt, QueryTool,
+    Replacement, RowTool,
 };
 use rmcp::model::*;
 use serde::Deserialize;
@@ -107,6 +108,30 @@ pub(super) fn catalog() -> Vec<Tool> {
             json!({"job":{"type":"string","format":"uuid"}}),
             &["job"],
         ),
+        tool(
+            "list_connections",
+            "List opaque connection handles explicitly granted for catalog discovery to this paired session.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "get_connection_capabilities",
+            "List operations authorized for this catalog handle.",
+            json!({"connection":{"type":"string","format":"uuid"}}),
+            &["connection"],
+        ),
+        tool(
+            "list_objects",
+            "List only the reviewed endpoints of this session’s physical relationship grant.",
+            json!({"connection":{"type":"string","format":"uuid"}}),
+            &["connection"],
+        ),
+        tool(
+            "get_relationships",
+            "Return the exact reviewed physical foreign key and ordered source/target column pairs.",
+            json!({"connection":{"type":"string","format":"uuid"}}),
+            &["connection"],
+        ),
     ]
 }
 
@@ -140,6 +165,24 @@ pub(super) async fn call(
             .as_str()
             .map(str::to_owned)
     };
+    let catalog = match params.name.as_ref() {
+        "list_connections" if args.as_object().is_some_and(|a| a.is_empty()) => {
+            Some(CatalogTool::Connections)
+        }
+        "get_connection_capabilities" => {
+            handle("connection").map(|connection| CatalogTool::Capabilities { connection })
+        }
+        "list_objects" => {
+            handle("connection").map(|connection| CatalogTool::Objects { connection })
+        }
+        "get_relationships" => {
+            handle("connection").map(|connection| CatalogTool::Relationships { connection })
+        }
+        _ => None,
+    };
+    if let Some(op) = catalog.filter(CatalogTool::valid) {
+        return Ok(reviewed_result(client.catalog(op).await?, None));
+    }
     let change = match params.name.as_ref() {
         "list_change_grants" if args.as_object().is_some_and(|a| a.is_empty()) => {
             Some(ChangeTool::Discover)

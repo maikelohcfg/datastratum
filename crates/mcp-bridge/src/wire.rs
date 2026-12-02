@@ -1,6 +1,6 @@
 use super::{
-    ChangeTool, Column, ComparisonTool, Describe, FlushReceipt, Pairing, QueryTool, RowTool,
-    invalid,
+    CatalogTool, ChangeTool, Column, ComparisonTool, Describe, FlushReceipt, Pairing, QueryTool,
+    RowTool, invalid,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{future::Future, io, time::Duration};
@@ -59,6 +59,7 @@ pub(crate) struct Proof {
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
+    Catalog(CatalogTool),
     Describe(Describe),
     Comparison(ComparisonTool),
     Row(RowTool),
@@ -70,6 +71,7 @@ pub(crate) enum Request {
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Reply {
+    Catalog(Box<serde_json::value::RawValue>),
     Opened(Pairing),
     Denied(String),
     Retired(String),

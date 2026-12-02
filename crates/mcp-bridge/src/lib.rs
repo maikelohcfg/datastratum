@@ -49,6 +49,36 @@ pub struct Pending {
     pub columns: Vec<Column>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum CatalogTool {
+    Connections,
+    Capabilities { connection: String },
+    Objects { connection: String },
+    Relationships { connection: String },
+}
+impl CatalogTool {
+    pub fn valid(&self) -> bool {
+        self.connection().is_none_or(valid_grant)
+    }
+    pub fn connection(&self) -> Option<&str> {
+        match self {
+            Self::Connections => None,
+            Self::Capabilities { connection }
+            | Self::Objects { connection }
+            | Self::Relationships { connection } => Some(connection),
+        }
+    }
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Connections => "list_connections",
+            Self::Capabilities { .. } => "get_connection_capabilities",
+            Self::Objects { .. } => "list_objects",
+            Self::Relationships { .. } => "get_relationships",
+        }
+    }
+}
+
 /// A session can discover its own grants, read one reviewed result, or request a desktop review.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,6 +243,14 @@ pub trait Broker: Send + Sync + 'static {
         _session: &str,
         _request: RowTool,
         _send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        Err(Denial::new("permission_denied"))
+    }
+    async fn catalog(
+        &self,
+        _session: &str,
+        _request: CatalogTool,
+        _send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
     ) -> Result<(), Denial> {
         Err(Denial::new("permission_denied"))
     }

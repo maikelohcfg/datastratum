@@ -1,5 +1,6 @@
 //! Trusted desktop authority for a verified external bridge's PostgreSQL metadata grant.
 use crate::private_state::clock;
+pub(crate) mod catalog;
 mod changes;
 mod commands;
 mod comparison;
@@ -90,6 +91,7 @@ struct Registry {
     comparisons: HashMap<String, comparison::Slot>,
     changes: changes::Changes,
     rows: HashMap<String, rows::Slot>,
+    catalogs: HashMap<String, catalog::Slot>,
     queries: HashMap<String, queries::Slot>,
     query_stdout: HashMap<String, HashMap<(String, bool), Audit>>,
     row_stdout: HashMap<String, HashMap<String, store::RowAudit>>,
@@ -236,6 +238,7 @@ impl Registry {
             comparisons: HashMap::new(),
             changes: changes::Changes::default(),
             rows: HashMap::new(),
+            catalogs: HashMap::new(),
             queries: HashMap::new(),
             query_stdout: HashMap::new(),
             row_stdout: HashMap::new(),
@@ -255,7 +258,10 @@ impl Registry {
             && (self.comparison_view(id).is_some()
                 || self.has_row_session(id)
                 || self.sessions.iter().any(|(s, c)| {
-                    c == id && (self.queries.contains_key(s) || self.changes.slots.contains_key(s))
+                    c == id
+                        && (self.queries.contains_key(s)
+                            || self.changes.slots.contains_key(s)
+                            || self.catalogs.get(s).is_some_and(catalog::Slot::current))
                 }));
         if !keep_session {
             for session in self
@@ -265,6 +271,7 @@ impl Registry {
                 .collect::<Vec<_>>()
             {
                 self.close_row(&session);
+                self.close_catalog(&session);
                 self.close_query(&session);
                 self.close_change(&session);
             }
@@ -317,6 +324,7 @@ impl Registry {
         self.prune_changes(clock, now)?;
         self.prune_queries(clock, now)?;
         self.prune_rows(clock, now)?;
+        self.prune_catalog(clock, now)?;
         self.prune_comparisons(clock, now)?;
         let expired_pairs: Vec<_> = self
             .pairs
@@ -474,6 +482,7 @@ impl Registry {
     fn close(&mut self, session: &str) -> Result<()> {
         self.peers.remove(session);
         self.close_row(session);
+        self.close_catalog(session);
         self.close_query(session);
         self.close_change(session);
         if let Some(slot) = self.comparisons.remove(session)

@@ -84,6 +84,17 @@ pub(super) async fn publish(
                     })
                     .await
             }
+            Request::Catalog(request) if request.valid() => {
+                socket
+                    .writable()
+                    .await
+                    .map_err(|_| Denial::new("connection_closed"))?;
+                broker
+                    .catalog(session, request, &mut |text| {
+                        handoff.json(text, Reply::Catalog)
+                    })
+                    .await
+            }
             Request::Row(request) if request.valid() => {
                 socket
                     .writable()
