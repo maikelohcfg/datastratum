@@ -28,6 +28,28 @@ export type ErKeyState = "captured" | "external" | "hidden" | "definition_only";
 
 export type ErKey = { source: string, name: string, state: ErKeyState, targetSchema: string | null, target: string | null, };
 
+export type AdminSource = { connectionId: string, connectionRevision: number, sessionId: string, database: string, };
+
+export type AdminServer = { database: string, login: string, role: string, version: string, versionNumber: string, encoding: string, timeZone: string, startedAt: string, inRecovery: boolean, readOnly: boolean, };
+
+export type AdminSession = { pid: number, login: string, isSelf: boolean, readable: boolean, state: string | null, waitType: string | null, waitEvent: string | null, startedAt: string | null, };
+
+export type AdminScopeKind = "database" | "schema" | "table";
+
+export type AdminPrivilege = { name: string, granted: boolean, columnGrant: boolean, };
+
+export type AdminScope = { kind: AdminScopeKind, oid: number, schema: string | null, name: string, privileges: Array<AdminPrivilege>, };
+
+export type AdminErrorKind = "denied" | "stale" | "unavailable" | "timeout" | "busy";
+
+export type AdminError = { kind: AdminErrorKind, message: string, sqlstate: string | null, };
+
+export type AdminReadError = { kind: AdminErrorKind, message: string, sqlstate: string | null, retainForObservation: string | null, };
+
+export type AdminData = { observedAt: string, backendPid: number, server: AdminServer, sessions: Array<AdminSession>, sessionsLimited: boolean, sessionsError: AdminError | null, scopes: Array<AdminScope>, scopesLimited: boolean, scopesError: AdminError | null, };
+
+export type AdminObservation = { source: AdminSource, observationId: string, data: AdminData, };
+
 export type ErPair = { source: string, target: string, };
 
 export type ErPage = { snapshotId: string, fingerprint: string, focus: string | null, tables: Array<string>, nodes: Array<ErTable>, graph: Array<ErKey>, items: Array<ErKey>, total: number, mapped: number, filtered: number, offset: number, nextOffset: number | null, };

@@ -1,3 +1,4 @@
+pub(crate) mod administration;
 pub(crate) mod analytics;
 mod builder;
 #[cfg(all(test, feature = "fixtures"))]
@@ -78,6 +79,7 @@ enum State {
 struct Connected {
     target: WorkbenchTarget,
     metadata: MetadataSession,
+    administration: Arc<Mutex<Option<administration::Receipt>>>,
     smoke_objects: Vec<String>,
     _tunnel: Option<Tunnel>,
     editors: EditorRegistry,
@@ -491,6 +493,7 @@ impl Connected {
         Ok(Self {
             target,
             metadata,
+            administration: Default::default(),
             smoke_objects: Vec::new(),
             _tunnel: live.tunnel,
             editors: EditorRegistry::new(

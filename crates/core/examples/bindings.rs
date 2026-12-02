@@ -1,4 +1,8 @@
 use datastratum_core::{
+    AdminData, AdminError, AdminErrorKind, AdminObservation, AdminPrivilege, AdminReadError,
+    AdminScope, AdminScopeKind, AdminServer, AdminSession, AdminSource,
+};
+use datastratum_core::{
     AnalyticsConfig, AnalyticsDataset, AnalyticsDefinition, AnalyticsInput, AnalyticsJob,
     AnalyticsJobState, AnalyticsOperation, AnalyticsOutput, AnalyticsReview, AnalyticsSelection,
     AnalyticsSnapshot,
@@ -141,6 +145,17 @@ fn main() -> io::Result<()> {
         ErTable::decl(&config),
         ErKeyState::decl(&config),
         ErKey::decl(&config),
+        AdminSource::decl(&config),
+        AdminServer::decl(&config),
+        AdminSession::decl(&config),
+        AdminScopeKind::decl(&config),
+        AdminPrivilege::decl(&config),
+        AdminScope::decl(&config),
+        AdminErrorKind::decl(&config),
+        AdminError::decl(&config),
+        AdminReadError::decl(&config),
+        AdminData::decl(&config),
+        AdminObservation::decl(&config),
         ErPair::decl(&config),
         ErPage::decl(&config),
         ErDetail::decl(&config),

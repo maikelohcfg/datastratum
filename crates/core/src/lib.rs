@@ -1,5 +1,6 @@
 //! Platform-independent contracts shared by DataStratum adapters.
 
+mod administration;
 mod analytics;
 mod backup;
 mod builder;
@@ -30,6 +31,7 @@ mod sqlite_table;
 mod table;
 mod transfer;
 
+pub use administration::*;
 pub use analytics::*;
 pub use backup::*;
 pub use builder::*;

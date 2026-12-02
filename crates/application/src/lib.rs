@@ -174,6 +174,13 @@ impl MetadataSession {
         datastratum_postgres::backup::probe(&mut self.native).await
     }
 
+    /// Identify the live Explorer authority before opening or publishing an administration read.
+    pub async fn administration_identity(
+        &mut self,
+    ) -> Result<datastratum_postgres::administration::Identity, datastratum_core::AdminError> {
+        datastratum_postgres::administration::identity(&mut self.native).await
+    }
+
     pub async fn snapshot_origin(
         &mut self,
     ) -> Result<datastratum_postgres::snapshot::CatalogOrigin, Error> {

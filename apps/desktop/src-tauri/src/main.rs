@@ -282,6 +282,7 @@ fn main() {
             workbench::snapshots::snapshot_list,
             workbench::snapshots::snapshot_tables,
             workbench::snapshots::snapshot_definitions,
+            workbench::administration::pg_admin_observe,
             workbench::snapshots::physical_er::snapshot_er_page,
             workbench::snapshots::physical_er::snapshot_er_detail,
             workbench::snapshots::physical_er::snapshot_er_columns,

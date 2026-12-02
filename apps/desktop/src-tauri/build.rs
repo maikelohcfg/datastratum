@@ -90,6 +90,7 @@ fn main() {
         "snapshot_list",
         "snapshot_tables",
         "snapshot_definitions",
+        "pg_admin_observe",
         "snapshot_er_page",
         "snapshot_er_detail",
         "snapshot_er_columns",

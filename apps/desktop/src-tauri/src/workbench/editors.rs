@@ -31,16 +31,39 @@ pub(super) enum EditorSource {
     Saved(Profiles, (Uuid, u32)),
 }
 
+pub(super) struct ConnectionFailure {
+    pub message: String,
+    pub sqlstate: Option<String>,
+}
+
 impl EditorSource {
     pub(super) async fn open(&self) -> Result<LiveDatabase, String> {
+        self.open_with_diagnostic().await.map_err(|e| e.message)
+    }
+
+    pub(super) async fn open_with_diagnostic(&self) -> Result<LiveDatabase, ConnectionFailure> {
         match self {
             Self::Launcher(source) => Ok(LiveDatabase {
-                session: source.connect().await.map_err(|e| e.to_string())?,
+                session: source.connect().await.map_err(|e| ConnectionFailure {
+                    sqlstate: match &e {
+                        datastratum_application::connection::ConnectError::Database(
+                            datastratum_postgres::Error::Database { sqlstate, .. },
+                        ) => Some(sqlstate.clone()),
+                        _ => None,
+                    },
+                    message: e.to_string(),
+                })?,
                 tunnel: None,
             }),
             Self::Saved(profiles, owner) => {
                 let owner = *owner;
-                let material = profiles.run(move |r| r.saved_material(owner)).await?;
+                let material = profiles
+                    .run(move |r| r.saved_material(owner))
+                    .await
+                    .map_err(|message| ConnectionFailure {
+                        message,
+                        sqlstate: None,
+                    })?;
                 #[cfg(test)]
                 let ca = profiles.fixture_ca();
                 #[cfg(not(test))]
@@ -48,9 +71,12 @@ impl EditorSource {
                 material
                     .connect(ca)
                     .await
-                    .map_err(|error| match error.sqlstate {
-                        Some(code) => format!("{} (SQLSTATE {code})", error.message),
-                        None => error.message,
+                    .map_err(|error| ConnectionFailure {
+                        message: match &error.sqlstate {
+                            Some(code) => format!("{} (SQLSTATE {code})", error.message),
+                            None => error.message,
+                        },
+                        sqlstate: error.sqlstate,
                     })
             }
         }
