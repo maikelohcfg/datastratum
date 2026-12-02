@@ -5,3 +5,5 @@ RUN apt-get -qq update && apt-get -qq install -y --no-install-recommends \
     ca-certificates xvfb xauth dbus-x11 gsettings-desktop-schemas at-spi2-core \
     python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 strace gnome-keyring \
     && rm -rf /var/lib/apt/lists/* && useradd --create-home qa
+RUN apt-get -qq update && apt-get -qq install -y --no-install-recommends libglib2.0-bin \
+    && rm -rf /var/lib/apt/lists/*

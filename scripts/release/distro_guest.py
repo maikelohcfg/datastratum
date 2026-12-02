@@ -70,7 +70,7 @@ def main():
         reply = json.loads(child.stdout.readline())
         child.stdin.close()
         if (
-            child.wait(timeout=10)
+            child.wait(timeout=10) != 1
             or reply.get("error", {}).get("message") != "application_not_running"
             or child.stderr.read()
         ):
@@ -96,12 +96,28 @@ def main():
         )
         wrapper.chmod(0o700)
         test_exe = str(wrapper)
-    surface = ui.Surface(test_exe)
+
+    class DistroSurface(ui.Surface):
+        def disconnected(self):
+            target = self.wait(
+                "execution target", lambda n: n.get_name() == "Execution target"
+            )
+
+            def state_label(node):
+                if node.get_name() == "Disconnected":
+                    return True
+                return "Text" in node.get_interfaces() and "Disconnected" in (
+                    ui.Atspi.Text.get_text(node, 0, 512) or ""
+                )
+
+            self.wait("Disconnected", state_label, target)
+
+    surface = DistroSurface(test_exe)
     try:
         surface.launch()
         # Keep the disconnected product open through a full idle interval.
         time.sleep(6)
-        surface.label("Disconnected")
+        surface.disconnected()
         info["disconnectedWorkbench"] = True
     finally:
         surface.stop()

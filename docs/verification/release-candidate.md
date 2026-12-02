@@ -36,12 +36,34 @@ Each invocation writes a new record to `target/verification/release/<run>/receip
 | macOS Apple Silicon | Mounted DMGs ran on macOS 27.2.1 arm64. Earlier feature records identify their per-package hashes. [DMG evidence](portable-workspace.md) | macOS QA repeats the selected checks against one mounted candidate, including CLI/MCP paths, signing and initial network behavior. |
 | macOS Intel | Apple Silicon measurements cover arm64 execution. | macOS QA installs and launches the x86_64 product on Intel hardware, verifies the loaded native engine libraries and repeats the saved workspace and SQL. |
 | Debian AMD64 | Earlier DEBs installed under an unprivileged Debian 12 user with actual WebKitGTK and live databases. This host uses x64 emulation on Apple Silicon. [Installed evidence](m2-scale.md) | Linux QA runs the exact DEB in the isolated desktop, records the installer and runtime package versions, then repeats performance work on reference hardware. |
-| Ubuntu and Fedora x64 | Both are foundation targets. The compile matrix includes Ubuntu 24.04. [Platform scope](../foundation.md) · [Native workflow](../../.github/workflows/native.yml) | Linux QA installs the candidate in each clean distribution runtime, checks linked dependencies, launches the workbench, runs bundled CLI and checks default network behavior. Fedora requires a compatible artifact. |
+| Ubuntu and Fedora x64 | The earlier portable-workspace DEB launched in a fresh Ubuntu 24.04 x64 userspace with WebKitGTK 2.52.6. The closed-desktop MCP response matched. The disconnected app and its traced children made zero IPv4/IPv6 destination calls during startup and six seconds idle. The Fedora 44 test image is ready. [Platform scope](../foundation.md) · [Native workflow](../../.github/workflows/native.yml) | Linux QA installs the candidate in each clean distribution runtime, checks linked dependencies, launches the workbench, runs bundled CLI and checks default network behavior. Fedora requires a compatible artifact. |
 
 ## Performance and release disposition
 
 The reference target is an 8-core, 16 GB SSD machine. The milestone calls for approximately two seconds to readiness, 150 MB idle memory including WebViews, a 50 MB core installer, 50+ lazy documents and 20+ bounded connections. The earlier million-order test measured real first-page, scroll, cancellation and export behavior. Peak summed RSS under active Debian export was 1.08–1.09 GiB on the Apple Silicon host's emulator. Idle and active-export measurements answer different questions. [M7 targets](../implementation-plan.md#m7--validate-a-release-candidate) · [Million-order raw data](m2-scale.json)
 
 `scripts/release/macos_startup.py` launches the exact mounted DMG through Launch Services and waits for the disconnected workbench's accessible control. It starts with fresh application state and then relaunches with the same state. It attributes RSS to the launched process, its process group, descendants and WebKit helpers identified by macOS. `scripts/release/debian_capacity.py` installs the supplied DEB in a disposable x64 desktop, samples the app and its WebKit processes and checks the database's active native sessions from a separate PostgreSQL connection. Both fixtures record installer size and SHA-256. OS disk caches stay under the OS's control. The first launch with new state is a first-process measurement, and an OS-cache-cold launch requires a fresh boot or VM snapshot. [macOS measurement](../../scripts/release/macos_startup.py) · [Debian measurement](../../scripts/release/debian_capacity.py)
+
+### Measured milestone packages
+
+| Exact package and runtime | First launch with fresh state | Relaunch | Median idle RSS after first launch | Occupied SQL slots |
+| --- | ---: | ---: | ---: | --- |
+| Apple Silicon DMG `13043f8a…`, macOS 27.2.1, 59,641,890 bytes | 3,489 ms | 558 ms | 231,915,520 bytes | Startup-only check. WebContent, Networking and GPU processes were attributed to this application. |
+| AMD64 DEB `21bd563f…`, Debian 12, WebKitGTK 2.50.6 under emulation, 51,024,884 bytes | 4,568 ms | 4,305 ms | 838,604 KiB | 20 blank editors occupied 20 backends plus the catalog. All 20 SELECTs returned distinct checked values. Exit closed all 21 sessions. |
+
+These measurements establish the baseline before deferred editor sessions. The two packages exceeded the 150 MB idle target in this run. These are locally mounted or installed milestone builds with explicit package hashes. Repeat the measurements after changes to tab allocation or startup. [Raw measurements and Ubuntu installation receipt](release-platform-evidence.json)
+
+### Repeat clean distribution checks
+
+The small Docker build contexts contain only test harnesses. The two images pin the official x64 base images and install native runtime packages, accessibility and tracing tools. Package installation and launch run offline as separate steps. The recorded Linux userspace runs under AMD64 emulation on the Apple Silicon host; clean native hardware remains a release-engineering task.
+
+```sh
+docker build --platform linux/amd64 -f scripts/release/Dockerfile.ubuntu -t datastratum-release-ubuntu:qa scripts/release
+docker build --platform linux/amd64 -f scripts/release/Dockerfile.fedora -t datastratum-release-fedora:qa scripts/release
+python3 scripts/release/distro.py ubuntu /path/to/DataStratum.deb
+python3 scripts/release/distro.py fedora /path/to/DataStratum.rpm
+python3 scripts/release/macos_startup.py /path/to/DataStratum.dmg
+python3 scripts/release/debian_capacity.py /path/to/DataStratum.deb
+```
 
 Promotion requires a checksum-identified build and per-target execution records. Maintainers should record any accepted exception with the failed check, user impact, owner and decision. Open checks include signed/notarized distribution or an explicit POC distribution decision, upgrade/recovery on the candidate, native Windows and Intel Mac, supported-x64 SQL Server and the remaining clean reference-hardware runs. Each older walkthrough above retains its own build identity. [M8 delivery requirements](../implementation-plan.md#m8--package-and-reproduce)

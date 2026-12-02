@@ -3,3 +3,4 @@ RUN dnf install -y --setopt=install_weak_deps=False webkit2gtk4.1 gtk3 libayatan
     libxdo librsvg2 ca-certificates xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon \
     gsettings-desktop-schemas at-spi2-core python3-gobject strace gnome-keyring procps-ng util-linux \
     && dnf clean all && useradd --create-home qa
+RUN dnf install -y --setopt=install_weak_deps=False gobject-introspection && dnf clean all

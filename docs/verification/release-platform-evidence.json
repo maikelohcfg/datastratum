@@ -1,0 +1,236 @@
+{
+  "formatVersion": 1,
+  "records": [
+    {
+      "check": "startup",
+      "build": "portable-workspace milestone package",
+      "details": {
+        "relaunch": {
+          "readyMs": 558,
+          "idleSamples": [
+            {
+              "appRssBytes": 106233856,
+              "attributedRssBytes": 219594752,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            },
+            {
+              "appRssBytes": 106233856,
+              "attributedRssBytes": 219332608,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            },
+            {
+              "appRssBytes": 106217472,
+              "attributedRssBytes": 219070464,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            },
+            {
+              "appRssBytes": 106201088,
+              "attributedRssBytes": 219414528,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            },
+            {
+              "appRssBytes": 106102784,
+              "attributedRssBytes": 219316224,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            },
+            {
+              "appRssBytes": 105594880,
+              "attributedRssBytes": 218808320,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            }
+          ],
+          "attributedRssMedianBytes": 219324416,
+          "rendererIdentified": true
+        },
+        "firstLaunch": {
+          "readyMs": 3489,
+          "idleSamples": [
+            {
+              "appRssBytes": 113999872,
+              "attributedRssBytes": 232652800,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            },
+            {
+              "appRssBytes": 114016256,
+              "attributedRssBytes": 232669184,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            },
+            {
+              "appRssBytes": 114016256,
+              "attributedRssBytes": 231981056,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            },
+            {
+              "appRssBytes": 114016256,
+              "attributedRssBytes": 231849984,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            },
+            {
+              "appRssBytes": 113999872,
+              "attributedRssBytes": 231833600,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            },
+            {
+              "appRssBytes": 113999872,
+              "attributedRssBytes": 231849984,
+              "measuredProcesses": 8,
+              "attributedWebKit": [
+                "com.apple.WebKit.GPU",
+                "com.apple.WebKit.Networking",
+                "com.apple.WebKit.WebContent"
+              ],
+              "responsibilityAvailable": 1
+            }
+          ],
+          "attributedRssMedianBytes": 231915520,
+          "rendererIdentified": true
+        },
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "cpu": "arm64",
+        "package": "DataStratum_0.1.0_aarch64.dmg",
+        "packageSha256": "13043f8ac0db38838e8823804856cf5fdc291f0af56282e34f19d5b4e3db87ff",
+        "packageBytes": 59641890,
+        "idleSettleSeconds": 4,
+        "attribution": "macOS process group, descendants and OS process responsibility"
+      }
+    },
+    {
+      "check": "capacity",
+      "build": "portable-workspace milestone package",
+      "details": {
+        "platform": "Debian GNU/Linux 12 (bookworm)",
+        "architecture": "amd64",
+        "webkit": "2.50.6-1~deb12u2",
+        "guestLogicalCpus": 12,
+        "idleSettleSeconds": 4,
+        "firstLaunch": {
+          "readyMs": 4568,
+          "groupRssMedianKiB": 838604,
+          "appRssMedianKiB": 276860,
+          "webKitProcesses": 2
+        },
+        "relaunch": {
+          "readyMs": 4305,
+          "groupRssMedianKiB": 824420,
+          "appRssMedianKiB": 275308,
+          "webKitProcesses": 2
+        },
+        "catalogConnections": 1,
+        "openDocuments": 20,
+        "connectionsBeforeQueries": 21,
+        "documentsMemory": {
+          "groupRssMedianKiB": 1106858,
+          "appRssMedianKiB": 311300,
+          "webKitProcesses": 2
+        },
+        "executedDocuments": 20,
+        "connectionsAfterQueries": 21,
+        "activeMemory": {
+          "groupRssMedianKiB": 1196860,
+          "appRssMedianKiB": 323256,
+          "webKitProcesses": 2
+        },
+        "connectionsAfterExit": 0,
+        "fiftyOneUsableDocuments": false,
+        "blankDocumentsUsedOnlyCatalog": false,
+        "complete": true,
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "package": "DataStratum_0.1.0_amd64.deb",
+        "packageSha256": "21bd563fa1251cc2ec3f9def7d9129f3e33d5a19deb358b4617224688af41c91",
+        "packageBytes": 51024884,
+        "postgres": "16.16 (Debian 16.16-1.pgdg12+1)",
+        "fixtureReturnCode": 0
+      }
+    },
+    {
+      "check": "installation",
+      "build": "portable-workspace milestone package",
+      "details": {
+        "os": "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nVERSION=\"24.04.5 LTS (Noble Numbat)\"\nVERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=noble\nLOGO=ubuntu-logo\n",
+        "machine": "x86_64",
+        "desktop": "/usr/bin/datastratum-desktop",
+        "companion": "/usr/bin/datastratum-mcp",
+        "cli": null,
+        "closedDesktopMcp": "application_not_running",
+        "disconnectedWorkbench": true,
+        "networkNamespace": "none",
+        "startupTraceAvailable": true,
+        "inetDestinationCalls": 0,
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "image": "sha256:a1a12a5dc327b6620da561d104949cb9d80655bf05611e6dcd9416df15277eda",
+        "packageName": "DataStratum_0.1.0_amd64.deb",
+        "packageSha256": "21bd563fa1251cc2ec3f9def7d9129f3e33d5a19deb358b4617224688af41c91",
+        "packageBytes": 51024884,
+        "returnCode": 0,
+        "webKitVersion": "2.52.6-0ubuntu0.24.04.2",
+        "unchanged": true
+      }
+    }
+  ]
+}
