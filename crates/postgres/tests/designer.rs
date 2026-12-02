@@ -1,0 +1,367 @@
+#![cfg(feature = "fixtures")]
+#[path = "support/commit_reply.rs"]
+mod commit_reply;
+use datastratum_core::{DesignerDraft, DesignerType, MigrationVerification as V};
+use datastratum_postgres::{
+    Config, PageLimits, Session,
+    designer::*,
+    migration::{Failure, Outcome},
+};
+use std::future::ready;
+use std::{env, fs, path::PathBuf, time::Duration};
+use tokio::net::TcpListener;
+struct Fixture {
+    port: u16,
+    pw: Vec<u8>,
+    ca: Vec<u8>,
+}
+impl Fixture {
+    fn from_env() -> Self {
+        let root = PathBuf::from(env::var_os("DS_DESIGNER_ROOT").unwrap());
+        Self {
+            port: env::var("DS_DESIGNER_PORT").unwrap().parse().unwrap(),
+            pw: fs::read(root.join("secret")).unwrap(),
+            ca: fs::read(root.join("ca.crt")).unwrap(),
+        }
+    }
+    fn config(&self, port: u16, user: &str) -> Config {
+        let mut c = Config::new();
+        c.host("localhost")
+            .hostaddr("127.0.0.1".parse().unwrap())
+            .port(port)
+            .user(user)
+            .dbname("fixture_db")
+            .password(&self.pw);
+        c
+    }
+    async fn login(&self, user: &str) -> Session {
+        Session::connect(self.config(self.port, user), Some(&self.ca))
+            .await
+            .unwrap()
+    }
+    async fn owner(&self) -> Session {
+        self.login("ds_designer").await
+    }
+}
+async fn sql(s: &mut Session, text: &str) {
+    s.operation()
+        .unwrap()
+        .run(text, &[], PageLimits::default(), |_| {
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+}
+fn draft(name: &str, key: Option<&str>) -> DesignerDraft {
+    DesignerDraft {
+        column: name.into(),
+        data_type: DesignerType::Text,
+        unique_name: key.map(str::to_owned),
+    }
+}
+async fn proof(s: &mut Session, p: &Plan, hash: Option<&str>) -> V {
+    for _ in 0..30 {
+        let proof = verify(s, p, hash).await.unwrap();
+        if proof.verification != V::WriterActive {
+            return proof.verification;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("The original writer stayed active")
+}
+#[tokio::test]
+#[ignore = "Run crates/postgres/tests/designer_fixture.py for an isolated PostgreSQL server."]
+async fn verified_addition_and_transaction_failures() {
+    let root = PathBuf::from(env::var_os("DS_DESIGNER_ROOT").unwrap());
+    let f = Fixture::from_env();
+    let schema = "dispatch";
+    let table = "Shipment Items";
+    let mut reader = f.login("ds_reader").await;
+    let mut owner = f.owner().await;
+    let read_base = capture(&mut reader, schema, table).await.unwrap();
+    assert!(!read_base.can_alter);
+    let private_relation = capture(&mut reader, schema, "visible_parent")
+        .await
+        .unwrap_err();
+    assert_eq!(private_relation.kind, Failure::Denied);
+    assert!(!private_relation.message.contains("restricted"));
+    let d = draft("Ref \"B\"", Some("Ref key"));
+    assert_eq!(
+        prepare(&mut reader, &read_base, &d).await.unwrap_err().kind,
+        Failure::Denied
+    );
+    let base = capture(&mut owner, schema, table).await.unwrap();
+    assert!(base.can_alter);
+    assert!(
+        base.cluster.is_none(),
+        "ordinary role should not require pg_control_system"
+    );
+    assert!(
+        base.definitions
+            .iter()
+            .any(|x| x.name == "quantity_positive" && x.definition.contains("CHECK"))
+    );
+    assert!(
+        base.definitions
+            .iter()
+            .any(|x| x.name == "line_total" && x.definition.contains("GENERATED"))
+    );
+    assert!(
+        base.definitions
+            .iter()
+            .any(|x| x.name == "item_price_lookup"
+                && x.definition.contains("INCLUDE")
+                && x.definition.contains("WHERE"))
+    );
+    assert!(
+        base.definitions
+            .iter()
+            .any(|x| x.definition == "Synthetic shipment fixture")
+    );
+    let sqls = preview(&base, &d).unwrap();
+    assert_eq!(
+        sqls[0],
+        "ALTER TABLE ONLY \"dispatch\".\"Shipment Items\"\n  ADD COLUMN \"Ref \"\"B\"\"\" text;"
+    );
+    assert!(preview(&base, &draft("quantity", None)).is_err());
+    assert!(preview(&base, &draft(&"€".repeat(22), None)).is_err());
+    assert!(preview(&base, &draft("new", Some("quantity_positive"))).is_err());
+    assert!(
+        prepare(&mut owner, &base, &draft("new", Some("occupied key")))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        capture(&mut owner, schema, "parents")
+            .await
+            .unwrap_err()
+            .kind,
+        Failure::Denied
+    );
+    assert_eq!(
+        capture(&mut owner, schema, "large note")
+            .await
+            .unwrap_err()
+            .kind,
+        Failure::Limit
+    );
+    let mut writer = f.owner().await;
+    let p = prepare(&mut writer, &base, &d).await.unwrap();
+    assert_eq!(
+        verify(&mut owner, &p, None).await.unwrap().verification,
+        V::WriterActive
+    );
+    let status = apply(&mut writer, &p, |_| ready(false)).await;
+    assert!(matches!(status, Outcome::RolledBack(_)), "{status:?}");
+    assert_eq!(proof(&mut owner, &p, None).await, V::Baseline);
+    // First DDL succeeds; denying the second send must roll back the first addition as well.
+    let mut writer = f.owner().await;
+    let p = prepare(&mut writer, &base, &d).await.unwrap();
+    let mut called = 0;
+    let status = apply(&mut writer, &p, |_| {
+        called += 1;
+        ready(called == 1)
+    })
+    .await;
+    assert!(matches!(status, Outcome::RolledBack(_)) && called == 2);
+    assert_eq!(proof(&mut owner, &p, None).await, V::Baseline);
+    let mut writer = f.owner().await;
+    let p = prepare(&mut writer, &base, &d).await.unwrap();
+    sql(&mut owner, "BEGIN").await;
+    sql(
+        &mut owner,
+        r#"LOCK TABLE ONLY dispatch."Shipment Items" IN ACCESS SHARE MODE"#,
+    )
+    .await;
+    let status = apply(&mut writer, &p, |_| ready(true)).await;
+    assert!(
+        matches!(&status,Outcome::RolledBack(e) if e.sqlstate.as_deref()==Some("55P03")),
+        "{status:?}"
+    );
+    sql(&mut owner, "ROLLBACK").await;
+    assert_eq!(proof(&mut owner, &p, None).await, V::Baseline);
+    let mut writer = f.owner().await;
+    let p = prepare(&mut writer, &base, &d).await.unwrap();
+    sql(
+        &mut owner,
+        r#"COMMENT ON COLUMN dispatch."Shipment Items".line_total IS 'changed'"#,
+    )
+    .await;
+    assert!(
+        matches!(apply(&mut writer,&p,|_|ready(true)).await, Outcome::RolledBack(e) if e.kind==Failure::Stale)
+    );
+    assert_eq!(proof(&mut owner, &p, None).await, V::Different);
+    sql(
+        &mut owner,
+        r#"COMMENT ON COLUMN dispatch."Shipment Items".line_total IS NULL"#,
+    )
+    .await;
+    let mut writer = f.owner().await;
+    let p = prepare(&mut writer, &base, &d).await.unwrap();
+    let mut digest = None;
+    let status = apply(&mut writer, &p, |h| {
+        if let Some(h) = h {
+            digest = Some(h);
+        }
+        ready(true)
+    })
+    .await;
+    assert_eq!(status, Outcome::Committed);
+    assert_eq!(proof(&mut owner, &p, digest.as_deref()).await, V::Expected);
+    assert!(verify(&mut reader, &p, digest.as_deref()).await.is_err());
+    sql(&mut owner,r#"ALTER TABLE ONLY dispatch."Shipment Items" ALTER COLUMN "Ref ""B""" SET DEFAULT 'later'"#).await;
+    assert_eq!(proof(&mut owner, &p, digest.as_deref()).await, V::Different);
+    // A change committed while LOCK is waiting must invalidate the original decision.
+    let current = capture(&mut owner, schema, table).await.unwrap();
+    let mut writer = f.owner().await;
+    let pending = prepare(&mut writer, &current, &draft("must stay absent", None))
+        .await
+        .unwrap();
+    sql(&mut owner, "BEGIN").await;
+    sql(
+        &mut owner,
+        r#"COMMENT ON TABLE dispatch."Shipment Items" IS 'changed while waiting'"#,
+    )
+    .await;
+    let (outcome, ()) = tokio::join!(apply(&mut writer, &pending, |_| ready(true)), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sql(&mut owner, "COMMIT").await;
+    });
+    assert!(
+        matches!(&outcome,Outcome::RolledBack(e) if e.kind==Failure::Stale),
+        "{outcome:?}"
+    );
+    let fresh = capture(&mut owner, schema, table).await.unwrap();
+    assert!(fresh.columns.iter().all(|v| v.name != "must stay absent"));
+    let swap = capture(&mut owner, schema, "swap").await.unwrap();
+    let mut writer = f.owner().await;
+    let p = prepare(&mut writer, &swap, &draft("x", None))
+        .await
+        .unwrap();
+    sql(&mut owner, "ALTER TABLE dispatch.swap RENAME TO swap_old").await;
+    sql(&mut owner, "CREATE TABLE dispatch.swap (id int)").await;
+    let replacement = capture(&mut owner, schema, "swap").await.unwrap();
+    assert!(swap.different_object(&replacement));
+    assert!(!swap.same_verification_target(&replacement));
+    assert!(
+        matches!(apply(&mut writer,&p,|_|ready(true)).await,Outcome::RolledBack(e) if e.kind==Failure::Stale)
+    );
+    assert_eq!(
+        verify(&mut owner, &p, None).await.unwrap_err().kind,
+        Failure::Stale
+    );
+    // Drop the PostgreSQL CommandComplete COMMIT record, then verify with trusted TLS.
+    let loss = capture(&mut owner, schema, "loss").await.unwrap();
+    let mut one = draft("count", None);
+    one.data_type = DesignerType::Bigint;
+    let (p, digest) = lost_receipt(&f, &loss, &one).await;
+    assert_eq!(proof(&mut owner, &p, Some(&digest)).await, V::Expected);
+    fs::write(
+        root.join("restricted-receipt.json"),
+        serde_json::to_vec(&p).unwrap(),
+    )
+    .unwrap();
+}
+
+async fn lost_receipt(f: &Fixture, base: &Baseline, change: &DesignerDraft) -> (Plan, String) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let proxy = tokio::spawn(commit_reply::drop_commit_reply(listener, f.port));
+    let mut loopback = Config::new();
+    loopback
+        .host("127.0.0.1")
+        .port(port)
+        .user("ds_designer")
+        .dbname("fixture_db")
+        .password(&f.pw);
+    let mut writer = Session::connect_loopback_fixture(loopback).await.unwrap();
+    let p = prepare(&mut writer, base, change).await.unwrap();
+    let mut digest = None;
+    let status = apply(&mut writer, &p, |h| {
+        if let Some(h) = h {
+            digest = Some(h);
+        }
+        ready(true)
+    })
+    .await;
+    assert!(matches!(status, Outcome::CommitUnknown(_)), "{status:?}");
+    proxy.await.unwrap().unwrap();
+    (p, digest.unwrap())
+}
+
+#[tokio::test]
+#[ignore = "Runs before the disposable server restarts in designer_fixture.py."]
+async fn capture_receipt_before_restart() {
+    let root = PathBuf::from(env::var_os("DS_DESIGNER_ROOT").unwrap());
+    let f = Fixture::from_env();
+    let mut owner = f.owner().await;
+    let before = capture(&mut owner, "dispatch", "restart_receipt")
+        .await
+        .unwrap();
+    assert!(before.cluster.is_some());
+    let (p, digest) = lost_receipt(&f, &before, &draft("restart proof", None)).await;
+    let after = capture(&mut owner, "dispatch", "restart_receipt")
+        .await
+        .unwrap();
+    fs::write(
+        root.join("restart-receipt.json"),
+        serde_json::to_vec(&(p, digest, after)).unwrap(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "Runs after the disposable server restarts in designer_fixture.py."]
+async fn verify_after_restart() {
+    let root = PathBuf::from(env::var_os("DS_DESIGNER_ROOT").unwrap());
+    let f = Fixture::from_env();
+    let (p, digest, after): (Plan, String, Baseline) =
+        serde_json::from_slice(&fs::read(root.join("restart-receipt.json")).unwrap()).unwrap();
+    let restricted: Plan =
+        serde_json::from_slice(&fs::read(root.join("restricted-receipt.json")).unwrap()).unwrap();
+    let mut owner = f.owner().await;
+    let current = capture(&mut owner, "dispatch", "restart_receipt")
+        .await
+        .unwrap();
+    assert_ne!(after.server_start, current.server_start);
+    assert_eq!(after.fingerprint, current.fingerprint);
+    assert!(!after.same_target(&current));
+    assert!(after.same_verification_target(&current));
+    assert!(!after.different_object(&current));
+    assert_eq!(proof(&mut owner, &p, Some(&digest)).await, V::Expected);
+    assert_eq!(
+        prepare(&mut owner, &after, &draft("stale write", None))
+            .await
+            .unwrap_err()
+            .kind,
+        Failure::Stale
+    );
+    assert_eq!(
+        verify(&mut owner, &restricted, None)
+            .await
+            .unwrap_err()
+            .kind,
+        Failure::Stale
+    );
+    sql(
+        &mut owner,
+        "ALTER TABLE dispatch.restart_receipt RENAME TO old_restart_receipt",
+    )
+    .await;
+    sql(
+        &mut owner,
+        "CREATE TABLE dispatch.restart_receipt(id integer)",
+    )
+    .await;
+    let replacement = capture(&mut owner, "dispatch", "restart_receipt")
+        .await
+        .unwrap();
+    assert!(after.different_object(&replacement));
+    assert_eq!(
+        verify(&mut owner, &p, Some(&digest))
+            .await
+            .unwrap_err()
+            .kind,
+        Failure::Stale
+    );
+}
