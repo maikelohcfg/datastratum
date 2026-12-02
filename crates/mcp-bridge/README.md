@@ -14,6 +14,14 @@ For quoted identifiers, use the original PostgreSQL component names and double e
 
 When the user has granted proposal permission and this session has received the comparison, `propose_migration` accepts `{"grant":"<grant UUID>","comparison":"<lowercase SHA-256>"}`. The desktop opens or focuses the corresponding migration review and returns `{"opened":true}`. Applying a migration requires a separate decision in the desktop.
 
+## Reviewed PostgreSQL row pages
+
+`list_row_read_grants` takes `{}` and lists the current paired session’s active one-use grant handles. Each entry contains `grant` and `operations`. In the desktop the user chooses up to three columns and one, three or five rows in ascending bigint primary-key order. The preview shows the complete UTF-8 JSON text and its byte count.
+
+`execute_read_query` takes `{"grant":"<grant UUID>"}`. A successful result contains the exact reviewed JSON in one text block, limited to 4 KiB. The desktop rechecks the same native reader, privileges, source identity and ordered values before disclosure. A changed page needs another desktop review. Issuing another read with the consumed handle returns a tool error. Transport closure, expiry and desktop revocation also end access.
+
+The host records the one-use handoff before writing to the authenticated companion. The companion confirms the delivery after the SDK flushes the complete response to the external client's STDIO pipe. A partial write, broken pipe or missing acknowledgement leaves a consumed grant with an uncertain outcome. The client controls subsequent processing and retention.
+
 ## Optional client-held Ed25519 key
 
 A cooperating client advertises `capabilities.experimental["io.datastratum/pairing"] = {"publicKey":"…"}` during initialization. The value is its raw 32-byte Ed25519 public key in lowercase hex. The response supplies `capabilities.experimental["io.datastratum/pairing"].challenge`. Sign the exact UTF-8 bytes of that string, including embedded line breaks. After `notifications/initialized`, send the JSON-RPC request `io.datastratum/prove` with `{"signature":"…"}` containing the 64-byte signature in lowercase hex. The challenge expires after 90 seconds and binds the session, the separately generated bridge key, the desktop key, a fresh nonce, the public client key and the label digest. Keep the client's private key in its own protected storage. A proof alone conveys no grant.
@@ -22,6 +30,6 @@ Standard clients omit the extension. The companion authenticates its local OS-ac
 
 ## Response delivery and cancellation
 
-The desktop marks disclosure at the synchronous handoff of a complete frame to the authenticated external bridge session. Grant updates and this handoff share the native broker's lock. During catalog work and final revalidation the transport watches for a disconnected peer. An MCP cancellation closes that operation's private connection, retires the session and prevents a subsequent request from receiving an abandoned response. Once handed off, the external session owns the result. The desktop receives no acknowledgment of STDIO consumption or downstream use.
+For metadata and comparisons, the desktop marks disclosure at the synchronous handoff of a complete frame to the authenticated external bridge session. Grant updates and this handoff share the native broker's lock. During catalog work and final revalidation the transport watches for a disconnected peer. An MCP cancellation closes that operation's private connection, retires the session and prevents a subsequent request from receiving an abandoned response. Once handed off, the external session owns the result. Downstream use remains outside the desktop’s visibility.
 
 While a connected client is idle, the host checks its pairing or grant every two seconds. Declining, expiring or revoking it releases the listener slot. If the terminal response reaches the bridge, subsequent calls return the host's denial reason.

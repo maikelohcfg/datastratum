@@ -12,6 +12,14 @@ pub(super) struct Audit {
     pub operation: Option<String>,
     pub tool: Option<&'static str>,
 }
+#[derive(Clone)]
+pub(super) struct RowAudit {
+    pub scope: Audit,
+    pub review_id: String,
+    pub columns: usize,
+    pub rows: u32,
+    pub bytes: usize,
+}
 impl Audit {
     pub fn grant(client: &str, g: &Grant) -> Self {
         Self {
@@ -60,8 +68,18 @@ impl Store {
                 PRAGMA user_version=1; COMMIT;",
                 )
                 .map_err(|_| PRIVATE)?,
-            1 => (),
+            1 | 2 => (),
             _ => return Err(PRIVATE.into()),
+        }
+        if version < 2 {
+            db.execute_batch(
+                "BEGIN IMMEDIATE;
+                ALTER TABLE events ADD COLUMN rows_count INTEGER;
+                ALTER TABLE events ADD COLUMN bytes_count INTEGER;
+                ALTER TABLE events ADD COLUMN row_review_id TEXT;
+                PRAGMA user_version=2; COMMIT;",
+            )
+            .map_err(|_| PRIVATE)?;
         }
         Ok(Self { db, _owner: lock })
     }
@@ -119,6 +137,15 @@ impl Store {
     pub fn scoped(&self, a: &Audit, event: &'static str, count: usize) -> Result<()> {
         Self::insert_event(&self.db, &a.client, event, count, Some(a))
     }
+    pub fn row(&mut self, a: &RowAudit, event: &'static str) -> Result<()> {
+        let tx = self.db.transaction().map_err(|_| PRIVATE)?;
+        Self::insert_event(&tx, &a.scope.client, event, a.columns, Some(&a.scope))?;
+        tx.execute(
+            "UPDATE events SET rows_count=?,bytes_count=?,row_review_id=? WHERE seq=last_insert_rowid()",
+            params![a.rows, a.bytes as i64, a.review_id],
+        ).map_err(|_| PRIVATE)?;
+        tx.commit().map_err(|_| PRIVATE.into())
+    }
     fn insert_event(
         db: &Connection,
         id: &str,
@@ -141,7 +168,7 @@ impl Store {
         Ok(())
     }
     pub fn activity(&self) -> Result<Vec<String>> {
-        let mut stmt=self.db.prepare("SELECT coalesce(utc,'Earlier event'),substr(client,1,8),outcome,columns_count,substr(grant_id,1,8),substr(operation_id,1,8),substr(profile_id,1,8),revision FROM (SELECT * FROM events ORDER BY seq DESC LIMIT 48) ORDER BY seq").map_err(|_|PRIVATE)?;
+        let mut stmt=self.db.prepare("SELECT coalesce(utc,'Earlier event'),substr(client,1,8),outcome,columns_count,substr(grant_id,1,8),substr(operation_id,1,8),substr(profile_id,1,8),revision,rows_count,bytes_count FROM (SELECT * FROM events ORDER BY seq DESC LIMIT 48) ORDER BY seq").map_err(|_|PRIVATE)?;
         stmt.query_map([], |r| {
             let mut line = format!(
                 "{} · Client {} · {}",
@@ -162,6 +189,14 @@ impl Store {
             let count: u32 = r.get(3)?;
             if count > 0 {
                 line.push_str(&format!(" · {count} column(s)"));
+            }
+            if let Some(rows) = r.get::<_, Option<u32>>(8)? {
+                line.push_str(&format!(" · {rows} row(s)"));
+                if let Some(bytes) = r.get::<_, Option<i64>>(9)?
+                    && bytes > 0
+                {
+                    line.push_str(&format!(" · {bytes} bytes"));
+                }
             }
             Ok(line)
         })

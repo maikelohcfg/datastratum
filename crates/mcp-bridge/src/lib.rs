@@ -70,15 +70,33 @@ impl ComparisonTool {
                 grant
             }
         };
-        grant.len() == 36
-            && grant.bytes().enumerate().all(|(i, b)| {
-                if matches!(i, 8 | 13 | 18 | 23) {
-                    b == b'-'
-                } else {
-                    lower_hex(b)
-                }
-            })
+        valid_grant(grant)
     }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum RowTool {
+    Discover,
+    Read { grant: String },
+}
+impl RowTool {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Discover => true,
+            Self::Read { grant } => valid_grant(grant),
+        }
+    }
+}
+fn valid_grant(grant: &str) -> bool {
+    grant.len() == 36
+        && grant.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                lower_hex(b)
+            }
+        })
 }
 fn lower_hex(b: u8) -> bool {
     b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
@@ -113,6 +131,19 @@ pub trait Broker: Send + Sync + 'static {
         _request: ComparisonTool,
         _send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
     ) -> Result<(), Denial> {
+        Err(Denial::new("permission_denied"))
+    }
+    /// Deliver a reviewed one-use row page under desktop authority. A complete
+    /// companion write is confirmed separately after the STDIO response is flushed.
+    async fn row(
+        &self,
+        _session: &str,
+        _request: RowTool,
+        _send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        Err(Denial::new("permission_denied"))
+    }
+    fn row_flushed(&self, _session: &str, _grant: &str) -> Result<(), Denial> {
         Err(Denial::new("permission_denied"))
     }
     /// Commit disclosure while holding the authority which serializes grant invalidation.

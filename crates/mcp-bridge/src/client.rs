@@ -1,6 +1,6 @@
 use crate::{
-    Column, ComparisonTool, Describe, Endpoint, Pairing, crypto, invalid, local::ClientSocket,
-    wire::*,
+    Column, ComparisonTool, Describe, Endpoint, Pairing, RowTool, crypto, invalid,
+    local::ClientSocket, wire::*,
 };
 use std::{io, time::Duration};
 use tokio::time::timeout;
@@ -94,6 +94,19 @@ impl Client {
         }
     }
 
+    pub async fn row(&mut self, request: RowTool) -> io::Result<Result<String, String>> {
+        match self.exchange(Request::Row(request)).await? {
+            Ok(Reply::Row(raw)) if raw.get().len() <= 4096 => Ok(Ok(raw.get().to_owned())),
+            Err(code) => Ok(Err(code)),
+            _ => Err(invalid()),
+        }
+    }
+    pub async fn confirm_row_stdout(&mut self, grant: String) -> io::Result<()> {
+        match self.exchange(Request::RowFlushed(grant)).await? {
+            Ok(Reply::RowRecorded) | Err(_) => Ok(()),
+            _ => Err(invalid()),
+        }
+    }
     async fn exchange(&mut self, request: Request) -> io::Result<Result<Reply, String>> {
         if let Some(code) = &self.retired {
             return Ok(Err(code.clone()));
@@ -115,7 +128,10 @@ impl Client {
             }
         };
         match reply {
-            value @ (Reply::Columns(_) | Reply::Comparison(_)) => Ok(Ok(value)),
+            value @ (Reply::Columns(_)
+            | Reply::Comparison(_)
+            | Reply::Row(_)
+            | Reply::RowRecorded) => Ok(Ok(value)),
             Reply::Denied(code) if valid_reason(&code) => Ok(Err(code)),
             Reply::Retired(code) if valid_reason(&code) => {
                 self.retired = Some(code.clone());

@@ -202,6 +202,22 @@ impl<R: Runtime> Broker for Host<R> {
             Ok(())
         });
     }
+    async fn row(
+        &self,
+        session: &str,
+        request: datastratum_mcp_bridge::RowTool,
+        send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
+    ) -> std::result::Result<(), Denial> {
+        rows::invoke(&self.0, session, request, send)
+            .await
+            .map_err(|_| denied())
+    }
+    fn row_flushed(&self, session: &str, grant: &str) -> std::result::Result<(), Denial> {
+        self.0
+            .state::<McpClients>()
+            .access(|r, _| r.row_flushed(session, grant))
+            .map_err(|_| denied())
+    }
     async fn comparison(
         &self,
         session: &str,

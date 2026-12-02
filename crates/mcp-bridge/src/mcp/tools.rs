@@ -1,5 +1,5 @@
 use super::denied;
-use datastratum_mcp_bridge::{Client, ComparisonTool, Describe};
+use datastratum_mcp_bridge::{Client, ComparisonTool, Describe, RowTool};
 use rmcp::model::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,6 +45,18 @@ pub(super) fn catalog() -> Vec<Tool> {
             "grant":grant,"comparison":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Identity of the comparison received from compare_schemas"}}),
             &["grant", "comparison"],
         ),
+        tool(
+            "list_row_read_grants",
+            "List opaque one-use PostgreSQL row-read grants for this paired session.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "execute_read_query",
+            "Read the exact PostgreSQL page reviewed on the desktop once. A new page needs another desktop grant.",
+            json!({"grant":{"type":"string","format":"uuid","description":"One-use handle returned by list_row_read_grants"}}),
+            &["grant"],
+        ),
     ]
 }
 
@@ -65,6 +77,36 @@ pub(super) async fn call(
     params: CallToolRequestParams,
 ) -> io::Result<CallToolResponse> {
     let args = Value::Object(params.arguments.unwrap_or_default());
+    let row = match params.name.as_ref() {
+        "list_row_read_grants" if args.as_object().is_some_and(|a| a.is_empty()) => {
+            Some(RowTool::Discover)
+        }
+        "execute_read_query" => serde_json::from_value::<Compare>(args.clone())
+            .ok()
+            .map(|v| RowTool::Read { grant: v.grant }),
+        _ => None,
+    };
+    if let Some(op) = row.filter(RowTool::valid) {
+        let receipt = match &op {
+            RowTool::Read { grant } => Some(grant.clone()),
+            _ => None,
+        };
+        return Ok(match client.row(op).await? {
+            Ok(payload) => {
+                let mut result = CallToolResult::success(vec![ContentBlock::text(payload)]);
+                if let Some(grant) = receipt {
+                    result.meta = Some(MetaObject(
+                        json!({super::receipt::MARKER:grant})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    ));
+                }
+                result.into()
+            }
+            Err(code) => denied(&code),
+        });
+    }
     let op = match params.name.as_ref() {
         "list_comparison_grants" if args.as_object().is_some_and(|a| a.is_empty()) => {
             Some(ComparisonTool::Discover)

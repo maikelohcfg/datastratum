@@ -254,8 +254,29 @@ fn activity_migrates_earlier_rows_and_keeps_target_correlation_after_revoke() {
             .any(|s| s.contains("Earlier event"))
     );
     assert!(store.load().unwrap().is_empty());
+    let review_id = new_id();
+    let row = store::RowAudit {
+        scope: Audit {
+            tool: Some("execute_read_query"),
+            ..call.clone()
+        },
+        review_id: review_id.clone(),
+        columns: 2,
+        rows: 5,
+        bytes: 266,
+    };
+    store
+        .row(&row, "Row handoff unconfirmed; grant consumed")
+        .unwrap();
+    let line = store.activity().unwrap().pop().unwrap();
+    assert!(line.contains("5 row(s)") && line.contains("266 bytes"));
     drop(store);
     let db = rusqlite::Connection::open(path).unwrap();
+    let recorded:i64 = db.query_row(
+        "SELECT count(*) FROM events WHERE row_review_id=? AND grant_id=? AND rows_count=5 AND bytes_count=266 AND columns_count=2 AND tool='execute_read_query'",
+        rusqlite::params![review_id,g.id], |r|r.get(0)
+    ).unwrap();
+    assert_eq!(recorded, 1);
     let matched:i64=db.query_row("SELECT count(*) FROM events WHERE client=? AND grant_id=? AND profile_id=? AND revision=?
        AND operation_id=? AND tool='describe_object' AND utc GLOB '????-??-??T??:??:??.???Z'",
        rusqlite::params![id,g.id,g.owner,g.revision,call.operation],|r|r.get(0)).unwrap();
@@ -271,6 +292,88 @@ fn activity_migrates_earlier_rows_and_keeps_target_correlation_after_revoke() {
     );
 }
 
+#[test]
+fn late_stdout_receipt_survives_a_new_row_scope_and_is_session_bound() {
+    use datastratum_core::{McpRowGrant, McpRowReview, McpRowScope};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(dir.path()).unwrap();
+    let clock = Clock::new();
+    let now = clock.now().unwrap();
+    let first = peer(1, None);
+    let (id, code) = pair(&mut registry, &clock, now, &first);
+    registry.confirm(&id, &code).unwrap();
+    let old = new_id();
+    let audit = store::RowAudit {
+        scope: Audit {
+            client: id,
+            grant: old.clone(),
+            profile: new_id(),
+            revision: 1,
+            operation: Some(new_id()),
+            tool: Some("execute_read_query"),
+        },
+        review_id: new_id(),
+        columns: 2,
+        rows: 5,
+        bytes: 266,
+    };
+    registry
+        .store
+        .row(&audit, "Row handoff unconfirmed; grant consumed")
+        .unwrap();
+    registry
+        .row_stdout
+        .entry(first.session.clone())
+        .or_default()
+        .insert(old.clone(), audit);
+    let next = new_id();
+    let replacement = McpRowGrant {
+        id: next.clone(),
+        expires_at: "fixture".into(),
+        status: "revoked".into(),
+        review: McpRowReview {
+            id: new_id(),
+            scope: McpRowScope {
+                id: new_id(),
+                connection_name: String::new(),
+                connection_revision: "1".into(),
+                database: "fixture".into(),
+                schema: "public".into(),
+                table: "orders".into(),
+                role: "ds_mcp_reader".into(),
+                primary_key: "id".into(),
+                columns: vec![],
+            },
+            columns: vec!["id".into()],
+            after_key: None,
+            limit: 1,
+            result_json: String::new(),
+            row_count: 1,
+        },
+    };
+    let slot = registry.rows.entry(first.session.clone()).or_default();
+    slot.receipt = Some(replacement);
+    assert!(registry.row_flushed(&peer(2, None).session, &old).is_err());
+    registry.row_flushed(&first.session, &old).unwrap();
+    assert!(registry.row_flushed(&first.session, &old).is_err());
+    assert!(
+        registry
+            .store
+            .activity()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("Reviewed row page delivered to STDIO")
+    );
+    assert_eq!(
+        registry
+            .row_view(registry.sessions.get(&first.session).unwrap())
+            .unwrap()
+            .id,
+        next
+    );
+}
 #[cfg(feature = "fixtures")]
 #[test]
 #[ignore = "Run scripts/mcp_held_privilege.py with disposable TLS PostgreSQL"]

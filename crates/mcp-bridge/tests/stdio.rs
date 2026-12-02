@@ -37,6 +37,8 @@ struct Fixture {
     peers: Mutex<Vec<Peer>>,
     comparison_session: Mutex<Option<String>>,
     close_count: AtomicUsize,
+    row_used: AtomicBool,
+    row_receipts: AtomicUsize,
     allow: AtomicBool,
     held: AtomicBool,
     pending: Notify,
@@ -48,6 +50,8 @@ impl Default for Fixture {
             peers: Mutex::default(),
             comparison_session: Mutex::default(),
             close_count: AtomicUsize::new(0),
+            row_used: AtomicBool::default(),
+            row_receipts: AtomicUsize::default(),
             allow: AtomicBool::new(true),
             held: AtomicBool::new(false),
             pending: Notify::new(),
@@ -116,6 +120,40 @@ impl Broker for Fixture {
         } else {
             Err(Denial::new("delivery_failed"))
         }
+    }
+    async fn row(
+        &self,
+        session: &str,
+        request: RowTool,
+        send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        self.check_session(session)?;
+        let json = match request {
+            RowTool::Discover if self.row_used.load(Ordering::SeqCst) => r#"{"grants":[]}"#.into(),
+            RowTool::Discover => {
+                json!({"grants":[{"grant":GRANT,"operations":["execute_read_query"]}]}).to_string()
+            }
+            RowTool::Read { grant }
+                if grant == GRANT && !self.row_used.swap(true, Ordering::SeqCst) =>
+            {
+                if self.held.load(Ordering::SeqCst) {
+                    self.pending.notify_one();
+                    self.release.notified().await;
+                }
+                reviewed_json()
+            }
+            _ => return Err(Denial::new("permission_denied")),
+        };
+        if send(&json) {
+            Ok(())
+        } else {
+            Err(Denial::new("delivery_failed"))
+        }
+    }
+    fn row_flushed(&self, _: &str, grant: &str) -> Result<(), Denial> {
+        assert_eq!(grant, GRANT);
+        self.row_receipts.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
     async fn deliver(
         &self,
@@ -235,7 +273,7 @@ async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
     client.rpc("tools/list", json!({}), 2).await;
     let tools = client.read().await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 6);
     assert_eq!(tools[0]["name"], "describe_object");
     client.describe(3).await;
     let result = client.read().await;
@@ -342,6 +380,86 @@ async fn scoped_comparison_preserves_reviewed_bytes_and_requires_delivery_before
         "permission_denied"
     );
     client.close().await;
+    server.abort();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn row_tool_requires_one_handle_and_confirms_only_flushed_stdout() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut client = Stdio::open(&path);
+    assert!(client.initialize(json!({})).await["result"].is_object());
+    client.initialized().await;
+    let list = client.tool("list_row_read_grants", json!({})).await;
+    assert!(list["content"][0]["text"].as_str().unwrap().contains(GRANT));
+    for args in [
+        json!({"grant":GRANT,"sql":"select 1"}),
+        json!({"grant":GRANT,"afterKey":"4"}),
+        json!({"grant":"bad"}),
+    ] {
+        assert_eq!(
+            client.tool("execute_read_query", args).await["isError"],
+            true
+        );
+    }
+    let page = client
+        .tool("execute_read_query", json!({"grant":GRANT}))
+        .await;
+    assert_eq!(page["content"][0]["text"], reviewed_json());
+    assert!(
+        page.get("_meta").is_none(),
+        "an internal receipt must never reach client output"
+    );
+    timeout(Duration::from_secs(2), async {
+        while broker.row_receipts.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        client
+            .tool("execute_read_query", json!({"grant":GRANT}))
+            .await["isError"],
+        true
+    );
+    assert_eq!(
+        client.tool("list_row_read_grants", json!({})).await["content"][0]["text"],
+        r#"{"grants":[]}"#
+    );
+    client.close().await;
+    // A page forwarded over authenticated IPC can still fail at the client's output pipe.
+    broker.held.store(true, Ordering::SeqCst);
+    broker.row_used.store(false, Ordering::SeqCst);
+    let mut broken = Stdio::open(&path);
+    assert!(broken.initialize(json!({})).await["result"].is_object());
+    broken.initialized().await;
+    broken
+        .rpc(
+            "tools/call",
+            json!({"name":"execute_read_query","arguments":{"grant":GRANT}}),
+            17,
+        )
+        .await;
+    timeout(Duration::from_secs(3), broker.pending.notified())
+        .await
+        .unwrap();
+    drop(broken.lines);
+    broker.release.notify_one();
+    // Signal EOF after giving the SDK a chance to attempt the write.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(broken.input);
+    timeout(Duration::from_secs(5), broken.proc.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        broker.row_receipts.load(Ordering::SeqCst),
+        1,
+        "failed STDIO must leave delivery uncertain"
+    );
     server.abort();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

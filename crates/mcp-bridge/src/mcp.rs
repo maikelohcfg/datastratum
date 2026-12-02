@@ -47,7 +47,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for LimitedInput<R> {
 }
 struct Bridge {
     endpoint: Endpoint,
-    state: Mutex<State>,
+    state: std::sync::Arc<Mutex<State>>,
 }
 enum State {
     New,
@@ -209,21 +209,23 @@ impl ServerHandler for Bridge {
         }
     }
 }
+mod receipt;
 mod tools;
 
 pub(crate) async fn run(endpoint: Endpoint) -> i32 {
+    let state = std::sync::Arc::new(Mutex::new(State::New));
     let bridge = Bridge {
         endpoint,
-        state: Mutex::new(State::New),
+        state: state.clone(),
     };
-    let transport = (
+    let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(
         LimitedInput {
             read: tokio::io::stdin(),
             line: 0,
         },
         tokio::io::stdout(),
     );
-    match bridge.serve(transport).await {
+    match bridge.serve(receipt::Output { transport, state }).await {
         Ok(service) => {
             if service.waiting().await.is_ok() {
                 0

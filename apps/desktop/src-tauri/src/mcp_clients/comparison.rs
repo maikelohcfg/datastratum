@@ -55,7 +55,7 @@ impl Registry {
         let mut sessions = self.sessions.iter().filter(|(_, id)| *id == &c.view.id);
         let (session, _) = sessions.next().ok_or(UNPAIRED)?;
         if sessions.next().is_some() {
-            return Err("Use one connected STDIO session for this comparison grant.".into());
+            return Err("Use one connected STDIO session for this grant.".into());
         }
         Ok(session.clone())
     }
@@ -63,10 +63,11 @@ impl Registry {
     pub(super) fn comparison_peer(&self, client: &str) -> Option<&(String, String)> {
         let session = self.sessions.iter().find_map(|(s, id)| {
             (id == client
-                && self
+                && (self
                     .comparisons
                     .get(s)
-                    .is_some_and(|slot| slot.grant.is_some()))
+                    .is_some_and(|slot| slot.grant.is_some())
+                    || self.rows.get(s).is_some_and(|slot| slot.has_grant())))
             .then_some(s)
         });
         if let Some(s) = session {

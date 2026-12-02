@@ -11,6 +11,13 @@ struct Handoff<'a, S> {
     complete: bool,
 }
 impl<S: Socket> Handoff<'_, S> {
+    fn json(&mut self, text: &str, frame: fn(Box<RawValue>) -> Reply) -> bool {
+        if text.len() > 4096 || !text.starts_with('{') || !text.ends_with('}') {
+            return false;
+        }
+        RawValue::from_string(text.to_owned())
+            .is_ok_and(|raw| self.send(&frame(raw), super::MAX_FRAME + 4))
+    }
     fn send(&mut self, frame: &Reply, max: usize) -> bool {
         if self.started {
             return false;
@@ -66,15 +73,30 @@ pub(super) async fn publish(
                     .map_err(|_| Denial::new("connection_closed"))?;
                 broker
                     .comparison(session, request, &mut |text| {
-                        if text.len() > 4096 || !text.starts_with('{') || !text.ends_with('}') {
-                            return false;
-                        }
-                        let Ok(raw) = RawValue::from_string(text.to_owned()) else {
-                            return false;
-                        };
-                        handoff.send(&Reply::Comparison(raw), super::MAX_FRAME + 4)
+                        handoff.json(text, Reply::Comparison)
                     })
                     .await
+            }
+            Request::Row(request) if request.valid() => {
+                socket
+                    .writable()
+                    .await
+                    .map_err(|_| Denial::new("connection_closed"))?;
+                broker
+                    .row(session, request, &mut |text| handoff.json(text, Reply::Row))
+                    .await
+            }
+            Request::RowFlushed(grant) if super::valid_grant(&grant) => {
+                broker.row_flushed(session, &grant)?;
+                socket
+                    .writable()
+                    .await
+                    .map_err(|_| Denial::new("connection_closed"))?;
+                if handoff.send(&Reply::RowRecorded, 128) {
+                    Ok(())
+                } else {
+                    Err(Denial::new("delivery_failed"))
+                }
             }
             _ => {
                 broker.denied(session);
