@@ -86,7 +86,13 @@ class SnapshotSurface(ui.Surface):
             lambda n: (
                 n.get_name() == name
                 and n.get_role_name()
-                in ("push button", "toggle button", "radio button", "page tab")
+                in (
+                    "push button",
+                    "toggle button",
+                    "radio button",
+                    "page tab",
+                    "check box",
+                )
                 and n.get_state_set().contains(ui.Atspi.StateType.ENABLED)
             ),
         )
@@ -150,6 +156,8 @@ class SnapshotSurface(ui.Surface):
             print("GTK snapshot:", op, *args, flush=True)
             if op == "press":
                 self.press(args[0])
+            elif op == "field":
+                self.field(args[0], None, args[1])
             elif op == "select":
                 self.select(*args)
             elif op == "receipt":

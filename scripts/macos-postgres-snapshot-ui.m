@@ -52,6 +52,7 @@ int main(int argc, const char *argv[]) {
                 NSString *op = action.firstObject, *name = action.count > 1 ? action[1] : nil;
                 step([action componentsJoinedByString:@" "]);
                 if ([op isEqualToString:@"press"]) press(snapshotControl(name));
+                else if ([op isEqualToString:@"field"]) mongoReplaceText(name, @"AXTextField", action[2]);
                 else if ([op isEqualToString:@"contains"]) mongoMessage(name.lowercaseString);
                 else if ([op isEqualToString:@"select"]) chooseWorkbenchOption(name, action[2]);
                 else if ([op isEqualToString:@"receipt"]) chooseReceipt(name, [action subarrayWithRange:NSMakeRange(2, action.count - 2)]);
