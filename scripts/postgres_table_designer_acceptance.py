@@ -71,8 +71,10 @@ def review_steps():
         ["field", "Column name", COLUMN],
         ["press", "Add a UNIQUE constraint"],
         ["field", "Constraint name", UNIQUE],
+        ["contains", 'ADD CONSTRAINT "shipment_carrier_ref_key"'],
         ["press", "Review SQL…"],
-        ["contains", "2 statements prepared"],
+        ["contains", "Review the exact statements and their target before opening the confirmation."],
+        ["contains", 'UNIQUE ("Carrier ref");'],
         ["press", "Review and apply…"],
         ["contains", "Apply this table change?"],
     ]
