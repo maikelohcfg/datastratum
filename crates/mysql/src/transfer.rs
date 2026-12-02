@@ -1,6 +1,6 @@
 //! Bounded customer transfer on a dedicated MySQL connection.
-mod metadata;
-mod rows;
+pub(crate) mod metadata;
+pub(crate) mod rows;
 
 use super::{Family, IO_TIMEOUT, MysqlConnection, TableError, TableFailure};
 use datastratum_core::{TRANSFER_MAX_CHUNK_BYTES, TRANSFER_MAX_CHUNK_ROWS, TransferCustomer};
@@ -28,17 +28,17 @@ pub struct Target {
     pub writer: u32,
 }
 impl Target {
-    fn qualified(&self) -> String {
+    pub(crate) fn qualified(&self) -> String {
         format!("{}.{}", quoted(&self.database), quoted(&self.table))
     }
 }
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.chars().count() <= 64 && !name.contains('\0')
 }
-fn idle(c: &MysqlConnection) -> Result<()> {
+pub(crate) fn idle(c: &MysqlConnection) -> Result<()> {
     if !c.usable || c.report.family != Some(Family::Mysql) || c.transfer != State::Idle {
         return Err(TableFailure::Changed.into());
     }

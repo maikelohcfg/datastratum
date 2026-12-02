@@ -12,7 +12,7 @@ pub struct TransferError {
     pub message: String,
 }
 impl TransferError {
-    fn new(message: &str) -> Self {
+    pub(crate) fn new(message: &str) -> Self {
         Self {
             sqlstate: None,
             message: message.into(),
@@ -179,33 +179,49 @@ pub async fn page(
         .client
         .as_ref()
         .ok_or_else(|| TransferError::new("The source connection closed."))?;
+    read_page(client, &source.qualified, after).await
+}
+
+pub(crate) const SUPPORTED: &str = "(octet_length(name)<=65535 AND octet_length(email)<=1016 AND length(email)<=254
+          AND coalesce(octet_length(notes),0)<=65535 AND coalesce(octet_length(phone),0)<=128 AND coalesce(length(phone),0)<=32
+          AND credit_limit::text NOT IN ('NaN','Infinity','-Infinity')
+          AND joined_at >= '1000-01-01 UTC'::timestamptz AND joined_at < '10000-01-01 UTC'::timestamptz)";
+
+pub(crate) const PROJECTION: &str = "id,ok,CASE WHEN ok THEN name END, CASE WHEN ok THEN email END,credit_limit::text,
+              CASE WHEN ok THEN to_char(joined_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US') END,
+              CASE WHEN ok THEN notes END,CASE WHEN ok THEN phone END";
+
+pub(crate) async fn read_page(
+    client: &Client,
+    qualified: &str,
+    after: Option<i64>,
+) -> Result<Vec<TransferCustomer>> {
     // Only a prefix of the candidate rows is returned. Never fetch an over-limit native text field
     // into Rust, even if the server holds a single very large TOASTed value.
     let sql=format!("WITH candidates AS MATERIALIZED (
-       SELECT * FROM ONLY {} WHERE $1::bigint IS NULL OR id>$1 ORDER BY id LIMIT $2
+       SELECT * FROM ONLY {qualified} WHERE $1::bigint IS NULL OR id>$1 ORDER BY id LIMIT $2
      ), sized AS (
        SELECT *, (octet_length(name)::bigint+octet_length(email)+coalesce(octet_length(notes),0)+coalesce(octet_length(phone),0)+160) AS bytes,
-         (octet_length(name)<=65535 AND octet_length(email)<=1016 AND length(email)<=254
-          AND coalesce(octet_length(notes),0)<=65535 AND coalesce(octet_length(phone),0)<=128 AND coalesce(length(phone),0)<=32
-          AND credit_limit::text NOT IN ('NaN','Infinity','-Infinity')
-          AND joined_at >= '1000-01-01 UTC'::timestamptz AND joined_at < '10000-01-01 UTC'::timestamptz) AS ok
+         {SUPPORTED} AS ok
          FROM candidates
      ), budget AS (
        SELECT *,sum(bytes) OVER(ORDER BY id ROWS UNBOUNDED PRECEDING) AS total FROM sized
-     ) SELECT id,ok,CASE WHEN ok THEN name END, CASE WHEN ok THEN email END,credit_limit::text,
-              CASE WHEN ok THEN to_char(joined_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US') END,
-              CASE WHEN ok THEN notes END,CASE WHEN ok THEN phone END
-        FROM budget WHERE total-bytes < $3::bigint AND (total <= $3::bigint OR total=bytes) ORDER BY id",source.qualified);
+     ) SELECT {PROJECTION}
+        FROM budget WHERE total-bytes < $3::bigint AND (total <= $3::bigint OR total=bytes) ORDER BY id");
     let rows = client
         .query(
             &sql,
             &[
-                &after,
+                &KeyCursor(after),
                 &(TRANSFER_MAX_CHUNK_ROWS as i64),
                 &(TRANSFER_MAX_CHUNK_BYTES as i64),
             ],
         )
         .await?;
+    decode_rows(rows)
+}
+
+pub(crate) fn decode_rows(rows: Vec<tokio_postgres::Row>) -> Result<Vec<TransferCustomer>> {
     rows.into_iter()
         .map(|r| {
             if !r.try_get::<_, bool>(1)? {
@@ -224,4 +240,30 @@ pub async fn page(
             })
         })
         .collect()
+}
+
+// tokio-postgres includes bound values in trace output. The cursor is a customer key.
+struct KeyCursor(Option<i64>);
+
+impl std::fmt::Debug for KeyCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("customer cursor")
+    }
+}
+
+impl crate::ToSql for KeyCursor {
+    fn to_sql(
+        &self,
+        ty: &tokio_postgres::types::Type,
+        out: &mut bytes::BytesMut,
+    ) -> std::result::Result<tokio_postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        self.0.to_sql(ty, out)
+    }
+
+    fn accepts(ty: &tokio_postgres::types::Type) -> bool {
+        *ty == tokio_postgres::types::Type::INT8
+    }
+
+    tokio_postgres::types::to_sql_checked!();
 }

@@ -3,17 +3,40 @@ use mysql_async::prelude::Queryable;
 use sha2::{Digest, Sha256};
 use tokio::time::timeout;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Compare,
+    TransferRead,
+    TransferWrite,
+}
+
+pub(crate) async fn comparison_target(
+    c: &mut MysqlConnection,
+    db: &str,
+    table: &str,
+) -> Result<Target> {
+    timeout(super::IO_TIMEOUT, facts(c, db, table, Purpose::Compare))
+        .await
+        .map_err(|_| TableFailure::Connection)?
+}
+
 pub(super) async fn target(
     c: &mut MysqlConnection,
     db: &str,
     table: &str,
     write: bool,
 ) -> Result<Target> {
-    timeout(super::IO_TIMEOUT, facts(c, db, table, write))
+    let purpose = if write {
+        Purpose::TransferWrite
+    } else {
+        Purpose::TransferRead
+    };
+    timeout(super::IO_TIMEOUT, facts(c, db, table, purpose))
         .await
         .map_err(|_| TableFailure::Connection)?
 }
-async fn facts(c: &mut MysqlConnection, db: &str, table: &str, write: bool) -> Result<Target> {
+async fn facts(c: &mut MysqlConnection, db: &str, table: &str, purpose: Purpose) -> Result<Target> {
+    let write = purpose == Purpose::TransferWrite;
     type Identity = (String, String, String, String, u32, u8, u64);
     let (uuid,db_actual,role,roles,writer,read_only,packet):Identity=c.conn.query_first(
         "SELECT @@server_uuid,DATABASE(),CURRENT_USER(),CURRENT_ROLE(),CONNECTION_ID(),@@global.read_only OR @@global.super_read_only,@@session.max_allowed_packet"
@@ -91,22 +114,20 @@ async fn facts(c: &mut MysqlConnection, db: &str, table: &str, write: bool) -> R
         i.1.as_deref() == Some(n) && i.2 == 1 && i.3.is_none() && i.4 == "BTREE"
     };
     if indexes.len() > 128
-        || indexes.iter().filter(|i| i.5 == 0).count() != 2
+        || indexes.iter().filter(|i| i.0 == "PRIMARY").count() != 1
         || !indexes.iter().any(|i| i.0 == "PRIMARY" && key(i, "id"))
-        || !indexes
-            .iter()
-            .any(|i| i.0 != "PRIMARY" && i.5 == 0 && key(i, "email"))
     {
         return Err(TableFailure::Changed.into());
     }
-    // Constraints that run additional server logic and visible triggers are outside this mapping.
-    let extras:Option<u8>=c.conn.exec_first(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.table_constraints
-         WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? AND CONSTRAINT_TYPE IN ('CHECK','FOREIGN KEY'))
-         OR EXISTS(SELECT 1 FROM information_schema.triggers WHERE BINARY TRIGGER_SCHEMA=BINARY ? AND BINARY EVENT_OBJECT_TABLE=BINARY ? AND EVENT_MANIPULATION='INSERT')",
-        (db,table,db,table)).await?;
-    if extras != Some(0) {
-        return Err(TableFailure::Changed.into());
+    if purpose != Purpose::Compare {
+        if indexes.iter().filter(|i| i.5 == 0).count() != 2
+            || !indexes
+                .iter()
+                .any(|i| i.0 != "PRIMARY" && i.5 == 0 && key(i, "email"))
+        {
+            return Err(TableFailure::Changed.into());
+        }
+        check_write_constraints(c, db, table).await?;
     }
     let origin = serde_json::to_vec(&(
         &uuid,
@@ -130,4 +151,17 @@ async fn facts(c: &mut MysqlConnection, db: &str, table: &str, write: bool) -> R
         server_uuid: uuid,
         writer,
     })
+}
+
+async fn check_write_constraints(c: &mut MysqlConnection, db: &str, table: &str) -> Result<()> {
+    // Constraints that run additional server logic and visible triggers are outside this mapping.
+    let extras:Option<u8>=c.conn.exec_first(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.table_constraints
+         WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? AND CONSTRAINT_TYPE IN ('CHECK','FOREIGN KEY'))
+         OR EXISTS(SELECT 1 FROM information_schema.triggers WHERE BINARY TRIGGER_SCHEMA=BINARY ? AND BINARY EVENT_OBJECT_TABLE=BINARY ? AND EVENT_MANIPULATION='INSERT')",
+        (db,table,db,table)).await?;
+    if extras != Some(0) {
+        return Err(TableFailure::Changed.into());
+    }
+    Ok(())
 }

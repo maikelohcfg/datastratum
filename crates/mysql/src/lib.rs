@@ -1,6 +1,7 @@
 //! Direct verified-TLS connections for the two supported MySQL-protocol families.
 //! The authenticated connection owns its verified database and identity observation.
 mod catalog;
+pub mod comparison;
 mod editor;
 mod table;
 pub mod transfer;

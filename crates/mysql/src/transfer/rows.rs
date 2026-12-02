@@ -34,10 +34,31 @@ pub(super) fn admissible(row: &TransferCustomer) -> bool {
         });
     decimal_ok
         && time_ok
+        && valid_calendar_date(&row.joined_at)
         && row.name.len() <= 65535
         && row.email.chars().count() <= 254
         && row.notes.as_ref().is_none_or(|v| v.len() <= 65535)
         && row.phone.as_ref().is_none_or(|v| v.chars().count() <= 32)
+}
+// A permissive MySQL sql_mode can persist zero date parts and invalid month days.
+// DATE_FORMAT preserves such values; they have no corresponding UTC instant.
+fn valid_calendar_date(timestamp: &str) -> bool {
+    // The caller checked the complete ASCII timestamp grammar.
+    let year: u16 = timestamp[..4].parse().expect("four digits");
+    let month: u8 = timestamp[5..7].parse().expect("two digits");
+    let day: u8 = timestamp[8..10].parse().expect("two digits");
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+        && &timestamp[11..13] <= "23"
+        && &timestamp[14..16] <= "59"
+        && &timestamp[17..19] <= "59"
 }
 pub(super) async fn keys(
     c: &mut MysqlConnection,
@@ -62,7 +83,7 @@ pub(super) async fn keys(
 }
 /// First obtain the exact canonical size for each candidate. Both statements run on the
 /// same transaction read view under its metadata lock. Only the accepted keys carry text.
-pub(super) async fn fetch(
+pub(crate) async fn fetch(
     c: &mut MysqlConnection,
     target: &Target,
     filter: &str,
