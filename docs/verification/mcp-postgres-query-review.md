@@ -19,8 +19,19 @@ Chrome 158 on macOS arm64 exercised the compiled workbench with instrumented Tau
 
 Eight STDIO companion tests and eight native registry tests covered one-use delivery, scoped discovery, cancellation, revocation, failed output writes and late acknowledgements. A completed STDIO write confirms handoff to the client pipe. Subsequent use by the client is outside the desktop's observation. [Companion tests](../../crates/mcp-bridge/tests/stdio.rs) · [Native receipt tests](../../apps/desktop/src-tauri/src/mcp_clients/tests.rs)
 
+## Installed desktop packages
+
+On macOS 27.2.1 arm64, the release app launched directly from its read-only disk image. Stock Codex paired with the app, discovered no metadata through pairing alone and lost access after desktop revocation. The disk image contained 59,053,513 bytes with SHA-256 `3819688846915097524366eb55738059efd4c9770823ea1e70a7734d6a314aef`. The actual-client fixture above exercised the query plan and editor handoff on the same platform. [Disk image acceptance](../../scripts/macos_mcp_desktop.py)
+
+On Debian 12 amd64 with WebKitGTK 2.50.6, an unprivileged account installed the 50,488,800-byte package with SHA-256 `db74dd8da8ad1ba1b56e8b397c6af51ccc96abc410e73f5bed613ed9a0b453cf`. The packaged companion delivered the same 203 UTF-8 bytes as the desktop preview. Its editor request opened the reviewed SQL in a fresh Monaco tab with `$1` empty. The operator's existing draft stayed intact, the desktop recorded zero SQL executions, and the disposable PostgreSQL 16.16 table retained its checksum. After the desktop displayed the handoff receipt, the companion denied replay. [Installed review screen](mcp-postgres-query-review-debian.png) · [Installed walkthrough](../../infrastructure/linux-smoke/mcp-query-ui.py)
+
+That Debian package was built before the final changes to SQL operator qualification, pending delivery and editor acknowledgement. The older companion could reject an immediate follow-up while it awaited its preceding receipt. Stock Codex exercised immediate follow-ups with the corrected companion on macOS. Native Windows and Intel Mac verification of this workflow remains open.
+
+## Reproduce the query checks
+
 ```sh
 python3 scripts/mcp_row_read_codex.py --query-plan
 python3 crates/postgres/tests/row_read_fixture.py
 cargo test --offline --locked -p datastratum-postgres external_tree_exposes_only
+python3 scripts/mcp_desktop_acceptance.py target/linux-x86_64/bundle/deb/DataStratum_0.1.0_amd64.deb --query-plan
 ```
