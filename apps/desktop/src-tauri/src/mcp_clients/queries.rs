@@ -75,7 +75,7 @@ struct Grant {
     review: Option<Arc<Review>>,
     audit: Audit,
     open: Option<Open>,
-    awaiting_estimate: Option<Instant>,
+    awaiting_stdout: Option<Instant>,
 }
 impl Grant {
     fn transition(&mut self, status: &str) {
@@ -89,7 +89,7 @@ impl Grant {
             self.view.allow_editor = false;
         }
         self.transition(status);
-        self.awaiting_estimate = None;
+        self.awaiting_stdout = None;
         self.review = None;
         self.open = None;
     }
@@ -106,9 +106,12 @@ pub(super) struct Slot {
 }
 impl Slot {
     pub(super) fn in_use(&self) -> bool {
-        self.grant
-            .as_ref()
-            .is_some_and(|g| g.view.status == "active" || g.can_open() || g.open.is_some())
+        self.grant.as_ref().is_some_and(|g| {
+            matches!(
+                g.view.status.as_str(),
+                "active" | "pendingEstimate" | "pendingEditor"
+            ) || g.can_open()
+        })
     }
 }
 
@@ -138,14 +141,14 @@ impl Registry {
             .get_mut(s)
             .and_then(|s| s.grant.as_mut())
             .ok_or(CHANGED)?;
-        if grant.review.is_none() && grant.open.is_none() && grant.awaiting_estimate.is_none() {
+        if grant.review.is_none() && grant.open.is_none() && grant.awaiting_stdout.is_none() {
             return Err(CHANGED.into());
         }
         // Preserve the original terminal decision when a queued database check returns late.
         // Preserve uncertainty if a handoff has already been attempted.
         let status = match grant.view.status.as_str() {
-            "uncertainEstimate" => "uncertainEstimate",
-            "uncertainEditor" => "uncertainEditor",
+            "pendingEstimate" | "uncertainEstimate" => "uncertainEstimate",
+            "pendingEditor" | "uncertainEditor" => "uncertainEditor",
             _ => status,
         };
         grant.end(status);
@@ -180,13 +183,17 @@ impl Registry {
                 let reason = if g.review.is_some() && clock.remaining(&g.deadline, now) == 0 {
                     Some(("expired", "Query grant expired"))
                 } else if g
-                    .awaiting_estimate
+                    .awaiting_stdout
                     .is_some_and(|started| started.elapsed() >= HANDOFF)
                 {
-                    Some((
-                        "uncertainEstimate",
-                        "Estimate STDIO acknowledgement timed out",
-                    ))
+                    if g.view.status == "pendingEditor" {
+                        Some(("uncertainEditor", "Editor STDIO acknowledgement timed out"))
+                    } else {
+                        Some((
+                            "uncertainEstimate",
+                            "Estimate STDIO acknowledgement timed out",
+                        ))
+                    }
                 } else if g
                     .open
                     .as_ref()
@@ -226,11 +233,16 @@ impl Registry {
             .and_then(|s| s.grant.as_mut())
             .filter(|g| g.view.id == id)
         {
-            if editor && g.view.status == "uncertainEditor" {
+            if editor && matches!(g.view.status.as_str(), "pendingEditor" | "uncertainEditor") {
                 g.end("opened");
             }
-            if !editor && g.view.status == "uncertainEstimate" {
-                g.awaiting_estimate = None;
+            if !editor
+                && matches!(
+                    g.view.status.as_str(),
+                    "pendingEstimate" | "uncertainEstimate"
+                )
+            {
+                g.awaiting_stdout = None;
                 g.transition("delivered");
                 if !g.view.allow_editor {
                     g.review = None
@@ -365,7 +377,7 @@ mod tests {
         let view = McpQueryGrant {
             id: id.clone(),
             expires_at: deadline.expires().unwrap(),
-            status: "uncertainEstimate".into(),
+            status: "pendingEstimate".into(),
             allow_editor: true,
             review,
         };
@@ -375,18 +387,26 @@ mod tests {
             review: None,
             open: None,
             audit: audit.clone(),
-            awaiting_estimate: Some(Instant::now() - HANDOFF),
+            awaiting_stdout: Some(Instant::now() - HANDOFF),
         });
         r.query_stdout
             .entry(p.session.clone())
             .or_default()
             .insert((id.clone(), false), audit);
+        assert!(
+            r.queries[&p.session].in_use(),
+            "an in-flight receipt reserves its grant"
+        );
         assert!(r.query_grant("wrong session", &id).is_err());
         assert!(r.query_flushed("wrong session", &id, false).is_err());
         assert!(r.query_flushed(&p.session, &id, true).is_err());
         r.prune_queries(&clock, now).unwrap();
         let g = r.query_grant(&p.session, &id).unwrap();
         assert_eq!(g.view.status, "uncertainEstimate");
+        assert!(
+            !r.queries[&p.session].in_use(),
+            "a terminal timeout permits a new review"
+        );
         assert!(
             !g.view.allow_editor
                 && g.view.review.after_key.is_empty()

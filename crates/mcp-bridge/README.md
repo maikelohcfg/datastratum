@@ -28,7 +28,7 @@ The host records the one-use handoff before writing to the authenticated compani
 
 `explain_query` takes `{"grant":"<grant UUID>"}` and can return the reviewed structural estimate once. Its single JSON text block contains node depth, type, native planner costs, estimated rows and width. The desktop rechecks the native source, privileges and exact estimate. The companion confirms delivery after the complete response reaches its STDIO pipe.
 
-If the grant includes editor access and the estimate was delivered, `open_in_editor` accepts the same single handle. The desktop creates a fresh editor on the reviewed connection and waits for the visible, unsent SQL to match the reviewed fingerprint. The client receives `{"opened":true}` when the desktop acknowledges the handoff. The bound estimate parameter stays local and the new editor starts with an empty binding. An uncertain handoff consumes the operation.
+If the grant includes editor access and the estimate was delivered, `open_in_editor` accepts the same single handle. The desktop creates a fresh editor on the reviewed connection and waits for the visible, unsent SQL to match the reviewed fingerprint. The client receives `{"opened":true}` when the desktop acknowledges the handoff. The bound estimate parameter stays local and the new editor starts with an empty binding. An uncertain handoff consumes the operation. When a client requests its editor immediately after receiving the estimate, the companion waits for the estimate’s receipt to reach the desktop before forwarding the editor request. Overlapping tool invocations receive `request_in_progress`.
 
 ## Optional client-held Ed25519 key
 

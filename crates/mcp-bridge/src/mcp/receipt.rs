@@ -38,14 +38,19 @@ impl<T: Transport<RoleServer, Error = io::Error>> Transport<RoleServer> for Outp
         let sent = self.transport.send(message);
         let state = self.state.clone();
         async move {
-            sent.await?;
-            if let Some(grant) = grant {
-                let mut state = state.lock().await;
-                if let State::Ready(client, _) = &mut *state
-                    && client.confirm_stdout(grant).await.is_err()
-                {
-                    *state = State::Closed;
-                }
+            let Some(receipt) = grant else {
+                return sent.await;
+            };
+            // Reserve the authenticated IPC stream before publishing the response.
+            // A client may issue its next tool call immediately on seeing the newline.
+            let mut state = state.lock().await;
+            let State::Ready(mut client, child) = std::mem::replace(&mut *state, State::Closed)
+            else {
+                return Err(io::ErrorKind::NotConnected.into());
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(15), sent).await??;
+            if client.confirm_stdout(receipt).await.is_ok() {
+                *state = State::Ready(client, child);
             }
             Ok(())
         }

@@ -194,7 +194,7 @@ pub(crate) async fn mcp_query_grant<R: Runtime>(
                     review: Some(review.clone()),
                     audit,
                     open: None,
-                    awaiting_estimate: None,
+                    awaiting_stdout: None,
                 });
                 slot.scope = None;
                 slot.review = None;
@@ -217,7 +217,7 @@ pub(crate) fn mcp_query_revoke(
             .find_map(|(s, id)| {
                 (id == &client_id
                     && r.query_grant(s, &grant_id)
-                        .is_ok_and(|g| g.review.is_some()))
+                        .is_ok_and(|g| g.review.is_some() || g.awaiting_stdout.is_some()))
                 .then(|| s.clone())
             })
             .ok_or(CHANGED)?;
@@ -332,6 +332,7 @@ pub(crate) async fn mcp_query_opened<R: Runtime>(
                         .ok_or(CHANGED)?;
                     let snapshot = w.attached_editor(catalog, ed)?.peek();
                     if w.editor_adopted(catalog, ed) != Some(false)
+                        || snapshot.transaction != datastratum_core::EditorTransaction::Idle
                         || snapshot.batch.is_some()
                         || snapshot.connection_id != source.profile_id
                         || snapshot.connection_revision != source.revision

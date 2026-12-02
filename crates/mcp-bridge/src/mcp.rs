@@ -48,6 +48,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for LimitedInput<R> {
 struct Bridge {
     endpoint: Endpoint,
     state: std::sync::Arc<Mutex<State>>,
+    calls: tokio::sync::Semaphore,
 }
 enum State {
     New,
@@ -188,8 +189,17 @@ impl ServerHandler for Bridge {
         request: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let Ok(mut state) = self.state.try_lock() else {
+        // Reject overlapping tool invocations, but let a sequential request wait
+        // for the previous response's private STDIO confirmation.
+        let Ok(_call) = self.calls.try_acquire() else {
             return Ok(denied("request_in_progress"));
+        };
+        let mut state = tokio::select! {
+            biased;
+            _=ctx.ct.cancelled()=>return Ok(denied("cancelled")),
+            state=tokio::time::timeout(std::time::Duration::from_secs(10),self.state.lock())=>{
+                match state { Ok(state)=>state, Err(_)=>return Ok(denied("request_in_progress")) }
+            }
         };
         if !matches!(*state, State::Ready(..)) {
             return Ok(denied("permission_denied"));
@@ -217,6 +227,7 @@ pub(crate) async fn run(endpoint: Endpoint) -> i32 {
     let bridge = Bridge {
         endpoint,
         state: state.clone(),
+        calls: tokio::sync::Semaphore::new(1),
     };
     let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(
         LimitedInput {

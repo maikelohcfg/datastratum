@@ -104,7 +104,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
                         .get_mut(session)
                         .and_then(|s| s.grant.as_mut())
                         .ok_or(CHANGED)?;
-                    grant.transition("uncertainEditor");
+                    grant.transition("pendingEditor");
                     grant.open = Some(Open {
                         id: request_id.clone(),
                         started: Instant::now(),
@@ -197,11 +197,12 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
                     .and_then(|s| s.grant.as_mut())
                     .ok_or(CHANGED)?;
                 let text = if editor {
-                    grant.end("uncertainEditor");
+                    grant.end("pendingEditor");
+                    grant.awaiting_stdout = Some(Instant::now());
                     r#"{"opened":true}"#
                 } else {
-                    grant.transition("uncertainEstimate");
-                    grant.awaiting_estimate = Some(Instant::now());
+                    grant.transition("pendingEstimate");
+                    grant.awaiting_stdout = Some(Instant::now());
                     if !grant.view.allow_editor {
                         grant.review = None;
                     }

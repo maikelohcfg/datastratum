@@ -40,6 +40,8 @@ struct Fixture {
     row_used: AtomicBool,
     row_receipts: AtomicUsize,
     query_phase: AtomicUsize,
+    receipt_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    flushing: Notify,
     allow: AtomicBool,
     held: AtomicBool,
     pending: Notify,
@@ -54,6 +56,8 @@ impl Default for Fixture {
             row_used: AtomicBool::default(),
             row_receipts: AtomicUsize::default(),
             query_phase: AtomicUsize::default(),
+            receipt_gate: Mutex::default(),
+            flushing: Notify::new(),
             allow: AtomicBool::new(true),
             held: AtomicBool::new(false),
             pending: Notify::new(),
@@ -198,6 +202,12 @@ impl Broker for Fixture {
     }
     fn query_flushed(&self, _: &str, grant: &str, editor: bool) -> Result<(), Denial> {
         assert_eq!(grant, GRANT);
+        let gate = self.receipt_gate.lock().unwrap().take();
+        if let Some(wait) = gate {
+            self.flushing.notify_one();
+            tokio::task::block_in_place(|| wait.recv_timeout(Duration::from_secs(4)))
+                .expect("receipt released by test");
+        }
         let expected = if editor { 3 } else { 1 };
         self.query_phase
             .compare_exchange(expected, expected + 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -529,16 +539,32 @@ async fn query_plan_and_editor_use_separate_confirmed_one_shot_receipts() {
     ] {
         assert_eq!(client.tool(name, args).await["isError"], true);
     }
+    let (release, wait) = std::sync::mpsc::channel();
+    *broker.receipt_gate.lock().unwrap() = Some(wait);
     let body = client.tool("explain_query", json!({"grant":GRANT})).await;
     assert_eq!(body["content"][0]["text"], reviewed_json());
     assert!(body.get("_meta").is_none());
-    timeout(Duration::from_secs(2), async {
-        while broker.query_phase.load(Ordering::SeqCst) != 2 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    timeout(Duration::from_secs(2), broker.flushing.notified())
+        .await
+        .unwrap();
+    // The client has read the complete estimate, but its matching private receipt
+    // is still blocked at the desktop. The next legitimate call must wait.
+    client
+        .rpc(
+            "tools/call",
+            json!({"name":"open_in_editor","arguments":{"grant":GRANT}}),
+            81,
+        )
+        .await;
+    assert!(
+        timeout(Duration::from_millis(100), client.lines.next_line())
+            .await
+            .is_err()
+    );
+    release.send(()).unwrap();
+    let opened = client.read().await;
+    assert_eq!(opened["id"], 81);
+    assert_eq!(opened["result"]["content"][0]["text"], r#"{"opened":true}"#);
     assert_eq!(
         client.tool("explain_query", json!({"grant":GRANT})).await["isError"],
         true
@@ -548,10 +574,6 @@ async fn query_plan_and_editor_use_separate_confirmed_one_shot_receipts() {
             .tool("open_in_editor", json!({"grant":GRANT,"editor":"other"}))
             .await["isError"],
         true
-    );
-    assert_eq!(
-        client.tool("open_in_editor", json!({"grant":GRANT})).await["content"][0]["text"],
-        r#"{"opened":true}"#
     );
     timeout(Duration::from_secs(2), async {
         while broker.query_phase.load(Ordering::SeqCst) != 4 {
@@ -576,6 +598,19 @@ async fn query_plan_and_editor_use_separate_confirmed_one_shot_receipts() {
     timeout(Duration::from_secs(3), broker.pending.notified())
         .await
         .unwrap();
+    client
+        .rpc(
+            "tools/call",
+            json!({"name":"open_in_editor","arguments":{"grant":GRANT}}),
+            85,
+        )
+        .await;
+    let overlapping = client.read().await;
+    assert_eq!(overlapping["id"], 85);
+    assert_eq!(
+        overlapping["result"]["content"][0]["text"],
+        "request_in_progress"
+    );
     client
         .send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":84}}))
         .await;
