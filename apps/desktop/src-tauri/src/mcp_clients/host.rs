@@ -202,6 +202,16 @@ impl<R: Runtime> Broker for Host<R> {
             Ok(())
         });
     }
+    async fn comparison(
+        &self,
+        session: &str,
+        request: datastratum_mcp_bridge::ComparisonTool,
+        send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
+    ) -> std::result::Result<(), Denial> {
+        comparison::dispatch::invoke(&self.0, session, request, send)
+            .await
+            .map_err(|_| denied())
+    }
     async fn describe(
         &self,
         session: &str,

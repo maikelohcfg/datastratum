@@ -1,12 +1,14 @@
 //! Trusted desktop authority for a verified external bridge's PostgreSQL metadata grant.
 use crate::private_state::clock;
 mod commands;
+mod comparison;
 mod host;
 mod store;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use commands::*;
+pub(crate) use comparison::commands::*;
 #[cfg(all(test, feature = "fixtures"))]
 pub(crate) use host::hold_metadata;
 pub(crate) use host::start_mcp_host;
@@ -79,8 +81,11 @@ struct Held {
 }
 struct Registry {
     pairs: HashMap<String, Pair>,
+    comparisons: HashMap<String, comparison::Slot>,
     clients: HashMap<String, Client>,
     sessions: HashMap<String, String>,
+    // Label and bridge fingerprint belong to a socket. Resumed sockets can share one registered client.
+    peers: HashMap<String, (String, String)>,
     held: HashMap<String, Held>,
     store: Store,
     retiring: HashMap<String, (&'static str, &'static str, Option<Audit>)>,
@@ -92,6 +97,8 @@ pub(crate) struct McpClients {
     inner: Mutex<Option<Registry>>,
     clock: Clock,
     readers: Semaphore,
+    #[cfg(all(test, feature = "fixtures"))]
+    comparison_gate: Mutex<Option<comparison::FixturePause>>,
     // An endpoint bind failure disables the connection instructions.
     failure: Mutex<Option<String>>,
 }
@@ -191,6 +198,7 @@ impl Registry {
                         connected: false,
                         status: "active".into(),
                         grant: Some(grant.view.clone()),
+                        comparison: None,
                     },
                     key: Some(key),
                     grant: Some(grant),
@@ -202,8 +210,10 @@ impl Registry {
         }
         Ok(Self {
             pairs: HashMap::new(),
+            comparisons: HashMap::new(),
             clients,
             sessions: HashMap::new(),
+            peers: HashMap::new(),
             held: HashMap::new(),
             store,
             retiring: HashMap::new(),
@@ -211,26 +221,40 @@ impl Registry {
         })
     }
     fn finish(&mut self, id: &str, status: &'static str, event: &'static str) -> Result<()> {
+        // A metadata grant can expire or lose its own profile while a separately
+        // approved comparison is still valid on the same live session.
+        let keep_session =
+            matches!(status, "expired" | "stale") && self.comparison_view(id).is_some();
         let client = self.clients.get_mut(id).ok_or(UNPAIRED)?;
         let scope = client.grant.take().map(|g| Audit::grant(id, &g));
         client.review = None;
         client.view.grant = None;
         client.view.status = "retiring".into();
-        client.view.connected = false;
+        client.binding = None;
+        if !keep_session {
+            client.view.connected = false;
+        }
         self.sessions.retain(|session, owner| {
             if owner == id {
+                if !keep_session {
+                    self.comparisons.remove(session);
+                    self.peers.remove(session);
+                }
                 if let Some(h) = self.held.remove(session) {
                     self.receipt_warning |= self
                         .store
                         .scoped(&h.audit, "describe_object withheld", 0)
                         .is_err();
                 }
-                false
+                keep_session
             } else {
                 true
             }
         });
-        self.retiring.insert(id.into(), (status, event, scope));
+        self.retiring.insert(
+            id.into(),
+            (if keep_session { "paired" } else { status }, event, scope),
+        );
         self.settle_retirements()
     }
     fn settle_retirements(&mut self) -> Result<()> {
@@ -245,6 +269,7 @@ impl Registry {
     }
     fn prune(&mut self, clock: &Clock, now: Now) -> Result<()> {
         self.settle_retirements()?;
+        self.prune_comparisons(clock, now)?;
         let expired_pairs: Vec<_> = self
             .pairs
             .iter()
@@ -302,6 +327,10 @@ impl Registry {
             c.view.connected = true;
             c.view.label = peer.label.clone();
             c.view.key_fingerprint = fingerprint(&peer.bridge_key);
+            self.peers.insert(
+                peer.session.clone(),
+                (c.view.label.clone(), c.view.key_fingerprint.clone()),
+            );
             return Ok(Pairing::Resumed);
         }
         if self.pairs.len() >= 32 {
@@ -353,6 +382,10 @@ impl Registry {
         }
         self.store.event(id, "Pairing confirmed", 0)?;
         let pair = self.pairs.remove(id).ok_or(CODE_EXPIRED)?;
+        self.peers.insert(
+            pair.session.clone(),
+            (pair.view.label.clone(), pair.view.key_fingerprint.clone()),
+        );
         self.sessions.insert(pair.session, id.into());
         self.clients.insert(
             id.into(),
@@ -370,6 +403,7 @@ impl Registry {
                     connected: true,
                     status: "paired".into(),
                     grant: None,
+                    comparison: None,
                 },
             },
         );
@@ -387,6 +421,15 @@ impl Registry {
         }
     }
     fn close(&mut self, session: &str) -> Result<()> {
+        self.peers.remove(session);
+        if let Some(slot) = self.comparisons.remove(session)
+            && let (Some(grant), Some(owner)) = (slot.grant, self.sessions.get(session))
+        {
+            self.receipt_warning |= self
+                .store
+                .scoped(&grant.audit(owner, None), "Comparison session closed", 0)
+                .is_err();
+        }
         self.pairs.retain(|_, p| p.session != session);
         if let Some(held) = self.held.remove(session) {
             self.receipt_warning |= self
@@ -415,6 +458,8 @@ impl McpClients {
             inner: Mutex::new(None),
             clock: Clock::new(),
             readers: Semaphore::new(4),
+            #[cfg(all(test, feature = "fixtures"))]
+            comparison_gate: Mutex::default(),
             failure: Mutex::new(None),
         }
     }
@@ -454,7 +499,15 @@ impl McpClients {
                 })
                 .collect();
             pending.sort_by(|a, b| a.id.cmp(&b.id));
-            let mut clients: Vec<_> = r.clients.values().map(|c| c.view.clone()).collect();
+            let mut clients: Vec<_> = r.clients.values().map(|c| {
+                let mut view = c.view.clone();
+                view.comparison = r.comparison_view(&view.id);
+                if let Some((label,fingerprint)) = r.comparison_peer(&view.id) {
+                    view.label.clone_from(label);
+                    view.key_fingerprint.clone_from(fingerprint);
+                }
+                view
+            }).collect();
             clients.sort_by(|a, b| a.id.cmp(&b.id));
             Ok(McpClientsState {
                 message: failure.unwrap_or_else(|| {

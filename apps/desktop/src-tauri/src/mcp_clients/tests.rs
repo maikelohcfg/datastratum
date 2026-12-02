@@ -368,3 +368,38 @@ fn native_authority_changes_before_delivery() {
         );
     }
 }
+
+#[test]
+fn comparison_review_is_bound_to_one_paired_stdio_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(directory.path()).unwrap();
+    let clock = Clock::new();
+    let now = clock.now().unwrap();
+    let first = peer(1, Some(22));
+    let (owner, code) = pair(&mut registry, &clock, now, &first);
+    assert!(registry.comparison_session(&owner).is_err());
+    registry.confirm(&owner, &code).unwrap();
+    let original = registry.comparison_session(&owner).unwrap();
+    assert_eq!(original, first.session);
+
+    // Coexisting metadata access does not give a second proof of the same client key
+    // the first STDIO session's comparison review or pending local handoff.
+    let metadata = grant(&clock, now);
+    let client = registry.clients.get_mut(&owner).unwrap();
+    client.grant = Some(metadata);
+    client.view.status = "active".into();
+    registry
+        .comparisons
+        .insert(original.clone(), comparison::Slot::default());
+    let second = peer(2, Some(22));
+    assert!(matches!(
+        registry.opened(&clock, now, &second).unwrap(),
+        Pairing::Resumed
+    ));
+    assert!(registry.comparison_session(&owner).is_err());
+    assert!(!registry.comparisons.contains_key(&second.session));
+    registry.close(&original).unwrap();
+    assert!(!registry.comparisons.contains_key(&original));
+    assert_eq!(registry.comparison_session(&owner).unwrap(), second.session);
+    assert!(registry.admitted(&second.session).is_ok());
+}

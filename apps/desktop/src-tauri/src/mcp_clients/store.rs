@@ -10,6 +10,7 @@ pub(super) struct Audit {
     pub profile: String,
     pub revision: u32,
     pub operation: Option<String>,
+    pub tool: Option<&'static str>,
 }
 impl Audit {
     pub fn grant(client: &str, g: &Grant) -> Self {
@@ -19,11 +20,13 @@ impl Audit {
             profile: g.owner.clone(),
             revision: g.revision,
             operation: None,
+            tool: None,
         }
     }
     pub fn describe(client: &str, g: &Grant) -> Self {
         Self {
             operation: Some(super::new_id()),
+            tool: Some("describe_object"),
             ..Self::grant(client, g)
         }
     }
@@ -127,7 +130,7 @@ impl Store {
         db.execute(
             "INSERT INTO events(client,outcome,columns_count,utc,grant_id,profile_id,revision,operation_id,tool)
              VALUES(?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,?,?,?,?)",
-            params![id,event,columns as i64,a.map(|v|v.grant.as_str()),a.map(|v|v.profile.as_str()),a.map(|v|v.revision),op,op.map(|_|"describe_object")],
+            params![id,event,columns as i64,a.map(|v|v.grant.as_str()),a.map(|v|v.profile.as_str()),a.map(|v|v.revision),op,a.and_then(|v|v.tool)],
         )
         .map_err(|_| PRIVATE)?;
         db.execute(
