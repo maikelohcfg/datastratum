@@ -14,7 +14,7 @@ import type { ExportSource } from "./export-formats";
 import type { ExportJobs } from "./use-export-jobs";
 
 import { useDesignerDocuments, type HeldDesigner } from "./use-designer-documents";
-import { builderKey, customerCompareKey, importKey, transferKey, useTableDocuments, type TableDocument } from "./use-table-documents";
+import { aiContextKey, builderKey, customerCompareKey, importKey, transferKey, useTableDocuments, type TableDocument } from "./use-table-documents";
 import { checkEditor, editorApi, nativeMessage, transactionNames } from "./sql-native";
 import type { DocStatus } from "./sql-workspace";
 const SqlWorkspace = lazy(() => import("./sql-workspace"));
@@ -34,6 +34,7 @@ const comparisonDocument = "pg-schema-comparison";
 const schemaDocument = "pg-schema-overview";
 const snapshotDocument = "pg-schema-snapshots";
 const DesignerWorkspace = lazy(() => import("./table-designer-workspace"));
+const AiContextWorkspace = lazy(() => import("./ai-context-workspace"));
 const TableWorkspace = lazy(() => import("./table-workspace").then(module => ({ default: module.TableWorkspace })));
 const BuilderWorkspace = lazy(() => import("./builder-workspace").then(module => ({ default: module.BuilderWorkspace })));
 const BackupWorkspace = lazy(() => import("./backup-workspace"));
@@ -227,6 +228,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
   const libraryActive = historyActive || draftsActive;
   const activeObject = activeQuery ? undefined : objectTabs.find(object => object.key === activeName);
   const activeBuilder = activeQuery ? undefined : objectTabs.find(doc => doc.builderOpen && builderKey(doc.key) === activeName);
+  const activeAi = activeQuery ? undefined : objectTabs.find(doc => doc.aiOpen && aiContextKey(doc.key) === activeName);
   const activeCustomerCompare = activeQuery ? undefined : objectTabs.find(doc => doc.compareOpen && customerCompareKey(doc.key) === activeName);
   const activeTransfer = activeQuery ? undefined : objectTabs.find(doc => doc.transferOpen && transferKey(doc.key) === activeName);
   const activeImport = activeQuery ? undefined : objectTabs.find(doc => doc.importOpen && importKey(doc.key)===activeName);
@@ -244,10 +246,10 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     administrationTab.current = adminTarget ? { target: adminTarget, active: adminActive } : null;
   }, [administrationTab, adminTarget, adminActive]);
   const snapshotPanel = !!designer.active || fixtureActive || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
-  const compactSnapshot = (snapshotPanel || !!activeCustomerCompare || !!activeTransfer) && window.matchMedia("(max-width:820px)").matches;
+  const compactSnapshot = (snapshotPanel || !!activeAi || !!activeCustomerCompare || !!activeTransfer) && window.matchMedia("(max-width:820px)").matches;
   const sideShown = compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
-  const dedicatedPanel = snapshotPanel || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
-  const explorerSelection = activeObject ?? activeBuilder ?? activeImport ?? activeTransfer ?? activeCustomerCompare;
+  const dedicatedPanel = snapshotPanel || !!activeAi || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
+  const explorerSelection = activeObject ?? activeAi ?? activeBuilder ?? activeImport ?? activeTransfer ?? activeCustomerCompare;
   const activeTabId = activeObject ? `object-tab-${activeObject.key}` : "workspace-tab";
   const resultsVisible = !activeObject && !dedicatedPanel && layout.resultsOpen;
   const explorerVisible = area === "Explorer" && layout.sideOpen;
@@ -471,6 +473,20 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
     return target?.sessionId === doc.target.sessionId &&
       target.connectionId === doc.target.connectionId && target.connectionRevision === doc.target.connectionRevision &&
       !doc.closing && !["Session lost", "Session status unknown", "Outcome unknown"].includes(doc.status);
+  }
+  function openAi(doc: TableDocument) {
+    if (doc.target.environmentLaunched || !importAvailable(doc)) return;
+    data.report(doc.key, "aiOpen", true);
+    setSnapshotNavigation(false);
+    showObject(aiContextKey(doc.key));
+    requestAnimationFrame(() => document.getElementById("tab-" + aiContextKey(doc.key))?.focus());
+  }
+  function closeAi(doc: TableDocument) {
+    data.report(doc.key, "aiOpen", false);
+    if (activeAi?.key === doc.key) {
+      showObject(doc.key);
+      requestAnimationFrame(() => document.getElementById("object-tab-" + doc.key)?.focus());
+    }
   }
   function openCustomerCompare(doc: TableDocument) {
     if (doc.table?.kind !== "table" || doc.dirty || !importAvailable(doc) || doc.schema !== "public" || doc.name !== "customers") return;
@@ -763,6 +779,13 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
               <Icon name="table" /><span>{object.schema}.{object.name}</span></button>
             <button className="table-close-tab" tabIndex={activeObject?.key === object.key ? 0 : -1} aria-label={`Close ${object.schema}.${object.name}`}
               onClick={() => void data.close(object.key)}><Icon name="close" /></button></div>
+            {object.aiOpen && <div className="table-doc-tab">
+              <button role="tab" className="editor-tab" id={"tab-" + aiContextKey(object.key)} aria-selected={activeAi?.key === object.key}
+                aria-controls={"panel-" + aiContextKey(object.key)} tabIndex={activeAi?.key === object.key ? 0 : -1}
+                onClick={() => showObject(aiContextKey(object.key))} onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closeAi(object); } }}>
+                <Icon name="schema"/>AI context · {catalogText(object.name).text}</button>
+              <button className="table-close-tab" aria-label={"Close AI context for " + catalogText(object.name).text} tabIndex={activeAi?.key === object.key ? 0 : -1}
+                onClick={() => closeAi(object)}><Icon name="close"/></button></div>}
             {object.compareOpen && <div className="table-doc-tab">
               <button role="tab" className="editor-tab" id={"tab-" + customerCompareKey(object.key)} aria-selected={activeCustomerCompare?.key === object.key}
                 aria-controls={"panel-" + customerCompareKey(object.key)} tabIndex={activeCustomerCompare?.key === object.key ? 0 : -1} title={"Compare " + object.schema + "." + object.name}
@@ -810,7 +833,7 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
           <button className="text-action" aria-label="Dismiss session notice" onClick={() => setSessionNotice("")}>Dismiss</button></div>}
         {sqlError && <div className="sql-warning" role="status">{sqlError}<button className="text-action" onClick={() => setSqlError("")}>Dismiss</button></div>}
         {data.message && <div className="sql-warning" role="status">{data.message}<button className="text-action" onClick={() => data.setMessage("")}>Dismiss</button></div>}
-        {!activeQuery && !snapshotPanel && !activeBuilder && !activeImport && !activeTransfer && !activeCustomerCompare && !activeObject?.table && (libraryActive && target
+        {!activeQuery && !activeAi && !snapshotPanel && !activeBuilder && !activeImport && !activeTransfer && !activeCustomerCompare && !activeObject?.table && (libraryActive && target
           ? <div className="history-target"><TargetBar context={context} /><span className="history-revision">Revision {target.connectionRevision}</span></div>
           : <TargetBar context={context} />)}
         {libraryActive && width <= 980 && <nav aria-label="Query libraries" className="query-library-switch">
@@ -821,6 +844,8 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
         <div className="workspace-dock" id="workspace-panel" role="tabpanel" aria-labelledby={activeTabId} tabIndex={0} hidden={!!activeQuery || dedicatedPanel || !!activeObject?.table}>
           {activeObject && target ? <><ObjectDetails object={activeObject} target={target} close={() => void data.close(activeObject.key)} />
             {activeObject.kind==="BASE TABLE" && <button className="text-action" onClick={()=>{setSnapshotNavigation(false);designer.open(activeObject);}}>Open table designer</button>}
+            {activeObject.kind === "BASE TABLE" && <button className="text-action" disabled={!!target.environmentLaunched}
+              title={target.environmentLaunched ? "Requires a saved PostgreSQL profile" : undefined} onClick={() => openAi(activeObject)}>Configure one turn</button>}
             <div className="table-open-status" role="status">{activeObject.error ? <>{activeObject.error} <button className="text-action" onClick={() => void data.load(activeObject)}>Try again</button></> : "Opening Data session…"}</div></>
             : <EmptyWorkspace context={context} />}
           <section id="results-panel" className="results-panel" aria-label="Output" hidden={!resultsVisible}
@@ -904,13 +929,18 @@ export function Workbench({ context, refresh, checkCurrent, profiles, jobs, disc
           aria-labelledby={`object-tab-${doc.key}`} hidden={!target || activeObject?.key !== doc.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening Data tab…</p>}>
             <TableWorkspace target={doc.target} table={doc.table} initialQuery={doc.query} active={!!target && activeObject?.key === doc.key}
-              importRefresh={doc.importRefresh} onExport={setExportSource} onImport={()=>openImport(doc)} onTransfer={() => openTransfer(doc)} onCompare={() => openCustomerCompare(doc)}
+              onAi={() => openAi(doc)} importRefresh={doc.importRefresh} onExport={setExportSource} onImport={()=>openImport(doc)} onTransfer={() => openTransfer(doc)} onCompare={() => openCustomerCompare(doc)}
               onDesigner={()=>{setSnapshotNavigation(false);designer.open(doc);}} onBuilder={() => openBuilder(doc)}
               onReopen={() => data.inspect(doc, true, doc.schema)}
               onFollow={(row, fk) => data.follow(doc, row, fk)} onBack={doc.source && objectTabs.some(t => t.key === doc.source) ? () => showObject(doc.source!) : undefined}
               onRisk={dirty => data.report(doc.key, "dirty", dirty)} onSessionState={state => data.report(doc.key, "status", state)} />
           </Suspense></div>)}
         {activeObject?.table && !target && <p role="status" className="side-note">Checking this Data tab’s connection…</p>}
+        {objectTabs.map(doc => doc.aiOpen && <div className="workspace-dock" key={aiContextKey(doc.key)} id={"panel-" + aiContextKey(doc.key)}
+          role="tabpanel" aria-labelledby={"tab-" + aiContextKey(doc.key)} hidden={activeAi?.key !== doc.key}>
+          {target && importAvailable(doc) ? <Suspense fallback={<p className="side-note" role="status">Opening assistant context…</p>}>
+            <AiContextWorkspace target={doc.target} schema={doc.schema} table={doc.name} active={activeAi?.key === doc.key} />
+          </Suspense> : <p className="side-note" role="status">The connection changed. This turn’s context has expired.</p>}</div>)}
         {objectTabs.map(doc => doc.table && doc.compareOpen && <div className="workspace-dock" key={customerCompareKey(doc.key)} id={"panel-" + customerCompareKey(doc.key)}
           role="tabpanel" aria-labelledby={"tab-" + customerCompareKey(doc.key)} hidden={activeCustomerCompare?.key !== doc.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening customer comparison…</p>}>

@@ -17,6 +17,7 @@ export type TableDocument = ObjectSummary & {
   builderOpen?: boolean;
   transferOpen?: boolean;
   compareOpen?: boolean;
+  aiOpen?: boolean;
   importOpen?: boolean;
   importStatus?: string;
   importRefresh?: string;
@@ -24,6 +25,7 @@ export type TableDocument = ObjectSummary & {
   closing?: boolean;
 };
 
+export const aiContextKey = (key: string) => "ai-context-" + key;
 export const customerCompareKey = (key: string) => "customer-compare-" + key;
 export const transferKey = (key: string) => "transfer-" + key;
 export const importKey = (key: string) => "import-" + key;
@@ -173,7 +175,7 @@ export function useTableDocuments(
         index = latest.findIndex(d => d.key === key);
       const rest = latest.filter(d => d.key !== key);
       update(() => rest);
-      if (active.current === key || active.current === builderKey(key) || active.current === importKey(key) || active.current === transferKey(key) || active.current === customerCompareKey(key)) {
+      if (active.current === key || active.current === builderKey(key) || active.current === importKey(key) || active.current === transferKey(key) || active.current === customerCompareKey(key) || active.current === aiContextKey(key)) {
         const next = rest.find(d => d.key === doc.source) ?? rest[Math.min(index, rest.length - 1)];
         select(next?.key ?? null);
         requestAnimationFrame(() =>
@@ -190,7 +192,7 @@ export function useTableDocuments(
     }
   }
   const report = useCallback(
-    (key: string, field: "dirty" | "builderDirty" | "transferOpen" | "compareOpen" | "importOpen" | "importStatus" | "importRefresh" | "status", value: boolean | string) => {
+    (key: string, field: "dirty" | "builderDirty" | "transferOpen" | "compareOpen" | "aiOpen" | "importOpen" | "importStatus" | "importRefresh" | "status", value: boolean | string) => {
       if (current.current.some(d => d.key === key && d[field] !== value))
         update(docs => docs.map(d => (d.key === key ? { ...d, [field]: value } : d)));
     },

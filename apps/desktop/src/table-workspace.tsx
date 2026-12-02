@@ -28,6 +28,7 @@ type Props = {
   onExport: (source: ExportSource) => void;
   onBuilder: () => void;
   onDesigner: () => void;
+  onAi: () => void;
   onImport: () => void;
   onTransfer: () => void;
   onCompare: () => void;
@@ -56,6 +57,7 @@ function TableDocument({
   onReopen,
   onExport,
   onDesigner,
+  onAi,
   onBuilder,
   onImport,
   onTransfer,
@@ -474,6 +476,9 @@ function TableDocument({
                 <Icon name="stop" />
                 Delete row
               </button>
+              {table.kind === "table" && <button disabled={!active || !!target.environmentLaunched}
+                title={target.environmentLaunched ? "Requires a saved PostgreSQL profile" : undefined}
+                onClick={onAi}><Icon name="schema"/>Configure one turn</button>}
               <button id={"table-builder-"+table.tabId} disabled={!active || busy || locked} onClick={onBuilder}>
                 <Icon name="schema" />Query builder
               </button>

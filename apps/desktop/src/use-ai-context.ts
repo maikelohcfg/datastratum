@@ -1,0 +1,90 @@
+import { useEffect, useRef, useState } from "react";
+import type { AiContextEntry, AiTurn } from "../../../packages/contracts/src/index";
+import { issue, openContext, releaseContext, reviewContext, takeAction, type Choice } from "./ai-context-native";
+
+export function useAiContext(sessionId: string, schema: string, table: string) {
+  const [entry, setEntry] = useState<AiContextEntry | null>(null);
+  const [turn, setTurn] = useState<AiTurn | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [busy, setBusy] = useState("");
+  const [unknown, setUnknown] = useState(false);
+  const epoch = useRef(0);
+  const pending = useRef("");
+  const owned = useRef<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    let contextId: string | undefined;
+    setBusy("Opening context"); pending.current = "Opening context";
+    setError(""); setEntry(null); setTurn(null); setUnknown(false);
+    void openContext(sessionId, schema, table).then(next => {
+      contextId = next.id;
+      if (current) { owned.current = next.id; setEntry(next); }
+      else void releaseContext(sessionId, next.id).catch(() => {});
+    }).catch(e => {
+      if (current) setError(issue(e, "The metadata context could not be opened."));
+    }).finally(() => { if (current) finish(); });
+    return () => {
+      current = false;
+      epoch.current++;
+      if (contextId && owned.current === contextId) {
+        owned.current = null;
+        void releaseContext(sessionId, contextId).catch(() => {});
+      }
+    };
+  }, [sessionId, schema, table, attempt]);
+
+  function finish() { pending.current = ""; setBusy(""); }
+  function begin(label: string) {
+    pending.current = label; setBusy(label); setError("");
+    return ++epoch.current;
+  }
+  async function review(choice: Choice, localOnly: boolean, prompt: string) {
+    if (!entry || pending.current || turn) return;
+    const request = begin("Preparing disclosure");
+    try {
+      const next = await reviewContext(sessionId, entry, choice, localOnly, prompt);
+      if (request === epoch.current) setTurn(next);
+    } catch (e) {
+      if (request === epoch.current) {
+        setUnknown(true);
+        setError(issue(e, "The first request could not be prepared. Start a new turn to dismiss the review."));
+      }
+    } finally { if (request === epoch.current) finish(); }
+  }
+  async function action(op: "send" | "allow" | "stop" | "status") {
+    if (!entry || !turn || (pending.current && !(op === "stop" && pending.current === "Waiting for the provider"))) return;
+    const request = begin({send:"Waiting for the provider", allow:"Reading column metadata", stop:"Stopping turn", status:"Checking turn status"}[op]);
+    try {
+      const next = await takeAction(op, sessionId, entry, turn);
+      if (request === epoch.current) { setTurn(next); setUnknown(false); }
+    } catch (e) {
+      if (request !== epoch.current) return;
+      setUnknown(true);
+      setError(issue(e, "The desktop could not confirm this operation."));
+      if (op !== "status") {
+        try {
+          const observed = await takeAction("status", sessionId, entry, turn);
+          if (request === epoch.current) { setTurn(observed); setError(""); setUnknown(false); }
+        } catch { /* The receipt can still be requested explicitly. */ }
+      }
+    } finally { if (request === epoch.current) finish(); }
+  }
+  // A context owns a single native session. Retire it before displaying fresh
+  // consent, including when a previous invocation lost its acknowledgement.
+  async function restart() {
+    if (pending.current) return;
+    if (entry) {
+      const request = begin("Closing previous context");
+      try { await releaseContext(sessionId, entry.id); }
+      catch (e) {
+        if (request === epoch.current) { setError(issue(e, "Closing the previous context could not be confirmed.")); finish(); }
+        return;
+      }
+      if (request !== epoch.current) return;
+      owned.current = null;
+    }
+    setAttempt(x => x + 1);
+  }
+  return {entry, turn, error, busy, unknown, review, action, restart};
+}
