@@ -451,3 +451,20 @@ Expand **Exact comparison result** to inspect what the client will receive. The 
 The paired client uses `list_comparison_grants` to find its grant and `compare_schemas` to receive the reviewed result. To let the client bring the plan to you, also select **Allow the client to open a migration proposal in DataStratum** when granting access. This option requires a complete compatible pair and a plan with at least one step. After receiving the comparison, the client can use `propose_migration` to open or focus the matching **Migration plan** tab. Keep the PostgreSQL or disconnected workbench open for this handoff. Applying the plan is a separate desktop action.
 
 **Revoke comparison grant…** withdraws comparison access for this session. Pairing and other grants have their own controls. The external client can retain results it already received. [Verification](../../docs/verification/mcp-schema-comparison.md) · [Tool arguments and receipts](../../crates/mcp-bridge/README.md)
+
+### Share one PostgreSQL row page with a paired MCP client
+
+Select a table in Explorer, open **External clients**, choose the paired session and select **Review row-read grant**. The table needs a single bigint primary key. The key is always included. Choose up to two other eligible bigint, boolean or text columns, an optional exclusive starting key, and a limit of one, three or five rows. Select **Preview rows locally** to see the actual cells and exact UTF-8 JSON. An oversized page must be narrowed and previewed again.
+
+Choose a 15-minute or one-hour expiry and confirm disclosure. The paired client can use `list_row_read_grants` to discover the handle and `execute_read_query` to receive that page once. **Revoke row grant…** withdraws unused access. A changed page or a change in the selected connection or database privileges requires a fresh review. An unconfirmed delivery can have reached the client and consumes the grant. The client may retain the delivered page.
+
+A database administrator can provision the reader for a specific table. This example uses PostgreSQL 16, an existing table with a bigint primary key named `id`, and the saved login `workbench_login`.
+
+```sql
+CREATE ROLE ds_mcp_reader NOLOGIN;
+GRANT USAGE ON SCHEMA public TO ds_mcp_reader;
+GRANT SELECT (id, status, is_gift) ON public.orders TO ds_mcp_reader;
+GRANT ds_mcp_reader TO workbench_login WITH INHERIT FALSE, SET TRUE;
+```
+
+The reader must have only explicit column read privileges on the table, must be separate from the table owner, and must have no elevated privileges, role memberships or schema creation rights. The desktop checks the ordinary heap table, its primary key and the effective privileges in a dedicated read-only transaction. Inherited and partitioned tables, row policies and generated columns fall outside this revision. [Row-read verification](../../docs/verification/mcp-postgres-row-read.md)

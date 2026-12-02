@@ -11,14 +11,19 @@ from ai_context_acceptance import seed_ai, source_hash
 from postgres_desktop_fixture import ROOT, database_fixture
 
 
-def run(package, screenshot, comparison=False):
+def run(package, screenshot, comparison=False, row_read=False):
     with tempfile.TemporaryDirectory(prefix="ds-mcp-gtk-") as temp:
         root = Path(temp)
         shared = root / "shared"
         shared.mkdir()
         shared.chmod(0o777)
         with database_fixture(root, True) as (db, network):
-            if comparison:
+            if row_read:
+                from mcp_row_read_codex import checksum, seed
+
+                password = seed(db)
+                observe = checksum
+            elif comparison:
                 from mcp_comparison_codex import comparison_baseline
                 from postgres_migration_plan_acceptance import STAGE, drift, seed
 
@@ -46,6 +51,7 @@ def run(package, screenshot, comparison=False):
             for file in [
                 "mcp-clients-ui.py",
                 "mcp-comparison-ui.py",
+                "mcp-row-ui.py",
                 "customer-transfer-ui.py",
                 "postgres-snapshot-ui.py",
                 "mongo-profile-ui.py",
@@ -82,7 +88,7 @@ def run(package, screenshot, comparison=False):
                 '
             """.replace(
                         "TEST_UI",
-                        "mcp-comparison-ui.py" if comparison else "mcp-clients-ui.py",
+                        "mcp-row-ui.py" if row_read else "mcp-comparison-ui.py" if comparison else "mcp-clients-ui.py",
                     ),
                 ]
             )
@@ -100,10 +106,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
     parser.add_argument("--screenshot", type=Path)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--row-read", action="store_true", help="Review and consume one PostgreSQL row window")
+    mode.add_argument(
         "--comparison",
         action="store_true",
         help="Exercise two captured databases and the linked migration review",
     )
     args = parser.parse_args()
-    run(args.package.resolve(strict=True), args.screenshot, args.comparison)
+    run(args.package.resolve(strict=True), args.screenshot, args.comparison, args.row_read)
