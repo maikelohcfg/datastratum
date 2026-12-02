@@ -1112,6 +1112,8 @@ dependencies = [
  "datastratum-activity",
  "datastratum-application",
  "datastratum-core",
+ "datastratum-postgres",
+ "datastratum-sql-text",
  "dirs 6.0.0",
  "rusqlite",
  "serde_json",
