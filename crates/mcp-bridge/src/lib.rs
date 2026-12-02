@@ -1,6 +1,7 @@
 //! Account-authenticated, process-scoped IPC between the desktop and its STDIO companion.
 mod client;
 mod crypto;
+mod delivery;
 mod local;
 mod wire;
 
@@ -48,6 +49,41 @@ pub struct Pending {
     pub columns: Vec<Column>,
 }
 
+/// A session can discover its own grants, read one reviewed result, or request a desktop review.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum ComparisonTool {
+    Discover,
+    Compare { grant: String },
+    Propose { grant: String, comparison: String },
+}
+
+impl ComparisonTool {
+    pub fn valid(&self) -> bool {
+        let grant = match self {
+            Self::Discover => return true,
+            Self::Compare { grant } => grant,
+            Self::Propose { grant, comparison } => {
+                if comparison.len() != 64 || !comparison.bytes().all(lower_hex) {
+                    return false;
+                }
+                grant
+            }
+        };
+        grant.len() == 36
+            && grant.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    lower_hex(b)
+                }
+            })
+    }
+}
+fn lower_hex(b: u8) -> bool {
+    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+}
+
 pub struct Denial(&'static str);
 impl Denial {
     pub fn new(code: &'static str) -> Self {
@@ -70,6 +106,15 @@ pub trait Broker: Send + Sync + 'static {
     fn check_session(&self, session: &str) -> Result<(), Denial>;
     fn denied(&self, _session: &str) {}
     async fn describe(&self, session: &str, request: Describe) -> Result<Pending, Denial>;
+    /// Revalidate the grant and publish the exact reviewed JSON while its authority is held.
+    async fn comparison(
+        &self,
+        _session: &str,
+        _request: ComparisonTool,
+        _send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        Err(Denial::new("permission_denied"))
+    }
     /// Commit disclosure while holding the authority which serializes grant invalidation.
     async fn deliver(
         &self,
@@ -149,63 +194,15 @@ async fn handle(
                 result = &mut frame => break result?,
             }
         };
-        let denial = match request {
-            Request::Denied => {
-                broker.denied(&session.1);
-                Denial::new("permission_denied")
-            }
-            Request::Describe(request) if request.valid() => {
-                let publish = async {
-                    let pending = broker.describe(&session.1, request).await?;
-                    socket
-                        .writable()
-                        .await
-                        .map_err(|_| Denial::new("connection_closed"))?;
-                    let mut published = false;
-                    let mut send = |cols: &[Column]| {
-                        if published || cols.len() > 3 {
-                            return false;
-                        }
-                        let Ok(bytes) = encode(&Reply::Columns(cols.to_vec())) else {
-                            return false;
-                        };
-                        if bytes.len() > 4096 {
-                            return false;
-                        }
-                        // A partial frame must retire the stream before any further reply.
-                        match socket.try_write(&bytes) {
-                            Ok(n) if n == bytes.len() => {
-                                published = true;
-                                true
-                            }
-                            Ok(_) => {
-                                published = true;
-                                false
-                            }
-                            Err(_) => false,
-                        }
-                    };
-                    let result = broker.deliver(&session.1, pending, &mut send).await;
-                    Ok::<_, Denial>((published, result))
-                };
-                let result = tokio::select! {
-                    biased;
-                    // This serial connection admits one operation at a time. EOF or concurrent
-                    // input retires its grant and drops any in-progress database future.
-                    _ = next_byte(&socket) => return Ok(()),
-                    result = timeout(Duration::from_secs(15),publish) => result,
-                };
-                match result {
-                    Ok(Ok((true, Ok(())))) => continue,
-                    Ok(Ok((true, Err(_)))) => return Ok(()),
-                    Ok(Err(e)) | Ok(Ok((false, Err(e)))) => e,
-                    Ok(Ok((false, Ok(())))) => Denial::new("delivery_failed"),
-                    Err(_) => Denial::new("request_timeout"),
-                }
-            }
-            Request::Describe(_) => {
-                broker.denied(&session.1);
-                Denial::new("permission_denied")
+        let operation = delivery::publish(&socket, broker, &session.1, request);
+        let denial = tokio::select! {
+            biased;
+            // This serial connection admits one operation at a time. EOF or concurrent
+            // input retires its grant and drops any in-progress database future.
+            _ = next_byte(&socket) => return Ok(()),
+            result = operation => match result? {
+                None => continue,
+                Some(denial) => denial,
             }
         };
         write(&socket, &Reply::Denied(denial.0.into())).await?;

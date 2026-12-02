@@ -16,8 +16,26 @@ use tokio::{
     time::timeout,
 };
 
+const GRANT: &str = "117faab7-76d0-40ad-8db5-92f86887a22b";
+
+fn reviewed_json() -> String {
+    // The complete UTF-8 payload fits the budget even when quoting it again would exceed it.
+    let mut data = r#"{"schema":"é","name":""#.to_owned();
+    let available = 4096 - data.len() - 2;
+    data.push_str(&r#"\""#.repeat(available / 2));
+    if !available.is_multiple_of(2) {
+        data.push('x');
+    }
+    data.push_str(r#""}"#);
+    data
+}
+fn comparison_id() -> String {
+    hex(ring::digest::digest(&ring::digest::SHA256, reviewed_json().as_bytes()).as_ref())
+}
+
 struct Fixture {
     peers: Mutex<Vec<Peer>>,
+    comparison_session: Mutex<Option<String>>,
     close_count: AtomicUsize,
     allow: AtomicBool,
     held: AtomicBool,
@@ -28,6 +46,7 @@ impl Default for Fixture {
     fn default() -> Self {
         Self {
             peers: Mutex::default(),
+            comparison_session: Mutex::default(),
             close_count: AtomicUsize::new(0),
             allow: AtomicBool::new(true),
             held: AtomicBool::new(false),
@@ -67,6 +86,36 @@ impl Broker for Fixture {
                 nullable: false,
             }],
         })
+    }
+    async fn comparison(
+        &self,
+        session: &str,
+        request: ComparisonTool,
+        send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        if self.held.load(Ordering::SeqCst) {
+            self.pending.notify_one();
+            self.release.notified().await;
+        }
+        self.check_session(session)?;
+        let mut observed = self.comparison_session.lock().unwrap();
+        let result = match request {
+            ComparisonTool::Discover => json!({"grants":[{"grant":GRANT,"operations":["compare_schemas","propose_migration"]}]}).to_string(),
+            ComparisonTool::Compare{grant} if grant == GRANT => {
+                if send(&reviewed_json()) {
+                    *observed = Some(session.into());
+                    return Ok(());
+                }
+                return Err(Denial::new("delivery_failed"));
+            }
+            ComparisonTool::Propose{grant, comparison} if grant == GRANT && observed.as_deref() == Some(session) && comparison == comparison_id() => json!({"opened":true}).to_string(),
+            _=>return Err(Denial::new("permission_denied")),
+        };
+        if send(&result) {
+            Ok(())
+        } else {
+            Err(Denial::new("delivery_failed"))
+        }
     }
     async fn deliver(
         &self,
@@ -143,6 +192,11 @@ impl Stdio {
         self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
             .await;
     }
+    async fn tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.rpc("tools/call", json!({"name":name,"arguments":arguments}), 11)
+            .await;
+        self.read().await["result"].clone()
+    }
     async fn close(mut self) {
         drop(self.input.take());
         timeout(Duration::from_secs(5), self.proc.wait())
@@ -181,7 +235,7 @@ async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
     client.rpc("tools/list", json!({}), 2).await;
     let tools = client.read().await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
+    assert_eq!(tools.len(), 4);
     assert_eq!(tools[0]["name"], "describe_object");
     client.describe(3).await;
     let result = client.read().await;
@@ -213,6 +267,81 @@ async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
     assert_ne!(peers[0].bridge_key, peers[1].bridge_key);
     assert_ne!(peers[0].session, peers[1].session);
     assert_eq!(peers[0].label, peers[1].label);
+    server.abort();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scoped_comparison_preserves_reviewed_bytes_and_requires_delivery_before_handoff() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut client = Stdio::open(&path);
+    assert!(client.initialize(json!({})).await["result"].is_object());
+    client.initialized().await;
+    let payload = reviewed_json();
+    assert_eq!(payload.len(), 4096);
+    let args = json!({"grant":GRANT,"comparison":comparison_id()});
+    assert_eq!(
+        client.tool("propose_migration", args.clone()).await["isError"],
+        true
+    );
+    assert_eq!(
+        client
+            .tool("list_comparison_grants", json!({"profile":"other"}))
+            .await["isError"],
+        true
+    );
+    let discovery = client.tool("list_comparison_grants", json!({})).await;
+    let found: Value =
+        serde_json::from_str(discovery["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(found["grants"][0]["grant"], GRANT);
+    for invalid in [
+        json!({"grant":"not-a-grant"}),
+        json!({"grant":GRANT,"reference":"changed"}),
+    ] {
+        assert_eq!(
+            client.tool("compare_schemas", invalid).await["isError"],
+            true
+        );
+    }
+    let compared = client.tool("compare_schemas", json!({"grant":GRANT})).await;
+    assert_eq!(compared["content"][0]["text"], payload);
+    assert_eq!(
+        compared["_meta"]["io.datastratum/comparison"],
+        comparison_id()
+    );
+    assert_eq!(
+        client
+            .tool(
+                "propose_migration",
+                json!({"grant":GRANT,"comparison":"0".repeat(64)})
+            )
+            .await["isError"],
+        true
+    );
+    assert_eq!(
+        client.tool("propose_migration", args).await["content"][0]["text"],
+        r#"{"opened":true}"#
+    );
+    broker.held.store(true, Ordering::SeqCst);
+    client
+        .rpc(
+            "tools/call",
+            json!({"name":"compare_schemas","arguments":{"grant":GRANT}}),
+            12,
+        )
+        .await;
+    timeout(Duration::from_secs(3), broker.pending.notified())
+        .await
+        .unwrap();
+    broker.allow.store(false, Ordering::SeqCst);
+    broker.release.notify_one();
+    assert_eq!(
+        client.read().await["result"]["content"][0]["text"],
+        "permission_denied"
+    );
+    client.close().await;
     server.abort();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

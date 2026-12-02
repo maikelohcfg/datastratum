@@ -1,4 +1,4 @@
-use super::{Column, Describe, Pairing, invalid};
+use super::{Column, ComparisonTool, Describe, Pairing, invalid};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{future::Future, io, time::Duration};
 use tokio::time::timeout;
@@ -57,6 +57,7 @@ pub(crate) struct Proof {
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
     Describe(Describe),
+    Comparison(ComparisonTool),
     Denied,
 }
 #[derive(Serialize, Deserialize)]
@@ -65,6 +66,7 @@ pub(crate) enum Reply {
     Denied(String),
     Retired(String),
     Columns(Vec<Column>),
+    Comparison(Box<serde_json::value::RawValue>),
 }
 
 pub(crate) fn encode(value: &impl Serialize) -> io::Result<Vec<u8>> {

@@ -1,4 +1,7 @@
-use crate::{Column, Describe, Endpoint, Pairing, crypto, invalid, local::ClientSocket, wire::*};
+use crate::{
+    Column, ComparisonTool, Describe, Endpoint, Pairing, crypto, invalid, local::ClientSocket,
+    wire::*,
+};
 use std::{io, time::Duration};
 use tokio::time::timeout;
 
@@ -70,12 +73,38 @@ impl Client {
         &mut self,
         request: Option<Describe>,
     ) -> io::Result<Result<Vec<Column>, String>> {
+        let request = request.map(Request::Describe).unwrap_or(Request::Denied);
+        match self.exchange(request).await? {
+            Ok(Reply::Columns(cols)) if cols.len() <= 3 => Ok(Ok(cols)),
+            Err(code) => Ok(Err(code)),
+            _ => Err(invalid()),
+        }
+    }
+
+    pub async fn comparison(
+        &mut self,
+        request: ComparisonTool,
+    ) -> io::Result<Result<String, String>> {
+        match self.exchange(Request::Comparison(request)).await? {
+            Ok(Reply::Comparison(result)) if result.get().len() <= 4096 => {
+                Ok(Ok(result.get().to_owned()))
+            }
+            Err(code) => Ok(Err(code)),
+            _ => Err(invalid()),
+        }
+    }
+
+    async fn exchange(&mut self, request: Request) -> io::Result<Result<Reply, String>> {
         if let Some(code) = &self.retired {
             return Ok(Err(code.clone()));
         }
-        let request = request.map(Request::Describe).unwrap_or(Request::Denied);
+        let wait = if matches!(&request, Request::Comparison(_)) {
+            65
+        } else {
+            20
+        };
         let reply = match write(&self.socket, &request).await {
-            Ok(()) => timeout(Duration::from_secs(20), recv(&self.socket)).await??,
+            Ok(()) => timeout(Duration::from_secs(wait), recv(&self.socket)).await??,
             Err(write_error) => {
                 // An idle peer may already have sent its terminal reason and closed the
                 // stream. Recover only that terminal frame, never an uncorrelated result.
@@ -86,7 +115,7 @@ impl Client {
             }
         };
         match reply {
-            Reply::Columns(cols) if cols.len() <= 3 => Ok(Ok(cols)),
+            value @ (Reply::Columns(_) | Reply::Comparison(_)) => Ok(Ok(value)),
             Reply::Denied(code) if valid_reason(&code) => Ok(Err(code)),
             Reply::Retired(code) if valid_reason(&code) => {
                 self.retired = Some(code.clone());

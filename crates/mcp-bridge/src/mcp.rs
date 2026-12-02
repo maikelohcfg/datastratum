@@ -1,4 +1,4 @@
-use datastratum_mcp_bridge::{Challenge, Client, Describe, Endpoint, Pairing};
+use datastratum_mcp_bridge::{Challenge, Client, Endpoint, Pairing};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -181,12 +181,7 @@ impl ServerHandler for Bridge {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let schema = json!({"type":"object","additionalProperties":false,"required":["object","columns"],"properties":{"object":{"type":"string","minLength":1,"maxLength":259,"description":"Qualified object name shown in the approved desktop grant"},"columns":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":63}}}});
-        Ok(ListToolsResult::with_all_items(vec![Tool::new(
-            "describe_object",
-            "Return the approved column names, PostgreSQL types and nullability.",
-            schema.as_object().unwrap().clone(),
-        )]))
+        Ok(ListToolsResult::with_all_items(tools::catalog()))
     }
     async fn call_tool(
         &self,
@@ -202,31 +197,20 @@ impl ServerHandler for Bridge {
         let State::Ready(mut client, child) = std::mem::replace(&mut *state, State::Closed) else {
             unreachable!()
         };
-        let request = if request.name == "describe_object" {
-            request
-                .arguments
-                .and_then(|args| serde_json::from_value::<Describe>(Value::Object(args)).ok())
-        } else {
-            None
-        };
         // Cancellation drops the transport and retires the session's grant even if the SDK
         // cancels the entire handler future. An unread response cannot reach a later caller.
-        let reply = tokio::select! {biased; _=ctx.ct.cancelled()=>return Ok(denied("cancelled")),r=client.call(request)=>r};
+        let reply = tokio::select! {biased; _=ctx.ct.cancelled()=>return Ok(denied("cancelled")),r=tools::call(&mut client, request)=>r};
         match reply {
             Ok(result) => {
                 *state = State::Ready(client, child);
-                Ok(match result {
-                    Ok(columns) => CallToolResult::success(vec![ContentBlock::text(
-                        json!({"columns":columns}).to_string(),
-                    )])
-                    .into(),
-                    Err(code) => denied(&code),
-                })
+                Ok(result)
             }
             Err(_) => Ok(denied("application_not_running")),
         }
     }
 }
+mod tools;
+
 pub(crate) async fn run(endpoint: Endpoint) -> i32 {
     let bridge = Bridge {
         endpoint,

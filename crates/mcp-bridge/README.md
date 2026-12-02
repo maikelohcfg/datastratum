@@ -6,6 +6,14 @@ The desktop resolves the installed companion and supplies the absolute state-dir
 
 For quoted identifiers, use the original PostgreSQL component names and double embedded quotation marks. The desktop escapes control characters for display. A client must encode the original characters in its JSON string.
 
+## Reviewed schema comparisons
+
+`list_comparison_grants` accepts an empty argument object and returns the current session’s opaque grant handles and permitted operations. In DataStratum, the user selects two PostgreSQL captures and reviews the exact structural result and duration. Each comparison grant ends on expiry, revocation or the end of its paired session. A client may also hold a separate column metadata grant.
+
+`compare_schemas` accepts `{"grant":"<grant UUID>"}`. A successful response contains the exact JSON reviewed in the desktop as one UTF-8 text content block, bounded to 4 KiB. Its SHA-256 digest is available in `_meta["io.datastratum/comparison"]`. A client that receives only text content can compute the digest directly from those bytes. The result includes the ordered capture identifiers, schema name, observed differences and count of uncertain observations.
+
+When the user has granted proposal permission and this session has received the comparison, `propose_migration` accepts `{"grant":"<grant UUID>","comparison":"<lowercase SHA-256>"}`. The desktop opens or focuses the corresponding migration review and returns `{"opened":true}`. Applying a migration requires a separate decision in the desktop.
+
 ## Optional client-held Ed25519 key
 
 A cooperating client advertises `capabilities.experimental["io.datastratum/pairing"] = {"publicKey":"…"}` during initialization. The value is its raw 32-byte Ed25519 public key in lowercase hex. The response supplies `capabilities.experimental["io.datastratum/pairing"].challenge`. Sign the exact UTF-8 bytes of that string, including embedded line breaks. After `notifications/initialized`, send the JSON-RPC request `io.datastratum/prove` with `{"signature":"…"}` containing the 64-byte signature in lowercase hex. The challenge expires after 90 seconds and binds the session, the separately generated bridge key, the desktop key, a fresh nonce, the public client key and the label digest. Keep the client's private key in its own protected storage. A proof alone conveys no grant.
