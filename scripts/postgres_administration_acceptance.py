@@ -123,7 +123,12 @@ def walk(root, db, command, env, password=None):
             ["contains", version],
             ["contains", "Read only"],
             ["press", "Privileges"],
-            ["select", "Inspect scope", "Table · dispatch.orders"],
+            # AppKit native menus require the workbench to be frontmost.
+            [
+                "select" if password else "receipt",
+                "Inspect scope",
+                "Table · dispatch.orders",
+            ],
             ["contains", "One or more columns have an effective UPDATE privilege."],
             ["press", "Sessions"],
             inspect,
