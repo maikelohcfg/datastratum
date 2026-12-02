@@ -33,7 +33,8 @@ export default function CustomerComparisonWorkspace({target,table,active,availab
   },[active,step]);
   const restart=<button className="snap-button snap-primary" disabled={!active || flow.pending} onClick={flow.restart}>Review new comparison…</button>;
   return <section className="snap-workspace" aria-label="PostgreSQL and MySQL customer comparison"><div className="snap-scroll"><div className="snap-surface customer-compare">
-    <div className="snap-crumb">{display(target.connectionName)}　/　{display(target.database)}　/　{display(table.schema)}.{display(table.name)}</div>
+    <div className="snap-crumb"><bdi>{display(target.connectionName)}</bdi><span>/</span><bdi>{display(target.database)}</bdi><span>/</span>
+      <bdi>{display(table.schema)}.{display(table.name)}</bdi></div>
     <div className="snap-title"><h1 ref={title} tabIndex={-1}>Customer data comparison</h1>
       {s?.phase==="completed" && <button className="snap-button" onClick={flow.restart}>New comparison…</button>}</div>
     <div className="cc-origins" aria-label="Compared tables"><Origin value={s?.source??flow.run?.source??e?.source??copiedSource}/><Origin mysql selectable={step==="setup"} value={s?.target??flow.run?.target??dest}/></div>
