@@ -237,7 +237,7 @@ pub(crate) fn mcp_catalog_revoke(
         {
             return Ok(prior.clone());
         }
-        if !slot.active.as_ref().is_some_and(|g| g.view.id == grant_id) {
+        if slot.active.as_ref().is_none_or(|g| g.view.id != grant_id) {
             return Err(CHANGED.into());
         }
         let view = receipt(slot, "revoked").ok_or(CHANGED)?;
