@@ -4,6 +4,9 @@ use rusqlite::Connection;
 use std::sync::Barrier;
 use tempfile::tempdir;
 
+#[cfg(feature = "fixtures")]
+mod designer_saved_profile;
+
 pub(super) fn target() -> WorkbenchTarget {
     WorkbenchTarget {
         connection_id: Uuid::new_v4().to_string(),
