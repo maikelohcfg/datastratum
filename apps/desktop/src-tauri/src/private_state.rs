@@ -82,11 +82,21 @@ pub(crate) fn check_output_dir(path: &Path) -> StoreResult<()> {
     Ok(())
 }
 
+/// The exclusive lock that makes one desktop process the owner of a private store.
+pub(crate) struct Ownership(File);
+impl Drop for Ownership {
+    fn drop(&mut self) {
+        // Closing the handle is not enough: a child process started at that moment holds a
+        // copy of it until it replaces its image, and would keep the lock for that long.
+        let _ = self.0.unlock();
+    }
+}
+
 /// One desktop process owns the journal and its recovery transitions for its lifetime.
 pub(crate) fn open_authority_store(
     directory: &Path,
     db_name: &str,
-) -> StoreResult<(rusqlite::Connection, File)> {
+) -> StoreResult<(rusqlite::Connection, Ownership)> {
     private_dir(directory).map_err(|_| STORE_UNAVAILABLE)?;
     let directory = directory.canonicalize().map_err(|_| STORE_UNAVAILABLE)?;
     check_output_dir(&directory).map_err(|_| STORE_UNAVAILABLE)?;
@@ -102,6 +112,7 @@ pub(crate) fn open_authority_store(
         .map_err(|_| STORE_UNAVAILABLE)?;
     lock.try_lock()
         .map_err(|_| "Another DataStratum instance owns this private authority store.")?;
+    let lock = Ownership(lock);
     let path = directory.join(db_name);
     private_file(&path).map_err(|_| STORE_UNAVAILABLE)?;
     #[cfg(windows)]

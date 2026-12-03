@@ -11,7 +11,7 @@ pub(super) struct Activation {
 }
 pub(super) struct Ledger {
     db: Connection,
-    _lock: std::fs::File,
+    _lock: crate::private_state::Ownership,
 }
 fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
     r.map_err(|_| PRIVATE.into())

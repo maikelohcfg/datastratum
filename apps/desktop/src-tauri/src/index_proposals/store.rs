@@ -7,7 +7,7 @@ const STORAGE: &str = "The private index proposal journal is unavailable.";
 
 pub(super) struct Store {
     db: Connection,
-    _owner: std::fs::File,
+    _owner: crate::private_state::Ownership,
 }
 pub(super) struct Record {
     pub intent: Intent,

@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) struct Overlay {
     db: Connection,
-    _lock: std::fs::File,
+    _lock: crate::private_state::Ownership,
 }
 const FAILED: &str = "The private workspace trust store is unavailable.";
 impl Overlay {

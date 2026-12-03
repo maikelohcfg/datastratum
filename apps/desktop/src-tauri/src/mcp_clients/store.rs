@@ -46,7 +46,7 @@ pub(super) const PRIVATE: &str = "The private MCP registration store is unavaila
 pub(super) struct Store {
     db: Connection,
     key_directory: std::path::PathBuf,
-    _owner: std::fs::File,
+    _owner: crate::private_state::Ownership,
 }
 impl Store {
     pub fn open(directory: &Path) -> Result<Self> {
