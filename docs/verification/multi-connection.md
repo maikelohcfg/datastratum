@@ -83,6 +83,30 @@ One integration run on the final tree passed:
 
 After the final change to the editor's disconnect message, `cargo test --locked -p datastratum-application` and the workspace Clippy command were run again.
 
+## Third pass
+
+A third review found that Disconnect held the desktop-wide profile lock while it waited, without a bound, for a SQL tab whose statement was in flight on a route that stopped delivering (R9). It added two tests, one of which failed. It also found four minor issues. The fixes were checked on the same machine and fixture as above.
+
+- **R9.** Disconnect releases the profile lock once it has taken the session out of the workspace, before it waits for tabs to end. A SQL tab whose statement has not ended two seconds after its close requested the cancel stops waiting and drops the statement. That retires its connection without an answer, and such a session never reports a confirmed end. `stalled::third::a_disconnect_waiting_on_a_stalled_statement_does_not_hold_the_profile_lock` passes: a file open in another workspace took 3 milliseconds while the Disconnect waited. When the route recovered after 1.1 seconds, the cancel arrived and the Disconnect was confirmed. `stalled::third::a_close_with_a_statement_in_flight_is_never_confirmed_while_the_server_runs_it` still passes.
+- **R10.** With `BEGIN` and `SELECT pg_sleep(60)` in flight on a stalled route, the first `workspace_close` answered "within 2 seconds" after 2.0 seconds. The close then finished, and the second call, at 5.1 seconds, reported it unconfirmed while the server still showed the backend `active`. The workspace had left the registry. In the renderer, a tab asks again only while native answers that the close is still running. The `multi-connection` browser group now also checks a close that finishes between its answer and the registry read: the tab reads the kept outcome once and makes no further call.
+- **R11.** Every PostgreSQL session now makes one round trip before it ends: `ROLLBACK` when a transaction may be open, otherwise a protocol Sync, which runs no SQL. Only that answer confirms the end. A session dropped right after the server answered a cancelled statement counts as confirmed only when no transaction was open, and a session that the server ended itself counts as confirmed.
+- **R12.** A connect, SQLite file open or DuckDB source open that waited while its workspace was closing is refused. If the workspace's final close ran while the request was opening, the request closes what it opened and reports that instead.
+- **R13.**
+  - The failed-reopen message has its full stop.
+  - An outcome kept for a later `workspace_close` expires after ten minutes, and at most 32 are kept.
+  - The renderer reads the real outcome when a close ends between its two calls.
+  - A launcher session that ends without confirmation says so at once. For a saved profile, Disconnect now reports it too.
+  - The gap between the profile lock's state check and the command's own use of the state lock is left open. The code explains why; on a stalled route it lasts at most the 15-second catalog deadline.
+
+One integration run on the final tree passed:
+- Rust formatting, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` and desktop Clippy without features. The first Clippy run found an unused method outside tests and a complex type. Both were fixed and both Clippy commands were run again.
+- `cargo test --locked -p datastratum-postgres -p datastratum-application`: 40 passed.
+- With the development fixture owner, the application crate's fixture tests: 27 passed. The postgres crate's `fixture` test target: 14 passed. On the first run, three SQL-tab tests failed because a session dropped after a confirmed cancel reported an unconfirmed end. That led to the confirmed-cancel rule in R11. The PostgreSQL administration test was not run, because it needs its own TLS server.
+- `cargo test --locked -p datastratum-desktop`: 135 passed, 37 ignored.
+- The same with `--features fixtures`: 135 passed, 97 ignored.
+- The ten stalled tests through `manage.py exec --target development --role reader … --ignored --test-threads=1`: 10 passed.
+- `pnpm desktop:build` and the `multi-connection` and `multi-connection-review` browser groups.
+
 ## Earlier integration run
 
 - After rebasing onto `integration`, one integration run on the final tree passed. It covered Rust formatting, both generated contract checks, the CI Clippy command, and desktop Clippy with and without `--features fixtures --tests`. It ran `cargo test --locked --workspace --exclude datastratum-desktop`, then `cargo test --locked -p datastratum-desktop` (120 passed, 36 opt-in skipped) and the same suite with `--features fixtures` (120 passed, 86 opt-in skipped). It also ran `pnpm desktop:build` and all 59 desktop browser groups on Chromium 149.0.7827.55. In an earlier run before the rebase, two existing timing-sensitive tests failed once under parallel load. They passed in three isolated reruns and in both integration runs.
@@ -110,6 +134,7 @@ python3 scripts/fixtures/manage.py down
 - MySQL and MariaDB editors keep eight sessions per connection outside the shared pool of 20 PostgreSQL editor sessions.
 - Commands that open a session go to the connection on screen. An MCP "open in editor" hand-off is taken by the pane on screen. If it belongs to a connection that is not on screen, that pane refuses the editor and the grant ends as uncertain after 20 seconds. No SQL runs under another connection's identity. This was established by reading, not by a test.
 - An MCP SQL grant checks for an open workspace holding its revision when each call starts. A call already running when that workspace closes finishes on its own restricted connection, within its statement timeout and limits.
-- A stalled MySQL, MariaDB, Redis, Valkey or MongoDB server was not exercised. The 15-second deadline covers only PostgreSQL catalog reads. MySQL and MariaDB status reads rely on their driver's 10-second I/O timeout.
+- A Data tab Apply in flight on a stalled route is still waited for by Disconnect and Close, because abandoning it would lose its receipt. This was established by reading.
+- A stalled MySQL, MariaDB, Redis, Valkey or MongoDB server was not exercised. Their disconnects still hold the profile lock while they end their sessions. The 15-second deadline covers only PostgreSQL catalog reads. MySQL and MariaDB status reads rely on their driver's 10-second I/O timeout.
 - Closing a Data tab whose rollback the server did not confirm still reports the generic "Could not confirm shutdown" message, not the open-transaction wording SQL tabs use.
 - The bounded draft save before a close was checked by reading and type checking, not by a browser test. Disconnecting a saved profile while its workspace waits on the database was checked by reading; the file-open path has a test.
