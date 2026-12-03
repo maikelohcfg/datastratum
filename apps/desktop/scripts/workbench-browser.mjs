@@ -66,6 +66,7 @@ import { verifyHashBrowser } from "../tests/hash-browser.mjs";
 import { verifyProfiles } from "./connection-profile-browser.mjs";
 import { verifySshRoutes } from "../tests/ssh-route-browser.mjs";
 import { verifyMultiConnection } from "../tests/multi-connection-browser.mjs";
+import { verifyMultiConnectionReview } from "../tests/multi-connection-review-browser.mjs";
 
 // Each group opens its own synthetic workbench while sharing one preview server and browser.
 const suites = [
@@ -83,7 +84,7 @@ const suites = [
   verifyAppearance, verifyDeferredEditors, verifySqlserver, verifyWorkbenchShortcuts,
   verifyLargeResult, verifyTableDesigner, verifyTableCreate, verifySchemaComparison, verifyMigrationPlan,
   verifyMigrationApply, verifyExports, verifyQueryBuilder, verifySshRoutes,
-  verifyMultiConnection,
+  verifyMultiConnection, verifyMultiConnectionReview,
 ];
 const byName = new Map(suites.map(suite => [
   suite.name.slice("verify".length).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase(), suite,
