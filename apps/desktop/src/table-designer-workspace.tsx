@@ -130,7 +130,7 @@ function Live({d,source,active,retain,rename,adopt}: {d:DesignerDocument;source:
         <Button primary disabled={!!busy || !sql?.sql.length} run={()=>{if(sql && active)void operate("Reviewing exact SQL",()=>reviewDesigner(source,view.baselineId,draft,sql.sql));}}>Review SQL…</Button></Heading>
         <div className="dsnr-card"><h3>Columns</h3><TableEditor table={draft.create} busy={!!busy} max={view.baseline.maxIdentifierBytes} change={t=>setDraft(createDraft(t))}/>
           <div className="dsnr-error" aria-live="polite">{sql?.error?errorText(sql.error):tableReady(draft.create)?"":"Name every column and enter each default value."}</div></div>
-        <div className="dsnr-card dsnr-below"><Sql statements={sql?.sql??[]} empty="Name every column to preview SQL."/><CreateImpact table={draft.create}/></div>
+        <div className="dsnr-card dsnr-below"><Sql statements={sql?.sql??[]} empty="Name every column to preview SQL."/><CreateImpact table={draft.create} baseline={view.baseline}/></div>
         <footer className="dsnr-foot"><span>Local draft</span><span>0 statements sent</span></footer></> :
       readOnly ? <><Heading title="Table details" description={"Connected as "+safe(view.baseline.role)+"."}/><div className="dsnr-card"><Notice title="Table ownership required">
         {view.error?errorText(view.error):"This connection can inspect the table. The effective role cannot alter its definition."}</Notice><Catalog b={view.baseline} expanded/></div></> :
@@ -150,7 +150,7 @@ function Live({d,source,active,retain,rename,adopt}: {d:DesignerDocument;source:
       reviewing && view.draft ? <><Heading title="Review SQL" description="Review the exact statements and their target before opening the confirmation.">
         <Button disabled={!!busy} run={()=>{setDispatchNote("");setEditing(true);}}>{view.draft.create?"Edit table":"Edit column"}</Button><Button primary disabled={!!busy} run={()=>{if(active)setConfirm(view);}}>Review and apply…</Button></Heading>
         <div className="dsnr-layout"><div className="dsnr-card"><Sql statements={view.sql}/>{!view.draft.create && <Catalog b={view.baseline}/>}</div>
-          {view.draft.create ? <div className="dsnr-card"><h3>Execution impact</h3><CreateImpact table={view.draft.create}/><p>The table is created only if its name is still free when the transaction runs.</p></div> :
+          {view.draft.create ? <div className="dsnr-card"><h3>Execution impact</h3><CreateImpact table={view.draft.create} baseline={view.baseline}/><p>The table is created only if its name is still free when the transaction runs.</p></div> :
           <div className="dsnr-card"><h3>Execution impact</h3><Impact unique={view.draft.uniqueName!==null}/><p>The table lock can block reads and writes.
             {view.draft.uniqueName!==null && " PostgreSQL builds a backing index and may scan the table."}</p></div>}</div>
         <footer className="dsnr-foot"><span>Reviewed target · {safe(d.target.connectionName)} · {safe(view.baseline.role)}</span><span>{view.sql.length} {view.sql.length===1?"statement":"statements"} prepared</span></footer></> :

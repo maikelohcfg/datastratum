@@ -3,6 +3,7 @@ import type { DesignerBaseline, DesignerView, DesignerError } from "../../../pac
 import { Button, Facts, Heading, Notice, safe } from "./table-designer-panels";
 import { createdRows } from "./table-designer-create";
 
+const qualifiedName=(schema:string,table:string)=>safe(schema)+"."+safe(table);
 export function errorText(e:DesignerError) {
   return safe(e.message)+(e.sqlstate ? " · SQLSTATE "+e.sqlstate : "");
 }
@@ -26,21 +27,34 @@ export function Result({v,busy,verify,fresh,created}: {v:DesignerView;busy:boole
     const taken=v.error?.sqlstate==="42P07";
     return <><Heading title="Create stopped" description="The reviewed write is closed. No table was created.">
       <Button run={fresh} disabled={busy}>Return to draft</Button>{taken && <Button run={created!.rename} disabled={busy}>Choose another name</Button>}</Heading>
-      <div className="dsnr-card"><Notice title={taken?"Table name already in use":v.error?.kind==="stale"?"Schema changed before DDL":"DDL was not committed"}>
+      <div className="dsnr-card"><Notice title={taken?"Name already in use":v.error?.kind==="stale"?"Schema changed before DDL":"DDL was not committed"}>
         {v.error?errorText(v.error):"Read the current schema before preparing another table."}</Notice></div></>;
   }
   if(table && ["expected","original","different"].includes(proof)) {
     const expected=proof==="expected", absent=proof==="original";
+    // The created relation is followed by its identity, so a fresh read can find it under another name.
+    const moved=proof==="different" && !!observed && (observed.schema!==v.baseline.schema || observed.table!==v.baseline.table);
+    const other=proof==="different" && !observed;
+    const title=expected?"Reviewed table created":moved?"The created table has another name":other?"Something else has this name":
+      !absent?"A different table has this name":phase==="failed"?"Table was not created":phase==="committed"?"The created table no longer exists":"No table has this name";
+    // A free name proves that nothing was committed only when COMMIT was never sent.
+    const text=expected?"The fresh observation matches every reviewed column, key and comment.":
+      moved?"The table this review created is now "+qualifiedName(observed!.schema,observed!.table)+". Nothing was read under the reviewed name.":
+      other?"A relation or type this review did not create holds the reviewed name. It was not read.":
+      !absent?"Inspect the current catalog before preparing any further change.":
+      phase==="failed"?"The write ended before COMMIT, and no table has this name.":
+      phase==="committed"?"PostgreSQL acknowledged the commit, so the table was created. It has since been dropped, and no table has this name now.":
+      "The table this review would have created does not exist now. Either PostgreSQL did not commit the creation, or the table was dropped afterwards.";
+    const compare=!absent && !moved && !other;
     return <><Heading title="Verification receipt" description="A fresh connection read the target catalog.">
       {expected?<Button primary run={created!.adopt} disabled={busy}>Design this table</Button>:absent?<Button run={fresh} disabled={busy}>Return to draft</Button>:
         <Button run={created!.rename} disabled={busy}>Choose another name</Button>}
-      {observed && !absent && <Button run={()=>{setInspect(true);requestAnimationFrame(()=>box.current?.querySelector("summary")?.focus());}}>Inspect native definitions</Button>}</Heading>
-      <div className="dsnr-card"><Notice good={expected} title={expected?"Reviewed table created":absent?"Table was not created":"A different table has this name"}>
-        {expected?"The fresh observation matches every reviewed column, key and comment.":absent?"The name is still free. Nothing was committed.":"Inspect the current catalog before preparing any further change."}
+      {observed && compare && <Button run={()=>{setInspect(true);requestAnimationFrame(()=>box.current?.querySelector("summary")?.focus());}}>Inspect native definitions</Button>}</Heading>
+      <div className="dsnr-card"><Notice good={expected} title={title}>{text}
         {phase==="unknown" && " The original commit acknowledgement remains unknown."}</Notice>
-        {!absent && <table className="dsnr-table"><thead><tr><th>Reviewed column</th><th>Fresh observation</th></tr></thead><tbody>{createdRows(table,observed).map(([k,val],i)=>
+        {compare && <table className="dsnr-table"><thead><tr><th>Reviewed column</th><th>Fresh observation</th></tr></thead><tbody>{createdRows(table,observed).map(([k,val],i)=>
           <tr key={i}><td>{k}</td><td>{val}</td></tr>)}</tbody></table>}
-        {inspect && observed && !absent && <div ref={box}><Catalog b={observed} expanded/></div>}</div></>;
+        {inspect && observed && compare && <div ref={box}><Catalog b={observed} expanded/></div>}</div></>;
   }
   if(phase==="failed" && proof==="unchecked") {
     const drift=v.error?.kind==="stale", locked=v.error?.sqlstate==="55P03";

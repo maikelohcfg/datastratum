@@ -79,10 +79,14 @@ export function TableEditor({table,change,busy,max}: {table:DesignerTableDraft;c
   </fieldset>;
 }
 
-export function CreateImpact({table}: {table:DesignerTableDraft}) {
+/// `baseline` is the reviewed vacancy: it lists the default privileges PostgreSQL will apply to the new table.
+export function CreateImpact({table,baseline}: {table:DesignerTableDraft;baseline:DesignerBaseline}) {
   const keys=(table.primaryKey?1:0)+table.uniques.length;
+  const granted=baseline.definitions.filter(d=>d.kind==="default privilege");
   return <Facts rows={[["New table",table.columns.length+(table.columns.length===1?" column":" columns")],["Existing tables","Not changed"],
-    ["Key indexes",keys?keys+" built in this transaction":"None requested"],["Transaction","One explicit commit"]]}/>;
+    ["Key indexes",keys?keys+" built in this transaction":"None requested"],
+    ["Privileges",granted.length?<>Default privileges of role <code>{safe(baseline.role)}</code> apply{granted.map(d=><span key={d.name}><br/>{safe(d.name)} · <code>{d.definition}</code></span>)}</>:"Owner only · no default privileges"],
+    ["Transaction","One explicit commit"]]}/>;
 }
 const described=(b:DesignerBaseline,name:string)=>{
   const c=b.columns.find(c=>c.name===name);

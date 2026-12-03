@@ -11,6 +11,9 @@ pub(super) const MAX_COLUMNS: usize = 64;
 const MAX_KEYS: usize = 16;
 const MAX_KEY_COLUMNS: usize = 32;
 const MAX_LITERAL: usize = 4096;
+/// All default literals of one table together, so its definition stays inside the catalog
+/// read limits that verification applies afterwards.
+const MAX_LITERALS: usize = 64 * 1024;
 const MAX_COMMENT: usize = 1024;
 const MAX_CHARACTERS: u32 = 10_485_760;
 pub(super) const SYSTEM_COLUMNS: [&str; 6] = ["tableoid", "xmin", "xmax", "cmin", "cmax", "ctid"];
@@ -113,7 +116,21 @@ fn temporal(value: &str, date: bool, time: bool, zone: bool) -> bool {
             && digits(5, 2)
             && bytes.get(7) == Some(&b'-')
             && digits(8, 2);
-        if !shaped || !(1..=12).contains(&number(5, 2)) || !(1..=31).contains(&number(8, 2)) {
+        if !shaped {
+            return false;
+        }
+        // PostgreSQL has no year zero and refuses a day the month does not have.
+        let (year, month, day) = (number(0, 4), number(5, 2), number(8, 2));
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let days = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if leap => 29,
+            2 => 28,
+            _ => 0,
+        };
+        if year == 0 || !(1..=days).contains(&day) {
             return false;
         }
         at = 10;
@@ -148,20 +165,24 @@ fn temporal(value: &str, date: bool, time: bool, zone: bool) -> bool {
             at += 1 + fraction;
         }
     }
-    if zone && at < bytes.len() {
-        if bytes[at] == b'Z' {
-            at += 1;
-        } else if matches!(bytes[at], b'+' | b'-') {
-            if !digits(at + 1, 2) || number(at + 1, 2) > 15 {
-                return false;
-            }
-            at += 3;
-            if bytes.get(at) == Some(&b':') {
-                if !digits(at + 1, 2) || number(at + 1, 2) > 59 {
+    if zone {
+        // The writer's session runs in UTC. A value without an offset would be stored as
+        // a UTC instant the operator never typed, so the offset is part of the literal.
+        match bytes.get(at) {
+            Some(b'Z') => at += 1,
+            Some(b'+' | b'-') => {
+                if !digits(at + 1, 2) || number(at + 1, 2) > 15 {
                     return false;
                 }
                 at += 3;
+                if bytes.get(at) == Some(&b':') {
+                    if !digits(at + 1, 2) || number(at + 1, 2) > 59 {
+                        return false;
+                    }
+                    at += 3;
+                }
             }
+            _ => return false,
         }
     }
     at == bytes.len()
@@ -230,12 +251,20 @@ fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
             trimmed.to_owned()
         }
         T::Real | T::DoublePrecision => {
-            if !trimmed.parse::<f64>().is_ok_and(f64::is_finite)
+            // PostgreSQL refuses a value that overflows the type or underflows to zero.
+            let stored = if kind == T::Real {
+                trimmed.parse::<f32>().map(f64::from)
+            } else {
+                trimmed.parse::<f64>()
+            };
+            let mantissa = trimmed.split(['e', 'E']).next().unwrap_or_default();
+            let zero = !mantissa.bytes().any(|b| (b'1'..=b'9').contains(&b));
+            if !stored.is_ok_and(|v| v.is_finite() && (v != 0.0 || zero))
                 || !trimmed
                     .bytes()
                     .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
             {
-                return Err(refused("a finite number"));
+                return Err(refused("a finite number this type can store"));
             }
             cast(trimmed)
         }
@@ -253,7 +282,7 @@ fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
         T::Timestamptz if temporal(trimmed, true, true, true) => cast(trimmed),
         T::Timestamptz => {
             return Err(refused(
-                "a timestamp as YYYY-MM-DD HH:MM:SS with an optional Z or ±HH:MM offset",
+                "a timestamp as YYYY-MM-DD HH:MM:SS followed by Z or a ±HH:MM offset",
             ));
         }
         T::Uuid => cast(
@@ -263,8 +292,12 @@ fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
                 .to_string(),
         ),
         T::Json | T::Jsonb => {
-            serde_json::from_str::<serde::de::IgnoredAny>(value)
-                .map_err(|_| refused("valid JSON"))?;
+            let parsed: serde_json::Value =
+                serde_json::from_str(value).map_err(|_| refused("valid JSON"))?;
+            // jsonb stores text as PostgreSQL text, which cannot hold U+0000.
+            if kind == T::Jsonb && holds_nul(&parsed) {
+                return Err(refused("JSON without the \\u0000 character"));
+            }
             cast(value)
         }
         T::Bytea => {
@@ -274,6 +307,16 @@ fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
             format!("decode('{}','hex')", trimmed.to_ascii_lowercase())
         }
     })
+}
+
+fn holds_nul(value: &serde_json::Value) -> bool {
+    use serde_json::Value as J;
+    match value {
+        J::String(text) => text.contains('\0'),
+        J::Array(items) => items.iter().any(holds_nul),
+        J::Object(fields) => fields.iter().any(|(k, v)| k.contains('\0') || holds_nul(v)),
+        _ => false,
+    }
 }
 
 /// The reviewed default expression, or `None` when PostgreSQL stores no default.
@@ -389,8 +432,13 @@ fn key(
         return Err(invalid("A key needs 1–32 columns."));
     }
     for (index, name) in key.columns.iter().enumerate() {
-        if !columns.iter().any(|c| c.name == *name) {
+        let Some(column) = columns.iter().find(|c| c.name == *name) else {
             return Err(invalid("A key names a column this table does not have."));
+        };
+        if column.data_type == DesignerType::Json {
+            return Err(invalid(
+                "A json column cannot be part of a key because json has no equality operator. Use jsonb.",
+            ));
         }
         if key.columns[..index].contains(name) {
             return Err(invalid("A key lists the same column twice."));
@@ -436,7 +484,32 @@ pub(super) fn layout(base: &Baseline, draft: &DesignerTableDraft) -> Result<Layo
     for unique in &draft.uniques {
         constraints.push(key(&base.table, unique, false, &draft.columns, max)?);
     }
+    let literals: usize = draft
+        .columns
+        .iter()
+        .map(|c| match &c.default {
+            Some(DesignerDefault::Literal(value)) => value.len(),
+            _ => 0,
+        })
+        .sum();
+    if literals > MAX_LITERALS {
+        return Err(invalid(
+            "The default values of one table can hold at most 65536 bytes together.",
+        ));
+    }
+    // An identity column owns a sequence PostgreSQL names after the table and column.
+    let sequences: Vec<String> = draft
+        .columns
+        .iter()
+        .filter(|c| c.identity.is_some())
+        .map(|c| format!("{}_{}_seq", base.table, c.name))
+        .collect();
     for (index, constraint) in constraints.iter().enumerate() {
+        if sequences.contains(&constraint.name) {
+            return Err(invalid(
+                "A key has the name PostgreSQL gives an identity column's sequence. Choose another key name.",
+            ));
+        }
         if constraint.name == base.table
             || constraints[..index]
                 .iter()
@@ -690,6 +763,15 @@ mod tests {
                 "6F1B6F2A-0000-4000-8000-000000000001",
                 "'6f1b6f2a-0000-4000-8000-000000000001'::uuid",
             ),
+            (T::Date, "2028-02-29", "'2028-02-29'::date"),
+            (T::Real, "0.0e0", "'0.0e0'::real"),
+            (T::Real, "1e-45", "'1e-45'::real"),
+            (
+                T::Timestamptz,
+                "2026-12-03 09:30Z",
+                "'2026-12-03 09:30Z'::timestamp with time zone",
+            ),
+            (T::Json, "\"\\u0000\"", "E'\"\\\\u0000\"'::json"),
             (T::Jsonb, "{\"a\": [1, 'x']}", ""),
             (T::Jsonb, "{\"a\":\"it's\"}", "'{\"a\":\"it''s\"}'::jsonb"),
             (T::Bytea, "00FFab", "decode('00ffab','hex')"),
@@ -738,6 +820,18 @@ mod tests {
         refuse(T::DoublePrecision, text("infinity"));
         refuse(T::Boolean, text("yes"));
         refuse(T::Date, text("2026-13-01"));
+        // PostgreSQL would refuse each of these only when the statement runs.
+        refuse(T::Date, text("2026-02-30"));
+        refuse(T::Date, text("2027-02-29"));
+        refuse(T::Date, text("0000-01-01"));
+        refuse(T::Real, text("1e39"));
+        refuse(T::DoublePrecision, text("1e-400"));
+        refuse(T::DoublePrecision, text("1e400"));
+        refuse(T::Jsonb, text("\"\\u0000\""));
+        refuse(T::Jsonb, text("{\"k\\u0000\": 1}"));
+        // An offset is part of a timestamp with time zone: the writer's session is in UTC.
+        refuse(T::Timestamptz, text("2026-12-03 09:30"));
+        refuse(T::Timestamptz, text("2026-12-03 09:30:00"));
         refuse(T::Date, text("2026-12-03'::date; --"));
         refuse(T::Time, text("25:00"));
         refuse(T::Timestamp, text("2026-12-03"));
@@ -810,11 +904,48 @@ mod tests {
             columns: vec!["b".into(), "a".into()],
         }];
         refused(same_columns);
+        // A key over json, and a key named like an identity column's sequence, fail only
+        // when PostgreSQL builds the index.
+        let mut json_key = table(vec![col("a", T::Json)]);
+        json_key.uniques = vec![DesignerKey {
+            name: None,
+            columns: vec!["a".into()],
+        }];
+        refused(json_key);
+        let mut id = col("id", T::Bigint);
+        id.nullable = false;
+        id.identity = Some(DesignerIdentity::Always);
+        let mut sequence_name = table(vec![id, col("a", T::Text)]);
+        sequence_name.uniques = vec![DesignerKey {
+            name: Some("Order \"items\"_id_seq".into()),
+            columns: vec!["a".into()],
+        }];
+        refused(sequence_name);
+        // Defaults that fit one by one but not together.
+        let heavy = |count: usize| {
+            table(
+                (0..count)
+                    .map(|i| {
+                        let mut c = col(&format!("c{i}"), T::Text);
+                        c.default = Some(DesignerDefault::Literal("x".repeat(MAX_LITERAL)));
+                        c
+                    })
+                    .collect(),
+            )
+        };
+        assert!(sql(&heavy(16)).is_ok());
+        refused(heavy(17));
         let mut long_comment = table(vec![col("a", T::Text)]);
         long_comment.comment = Some("x".repeat(MAX_COMMENT + 1));
         refused(long_comment);
         let mut existing = vacant();
         existing.table_oid = 7;
+        // The additive review promises NULL in existing rows, so it takes no stored default.
+        let mut defaulted = DesignerDraft::add_column("extra", T::Text, None);
+        defaulted.default = Some(DesignerDefault::Literal("x".into()));
+        assert!(preview(&existing, &defaulted).is_err());
+        defaulted.default = Some(DesignerDefault::Null);
+        assert_eq!(preview(&existing, &defaulted).unwrap().len(), 1);
         assert!(
             preview(
                 &existing,

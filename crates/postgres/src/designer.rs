@@ -133,6 +133,15 @@ fn validate(name: &str, max: u32) -> Result<()> {
 }
 /// The fingerprint of a table that does not exist yet.
 pub const ABSENT: &str = "absent";
+/// What a creation records before COMMIT: the new relation's OID with its fingerprint. A
+/// later rename or drop then cannot be mistaken for a creation that never committed.
+fn created_receipt(oid: u32, fingerprint: &str) -> String {
+    format!("{oid}/{fingerprint}")
+}
+fn read_created(receipt: &str) -> Option<(u32, &str)> {
+    let (oid, fingerprint) = receipt.split_once('/')?;
+    Some((oid.parse().ok().filter(|oid| *oid != 0)?, fingerprint))
+}
 fn occupied_name() -> MigrationError {
     error(
         Failure::Database,
@@ -226,16 +235,21 @@ pub fn preview(base: &Baseline, d: &DesignerDraft) -> Result<Vec<String>> {
     {
         return Err(duplicate());
     }
+    // The additive review describes a new column that is NULL in every existing row. A
+    // stored default would rewrite or backfill the table, which that review does not show.
+    if create::stores_default(d.default.as_ref()) {
+        return Err(error(
+            Failure::Limit,
+            "Adding a column with a default is not available. Existing rows would receive a value this review does not describe.",
+            None,
+        ));
+    }
     let table = qualified(&base.schema, &base.table);
     let col = quote(&d.column);
     let native = added_type(d)?;
-    let mut column = format!("ALTER TABLE ONLY {table}\n  ADD COLUMN {col} {native}");
-    if let Some(default) = &d.default {
-        column.push_str(" DEFAULT ");
-        column.push_str(&create::default_sql(d.data_type, &native, default)?);
-    }
-    column.push(';');
-    let mut sql = vec![column];
+    let mut sql = vec![format!(
+        "ALTER TABLE ONLY {table}\n  ADD COLUMN {col} {native};"
+    )];
     if let Some(key) = &d.unique_name {
         validate(key, max)?;
         if key == &base.table
@@ -393,7 +407,8 @@ pub async fn prepare(s: &mut Session, b: &Baseline, d: &DesignerDraft) -> Result
     if let Some(table) = &d.create {
         return reading(s, async |c| {
             let live = catalog::vacancy(c, &b.schema, &b.table).await?;
-            if !b.same_target(&live) {
+            // The default privileges shown at review are part of what is being approved.
+            if !b.same_target(&live) || b.definitions != live.definitions {
                 return Err(stale());
             }
             catalog::admission_create(c, &live, &create::layout(&live, table)?).await?;
@@ -436,8 +451,9 @@ async fn reviewed_shape(c: &Client, seen: &catalog::Observed, plan: &Plan) -> Re
     catalog::check_additions(c, &seen.base, &plan.draft, &added_type(&plan.draft)?).await
 }
 
-/// Run a reviewed `CREATE TABLE` inside the open transaction and return the fingerprint
-/// of the table PostgreSQL produced, after proving it has exactly the reviewed shape.
+/// Run a reviewed `CREATE TABLE` inside the open transaction and return the receipt for
+/// the table PostgreSQL produced (its OID and fingerprint), after proving it has exactly
+/// the reviewed shape.
 async fn create_reviewed<F, Fut>(
     client: &Client,
     plan: &Plan,
@@ -450,7 +466,11 @@ where
 {
     let b = &plan.baseline;
     let live = catalog::vacancy(client, &b.schema, &b.table).await?;
-    if !b.is_absent() || !b.same_target(&live) || writer(client).await? != plan.writer {
+    if !b.is_absent()
+        || !b.same_target(&live)
+        || b.definitions != live.definitions
+        || writer(client).await? != plan.writer
+    {
         return Err(stale());
     }
     let layout = create::layout(&live, table)?;
@@ -468,7 +488,7 @@ where
     // The creating transaction holds ACCESS EXCLUSIVE on the new relation.
     let after = catalog::inspect(client, &b.schema, &b.table).await?;
     if !b.same_schema_and_role(&after.base)
-        || !catalog::created_shape(client, &after, &layout).await?
+        || !catalog::created_shape(client, &after, &layout, b).await?
     {
         return Err(error(
             Failure::Stale,
@@ -476,7 +496,10 @@ where
             None,
         ));
     }
-    Ok(after.base.fingerprint)
+    Ok(created_receipt(
+        after.base.table_oid,
+        &after.base.fingerprint,
+    ))
 }
 async fn rollback(c: &Client, failure: MigrationError) -> Outcome {
     if matches!(
@@ -612,13 +635,21 @@ where
         )),
     }
 }
-/// Verify a table creation from a fresh session: the name is still free (nothing was
-/// created), the table has the recorded fingerprint and reviewed shape, or it differs.
+/// Verify a table creation from a fresh session. `receipt` is what [`apply`] handed the
+/// host before COMMIT, or `None` when COMMIT was never sent.
+///
+/// The created relation is followed by its OID, so the answer does not depend on the name
+/// alone: `Expected` when it is still here with the recorded fingerprint and reviewed
+/// shape; `Different` when it changed, moved to another name or schema (the returned
+/// baseline carries where it is now), or something else holds the name; `Baseline` when
+/// no table has the name and the created relation does not exist. `Baseline` proves that
+/// nothing committed only when COMMIT was never sent: a table that was created and
+/// dropped afterwards looks the same.
 async fn verify_created(
     s: &mut Session,
     p: &Plan,
     table: &datastratum_core::DesignerTableDraft,
-    after_hash: Option<&str>,
+    receipt: Option<&str>,
 ) -> Result<Proof> {
     let b = &p.baseline;
     let active = reading(s, async |c| {
@@ -644,31 +675,56 @@ async fn verify_created(
             baseline: None,
         });
     }
+    let created = receipt.and_then(read_created);
     reading(s, async |c| {
         let mut live = catalog::schema_authority(c, &b.schema, &b.table).await?;
         if !b.same_verification_target(&live) {
             return Err(stale());
         }
-        if !catalog::occupied(c, live.schema_oid, &b.table).await? {
-            live.fingerprint = ABSENT.into();
+        let holder = catalog::holder(c, live.schema_oid, &b.table).await?;
+        if let Some((oid, fingerprint)) = created
+            && holder == Some(oid)
+        {
+            lock(c, &b.schema, &b.table, false).await?;
+            let seen = catalog::inspect(c, &b.schema, &b.table).await?;
+            let layout = create::layout(b, table)?;
+            let verification = if seen.base.table_oid == oid
+                && seen.base.fingerprint == fingerprint
+                && catalog::created_shape(c, &seen, &layout, b).await?
+            {
+                MigrationVerification::Expected
+            } else {
+                MigrationVerification::Different
+            };
             return Ok(Proof {
-                verification: MigrationVerification::Baseline,
+                verification,
+                baseline: Some(seen.base),
+            });
+        }
+        // Whatever holds the name now is not the relation this review created, so it is
+        // neither locked nor read.
+        let moved = match created {
+            Some((oid, _)) => catalog::location(c, oid).await?,
+            None => None,
+        };
+        if let Some((schema, name)) = moved {
+            live.schema = schema;
+            live.table = name;
+            return Ok(Proof {
+                verification: MigrationVerification::Different,
                 baseline: Some(live),
             });
         }
-        lock(c, &b.schema, &b.table, false).await?;
-        let seen = catalog::inspect(c, &b.schema, &b.table).await?;
-        let layout = create::layout(b, table)?;
-        let verification = if after_hash.is_some_and(|hash| hash == seen.base.fingerprint)
-            && catalog::created_shape(c, &seen, &layout).await?
-        {
-            MigrationVerification::Expected
-        } else {
-            MigrationVerification::Different
-        };
+        if holder.is_some() || catalog::occupied(c, live.schema_oid, &b.table).await? {
+            return Ok(Proof {
+                verification: MigrationVerification::Different,
+                baseline: None,
+            });
+        }
+        live.fingerprint = ABSENT.into();
         Ok(Proof {
-            verification,
-            baseline: Some(seen.base),
+            verification: MigrationVerification::Baseline,
+            baseline: Some(live),
         })
     })
     .await

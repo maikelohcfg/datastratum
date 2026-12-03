@@ -1,6 +1,8 @@
 use super::*;
 use crate::workbench::snapshots::designer::{baseline, designer};
-use datastratum_core::{DesignerDraft, DesignerSource, DesignerType};
+use datastratum_core::{
+    DesignerColumnDraft, DesignerDraft, DesignerSource, DesignerTableDraft, DesignerType,
+};
 
 fn review(oid: u32) -> (Plan, DesignerView) {
     let b = Baseline {
@@ -135,4 +137,90 @@ async fn a_replaced_table_has_its_own_history_and_a_lost_writer_never_reopens_ad
     assert_eq!(original_again.plan.baseline.table_oid, 11);
     assert_eq!(original_again.view.phase, Phase::Unknown);
     assert_eq!(original_again.after_hash.as_deref(), Some("after"));
+}
+
+/// A reviewed creation of `table` in the schema `review` uses.
+fn creation(table: &str) -> (Plan, DesignerView) {
+    let (mut plan, mut view) = review(11);
+    plan.baseline.table = table.into();
+    plan.baseline.table_oid = 0;
+    plan.baseline.fingerprint = designer::ABSENT.into();
+    plan.draft = DesignerDraft {
+        create: Some(DesignerTableDraft {
+            columns: vec![DesignerColumnDraft {
+                name: "id".into(),
+                data_type: DesignerType::Integer,
+                length: None,
+                precision: None,
+                scale: None,
+                nullable: true,
+                default: None,
+                identity: None,
+            }],
+            primary_key: None,
+            uniques: Vec::new(),
+            comment: None,
+        }),
+        ..DesignerDraft::add_column("", DesignerType::Text, None)
+    };
+    plan.sql = designer::preview(&plan.baseline, &plan.draft).unwrap();
+    view.source.table = table.into();
+    view.baseline = baseline(&plan.baseline);
+    view.draft = Some(plan.draft.clone());
+    view.sql = plan.sql.clone();
+    (plan, view)
+}
+
+#[tokio::test]
+async fn an_unsettled_creation_holds_back_only_its_own_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Snapshots::open(dir.path());
+    let owner = "connection/schema";
+    let (parcels, view) = creation("parcels");
+    let first = view.review_id.clone().unwrap();
+    let _writing = lock(&app.designer, Uuid::parse_str(&first).unwrap()).unwrap();
+    claim(&app, owner.into(), None, parcels.clone(), view)
+        .await
+        .unwrap();
+
+    // Another name in the same schema has no receipt and can start its own review.
+    let (routes, view) = creation("routes");
+    assert!(
+        latest(&app, owner.into(), &routes.baseline)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let second = view.review_id.clone().unwrap();
+    let _also_writing = lock(&app.designer, Uuid::parse_str(&second).unwrap()).unwrap();
+    claim(&app, owner.into(), None, routes.clone(), view)
+        .await
+        .unwrap();
+
+    // The same name is still held by its unsettled receipt.
+    let (again, view) = creation("parcels");
+    assert!(
+        claim(&app, owner.into(), None, again, view.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        claim(
+            &app,
+            owner.into(),
+            Some(first.clone()),
+            parcels.clone(),
+            view
+        )
+        .await
+        .is_err()
+    );
+    for (plan, id) in [(&parcels, &first), (&routes, &second)] {
+        let held = latest(&app, owner.into(), &plan.baseline)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.view.review_id.as_ref(), Some(id));
+        assert_eq!(held.view.phase, Phase::Applying);
+    }
 }

@@ -20,7 +20,8 @@ function bridge() {
     const qualified=quote(schema)+"."+quote(table);
     return ["CREATE TABLE "+qualified+" (\n  "+lines.join(",\n  ")+"\n);"].concat(t.comment?["COMMENT ON TABLE "+qualified+" IS '"+t.comment+"';"]:[]);
   }
-  const base=(table,columns=[],definitions=[])=>({schema,table,database:"fixture_db",role:f.denied?"ds_reader":"ds_designer",login:"ds_auth",serverVersion:"16.16 (Debian)",
+  // A vacancy lists the default privileges the new table would start with.
+  const base=(table,columns=[],definitions=columns.length?[]:f.privileges??[])=>({schema,table,database:"fixture_db",role:f.denied?"ds_reader":"ds_designer",login:"ds_auth",serverVersion:"16.16 (Debian)",
     maxIdentifierBytes:63,canAlter:!f.denied,fingerprint:columns.length?"table-fingerprint":"absent",columns,definitions});
   const observed=(table,t)=>base(table,t.columns.map(c=>({name:c.name,nativeType:native(c),nullable:c.nullable && !t.primaryKey?.columns.includes(c.name),
     expression:c.default?.kind==="literal"?"'"+c.default.value+"'":c.default?.kind==="now"?"now()":null})),
@@ -71,9 +72,10 @@ function bridge() {
       save(v);if(phase==="unknown")throw err("unavailable","Lost response");
     }else if(cmd==="pg_designer_verify"){
       if(!["unknown","committed"].includes(v.phase))throw Error("unsettled receipt");
-      const seen=f.verify==="original"?base(table):observed(table,v.draft.create);
+      // "moved": the created relation now has another name. "other": something else holds the name and is not read.
+      const seen=f.verify==="original"?base(table):f.verify==="moved"?base(table+"_archived"):f.verify==="other"?null:observed(table,v.draft.create);
       if(f.verify==="different")seen.columns.push({name:"outside",nativeType:"text",nullable:true,expression:null});
-      v={...v,verification:f.verify,observed:seen};save(v);
+      v={...v,verification:["moved","other"].includes(f.verify)?"different":f.verify,observed:seen};save(v);
     }else if(cmd!=="pg_designer_status")throw Error(cmd);
     return structuredClone(v);
   }};
@@ -132,7 +134,9 @@ export async function verifyTableCreate(browser,origin,watch) {
       await page.setViewportSize({width,height});assert(await fits(),"Draft overflow "+width);
     }
     await page.setViewportSize({width:1440,height:900});
+    await note("Owner only · no default privileges");
     await btn("Review SQL…").click();await note("Review SQL");const exact=await sql();assert.equal(await calls("pg_designer_apply"),0);
+    await note("Owner only · no default privileges");
     assert.deepEqual(await page.evaluate(()=>window.createFixture.calls.filter(c=>c.cmd==="pg_designer_review").at(-1).args.draft),expected);
     await btn("Edit table").click();assert.equal(await field("Name",3).inputValue(),"created");await btn("Review SQL…").click();await note("Review SQL");
     await btn("Review and apply…").click();await dialog.waitFor();assert(await btn("Cancel",dialog).evaluate(el=>el===document.activeElement));
@@ -150,17 +154,39 @@ export async function verifyTableCreate(browser,origin,watch) {
 
     await start("late",{mode:"taken"});await note("Create a table");await btn("Add column").click();await field("Name",2).fill("note");
     await btn("Review SQL…").click();await btn("Review and apply…").click();await btn("Apply reviewed DDL",dialog).click();
-    await note("Table name already in use");assert((await panel.innerText()).includes("42P07"));
+    await note("Name already in use");assert((await panel.innerText()).includes("42P07"));
     await set({mode:""});await btn("Return to draft").click();await note("Create a table");assert.equal(await field("Name",2).inputValue(),"note");
 
     await start("unsure",{mode:"lost-ack",verify:"original"});await note("Create a table");await btn("Review SQL…").click();
     await btn("Review and apply…").click();await btn("Apply reviewed DDL",dialog).click();await note("Commit outcome unknown");
     await page.reload();await btn("New table…",side).click();await name("unsure");await note("Commit outcome unknown");assert.equal(await calls("pg_designer_apply"),0);
-    await set({mode:"lost-ack",verify:"original"});await btn("Verify from fresh session").click();await note("Table was not created");
+    // A free name after an unacknowledged COMMIT is not presented as proof that nothing was committed.
+    await set({mode:"lost-ack",verify:"original"});await btn("Verify from fresh session").click();await note("No table has this name");
+    const unproven=await panel.innerText();
+    assert(unproven.includes("Either PostgreSQL did not commit the creation, or the table was dropped afterwards."));
+    assert(unproven.includes("The original commit acknowledgement remains unknown."));assert(!unproven.includes("Nothing was committed"));
     assert.equal(await btn("Design this table").count(),0);await btn("Return to draft").click();await note("Create a table");
     await set({verify:"different"});await btn("Review SQL…").click();await btn("Review and apply…").click();await btn("Apply reviewed DDL",dialog).click();
     await note("Commit outcome unknown");await btn("Verify from fresh session").click();await note("A different table has this name");
     await btn("Choose another name").click();await note("Name the table");
+
+    // The created table is followed by its identity: a rename is reported with the name it has now.
+    await start("renamed",{mode:"lost-ack",verify:"moved",privileges:[{kind:"default privilege",name:"this schema",definition:"{ds_reader=r/ds_designer}"}]});
+    await note("Create a table");await btn("Review SQL…").click();await note("Review SQL");
+    const granted=await panel.innerText();assert(granted.includes("Default privileges of role ds_designer apply"));assert(granted.includes("this schema · {ds_reader=r/ds_designer}"));
+    await btn("Review and apply…").click();await btn("Apply reviewed DDL",dialog).click();await note("Commit outcome unknown");
+    await btn("Verify from fresh session").click();await note("The created table has another name");
+    assert((await panel.innerText()).includes("The table this review created is now dispatch.renamed_archived."));
+    assert.equal(await btn("Inspect native definitions").count(),0);assert.equal(await btn("Design this table").count(),0);
+    // Something else holding the name is reported without being read.
+    await start("shadowed",{mode:"lost-ack",verify:"other"});await note("Create a table");await btn("Review SQL…").click();
+    await btn("Review and apply…").click();await btn("Apply reviewed DDL",dialog).click();await note("Commit outcome unknown");
+    await btn("Verify from fresh session").click();await note("Something else has this name");
+    await btn("Choose another name").click();await note("Name the table");
+    // An acknowledged creation whose table is gone is reported as dropped, not as never created.
+    await start("dropped",{mode:"",verify:"original"});await note("Create a table");await btn("Review SQL…").click();
+    await btn("Review and apply…").click();await btn("Apply reviewed DDL",dialog).click();await note("Commit acknowledged");
+    await btn("Verify from fresh session").click();await note("The created table no longer exists");
 
     await start("forbidden",{denied:true});await note("CREATE privilege required");assert.equal(await btn("Review SQL…").count(),0);assert.equal(await field("Name",1).count(),0);
     await page.keyboard.press((process.platform==="darwin"?"Meta":"Control")+"+k");

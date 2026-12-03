@@ -433,7 +433,8 @@ async fn verified_table_creation() {
     let seen = verify(&mut observer, &plan, Some(&digest)).await.unwrap();
     assert_eq!(seen.verification, V::Expected);
     let live = seen.baseline.unwrap();
-    assert_eq!(live.fingerprint, digest);
+    // The receipt names the created relation as well as its fingerprint.
+    assert_eq!(digest, format!("{}/{}", live.table_oid, live.fingerprint));
     let shape: Vec<(&str, &str, bool)> = live
         .columns
         .iter()
@@ -614,6 +615,115 @@ async fn verified_table_creation() {
     );
     // Without the recorded fingerprint the same table cannot be claimed as expected.
     assert_eq!(proof(&mut observer, &unknown, None).await, V::Different);
+    // A committed creation whose table is renamed leaves the name free. That is reported
+    // as the created table living elsewhere, never as a creation that did not commit.
+    sql(
+        &mut observer,
+        "ALTER TABLE dispatch.unacknowledged RENAME TO \"moved away\"",
+    )
+    .await;
+    let moved = verify(&mut observer, &unknown, Some(&hash)).await.unwrap();
+    assert_eq!(moved.verification, V::Different);
+    let found = moved.baseline.unwrap();
+    assert_eq!(
+        (found.schema.as_str(), found.table.as_str()),
+        ("dispatch", "moved away")
+    );
+    assert!(
+        vacancy(&mut owner, schema, "unacknowledged")
+            .await
+            .unwrap()
+            .is_absent()
+    );
+    // Something else taking the name is not read or locked, and is not an error.
+    sql(
+        &mut observer,
+        "CREATE VIEW dispatch.unacknowledged AS SELECT 1 AS one",
+    )
+    .await;
+    let still_moved = verify(&mut observer, &unknown, Some(&hash)).await.unwrap();
+    assert_eq!(still_moved.verification, V::Different);
+    assert_eq!(still_moved.baseline.unwrap().table, "moved away");
+    for held in [
+        "CREATE SEQUENCE dispatch.withdrawn",
+        "CREATE TYPE dispatch.cancelled AS ENUM ('a')",
+    ] {
+        sql(&mut observer, held).await;
+    }
+    for settled in [&fail, &cancelled] {
+        let held = verify(&mut observer, settled, None).await.unwrap();
+        assert_eq!(held.verification, V::Different);
+        assert!(held.baseline.is_none());
+    }
+    for restore in [
+        "DROP VIEW dispatch.unacknowledged",
+        "DROP SEQUENCE dispatch.withdrawn",
+        "DROP TYPE dispatch.cancelled",
+        "ALTER TABLE dispatch.\"moved away\" RENAME TO unacknowledged",
+    ] {
+        sql(&mut observer, restore).await;
+    }
+    assert_eq!(
+        proof(&mut observer, &unknown, Some(&hash)).await,
+        V::Expected
+    );
+
+    // Default privileges are part of the review. A change after the review makes it stale,
+    // and a table created with them verifies against the receipt that recorded them.
+    let plain_base = vacancy(&mut owner, schema, "granted").await.unwrap();
+    assert!(plain_base.definitions.is_empty());
+    let mut writer = f.owner().await;
+    let outdated = prepare(&mut writer, &plain_base, &racing).await.unwrap();
+    sql(
+        &mut observer,
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA dispatch GRANT SELECT ON TABLES TO ds_reader",
+    )
+    .await;
+    let refused = apply(&mut writer, &outdated, |_| ready(true)).await;
+    assert!(
+        matches!(&refused, Outcome::RolledBack(e) if e.kind == Failure::Stale),
+        "{refused:?}"
+    );
+    assert_eq!(
+        prepare(&mut owner, &plain_base, &racing)
+            .await
+            .unwrap_err()
+            .kind,
+        Failure::Stale
+    );
+    let granted_base = vacancy(&mut owner, schema, "granted").await.unwrap();
+    assert_eq!(granted_base.definitions.len(), 1);
+    let privilege = &granted_base.definitions[0];
+    assert_eq!(
+        (privilege.kind.as_str(), privilege.name.as_str()),
+        ("default privilege", "this schema")
+    );
+    assert!(
+        privilege.definition.contains("ds_reader=r/ds_designer"),
+        "{}",
+        privilege.definition
+    );
+    let mut writer = f.owner().await;
+    let granted = prepare(&mut writer, &granted_base, &racing).await.unwrap();
+    let mut receipt = None;
+    let created = apply(&mut writer, &granted, |hash| {
+        receipt = receipt.take().or(hash);
+        ready(true)
+    })
+    .await;
+    assert!(matches!(created, Outcome::Committed), "{created:?}");
+    assert_eq!(
+        proof(&mut observer, &granted, receipt.as_deref()).await,
+        V::Expected
+    );
+    sql(&mut reader, "SELECT id FROM dispatch.granted").await;
+    for restore in [
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA dispatch REVOKE SELECT ON TABLES FROM ds_reader",
+        "DROP TABLE dispatch.granted",
+    ] {
+        sql(&mut observer, restore).await;
+    }
+
     // A later outside change is reported as different.
     sql(
         &mut observer,

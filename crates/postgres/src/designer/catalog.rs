@@ -213,12 +213,64 @@ pub(super) async fn occupied(c: &Client, schema_oid: u32, table: &str) -> Result
     Ok(r.try_get(0)?)
 }
 
-/// The reviewed starting point for a new table: its schema and role, with the name free.
+/// The relation that holds this name in the schema now, if one does.
+pub(super) async fn holder(c: &Client, schema_oid: u32, table: &str) -> Result<Option<u32>> {
+    let row = c
+        .query_opt(
+            r#"SELECT oid FROM pg_class WHERE relnamespace=$1 AND relname::text COLLATE "C"=$2"#,
+            &[&schema_oid, &table],
+        )
+        .await?;
+    Ok(match row {
+        Some(row) => Some(row.try_get(0)?),
+        None => None,
+    })
+}
+
+/// The schema and name an ordinary table with this OID has now.
+pub(super) async fn location(c: &Client, oid: u32) -> Result<Option<(String, String)>> {
+    let row = c
+        .query_opt(
+            "SELECT n.nspname::text,c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.oid=$1 AND c.relkind='r'",
+            &[&oid],
+        )
+        .await?;
+    Ok(match row {
+        Some(row) => Some((row.try_get(0)?, row.try_get(1)?)),
+        None => None,
+    })
+}
+
+/// The kind of the definitions that list the privileges a new table would start with.
+pub(super) const DEFAULT_PRIVILEGE: &str = "default privilege";
+
+/// Default privileges PostgreSQL would apply to a table this role creates in this schema.
+async fn default_privileges(c: &Client, b: &Baseline) -> Result<Vec<DesignerDefinition>> {
+    let rows = c
+        .query(
+            "SELECT CASE WHEN defaclnamespace=0 THEN 'every schema' ELSE 'this schema' END,defaclacl::text FROM pg_default_acl WHERE defaclobjtype='r' AND defaclrole=$1 AND defaclnamespace IN (0,$2) ORDER BY defaclnamespace",
+            &[&b.role_oid, &b.schema_oid],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(DesignerDefinition {
+                kind: DEFAULT_PRIVILEGE.into(),
+                name: row.try_get(0)?,
+                definition: row.try_get(1)?,
+            })
+        })
+        .collect()
+}
+
+/// The reviewed starting point for a new table: its schema and role, with the name free,
+/// and the default privileges the table would be created with.
 pub(super) async fn vacancy(c: &Client, schema: &str, table: &str) -> Result<Baseline> {
     let mut base = schema_authority(c, schema, table).await?;
     if occupied(c, base.schema_oid, table).await? {
         return Err(occupied_name());
     }
+    base.definitions = default_privileges(c, &base).await?;
     base.fingerprint = ABSENT.into();
     Ok(base)
 }
@@ -256,15 +308,28 @@ pub(super) async fn admission_create(
     Ok(())
 }
 
-/// Prove the created table is exactly the reviewed one: the same columns in order with
-/// their types, nullability, defaults and identity, exactly the reviewed keys, the
-/// reviewed comment, and nothing else attached.
+/// Prove the created table is the reviewed one: the same columns in order with their
+/// types, nullability and identity, a default exactly where one was reviewed, exactly the
+/// reviewed keys, the reviewed comment, the reviewing role as owner, and no trigger, rule,
+/// policy, extended statistics or security label. Privileges are granted only when the
+/// review listed default privileges. The default expressions and the privileges
+/// themselves are held by the fingerprint, not compared with the review here.
 pub(super) async fn created_shape(
     c: &Client,
     seen: &Observed,
     layout: &create::Layout,
+    reviewed: &Baseline,
 ) -> Result<bool> {
     let oid = seen.base.table_oid;
+    let owned = c
+        .query_one(
+            "SELECT relowner=$2 AND (relacl IS NULL OR $3) FROM pg_class WHERE oid=$1",
+            &[&oid, &reviewed.role_oid, &!reviewed.definitions.is_empty()],
+        )
+        .await?;
+    if !owned.try_get::<_, bool>(0)? {
+        return Ok(false);
+    }
     let columns = c
         .query(
             r#"SELECT a.attname::text,format_type(a.atttypid,a.atttypmod),a.attnotnull,a.atthasdef,

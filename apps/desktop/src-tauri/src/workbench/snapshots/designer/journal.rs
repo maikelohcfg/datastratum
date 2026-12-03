@@ -59,6 +59,8 @@ fn update(db: &Connection, r: &Record) -> Result<()> {
 
 // The same qualified name can later refer to a different physical table. Scope the
 // latest receipt to the native object while keeping every older review addressable by ID.
+// A table that does not exist yet has no object, so its creation is scoped to its name:
+// an unsettled creation holds back only another creation of that same name.
 #[derive(Clone)]
 struct Object {
     database: u32,
@@ -67,6 +69,7 @@ struct Object {
     login: u32,
     role: u32,
     cluster: Option<String>,
+    created: Option<String>,
 }
 impl From<&Baseline> for Object {
     fn from(b: &Baseline) -> Self {
@@ -77,6 +80,7 @@ impl From<&Baseline> for Object {
             login: b.login_oid,
             role: b.role_oid,
             cluster: b.cluster.clone(),
+            created: b.is_absent().then(|| b.table.clone()),
         }
     }
 }
@@ -87,7 +91,8 @@ fn latest_id(db: &Connection, owner: &str, k: &Object) -> Result<Option<String>>
         AND json_extract(plan,'$.baseline.table_oid')=?4 AND json_extract(plan,'$.baseline.login_oid')=?5
         AND json_extract(plan,'$.baseline.role_oid')=?6
         AND (?7 IS NULL OR json_extract(plan,'$.baseline.cluster') IS NULL OR json_extract(plan,'$.baseline.cluster')=?7)
-        ORDER BY seq DESC LIMIT 1",params![owner,k.database,k.schema,k.table,k.login,k.role,k.cluster],|r|r.get(0)).optional().map_err(|_|storage())
+        AND (?8 IS NULL OR json_extract(plan,'$.baseline.table')=?8)
+        ORDER BY seq DESC LIMIT 1",params![owner,k.database,k.schema,k.table,k.login,k.role,k.cluster,k.created],|r|r.get(0)).optional().map_err(|_|storage())
 }
 
 pub(super) async fn read(snaps: &Snapshots, owner: String, id: String) -> Result<Option<Record>> {

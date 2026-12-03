@@ -24,13 +24,15 @@ export function reason(error:unknown): DesignerError {
 }
 function checked(source:DesignerSource,v:DesignerView,baselineId?:string,reviewId?:string) {
   const b=v.baseline;
+  // A created table that was renamed or moved afterwards is observed where it is now.
+  const relocated=!!v.draft?.create && v.verification==="different";
   if (!sameSource(source,v.source) || !v.baselineId || (baselineId && v.baselineId!==baselineId) ||
     (reviewId && v.reviewId!==reviewId) || b.database!==source.database || b.schema!==source.schema || b.table!==source.table ||
     !b.fingerprint || !b.role || !b.login || !Number.isSafeInteger(b.maxIdentifierBytes) || b.maxIdentifierBytes<1 ||
     !["draft","reviewed","applying","committing","committed","unknown","failed"].includes(v.phase) ||
     !["unchecked","expected","original","different","writer_active","unavailable"].includes(v.verification) ||
     (v.phase!=="draft" && (!v.reviewId || !v.draft || v.sql.length!==statements(v.draft))) ||
-    (v.observed && (v.observed.database!==b.database || v.observed.schema!==b.schema || v.observed.table!==b.table ||
+    (v.observed && (v.observed.database!==b.database || (!relocated && (v.observed.schema!==b.schema || v.observed.table!==b.table)) ||
       v.observed.role!==b.role || v.observed.login!==b.login))) throw Error("Designer target mismatch");
   return v;
 }
