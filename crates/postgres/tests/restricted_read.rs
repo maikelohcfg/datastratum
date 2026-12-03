@@ -548,23 +548,27 @@ async fn server_file_and_program_roles_are_ineligible() {
 #[ignore = "requires the development PostgreSQL fixture"]
 async fn session_signals_prepared_transactions_and_dblink_are_refused() {
     let admin = owner().await;
-    // Another session of the same login, as the desktop's own editor would be.
-    let (victim, connection) = tokio_postgres::connect(
-        &format!(
-            "host=127.0.0.1 port={} dbname=datastratum_fixture user=ds_reader password={}",
-            local("port"),
-            local("dev-reader")
-        ),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
-    tokio::spawn(connection);
-    let pid: i32 = victim
-        .query_one("SELECT pg_backend_pid()", &[])
+    // Plain sessions of the same login, as the desktop's own editor would be.
+    let plain = async || {
+        let (client, connection) = tokio_postgres::connect(
+            &format!(
+                "host=127.0.0.1 port={} dbname=datastratum_fixture user=ds_reader password={}",
+                local("port"),
+                local("dev-reader")
+            ),
+            tokio_postgres::NoTls,
+        )
         .await
-        .unwrap()
-        .get(0);
+        .unwrap();
+        tokio::spawn(connection);
+        let pid: i32 = client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        (client, pid)
+    };
+    let (victim, pid) = plain().await;
     let mut s = reader().await;
     let id = restricted_read::inspect(&mut s).await.unwrap();
     assert!(id.signals_sessions, "{id:?}");
@@ -575,12 +579,40 @@ async fn session_signals_prepared_transactions_and_dblink_are_refused() {
         format!("SELECT query_to_xml('SELECT pg_terminate_backend({pid})', true, true, '')"),
         "SELECT pg_reload_conf()".to_owned(),
         "PREPARE TRANSACTION 'ds_rr'".to_owned(),
+        // Spellings that do not contain the name.
+        format!(r#"SELECT U&"pg_terminate_backen\0064"({pid})"#),
+        format!(
+            "SELECT * FROM ts_stat('SELECT to_tsvector(pg_terminate_' || 'backend({pid})::text)')"
+        ),
+        format!(
+            "SELECT ts_rewrite('a'::tsquery, 'SELECT pg_cancel_' || 'backend({pid})::text::tsquery, ''b''::tsquery')"
+        ),
     ] {
         let e = run(reader().await, &sql).await.unwrap_err();
         assert_eq!(e.kind, RestrictedReadErrorKind::Unsupported, "{sql}: {e:?}");
     }
     victim.query_one("SELECT 1", &[]).await.unwrap();
-    println!("signalling functions refused; the other {pid} session survived");
+    println!(
+        "signalling functions and their U& and ts_stat spellings refused; the other {pid} session survived"
+    );
+    // Without the screen, both spellings do end another session of the login
+    // inside a read-only transaction, so the refusals above are what stopped them.
+    for bypass in [
+        r#"SELECT U&"pg_terminate_backen\0064"($1)"#,
+        "SELECT count(*) FROM ts_stat('SELECT to_tsvector(pg_terminate_' || 'backend(' || $1 || ')::text)')",
+    ] {
+        let (target, target_pid) = plain().await;
+        let (attacker, _) = plain().await;
+        let sql = bypass.replace("$1", &target_pid.to_string());
+        attacker
+            .batch_execute(&format!(
+                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; {sql}; ROLLBACK"
+            ))
+            .await
+            .unwrap();
+        assert!(target.query_one("SELECT 1", &[]).await.is_err(), "{sql}");
+    }
+    println!("unscreened, both spellings terminated a session of the same login");
     for sql in ["COMMIT PREPARED 'ds_rr'", "ROLLBACK PREPARED 'ds_rr'"] {
         refused(run(reader().await, sql).await, "25001", sql);
     }
@@ -603,6 +635,7 @@ async fn session_signals_prepared_transactions_and_dblink_are_refused() {
             for sql in [
                 format!("SELECT {schema}.dblink_exec('dbname=datastratum_fixture', 'SELECT 1')"),
                 format!("SELECT * FROM {schema}.DBLINK('dbname=x', 'SELECT 1') AS t(x int)"),
+                format!(r#"SELECT {schema}.U&"dblin\006b_exec"('dbname=x', 'SELECT 1')"#),
             ] {
                 let e = run(reader().await, &sql).await.unwrap_err();
                 assert_eq!(e.kind, RestrictedReadErrorKind::Unsupported, "{sql}: {e:?}");

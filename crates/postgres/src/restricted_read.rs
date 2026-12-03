@@ -224,17 +224,43 @@ async fn guarded<T>(
     }
 }
 
-/// Functions refused by name. PostgreSQL itself allows them in a read-only
-/// transaction.
+/// Names refused as substrings of the lower-cased statement. PostgreSQL itself
+/// allows these calls in a read-only transaction.
 const REFUSED_NAMES: &[&str] = &[
+    // Signal other sessions or the server.
     "pg_terminate_backend",
     "pg_cancel_backend",
     "pg_reload_conf",
     "pg_rotate_logfile",
     "pg_promote",
+    // Run a query passed as text, where any name can be assembled at run time.
+    // `ts_stat`, `ts_rewrite`, `query_to_xml*` and `cursor_to_xml*` are callable
+    // by every login; `xpath_table` comes with the xml2 extension.
+    "ts_stat",
+    "ts_rewrite",
     "query_to_xml",
+    "cursor_to_xml",
+    "xpath_table",
+    // Open another connection that is not read-only.
     "dblink",
 ];
+
+/// Whether the statement contains a Unicode-escape identifier or string
+/// (`U&"…"`, `U&'…'`), which can spell any refused name without containing it.
+/// The PostgreSQL scanner reads `U&` as an escape prefix only when it starts a
+/// token, so an identifier ending in `u` followed by `&'…'` is not one.
+fn unicode_escape(lower: &str) -> bool {
+    let b = lower.as_bytes();
+    b.windows(3).enumerate().any(|(i, w)| {
+        w[0] == b'u'
+            && w[1] == b'&'
+            && matches!(w[2], b'"' | b'\'')
+            && (i == 0
+                || !(b[i - 1].is_ascii_alphanumeric()
+                    || matches!(b[i - 1], b'_' | b'$')
+                    || b[i - 1] >= 0x80))
+    })
+}
 
 /// The first keyword after whitespace, (nested) comments and parentheses.
 fn first_keyword(sql: &str) -> &str {
@@ -273,10 +299,24 @@ fn first_keyword(sql: &str) -> &str {
         .unwrap_or(rest.len())]
 }
 
-/// Defence in depth before the native boundary. A statement that hides a
-/// name through dynamic SQL in an existing function is not caught here.
+/// A safeguard before the native boundary, not a guarantee. It refuses the
+/// listed names, Unicode-escape spellings and the built-in functions that run
+/// query text. A function the login can already call that runs dynamic SQL
+/// (for example a PL/pgSQL `EXECUTE`) can still reach a refused name.
+///
+/// `E'…'` strings are not refused: their `\x`, `\u` and octal escapes only
+/// produce string values, and a string runs as SQL only through a function
+/// that executes query text, which is refused by name. Such a function would
+/// also accept a name assembled by concatenation, so decoding escapes would
+/// add nothing.
 pub fn screen(sql: &str) -> Result<()> {
     let lower = sql.to_lowercase();
+    if unicode_escape(&lower) {
+        return Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Unsupported,
+            "Restricted reads cannot use Unicode-escape identifiers or strings (U&).",
+        ));
+    }
     if let Some(name) = REFUSED_NAMES.iter().find(|n| lower.contains(*n)) {
         return Err(RestrictedReadError::new(
             RestrictedReadErrorKind::Unsupported,
@@ -463,6 +503,22 @@ mod tests {
             "SELECT query_to_xml('select 1', true, true, '')",
             "SELECT dblink_exec('dbname=x', 'DELETE FROM t')",
             "PREPARE TRANSACTION 'x'",
+            // Unicode escapes spell any name without containing it.
+            "SELECT U&\"pg_terminate_backen\\0064\"(pid) FROM pg_stat_activity",
+            "SELECT u&\"dblin\\006b_exec\"('dbname=x', 'DELETE FROM t')",
+            "SELECT U&\"d!0061ta\" UESCAPE '!' FROM t",
+            "SELECT U&'\\0041'",
+            "SELECT 1, U&'x'",
+            "SELECT (U&\"x\")",
+            // Built-ins that run a query passed as text.
+            "SELECT * FROM ts_stat('SELECT to_tsvector(pg_terminate_' || 'backend(pid)::text) FROM t')",
+            "SELECT TS_STAT('SELECT v FROM t', 'ab')",
+            "SELECT ts_rewrite('a'::tsquery, 'SELECT t, s FROM aliases')",
+            "SELECT query_to_xmlschema('SELECT 1', true, true, '')",
+            "SELECT query_to_xml_and_xmlschema('SELECT 1', true, true, '')",
+            "SELECT cursor_to_xml('c', 1, true, true, '')",
+            "SELECT cursor_to_xmlschema('c', true, true, '')",
+            "SELECT * FROM xpath_table('id', 'doc', 't', '/a', 'true') AS x(id int, a text)",
             "/* a /* nested */ note */ prepare transaction 'x'",
             "-- note\nPREPARE s AS SELECT 1",
         ] {
@@ -473,6 +529,13 @@ mod tests {
             "WITH a AS (SELECT 1) SELECT * FROM a",
             "COMMIT PREPARED 'x'",
             "SELECT 'prepared'",
+            // Not Unicode escapes: `&` here is the bitwise operator.
+            "SELECT bitu&'1'::bit(1) FROM t",
+            "SELECT u & 1 FROM t",
+            "SELECT u_&'1' FROM t",
+            // E strings only produce values.
+            "SELECT E'pg_terminate_backen\\x64'",
+            "SELECT E'\\u0041\\101'",
             "(SELECT 1)",
         ] {
             assert!(screen(sql).is_ok(), "{sql}");
