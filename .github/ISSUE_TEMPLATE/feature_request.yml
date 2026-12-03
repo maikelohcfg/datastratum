@@ -1,0 +1,43 @@
+name: Feature request
+description: Suggest a new workflow or an improvement to an existing one.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the suggestion. Describing the problem you are trying to solve is more useful than a specific solution. The foundation document (docs/foundation.md) lists planned features by release, so check it first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How would you like DataStratum to behave? Mention the desktop, CLI or MCP entry point if it matters.
+    validations:
+      required: true
+  - type: input
+    id: engines
+    attributes:
+      label: Database engines affected
+      placeholder: "PostgreSQL, MySQL, all engines, none"
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you use today, or other approaches you thought about.
+  - type: textarea
+    id: safety
+    attributes:
+      label: Data and security considerations
+      description: Optional. Would this change data, handle credentials, disclose data to an AI provider or external client, or need an approval step?
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I would be willing to help implement or test this.

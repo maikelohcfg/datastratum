@@ -1,0 +1,88 @@
+name: Bug report
+description: Report something in DataStratum that does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem. DataStratum is a technical preview, so clear reproduction steps help a lot.
+
+        **Use synthetic data only.** Redact passwords, keys, tokens, connection strings, hostnames and any personal or customer data from everything you paste, including logs and screenshots.
+
+        **Security problems do not belong here.** Report them privately as described in SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: DataStratum version or commit
+      description: The version shown by the app or `datastratum --version`, or the Git commit you built from.
+      placeholder: "0.1.0 built from commit abc1234"
+    validations:
+      required: true
+  - type: dropdown
+    id: entry-point
+    attributes:
+      label: Where did it happen?
+      options:
+        - Desktop workbench
+        - CLI (datastratum)
+        - MCP companion (datastratum-mcp)
+        - Plugin
+        - Building or packaging
+        - Database fixtures or scripts
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Database engine and version
+      description: For example PostgreSQL 16.16, MariaDB 11.4.8, Redis 8.2.11. Say how you connected (direct, TLS, SSH bastion, local file). Write "none" if no database is involved.
+      placeholder: "PostgreSQL 16.16 over TLS through an SSH bastion"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and architecture
+      placeholder: "macOS 27.2 on Apple Silicon / Ubuntu 24.04 x64 / Windows 11 x64"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps from a fresh start. If you used the project fixtures, name the profile and seed size.
+      placeholder: |
+        1. Start the fixtures with `python3 scripts/fixtures/manage.py up --profile core`
+        2. Connect to the development database as the reader role
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed behavior
+      description: What happened instead, including exact error messages and native error codes. Paste text rather than screenshots where you can.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output (redacted)
+      description: Optional. Redact credentials, hostnames and data before pasting.
+      render: text
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before submitting
+      options:
+        - label: I used synthetic data and removed credentials and personal data from this report.
+          required: true
+        - label: This is not a security vulnerability (those go through SECURITY.md).
+          required: true
