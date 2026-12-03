@@ -59,6 +59,54 @@ const WRITE: &[&str] = &[
     "CREATE TABLESPACE",
 ];
 
+/// Global privileges a read-only transaction either refuses natively or that
+/// cannot change anything. Any other global privilege (SUPER, FILE, RELOAD,
+/// SHUTDOWN, CREATE USER, GRANT OPTION, MySQL dynamic privileges such as
+/// SYSTEM_VARIABLES_ADMIN or CONNECTION_ADMIN, MariaDB's split SUPER
+/// privileges) acts outside the transaction (`SET GLOBAL`, `KILL`, `INTO
+/// OUTFILE`, `FLUSH`, `SHUTDOWN`) and makes the account ineligible.
+const TRANSACTIONAL_GLOBAL: &[&str] = &[
+    "USAGE",
+    "SELECT",
+    "SHOW DATABASES",
+    "SHOW VIEW",
+    "SHOW CREATE ROUTINE",
+    "PROCESS",
+    "REPLICATION CLIENT",
+    "REPLICATION SLAVE",
+    "BINLOG MONITOR",
+    "SLAVE MONITOR",
+    "REPLICA MONITOR",
+    "REFERENCES",
+    "EXECUTE",
+    "CREATE TEMPORARY TABLES",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "CREATE",
+    "DROP",
+    "ALTER",
+    "INDEX",
+    "CREATE VIEW",
+    "CREATE ROUTINE",
+    "ALTER ROUTINE",
+    "TRIGGER",
+    "EVENT",
+    "LOCK TABLES",
+    "DELETE HISTORY",
+    "CREATE TABLESPACE",
+];
+
+/// Whether the account can act outside a read-only transaction. Privileges
+/// reached through a granted role are not listed in `USER_PRIVILEGES`, and a
+/// statement may activate any granted role, so any applicable role counts.
+fn administrative(held: &[(String, String)], roles: u64) -> bool {
+    roles > 0
+        || held.iter().any(|(p, scope)| {
+            scope == "all databases" && !TRANSACTIONAL_GLOBAL.contains(&p.as_str())
+        })
+}
+
 fn native(e: mysql_async::Error) -> RestrictedReadError {
     match e {
         mysql_async::Error::Server(s) => {
@@ -110,9 +158,11 @@ async fn identity(conn: &mut Conn, engine: RestrictedEngine) -> Result<Restricte
         )
         .await
         .map_err(native)?;
-    let superuser = held
-        .iter()
-        .any(|(p, scope)| scope == "all databases" && p == "SUPER");
+    let roles: Option<u64> = conn
+        .query_first("SELECT COUNT(*) FROM information_schema.APPLICABLE_ROLES")
+        .await
+        .map_err(native)?;
+    let superuser = administrative(&held, roles.unwrap_or(u64::MAX));
     let mut write_privileges: Vec<String> = held
         .iter()
         .filter(|(p, _)| WRITE.contains(&p.as_str()))
@@ -187,7 +237,7 @@ async fn begin(conn: &mut Conn, engine: RestrictedEngine, caps: RestrictedReadCa
     if id.superuser {
         return Err(RestrictedReadError::new(
             RestrictedReadErrorKind::Ineligible,
-            "An account with SUPER cannot run restricted reads.",
+            "An account with administrative privileges or granted roles cannot run restricted reads.",
         ));
     }
     let (read_only,): (i64,) = conn
@@ -393,4 +443,41 @@ pub async fn explain(
         Ok((plan, false))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::administrative;
+
+    fn held(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(p, s)| ((*p).to_owned(), (*s).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn privileges_acting_outside_the_transaction_are_administrative() {
+        let reader = held(&[("USAGE", "all databases"), ("SELECT", "app")]);
+        assert!(!administrative(&reader, 0));
+        let writer = held(&[("INSERT", "all databases"), ("SELECT", "all databases")]);
+        assert!(!administrative(&writer, 0));
+        for privilege in [
+            "SUPER",
+            "FILE",
+            "RELOAD",
+            "SHUTDOWN",
+            "CREATE USER",
+            "GRANT OPTION",
+            "SYSTEM_VARIABLES_ADMIN",
+            "CONNECTION_ADMIN",
+            "CONNECTION ADMIN",
+            "READ_ONLY ADMIN",
+        ] {
+            let mut account = reader.clone();
+            account.push((privilege.to_owned(), "all databases".to_owned()));
+            assert!(administrative(&account, 0), "{privilege}");
+        }
+        // A role's privileges are not listed for the account itself.
+        assert!(administrative(&reader, 1));
+    }
 }
