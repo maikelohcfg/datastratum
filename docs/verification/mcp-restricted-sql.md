@@ -9,12 +9,12 @@ Decision: [ADR-021](../adr/0021-restricted-read-service.md). User guide: [deskto
 | Host | macOS 27.2.1 (Darwin 27.2.0) arm64, Docker 29.9.2 |
 | Toolchain | Rust 1.96.1, Node 24.21.0, pnpm 9.15.0, Chromium 149.0.7827.55 (Playwright) |
 | PostgreSQL | 16.16 (Debian 16.16-1.pgdg12+1). Engine tests used the pinned `core` development fixture on 127.0.0.1:23001 via `scripts/fixtures/manage.py`. The end-to-end run used a disposable pinned `postgres-dev` image with TLS and SCRAM on 127.0.0.1:23030. |
-| MySQL | 8.4.13, disposable TLS container on 127.0.0.1:23020 |
-| MariaDB | 11.4.8-MariaDB-ubu2404, disposable TLS container on 127.0.0.1:23021 |
+| MySQL | 8.4.13, disposable TLS container on 127.0.0.1:23020 (engine cases) and 127.0.0.1:23031 (end to end) |
+| MariaDB | 11.4.8-MariaDB-ubu2404, disposable TLS container on 127.0.0.1:23021 (engine cases) and 127.0.0.1:23032 (end to end) |
 | SQLite | 3.54.1 bundled by `libsqlite3-sys` 0.39.1 (rusqlite 0.41.1) |
 | Run date | 2026-12-03 |
 
-Every port is inside the workstream's block, 23000–23099. Fixture state, passwords and database outputs stayed under temporary directories and are not committed.
+The MySQL and MariaDB containers are `datastratum-sql-profile-*` instances of the digest-pinned images the project fixtures use, started by `scripts/fixtures/mysql_profile.py` with the project's test CA. The Compose services have no project CA, and the desktop requires verified TLS. Every port is inside the workstream's block, 23000–23099. Fixture state, passwords and database outputs stayed under temporary directories and are not committed.
 
 ## Commands and results
 
@@ -30,6 +30,69 @@ Every port is inside the workstream's block, 23000–23099. Fixture state, passw
 | `cargo clippy --workspace --exclude datastratum-desktop --all-targets --all-features -- -D warnings`, desktop clippy with `fixtures`, both `bindings -- --check`, `cargo test --workspace --exclude datastratum-desktop`, `cargo test -p datastratum-desktop --features fixtures` | Repository checks | Clean. All suites passed. The desktop crate passed 109 tests, with 84 fixture tests ignored. |
 | Second run: `cargo fmt --all --check`, both clippy commands, both `bindings -- --check`, and `cargo test` for `datastratum-core`, `-postgres`, `-mysql`, `-sqlite`, `-application`, `-mcp-bridge` and `-desktop mcp` (with and without `fixtures`) | Repository checks for the review fixes | Clean. All suites passed. The full workspace test run was not repeated. |
 | `pnpm desktop:build`, then `pnpm desktop:test mcp-clients mcp-comparison mcp-rows mcp-query mcp-change mcp-sql mcp-catalog` | Renderer groups. `mcp-sql` now covers held failure codes, suspension and resume | All 7 passed |
+
+### Third run: residual gaps (2026-12-03)
+
+These ran on branch `gaps/mcp-sql`, cut from `main` at `c78164c`, all with `CARGO_PROFILE_DEV_DEBUG=0`.
+
+| Command | What ran | Result |
+|---|---|---|
+| `cargo test -p datastratum-postgres --features fixtures --test restricted_read -- --ignored --nocapture` | PostgreSQL 16.16 engine cases, including one deadline across fetch batches | 3 passed |
+| `python3 crates/mysql/tests/restricted_read_fixture.py` | MySQL 8.4.13 and MariaDB 11.4.8 engine cases, including hints and reports on other sessions, then the independent check | 2 passed on each engine. The fixture was unchanged. |
+| `python3 scripts/mcp_sql_acceptance.py --port 23030` | PostgreSQL end to end | Passed. The checksum was unchanged and no reader session was left. |
+| `python3 scripts/mcp_sql_acceptance_mysql.py` | MySQL and MariaDB end to end (new) | Passed on both engines. The checksum was unchanged and no fixture session was left. |
+| `cargo test -p datastratum-mysql --lib restricted_read`, `cargo test -p datastratum-desktop mcp_clients::sql` | Screen and failure-budget unit tests | Passed. With the previous code, both new tests failed: the keyword-screen test and `infrastructure_failures_are_held_but_do_not_spend_the_budget`. |
+| `cargo fmt --all --check`, both `bindings -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --exclude datastratum-desktop`, `cargo test --locked -p datastratum-desktop` with and without `--features fixtures` | Repository checks | All clean or passed. Clippy first flagged one lint in the new end-to-end test, which was fixed and rerun. The workspace passed 348 tests with 115 ignored. The desktop passed 131 tests, with 37 ignored without `fixtures` and 88 ignored with it. |
+| `pnpm desktop:build`, then `pnpm desktop:test mcp-sql mcp-clients` | Renderer groups. `mcp-sql` now also checks the production note. | Both passed. Chromium 149.0.7827.55. |
+
+**Optimizer hints and executable comments (MySQL/MariaDB).** The engine screen now refuses `/*+ … */`, `/*!…*/` and `/*M!…*/` anywhere in the statement, even inside a string literal. Before, the screen checked only the text in front of the first keyword.
+- **Before:** without the screen, `SELECT /*+ MAX_EXECUTION_TIME(60000) */ SLEEP(6)` with a 2 s cap ran past MySQL's native limit. Only the client deadline stopped it, after 5.05 s.
+- **After:** the screen refuses it, and `SET_VAR(…)`, `/*!80000 …*/` and `/*M!100000 …*/` forms, in under a second on both engines.
+- **Already blocked on the MCP path:** the application's admission step, the MySQL segmenter in `datastratum-sql-text`, refuses these comments outside string literals. MCP clients therefore receive `invalid_request`, and did before this change. The gap was in the engine API, which the application reaches only after admission.
+- **`SET STATEMENT`:** MariaDB's `SET STATEMENT … FOR` parses only at the start of a statement. Neither engine accepted it inside `EXPLAIN` or a subquery. It was already refused by the first-keyword screen and remains `unsupported`. It now has regression cases.
+
+**Reports on another session.** `EXPLAIN [FORMAT=…] FOR CONNECTION n`, the same with `DESCRIBE` or `DESC`, `SHOW EXPLAIN [FORMAT=…] FOR n` and `SHOW ANALYZE [FORMAT=…] FOR n` are refused as `unsupported`. A second session of the same login ran `SELECT SLEEP(4), id FROM rr_probe`.
+- **MariaDB 11.4.8, without the screen:** `SHOW EXPLAIN FOR <id>` returned that session's plan.
+- **MySQL 8.4.13:** `EXPLAIN FOR CONNECTION` already fails at native prepare (1295).
+- **After:** all five forms were refused before reaching the server, and the end-to-end run returns `unsupported` for them on both engines.
+
+**Failure budget.** Only refusals and errors the client's statement causes now count.
+- **Not counted:**
+  - connection could not open, was lost, or the desktop connection is closed (`unavailable`);
+  - operator cancellation;
+  - a login that became ineligible;
+  - PostgreSQL class 08, 53300, 57P01–57P03, 57P05 and 25P03;
+  - MySQL/MariaDB 1040, 1053, 1203, 1927 and 4031.
+- **Counted:** statement timeouts, because an uncounted timeout would be an unbounded pass/fail probe. Lock and serialization failures count too, because the client's own concurrent calls can provoke them.
+- **Unit test:** 16 infrastructure failures left the grant active with zero failures. Eight client-caused failures suspended it.
+- **End to end, MySQL and MariaDB:** with the reader's desktop connection closed, 10 calls were held as `unavailable` and the grant's failure count stayed at 6.
+
+**One PostgreSQL deadline per statement.** `statement_timeout` restarts with every protocol Execute, so the portal's 16-row batches each had the full limit. Before each batch the service now sets `statement_timeout` to what remains of one deadline for the whole statement. This also restores a limit that the statement turned off with `set_config`.
+- **Test:** `SELECT g, pg_sleep(0.05) FROM generate_series(1, 150) g` with a 1 s cap. Each batch takes 0.8 s.
+- **After:** 57014 after 1.04 s.
+- **Before:** the same test failed; only the client deadline stopped it, without a SQLSTATE, after about 4 s.
+- **Existing cases:** `pg_sleep(20)` gives 57014 after 2.03 s, and the `set_config('statement_timeout','0',true)` case gives 57014 after 2.04 s.
+
+**Production enablement is still held in memory.** This is deliberate.
+- **Workspace:** the checkbox now carries the description "Not saved. Lasts until DataStratum restarts or the connection changes." The review's refusal says the setting is not saved and lasts until DataStratum restarts.
+- **Docs:** the desktop guide and ADR-021 say the same.
+
+**MySQL/MariaDB end to end.** The new run, through the real companion and the desktop commands, covered:
+- **Review:** an account with SUPER was not grantable, the writer needed an acknowledgement, and the reader was not write-capable.
+- **Results:** a reviewed result with `uint64` `18446744073709551615` and `decimal` `12345678901234567890.0123456789`, then `delivered`.
+- **Native refusals:**
+  - 1792/25006 for `FOR UPDATE` and a writing stored function under the writer grant;
+  - 1142 for an unprivileged table;
+  - `INTO OUTFILE`: 1227 on MySQL, 1045 on MariaDB;
+  - a time limit: 3024 on MySQL, 1969 on MariaDB.
+- **Screened refusals:** INSERT, UPDATE, DELETE, CREATE, `CALL`, `COMMIT`, `SET STATEMENT` and other-session reports as `unsupported`; hints as `invalid_request`; two statements as `multiple_statements`; `?` as `parameters_unsupported`.
+- **Grant lifecycle:**
+  - suspension and resume after 8 failures;
+  - 200 rows marked `rows` and 7 rows at 8 KiB marked `bytes`;
+  - an estimated JSON plan, and a declined result;
+  - revocation cancelling `SLEEP(2.5)` in under 2 s;
+  - automatic release, a stale grant after a profile rename, and production enablement and disablement;
+  - a journal without SQL text.
 
 The end-to-end path starts with the real `datastratum-mcp` companion over STDIO. The client pairs, and the desktop's Tauri commands carry out inspection, granting, release, decline, revocation and production enablement. The statements run against TLS PostgreSQL 16.16.
 
@@ -176,14 +239,14 @@ Each of these first reached the client as `held_for_review` with null codes. The
 
 - **Codex exchange not run.** The existing Codex scripts read the pairing code through a macOS accessibility helper and use random ports. The end-to-end test reads the code through a test hook (`fixture_pairing_code`, only in test builds with fixtures on macOS) and drives the companion with a scripted MCP client.
 - **No Linux or Windows evidence.** Only macOS arm64 ran. No CI job has run these tests yet.
-- **Gaps in end-to-end coverage:**
-  - Grant expiry is proven in unit tests only.
-  - The end-to-end run did not cover MySQL/MariaDB. Their engine cases ran directly, and the desktop path uses the same service.
+- **Gap in end-to-end coverage:** grant expiry is proven in unit tests only.
 - **Unsupported engines:** SQLite has no MCP SQL grant, because it has no saved profile. SQL Server, MongoDB, Redis and Valkey get no SQL grants.
 - **What remains in place:**
-  - Production enablement is in memory.
+  - Production enablement is in memory and resets when DataStratum restarts, by design. The workspace and the desktop guide say so where it is enabled.
+  - **Documented limitation:** the PostgreSQL function-name screen is a safeguard that a determined client can get around. The review warning and a revoked EXECUTE on `pg_terminate_backend` and `pg_cancel_backend` are the control. See ADR-021.
   - Automatic-release grants send refusal codes without review. Under per-result review the codes are held. Native messages stay local in both cases.
-  - Timing and pass/fail remain observable to the client. See ADR-021.
+  - **Documented limitation:** timing and pass/fail remain observable to the client, through elapsed time and through `held_for_review` versus `pending_review`. The pending limit, the failure budget and the time cap bound the rate; they do not close the channel. See ADR-021.
+  - On MySQL/MariaDB, a login sees its own other sessions' statement text in `SHOW PROCESSLIST` and `information_schema.PROCESSLIST`, and every session's text with PROCESS. These were not changed here.
   - PostgreSQL receives one row whole before checking its size.
   - A result that has been dispatched cannot be recalled.
   - MySQL admission splits text using the default `sql_mode`. Native prepare remains the boundary.
