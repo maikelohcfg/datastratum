@@ -82,9 +82,20 @@ impl Places {
     }
 }
 
+/// A Codex executable that passed the checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Launch {
+    /// The path as found or chosen, which a saved provider names. It stays the same when an
+    /// update moves the release a link points to.
+    pub path: PathBuf,
+    /// The canonical file that was checked, which is what is started. Swapping a symbolic link
+    /// on the way after the check cannot change it.
+    pub start: PathBuf,
+}
+
 /// The detected executable, and why an earlier candidate was refused.
 pub(super) struct Found {
-    pub executable: Option<PathBuf>,
+    pub executable: Option<Launch>,
     pub refusal: Option<String>,
 }
 
@@ -118,11 +129,11 @@ pub(super) fn find(places: &Places) -> Found {
 }
 
 /// The executable to start for a Codex file that detection or the operator named.
-pub(super) fn launchable(path: &Path) -> Result<PathBuf, Problem> {
+pub(super) fn launchable(path: &Path) -> Result<Launch, Problem> {
     launchable_for(path, cfg!(windows))
 }
 
-fn launchable_for(path: &Path, windows: bool) -> Result<PathBuf, Problem> {
+fn launchable_for(path: &Path, windows: bool) -> Result<Launch, Problem> {
     let name = path.file_name().and_then(OsStr::to_str);
     let executable_name = if windows { "codex.exe" } else { "codex" };
     if !path.is_absolute() {
@@ -138,7 +149,11 @@ fn launchable_for(path: &Path, windows: bool) -> Result<PathBuf, Problem> {
     {
         return Err(Problem::Absent);
     }
-    for named in [path, executable.as_path()] {
+    let start = std::fs::canonicalize(&executable).map_err(|_| Problem::Absent)?;
+    if !runnable(&start) {
+        return Err(Problem::Absent);
+    }
+    for named in [path, executable.as_path(), start.as_path()] {
         if let Some(open) = exposed(named) {
             return Err(Problem::Refused(format!(
                 "DataStratum did not use the Codex CLI at {} because another account can change {}. Remove write access for other users and groups, or choose a Codex executable in a protected location.",
@@ -147,7 +162,10 @@ fn launchable_for(path: &Path, windows: bool) -> Result<PathBuf, Problem> {
             )));
         }
     }
-    Ok(executable)
+    Ok(Launch {
+        path: executable,
+        start,
+    })
 }
 
 /// A regular file the user may execute.
@@ -248,8 +266,10 @@ mod platform {
                 return Some(element.to_owned());
             };
             let mode = metadata.mode();
-            let shared =
-                mode & 0o002 != 0 || (mode & 0o020 != 0 && !private_group(metadata.gid(), user));
+            let shared = mode & 0o002 != 0
+                || (mode & 0o020 != 0
+                    && !administrators(metadata.gid())
+                    && !private_group(metadata.gid(), user));
             // Codex itself never lives directly in a shared folder such as /tmp.
             let sticky = depth > 1 && mode & 0o1000 != 0;
             if (metadata.uid() != 0 && metadata.uid() != user) || (shared && !sticky) {
@@ -257,6 +277,13 @@ mod platform {
             }
         }
         None
+    }
+
+    /// Root's group (gid 0, `wheel` or `root`), and on macOS `admin` (gid 80), whose members can
+    /// already replace the root-owned files this check trusts. Homebrew's folders on Apple
+    /// Silicon are group-writable by `admin`.
+    fn administrators(gid: libc::gid_t) -> bool {
+        gid == 0 || (cfg!(target_os = "macos") && gid == 80)
     }
 
     /// A user private group: named after the user and with no other members.
@@ -534,8 +561,8 @@ mod tests {
         );
         assert_eq!(npm_executable(&launcher).unwrap(), nested);
         // Started directly: the resolved executable is what detection reports.
-        assert_eq!(launchable_for(&launcher, true).unwrap(), nested);
-        assert_eq!(launchable_for(&nested, true).unwrap(), nested);
+        assert_eq!(launchable_for(&launcher, true).unwrap().start, nested);
+        assert_eq!(launchable_for(&nested, true).unwrap().start, nested);
         // Off Windows a launcher is not a Codex executable.
         assert_eq!(launchable_for(&launcher, false), Err(Problem::Absent));
     }
@@ -582,7 +609,7 @@ mod tests {
     fn only_codex_named_regular_executables_are_launchable() {
         let scratch = Scratch::new();
         let codex = file(&scratch.path().join(EXECUTABLE), "");
-        assert_eq!(launchable(&codex).unwrap(), codex);
+        assert_eq!(launchable(&codex).unwrap().start, codex);
         let other = file(&scratch.path().join("not-codex"), "");
         assert_eq!(launchable(&other), Err(Problem::Absent));
         assert_eq!(launchable(Path::new(EXECUTABLE)), Err(Problem::Absent));
@@ -608,7 +635,7 @@ mod tests {
         let scratch = Scratch::new();
         let bin = scratch.path().join("bin");
         let codex = file(&bin.join("codex"), "");
-        assert_eq!(launchable(&codex).unwrap(), codex);
+        assert_eq!(launchable(&codex).unwrap().start, codex);
         let refused = |reason: &Path| {
             let Err(Problem::Refused(message)) = launchable(&codex) else {
                 panic!("not refused");
@@ -627,7 +654,7 @@ mod tests {
         refused(&scratch.path());
         // A sticky shared folder above, like /tmp, is accepted: others cannot replace our entry.
         set(&scratch.path(), 0o1777);
-        assert_eq!(launchable(&codex).unwrap(), codex);
+        assert_eq!(launchable(&codex).unwrap().start, codex);
         // A sticky folder holding the executable itself is not.
         set(&scratch.path(), 0o700);
         set(&bin, 0o1777);
@@ -639,7 +666,13 @@ mod tests {
         set(&links, 0o700);
         let link = links.join("codex");
         std::os::unix::fs::symlink(&codex, &link).unwrap();
-        assert_eq!(launchable(&link).unwrap(), link);
+        assert_eq!(
+            launchable(&link).unwrap(),
+            Launch {
+                path: link.clone(),
+                start: codex.clone()
+            }
+        );
         set(&links, 0o777);
         let Err(Problem::Refused(message)) = launchable(&link) else {
             panic!("link folder not checked");
@@ -668,7 +701,7 @@ mod tests {
         };
         // Standard locations come first; use a PATH that only names the scratch folders.
         let found = find(&places(&[&open, &safe]));
-        if found.executable.as_deref() == Some(expected.as_path()) {
+        if found.executable.as_ref().map(|l| l.path.as_path()) == Some(expected.as_path()) {
             assert!(found.refusal.unwrap().contains(&open.display().to_string()));
         } else {
             // A Codex in a standard location on this machine was found first.
@@ -689,5 +722,52 @@ mod tests {
                 .directories()
                 .contains(&PathBuf::from("relative"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_checked_canonical_file_is_started_not_a_link_on_the_way() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let scratch = Scratch::new();
+        let real = file(&scratch.path().join("real").join("codex"), "");
+        let open = scratch.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        // A folder link inside a folder anyone can change: open/sub -> real.
+        symlink(real.parent().unwrap(), open.join("sub")).unwrap();
+        let through = open.join("sub").join("codex");
+        let launch = launchable(&through).unwrap();
+        assert_eq!((launch.path, launch.start), (through, real.clone()));
+        // A chain through such a folder: safe/codex -> open/hop -> real/codex.
+        let safe = scratch.path().join("safe");
+        std::fs::create_dir(&safe).unwrap();
+        symlink(&real, open.join("hop")).unwrap();
+        symlink(open.join("hop"), safe.join("codex")).unwrap();
+        let launch = launchable(&safe.join("codex")).unwrap();
+        assert_eq!(launch.start, real);
+        // What is started has no link left to swap.
+        assert_eq!(std::fs::canonicalize(&launch.start).unwrap(), launch.start);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_writable_by_root_or_administrator_groups_are_accepted() {
+        use std::os::unix::fs::{PermissionsExt, chown};
+        let scratch = Scratch::new();
+        let bin = scratch.path().join("bin");
+        let codex = file(&bin.join("codex"), "");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o775)).unwrap();
+        // Homebrew on Apple Silicon: `drwxrwxr-x <user>:admin`. Elsewhere, root's group.
+        let administrators = if cfg!(target_os = "macos") { 80 } else { 0 };
+        // A group that is neither: `staff` on macOS, `daemon` on Linux.
+        let other = if cfg!(target_os = "macos") { 20 } else { 1 };
+        match chown(&bin, None, Some(other)) {
+            Ok(()) => assert!(matches!(launchable(&codex), Err(Problem::Refused(_)))),
+            Err(e) => eprintln!("skipped the other-group case: {e}"),
+        }
+        match chown(&bin, None, Some(administrators)) {
+            Ok(()) => assert_eq!(launchable(&codex).unwrap().start, codex),
+            Err(e) => eprintln!("skipped the administrator-group case: {e}"),
+        }
     }
 }

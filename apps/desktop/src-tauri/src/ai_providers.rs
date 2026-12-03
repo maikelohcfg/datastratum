@@ -154,6 +154,16 @@ fn valid_label(label: &str) -> bool {
 const LISTING_LOCAL_ONLY: &str = "Local providers only is on. Turn it off to list models from a provider that leaves this device.";
 const CODEX_NOT_DETECTED: &str = "DataStratum starts only the Codex CLI it finds itself, in a standard installation location or on its PATH, or one you choose with Choose Codex executable. Add the provider with that path.";
 
+/// The canonical file to start, when the endpoint names the Codex executable DataStratum will
+/// start.
+fn native_codex<'a>(codex: &'a codex_location::Found, endpoint: &str) -> Option<&'a Path> {
+    codex
+        .executable
+        .as_ref()
+        .filter(|launch| launch.path.as_os_str() == std::ffi::OsStr::new(endpoint))
+        .map(|launch| launch.start.as_path())
+}
+
 impl AiProviders {
     pub(crate) fn new(directory: PathBuf) -> Self {
         Self {
@@ -213,11 +223,24 @@ impl AiProviders {
         codex_location::find(&codex_location::Places::current())
     }
 
-    /// Whether this is the Codex executable DataStratum will start.
-    fn native_codex(&self, file: &File, endpoint: &str) -> bool {
-        self.codex(file)
-            .executable
-            .is_some_and(|path| path.as_os_str() == std::ffi::OsStr::new(endpoint))
+    /// The target a provider is started at. A Codex provider names the executable as found;
+    /// it starts the canonical file that was checked, and only if it names the one DataStratum
+    /// will start.
+    fn target(
+        stored: &Stored,
+        codex: &codex_location::Found,
+    ) -> std::result::Result<Target, &'static str> {
+        if stored.kind != AiProviderKind::Codex {
+            return Target::new(stored.kind, &stored.endpoint, false)
+                .map_err(|_| "The endpoint is invalid.");
+        }
+        let start = native_codex(codex, &stored.endpoint).ok_or(
+            "This is not the Codex CLI DataStratum will start. Edit the provider to use that path.",
+        )?;
+        start
+            .to_str()
+            .and_then(|start| Target::new(stored.kind, start, false).ok())
+            .ok_or("Codex was not found at this path.")
     }
 
     fn path(&self) -> PathBuf {
@@ -311,9 +334,14 @@ impl AiProviders {
     }
 
     /// Build the WebView entry and, when available, the native route.
-    fn entry(&self, file: &File, stored: &Stored) -> (AiProviderEntry, Option<Usable>) {
+    fn entry(
+        &self,
+        file: &File,
+        codex: &codex_location::Found,
+        stored: &Stored,
+    ) -> (AiProviderEntry, Option<Usable>) {
         let local_only = file.local_only;
-        let target = Target::new(stored.kind, &stored.endpoint, false);
+        let target = Self::target(stored, codex);
         let local = target.as_ref().is_ok_and(Target::on_device);
         let key = self.key_status(stored, local);
         let recipient = target
@@ -321,15 +349,8 @@ impl AiProviders {
             .ok()
             .filter(|_| !stored.model.is_empty())
             .and_then(|t| Recipient::with_model(t, &stored.model).ok());
-        let status = if target.is_err() {
-            if stored.kind == AiProviderKind::Codex {
-                "Codex was not found at this path."
-            } else {
-                "The endpoint is invalid."
-            }
-        } else if stored.kind == AiProviderKind::Codex && !self.native_codex(file, &stored.endpoint)
-        {
-            "This is not the Codex CLI DataStratum will start. Edit the provider to use that path."
+        let status = if let Err(problem) = target {
+            problem
         } else if stored.model.is_empty() {
             "Choose a model."
         } else if recipient.is_none() {
@@ -381,9 +402,9 @@ impl AiProviders {
             providers: file
                 .providers
                 .iter()
-                .map(|p| self.entry(file, p).0)
+                .map(|p| self.entry(file, &codex, p).0)
                 .collect(),
-            codex_path: codex.executable.map(|p| p.display().to_string()),
+            codex_path: codex.executable.map(|p| p.path.display().to_string()),
             codex_refusal: codex.refusal,
         }
     }
@@ -394,11 +415,24 @@ impl AiProviders {
             return (true, vec![]);
         };
         let file = file.as_ref().expect("loaded");
+        // Looking for Codex reads file metadata, so it is done once, and only when needed.
+        let codex = if file
+            .providers
+            .iter()
+            .any(|p| p.kind == AiProviderKind::Codex)
+        {
+            self.codex(file)
+        } else {
+            codex_location::Found {
+                executable: None,
+                refusal: None,
+            }
+        };
         (
             file.local_only,
             file.providers
                 .iter()
-                .filter_map(|p| self.entry(file, p).1)
+                .filter_map(|p| self.entry(file, &codex, p).1)
                 .collect(),
         )
     }
@@ -452,7 +486,9 @@ impl AiProviders {
         }
         let mut guard = self.load()?;
         let file = guard.as_mut().expect("loaded");
-        if draft.kind == AiProviderKind::Codex && !self.native_codex(file, &draft.endpoint) {
+        if draft.kind == AiProviderKind::Codex
+            && native_codex(&self.codex(file), &draft.endpoint).is_none()
+        {
             return Err(CODEX_NOT_DETECTED.into());
         }
         let index = match &draft.id {
@@ -560,6 +596,7 @@ impl AiProviders {
     pub(crate) fn choose_codex(&self, chosen: &Path) -> Result<AiProviderSettings> {
         let executable = codex_location::launchable(chosen).map_err(|p| p.message())?;
         let executable = executable
+            .path
             .to_str()
             .filter(|p| p.len() <= 1024 && !p.chars().any(char::is_control))
             .ok_or("Choose a Codex executable whose path is plain text of up to 1,024 characters.")?
@@ -690,11 +727,18 @@ impl AiProviders {
             let guard = self.load()?;
             let file = guard.as_ref().expect("loaded");
             let stored = file.providers.iter().find(|p| p.id == id).ok_or(UNKNOWN)?;
-            let target = Target::new(stored.kind, &stored.endpoint, false)
-                .map_err(|_| "Correct the provider endpoint first.")?;
-            if stored.kind == AiProviderKind::Codex && !self.native_codex(file, &stored.endpoint) {
-                return Err(CODEX_NOT_DETECTED.into());
-            }
+            let codex = if stored.kind == AiProviderKind::Codex {
+                self.codex(file)
+            } else {
+                codex_location::Found {
+                    executable: None,
+                    refusal: None,
+                }
+            };
+            let target = Self::target(stored, &codex).map_err(|_| match stored.kind {
+                AiProviderKind::Codex => CODEX_NOT_DETECTED,
+                _ => "Correct the provider endpoint first.",
+            })?;
             // Listing sends the key (or starts Codex), so it leaves the device like a request.
             if file.local_only && !target.on_device() {
                 return Err(LISTING_LOCAL_ONLY.into());

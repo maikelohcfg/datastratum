@@ -427,10 +427,15 @@ fn an_explicitly_chosen_codex_is_checked_like_a_detected_one() {
         .save_draft(draft(Codex, chosen.to_str().unwrap(), "gpt-fixture"))
         .unwrap();
     assert!(settings.providers[0].available);
-    // The choice is kept natively across restarts.
+    // The choice is kept natively across restarts. What starts is the canonical file checked.
     let r = registry(directory.path());
     assert!(r.list().unwrap().providers[0].available);
-    assert_eq!(r.usable().1.len(), 1);
+    let usable = r.usable().1;
+    assert_eq!(usable.len(), 1);
+    assert_eq!(
+        Path::new(usable[0].recipient.endpoint()),
+        std::fs::canonicalize(&chosen).unwrap()
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
