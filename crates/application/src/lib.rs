@@ -13,6 +13,7 @@ pub mod history;
 pub mod mongo;
 pub mod physical_er;
 pub mod read_activity;
+pub mod restricted_read;
 pub mod table;
 
 use datastratum_activity::{Action, Actor, Journal, SessionLease};

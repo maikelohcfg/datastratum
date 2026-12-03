@@ -21,9 +21,11 @@ datastratum-ssh = { path = "../ssh", optional = true }
 mongodb = { version = "3.10.2", optional = true, features = ["socks5-proxy"] }
 rustls = { version = "0.23", default-features = false, optional = true }
 tempfile = { version = "3", optional = true }
+datastratum-mysql = { path = "../mysql" }
 datastratum-postgres = { path = "../postgres" }
 datastratum-results = { path = "../results" }
 datastratum-sql-text = { path = "../sql-text" }
+datastratum-sqlite = { path = "../sqlite" }
 sha2 = "0.10"
 thiserror.workspace = true
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
@@ -34,4 +36,5 @@ uuid = { version = "1", features = ["v4"] }
 libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
+rusqlite = "=0.41.1"
 tempfile = "3"
