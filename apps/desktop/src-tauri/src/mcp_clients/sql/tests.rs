@@ -693,3 +693,66 @@ fn automatic_release_returns_failure_codes_directly() {
     assert_eq!(v["error"]["sqlstate"], "25006");
     assert_eq!(f.r.sql.grants[&grant].view.failures, 0);
 }
+
+#[test]
+fn infrastructure_failures_are_held_but_do_not_spend_the_budget() {
+    use datastratum_core::RestrictedReadErrorKind as Kind;
+    let mut f = Fixture::new();
+    let (client, session) = f.client(13);
+    let review = f.review(
+        &client,
+        &session,
+        Uuid::new_v4(),
+        ProfileEnvironment::Staging,
+        reader(),
+    );
+    let grant = f.grant(&client, &review, false).unwrap();
+    let infrastructure = [
+        RestrictedReadError::new(Kind::Unavailable, "The read connection closed."),
+        RestrictedReadError::new(Kind::Cancelled, "The restricted read was cancelled."),
+        RestrictedReadError::new(Kind::Ineligible, "The login can now assume a superuser."),
+        RestrictedReadError::native(Some("53300".into()), None, "too many connections"),
+        RestrictedReadError::native(Some("57P01".into()), None, "terminating connection"),
+        RestrictedReadError::native(Some("08006".into()), None, "connection failure"),
+        RestrictedReadError::native(Some("08004".into()), Some(1040), "Too many connections"),
+        RestrictedReadError::native(Some("42000".into()), Some(1203), "max_user_connections"),
+    ];
+    for (n, error) in infrastructure
+        .into_iter()
+        .cycle()
+        .take(2 * FAILURE_BUDGET as usize)
+        .enumerate()
+    {
+        let a = f.admit(&session, &grant).unwrap();
+        let held =
+            f.r.finish_sql(&session, &a, Err(error), &f.clock, f.now)
+                .unwrap();
+        // Held like any failure, so its codes still wait for the operator.
+        assert!(held.contains("held_for_review"), "{n}: {held}");
+        f.r.decline_sql(&a.result).unwrap();
+    }
+    assert_eq!(f.r.sql.grants[&grant].view.status, "active");
+    assert_eq!(f.r.sql.grants[&grant].view.failures, 0);
+
+    // Refusals and errors the statement causes, including its own timeout, count.
+    for error in [
+        refused(),
+        RestrictedReadError::native(Some("57014".into()), None, "statement timeout"),
+        RestrictedReadError::new(
+            Kind::Timeout,
+            "The restricted read exceeded its time limit.",
+        ),
+        RestrictedReadError::native(Some("55P03".into()), None, "lock timeout"),
+        RestrictedReadError::new(Kind::Unsupported, "screened"),
+        RestrictedReadError::new(Kind::MultipleStatements, "two statements"),
+        RestrictedReadError::new(Kind::SessionChanged, "COMMIT"),
+        RestrictedReadError::native(Some("HY000".into()), Some(1205), "lock wait timeout"),
+    ] {
+        let a = f.admit(&session, &grant).unwrap();
+        f.r.finish_sql(&session, &a, Err(error), &f.clock, f.now)
+            .unwrap();
+        f.r.decline_sql(&a.result).unwrap();
+    }
+    assert_eq!(f.r.sql.grants[&grant].view.failures, FAILURE_BUDGET);
+    assert_eq!(f.r.sql.grants[&grant].view.status, "suspended");
+}

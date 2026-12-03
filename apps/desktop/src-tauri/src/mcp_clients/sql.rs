@@ -40,6 +40,7 @@ const MAX_GRANTS: usize = 8;
 const MAX_PENDING: usize = 4;
 /// Failed statements a review-mode grant may accumulate before it suspends.
 /// Error codes are data; this bounds how much a client can probe through them.
+/// Only failures the client's statement can cause count; see [`client_caused`].
 pub(super) const FAILURE_BUDGET: u32 = 8;
 /// A failed statement under per-result review returns only this code until the
 /// operator releases the native codes.
@@ -210,6 +211,37 @@ fn coded_payload(id: &str, digest: &str, code: &str, e: &RestrictedReadError) ->
         "error": {"code": code, "sqlstate": e.sqlstate, "nativeCode": e.native_code},
     })
     .to_string()
+}
+
+/// Whether a failure spends the client's budget: a refusal, or an error its
+/// statement or request caused. Infrastructure failures do not: a connection
+/// that could not open or was lost, a closed desktop connection, connection
+/// limits, a server shutting down or ending idle sessions, cancellation by the
+/// operator, and a login that became ineligible. A statement timeout counts,
+/// because the client's SQL decides how long it runs and an uncounted timeout
+/// would be an unbounded pass/fail probe. Lock and serialization failures
+/// count too, since the client's own concurrent calls can provoke them.
+pub(super) fn client_caused(e: &RestrictedReadError) -> bool {
+    use datastratum_core::RestrictedReadErrorKind as Kind;
+    match e.kind {
+        Kind::Unavailable | Kind::Cancelled | Kind::Ineligible => false,
+        Kind::Refused => !infrastructure(e.sqlstate.as_deref(), e.native_code),
+        _ => true,
+    }
+}
+
+/// Native codes of failures the submitted statement cannot cause.
+fn infrastructure(sqlstate: Option<&str>, native_code: Option<i32>) -> bool {
+    // PostgreSQL: connection exceptions (class 08), too_many_connections,
+    // admin_shutdown, crash_shutdown, cannot_connect_now, idle_session_timeout
+    // and idle_in_transaction_session_timeout. MySQL/MariaDB report connection
+    // failures in class 08 as well (1040 too many connections, 1053 shutdown).
+    sqlstate.is_some_and(|s| {
+        s.starts_with("08") || matches!(s, "53300" | "57P01" | "57P02" | "57P03" | "57P05" | "25P03")
+    })
+    // MySQL/MariaDB: max_user_connections (1203), connection killed (1927),
+    // MariaDB's client interaction timeout (4031).
+    || matches!(native_code, Some(1040 | 1053 | 1203 | 1927 | 4031))
 }
 
 /// The result was produced within the caps but exceeds what one delivery frame carries.
@@ -413,6 +445,7 @@ impl Registry {
         let (out, payload) = match failure {
             Ok(done) => done,
             Err((error, payload)) => {
+                let counts = client_caused(&error);
                 // The payload is kept so a repeated fetch returns the same frame.
                 entry.view.error = Some(error);
                 entry.view.payload_json = payload.clone();
@@ -427,7 +460,9 @@ impl Registry {
                 entry.view.status = "pendingReview".into();
                 self.store
                     .scoped(&audit, "SQL failure held for operator review", 0)?;
-                self.count_failure(&a.grant.id)?;
+                if counts {
+                    self.count_failure(&a.grant.id)?;
+                }
                 return Ok(held_payload(&a.result, &a.digest));
             }
         };
