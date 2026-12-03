@@ -120,3 +120,17 @@ pub(crate) fn open_authority_store(
     let db = rusqlite::Connection::open(path).map_err(|_| STORE_UNAVAILABLE)?;
     Ok((db, lock))
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn ownership_is_released_while_a_duplicate_description_is_still_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    let (db, owner) = open_authority_store(&store, "probe.sqlite").unwrap();
+    let inherited = owner.0.try_clone().unwrap();
+    assert!(open_authority_store(&store, "probe.sqlite").is_err());
+    drop(db);
+    drop(owner);
+    assert!(open_authority_store(&store, "probe.sqlite").is_ok());
+    drop(inherited);
+}
