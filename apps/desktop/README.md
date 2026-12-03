@@ -391,6 +391,8 @@ GRANT ds_ai_meta TO workbench_login WITH INHERIT FALSE, SET TRUE;
 
 DataStratum checks the effective PostgreSQL permissions for each turn. The metadata role needs zero row-reading and write privileges on the chosen table. Changes to its selected scope invalidate pending consent. After an interrupted send, read the turn status. A new send requires a fresh review. [Verification](../../docs/verification/postgres-ai-context.md)
 
+While a reviewed request is in flight, **Reply so far** shows the reply text as it arrives. That text is incomplete and unchecked: the desktop validates the complete reply before the turn continues, and the settled turn replaces it. **Stop waiting** discards it and, after dispatch, still ends the turn as delivery unconfirmed. Under the panel, the provider report shows what the provider stated about this turn: input and output tokens, remaining requests and tokens with their reset time where the provider reports rate limits, and after a failed request its HTTP status, the wait it asked for and a fixed error code. Provider error text is never shown. Ollama requests now ask for a streamed reply, which you can read in the reviewed body as `"stream":true`. [Verification](../../docs/verification/ai-reply-stream.md)
+
 ### Review a proposed PostgreSQL index
 
 Select a base table in a saved PostgreSQL connection and open **Configure one turn**. Set **Assistant task** to **Investigate a query for an index**. Choose three distinct columns for the returned value, bigint equality filter and descending order. Enter the filter value. The query asks PostgreSQL to estimate the first five matching rows. The first request review includes the identifiers and the filter value. **Allow one estimated plan** reads the selected definitions and runs `EXPLAIN` in a separate read-only session. **Send plan once** releases the reviewed estimate to the selected model.
@@ -408,6 +410,24 @@ Select a base table in a saved PostgreSQL connection and open **Configure one tu
 If the reply is exactly one `SELECT` statement, the assistant shows it under **Drafted query**. **Open in SQL editor** places that text in a new SQL editor tab on the same connection, unsaved and unsent. The assistant never runs it. Read it, supply any `$1` parameters under **Parameters**, and use the editor's ordinary **Estimate** or **Run statement** actions if you want to.
 
 DataStratum checks the reply's form, not its meaning. It offers the editor only for a single statement of at most 4 KiB that parses as a `SELECT` and contains none of the words `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `INTO` or `SHARE`, so `SELECT … INTO`, row-locking clauses and data-changing `WITH` clauses stay text. Invisible and bidirectional control characters are refused. Any other reply is shown as plain text with no editor action. The statement has not been run or checked against the database: it can name a column that does not exist, and a `SELECT` can still call a function that changes data. This turn uses the `ds_ai_meta` privileges described above and reads no rows. [Verification](../../docs/verification/ai-draft-query.md)
+
+### Explore related tables with the assistant
+
+Select a base table in a saved PostgreSQL connection and open **Configure one turn**. Set **Assistant task** to **Explore related tables**. Choose up to eight tables of the same schema that the assistant may describe; the opened table is selected to begin with. The list holds the tables that both your login and `ds_ai_meta` can see. **Review first request** shows the exact body: your question, the schema name, the approved table names and three tools.
+
+The provider can then ask for one read per reply, and nothing is read until you choose **Allow one metadata read**:
+
+- `list_tables` lists the tables of that schema that `ds_ai_meta` can describe.
+- `describe_table` returns the columns of one approved table that `ds_ai_meta` holds `REFERENCES` on, with their types and nullability.
+- `list_foreign_keys` returns the validated foreign keys between one approved table and the other approved tables. Keys to tables you did not approve are counted, not named.
+
+After each read, **Review metadata disclosure** shows the tool result and the exact next request, which carries the whole turn so far. **Send metadata once** sends it; **Keep result local** ends the turn with that result unsent. A request for any other tool, schema or table ends the turn as **Tool request denied**. The desktop reads the reviewed result again immediately before sending it and withholds it if it changed.
+
+A turn is limited to six requests and four reads, 4 KiB per tool result and 12,288 bytes of tool results in all. Longer results are cut to fit and say how many entries are not shown. **Turn budget** shows what has been used. Once the read or request limit is reached, the next request offers no tool and the provider can only answer. A turn stays open for 15 minutes.
+
+When the provider answers, you can ask one follow-up question. **Review follow-up request** shows the exact body, which includes the first answer, and the same limits and approved tables apply to it. **Close turn** ends the turn with the answer kept. Replies are shown as text only.
+
+This task uses the `ds_ai_meta` privileges described above, on every table it should describe. It reads catalog entries only: no rows, no statistics, no comments. It is not offered with the Codex provider, where it has not been exercised. [Verification](../../docs/verification/ai-multi-step-turn.md)
 
 ### Configure AI providers
 

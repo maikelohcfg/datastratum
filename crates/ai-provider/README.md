@@ -4,7 +4,7 @@ A provider-neutral layer for reviewed AI requests. `ProviderDescriptor` and `Cap
 
 | Kind | Wire format | Key | Notes |
 | --- | --- | --- | --- |
-| Ollama | `/api/chat`, unstreamed | Optional bearer over HTTPS | The original adapter, unchanged on the wire |
+| Ollama | `/api/chat`, one JSON object per line (`"stream":true`) | Optional bearer over HTTPS | Token counts from the final line; no rate limits |
 | OpenAI-compatible | `{base}/chat/completions`, SSE with `stream_options.include_usage` | Bearer | OpenAI, OpenRouter, LM Studio, Ollama `/v1`; `x-ratelimit-*` headers |
 | Anthropic | `/v1/messages`, SSE, `anthropic-version: 2023-06-01` | `x-api-key` | `anthropic-ratelimit-*` headers; `overloaded_error` |
 | Codex (experimental) | `codex app-server` JSON-RPC over stdio | None (the user's own Codex login) | Tested with CLI 0.159.2 |
@@ -24,6 +24,10 @@ For Codex the reviewed body is the content-bearing `thread/start` and `turn/star
 The first request contains the prompt, selected PostgreSQL identifiers and the schema of the single `describe_object` tool. The follow-up contains that history, the validated assistant tool call, and a role-bound tool result. A provider call ID, when present, is preserved in both messages. The byte count shown for review covers the full UTF-8 request body, including JSON escaping. Authentication is a native bearer header over HTTPS. [Ollama chat API](https://docs.ollama.com/api/chat) · [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling)
 
 A draft turn (`Envelope::draft`) uses the same tool, scope, limits and messages. Only its system text differs: it asks for one PostgreSQL `SELECT` in a fenced block after the metadata result. Its final request offers no tool, so a statement can arrive only as text, and a tool call there is refused as `tool_denied`.
+
+A multi-step turn (`explore::Exchange`) offers three fixed tools, `list_tables`, `describe_table` and `list_foreign_keys`, whose arguments are enumerated from the schema and tables the operator approved. A reply may hold one call. Its arguments are rewritten from the grant before they become history, and any other tool, schema, table or extra argument is refused as `tool_denied`. `observe` renders the next request from a typed result and cuts it to fit: 4 KiB per result and 12,288 bytes of results in a turn, with a `not_shown` count. A turn has at most six requests and four reads; the request that reaches either bound offers no tool. `follow_up` adds one further question to the same history.
+
+`Envelope::send` and `Exchange::send` report reply text through `StreamEvent::Text` as it arrives, before the complete reply is validated, and return the validated reply with the adapter's usage and rate-limit report.
 
 A loopback model capability check sends only the configured model name to `/api/show`. The adapter requires a local model description and the tools capability and rejects cloud-backed models. It connects directly to the configured address, ignores HTTP proxy settings and never follows redirects or retries. A local endpoint must be a trusted local service. Operators can also disable server-side cloud features with `OLLAMA_NO_CLOUD=1`. A team endpoint requires HTTPS and platform certificate verification. [Ollama local and cloud routing](https://docs.ollama.com/cloud)
 
