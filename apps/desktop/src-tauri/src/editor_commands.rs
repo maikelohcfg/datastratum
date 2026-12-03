@@ -34,9 +34,17 @@ pub async fn editor_draft_ticket(
 pub(crate) async fn local_text<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
+    // The application refuses at once when every worker is taken. Tests run side by side in one
+    // process and share this pool, so a test waits for its turn instead.
+    #[cfg(not(test))]
     let permit = TEXT_WORKERS
         .try_acquire()
         .map_err(|_| "The SQL parser is busy. Try again.")?;
+    #[cfg(test)]
+    let permit = TEXT_WORKERS
+        .acquire()
+        .await
+        .map_err(|_| "The local SQL parser stopped.")?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         task()
