@@ -38,6 +38,14 @@ pub(super) const CHANGED: &str =
     "The SQL grant, its connection or the reviewed login changed. Inspect the connection again.";
 const MAX_GRANTS: usize = 8;
 const MAX_PENDING: usize = 4;
+/// Failed statements a review-mode grant may accumulate before it suspends.
+/// Error codes are data; this bounds how much a client can probe through them.
+pub(super) const FAILURE_BUDGET: u32 = 8;
+/// A failed statement under per-result review returns only this code until the
+/// operator releases the native codes.
+const HELD_FOR_REVIEW: &str = "held_for_review";
+const SUSPENDED: &str =
+    "This SQL grant is suspended after repeated failures. The operator can resume it.";
 const MAX_RESULTS: usize = 32;
 const REVIEW_LIFE: Duration = Duration::from_secs(300);
 const HANDOFF: Duration = Duration::from_secs(20);
@@ -84,7 +92,7 @@ impl Sql {
     pub(super) fn current(&self, session: &str) -> bool {
         self.grants
             .values()
-            .any(|g| g.session == session && g.view.status == "active")
+            .any(|g| g.session == session && open(&g.view.status))
             || self.results.iter().any(|e| {
                 e.session == session
                     && matches!(
@@ -207,6 +215,21 @@ fn coded_payload(id: &str, digest: &str, code: &str, e: &RestrictedReadError) ->
 /// The result was produced within the caps but exceeds what one delivery frame carries.
 const RESULT_TOO_LARGE: &str = "result_too_large";
 
+/// A grant that still exists for its client, though perhaps suspended.
+fn open(status: &str) -> bool {
+    matches!(status, "active" | "suspended")
+}
+
+fn held_payload(id: &str, digest: &str) -> String {
+    json!({
+        "result": id,
+        "status": "failed",
+        "statement": digest,
+        "error": {"code": HELD_FOR_REVIEW, "sqlstate": null, "nativeCode": null},
+    })
+    .to_string()
+}
+
 fn status_payload(id: &str, status: &str) -> String {
     json!({"result": id, "status": status}).to_string()
 }
@@ -237,6 +260,13 @@ impl Registry {
             .filter(|c| c.view.connected && matches!(c.view.status.as_str(), "active" | "paired"))
             .ok_or(UNPAIRED)?;
         Ok(owner)
+    }
+
+    fn suspended(&self, session: &str, id: &str) -> bool {
+        self.sql
+            .grants
+            .get(id)
+            .is_some_and(|g| g.session == session && g.view.status == "suspended")
     }
 
     fn live_grant(&self, session: &str, id: &str, clock: &Clock, now: Now) -> Result<&Grant> {
@@ -273,6 +303,9 @@ impl Registry {
         clock: &Clock,
         now: Now,
     ) -> Result<Admitted> {
+        if self.suspended(session, grant) {
+            return Err(SUSPENDED.into());
+        }
         let g = match self.live_grant(session, grant, clock, now) {
             Ok(g) => g,
             Err(e) => {
@@ -359,35 +392,43 @@ impl Registry {
                 .scoped(&audit, "SQL result withdrawn before release", 0)?;
             return Err(CHANGED.into());
         }
-        let out = match outcome {
-            Ok(out) => out,
+        let failure = match outcome {
+            Ok(out) => match released_payload(&a.result, &a.grant, &a.digest, &out) {
+                Ok(payload) => Ok((out, payload)),
+                Err(message) => {
+                    let error = RestrictedReadError::new(
+                        datastratum_core::RestrictedReadErrorKind::TooLarge,
+                        message,
+                    );
+                    let payload = coded_payload(&a.result, &a.digest, RESULT_TOO_LARGE, &error);
+                    Err((error, payload))
+                }
+            },
             Err(error) => {
-                // Only the error kind and native codes cross to the client.
+                // Only the error kind and native codes ever cross to the client.
                 let payload = failed_payload(&a.result, &a.digest, &error);
-                entry.view.status = "failed".into();
-                entry.view.error = Some(error);
-                entry.view.payload_json = payload.clone();
-                let audit = entry_audit(entry);
-                self.store.scoped(&audit, "SQL failure codes returned", 0)?;
-                return Ok(payload);
+                Err((error, payload))
             }
         };
-        let payload = match released_payload(&a.result, &a.grant, &a.digest, &out) {
-            Ok(payload) => payload,
-            Err(message) => {
-                let error = RestrictedReadError::new(
-                    datastratum_core::RestrictedReadErrorKind::TooLarge,
-                    message,
-                );
-                // Kept as the stable payload: a later fetch returns it again.
-                let payload = coded_payload(&a.result, &a.digest, RESULT_TOO_LARGE, &error);
-                entry.view.status = "failed".into();
+        let (out, payload) = match failure {
+            Ok(done) => done,
+            Err((error, payload)) => {
+                // The payload is kept so a repeated fetch returns the same frame.
                 entry.view.error = Some(error);
                 entry.view.payload_json = payload.clone();
                 let audit = entry_audit(entry);
+                if a.grant.automatic_release {
+                    entry.view.status = "failed".into();
+                    self.store.scoped(&audit, "SQL failure codes returned", 0)?;
+                    return Ok(payload);
+                }
+                // Error codes can encode held data (for example a division by
+                // zero chosen by a secret's value). Hold them for review.
+                entry.view.status = "pendingReview".into();
                 self.store
-                    .scoped(&audit, "SQL result exceeded the delivery limit", 0)?;
-                return Ok(payload);
+                    .scoped(&audit, "SQL failure held for operator review", 0)?;
+                self.count_failure(&a.grant.id)?;
+                return Ok(held_payload(&a.result, &a.digest));
             }
         };
         match &out {
@@ -441,8 +482,13 @@ impl Registry {
             .grant_id
             .clone();
         let active = self.live_grant(session, &grant, clock, now).is_ok();
+        // A suspended grant keeps its results for the operator's decision.
+        let suspended = self.suspended(session, &grant);
         let entry = find(&mut self.sql.results, session, id)?;
         match entry.view.status.as_str() {
+            "released" | "pendingReview" | "running" if suspended => {
+                Ok(status_payload(id, "pending_review"))
+            }
             "released" if active => {
                 entry.view.status = "dispatched".into();
                 entry.dispatched = Some(Instant::now());
@@ -525,7 +571,7 @@ impl Registry {
         let Some(g) = self.sql.grants.get_mut(id) else {
             return Ok(());
         };
-        if g.view.status != "active" {
+        if !open(&g.view.status) {
             return Ok(());
         }
         g.view.status = status.into();
@@ -593,7 +639,7 @@ impl Registry {
             .sql
             .grants
             .values()
-            .filter(|g| g.view.status == "active" && clock.remaining(&g.deadline, now) == 0)
+            .filter(|g| open(&g.view.status) && clock.remaining(&g.deadline, now) == 0)
             .map(|g| g.view.id.clone())
             .collect();
         for id in expired {
@@ -634,7 +680,7 @@ impl Registry {
             .grants
             .values()
             .filter(|g| {
-                g.view.status != "active" && !results.iter().any(|e| e.view.grant_id == g.view.id)
+                !open(&g.view.status) && !results.iter().any(|e| e.view.grant_id == g.view.id)
             })
             .map(|g| g.view.id.clone())
             .collect();
@@ -648,7 +694,7 @@ impl Registry {
 
     fn grant_usable(&self, id: &str, clock: &Clock, now: Now) -> bool {
         self.sql.grants.get(id).is_some_and(|g| {
-            g.view.status == "active"
+            open(&g.view.status)
                 && clock.remaining(&g.deadline, now) > 0
                 && (g.view.environment != ProfileEnvironment::Production
                     || self
@@ -747,7 +793,7 @@ impl Registry {
             .sql
             .grants
             .values()
-            .filter(|g| g.session == session && g.view.status == "active")
+            .filter(|g| g.session == session && open(&g.view.status))
             .collect();
         if active.iter().any(|g| g.owner == rv.owner) {
             return Err("Revoke the current SQL grant for this connection first.".into());
@@ -780,6 +826,8 @@ impl Registry {
                 expires_at: deadline.expires()?,
                 status: "active".into(),
                 warnings: rv.view.warnings.clone(),
+                failures: 0,
+                failure_budget: FAILURE_BUDGET,
             },
             session,
             owner: rv.owner,
@@ -822,7 +870,7 @@ impl Registry {
             .sql
             .grants
             .values()
-            .filter(|g| g.owner == owner && g.view.status == "active")
+            .filter(|g| g.owner == owner && open(&g.view.status))
             .map(|g| g.view.id.clone())
             .collect();
         for grant in affected {
@@ -833,6 +881,38 @@ impl Registry {
             )?;
         }
         Ok(())
+    }
+
+    fn count_failure(&mut self, grant: &str) -> Result<()> {
+        let Some(g) = self.sql.grants.get_mut(grant) else {
+            return Ok(());
+        };
+        g.view.failures += 1;
+        if g.view.failures >= g.view.failure_budget && g.view.status == "active" {
+            g.view.status = "suspended".into();
+            let audit = audit(&g.view.client_id, g, None, "execute_read_query");
+            self.store.scoped(
+                &audit,
+                "SQL query grant suspended after repeated failures",
+                0,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The operator lets a suspended grant continue with a fresh failure budget.
+    pub(super) fn resume_sql(&mut self, id: &str, clock: &Clock, now: Now) -> Result<()> {
+        let g = self
+            .sql
+            .grants
+            .get_mut(id)
+            .filter(|g| g.view.status == "suspended" && clock.remaining(&g.deadline, now) > 0)
+            .ok_or(CHANGED)?;
+        g.view.status = "active".into();
+        g.view.failures = 0;
+        let audit = audit(&g.view.client_id, g, None, "execute_read_query");
+        self.store
+            .scoped(&audit, "SQL query grant resumed by the operator", 0)
     }
 
     pub(super) fn release_sql(&mut self, id: &str, clock: &Clock, now: Now) -> Result<()> {
@@ -854,9 +934,16 @@ impl Registry {
             .iter_mut()
             .find(|e| e.view.id == id)
             .ok_or(CHANGED)?;
+        let audit = entry_audit(entry);
+        if entry.view.error.is_some() {
+            // The client's next fetch returns the native codes.
+            entry.view.status = "failed".into();
+            return self
+                .store
+                .scoped(&audit, "SQL failure codes released by the operator", 0);
+        }
         entry.view.status = "released".into();
         let rows = entry.view.row_count as usize;
-        let audit = entry_audit(entry);
         self.store
             .scoped(&audit, "SQL result released by the operator", rows)
     }
@@ -888,7 +975,7 @@ impl Registry {
             .values()
             .map(|g| {
                 let mut v = g.view.clone();
-                if v.status == "active" && clock.remaining(&g.deadline, now) == 0 {
+                if open(&v.status) && clock.remaining(&g.deadline, now) == 0 {
                     v.status = "expired".into();
                 }
                 v

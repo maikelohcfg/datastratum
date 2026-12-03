@@ -133,9 +133,14 @@ export type McpSqlGrant = { id: string, clientId: string, clientLabel: string, c
  */
 automaticRelease: boolean, expiresAt: string,
 /**
- * active, expired, revoked, ended or stale
+ * active, suspended, expired, revoked, ended or stale
  */
-status: string, warnings: Array<string>, };
+status: string, warnings: Array<string>,
+/**
+ * Failed statements since the grant began or was last resumed. In review
+ * mode the grant suspends when this reaches `failure_budget`.
+ */
+failures: number, failureBudget: number, };
 
 export type McpSqlResult = { id: string, grantId: string, clientLabel: string, connectionName: string,
 /**

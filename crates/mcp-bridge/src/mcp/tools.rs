@@ -82,7 +82,7 @@ pub(super) fn catalog() -> Vec<Tool> {
         ),
         tool(
             "get_query_result",
-            "Read the status of a submitted statement, and its result once the operator releases it. A released result is delivered once.",
+            "Read the status of a submitted statement, and its result or failure codes once the operator releases them. A released result is delivered once.",
             json!({"result":{"type":"string","format":"uuid","description":"Handle returned by execute_read_query or explain_query"}}),
             &["result"],
         ),

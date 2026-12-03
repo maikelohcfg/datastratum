@@ -22,7 +22,7 @@ function sqlBridge() {
   const digest = n => "sha256:" + String(n).padStart(64,"0");
   const f = window.sqlFixture = {calls:[],state,n:0,reviews:{},
     result(status,extra={}) {
-      const g = state.grants.find(g=>g.status==="active");
+      const g = state.grants.find(g=>g.status==="active" || g.status==="suspended");
       const id = "result-" + ++f.n;
       state.results.push({id,grantId:g.id,clientLabel:client.label,connectionName:g.connectionName,operation:"execute",
         sql:"SELECT id, label FROM orders\nWHERE id > 1",statementDigest:digest(f.n),status,payloadJson:"",rowCount:0,truncated:null,result:null,planJson:null,error:null,...extra});
@@ -57,14 +57,22 @@ function sqlBridge() {
         if (who.canWrite && !a.acknowledgeWrite) throw "Acknowledge the write privileges.";
         state.grants.push({id:"grant-" + ++f.n,clientId:client.id,clientLabel:client.label,connectionId:c.id,connectionRevision:c.revision,
           connectionName:c.name,engine:who.engine,environment:c.environment,database:c.database,login:who.login,role:who.role,caps:a.caps,
-          automaticRelease:a.automaticRelease,expiresAt:new Date(Date.now() + a.minutes * 60000).toISOString(),status:"active",warnings:[]});
+          automaticRelease:a.automaticRelease,expiresAt:new Date(Date.now() + a.minutes * 60000).toISOString(),status:"active",warnings:[],
+          failures:0,failureBudget:8});
         state.activity.push("SQL query grant issued");
         break;
       }
       case "mcp_sql_release": {
         const r = state.results.find(r=>r.id===a.resultId && r.status==="pendingReview");
         if (!r) throw "The SQL grant, its connection or the reviewed login changed. Inspect the connection again.";
+        if (r.error) {r.status = "failed"; state.activity.push("SQL failure codes released by the operator"); break;}
         r.status = "delivered"; r.payloadJson = ""; r.result = null; state.activity.push("SQL result released by the operator");
+        break;
+      }
+      case "mcp_sql_resume": {
+        const g = state.grants.find(g=>g.id===a.grantId && g.status==="suspended");
+        if (!g) throw "The SQL grant, its connection or the reviewed login changed. Inspect the connection again.";
+        g.status = "active"; g.failures = 0; state.activity.push("SQL query grant resumed by the operator");
         break;
       }
       case "mcp_sql_decline": {
@@ -74,7 +82,7 @@ function sqlBridge() {
         break;
       }
       case "mcp_sql_revoke": {
-        const g = state.grants.find(g=>g.id===a.grantId && g.status==="active");
+        const g = state.grants.find(g=>g.id===a.grantId && (g.status==="active" || g.status==="suspended"));
         if (!g) throw "Grant ended";
         g.status = "revoked";
         for (const r of state.results) if (r.grantId === g.id && r.status === "pendingReview") {r.status = "withdrawn"; r.payloadJson = ""; r.result = null;}
@@ -192,6 +200,31 @@ export async function verifyMcpSql(browser, origin, watch) {
     assert.equal(await p.getByRole("region",{name:"Results awaiting review"}).count(), 0);
     assert.deepEqual((await calls("mcp_sql_release")).map(c=>c.resultId), ["result-" + (await p.evaluate(()=>window.sqlFixture.n - 2))]);
 
+    // A failure under review is held: the operator sees the codes and decides whether they leave.
+    // The failure budget suspends the grant until the operator resumes it.
+    await grants.getByText("0 of 8 failures before suspension").waitFor();
+    const held = await p.evaluate(() => {
+      const f = window.sqlFixture, g = f.state.grants[0];
+      g.status = "suspended"; g.failures = 8;
+      return f.result("pendingReview",{error:{kind:"refused",sqlstate:"22012",nativeCode:null,message:"division by zero"},
+        payloadJson:"{\"status\":\"failed\",\"error\":{\"code\":\"native_refusal\",\"sqlstate\":\"22012\"}}"});
+    });
+    await h("Awaiting your review · 1").waitFor();
+    await grants.getByText("Suspended after repeated failures").waitFor();
+    await grants.getByText("8 of 8 failures before suspension").waitFor();
+    await grants.getByText("The client cannot run SQL until you resume this grant.",{exact:false}).waitFor();
+    await pending.getByText("The client sees only that the statement failed.",{exact:false}).waitFor();
+    await pending.getByText("division by zero",{exact:false}).waitFor();
+    assert.equal(await pending.getByRole("button",{name:"Release to client"}).count(), 0);
+    await pending.getByRole("button",{name:"Release codes to client"}).click();
+    assert.equal(await p.getByRole("region",{name:"Results awaiting review"}).count(), 0);
+    assert.equal((await calls("mcp_sql_release")).at(-1).resultId, held);
+    await b("Resume SQL grant on Staging reader").click();
+    await grants.getByText("0 of 8 failures before suspension").waitFor();
+    assert.equal(await grants.getByText("Suspended after repeated failures").count(), 0);
+    assert.deepEqual((await calls("mcp_sql_resume")).map(c=>c.grantId), [await p.evaluate(()=>window.sqlFixture.state.grants[0].id)]);
+    assert.equal(await b("Resume SQL grant on Staging reader").count(), 0);
+
     // Revocation is confirmed in a dialog, then withdraws pending results.
     await p.evaluate(() => window.sqlFixture.result("pendingReview",{payloadJson:"{}"}));
     await h("Awaiting your review · 1").waitFor();
@@ -203,10 +236,10 @@ export async function verifyMcpSql(browser, origin, watch) {
     await grants.getByText("Revoked").waitFor();
     await recent.getByText("Withdrawn").waitFor();
     assert.equal((await calls("mcp_sql_revoke")).length, 1);
-    await p.getByText("SQL activity · 2 events").click();
+    await p.getByText("SQL activity · 4 events").click();
     await p.getByText("SQL text and values are not recorded.",{exact:false}).waitFor();
     await p.locator(".mcp-crumb").getByRole("button",{name:"External clients"}).click(); await h("External MCP clients").waitFor();
     await b("Review SQL query grants").waitFor();
-    console.log("MCP SQL renderer passed role warnings, superuser refusal, write acknowledgement, production opt-in, caps and consent reset, review, release, decline, revocation and 4 viewports.");
+    console.log("MCP SQL renderer passed role warnings, superuser refusal, write acknowledgement, production opt-in, caps and consent reset, review, release, decline, held failure codes, suspension and resume, revocation and 4 viewports.");
   } finally { await p.close(); }
 }

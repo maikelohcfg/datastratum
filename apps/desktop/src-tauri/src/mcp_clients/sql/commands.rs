@@ -165,6 +165,17 @@ pub(crate) async fn mcp_sql_decline<R: Runtime>(
     state(&app).await
 }
 
+/// A grant suspended by its failure budget continues only on the operator's word.
+#[tauri::command]
+pub(crate) async fn mcp_sql_resume<R: Runtime>(
+    app: AppHandle<R>,
+    grant_id: String,
+) -> Result<McpSqlState> {
+    let clients = app.state::<McpClients>();
+    clients.access(|r, now| r.resume_sql(&grant_id, &clients.clock, now))?;
+    state(&app).await
+}
+
 /// Production connections stay excluded until enabled for this exact revision.
 #[tauri::command]
 pub(crate) async fn mcp_sql_production<R: Runtime>(

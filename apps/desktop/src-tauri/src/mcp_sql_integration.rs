@@ -123,6 +123,7 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
             mcp_sql_revoke,
             mcp_sql_release,
             mcp_sql_decline,
+            mcp_sql_resume,
             mcp_sql_production,
         ])
         .build(crate::desktop_context())
@@ -384,7 +385,45 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    // Native refusals cross with their codes only.
+    // Under per-result review a failure returns one generic code. The native
+    // codes are held like a result until the operator releases them, and the
+    // grant suspends after a budget of failures until the operator resumes it.
+    let mut failures = 0;
+    let mut held = |mcp: &mut Companion, sql: &str| {
+        let generic = run(mcp, sql);
+        assert_eq!(generic["status"], "failed", "{sql}: {generic}");
+        assert_eq!(
+            generic["error"]["code"], "held_for_review",
+            "{sql}: {generic}"
+        );
+        assert_eq!(
+            generic["error"]["sqlstate"],
+            Value::Null,
+            "{sql}: {generic}"
+        );
+        let id = generic["result"].as_str().unwrap().to_owned();
+        assert_eq!(fetch(mcp, &id)["status"], "pending_review");
+        failures += 1;
+        if failures % 8 == 0 {
+            let state = desktop("mcp_sql_state", json!({}));
+            assert_eq!(state["grants"][0]["status"], "suspended", "{state}");
+            assert_eq!(
+                mcp.tool(
+                    "execute_read_query",
+                    json!({"grant":grant,"sql":"SELECT 1"})
+                )["isError"],
+                true
+            );
+            // Held codes stay reviewable while the grant is suspended.
+            desktop("mcp_sql_release", json!({"resultId":id}));
+            desktop("mcp_sql_resume", json!({"grantId":grant}));
+        } else {
+            desktop("mcp_sql_release", json!({"resultId":id}));
+        }
+        fetch(mcp, &id)
+    };
+
+    // Native refusals cross with their codes only, after release.
     let mut refusals = Vec::new();
     for (sql, expected) in [
         ("INSERT INTO public.orders(id) VALUES (7)", "25006"),
@@ -410,7 +449,7 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         ("SELECT pg_read_file('/run/ds/password')", "42501"),
         ("SELECT pg_sleep(10)", "57014"),
     ] {
-        let failed = run(&mut mcp, sql);
+        let failed = held(&mut mcp, sql);
         assert_eq!(failed["status"], "failed", "{sql}: {failed}");
         assert_eq!(failed["error"]["sqlstate"], expected, "{sql}: {failed}");
         assert!(
@@ -431,7 +470,7 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         ),
         ("SELECT $1", "parameters_unsupported"),
     ] {
-        let failed = run(&mut mcp, sql);
+        let failed = held(&mut mcp, sql);
         assert_eq!(failed["error"]["code"], code, "{sql}: {failed}");
         refusals.push(format!("{sql} -> {}", failed["error"]));
     }
@@ -469,6 +508,9 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         "explain_query",
         json!({"grant":grant,"sql":"INSERT INTO public.orders(id) VALUES (9)"}),
     ));
+    assert_eq!(denied["error"]["code"], "held_for_review", "{denied}");
+    desktop("mcp_sql_release", json!({"resultId":denied["result"]}));
+    let denied = fetch(&mut mcp, denied["result"].as_str().unwrap());
     assert_eq!(denied["error"]["sqlstate"], "42501", "{denied}");
     refusals.push(format!(
         "EXPLAIN INSERT INTO public.orders -> {}",

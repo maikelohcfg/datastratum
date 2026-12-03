@@ -60,6 +60,7 @@
             "allow-mcp-sql-revoke",
             "allow-mcp-sql-release",
             "allow-mcp-sql-decline",
+            "allow-mcp-sql-resume",
             "allow-mcp-sql-production",
             "allow-portable-choose",
             "allow-schedule-run-review",

@@ -10,7 +10,7 @@ type Act = (action: () => Promise<McpSqlState>, done?: (next: McpSqlState) => vo
 const environmentName = { development: "Development", staging: "Staging", production: "Production" } as const;
 const engineName: Record<string, string> = { postgresql: "PostgreSQL", mysql: "MySQL", mariadb: "MariaDB", sqlite: "SQLite" };
 const grantStatus: Record<string, string> = {
-  active: "Active", expired: "Expired", revoked: "Revoked", ended: "Session ended", stale: "Connection changed",
+  active: "Active", suspended: "Suspended after repeated failures", expired: "Expired", revoked: "Revoked", ended: "Session ended", stale: "Connection changed",
 };
 const resultStatus: Record<string, string> = {
   running: "Running", pendingReview: "Awaiting your review", released: "Released · waiting for the client", dispatched: "Sending to the client",
@@ -90,7 +90,7 @@ function Review({ review, client, busy, act, back }: {review: McpSqlReview; clie
   </section>;
 }
 
-function Grants({ grants, busy, revoke }: {grants: McpSqlGrant[]; busy: boolean; revoke: (g: McpSqlGrant) => void}) {
+function Grants({ grants, busy, revoke, act }: {grants: McpSqlGrant[]; busy: boolean; revoke: (g: McpSqlGrant) => void; act: Act}) {
   return <section className="mcp-card" aria-label="SQL grants">
     <header><h2>SQL grants</h2><p>Per client and connection. A grant ends with the bridge session.</p></header>
     {grants.length ? <table className="mcp-table msq-grants"><thead><tr><th scope="col">Connection</th><th scope="col">Role</th><th scope="col">Limits</th><th scope="col">Status</th></tr></thead>
@@ -98,7 +98,10 @@ function Grants({ grants, busy, revoke }: {grants: McpSqlGrant[]; busy: boolean;
         <th scope="row"><bdi>{text(g.connectionName)}</bdi><small>{engineName[g.engine]} · {environmentName[g.environment]}</small></th>
         <td><code>{text(g.role)}</code>{g.warnings.map(w => <small key={w} className="msq-danger">{text(w)}</small>)}</td>
         <td>{g.caps.maxRows} rows · {kib(g.caps.maxBytes)} · {g.caps.timeoutSeconds} s<small>{g.automaticRelease ? "Automatic release" : "Review each result"}</small></td>
-        <td>{grantStatus[g.status] ?? text(g.status)}{g.status === "active" && <><small>Until {new Date(g.expiresAt).toLocaleTimeString()}</small>
+        <td>{grantStatus[g.status] ?? text(g.status)}{(g.status === "active" || g.status === "suspended") && <><small>Until {new Date(g.expiresAt).toLocaleTimeString()}</small>
+          {!g.automaticRelease && <small>{g.failures} of {g.failureBudget} failures before suspension</small>}
+          {g.status === "suspended" && <><small>Error codes can reveal data. The client cannot run SQL until you resume this grant.</small>
+            <button disabled={busy} onClick={() => void act(() => sqlNative.resume(g.id))} aria-label={"Resume SQL grant on " + g.connectionName}>Resume</button></>}
           <button disabled={busy} onClick={() => revoke(g)} aria-label={"Revoke SQL grant on " + g.connectionName}>Revoke…</button></>}</td>
       </tr>)}</tbody></table> : <p className="mcp-section">No SQL grants for this client.</p>}
   </section>;
@@ -115,7 +118,8 @@ function Result({ result, busy, act }: {result: McpSqlResult; busy: boolean; act
     {result.error && <div className="mcp-section"><p className="mcp-notice">{text(result.error.message)}
       {result.error.sqlstate && <> · SQLSTATE <code>{text(result.error.sqlstate)}</code></>}
       {result.error.nativeCode !== null && <> · code <code>{result.error.nativeCode}</code></>}</p>
-      <p>The client receives the error kind and native codes only.</p></div>}
+      <p>{pending ? "The client sees only that the statement failed. Releasing sends the error kind and native codes, which can reveal data."
+        : "The client receives the error kind and native codes only."}</p></div>}
     {rows && <div className="mcp-section"><p>{rows.rowCount} {rows.rowCount === 1 ? "row" : "rows"}{rows.truncated && <> · truncated at the {rows.truncated === "rows" ? "row" : "size"} limit</>}</p>
       <div className="msq-grid" tabIndex={0} role="region" aria-label="Result preview"><table className="mcp-table"><thead><tr>
         {rows.columns.map((c, i) => <th scope="col" key={i}>{text(c.name)}<small>{text(c.nativeType)}</small></th>)}</tr></thead>
@@ -123,7 +127,7 @@ function Result({ result, busy, act }: {result: McpSqlResult; busy: boolean; act
       {rows.rows.length > 20 && <p>Showing 20 of {rows.rows.length} rows. The exact response lists all of them.</p>}</div>}
     {result.payloadJson && <div className="mcp-section"><details><summary>Exact client response · {payloadBytes(result.payloadJson)} UTF-8 bytes</summary>
       <ExactDisclosureBody body={result.payloadJson}/></details></div>}
-    {pending && <div className="mcp-actions"><button className="mcp-primary" disabled={busy} onClick={() => void act(() => sqlNative.release(result.id))}>Release to client</button>
+    {pending && <div className="mcp-actions"><button className="mcp-primary" disabled={busy} onClick={() => void act(() => sqlNative.release(result.id))}>{result.error ? "Release codes to client" : "Release to client"}</button>
       <button disabled={busy} onClick={() => void act(() => sqlNative.decline(result.id))}>Decline</button></div>}
   </article>;
 }
@@ -182,7 +186,7 @@ export function McpSqlWorkspace({ client, back }: {client: McpClient; back: () =
         <div className="msq-columns">
           {review ? <Review key={review.id} review={review} client={client} busy={busy} act={act} back={() => setReview(null)}/> :
             <Connections view={view} client={client} busy={busy} act={act} inspect={c => void inspect(c)}/>}
-          <Grants grants={grants} busy={busy} revoke={setRevoking}/></div>
+          <Grants grants={grants} busy={busy} revoke={setRevoking} act={act}/></div>
         {recent.length > 0 && <section className="msq-recent" aria-label="Recent results"><h2>Recent results</h2>
           {recent.map(r => <Result key={r.id} result={r} busy={busy} act={act}/>)}</section>}
         <details className="mcp-audit"><summary>SQL activity · {view.activity.length} {view.activity.length === 1 ? "event" : "events"}</summary>

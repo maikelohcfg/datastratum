@@ -410,6 +410,7 @@ fn main() {
             mcp_clients::mcp_sql_revoke,
             mcp_clients::mcp_sql_release,
             mcp_clients::mcp_sql_decline,
+            mcp_clients::mcp_sql_resume,
             mcp_clients::mcp_sql_production,
             portable_picker::portable_choose,
             schedules::commands::schedule_run_review,

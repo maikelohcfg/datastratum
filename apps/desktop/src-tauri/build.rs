@@ -149,6 +149,7 @@ fn main() {
         "mcp_sql_revoke",
         "mcp_sql_release",
         "mcp_sql_decline",
+        "mcp_sql_resume",
         "mcp_sql_production",
         "portable_choose",
         "schedule_run_review",

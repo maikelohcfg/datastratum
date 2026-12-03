@@ -22,7 +22,8 @@ async function state(command: string, args?: Record<string, unknown>) {
   check(s.activity.every(line => typeof line === "string"));
   check(unique(s.grants.map(g => g.id)) && unique(s.results.map(r => r.id)));
   check(s.grants.every(g => caps(g.caps) && typeof g.automaticRelease === "boolean" && Array.isArray(g.warnings)
-    && Number.isFinite(Date.parse(g.expiresAt)) && typeof g.login === "string" && typeof g.role === "string"));
+    && Number.isFinite(Date.parse(g.expiresAt)) && typeof g.login === "string" && typeof g.role === "string"
+    && Number.isInteger(g.failures) && Number.isInteger(g.failureBudget) && g.failures >= 0 && g.failureBudget > 0));
   check(s.results.every(r => s.grants.some(g => g.id === r.grantId) && typeof r.payloadJson === "string" && typeof r.sql === "string"
     && /^sha256:[0-9a-f]{64}$/.test(r.statementDigest) && Number.isInteger(r.rowCount)));
   return s;
@@ -46,6 +47,7 @@ export const sqlNative = {
   revoke: (grantId: string) => state("mcp_sql_revoke", { grantId }),
   release: (resultId: string) => state("mcp_sql_release", { resultId }),
   decline: (resultId: string) => state("mcp_sql_decline", { resultId }),
+  resume: (grantId: string) => state("mcp_sql_resume", { grantId }),
   production: (connectionId: string, revision: number, enabled: boolean) => state("mcp_sql_production", { connectionId, revision, enabled }),
 };
 

@@ -141,6 +141,14 @@ fn rows() -> RestrictedOutput {
     })
 }
 
+fn refused() -> RestrictedReadError {
+    RestrictedReadError::native(
+        Some("25006".into()),
+        None,
+        "cannot execute INSERT in a read-only transaction",
+    )
+}
+
 fn status(payload: &str) -> String {
     serde_json::from_str::<serde_json::Value>(payload).unwrap()["status"]
         .as_str()
@@ -422,21 +430,33 @@ fn reviewed_results_are_released_once_and_confirmed_after_stdout() {
     assert_eq!(status(&declined), "declined");
     assert!(f.r.release_sql(&b.result, &f.clock, f.now).is_err());
 
-    // Native refusals return only codes; the message stays with the operator.
+    // Native refusals are held like results: the client gets one generic code
+    // until the operator releases the native codes. The message stays here.
     let c = f.admit(&session, &grant).unwrap();
-    let refused = RestrictedReadError::native(
-        Some("25006".into()),
-        None,
-        "cannot execute INSERT in a read-only transaction",
-    );
-    let failed =
-        f.r.finish_sql(&session, &c, Err(refused), &f.clock, f.now)
+    let held =
+        f.r.finish_sql(&session, &c, Err(refused()), &f.clock, f.now)
             .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&held).unwrap();
+    assert_eq!(v["status"], "failed");
+    assert_eq!(v["error"]["code"], "held_for_review");
+    assert_eq!(v["error"]["sqlstate"], serde_json::Value::Null);
+    assert!(!held.contains("25006"));
+    assert_eq!(
+        status(&f.r.fetch_sql(&session, &c.result, &f.clock, f.now).unwrap()),
+        "pending_review"
+    );
+    f.r.release_sql(&c.result, &f.clock, f.now).unwrap();
+    let failed = f.r.fetch_sql(&session, &c.result, &f.clock, f.now).unwrap();
     let v: serde_json::Value = serde_json::from_str(&failed).unwrap();
     assert_eq!(v["status"], "failed");
     assert_eq!(v["error"]["code"], "native_refusal");
     assert_eq!(v["error"]["sqlstate"], "25006");
     assert!(!failed.contains("read-only transaction"));
+    // A repeated fetch returns the same codes.
+    assert_eq!(
+        f.r.fetch_sql(&session, &c.result, &f.clock, f.now).unwrap(),
+        failed
+    );
 
     // At most four undecided results per grant.
     for _ in 0..4 {
@@ -553,13 +573,123 @@ fn a_result_over_the_delivery_limit_fails_stably() {
         encoded_bytes: 600 * 1024,
         elapsed_ms: 1,
     });
-    let first =
+    let held =
         f.r.finish_sql(&session, &a, Ok(wide), &f.clock, f.now)
             .unwrap();
     let code =
         |p: &str| serde_json::from_str::<serde_json::Value>(p).unwrap()["error"]["code"].clone();
+    assert_eq!(code(&held), "held_for_review");
+    f.r.release_sql(&a.result, &f.clock, f.now).unwrap();
+    let first = f.r.fetch_sql(&session, &a.result, &f.clock, f.now).unwrap();
     assert_eq!(code(&first), "result_too_large");
     // The bridge refuses an empty frame; a repeated fetch must return the same payload.
     let again = f.r.fetch_sql(&session, &a.result, &f.clock, f.now).unwrap();
     assert_eq!(again, first);
+}
+
+#[test]
+fn held_failures_count_as_pending_and_exhaust_a_suspendable_budget() {
+    let mut f = Fixture::new();
+    let (client, session) = f.client(11);
+    let review = f.review(
+        &client,
+        &session,
+        Uuid::new_v4(),
+        ProfileEnvironment::Staging,
+        reader(),
+    );
+    let grant = f.grant(&client, &review, false).unwrap();
+    let fail = |f: &mut Fixture| {
+        let a = f.admit(&session, &grant).unwrap();
+        f.r.finish_sql(&session, &a, Err(refused()), &f.clock, f.now)
+            .unwrap();
+        a.result
+    };
+
+    // Held failures take pending slots, so a client cannot probe faster than review.
+    let held: Vec<_> = (0..MAX_PENDING).map(|_| fail(&mut f)).collect();
+    assert!(f.admit(&session, &grant).err().unwrap().contains("pending"));
+    // A declined failure never reveals its codes.
+    f.r.decline_sql(&held[0]).unwrap();
+    let declined = f.r.fetch_sql(&session, &held[0], &f.clock, f.now).unwrap();
+    assert_eq!(status(&declined), "declined");
+    assert!(!declined.contains("25006"));
+    for id in &held[1..] {
+        f.r.release_sql(id, &f.clock, f.now).unwrap();
+    }
+
+    // The budget suspends the grant; its results stay with the operator.
+    let mut last = String::new();
+    for _ in MAX_PENDING as u32..FAILURE_BUDGET {
+        last = fail(&mut f);
+    }
+    assert_eq!(f.r.sql.grants[&grant].view.status, "suspended");
+    assert_eq!(f.r.sql.grants[&grant].view.failures, FAILURE_BUDGET);
+    let refused_call = f.admit(&session, &grant).err().unwrap();
+    assert!(refused_call.contains("suspended"), "{refused_call}");
+    assert_eq!(
+        status(&f.r.fetch_sql(&session, &last, &f.clock, f.now).unwrap()),
+        "pending_review"
+    );
+    // A suspended grant is not offered to the client.
+    assert!(
+        !f.r.discover_sql(&session, &f.clock, f.now)
+            .unwrap()
+            .contains(&grant)
+    );
+    let (grants, _) = f.r.sql_views(&f.clock, f.now);
+    assert_eq!(grants[0].status, "suspended");
+    let activity = f.r.store.activity().unwrap().join("\n");
+    assert!(activity.contains("SQL failure held for operator review"));
+    assert!(activity.contains("suspended after repeated failures"));
+
+    // Only a suspended, unexpired grant can be resumed; resuming resets the budget.
+    let other = f.review(
+        &client,
+        &session,
+        Uuid::new_v4(),
+        ProfileEnvironment::Staging,
+        reader(),
+    );
+    let active = f.grant(&client, &other, false).unwrap();
+    assert!(f.r.resume_sql(&active, &f.clock, f.now).is_err());
+    assert!(f.r.resume_sql(&grant, &f.clock, f.later(16)).is_err());
+    f.r.resume_sql(&grant, &f.clock, f.now).unwrap();
+    assert_eq!(f.r.sql.grants[&grant].view.status, "active");
+    assert_eq!(f.r.sql.grants[&grant].view.failures, 0);
+    f.r.release_sql(&last, &f.clock, f.now).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            &f.r.fetch_sql(&session, &last, &f.clock, f.now).unwrap()
+        )
+        .unwrap()["error"]["sqlstate"],
+        "25006"
+    );
+    assert!(f.admit(&session, &grant).is_ok());
+
+    // Revocation ends a suspended grant like an active one.
+    f.r.end_sql_grant(&grant, "revoked", "SQL query grant revoked")
+        .unwrap();
+    assert_eq!(f.r.sql.grants[&grant].view.status, "revoked");
+}
+
+#[test]
+fn automatic_release_returns_failure_codes_directly() {
+    let mut f = Fixture::new();
+    let (client, session) = f.client(12);
+    let review = f.review(
+        &client,
+        &session,
+        Uuid::new_v4(),
+        ProfileEnvironment::Development,
+        reader(),
+    );
+    let grant = f.grant(&client, &review, true).unwrap();
+    let a = f.admit(&session, &grant).unwrap();
+    let failed =
+        f.r.finish_sql(&session, &a, Err(refused()), &f.clock, f.now)
+            .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&failed).unwrap();
+    assert_eq!(v["error"]["sqlstate"], "25006");
+    assert_eq!(f.r.sql.grants[&grant].view.failures, 0);
 }

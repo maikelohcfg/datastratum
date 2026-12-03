@@ -57,9 +57,13 @@ pub struct McpSqlGrant {
     /// Release results inside the caps without a per-result desktop review.
     pub automatic_release: bool,
     pub expires_at: String,
-    /// active, expired, revoked, ended or stale
+    /// active, suspended, expired, revoked, ended or stale
     pub status: String,
     pub warnings: Vec<String>,
+    /// Failed statements since the grant began or was last resumed. In review
+    /// mode the grant suspends when this reaches `failure_budget`.
+    pub failures: u32,
+    pub failure_budget: u32,
 }
 
 /// One executed statement or estimate awaiting (or past) the operator's decision.
