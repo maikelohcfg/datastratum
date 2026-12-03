@@ -8,8 +8,15 @@ use std::{
     },
     task::{Context, Poll},
 };
-use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
+
+/// A byte stream to one SQL Server: a direct TCP socket or one private SSH
+/// channel. TLS runs over it against the logical server name either way.
+pub(super) trait Transport:
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static
+{
+}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static> Transport for T {}
 
 // Cap bytes *before* the TDS codec can assemble variable-size rows. This caps
 // discarded results as well as retained pages and includes encrypted framing.
@@ -34,13 +41,14 @@ impl Budget {
     }
 }
 pub(super) struct Wire {
-    stream: Compat<TcpStream>,
+    stream: Compat<Box<dyn Transport>>,
     budget: Budget,
 }
 impl Wire {
-    pub fn new(tcp: TcpStream, budget: Budget) -> Self {
+    pub fn new(io: impl Transport, budget: Budget) -> Self {
+        let io: Box<dyn Transport> = Box::new(io);
         Self {
-            stream: tcp.compat_write(),
+            stream: io.compat_write(),
             budget,
         }
     }

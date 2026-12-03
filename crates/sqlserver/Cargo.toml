@@ -11,6 +11,7 @@ description="Verified TLS SQL Server sessions and bounded native TDS results"
 
 [dependencies]
 datastratum-core.workspace=true
+datastratum-ssh={path="../ssh"}
 serde.workspace=true
 serde_json.workspace=true
 tiberius={version="=0.13.0",default-features=false,features=["rustls","tds73"]}
@@ -20,6 +21,9 @@ futures-util={version="0.3",features=["io"]}
 chrono={version="0.4",default-features=false,features=["std"]}
 zeroize="1"
 ts-rs.workspace=true
+
+[dev-dependencies]
+tokio={version="1",features=["process","macros","rt-multi-thread"]}
 
 [target.'cfg(unix)'.dependencies]
 libc="0.2"

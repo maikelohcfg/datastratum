@@ -65,8 +65,10 @@ fn only_standalone_settings_and_canonical_database_indices_are_accepted() {
         port: 22,
         username: "tunnel".into(),
     });
+    validate(&f).unwrap();
+    assert!(same_credential_target(&f, &f));
+    f.ssh.as_mut().unwrap().username = "-oProxyCommand=x".into();
     assert!(validate(&f).is_err());
-    assert!(!same_credential_target(&f, &f));
 }
 
 #[test]

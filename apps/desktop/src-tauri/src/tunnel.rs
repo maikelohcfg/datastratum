@@ -1,7 +1,9 @@
-//! One local forward for an explicitly selected PostgreSQL endpoint.
+//! OpenSSH routes from a saved profile to its one logical database endpoint.
+//! Each database connection gets a private `ssh -W` stdio channel. Drivers that
+//! can only dial TCP receive an owned loopback `Forward` built on the route.
 
-use datastratum_core::{ProfileFields, SshSettings};
-use datastratum_postgres::ssh::{Channel, Route};
+use datastratum_core::SshSettings;
+use datastratum_ssh::{Channel, Route};
 use std::{io, process::Stdio, time::Duration};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -76,15 +78,21 @@ pub async fn observe(bastion: &SshSettings) -> Result<String, &'static str> {
 }
 
 impl Tunnel {
+    /// Route to `database`:`port` as the bastion resolves it. The database
+    /// host is the logical name the driver also verifies with TLS.
     pub fn new(
-        fields: &ProfileFields,
+        database: &str,
+        port: u16,
         bastion: &SshSettings,
         pinned: &str,
     ) -> Result<Self, &'static str> {
+        if port == 0 {
+            return Err("Invalid database port.");
+        }
         let trust =
             trust::create(pinned).map_err(|_| "Could not prepare the private pinned host key.")?;
         let database =
-            datastratum_profiles::canonical_host(&fields.host).ok_or("Invalid database host.")?;
+            datastratum_profiles::canonical_host(database).ok_or("Invalid database host.")?;
         let host =
             datastratum_profiles::canonical_host(&bastion.host).ok_or("Invalid bastion host.")?;
         let remote = if database.contains(':') {
@@ -97,7 +105,7 @@ impl Tunnel {
         Ok(Self {
             trust,
             bastion,
-            forward: format!("{remote}:{}", fields.port),
+            forward: format!("{remote}:{port}"),
         })
     }
 }

@@ -1176,6 +1176,7 @@ dependencies = [
  "datastratum-postgres",
  "datastratum-results",
  "datastratum-sql-text",
+ "datastratum-ssh",
  "libc",
  "mongodb",
  "rustls",
@@ -1268,6 +1269,7 @@ dependencies = [
  "datastratum-sql-text",
  "datastratum-sqlite",
  "datastratum-sqlserver",
+ "datastratum-ssh",
  "datastratum-workspace",
  "getrandom 0.4.3",
  "gtk",
@@ -1366,6 +1368,7 @@ name = "datastratum-keyvalue"
 version = "0.1.0"
 dependencies = [
  "datastratum-core",
+ "datastratum-ssh",
  "libc",
  "thiserror 2.0.21",
  "tokio",
@@ -1408,6 +1411,7 @@ version = "0.1.0"
 dependencies = [
  "datastratum-core",
  "datastratum-postgres",
+ "datastratum-ssh",
  "mysql_async",
  "mysql_common",
  "rustls",
@@ -1447,6 +1451,7 @@ dependencies = [
  "datastratum-core",
  "datastratum-import",
  "datastratum-sql-text",
+ "datastratum-ssh",
  "datastratum-workspace",
  "futures-util",
  "hex",
@@ -1532,6 +1537,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "datastratum-core",
+ "datastratum-ssh",
  "futures-util",
  "libc",
  "serde",
@@ -1540,6 +1546,15 @@ dependencies = [
  "tokio",
  "tokio-util",
  "ts-rs",
+ "zeroize",
+]
+
+[[package]]
+name = "datastratum-ssh"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "uuid",
  "zeroize",
 ]
 
@@ -1917,6 +1932,20 @@ name = "fallible-streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "fast-socks5"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d09fe4a491909a716088083eeb5bcc25427330fdbcd4ecd3dfa5469b3da795df"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "log",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-stream",
+]
 
 [[package]]
 name = "fastrand"
@@ -3576,6 +3605,7 @@ dependencies = [
  "bitflags 2.13.2",
  "bson",
  "derive-where",
+ "fast-socks5",
  "futures-core",
  "futures-io",
  "futures-util",
@@ -6406,6 +6436,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-stream"
+version = "0.1.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
  "tokio",
 ]
 

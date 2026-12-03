@@ -553,7 +553,7 @@ async fn cancel_backend(token: &CancelToken, transport: &Transport) -> Result<()
             Transport::Ssh(tls, host, route) => {
                 let handshake = tls.handshake(host);
                 let channel = route.open().map_err(|_| Error::OutcomeUnknown)?;
-                channel.cancel(token, handshake).await
+                ssh::cancel(channel, token, handshake).await
             }
             Transport::Verified(tls) => token
                 .cancel_query(tls.clone())

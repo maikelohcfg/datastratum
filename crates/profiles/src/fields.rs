@@ -97,17 +97,8 @@ pub fn validate_transport(fields: &ProfileFields) -> Result<(), Error> {
     if engines.into_iter().filter(|enabled| *enabled).count() > 1 {
         return Err(Error::InvalidField("database engine settings"));
     }
-    if fields.ssh.is_some() {
-        if fields.mongo.is_some() {
-            return Err(Error::InvalidField("MongoDB transport"));
-        }
-        if fields.key.is_some() {
-            return Err(Error::InvalidField("Redis or Valkey transport"));
-        }
-        if fields.mysql.is_some() {
-            return Err(Error::InvalidField("MySQL or MariaDB transport"));
-        }
-    }
+    // Every saved network engine may route through a pinned bastion. Local
+    // file engines (SQLite, DuckDB) are not saved profiles and have no route.
     Ok(())
 }
 

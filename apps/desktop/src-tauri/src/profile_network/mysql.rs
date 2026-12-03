@@ -65,6 +65,20 @@ impl Material {
             MysqlProfileEngine::Mariadb => Family::Mariadb,
         };
         let host = datastratum_profiles::canonical_host(&self.fields.host).ok_or_else(invalid)?;
+        // Query tabs, Data tabs and cancellation each open their own MySQL
+        // connection. Each saved-profile session owns one forward; its
+        // connections and control connections all dial that forward.
+        let forward = match self.route().await? {
+            Some(route) => Some(std::sync::Arc::new(
+                datastratum_ssh::Forward::plain(route).await.map_err(|_| {
+                    diagnostic(
+                        ProfileCheckStatus::Unavailable,
+                        "Could not open the private SSH route for this database.",
+                    )
+                })?,
+            )),
+            None => None,
+        };
         let password = self
             .secret
             .as_ref()
@@ -76,31 +90,18 @@ impl Material {
                 )
             })?;
         let fields = &self.fields;
-        let secret = password.expose();
-        let ca = self.ca.as_deref();
-        if editor {
-            MysqlConnection::connect_for_editor(
-                family,
-                &host,
-                fields.port,
-                &fields.database,
-                &fields.username,
-                secret,
-                ca,
-            )
-            .await
-        } else {
-            MysqlConnection::connect(
-                family,
-                &host,
-                fields.port,
-                &fields.database,
-                &fields.username,
-                secret,
-                ca,
-            )
-            .await
-        }
+        MysqlConnection::connect_via(
+            family,
+            &host,
+            fields.port,
+            &fields.database,
+            &fields.username,
+            password.expose(),
+            self.ca.as_deref(),
+            forward,
+            editor,
+        )
+        .await
         .map_err(failure)
     }
 }

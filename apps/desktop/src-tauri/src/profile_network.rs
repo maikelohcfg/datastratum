@@ -1,4 +1,6 @@
 pub(crate) mod mysql;
+#[cfg(test)]
+mod ssh_fixture;
 use crate::tunnel::{self, Tunnel};
 use datastratum_core::{ProfileCheck, ProfileCheckStatus, ProfileFields};
 use datastratum_credentials::SecretValue;
@@ -30,6 +32,44 @@ pub fn diagnostic(status: ProfileCheckStatus, message: &str) -> ProfileCheck {
 }
 
 impl Material {
+    /// Compare the bastion's presented key with this profile's pin and build
+    /// the route to the profile's logical database endpoint. Every session the
+    /// profile opens calls this, so a changed key blocks each new connection.
+    pub(crate) async fn route(&self) -> Result<Option<Arc<Tunnel>>, ProfileCheck> {
+        use ProfileCheckStatus::{ChangedHostKey, NeedsHostKey, Unavailable};
+        let Some(bastion) = &self.fields.ssh else {
+            return Ok(None);
+        };
+        let presented = tunnel::observe(bastion)
+            .await
+            .map_err(|e| diagnostic(Unavailable, e))?;
+        if self.pinned.as_deref() != Some(&presented) {
+            let changed = self.pinned.is_some();
+            let mut check = if changed {
+                diagnostic(
+                    ChangedHostKey,
+                    "The bastion host key changed. The connection was blocked.",
+                )
+            } else {
+                diagnostic(
+                    NeedsHostKey,
+                    "Compare the presented host fingerprint with an independent source.",
+                )
+            };
+            check.presented_fingerprint = datastratum_profiles::fingerprint(&presented).ok();
+            check.pinned_fingerprint = self
+                .pinned
+                .as_deref()
+                .and_then(|k| datastratum_profiles::fingerprint(k).ok());
+            return Err(check);
+        }
+        let host = datastratum_profiles::canonical_host(&self.fields.host)
+            .ok_or_else(|| diagnostic(ProfileCheckStatus::Error, "Invalid database host."))?;
+        Tunnel::new(&host, self.fields.port, bastion, &presented)
+            .map(|tunnel| Some(Arc::new(tunnel)))
+            .map_err(|e| diagnostic(Unavailable, e))
+    }
+
     pub async fn connect_key(self) -> Result<datastratum_keyvalue::KeyConnection, KeyProfileError> {
         use datastratum_core::KeyProfileEngine;
         use datastratum_keyvalue::{KeyConnection, KeyEngine};
@@ -50,8 +90,12 @@ impl Material {
             .map_err(|_| error("Invalid logical database."))?;
         let host = datastratum_profiles::canonical_host(&self.fields.host)
             .ok_or_else(|| error("Invalid database host."))?;
+        let route = self
+            .route()
+            .await
+            .map_err(|check| KeyProfileError::Route(Box::new(check)))?;
         let password = self.secret.ok_or(KeyProfileError::CredentialRequired)?;
-        KeyConnection::from_profile(
+        KeyConnection::from_profile_via(
             engine,
             host,
             self.fields.port,
@@ -59,6 +103,7 @@ impl Material {
             password.expose(),
             database,
             self.ca.as_deref(),
+            route.map(|route| route as Arc<dyn datastratum_ssh::Route>),
         )
         .await
         .map_err(KeyProfileError::Driver)
@@ -69,6 +114,26 @@ impl Material {
         owner: (uuid::Uuid, u32),
     ) -> Result<datastratum_application::mongo::MongoConnection, ProfileCheck> {
         use datastratum_application::mongo::MongoConnection;
+        let proxy = match self.route().await? {
+            Some(route) => {
+                let host =
+                    datastratum_profiles::canonical_host(&self.fields.host).ok_or_else(|| {
+                        diagnostic(ProfileCheckStatus::Error, "Invalid MongoDB host.")
+                    })?;
+                // The driver keeps the logical hostname for TLS. The proxy admits
+                // only that host and port, so topology discovery cannot leave the route.
+                let forward = datastratum_ssh::Forward::socks5(route, &host, self.fields.port)
+                    .await
+                    .map_err(|_| {
+                        diagnostic(
+                            ProfileCheckStatus::Unavailable,
+                            "Could not open the private SSH route for MongoDB.",
+                        )
+                    })?;
+                Some(Arc::new(forward))
+            }
+            None => None,
+        };
         let client = tokio::task::spawn_blocking(move || {
             let host = datastratum_profiles::canonical_host(&self.fields.host)
                 .ok_or_else(|| diagnostic(ProfileCheckStatus::Error, "Invalid MongoDB host."))?;
@@ -83,8 +148,15 @@ impl Material {
                         "Use native entry to attach a credential for this MongoDB target.",
                     )
                 })?;
-            MongoConnection::from_profile(&self.fields, host, password, self.ca.as_deref(), owner)
-                .map_err(|error| Box::new(mongo_diagnostic(error)))
+            MongoConnection::from_profile_via(
+                &self.fields,
+                host,
+                password,
+                self.ca.as_deref(),
+                owner,
+                proxy,
+            )
+            .map_err(|error| Box::new(mongo_diagnostic(error)))
         })
         .await
         .map_err(|_| {
@@ -117,42 +189,15 @@ impl Material {
             .dbname(&self.fields.database)
             .user(&self.fields.username)
             .connect_timeout(Duration::from_secs(6));
-        let tunnel = if let Some(bastion) = &self.fields.ssh {
-            let presented = tunnel::observe(bastion)
-                .await
-                .map_err(|e| diagnostic(Unavailable, e))?;
-            if self.pinned.as_deref() != Some(&presented) {
-                let changed = self.pinned.is_some();
-                let mut check = if changed {
-                    diagnostic(
-                        ChangedHostKey,
-                        "The bastion host key changed. The connection was blocked.",
-                    )
-                } else {
-                    diagnostic(
-                        NeedsHostKey,
-                        "Compare the presented host fingerprint with an independent source.",
-                    )
-                };
-                check.presented_fingerprint = datastratum_profiles::fingerprint(&presented).ok();
-                check.pinned_fingerprint = self
-                    .pinned
-                    .as_deref()
-                    .and_then(|k| datastratum_profiles::fingerprint(k).ok());
-                return Result::Err(check);
-            }
-            let tunnel = Tunnel::new(&self.fields, bastion, &presented)
-                .map_err(|e| diagnostic(Unavailable, e))?;
-            Some(tunnel)
-        } else {
+        let tunnel = self.route().await?;
+        if tunnel.is_none() {
             config.port(self.fields.port);
-            None
-        };
+        }
         if let Some(secret) = &self.secret {
             config.password(secret.expose());
         }
         let session = match tunnel {
-            Some(route) => Session::connect_ssh(config, ca, Arc::new(route)).await,
+            Some(route) => Session::connect_ssh(config, ca, route).await,
             None => Session::connect(config, ca).await,
         }
         .map_err(pg_diagnostic)?;
@@ -234,6 +279,7 @@ pub fn pg_diagnostic(error: Error) -> ProfileCheck {
 pub enum KeyProfileError {
     Invalid(&'static str),
     CredentialRequired,
+    Route(Box<ProfileCheck>),
     Driver(datastratum_keyvalue::Error),
 }
 
@@ -253,6 +299,7 @@ impl KeyProfileError {
                 "Use native entry to attach a credential for this target.",
             ),
             Self::Invalid(message) => diagnostic(ProfileCheckStatus::Error, message),
+            Self::Route(check) => *check,
         }
     }
 }

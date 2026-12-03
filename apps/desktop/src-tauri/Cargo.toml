@@ -36,6 +36,7 @@ datastratum-keyvalue = { path = "../../../crates/keyvalue" }
 datastratum-profiles = { path = "../../../crates/profiles" }
 datastratum-mongodb = { path = "../../../crates/mongodb" }
 datastratum-sqlserver = { path = "../../../crates/sqlserver" }
+datastratum-ssh = { path = "../../../crates/ssh" }
 datastratum-postgres = { path = "../../../crates/postgres" }
 datastratum-sqlite = { path = "../../../crates/sqlite" }
 datastratum-sql-text = { path = "../../../crates/sql-text" }

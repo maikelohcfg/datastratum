@@ -151,7 +151,16 @@ pub struct Session {
     transaction: Transaction,
 }
 impl Session {
-    pub async fn connect(mut input: Connect) -> Result<Self, Error> {
+    pub async fn connect(input: Connect) -> Result<Self, Error> {
+        Self::connect_via(input, None).await
+    }
+    /// Connect directly, or through one private channel from `route` to the
+    /// route's single endpoint. `input.host` stays the logical server name,
+    /// so TLS still verifies the database certificate, never the bastion.
+    pub async fn connect_via(
+        mut input: Connect,
+        route: Option<std::sync::Arc<dyn datastratum_ssh::Route>>,
+    ) -> Result<Self, Error> {
         let password = &input.password;
         if input.port == 0
             || !valid_name(&input.host, 253)
@@ -178,13 +187,22 @@ impl Session {
             if let Some(pem) = input.ca_pem.take() {
                 config.trust_cert_ca_bundle(pem);
             }
-            let tcp = TcpStream::connect((input.host.as_str(), input.port))
-                .await
-                .map_err(|_| Error::new(Kind::Connection))?;
-            tcp.set_nodelay(true)
-                .map_err(|_| Error::new(Kind::Connection))?;
             let budget = Budget::new(PROBE_LIMIT);
-            let mut client = Client::connect(config, Wire::new(tcp, budget.clone())).await?;
+            let wire = match &route {
+                Some(route) => Wire::new(
+                    route.open().map_err(|_| Error::new(Kind::Connection))?,
+                    budget.clone(),
+                ),
+                None => {
+                    let tcp = TcpStream::connect((input.host.as_str(), input.port))
+                        .await
+                        .map_err(|_| Error::new(Kind::Connection))?;
+                    tcp.set_nodelay(true)
+                        .map_err(|_| Error::new(Kind::Connection))?;
+                    Wire::new(tcp, budget.clone())
+                }
+            };
+            let mut client = Client::connect(config, wire).await?;
             let (identity, transaction) = observe(&mut client).await?;
             if identity.database != input.database || transaction.depth != 0 {
                 return Err(Error::new(Kind::TargetChanged));

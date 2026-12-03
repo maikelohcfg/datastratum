@@ -288,6 +288,9 @@ fn credential_targets_compare_effective_auth_source_and_exact_trust_digest() {
         port: 22,
         username: "test".into(),
     });
+    validate(&compared).unwrap();
+    assert!(!same_credential_target(&fields, &compared));
+    compared.ssh.as_mut().unwrap().port = 0;
     assert!(validate(&compared).is_err());
 }
 

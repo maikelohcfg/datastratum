@@ -15,7 +15,7 @@ pub use editor::{
 pub use table::{TableApply, TableColumn, TableError, TableFailure, TablePage, TableReview};
 
 use mysql_async::{Conn, DriverError, IoError, OptsBuilder, SslOpts, Value, prelude::Queryable};
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -227,6 +227,11 @@ async fn observe(conn: &mut Conn) -> Result<Report, Error> {
 
 pub struct MysqlConnection {
     socket_id: uuid::Uuid,
+    /// Logical database port. Through SSH the driver dials a loopback forward.
+    port: u16,
+    /// Keeps this session's SSH forward open for its connection and for any
+    /// control connection made with the same options.
+    forward: Option<Arc<datastratum_ssh::Forward>>,
     transfer: transfer::State,
     conn: Conn,
     report: Report,
@@ -269,6 +274,28 @@ impl MysqlConnection {
             password,
             ca_pem,
             16 * 1024,
+            None,
+        )
+        .await
+    }
+
+    /// Open a profile connection, optionally through an owned SSH forward.
+    /// TLS still verifies `host`; only the dialed address is the forward.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_via(
+        family: Family,
+        host: &str,
+        port: u16,
+        database: &str,
+        username: &str,
+        password: &[u8],
+        ca_pem: Option<&[u8]>,
+        forward: Option<Arc<datastratum_ssh::Forward>>,
+        editor: bool,
+    ) -> Result<Self, Error> {
+        let limit = if editor { 8 * 1024 * 1024 } else { 16 * 1024 };
+        Self::admit(
+            family, host, port, database, username, password, ca_pem, limit, forward,
         )
         .await
     }
@@ -291,6 +318,7 @@ impl MysqlConnection {
             password,
             ca_pem,
             8 * 1024 * 1024,
+            None,
         )
         .await
     }
@@ -305,6 +333,7 @@ impl MysqlConnection {
         password: &[u8],
         ca_pem: Option<&[u8]>,
         packet_limit: usize,
+        forward: Option<Arc<datastratum_ssh::Forward>>,
     ) -> Result<Self, Error> {
         // The native prompt accepts text. Keep the credential out of URLs and error messages.
         if host.is_empty()
@@ -323,9 +352,16 @@ impl MysqlConnection {
         let pass =
             std::str::from_utf8(password).map_err(|_| Error::new(Failure::Authentication))?;
         let ssl = verified_tls(ca_pem)?;
+        // The TLS server name is always `host`. A forward only replaces the
+        // resolved address and port the driver dials.
+        let (dial_ips, dial_port) = match &forward {
+            Some(forward) => (Some(vec![forward.address().ip()]), forward.address().port()),
+            None => (None, port),
+        };
         let opts = OptsBuilder::default()
             .ip_or_hostname(host)
-            .tcp_port(port)
+            .resolved_ips(dial_ips)
+            .tcp_port(dial_port)
             .prefer_socket(false)
             .db_name(Some(database))
             .user(Some(username))
@@ -346,6 +382,8 @@ impl MysqlConnection {
         match checked {
             Ok(report) => Ok(Self {
                 socket_id: uuid::Uuid::new_v4(),
+                port,
+                forward,
                 transfer: transfer::State::Idle,
                 conn,
                 report,

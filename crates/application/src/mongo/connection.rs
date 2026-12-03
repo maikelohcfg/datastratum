@@ -7,7 +7,7 @@ use mongodb::{
     bson::doc,
     error::{Error as MongoError, ErrorKind},
     event::{EventHandler, sdam::SdamEvent},
-    options::{ClientOptions, Credential, ServerAddress, Tls, TlsOptions},
+    options::{ClientOptions, Credential, ServerAddress, Socks5Proxy, Tls, TlsOptions},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -192,7 +192,7 @@ pub fn connection_from_environment(
         username,
         source,
     }
-    .open(password, tls, (identity, 1), ca_file)
+    .open(password, tls, (identity, 1), ca_file, None)
 }
 
 struct Endpoint {
@@ -220,6 +220,7 @@ impl Endpoint {
         tls: Tls,
         owner: (Uuid, u32),
         ca_file: Option<NamedTempFile>,
+        forward: Option<Arc<datastratum_ssh::Forward>>,
     ) -> Result<MongoConnection, Error> {
         let Self {
             host,
@@ -258,6 +259,20 @@ impl Endpoint {
             .connect_timeout(Duration::from_secs(5))
             .server_selection_timeout(Duration::from_secs(6))
             .build();
+        let mut options = options;
+        if let Some(forward) = &forward {
+            // Every client built from these options, including monitors and
+            // independent verification clients, connects through the proxy.
+            // TLS still verifies `host`, which the proxy alone may reach.
+            let address = forward.address();
+            options.socks5_proxy = Some(
+                Socks5Proxy::builder()
+                    .host(address.ip().to_string())
+                    .port(address.port())
+                    .authentication(forward.socks5_credentials())
+                    .build(),
+            );
+        }
         GuardedDatabase::open(options.clone(), &database)
             .map(|database| MongoConnection {
                 database,
@@ -265,6 +280,7 @@ impl Endpoint {
                 options,
                 tls_failed,
                 _ca_file: ca_file,
+                _forward: forward,
                 host,
                 port,
             })
@@ -281,6 +297,8 @@ pub struct MongoConnection {
     tls_failed: Arc<AtomicBool>,
     // The driver may rebuild TLS state for a new pool connection.
     _ca_file: Option<NamedTempFile>,
+    // The SSH proxy outlives every client built from `options`.
+    _forward: Option<Arc<datastratum_ssh::Forward>>,
     host: String,
     port: u16,
 }
@@ -295,8 +313,21 @@ impl MongoConnection {
         ca: Option<&[u8]>,
         owner: (Uuid, u32),
     ) -> Result<Self, Error> {
+        Self::from_profile_via(fields, host, password, ca, owner, None)
+    }
+
+    /// As `from_profile`. A profile with an SSH route must supply its SOCKS5
+    /// forward, which admits only this profile's logical host and port.
+    pub fn from_profile_via(
+        fields: &ProfileFields,
+        host: String,
+        password: &str,
+        ca: Option<&[u8]>,
+        owner: (Uuid, u32),
+        forward: Option<Arc<datastratum_ssh::Forward>>,
+    ) -> Result<Self, Error> {
         let settings = fields.mongo.as_ref().ok_or(Error::Configuration)?;
-        if fields.ssh.is_some() || password.is_empty() {
+        if fields.ssh.is_some() != forward.is_some() || password.is_empty() {
             return Err(Error::Configuration);
         }
         validate_target(&host, ConnectionMode::VerifiedTls)?;
@@ -325,7 +356,7 @@ impl MongoConnection {
                 "authentication database",
             )?,
         }
-        .open(password.to_owned(), tls, owner, ca_file)
+        .open(password.to_owned(), tls, owner, ca_file, forward)
     }
     pub fn host(&self) -> &str {
         &self.host

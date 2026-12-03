@@ -44,6 +44,9 @@ struct Endpoint {
     password: Zeroizing<Vec<u8>>,
     database: u32,
     tls: Option<TlsConnector>,
+    /// Each socket of this endpoint, including reopened and verification
+    /// sockets, uses its own private SSH channel. Holding the route keeps it.
+    route: Option<Arc<dyn datastratum_ssh::Route>>,
 }
 
 const MAX_CA_BYTES: usize = 4 * 1024 * 1024;
@@ -180,19 +183,37 @@ impl Endpoint {
             password,
             database: 0,
             tls,
+            route: None,
         })
     }
 
     async fn open(&self) -> Result<(Wire, Identity), Error> {
         timeout(IO_DEADLINE, async {
-            let socket = TcpStream::connect((self.host.as_str(), self.port))
-                .await
-                .map_err(|_| Error::Connection)?;
-            let mut wire = if let Some(tls) = &self.tls {
+            let mut wire = if let Some(route) = &self.route {
+                // Only verified TLS is offered through a bastion. The server
+                // name stays the logical host the bastion forwards to.
+                let tls = self.tls.as_ref().ok_or(Error::Tls)?;
+                let channel = route.open().map_err(|_| Error::Connection)?;
                 let name = ServerName::try_from(self.host.clone()).map_err(|_| Error::Tls)?;
-                Wire::new(tls.connect(name, socket).await.map_err(|_| Error::Tls)?)
+                // A rejected certificate is invalid data. A channel that ends
+                // before the server answers is a lost route, not a TLS failure.
+                Wire::new(tls.connect(name, channel).await.map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::InvalidData {
+                        Error::Tls
+                    } else {
+                        Error::Connection
+                    }
+                })?)
             } else {
-                Wire::new(socket)
+                let socket = TcpStream::connect((self.host.as_str(), self.port))
+                    .await
+                    .map_err(|_| Error::Connection)?;
+                if let Some(tls) = &self.tls {
+                    let name = ServerName::try_from(self.host.clone()).map_err(|_| Error::Tls)?;
+                    Wire::new(tls.connect(name, socket).await.map_err(|_| Error::Tls)?)
+                } else {
+                    Wire::new(socket)
+                }
             };
             match wire
                 .reply("AUTH", &[b"AUTH", self.username.as_bytes(), &self.password])
@@ -348,6 +369,21 @@ impl KeyConnection {
         database: u32,
         ca: Option<&[u8]>,
     ) -> Result<Self, Error> {
+        Self::from_profile_via(engine, host, port, username, password, database, ca, None).await
+    }
+
+    /// As `from_profile`, optionally through a pinned SSH route to `host`:`port`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn from_profile_via(
+        engine: KeyEngine,
+        host: String,
+        port: u16,
+        username: String,
+        password: &[u8],
+        database: u32,
+        ca: Option<&[u8]>,
+        route: Option<Arc<dyn datastratum_ssh::Route>>,
+    ) -> Result<Self, Error> {
         if !valid_host(&host) {
             return Err(Error::Setting("host"));
         }
@@ -382,6 +418,7 @@ impl KeyConnection {
             password: Zeroizing::new(password.to_vec()),
             database,
             tls: Some(tls),
+            route,
         }))
         .await
     }

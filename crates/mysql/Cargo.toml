@@ -11,6 +11,7 @@ description = "Verified MySQL and MariaDB profile connections"
 
 [dependencies]
 datastratum-core.workspace = true
+datastratum-ssh = { path = "../ssh" }
 serde_json.workspace = true
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }

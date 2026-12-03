@@ -242,7 +242,8 @@ impl MysqlConnection {
         Source {
             report: self.report.clone(),
             host: opts.ip_or_hostname().to_owned(),
-            port: opts.tcp_port(),
+            // The logical port, also when the driver dials an SSH forward.
+            port: self.port,
             user: opts.user().unwrap_or("").to_owned(),
             thread: self.conn.id(),
             socket: self.socket_id,

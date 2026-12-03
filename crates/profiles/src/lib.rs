@@ -103,15 +103,15 @@ const PROFILE_SELECT: &str = "SELECT id,revision,name,environment,host,port,db_n
     d.profile_id,d.auth_database,d.ca_name,d.ca_sha256,engine,length(d.ca_pem)
     FROM saved_profile p LEFT JOIN direct_profile d ON d.profile_id=p.id";
 
+/// Any stored network engine may carry an SSH route. Earlier releases treated
+/// a direct-engine route as corrupt, so they refuse such a profile instead of
+/// connecting to it without its bastion.
 fn stored_engine(
     engine: &str,
     direct: bool,
     has_auth_database: bool,
-    has_ssh: bool,
+    _has_ssh: bool,
 ) -> Result<ProfileEngine, Error> {
-    if direct && has_ssh {
-        return Err(Error::Corrupt);
-    }
     match (engine, direct, has_auth_database) {
         ("postgresql", false, false) => Ok(ProfileEngine::Postgresql),
         ("mongodb", true, _) => Ok(ProfileEngine::Mongodb),

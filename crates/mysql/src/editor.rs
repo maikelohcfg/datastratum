@@ -153,6 +153,8 @@ struct Active {
 #[derive(Clone)]
 pub struct EditorCancel {
     opts: Opts,
+    // A control connection reuses these options, including any SSH forward.
+    _forward: Option<std::sync::Arc<datastratum_ssh::Forward>>,
     report: Report,
     thread: u32,
     slot: Arc<std::sync::Mutex<Option<Active>>>,
@@ -313,6 +315,7 @@ impl MysqlConnection {
         };
         let cancel = EditorCancel {
             opts: self.conn.opts().clone(),
+            _forward: self.forward.clone(),
             report: self.report.clone(),
             thread: self.conn.id(),
             slot: Default::default(),

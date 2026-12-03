@@ -59,18 +59,21 @@ fn each_family_accepts_its_character_limits_and_only_direct_tls() {
                 }),
                 ..source.clone()
             },
-            ProfileFields {
-                ssh: Some(SshSettings {
-                    host: "jump.invalid".into(),
-                    port: 22,
-                    username: "tunnel".into(),
-                }),
-                ..source.clone()
-            },
         ] {
             assert!(validate_transport(&invalid).is_err());
             assert!(!same_credential_target(&invalid, &invalid));
         }
+        let routed = ProfileFields {
+            ssh: Some(SshSettings {
+                host: "jump.invalid".into(),
+                port: 22,
+                username: "tunnel".into(),
+            }),
+            ..source.clone()
+        };
+        validate_transport(&routed).unwrap();
+        assert!(same_credential_target(&routed, &routed));
+        assert!(!same_credential_target(&routed, &source));
     }
 }
 
@@ -199,10 +202,25 @@ fn damaged_direct_metadata_cannot_return_a_reference_or_trust_bundle() {
     let f = fields(MysqlProfileEngine::Mariadb);
     let profile = store.save_reserved(None, f, &reservation).unwrap().profile;
     let other = Connection::open(&path).unwrap();
+    // A bastion route is valid for every network engine.
     other.execute(
         "UPDATE saved_profile SET ssh_host='jump.invalid',ssh_port=22,ssh_user='tunnel' WHERE id=?1",
         [profile.id.to_string()],
     ).unwrap();
+    assert_eq!(store.get(profile.id).unwrap().fields.ssh.unwrap().port, 22);
+    other
+        .execute(
+            "UPDATE saved_profile SET ssh_host=NULL,ssh_port=NULL,ssh_user=NULL WHERE id=?1",
+            [profile.id.to_string()],
+        )
+        .unwrap();
+    // A MongoDB-only authentication database is not valid MariaDB metadata.
+    other
+        .execute(
+            "UPDATE direct_profile SET auth_database='admin' WHERE profile_id=?1",
+            [profile.id.to_string()],
+        )
+        .unwrap();
     assert!(matches!(store.get(profile.id), Err(Error::Corrupt)));
     assert!(matches!(
         store.selected_ca((profile.id, 1)),
@@ -210,7 +228,7 @@ fn damaged_direct_metadata_cannot_return_a_reference_or_trust_bundle() {
     ));
     other
         .execute(
-            "UPDATE saved_profile SET ssh_host=NULL,ssh_port=NULL,ssh_user=NULL WHERE id=?1",
+            "UPDATE direct_profile SET auth_database=NULL WHERE profile_id=?1",
             [profile.id.to_string()],
         )
         .unwrap();
