@@ -1,12 +1,14 @@
 import { invoke } from "./native";
 import { listen } from "@tauri-apps/api/event";
-import { AI_STREAM_EVENT, MAX_AI_REPLY_BYTES, MAX_AI_SQL_DRAFT_BYTES } from "../../../packages/contracts/src/index";
-import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiStreamEvent, AiTask, AiTurn } from "../../../packages/contracts/src/index";
+import { AI_STREAM_EVENT, MAX_AI_EXPLORE_BYTES, MAX_AI_EXPLORE_READS, MAX_AI_EXPLORE_REQUESTS, MAX_AI_EXPLORE_TABLES, MAX_AI_REPLY_BYTES, MAX_AI_SQL_DRAFT_BYTES } from "../../../packages/contracts/src/index";
+import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiStreamEvent, AiTask, AiTool, AiTurn } from "../../../packages/contracts/src/index";
 
 import { validIndexPlan } from "./index-proposal-native";
 
 const encoder = new TextEncoder();
-const phases: AiPhase[] = ["firstReview", "toolRequested", "metadataReview", "firstSending", "metadataSending",
+const open: AiPhase[] = ["firstReview", "toolRequested", "metadataReview", "firstSending", "metadataSending", "answered", "followupReview", "followupSending"];
+const tools: AiTool[] = ["listTables", "describeTable", "listForeignKeys"];
+const phases: AiPhase[] = [...open,
   "completed", "declined", "kept", "denied", "stale", "unavailable", "uncertain", "withheld", "stopped"];
 
 function ensure(condition: unknown): asserts condition {
@@ -30,15 +32,39 @@ export async function openContext(sessionId: string, schema: string, table: stri
   ensure(entry.recipients.every(r => r.id && r.label && r.model && r.endpoint && typeof r.local === "boolean" &&
     ["ollama", "openAiCompatible", "anthropic", "codex"].includes(r.kind) && typeof r.experimental === "boolean" && (!r.experimental || !r.local)));
   ensure(new Set(entry.recipients.map(r => r.id)).size === entry.recipients.length);
+  // Older native builds send no table list. A multi-step turn is then not offered.
+  entry.tables ??= []; entry.table ??= table;
+  ensure(Array.isArray(entry.tables) && entry.tables.length <= 256 && entry.tables.every(t => typeof t === "string" && t.length > 0) &&
+    new Set(entry.tables).size === entry.tables.length && (entry.tables.length === 0 || entry.tables.includes(entry.table)));
   return entry;
 }
 
-export type Choice = { recipient: AiRecipient; columns: string[]; indexQuery?: AiIndexQuery | null; task: AiTask };
+/** `tables` are the tables a multi-step turn may describe; such a turn selects no columns. */
+export type Choice = { recipient: AiRecipient; columns: string[]; indexQuery?: AiIndexQuery | null; task: AiTask; tables?: string[] | null };
+const bytes = (s: string) => encoder.encode(s).byteLength;
+// A multi-step turn states its approved scope, the pending tool request and what was read so far.
+function exploring(t: AiTurn, count: number) {
+  const e = t.explore;
+  if (e == null) { ensure(!open.includes(t.phase)); return; }
+  ensure(typeof e.schema === "string" && e.schema && Array.isArray(e.tables) && e.tables.length === count && count <= MAX_AI_EXPLORE_TABLES &&
+    e.tables.every(n => typeof n === "string" && n) && new Set(e.tables).size === count && typeof e.followed === "boolean");
+  const named = (tool: unknown, target: unknown) => tools.includes(tool as AiTool) && (tool === "listTables" ? target === e.schema : e.tables.includes(target as string));
+  ensure(e.request == null || named(e.request.tool, e.request.target));
+  ensure((t.phase === "toolRequested") === (e.request != null));
+  ensure(Array.isArray(e.reads) && e.reads.length <= MAX_AI_EXPLORE_READS &&
+    e.reads.every(r => named(r.tool, r.target) && Number.isSafeInteger(r.bytes) && r.bytes > 0 && r.bytes <= 4096));
+  ensure(Number.isSafeInteger(e.requests) && e.requests >= 1 && e.requests <= MAX_AI_EXPLORE_REQUESTS && e.requests > e.reads.length);
+  ensure(Number.isSafeInteger(e.disclosedBytes) && e.disclosedBytes <= MAX_AI_EXPLORE_BYTES && e.disclosedBytes === e.reads.reduce((n, r) => n + r.bytes, 0));
+  ensure(e.result == null || (t.phase === "metadataReview" && typeof e.result === "string" && bytes(e.result) === e.reads.at(-1)?.bytes));
+  ensure((t.phase === "metadataReview") === (e.result != null));
+  ensure(e.answer == null || (e.followed && typeof e.answer === "string" && e.answer.trim().length > 0 && bytes(e.answer) <= MAX_AI_REPLY_BYTES));
+  ensure(!["followupReview", "followupSending"].includes(t.phase) || e.answer != null);
+  ensure(t.phase !== "answered" || (!e.followed && t.message.trim().length > 0));
+}
 function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) {
   ensure(t.id && t.contextId === entry.id && (!id || t.id === id) && phases.includes(t.phase));
   ensure(sameRecipient(t.recipient, choice.recipient) && Array.isArray(t.columns));
-  const redacted = t.columns.length === 0 && !t.disclosure && t.metadata?.length === 0 &&
-    !["firstReview", "toolRequested", "metadataReview", "firstSending", "metadataSending"].includes(t.phase);
+  const redacted = t.columns.length === 0 && !t.disclosure && t.metadata?.length === 0 && !open.includes(t.phase);
   ensure(redacted || (t.columns.length === choice.columns.length && t.columns.every((c, i) => c === choice.columns[i])));
   ensure(Array.isArray(t.events) && t.events.every(e => typeof e === "string") && typeof t.message === "string");
   ensure(Array.isArray(t.metadata) && t.metadata.length <= t.columns.length &&
@@ -52,6 +78,8 @@ function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) 
   ensure(!t.proposalId || (t.phase === "completed" && typeof t.proposalId === "string"));
   // The task is fixed at review. Only a completed draft turn can carry a statement for an editor.
   ensure(t.task === choice.task);
+  if (choice.task === "explore") { ensure(t.columns.length === 0 && t.metadata.length === 0); exploring(t, choice.tables?.length ?? t.explore?.tables.length ?? 0); }
+  else ensure(t.explore == null && !["answered", "followupReview", "followupSending"].includes(t.phase));
   ensure(t.sqlDraft == null || (t.task === "draft" && t.phase === "completed" && typeof t.sqlDraft === "string" &&
     t.sqlDraft.trim() === t.sqlDraft && t.sqlDraft.length > 0 && encoder.encode(t.sqlDraft).byteLength <= MAX_AI_SQL_DRAFT_BYTES));
   ensure(!t.plan || validIndexPlan(t.plan));
@@ -68,7 +96,7 @@ function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) 
     ensure(t.metadata.length === t.columns.length);
     if (t.indexQuery) ensure(t.plan.length > 0);
   }
-  if (t.phase === "firstReview" || t.phase === "metadataReview") {
+  if (t.phase === "firstReview" || t.phase === "metadataReview" || t.phase === "followupReview") {
     const disclosure = t.disclosure;
     ensure(disclosure && disclosure.id && disclosure.body && Number.isSafeInteger(disclosure.bytes) &&
       encoder.encode(disclosure.body).byteLength === disclosure.bytes);
@@ -78,18 +106,30 @@ function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) 
 
 export async function reviewContext(sessionId: string, entry: AiContextEntry, choice: Choice, localOnly: boolean, prompt: string) {
   ensure((!localOnly || choice.recipient.local) && entry.recipients.some(r => sameRecipient(r, choice.recipient)));
-  ensure(choice.columns.length >= 1 && choice.columns.length <= 3 && choice.columns.every(c => entry.columns.some(v => v.name === c)));
+  const tables = choice.task === "explore" ? choice.tables ?? [] : null;
+  if (tables) ensure(choice.columns.length === 0 && tables.length >= 1 && tables.length <= MAX_AI_EXPLORE_TABLES &&
+    new Set(tables).size === tables.length && tables.every(t => entry.tables.includes(t)));
+  else ensure(!choice.tables && choice.columns.length >= 1 && choice.columns.length <= 3 && choice.columns.every(c => entry.columns.some(v => v.name === c)));
   ensure((choice.task === "index") === !!choice.indexQuery);
   const turn = await invoke<AiTurn>("ai_context_review", { sessionId, contextId: entry.id, recipientId: choice.recipient.id,
-    columns: choice.columns, localOnly, prompt, indexQuery: choice.indexQuery ?? null, task: choice.task });
+    columns: choice.columns, localOnly, prompt, indexQuery: choice.indexQuery ?? null, task: choice.task, tables });
   return checked(turn, entry, choice);
 }
 
 export async function takeAction(action: "send" | "allow" | "stop" | "status", sessionId: string, entry: AiContextEntry, turn: AiTurn) {
   const args = { sessionId, turnId: turn.id };
-  if (action === "send") ensure((turn.phase === "firstReview" || turn.phase === "metadataReview") && turn.disclosure?.id);
+  if (action === "send") ensure((turn.phase === "firstReview" || turn.phase === "metadataReview" || turn.phase === "followupReview") && turn.disclosure?.id);
   const next = await invoke<AiTurn>("ai_context_" + action, action === "send" ? { ...args, consentId: turn.disclosure!.id } : args);
-  return checked(next, entry, turn, turn.id);
+  return checked(next, entry, same(turn), turn.id);
+}
+// A later view of one turn keeps its recipient, task, columns and number of approved tables.
+const same = (turn: AiTurn): Choice => ({ recipient: turn.recipient, columns: turn.columns, indexQuery: turn.indexQuery, task: turn.task, tables: turn.explore?.tables });
+
+/** Prepare the one follow-up question of an answered multi-step turn for review. Nothing is sent. */
+export async function followUp(sessionId: string, entry: AiContextEntry, turn: AiTurn, prompt: string) {
+  ensure(turn.phase === "answered" && turn.task === "explore" && prompt.trim().length > 0);
+  const next = await invoke<AiTurn>("ai_context_followup", { sessionId, turnId: turn.id, prompt });
+  return checked(next, entry, same(turn), turn.id);
 }
 
 export type ReplyStream = { turnId: string; request: number; text: string };

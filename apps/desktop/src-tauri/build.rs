@@ -208,6 +208,7 @@ fn main() {
         "ai_context_review",
         "ai_context_send",
         "ai_context_allow",
+        "ai_context_followup",
         "ai_context_stop",
         "ai_context_status",
         "ai_context_release",

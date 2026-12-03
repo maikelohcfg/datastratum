@@ -30,6 +30,13 @@ pub struct AiContextEntry {
     pub role: String,
     pub columns: Vec<AiColumn>,
     pub recipients: Vec<AiRecipient>,
+    /// Name of the opened table, which is one of `tables` when that list could be read.
+    #[serde(default)]
+    pub table: String,
+    /// Tables of the opened table's schema that the metadata role can describe. Empty when the
+    /// list could not be read; a multi-step turn is then unavailable.
+    #[serde(default)]
+    pub tables: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -71,6 +78,9 @@ pub struct AiTurn {
     /// Why the provider request failed, reduced to a fixed code and numbers.
     #[serde(default)]
     pub failure: Option<AiFailure>,
+    /// Scope, pending tool request and reads of a multi-step turn.
+    #[serde(default)]
+    pub explore: Option<AiExplore>,
     pub message: String,
     pub events: Vec<String>,
 }
@@ -134,7 +144,68 @@ pub enum AiTask {
     Explain,
     Index,
     Draft,
+    /// Several reviewed metadata reads within an approved schema and set of tables.
+    Explore,
 }
+
+/// A fixed, read-only metadata tool of a multi-step turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AiTool {
+    ListTables,
+    DescribeTable,
+    ListForeignKeys,
+}
+
+/// What the provider asked to read. `target` is the approved schema or one approved table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiToolRequest {
+    pub tool: AiTool,
+    pub target: String,
+}
+
+/// One read whose result was placed in a reviewed request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRead {
+    pub tool: AiTool,
+    pub target: String,
+    /// Bytes of the tool result as it appears in the reviewed request.
+    pub bytes: u32,
+}
+
+/// State of a multi-step turn. Names are display-quoted and tables are schema-qualified.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiExplore {
+    /// The schema whose tables may be listed.
+    pub schema: String,
+    /// The tables that may be described and whose foreign keys may be listed.
+    pub tables: Vec<String>,
+    /// The tool request waiting for a decision.
+    pub request: Option<AiToolRequest>,
+    /// The tool result inside the request under review, as the JSON text the provider will get.
+    pub result: Option<String>,
+    /// The first answer, once a follow-up question has been prepared.
+    pub answer: Option<String>,
+    pub reads: Vec<AiRead>,
+    /// Provider requests reviewed so far, the one under review included.
+    pub requests: u32,
+    /// Bytes of tool results in the reviewed requests so far.
+    pub disclosed_bytes: u32,
+    /// The turn's one follow-up question has been asked.
+    pub followed: bool,
+}
+
+/// Provider requests in one multi-step turn, the follow-up question's included.
+pub const MAX_AI_EXPLORE_REQUESTS: u32 = 6;
+/// Metadata reads in one multi-step turn.
+pub const MAX_AI_EXPLORE_READS: u32 = 4;
+/// Tables that can be approved for one multi-step turn.
+pub const MAX_AI_EXPLORE_TABLES: usize = 8;
+/// Bytes of tool results disclosed in one multi-step turn.
+pub const MAX_AI_EXPLORE_BYTES: usize = 12 * 1024;
 
 /// Upper bound of a statement offered to an SQL editor from an assistant reply.
 pub const MAX_AI_SQL_DRAFT_BYTES: usize = 4096;
@@ -147,6 +218,10 @@ pub enum AiPhase {
     ToolRequested,
     MetadataReview,
     MetadataSending,
+    /// A multi-step turn has its answer and can take one follow-up question.
+    Answered,
+    FollowupReview,
+    FollowupSending,
     Completed,
     Declined,
     Kept,

@@ -33,6 +33,7 @@ fn saved_profile_two_disclosures() {
             ai_context_review,
             ai_context_send,
             ai_context_allow,
+            ai_context_followup,
             ai_context_stop,
             ai_context_status,
             ai_context_release
@@ -304,19 +305,20 @@ fn saved_profile_two_disclosures() {
         assert!(answered["message"].as_str().unwrap().contains("```sql"));
     }
 
+    // Ask the acceptance script to run one named statement on the fixture and wait for it.
+    let fixture_action = |action: &str| {
+        fs::write(root.join(format!("{action}-requested")), []).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !root.join(format!("{action}-observed")).exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Fixture observation timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    };
     // The deterministic transport fixture also exercises withheld metadata and lost acknowledgements.
     if scripted {
-        let fixture_action = |action: &str| {
-            fs::write(root.join(format!("{action}-requested")), []).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while !root.join(format!("{action}-observed")).exists() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "Fixture observation timed out"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-        };
         fixture_action("explorer-before");
         let slow = review("slow");
         std::thread::scope(|scope| {
@@ -423,6 +425,363 @@ fn saved_profile_two_disclosures() {
                 action, outcome["message"]
             );
         }
+    }
+    // A multi-step turn: the operator approves a schema and tables, and the provider may ask for
+    // several fixed metadata reads. Each read needs its own decision and each request its own
+    // review. One follow-up question can be added within the same bounds.
+    if scripted {
+        fixture_action("regrant");
+    }
+    assert_eq!(entry["table"], "orders");
+    assert_eq!(
+        entry["tables"],
+        json!(["customers", "order_notes", "orders"])
+    );
+    let explore_args = |text: &str, tables: Value| {
+        let mut args = review_args(text, json!([]));
+        args["task"] = json!("explore");
+        args["tables"] = tables;
+        args
+    };
+    let approved = json!(["orders", "customers"]);
+    for refused in [
+        explore_args("explore", json!([])),
+        explore_args("explore", json!(["payments"])),
+        explore_args("explore", json!(["orders", "orders"])),
+        explore_args("explore", json!(["reports.orders"])),
+        explore_args("explore", Value::Null),
+        {
+            let mut args = explore_args("explore", approved.clone());
+            args["task"] = json!("explain");
+            args
+        },
+    ] {
+        assert!(
+            invoke("ai_context_review", refused.clone()).is_err(),
+            "{refused}"
+        );
+    }
+    let parsed = |text: &Value| serde_json::from_str::<Value>(text.as_str().unwrap()).unwrap();
+    // Send each reviewed request and allow each requested read until the provider answers or
+    // the turn ends. Returns every view that carried a disclosure, and the last view.
+    let explore = |start: &Value, record_as: Option<&str>| {
+        let (mut view, mut reviewed) = (start.clone(), vec![]);
+        loop {
+            if let Some(name) = record_as {
+                record(
+                    &format!("{name}-{}-reviewed.json", reviewed.len() + 1),
+                    &view,
+                );
+            }
+            reviewed.push(view.clone());
+            view = call("ai_context_send", dispatch(&view));
+            if view["phase"] != "toolRequested" {
+                break (reviewed, view);
+            }
+            view = call("ai_context_allow", turn_args(start));
+            if view["phase"] != "metadataReview" {
+                break (reviewed, view);
+            }
+        }
+    };
+    let question = if scripted {
+        "explore"
+    } else {
+        "Which column links public.orders to public.customers? Use the tools to check before you answer."
+    };
+    let exploring = call(
+        "ai_context_review",
+        explore_args(question, approved.clone()),
+    );
+    assert_eq!(exploring["phase"], "firstReview");
+    assert_eq!(exploring["task"], "explore");
+    assert_eq!(exploring["columns"], json!([]));
+    assert_eq!(
+        exploring["explore"],
+        json!({"schema":"public","tables":["public.orders","public.customers"],"request":null,
+            "result":null,"answer":null,"reads":[],"requests":1,"disclosedBytes":0,"followed":false})
+    );
+    let first_body = parsed(&exploring["disclosure"]["body"]);
+    assert_eq!(
+        first_body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["list_tables", "describe_table", "list_foreign_keys"]
+    );
+    assert!(
+        !exploring["disclosure"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("order_notes")
+    );
+    let (mut reviewed, mut last) = explore(&exploring, Some("explore"));
+    let mut answers = vec![];
+    if last["phase"] == "answered" {
+        answers.push(last["message"].clone());
+        assert_eq!(
+            call("ai_context_status", turn_args(&exploring))["phase"],
+            "answered"
+        );
+        // A question that cannot be rendered leaves the answered turn open.
+        let mut blank = turn_args(&exploring);
+        blank["prompt"] = json!(" ");
+        assert!(invoke("ai_context_followup", blank).is_err());
+        let mut more = turn_args(&exploring);
+        more["prompt"] = json!(if scripted {
+            "explore-more"
+        } else {
+            "What is the SQL type of that column?"
+        });
+        let follow = call("ai_context_followup", more.clone());
+        assert_eq!(follow["phase"], "followupReview", "{}", follow["message"]);
+        assert_eq!(follow["explore"]["followed"], true);
+        assert_eq!(follow["explore"]["answer"], answers[0]);
+        let body = parsed(&follow["disclosure"]["body"]);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages[messages.len() - 2]["content"], answers[0]);
+        assert_eq!(
+            parsed(&messages[messages.len() - 1]["content"]),
+            json!({"prompt":more["prompt"]})
+        );
+        assert!(invoke("ai_context_followup", more).is_err());
+        let (rest, end) = explore(&follow, None);
+        for (i, view) in rest.iter().enumerate() {
+            record(
+                &format!("explore-{}-reviewed.json", reviewed.len() + i + 1),
+                view,
+            );
+        }
+        reviewed.extend(rest);
+        last = end;
+        if last["phase"] == "completed" {
+            answers.push(last["message"].clone());
+        }
+    }
+    fs::write(
+        root.join("explore-outcome.json"),
+        json!({"turnId":exploring["id"],"phase":last["phase"],"explore":last["explore"],"answers":answers,
+            "message":last["message"],"events":last["events"],"usage":last["usage"],"failure":last["failure"],
+            "bodies":reviewed.iter().map(|v| v["disclosure"]["bytes"].clone()).collect::<Vec<_>>()})
+        .to_string(),
+    )
+    .unwrap();
+    // Every request stayed within the turn's fixed bounds, whatever the provider asked for.
+    assert!(reviewed.len() <= 6 && last["events"].as_array().unwrap().len() <= 40);
+    for view in &reviewed {
+        let bytes = view["disclosure"]["bytes"].as_u64().unwrap();
+        assert!(bytes <= 32 * 1024);
+        let state = &view["explore"];
+        assert!(state["reads"].as_array().unwrap().len() <= 4);
+        assert!(state["disclosedBytes"].as_u64().unwrap() <= 12 * 1024);
+        // Only the one column the metadata role may reference is ever described for customers,
+        // and a table that role cannot see is never named. A real model's own text is not checked.
+        let text = if scripted {
+            &view["disclosure"]["body"]
+        } else {
+            &state["result"]
+        };
+        for hidden in ["email", "credit_limit", "joined_at", "payments"] {
+            assert!(
+                !text.as_str().unwrap_or("").contains(hidden),
+                "{hidden} in {text}"
+            );
+        }
+    }
+    if scripted {
+        assert_eq!(last["phase"], "completed", "{}", last["message"]);
+        assert_eq!(
+            answers,
+            [
+                "public.orders references public.customers through customer_id.",
+                "The key column is customer_id, a bigint."
+            ]
+        );
+        assert_eq!(last["explore"]["answer"], answers[0]);
+        assert_eq!(reviewed.len(), 6);
+        let results: Vec<Value> = reviewed
+            .iter()
+            .filter(|v| v["phase"] == "metadataReview")
+            .map(|v| parsed(&v["explore"]["result"]))
+            .collect();
+        assert_eq!(
+            results,
+            [
+                json!({"schema":"public","tables":["public.customers","public.order_notes","public.orders"],"not_shown":0}),
+                // order_notes also references orders. It is outside the approved tables, so only its count shows.
+                json!({"table":"public.orders","references":[{"constraint":"orders_customer_id_fkey",
+                    "columns":["customer_id"],"table":"public.customers","referenced_columns":["id"]}],
+                    "referenced_by":[],"not_shown":2}),
+                json!({"table":"public.customers","columns":[{"name":"id","type":"bigint","nullable":false}],"not_shown":0}),
+                json!({"table":"public.orders","columns":[
+                    {"name":"id","type":"bigint","nullable":false},
+                    {"name":"customer_id","type":"bigint","nullable":false},
+                    {"name":"placed_at","type":"timestamp with time zone","nullable":false}],"not_shown":0}),
+            ]
+        );
+        let reads = last["explore"]["reads"].as_array().unwrap();
+        assert_eq!(
+            reads
+                .iter()
+                .map(|r| (r["tool"].as_str().unwrap(), r["target"].as_str().unwrap()))
+                .collect::<Vec<_>>(),
+            [
+                ("listTables", "public"),
+                ("listForeignKeys", "public.orders"),
+                ("describeTable", "public.customers"),
+                ("describeTable", "public.orders"),
+            ]
+        );
+        assert_eq!(
+            last["explore"]["disclosedBytes"].as_u64().unwrap(),
+            reads
+                .iter()
+                .map(|r| r["bytes"].as_u64().unwrap())
+                .sum::<u64>()
+        );
+        // The sixth request is the turn's last: it offers no tool.
+        let final_body = parsed(&reviewed[5]["disclosure"]["body"]);
+        assert!(
+            final_body
+                .get("tools")
+                .is_none_or(|t| t.as_array().is_some_and(Vec::is_empty))
+        );
+        let step = [
+            "tool_requested",
+            "tool_authorized",
+            "metadata_reviewed",
+            "metadata_authorized",
+            "metadata_dispatched",
+        ];
+        let mut expected = vec!["first_reviewed", "first_authorized", "first_dispatched"];
+        expected.extend(step.iter().cycle().take(15));
+        expected.extend([
+            "answered",
+            "followup_reviewed",
+            "followup_authorized",
+            "followup_dispatched",
+        ]);
+        expected.extend(step);
+        expected.push("completed");
+        assert_eq!(last["events"], json!(expected));
+        // Both answers were streamed to the window in two fragments each.
+        assert_eq!(
+            fragments(&exploring, 4).concat(),
+            answers[0].as_str().unwrap()
+        );
+        assert_eq!(fragments(&exploring, 6).len(), 2);
+        assert_eq!(last["usage"]["requests"], 2);
+        assert_eq!(
+            call("ai_context_status", turn_args(&exploring))["phase"],
+            "completed"
+        );
+        let mut again = turn_args(&exploring);
+        again["prompt"] = json!("another");
+        assert!(invoke("ai_context_followup", again).is_err());
+
+        // Anything outside the fixed tools or the approved scope ends the turn as denied, and so
+        // does a tool call after the read bound has removed the tools.
+        for (prompt, requests) in [
+            ("explore-outside", 1),
+            ("explore-sql", 1),
+            ("explore-greedy", 5),
+        ] {
+            let start = call("ai_context_review", explore_args(prompt, approved.clone()));
+            let (sent, end) = explore(&start, None);
+            assert_eq!(end["phase"], "denied", "{prompt}: {}", end["message"]);
+            assert_eq!(end["failure"]["code"], "tool_denied");
+            assert!(end["explore"].is_null());
+            assert_eq!(sent.len(), requests, "{prompt}");
+        }
+        // Declining a read, or keeping its result, stops the turn where it is.
+        let start = call(
+            "ai_context_review",
+            explore_args("explore", approved.clone()),
+        );
+        assert_eq!(
+            call("ai_context_send", dispatch(&start))["phase"],
+            "toolRequested"
+        );
+        assert_eq!(
+            call("ai_context_stop", turn_args(&start))["phase"],
+            "declined"
+        );
+        let start = call(
+            "ai_context_review",
+            explore_args("explore", approved.clone()),
+        );
+        call("ai_context_send", dispatch(&start));
+        let held = call("ai_context_allow", turn_args(&start));
+        assert_eq!(held["phase"], "metadataReview");
+        let kept = call("ai_context_stop", turn_args(&start));
+        assert_eq!(kept["phase"], "kept");
+        assert!(invoke("ai_context_send", dispatch(&held)).is_err());
+        // An answered turn can be closed, or its follow-up discarded. Both keep the answer.
+        let start = call(
+            "ai_context_review",
+            explore_args("explore-brief", approved.clone()),
+        );
+        let answered = call("ai_context_send", dispatch(&start));
+        assert_eq!(answered["phase"], "answered");
+        let closed = call("ai_context_stop", turn_args(&start));
+        assert_eq!(closed["phase"], "completed");
+        assert_eq!(closed["message"], "Ask about a table to get started.");
+        assert_eq!(
+            closed["events"],
+            json!([
+                "first_reviewed",
+                "first_authorized",
+                "first_dispatched",
+                "answered",
+                "completed"
+            ])
+        );
+        let start = call(
+            "ai_context_review",
+            explore_args("explore-brief", approved.clone()),
+        );
+        call("ai_context_send", dispatch(&start));
+        let mut more = turn_args(&start);
+        more["prompt"] = json!("never sent");
+        let follow = call("ai_context_followup", more);
+        assert_eq!(follow["phase"], "followupReview");
+        let discarded = call("ai_context_stop", turn_args(&start));
+        assert_eq!(discarded["phase"], "completed");
+        assert_eq!(discarded["message"], "Ask about a table to get started.");
+        assert!(invoke("ai_context_send", dispatch(&follow)).is_err());
+        // A new review replaces an answered turn, which is recorded as completed.
+        let start = call(
+            "ai_context_review",
+            explore_args("explore-brief", approved.clone()),
+        );
+        call("ai_context_send", dispatch(&start));
+        // A reviewed result that changes before it is sent is withheld.
+        let drift = call(
+            "ai_context_review",
+            explore_args("explore-drift", approved.clone()),
+        );
+        assert!(invoke("ai_context_status", turn_args(&start)).is_err());
+        fs::write(root.join("explore-replaced"), start["id"].as_str().unwrap()).unwrap();
+        call("ai_context_send", dispatch(&drift));
+        let held = call("ai_context_allow", turn_args(&drift));
+        assert_eq!(held["phase"], "metadataReview", "{}", held["message"]);
+        fixture_action("explore-revoke");
+        let changed = call("ai_context_send", dispatch(&held));
+        fixture_action("explore-restore");
+        assert_eq!(changed["phase"], "stale", "{}", changed["message"]);
+        assert!(
+            !changed["events"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("metadata_dispatched"))
+        );
+        fs::write(
+            root.join("explore-drift.json"),
+            held["disclosure"]["body"].as_str().unwrap(),
+        )
+        .unwrap();
     }
     call(
         "ai_context_release",

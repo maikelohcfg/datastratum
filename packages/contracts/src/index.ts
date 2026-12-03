@@ -8,6 +8,10 @@ export const MAX_PRIVATE_DRAFT_BYTES = 524288 as const;
 export const MAX_AI_SQL_DRAFT_BYTES = 4096 as const;
 export const MAX_AI_REPLY_BYTES = 8192 as const;
 export const AI_STREAM_EVENT = "ai-context-stream" as const;
+export const MAX_AI_EXPLORE_REQUESTS = 6 as const;
+export const MAX_AI_EXPLORE_READS = 4 as const;
+export const MAX_AI_EXPLORE_TABLES = 8 as const;
+export const MAX_AI_EXPLORE_BYTES = 12288 as const;
 export const MONGO_MAX_PAGE_ROWS = 100 as const;
 export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
@@ -276,7 +280,16 @@ export type AiRecipient = { id: string, label: string, endpoint: string, model: 
  */
 experimental: boolean, };
 
-export type AiContextEntry = { id: string, role: string, columns: Array<AiColumn>, recipients: Array<AiRecipient>, };
+export type AiContextEntry = { id: string, role: string, columns: Array<AiColumn>, recipients: Array<AiRecipient>,
+/**
+ * Name of the opened table, which is one of `tables` when that list could be read.
+ */
+table: string,
+/**
+ * Tables of the opened table's schema that the metadata role can describe. Empty when the
+ * list could not be read; a multi-step turn is then unavailable.
+ */
+tables: Array<string>, };
 
 export type AiDisclosure = { id: string, body: string, bytes: number, };
 
@@ -297,9 +310,13 @@ rateLimit: AiRateLimit | null,
 /**
  * Why the provider request failed, reduced to a fixed code and numbers.
  */
-failure: AiFailure | null, message: string, events: Array<string>, };
+failure: AiFailure | null,
+/**
+ * Scope, pending tool request and reads of a multi-step turn.
+ */
+explore: AiExplore | null, message: string, events: Array<string>, };
 
-export type AiTask = "explain" | "index" | "draft";
+export type AiTask = "explain" | "index" | "draft" | "explore";
 
 export type AiUsage = {
 /**
@@ -333,7 +350,51 @@ request: number,
  */
 offset: number, text: string, };
 
-export type AiPhase = "firstReview" | "firstSending" | "toolRequested" | "metadataReview" | "metadataSending" | "completed" | "declined" | "kept" | "denied" | "stale" | "unavailable" | "uncertain" | "withheld" | "stopped";
+export type AiTool = "listTables" | "describeTable" | "listForeignKeys";
+
+export type AiToolRequest = { tool: AiTool, target: string, };
+
+export type AiRead = { tool: AiTool, target: string,
+/**
+ * Bytes of the tool result as it appears in the reviewed request.
+ */
+bytes: number, };
+
+export type AiExplore = {
+/**
+ * The schema whose tables may be listed.
+ */
+schema: string,
+/**
+ * The tables that may be described and whose foreign keys may be listed.
+ */
+tables: Array<string>,
+/**
+ * The tool request waiting for a decision.
+ */
+request: AiToolRequest | null,
+/**
+ * The tool result inside the request under review, as the JSON text the provider will get.
+ */
+result: string | null,
+/**
+ * The first answer, once a follow-up question has been prepared.
+ */
+answer: string | null, reads: Array<AiRead>,
+/**
+ * Provider requests reviewed so far, the one under review included.
+ */
+requests: number,
+/**
+ * Bytes of tool results in the reviewed requests so far.
+ */
+disclosedBytes: number,
+/**
+ * The turn's one follow-up question has been asked.
+ */
+followed: boolean, };
+
+export type AiPhase = "firstReview" | "firstSending" | "toolRequested" | "metadataReview" | "metadataSending" | "answered" | "followupReview" | "followupSending" | "completed" | "declined" | "kept" | "denied" | "stale" | "unavailable" | "uncertain" | "withheld" | "stopped";
 
 export type BackupOperation = "backup" | "restore";
 

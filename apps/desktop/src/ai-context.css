@@ -56,6 +56,16 @@
 .ai-columns td, .ai-columns th { text-align: left; vertical-align: top; padding: 7px 9px; border-bottom: 1px solid var(--line); }
 .ai-columns th { font-size: 11px; background: var(--side); color: var(--sub); }
 .ai-plain { white-space: pre-wrap; unicode-bidi: plaintext; }
+.ai-catalog ul { list-style: none; margin: 0; padding: 0 10px 4px; font-size: 12px; }
+.ai-catalog li { padding: 3px 0; }
+.ai-catalog li code { font-family: var(--mono); }
+.ai-tables { max-height: 190px; }
+.ai-result { margin: 0 0 8px; padding: 9px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 4px; background: var(--side); color: var(--ink);
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; unicode-bidi: isolate; }
+.ai-budget { margin: 8px 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--side); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ai-budget p { margin: 0; color: var(--sub); line-height: 1.5; }
+.ai-budget ol { margin: 5px 0 0; padding-left: 20px; color: var(--sub); }
+.ai-budget code { font-family: var(--mono); }
 .ai-panel progress { display: block; max-width: 100%; }
 .ai-stream { margin: 10px 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--side); }
 .ai-stream b, .ai-stream small { display: block; font-size: 11px; color: var(--muted); }

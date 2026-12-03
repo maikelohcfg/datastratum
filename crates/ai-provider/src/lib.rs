@@ -3,6 +3,7 @@
 //! and the experimental Codex app server.
 mod codex;
 mod envelope;
+pub mod explore;
 mod http;
 mod models;
 mod provider;

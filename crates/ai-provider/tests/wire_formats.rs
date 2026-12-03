@@ -782,6 +782,177 @@ async fn a_draft_turn_sends_its_reviewed_bytes_on_both_http_wire_formats() {
     }
 }
 
+/// A bounded multi-step turn on both HTTP wire formats: a tool call, its reviewed result, an
+/// answer, the follow-up question, and a call outside the approved tables that is denied.
+#[tokio::test]
+async fn a_multi_step_turn_sends_its_reviewed_bytes_on_both_http_wire_formats() {
+    use datastratum_ai_provider::explore::{
+        Ask, Exchange, ForeignKey, Grant, LIST_FOREIGN_KEYS, Observation, Turned,
+    };
+    const ANSWER: &str = "public.orders references public.customers through customer_id.";
+    let openai_call = |id: &str, name: &str, arguments: Value| {
+        let mut events = sse(&[
+            json!({"id":"e1","choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]},"finish_reason":null}]}),
+            json!({"id":"e1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        ]);
+        events.push("data: [DONE]\n\n".into());
+        events
+    };
+    let openai_answer = {
+        let mut events = sse(&[
+            json!({"id":"e2","choices":[{"index":0,"delta":{"role":"assistant","content":ANSWER},"finish_reason":"stop"}]}),
+        ]);
+        events.push("data: [DONE]\n\n".into());
+        events
+    };
+    let anthropic_call = |id: &str, name: &str, arguments: Value| {
+        named_sse(&[
+            (
+                "message_start",
+                json!({"type":"message_start","message":{"id":"msg_e1","type":"message","role":"assistant","content":[],"model":"claude-fixture","stop_reason":null,"usage":{"input_tokens":300,"output_tokens":1}}}),
+            ),
+            (
+                "content_block_start",
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":id,"name":name,"input":{}}}),
+            ),
+            (
+                "content_block_delta",
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":arguments.to_string()}}),
+            ),
+            (
+                "content_block_stop",
+                json!({"type":"content_block_stop","index":0}),
+            ),
+            (
+                "message_delta",
+                json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":20}}),
+            ),
+            ("message_stop", json!({"type":"message_stop"})),
+        ])
+    };
+    let anthropic_answer = named_sse(&[
+        (
+            "message_start",
+            json!({"type":"message_start","message":{"id":"msg_e2","type":"message","role":"assistant","content":[],"model":"claude-fixture","stop_reason":null,"usage":{"input_tokens":340,"output_tokens":1}}}),
+        ),
+        (
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":ANSWER}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":0}),
+        ),
+        (
+            "message_delta",
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":18}}),
+        ),
+        ("message_stop", json!({"type":"message_stop"})),
+    ]);
+    for kind in [ProviderKind::OpenAiCompatible, ProviderKind::Anthropic] {
+        let anthropic_kind = kind == ProviderKind::Anthropic;
+        let call = |id: &str, name: &str, arguments: Value| {
+            if anthropic_kind {
+                anthropic_call(id, name, arguments)
+            } else {
+                openai_call(id, name, arguments)
+            }
+        };
+        let answer = if anthropic_kind {
+            anthropic_answer.clone()
+        } else {
+            openai_answer.clone()
+        };
+        let (listener, port) = listener().await;
+        let recipient = if anthropic_kind {
+            anthropic(port)
+        } else {
+            openai(port)
+        };
+        let grant = Grant {
+            schema: "public".into(),
+            tables: ["public.orders", "public.customers"]
+                .map(String::from)
+                .to_vec(),
+        };
+        let first = Exchange::first(&recipient, "How are these tables related?", grant).unwrap();
+        let tools = |exchange: &Exchange| {
+            let body: Value = serde_json::from_str(exchange.json()).unwrap();
+            body["tools"].as_array().map_or(0, Vec::len)
+        };
+        assert_eq!(tools(&first), 3);
+        let mut ignore = |_: StreamEvent| {};
+
+        let server = tokio::spawn(serve(
+            listener,
+            first.json().as_bytes().to_vec(),
+            call(
+                "call_keys1",
+                LIST_FOREIGN_KEYS,
+                json!({"table":"public.orders"}),
+            ),
+        ));
+        let sent = first.send(Some(KEY), || async { true }, &mut ignore).await;
+        let Turned::Tool(step) = sent.unwrap().reply else {
+            panic!("expected a metadata tool call")
+        };
+        assert_eq!(step.ask(), Ask::ListForeignKeys(0));
+        let listener = server.await.unwrap();
+
+        let observed = Observation::ForeignKeys {
+            references: vec![ForeignKey {
+                constraint: "orders_customer_id_fkey".into(),
+                table: "public.customers".into(),
+                columns: vec!["customer_id".into()],
+                other_columns: vec!["id".into()],
+            }],
+            referenced_by: vec![],
+            outside: 1,
+        };
+        let (second, result) = first.observe(&step, &observed).unwrap();
+        assert!(second.json().contains("orders_customer_id_fkey"));
+        assert_eq!((second.request(), second.disclosed()), (2, result.len()));
+        let server = tokio::spawn(serve(listener, second.json().as_bytes().to_vec(), answer));
+        let sent = second.send(Some(KEY), || async { true }, &mut ignore).await;
+        let outcome = sent.unwrap();
+        let Turned::Answer(text) = outcome.reply else {
+            panic!("expected an answer")
+        };
+        assert_eq!(text, ANSWER);
+        assert!(outcome.usage.output_tokens.is_some() || !anthropic_kind);
+        let listener = server.await.unwrap();
+
+        // The follow-up question carries the whole history. A table outside the approved set is
+        // denied after the reply was received, and nothing is read for it.
+        let third = second.follow_up(&text, "And payments?").unwrap();
+        assert!(third.json().contains(ANSWER) && third.json().contains("And payments?"));
+        assert_eq!((third.request(), tools(&third)), (3, 3));
+        let server = tokio::spawn(serve(
+            listener,
+            third.json().as_bytes().to_vec(),
+            call(
+                "call_out1",
+                "describe_table",
+                json!({"table":"public.payments"}),
+            ),
+        ));
+        let refused = third
+            .send(Some(KEY), || async { true }, &mut ignore)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            (refused.code(), refused.delivery()),
+            ("tool_denied", Delivery::Received)
+        );
+        server.await.unwrap();
+    }
+}
+
 /// Answer the local model check, then one chat request with the given line-delimited chunks.
 async fn ollama_exchange(listener: TcpListener, expected: Vec<u8>, lines: Vec<String>) {
     let (mut s, _) = listener.accept().await.unwrap();

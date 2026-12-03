@@ -1,12 +1,18 @@
 use super::*;
+use datastratum_ai_provider::explore::Turned;
 use datastratum_ai_provider::{Column, Delivery, Reply, StreamEvent};
+
+enum Got {
+    Fixed(Reply),
+    Explore(Turned),
+}
 
 struct SendPlan {
     request: u32,
     phase: AiPhase,
     authorized: &'static str,
     dispatched: &'static str,
-    envelope: Envelope,
+    envelope: Request,
 }
 
 fn claim(t: &Turn, consent: &str) -> Result<SendPlan> {
@@ -25,11 +31,19 @@ fn claim(t: &Turn, consent: &str) -> Result<SendPlan> {
             "metadata_authorized",
             "metadata_dispatched",
         ),
+        AiPhase::FollowupReview => (
+            AiPhase::FollowupSending,
+            "followup_authorized",
+            "followup_dispatched",
+        ),
         _ => return Err("This disclosure has already been consumed.".into()),
     };
     let envelope = s.envelope.clone().ok_or(STALE)?;
     s.view.phase = phase;
     s.view.disclosure = None;
+    if let Some(explore) = s.view.explore.as_mut() {
+        explore.result = None;
+    }
     s.dispatched = false;
     s.requests += 1;
     s.view.message = "Waiting for the selected provider.".into();
@@ -62,8 +76,14 @@ async fn terminate(
     t.live.lock().await.take();
     Ok(view)
 }
+fn sending(phase: AiPhase) -> bool {
+    matches!(
+        phase,
+        AiPhase::FirstSending | AiPhase::MetadataSending | AiPhase::FollowupSending
+    )
+}
 fn invalidation(phase: AiPhase, dispatched: bool, detail: &str) -> (AiPhase, String) {
-    if dispatched && matches!(phase, AiPhase::FirstSending | AiPhase::MetadataSending) {
+    if dispatched && sending(phase) {
         (
             AiPhase::Uncertain,
             "Local authority ended after dispatch. Delivery is unconfirmed.".into(),
@@ -76,14 +96,35 @@ fn invalidation(phase: AiPhase, dispatched: bool, detail: &str) -> (AiPhase, Str
 pub(super) async fn stale(t: &Turn, detail: &str) -> Result<AiTurn> {
     terminate(t, |s| invalidation(s.view.phase, s.dispatched, detail)).await
 }
+/// The first answer of a multi-step turn, which closing the turn keeps on screen.
+fn answered(s: &TurnState) -> Option<(AiPhase, String)> {
+    let waiting = matches!(s.view.phase, AiPhase::Answered | AiPhase::FollowupReview)
+        || (s.view.phase == AiPhase::FollowupSending && !s.dispatched);
+    waiting.then(|| (AiPhase::Completed, s.answer.clone().unwrap_or_default()))
+}
+
+/// The turn's time ran out. An answered multi-step turn is complete; anything else is stale.
+pub(super) async fn lapse(t: &Turn) -> Result<AiTurn> {
+    terminate(t, |s| {
+        answered(s).unwrap_or_else(|| invalidation(s.view.phase, s.dispatched, EXPIRED))
+    })
+    .await
+}
 pub(super) async fn stop(t: &Turn) -> Result<AiTurn> {
     terminate(t, |s| {
+        if let Some(closed) = answered(s) {
+            return closed;
+        }
         let (phase,message) = match s.view.phase {
+            AiPhase::ToolRequested if !s.reading && s.view.explore.is_some() => (AiPhase::Declined,
+                "The metadata read was declined. Earlier requests of this turn were already sent."),
             AiPhase::ToolRequested if !s.reading => (AiPhase::Declined,
                 "The metadata read was declined. The first request was already sent."),
+            AiPhase::MetadataReview if s.view.explore.is_some() => (AiPhase::Kept,
+                "The latest metadata result stayed on this device. Earlier requests of this turn were already sent."),
             AiPhase::MetadataReview => (AiPhase::Kept,
                 "The metadata result stayed on this device. The first request was already sent."),
-            AiPhase::FirstSending | AiPhase::MetadataSending if s.dispatched => (AiPhase::Uncertain,
+            phase if sending(phase) && s.dispatched => (AiPhase::Uncertain,
                 "Stopped waiting after dispatch. The recipient may already have received the reviewed request."),
             AiPhase::FirstReview | AiPhase::FirstSending => (AiPhase::Withheld,
                 "Stopped before dispatching the first request."),
@@ -155,6 +196,10 @@ pub(super) async fn send(
             *lock(&rejection) = Some(e);
             return false;
         }
+        if let Err(e) = explore::recheck(t).await {
+            *lock(&rejection) = Some(e);
+            return false;
+        }
         #[cfg(all(test, feature = "fixtures"))]
         if plan.phase == AiPhase::MetadataSending && t.view().index_query.is_some() {
             crate::ai_index_integration::pause_after_plan_check().await;
@@ -181,7 +226,18 @@ pub(super) async fn send(
         }
         true
     };
-    let response = plan.envelope.send(route.bearer(), admit, &mut stream);
+    let response = async {
+        match &plan.envelope {
+            Request::Fixed(envelope) => envelope
+                .send(route.bearer(), admit, &mut stream)
+                .await
+                .map(|o| (Got::Fixed(o.reply), o.usage, o.rate_limit)),
+            Request::Explore(exchange) => exchange
+                .send(route.bearer(), admit, &mut stream)
+                .await
+                .map(|o| (Got::Explore(o.reply), o.usage, o.rate_limit)),
+        }
+    };
     let result = tokio::select! {
         biased;
         _=cancelled.wait_for(|cancel|*cancel)=>return Ok(t.view()),
@@ -218,13 +274,13 @@ pub(super) async fn send(
             };
             return t.fail(phase, &message, failure).await;
         }
-        Ok(outcome) => {
+        Ok((reply, usage, rate_limit)) => {
             let mut s = lock(&t.state);
             if s.view.phase != plan.phase {
                 return Ok(s.view.clone());
             }
-            s.absorb(outcome.usage, outcome.rate_limit);
-            outcome.reply
+            s.absorb(usage, rate_limit);
+            reply
         }
     };
     // The provider may have taken time. A revoked source cannot introduce a new grant.
@@ -236,6 +292,13 @@ pub(super) async fn send(
             )
             .await;
     }
+    let reply = match (reply, &plan.envelope) {
+        (Got::Explore(turned), Request::Explore(exchange)) => {
+            return explore::received(t, plan.phase, exchange, turned).await;
+        }
+        (Got::Fixed(reply), Request::Fixed(_)) => reply,
+        _ => return t.end(AiPhase::Stale, STALE).await,
+    };
     match reply {
         Reply::IndexRequested => index::register(t, w, p, proposals).await,
         Reply::Answer(answer) => t.answer(&answer).await,
@@ -279,7 +342,9 @@ pub(super) async fn allow(t: &Turn, w: &Workbench, p: &Profiles) -> Result<AiTur
         {
             return Err(STALE.into());
         }
-        let envelope = s.envelope.clone().ok_or(STALE)?;
+        let Some(Request::Fixed(envelope)) = s.envelope.clone() else {
+            return Err(STALE.into());
+        };
         s.reading = true;
         (envelope, request)
     };
@@ -354,7 +419,7 @@ pub(super) async fn allow(t: &Turn, w: &Workbench, p: &Profiles) -> Result<AiTur
     s.view.plan = nodes;
     s.index_review = review;
     s.view.message = "Review the exact metadata request before sending it.".into();
-    s.set_disclosure(second);
+    s.set_disclosure(Request::Fixed(second));
     s.note("metadata_reviewed");
     Ok(s.view.clone())
 }
@@ -365,7 +430,11 @@ mod tests {
 
     #[test]
     fn expired_admission_retains_uncertain_delivery() {
-        for phase in [AiPhase::FirstSending, AiPhase::MetadataSending] {
+        for phase in [
+            AiPhase::FirstSending,
+            AiPhase::MetadataSending,
+            AiPhase::FollowupSending,
+        ] {
             assert_eq!(
                 invalidation(phase, false, EXPIRED),
                 (AiPhase::Stale, EXPIRED.into())
@@ -412,6 +481,17 @@ mod tests {
             usage: None,
             rate_limit: None,
             failure: None,
+            explore: Some(datastratum_core::AiExplore {
+                schema: "hidden".into(),
+                tables: vec!["hidden.table".into()],
+                request: None,
+                result: Some("sensitive".into()),
+                answer: Some("sensitive".into()),
+                reads: vec![],
+                requests: 2,
+                disclosed_bytes: 9,
+                followed: false,
+            }),
             message: "sensitive".into(),
             events: vec!["completed".into()],
         };
@@ -423,6 +503,7 @@ mod tests {
                 && receipt.metadata.is_empty()
                 && receipt.disclosure.is_none()
                 && receipt.sql_draft.is_none()
+                && receipt.explore.is_none()
         );
         assert_eq!(receipt.events, ["completed"]);
     }

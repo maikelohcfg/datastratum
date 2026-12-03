@@ -1,7 +1,9 @@
-//! Single-turn, native PostgreSQL metadata disclosures from the primary desktop window.
+//! Native PostgreSQL metadata disclosures from the primary desktop window: the fixed
+//! two-request turn and the bounded multi-step turn.
 mod audit;
 mod draft;
 mod exchange;
+mod explore;
 mod index;
 mod routes;
 pub(crate) mod source;
@@ -33,6 +35,21 @@ const EXPIRED: &str = "This AI turn expired. Review a new turn before sending an
 const TTL: Duration = Duration::from_secs(300);
 const CONTEXT_TTL: Duration = Duration::from_secs(1800);
 
+/// The request under review or in flight.
+#[derive(Clone)]
+enum Request {
+    Fixed(Envelope),
+    Explore(datastratum_ai_provider::explore::Exchange),
+}
+impl Request {
+    fn json(&self) -> &str {
+        match self {
+            Self::Fixed(envelope) => envelope.json(),
+            Self::Explore(exchange) => exchange.json(),
+        }
+    }
+}
+
 fn uuid(value: &str) -> Result<Uuid> {
     Uuid::parse_str(value).map_err(|_| STALE.into())
 }
@@ -46,6 +63,8 @@ struct Context {
     released: AtomicBool,
     source: Source,
     table: catalog::Table,
+    // Tables of the same schema that the metadata role could describe when the context opened.
+    tables: Vec<String>,
     recipients: Vec<AiRecipient>,
 }
 impl Context {
@@ -113,7 +132,9 @@ impl AiContexts {
         );
         Ok(())
     }
-    fn install(&self, turn: Arc<Turn>) -> Result<Option<Arc<Turn>>> {
+    /// Returns the turn this one replaced and whether replacing it completed an answered turn.
+    fn install(&self, turn: Arc<Turn>) -> Result<(Option<Arc<Turn>>, bool)> {
+        let mut closed = false;
         let mut entries = lock(&self.entries);
         let slot = entries.get_mut(&turn.context.id).ok_or(STALE)?;
         if slot.context.opened.elapsed() >= CONTEXT_TTL {
@@ -123,23 +144,34 @@ impl AiContexts {
         // and must first be stopped or reach a terminal outcome.
         if let Some(old) = slot.turn.as_ref() {
             let mut state = lock(&old.state);
-            if !state.terminal() && state.view.phase != AiPhase::FirstReview {
-                return Err("Finish or stop the current AI turn first.".into());
+            if state.view.phase == AiPhase::Answered {
+                // An answered multi-step turn only waits for an optional follow-up question.
+                let answer = state.answer.take().unwrap_or_default();
+                old.end_locked(&mut state, AiPhase::Completed, &answer);
+                closed = true;
+            } else {
+                if !state.terminal() && state.view.phase != AiPhase::FirstReview {
+                    return Err("Finish or stop the current AI turn first.".into());
+                }
+                old.end_locked(
+                    &mut state,
+                    AiPhase::Withheld,
+                    "The earlier unsent review was replaced.",
+                );
             }
-            old.end_locked(
-                &mut state,
-                AiPhase::Withheld,
-                "The earlier unsent review was replaced.",
-            );
         }
-        Ok(slot.turn.replace(turn))
+        Ok((slot.turn.replace(turn), closed))
     }
 }
 
 struct TurnState {
     view: AiTurn,
-    envelope: Option<Envelope>,
+    envelope: Option<Request>,
     request: Option<ToolCall>,
+    // A multi-step turn's pending tool call, its last reviewed read and its first answer.
+    step: Option<datastratum_ai_provider::explore::Step>,
+    observed: Option<explore::Observed>,
+    answer: Option<String>,
     index_review: Option<datastratum_postgres::index_proposal::Review>,
     reading: bool,
     dispatched: bool,
@@ -188,24 +220,30 @@ impl TurnState {
                 | AiPhase::ToolRequested
                 | AiPhase::MetadataReview
                 | AiPhase::MetadataSending
+                | AiPhase::Answered
+                | AiPhase::FollowupReview
+                | AiPhase::FollowupSending
         )
     }
     fn note(&mut self, code: &'static str) {
         self.view.events.push(code.into());
     }
-    fn set_disclosure(&mut self, envelope: Envelope) {
+    fn set_disclosure(&mut self, request: Request) {
         self.view.disclosure = Some(AiDisclosure {
             id: Uuid::new_v4().to_string(),
-            body: envelope.json().into(),
-            bytes: envelope.json().len() as u32,
+            body: request.json().into(),
+            bytes: request.json().len() as u32,
         });
-        self.envelope = Some(envelope);
+        self.envelope = Some(request);
     }
 }
 struct Turn {
     id: Uuid,
     context: Arc<Context>,
     started: Instant,
+    ttl: Duration,
+    // Raw names behind a multi-step turn's approved scope.
+    approved: Option<explore::Approved>,
     state: Mutex<TurnState>,
     live: tokio::sync::Mutex<Option<LiveDatabase>>,
     // A watch signal retains cancellation that races with a newly admitted worker.
@@ -217,7 +255,7 @@ struct Turn {
 
 impl Turn {
     fn expired(&self) -> bool {
-        self.started.elapsed() >= TTL
+        self.started.elapsed() >= self.ttl
             || self.context.opened.elapsed() >= CONTEXT_TTL
             || self.context.released.load(Ordering::Acquire)
     }
@@ -257,9 +295,21 @@ impl Turn {
             s.view.index_query = None;
             s.view.proposal_id = None;
             s.view.sql_draft = None;
+            s.view.explore = None;
+        }
+        if let Some(explore) = s.view.explore.as_mut() {
+            explore.request = None;
+            explore.result = None;
+            // A turn closed before its follow-up was answered has one answer, the message.
+            if explore.answer.as_deref() == Some(message) {
+                explore.answer = None;
+            }
         }
         s.envelope = None;
         s.request = None;
+        s.step = None;
+        s.observed = None;
+        s.answer = None;
         s.reading = false;
         s.note(outcome_event(phase));
         self.stop.send_replace(true);
@@ -322,11 +372,11 @@ impl Turn {
                     live,
                     &self.context.table.schema,
                     &self.context.table.name,
-                    Some(&columns),
+                    self.selection(&columns)?,
                 )
                 .await?
         };
-        if observed != self.context.table.scope(&columns)? {
+        if observed != self.scoped(&columns)? {
             return Err(STALE.into());
         }
         self.context.source.check(w, p).await?;
@@ -335,9 +385,26 @@ impl Turn {
         }
         Ok(observed)
     }
+    /// The columns a metadata check reads. A multi-step turn selects no columns and binds its
+    /// authority to the whole opened table.
+    fn selection<'a>(&self, columns: &'a [String]) -> Result<Option<&'a [String]>> {
+        match (columns.is_empty(), self.approved.is_some()) {
+            (true, true) => Ok(None),
+            (false, false) => Ok(Some(columns)),
+            _ => Err(STALE.into()),
+        }
+    }
+    fn scoped(&self, columns: &[String]) -> Result<catalog::Table> {
+        match self.selection(columns)? {
+            Some(columns) => self.context.table.scope(columns),
+            None => Ok(self.context.table.clone()),
+        }
+    }
     fn start_expiry(turn: &Arc<Self>) {
         let weak = Arc::downgrade(turn);
-        let remaining = TTL.min(CONTEXT_TTL.saturating_sub(turn.context.opened.elapsed()));
+        let remaining = turn
+            .ttl
+            .min(CONTEXT_TTL.saturating_sub(turn.context.opened.elapsed()));
         tokio::spawn(async move {
             tokio::time::sleep(remaining).await;
             if let Some(t) = weak.upgrade() {
@@ -346,7 +413,7 @@ impl Turn {
         });
     }
     async fn expire(&self) -> Result<AiTurn> {
-        Ok(redact(exchange::stale(self, EXPIRED).await?, EXPIRED))
+        Ok(redact(exchange::lapse(self).await?, EXPIRED))
     }
 }
 
@@ -360,6 +427,7 @@ fn redact(mut view: AiTurn, detail: &str) -> AiTurn {
     view.index_query = None;
     view.proposal_id = None;
     view.sql_draft = None;
+    view.explore = None;
     view.metadata.clear();
     view.disclosure = None;
     view
@@ -413,6 +481,8 @@ pub(crate) async fn ai_context_open(
     let source = Source::capture(&workbench, &profiles, &session_id).await?;
     let mut live = source.connect(&profiles).await?;
     let table = source.observe(&mut live, &schema, &table, None).await?;
+    // The table list only offers the multi-step task. Without it the other tasks still work.
+    let tables = explore::listed(&source, &mut live, &table).await;
     drop(live);
     source.check(&workbench, &profiles).await?;
     let routes = routes::configured()?;
@@ -422,6 +492,7 @@ pub(crate) async fn ai_context_open(
         released: AtomicBool::new(false),
         source,
         table,
+        tables,
         recipients: routes.into_iter().map(|r| r.descriptor).collect(),
     });
     let entry = AiContextEntry {
@@ -429,6 +500,8 @@ pub(crate) async fn ai_context_open(
         role: catalog::ROLE.into(),
         columns: context.table.columns.clone(),
         recipients: context.recipients.clone(),
+        table: context.table.name.clone(),
+        tables: context.tables.clone(),
     };
     state.add(context)?;
     Ok(entry)
@@ -448,6 +521,7 @@ pub(crate) async fn ai_context_review(
     columns: Vec<String>,
     index_query: Option<datastratum_core::AiIndexQuery>,
     task: Option<AiTask>,
+    tables: Option<Vec<String>>,
 ) -> Result<AiTurn> {
     // Callers that predate the task argument describe an index turn by its query alone.
     let task = task.unwrap_or(if index_query.is_some() {
@@ -471,36 +545,55 @@ pub(crate) async fn ai_context_review(
                 && context.recipients.contains(&r.descriptor)
         })
         .ok_or(STALE)?;
-    if !(1..=3).contains(&columns.len())
-        || columns
-            .iter()
-            .any(|name| !context.table.columns.iter().any(|c| c.name == *name))
-    {
-        return Err("Choose one to three available columns.".into());
+    if (task == AiTask::Explore) != tables.is_some() {
+        return Err("Choose one assistant task for this turn.".into());
     }
-    let object = context.object();
-    let scope = Scope {
-        object,
-        columns: columns.clone(),
+    let mut approved = None;
+    let mut exploring = None;
+    let (request, columns) = if let Some(tables) = tables {
+        // A multi-step turn selects tables, not columns of the opened table.
+        let (exchange, scope, view) = explore::first(&route.recipient, &prompt, &context, &tables)?;
+        approved = Some(scope);
+        exploring = Some(view);
+        (Request::Explore(exchange), vec![])
+    } else {
+        if !(1..=3).contains(&columns.len())
+            || columns
+                .iter()
+                .any(|name| !context.table.columns.iter().any(|c| c.name == *name))
+        {
+            return Err("Choose one to three available columns.".into());
+        }
+        let object = context.object();
+        let scope = Scope {
+            object,
+            columns: columns.clone(),
+        };
+        let envelope = match (&index_query, task) {
+            (Some(query), _) => Envelope::index(&route.recipient, &prompt, scope, query.clone()),
+            (None, AiTask::Draft) => Envelope::draft(&route.recipient, &prompt, scope),
+            (None, _) => Envelope::first(&route.recipient, &prompt, scope),
+        }
+        .map_err(|e| e.to_string())?;
+        (Request::Fixed(envelope), columns)
     };
-    let envelope = match (&index_query, task) {
-        (Some(query), _) => Envelope::index(&route.recipient, &prompt, scope, query.clone()),
-        (None, AiTask::Draft) => Envelope::draft(&route.recipient, &prompt, scope),
-        (None, _) => Envelope::first(&route.recipient, &prompt, scope),
-    }
-    .map_err(|e| e.to_string())?;
     context.source.check(&workbench, &profiles).await?;
     let mut live = context.source.connect(&profiles).await?;
+    let (selected, expected) = if columns.is_empty() {
+        (None, context.table.clone())
+    } else {
+        (Some(&columns[..]), context.table.scope(&columns)?)
+    };
     if context
         .source
         .observe(
             &mut live,
             &context.table.schema,
             &context.table.name,
-            Some(&columns),
+            selected,
         )
         .await?
-        != context.table.scope(&columns)?
+        != expected
     {
         return Err(STALE.into());
     }
@@ -522,22 +615,32 @@ pub(crate) async fn ai_context_review(
             usage: None,
             rate_limit: None,
             failure: None,
+            explore: exploring,
             plan: vec![],
             message: "Review the exact first request before sending it.".into(),
             events: vec!["first_reviewed".into()],
         },
         envelope: None,
         request: None,
+        step: None,
+        observed: None,
+        answer: None,
         index_review: None,
         reading: false,
         dispatched: false,
         requests: 0,
     };
-    turn_state.set_disclosure(envelope);
+    turn_state.set_disclosure(request);
     let turn = Arc::new(Turn {
         id,
         context,
         started: Instant::now(),
+        ttl: if approved.is_some() {
+            explore::TTL
+        } else {
+            TTL
+        },
+        approved,
         state: Mutex::new(turn_state),
         live: tokio::sync::Mutex::new(Some(live)),
         stop: watch::channel(false).0,
@@ -546,12 +649,15 @@ pub(crate) async fn ai_context_review(
         audit: state.audit.clone(),
     });
     turn.record("first_reviewed").await?;
-    let old = state.install(turn.clone())?;
+    let (old, closed) = state.install(turn.clone())?;
     Turn::start_expiry(&turn);
-    if let Some(old) = old
-        && matches!(old.view().phase, AiPhase::Withheld)
-    {
-        old.record("withheld").await?;
+    if let Some(old) = old {
+        if closed {
+            old.record("completed").await?;
+            old.live.lock().await.take();
+        } else if matches!(old.view().phase, AiPhase::Withheld) {
+            old.record("withheld").await?;
+        }
     }
     Ok(turn.view())
 }
@@ -594,7 +700,24 @@ pub(crate) async fn ai_context_allow(
     turn_id: String,
 ) -> Result<AiTurn> {
     let turn = state.turn(uuid(&turn_id)?, &session_id)?;
+    if turn.approved.is_some() {
+        return explore::allow(&turn, &workbench, &profiles).await;
+    }
     exchange::allow(&turn, &workbench, &profiles).await
+}
+
+/// Prepare the one follow-up question of an answered multi-step turn for review.
+#[tauri::command]
+pub(crate) async fn ai_context_followup(
+    state: State<'_, AiContexts>,
+    workbench: crate::workspaces::Scoped<Workbench>,
+    profiles: State<'_, Profiles>,
+    session_id: String,
+    turn_id: String,
+    prompt: String,
+) -> Result<AiTurn> {
+    let turn = state.turn(uuid(&turn_id)?, &session_id)?;
+    explore::follow_up(&turn, &workbench, &profiles, &prompt).await
 }
 
 #[tauri::command]
@@ -604,7 +727,15 @@ pub(crate) async fn ai_context_stop(
     turn_id: String,
 ) -> Result<AiTurn> {
     let t = state.turn(uuid(&turn_id)?, &session_id)?;
+    let answered = matches!(
+        t.view().phase,
+        AiPhase::Answered | AiPhase::FollowupReview | AiPhase::FollowupSending
+    );
     let mut view = exchange::stop(&t).await?;
+    if answered && view.phase == AiPhase::Completed {
+        // Closing an answered multi-step turn keeps the answer it already showed.
+        return Ok(view);
+    }
     if view.phase == AiPhase::Completed {
         view.message = "The provider already replied and the turn is closed.".into();
     }
@@ -613,6 +744,7 @@ pub(crate) async fn ai_context_stop(
     view.index_query = None;
     view.proposal_id = None;
     view.sql_draft = None;
+    view.explore = None;
     Ok(view)
 }
 
@@ -648,10 +780,10 @@ pub(crate) async fn ai_context_status(
                         &mut live,
                         &turn.context.table.schema,
                         &turn.context.table.name,
-                        Some(&status.columns),
+                        turn.selection(&status.columns)?,
                     )
                     .await?;
-                if observed != turn.context.table.scope(&status.columns)? {
+                if observed != turn.scoped(&status.columns)? {
                     return Err(STALE.into());
                 }
                 turn.context.source.check(&workbench, &profiles).await
@@ -664,6 +796,9 @@ pub(crate) async fn ai_context_status(
                 | AiPhase::MetadataReview
                 | AiPhase::FirstSending
                 | AiPhase::MetadataSending
+                | AiPhase::Answered
+                | AiPhase::FollowupReview
+                | AiPhase::FollowupSending
         ) {
             turn.verify(&workbench, &profiles).await.map(|_| ())
         } else {

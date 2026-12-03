@@ -62,6 +62,38 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def explore(self, request, context):
+        """Script a multi-step turn: one fixed metadata tool call per reply, then an answer."""
+        scope, prompt, messages = context["approved_scope"], context["prompt"], request["messages"]
+        reads = sum(m["role"] == "tool" for m in messages)
+        asked = messages[-1]["role"] == "user" and len(messages) > 2
+
+        def call(name, arguments):
+            message = {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": name, "arguments": arguments}}]}
+            self.write_response(200, json.dumps({"model": request["model"], "done": True, "message": message}).encode())
+
+        first, second = scope["tables"][0], scope["tables"][-1]
+        plan = [("list_tables", {"schema": scope["schema"]}), ("list_foreign_keys", {"table": first}),
+                ("describe_table", {"table": second})]
+        if prompt == "explore-outside":
+            call("describe_table", {"table": "public.order_notes"})
+        elif prompt == "explore-sql":
+            call("run_sql", {"sql": "SELECT * FROM public.orders"})
+        elif prompt == "explore-greedy":
+            call("list_tables", {"schema": scope["schema"]})
+        elif prompt == "explore-brief":
+            self.write_lines(request["model"], ["Ask about a table ", "to get started."])
+        elif prompt == "explore-drift" and reads == 0:
+            call("describe_table", {"table": second})
+        elif asked:
+            call("describe_table", {"table": first})
+        elif prompt == "explore" and reads < len(plan):
+            call(*plan[reads])
+        elif reads <= len(plan):
+            self.write_lines(request["model"], ["public.orders references public.customers ", "through customer_id."])
+        else:
+            self.write_lines(request["model"], ["The key column is ", "customer_id, a bigint."])
+
     def do_POST(self):
         size = int(self.headers.get("Content-Length", "-1"))
         if self.path not in ("/api/chat", "/api/show") or not 0 <= size <= 32768:
@@ -95,6 +127,9 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(body)
             context = json.loads(request["messages"][1]["content"])
             prompt = context["prompt"]
+            if "approved_scope" in context:
+                self.explore(request, context)
+                return
             if prompt == "slow" and self.server.pause:
                 # The reply starts, then stalls: the turn is stopped while text is arriving.
                 self.write_lines(request["model"], ["Partial "], self.server.pause)

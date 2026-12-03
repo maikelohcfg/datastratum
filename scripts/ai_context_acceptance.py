@@ -39,6 +39,19 @@ def seed_ai(db):
     return password
 
 
+def seed_explore(db):
+    """Tables for the multi-step turn: one more the metadata role can describe, one related table
+    the operator will not approve, and one the metadata role cannot see."""
+    sql(db, """
+        GRANT REFERENCES (id) ON public.customers TO ds_ai_meta;
+        CREATE TABLE public.order_notes (order_id bigint NOT NULL REFERENCES public.orders(id), note text);
+        GRANT SELECT (order_id) ON public.order_notes TO ds_shell_reader;
+        GRANT REFERENCES (order_id) ON public.order_notes TO ds_ai_meta;
+        CREATE TABLE public.payments (order_id bigint NOT NULL REFERENCES public.orders(id), card text);
+        GRANT SELECT (order_id) ON public.payments TO ds_shell_reader;
+    """)
+
+
 @contextmanager
 def provider(upstream, db, root):
     def revoke():
@@ -62,7 +75,11 @@ def provider(upstream, db, root):
                        ORDER BY backend_start, pid LIMIT 1"""
             for name, stmt in [("explorer-before", query), ("explorer-after", query),
                                ("revoke", "REVOKE REFERENCES (placed_at) ON public.orders FROM ds_ai_meta"),
-                               ("restore", "GRANT REFERENCES (placed_at) ON public.orders TO ds_ai_meta")]:
+                               ("restore", "GRANT REFERENCES (placed_at) ON public.orders TO ds_ai_meta"),
+                               # The drift case above leaves placed_at revoked.
+                               ("regrant", "GRANT REFERENCES (placed_at) ON public.orders TO ds_ai_meta"),
+                               ("explore-revoke", "REVOKE REFERENCES (id) ON public.customers FROM ds_ai_meta"),
+                               ("explore-restore", "GRANT REFERENCES (id) ON public.customers TO ds_ai_meta")]:
                 while not (root / (name + "-requested")).exists():
                     if stop.wait(0.02):
                         return
@@ -92,6 +109,7 @@ def run(upstream, model):
         root = Path(temp).resolve()
         with database_fixture(root, False) as (db, _), provider(upstream, db, root) as observer:
             password = seed_ai(db)
+            seed_explore(db)
             before = source_hash(db)
             env = dict(os.environ, DS_AI_ACCEPTANCE_ROOT=str(root), DS_TLS_FIXTURE_CA=str(root / "ca.crt"),
                        DS_TLS_FIXTURE_PORT=str(tls.published_port(db, 5432)), DS_PROFILE_READER_PASSWORD=password,
@@ -113,7 +131,17 @@ def run(upstream, model):
             # The scripted run adds a draft turn, a refused write draft and an explain turn at two requests
             # each, and a draft answered without the metadata read at one. A real model may skip the read too.
             # The scripted run also sends one request that the provider refuses with HTTP 429.
-            assert len(observer.chat) == (len(reviewed) if upstream else 17)
+            explore = json.loads((root / "explore-outcome.json").read_text())
+            explored = [(root / f"explore-{n}-reviewed.json").read_bytes() for n in range(1, len(explore["bodies"]) + 1)]
+            assert [len(body) for body in explored] == explore["bodies"]
+            # The provider received exactly the reviewed bodies of the multi-step turn, one after another
+            # with nothing in between. Later scripted turns repeat its first bodies, so take the first match.
+            positions = [observer.chat.index(body) for body in explored]
+            assert positions == list(range(positions[0], positions[0] + len(explored))), positions
+            # Scripted: 17 requests of the earlier cases, the six of the full multi-step turn, seven that
+            # end denied, two for the declined and kept turns, three answered at once and one whose
+            # reviewed result changed and was never sent.
+            assert len(observer.chat) == (len(reviewed) + len(explored) if upstream else 17 + 6 + 7 + 2 + 3 + 1), len(observer.chat)
             assert reviewed[:3] == ["first", "second", "draft-first"]
             for name, sent in zip(reviewed, observer.chat):
                 assert (root / f"{name}-reviewed.json").read_bytes() == sent
@@ -141,6 +169,17 @@ def run(upstream, model):
                                        "tool_authorized", "metadata_reviewed", "metadata_authorized",
                                        "metadata_dispatched", "completed"], drafted
                 print("Draft turn activity: " + ", ".join(drafted) + ".")
+                stepped = [r[0] for r in journal.execute(
+                    "SELECT event FROM ai_turn_event WHERE turn_id=? ORDER BY seq", (explore["turnId"],))]
+                # Releasing the context adds its receipt to the last turn it held.
+                assert stepped in (explore["events"], explore["events"] + ["released"]), stepped
+                if not upstream:
+                    replaced = [r[0] for r in journal.execute(
+                        "SELECT event FROM ai_turn_event WHERE turn_id=? ORDER BY seq",
+                        ((root / "explore-replaced").read_text(),))]
+                    assert replaced == ["first_reviewed", "first_authorized", "first_dispatched", "answered", "completed"], replaced
+                    # The changed result was reviewed on this device and never reached the provider.
+                    assert (root / "explore-drift.json").read_bytes() not in observer.chat
                 endpoint = f"http://127.0.0.1:{observer.server_port}/api/chat"
                 digest = hashlib.sha256(endpoint.encode() + b"\0" + model.encode()).digest()
                 recipients = journal.execute(
@@ -161,6 +200,15 @@ def run(upstream, model):
                      if draft["sqlDraft"] else f"No statement offered. Reply: {draft['message']!r}. ")
                   + "Draft bodies reviewed and received: "
                   + ", ".join(str(len(observer.chat[i])) for i in range(2, len(reviewed))) + " UTF-8 bytes.")
+            state_view = explore["explore"] or {}
+            print(f"Multi-step turn: {explore['phase']} after {len(explored)} reviewed requests of "
+                  + ", ".join(str(len(body)) for body in explored) + " UTF-8 bytes. Reads: "
+                  + (", ".join(f"{r['tool']} {r['target']} ({r['bytes']} bytes)" for r in state_view.get("reads", [])) or "none")
+                  + f". Tool results disclosed: {state_view.get('disclosedBytes', 0)} bytes. "
+                  + f"Answers: {json.dumps(explore['answers'])}. "
+                  + (f"Final message: {explore['message']!r}. Failure: {json.dumps(explore['failure'])}. " if explore["phase"] != "completed" else "")
+                  + f"Usage reported: {json.dumps(explore['usage'])}.")
+            print("Multi-step turn activity: " + ", ".join(explore["events"]) + ".")
             print(f"PostgreSQL {sql(db, 'SHOW server_version')}. "
                   f"Reviewed and received bodies matched at {len(observer.chat[0])} and {len(observer.chat[1])} UTF-8 bytes. "
                   f"{len(observer.chat)} total chat requests. Both source tables retained their original rows. "

@@ -1,8 +1,10 @@
 use datastratum_core::{
-    AI_STREAM_EVENT, AiColumn, AiContextEntry, AiDisclosure, AiFailure, AiIndexQuery, AiKeyStatus,
-    AiModelEntry, AiPhase, AiProviderDraft, AiProviderEntry, AiProviderKind, AiProviderSettings,
-    AiRateLimit, AiRecipient, AiStreamEvent, AiTask, AiTurn, AiUsage, IndexPhase, IndexPlanNode,
-    IndexProposal, MAX_AI_REPLY_BYTES, MAX_AI_SQL_DRAFT_BYTES,
+    AI_STREAM_EVENT, AiColumn, AiContextEntry, AiDisclosure, AiExplore, AiFailure, AiIndexQuery,
+    AiKeyStatus, AiModelEntry, AiPhase, AiProviderDraft, AiProviderEntry, AiProviderKind,
+    AiProviderSettings, AiRateLimit, AiRead, AiRecipient, AiStreamEvent, AiTask, AiTool,
+    AiToolRequest, AiTurn, AiUsage, IndexPhase, IndexPlanNode, IndexProposal, MAX_AI_EXPLORE_BYTES,
+    MAX_AI_EXPLORE_READS, MAX_AI_EXPLORE_REQUESTS, MAX_AI_EXPLORE_TABLES, MAX_AI_REPLY_BYTES,
+    MAX_AI_SQL_DRAFT_BYTES,
 };
 use datastratum_core::{
     AdminData, AdminError, AdminErrorKind, AdminObservation, AdminPrivilege, AdminReadError,
@@ -246,6 +248,10 @@ fn main() -> io::Result<()> {
         AiRateLimit::decl(&config),
         AiFailure::decl(&config),
         AiStreamEvent::decl(&config),
+        AiTool::decl(&config),
+        AiToolRequest::decl(&config),
+        AiRead::decl(&config),
+        AiExplore::decl(&config),
         AiPhase::decl(&config),
         BackupOperation::decl(&config),
         BackupPhase::decl(&config),
@@ -596,6 +602,10 @@ fn main() -> io::Result<()> {
          export const MAX_AI_SQL_DRAFT_BYTES = {MAX_AI_SQL_DRAFT_BYTES} as const;\n\
          export const MAX_AI_REPLY_BYTES = {MAX_AI_REPLY_BYTES} as const;\n\
          export const AI_STREAM_EVENT = \"{AI_STREAM_EVENT}\" as const;\n\
+         export const MAX_AI_EXPLORE_REQUESTS = {MAX_AI_EXPLORE_REQUESTS} as const;\n\
+         export const MAX_AI_EXPLORE_READS = {MAX_AI_EXPLORE_READS} as const;\n\
+         export const MAX_AI_EXPLORE_TABLES = {MAX_AI_EXPLORE_TABLES} as const;\n\
+         export const MAX_AI_EXPLORE_BYTES = {MAX_AI_EXPLORE_BYTES} as const;\n\
          export const MONGO_MAX_PAGE_ROWS = {MONGO_MAX_PAGE_ROWS} as const;\n\
          export const MONGO_MAX_PAGE_BYTES = {MONGO_MAX_PAGE_BYTES} as const;\n\
          export const MONGO_MAX_DOCUMENT_BYTES = {MONGO_MAX_DOCUMENT_BYTES} as const;\n\

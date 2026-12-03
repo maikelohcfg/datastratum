@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AiContextEntry, AiTurn } from "../../../packages/contracts/src/index";
-import { issue, openContext, releaseContext, reviewContext, streamed, takeAction, watchReplyStream, type Choice, type ReplyStream } from "./ai-context-native";
+import { followUp, issue, openContext, releaseContext, reviewContext, streamed, takeAction, watchReplyStream, type Choice, type ReplyStream } from "./ai-context-native";
 
 export function useAiContext(sessionId: string, schema: string, table: string) {
   const [entry, setEntry] = useState<AiContextEntry | null>(null);
@@ -58,7 +58,7 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
   }
   async function action(op: "send" | "allow" | "stop" | "status") {
     if (!entry || !turn || (pending.current && !(op === "stop" && pending.current === "Waiting for the provider"))) return;
-    const request = begin({send:"Waiting for the provider", allow:"Reading column metadata", stop:"Stopping turn", status:"Checking turn status"}[op]);
+    const request = begin({send:"Waiting for the provider", allow:turn.task === "explore" ? "Reading metadata" : "Reading column metadata", stop:"Stopping turn", status:"Checking turn status"}[op]);
     // Only a request sent from here can show reply text, and only until that request settles.
     if (op !== "status") { waiting.current = op === "send" ? turn.id : null; setStream(null); }
     try {
@@ -77,6 +77,17 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
       }
     } finally { if (request === epoch.current) finish(); }
   }
+  // The one follow-up question of an answered multi-step turn. It is only prepared for review here.
+  async function ask(prompt: string) {
+    if (!entry || !turn || pending.current) return;
+    const request = begin("Preparing follow-up");
+    try {
+      const next = await followUp(sessionId, entry, turn, prompt);
+      if (request === epoch.current) setTurn(next);
+    } catch (e) {
+      if (request === epoch.current) setError(issue(e, "The follow-up question could not be prepared."));
+    } finally { if (request === epoch.current) finish(); }
+  }
   // A context owns a single native session. Retire it before displaying fresh
   // consent, including when a previous invocation lost its acknowledgement.
   async function restart() {
@@ -93,5 +104,5 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
     }
     setAttempt(x => x + 1);
   }
-  return {entry, turn, error, busy, unknown, stream: stream && stream.turnId === turn?.id ? stream.text : "", review, action, restart};
+  return {entry, turn, error, busy, unknown, stream: stream && stream.turnId === turn?.id ? stream.text : "", review, action, ask, restart};
 }

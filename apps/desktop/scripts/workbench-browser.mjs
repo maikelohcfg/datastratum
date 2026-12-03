@@ -27,6 +27,7 @@ import { verifyIndexProposal } from "../tests/index-proposal-browser.mjs";
 import { verifyAiContext } from "../tests/ai-context-browser.mjs";
 import { verifyAiDraft } from "../tests/ai-draft-browser.mjs";
 import { verifyAiStream } from "../tests/ai-stream-browser.mjs";
+import { verifyAiExplore } from "../tests/ai-explore-browser.mjs";
 import { verifyAiProviders } from "../tests/ai-providers-browser.mjs";
 import { verifyPrivateFixture } from "../tests/private-fixture-browser.mjs";
 import { verifyPostgresAdmin } from "../tests/pg-admin-browser.mjs";
@@ -76,7 +77,7 @@ const suites = [
   verifySqlParameters, verifySqlEstimate, verifyQueryHistory, verifyPrivateDrafts,
   verifyTableData, verifyPostgresImport, verifyCustomerTransfer, verifyCustomerComparison,
   verifyPostgresBackup, verifySchemaSnapshots, verifyPhysicalEr, verifyPostgresAdmin,
-  verifyPrivateFixture, verifyAiContext, verifyAiDraft, verifyAiStream, verifyAiProviders, verifyIndexProposal, verifyMcpClients,
+  verifyPrivateFixture, verifyAiContext, verifyAiDraft, verifyAiStream, verifyAiExplore, verifyAiProviders, verifyIndexProposal, verifyMcpClients,
   verifyMcpComparison, verifyMcpRows, verifyMcpQuery, verifyMcpChange, verifyMcpSql,
   verifyPortableWorkspace, verifyM6Extensions, verifyPgCompletion, verifyMcpCatalog,
   verifyAppearance, verifyDeferredEditors, verifySqlserver, verifyWorkbenchShortcuts,
