@@ -26,6 +26,7 @@
 
 - [ ] Every commit is signed off (`git commit -s`) under the [Developer Certificate of Origin](https://developercertificate.org/).
 - [ ] Generated TypeScript contracts are regenerated and committed if a Rust contract changed.
+- [ ] `licenses/THIRD-PARTY-RUST.txt` is regenerated (`python3 scripts/release/licenses.py`) if a Rust dependency changed.
 - [ ] User documentation and `CHANGELOG.md` (under **Unreleased**) are updated for user-visible changes.
 - [ ] Native types, native error codes, row/byte bounds and session ownership are preserved.
 - [ ] Uncertain write outcomes are reported, not retried automatically.
