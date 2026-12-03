@@ -292,10 +292,10 @@ fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
                 .to_string(),
         ),
         T::Json | T::Jsonb => {
-            let parsed: serde_json::Value =
-                serde_json::from_str(value).map_err(|_| refused("valid JSON"))?;
+            serde_json::from_str::<serde::de::IgnoredAny>(value)
+                .map_err(|_| refused("valid JSON"))?;
             // jsonb stores text as PostgreSQL text, which cannot hold U+0000.
-            if kind == T::Jsonb && holds_nul(&parsed) {
+            if kind == T::Jsonb && escapes_nul(value) {
                 return Err(refused("JSON without the \\u0000 character"));
             }
             cast(value)
@@ -309,14 +309,21 @@ fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
     })
 }
 
-fn holds_nul(value: &serde_json::Value) -> bool {
-    use serde_json::Value as J;
-    match value {
-        J::String(text) => text.contains('\0'),
-        J::Array(items) => items.iter().any(holds_nul),
-        J::Object(fields) => fields.iter().any(|(k, v)| k.contains('\0') || holds_nul(v)),
-        _ => false,
+/// Whether valid JSON text spells U+0000, which only the `\u0000` escape can do. A
+/// backslash in valid JSON always starts an escape inside a string.
+fn escapes_nul(json: &str) -> bool {
+    let bytes = json.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'\\' {
+            at += 1;
+        } else if bytes.get(at + 1..at + 6) == Some(b"u0000") {
+            return true;
+        } else {
+            at += 2;
+        }
     }
+    false
 }
 
 /// The reviewed default expression, or `None` when PostgreSQL stores no default.
@@ -772,6 +779,10 @@ mod tests {
                 "'2026-12-03 09:30Z'::timestamp with time zone",
             ),
             (T::Json, "\"\\u0000\"", "E'\"\\\\u0000\"'::json"),
+            // A number PostgreSQL's jsonb can hold and a 64-bit float cannot.
+            (T::Jsonb, "1e400", "'1e400'::jsonb"),
+            // An escaped backslash before `u0000` is not the NUL escape.
+            (T::Jsonb, "\"\\\\u0000\"", "E'\"\\\\\\\\u0000\"'::jsonb"),
             (T::Jsonb, "{\"a\": [1, 'x']}", ""),
             (T::Jsonb, "{\"a\":\"it's\"}", "'{\"a\":\"it''s\"}'::jsonb"),
             (T::Bytea, "00FFab", "decode('00ffab','hex')"),
