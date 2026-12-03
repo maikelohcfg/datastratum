@@ -35,6 +35,9 @@ const BACKLOG_MESSAGES: usize = 4096;
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const TURN_TIMEOUT: Duration = Duration::from_secs(180);
 const TEXT_LIMIT: usize = 64 * 1024;
+/// Distinct agent-message items kept per turn, and the longest item ID accepted.
+const TEXT_ITEMS: usize = 64;
+const ITEM_ID_LIMIT: usize = 256;
 
 /// Built-in Codex abilities DataStratum disables. Each name is a stable feature in the tested
 /// release; an unknown name makes the app server refuse to start, which fails clearly.
@@ -291,6 +294,11 @@ mod group {
 
     #[cfg(unix)]
     fn kill(group: Raw) {
+        // A group this module created is led by Codex, so its ID is above 1. Never signal 0
+        // (DataStratum's own group) or -1 (every process the user owns).
+        if group <= 1 {
+            return;
+        }
         // SAFETY: signals a process group this module created; failure leaves nothing to clean up.
         unsafe {
             libc::kill(-group, libc::SIGKILL);
@@ -669,10 +677,7 @@ impl Live {
                     if total + delta.len() > TEXT_LIMIT {
                         return Err(crate::http::too_large());
                     }
-                    match self.texts.iter_mut().find(|(id, _)| id == item) {
-                        Some((_, text)) => text.push_str(delta),
-                        None => self.texts.push((item.to_owned(), delta.to_owned())),
-                    }
+                    item_text(&mut self.texts, item)?.push_str(delta);
                     events(StreamEvent::Text(delta.to_owned()));
                 }
                 "item/completed" => {
@@ -689,10 +694,7 @@ impl Live {
                             if text.len() > TEXT_LIMIT {
                                 return Err(crate::http::too_large());
                             }
-                            match self.texts.iter_mut().find(|(i, _)| i == id) {
-                                Some((_, t)) => *t = text.to_owned(),
-                                None => self.texts.push((id.to_owned(), text.to_owned())),
-                            }
+                            *item_text(&mut self.texts, id)? = text.to_owned();
                         }
                         "userMessage" | "reasoning" | "plan" | "dynamicToolCall"
                         | "contextCompaction" | "hookPrompt" => {}
@@ -926,6 +928,26 @@ where
     Ok(completion)
 }
 
+/// The text of one agent-message item. The number of items and the length of their IDs are
+/// bounded, so a child cannot grow memory with empty deltas under fresh IDs.
+fn item_text<'a>(
+    texts: &'a mut Vec<(String, String)>,
+    id: &str,
+) -> Result<&'a mut String, ProviderError> {
+    if id.len() > ITEM_ID_LIMIT {
+        return Err(protocol());
+    }
+    let index = match texts.iter().position(|(i, _)| i == id) {
+        Some(index) => index,
+        None if texts.len() < TEXT_ITEMS => {
+            texts.push((id.to_owned(), String::new()));
+            texts.len() - 1
+        }
+        None => return Err(protocol()),
+    };
+    Ok(&mut texts[index].1)
+}
+
 fn backlog_exceeded() -> ProviderError {
     ProviderError::new(
         "codex_backlog_exceeded",
@@ -1009,6 +1031,31 @@ pub(crate) async fn list_models(binary: &Path) -> Result<Vec<ModelDescriptor>, P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_message_items_are_bounded_in_number_and_id_length() {
+        let mut texts = vec![];
+        item_text(&mut texts, "item-0").unwrap().push_str("Hello");
+        item_text(&mut texts, "item-0").unwrap().push_str(", world");
+        assert_eq!(texts, [("item-0".to_owned(), "Hello, world".to_owned())]);
+        for i in 1..TEXT_ITEMS {
+            item_text(&mut texts, &format!("item-{i}")).unwrap();
+        }
+        assert_eq!(texts.len(), TEXT_ITEMS);
+        // Existing items still accept text; a new one fails the exchange closed.
+        item_text(&mut texts, "item-1").unwrap().push('.');
+        assert_eq!(
+            item_text(&mut texts, "item-fresh").unwrap_err().code(),
+            protocol().code()
+        );
+        assert_eq!(texts.len(), TEXT_ITEMS);
+        let long = "x".repeat(ITEM_ID_LIMIT + 1);
+        assert_eq!(
+            item_text(&mut vec![], &long).unwrap_err().code(),
+            protocol().code()
+        );
+        item_text(&mut vec![], &long[1..]).unwrap();
+    }
 
     #[test]
     fn user_agent_versions_gate_the_protocol() {
