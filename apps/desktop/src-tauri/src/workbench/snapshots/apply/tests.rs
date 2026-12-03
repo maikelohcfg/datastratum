@@ -11,6 +11,8 @@ use tauri::{
 };
 use tempfile::tempdir;
 
+mod drift;
+
 struct Desktop {
     app: tauri::App<MockRuntime>,
     window: WebviewWindow<MockRuntime>,
@@ -26,6 +28,8 @@ impl Desktop {
             .manage(Profiles::with_fixture_ca(dir.into(), ca))
             .invoke_handler(tauri::generate_handler![
                 comparison::migration::migration_plan_page,
+                comparison::migration::migration_plan_sql,
+                comparison::snapshot_compare_page,
                 migration_apply_status,
                 migration_apply_prepare,
                 migration_apply_connect,
@@ -60,7 +64,7 @@ impl Desktop {
             let s = self.status(k);
             if !matches!(
                 s["phase"].as_str(),
-                Some("running" | "committing" | "cancelling")
+                Some("running" | "committing" | "cancelling" | "validating")
             ) {
                 return s;
             }
@@ -197,7 +201,7 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
     let right = d.profile(target, None);
     let k = (l.clone(), d.capture(target, right));
     let ready = d.ready(&k);
-    let start = json!({"planFingerprint":ready["planFingerprint"],"sqlHash":ready["sqlHash"],"approvalId":ready["approvalId"]});
+    let start = json!({"planFingerprint":ready["planFingerprint"],"sqlHash":ready["sqlHash"],"approvalId":ready["approvalId"],"destructiveSteps":[]});
     let mut bad = start.clone();
     bad["sqlHash"] = json!("0".repeat(64));
     let mut args = json!({"referenceId":k.0,"targetId":k.1});
@@ -272,7 +276,7 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
         &mut other.session,
         r#"LOCK TABLE ONLY dispatch."Order Lines" IN ACCESS EXCLUSIVE MODE"#,
     );
-    let run=d.call("migration_apply_start",&rolled_pair,json!({"planFingerprint":prepared["planFingerprint"],"sqlHash":prepared["sqlHash"],"approvalId":prepared["approvalId"]}))["runId"].clone();
+    let run=d.call("migration_apply_start",&rolled_pair,json!({"planFingerprint":prepared["planFingerprint"],"sqlHash":prepared["sqlHash"],"approvalId":prepared["approvalId"],"destructiveSteps":[]}))["runId"].clone();
     std::thread::sleep(Duration::from_millis(180));
     d.call("migration_apply_cancel", &rolled_pair, json!({"runId":run}));
     assert_eq!(d.poll(&rolled_pair)["phase"], "rolled_back");
@@ -313,7 +317,8 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
         r#"LOCK TABLE ONLY dispatch."Order Lines" IN ACCESS EXCLUSIVE MODE"#,
     );
     let launched = d.call("migration_apply_start", &guard_pair, json!({
-        "planFingerprint": approved["planFingerprint"], "approvalId": approved["approvalId"], "sqlHash": approved["sqlHash"]
+        "planFingerprint": approved["planFingerprint"], "approvalId": approved["approvalId"], "sqlHash": approved["sqlHash"],
+        "destructiveSteps": []
     }));
     assert_eq!(launched["phase"], "running");
     block_on(profiles.run(move |r| {
@@ -440,7 +445,7 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
         .unwrap();
         assert!(block_on(plan.verification_profile(&profiles)).is_err());
     }
-    let repeated=recovered.call("migration_apply_start",&pair,json!({"planFingerprint":ready["planFingerprint"],"approvalId":ready["approvalId"],"sqlHash":ready["sqlHash"]}));
+    let repeated=recovered.call("migration_apply_start",&pair,json!({"planFingerprint":ready["planFingerprint"],"approvalId":ready["approvalId"],"sqlHash":ready["sqlHash"],"destructiveSteps":[]}));
     assert_eq!(repeated["runId"], id.to_string());
     assert_eq!(repeated["phase"], "unknown");
     assert_eq!(
@@ -702,7 +707,8 @@ fn physical_routes_and_mixed_locks_are_explicit() {
     assert_ne!(one, route_identity(&fields, Some("server-key-one")));
     fields.ssh.as_mut().unwrap().host = "one.example".into();
     assert_ne!(one, route_identity(&fields, Some("different-server-key")));
-    let step = |kind, table: &str| MigrationStep {
+    use datastratum_core::{MigrationBlocking as B, MigrationDataAccess, MigrationRisk};
+    let step = |kind, table: &str, blocking, transaction| MigrationStep {
         number: 1,
         kind,
         object: ComparisonObject {
@@ -715,16 +721,46 @@ fn physical_routes_and_mixed_locks_are_explicit() {
         effect: String::new(),
         lock: String::new(),
         preconditions: vec![],
+        risk: MigrationRisk {
+            blocking,
+            data: MigrationDataAccess::None,
+            destructive: false,
+        },
+        transaction,
     };
     let notice = lock_summary(&[
-        step(MigrationStepKind::AddColumn, "Order Lines"),
-        step(MigrationStepKind::CreateIndex, "Order Lines"),
-        step(MigrationStepKind::CreateIndex, "shipments"),
+        step(
+            MigrationStepKind::AddColumn,
+            "Order Lines",
+            B::ReadsAndWrites,
+            1,
+        ),
+        step(
+            MigrationStepKind::CreateIndex,
+            "Order Lines",
+            B::ReadsAndWrites,
+            1,
+        ),
+        step(MigrationStepKind::CreateIndex, "shipments", B::Writes, 1),
     ]);
     assert!(
         notice.contains("ACCESS EXCLUSIVE on \"Order Lines\"")
             && notice.contains("SHARE on \"shipments\"")
             && notice.contains("ACCESS SHARE")
             && notice.contains("visible foreign-key targets")
+            && !notice.contains("second transaction")
+    );
+    let notice = lock_summary(&[
+        step(MigrationStepKind::AddCheck, "orders", B::ReadsAndWrites, 1),
+        step(
+            MigrationStepKind::ValidateCheck,
+            "orders",
+            B::SchemaChanges,
+            2,
+        ),
+    ]);
+    assert!(
+        notice.starts_with("ACCESS EXCLUSIVE on \"orders\" blocks reads and writes.")
+            && notice.contains("a second transaction validates the added CHECK constraints: SHARE UPDATE EXCLUSIVE on \"orders\"")
     );
 }

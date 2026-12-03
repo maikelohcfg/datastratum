@@ -472,13 +472,37 @@ export type MigrationPlanState = "ready" | "limited" | "matching" | "stale";
 
 export type MigrationSection = "steps" | "omissions";
 
-export type MigrationStepKind = "add_column" | "create_index" | "set_default";
+export type MigrationStepKind = "add_column" | "create_index" | "set_default" | "drop_default" | "drop_column" | "build_replacement_index" | "drop_index" | "rename_index" | "add_check" | "validate_check" | "drop_check";
 
-export type MigrationStep = { number: number, kind: MigrationStepKind, object: ComparisonObject, dependsOn: Array<number>, sql: string, effect: string, lock: string, preconditions: Array<string>, };
+export type MigrationBlocking = "schema_changes" | "writes" | "reads_and_writes";
+
+export type MigrationDataAccess = "none" | "scans" | "validates";
+
+export type MigrationRisk = { blocking: MigrationBlocking, data: MigrationDataAccess,
+/**
+ * Removes a column, index or constraint from the target.
+ */
+destructive: boolean, };
+
+export type MigrationStep = { number: number, kind: MigrationStepKind, object: ComparisonObject, dependsOn: Array<number>, sql: string, effect: string, lock: string, preconditions: Array<string>, risk: MigrationRisk,
+/**
+ * 1 for the main transaction. 2 for validation that runs after its commit.
+ */
+transaction: number, };
 
 export type MigrationOmission = { observation: ComparisonObservation, keyKind: SnapshotKeyKind | null, reason: string, };
 
-export type MigrationPlanPage = { referenceId: string, targetId: string, referenceFingerprint: string, targetFingerprint: string, planFingerprint: string | null, state: MigrationPlanState, newerTarget: SnapshotReceipt | null, stepCount: number, omissionCount: number, uncertainCount: number, section: MigrationSection, offset: number, steps: Array<MigrationStep>, omissions: Array<MigrationOmission>, nextOffset: number | null, };
+export type MigrationPlanPage = { referenceId: string, targetId: string, referenceFingerprint: string, targetFingerprint: string, planFingerprint: string | null, state: MigrationPlanState, newerTarget: SnapshotReceipt | null, stepCount: number, omissionCount: number, uncertainCount: number,
+/**
+ * Every destructive step in the complete plan. The desktop requires an
+ * explicit confirmation of exactly these numbers before it applies the plan.
+ */
+destructiveSteps: Array<number>,
+/**
+ * 0 without steps, 1 for one transaction, 2 when CHECK validation runs
+ * in a second transaction after the first commits.
+ */
+transactionCount: number, section: MigrationSection, offset: number, steps: Array<MigrationStep>, omissions: Array<MigrationOmission>, nextOffset: number | null, };
 
 export type MigrationSqlPage = { referenceId: string, targetId: string, planFingerprint: string,
 /**
@@ -486,11 +510,15 @@ export type MigrationSqlPage = { referenceId: string, targetId: string, planFing
  */
 offset: number, text: string, nextOffset: number | null, };
 
-export type MigrationApplyPhase = "disconnected" | "connected" | "ready" | "denied" | "stale" | "running" | "cancelling" | "committing" | "rolled_back" | "committed" | "unknown" | "failed";
+export type MigrationApplyPhase = "disconnected" | "connected" | "ready" | "denied" | "stale" | "running" | "cancelling" | "committing" | "validating" | "rolled_back" | "committed" | "partial" | "unknown" | "failed";
 
 export type MigrationVerification = "unchecked" | "writer_active" | "unavailable" | "expected" | "baseline" | "different";
 
-export type MigrationApplyStatus = { referenceId: string, targetId: string, planFingerprint: string, sqlHash: string, phase: MigrationApplyPhase, verification: MigrationVerification, runId: string | null, approvalId: string | null, endpoint: string | null, lockSummary: string, stepCount: number, completedSteps: number, omissionCount: number, unexpectedCount: number, message: string, sqlstate: string | null,
+export type MigrationApplyStatus = { referenceId: string, targetId: string, planFingerprint: string, sqlHash: string, phase: MigrationApplyPhase, verification: MigrationVerification, runId: string | null, approvalId: string | null, endpoint: string | null, lockSummary: string, stepCount: number,
+/**
+ * Step numbers that remove target objects and need explicit confirmation.
+ */
+destructiveSteps: Array<number>, completedSteps: number, omissionCount: number, unexpectedCount: number, message: string, sqlstate: string | null,
 /**
  * Available after live drift detection or a complete fresh observation.
  */

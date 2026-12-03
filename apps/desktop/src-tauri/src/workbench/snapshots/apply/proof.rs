@@ -9,6 +9,14 @@ fn step_label(step: &MigrationStep) -> String {
         MigrationStepKind::AddColumn => "Add column",
         MigrationStepKind::CreateIndex => "Create index",
         MigrationStepKind::SetDefault => "Set default",
+        MigrationStepKind::DropDefault => "Drop default",
+        MigrationStepKind::DropColumn => "Drop column",
+        MigrationStepKind::BuildReplacementIndex => "Build replacement index",
+        MigrationStepKind::DropIndex => "Drop index",
+        MigrationStepKind::RenameIndex => "Rename replacement index",
+        MigrationStepKind::AddCheck => "Add CHECK constraint (NOT VALID)",
+        MigrationStepKind::ValidateCheck => "Validate CHECK constraint",
+        MigrationStepKind::DropCheck => "Drop CHECK constraint",
     }
     .into()
 }
@@ -114,11 +122,17 @@ async fn evidence(
                     .ok_or_else(stale)?;
                 let expected = Definitions::new(&expected);
                 let actual = Definitions::new(&observed);
-                let labels = p
-                    .steps
-                    .iter()
-                    .map(|s| (&s.object, step_label(s)))
-                    .collect::<std::collections::BTreeMap<_, _>>();
+                // A replacement uses several steps on one object. Its verified row names them all.
+                let mut labels = std::collections::BTreeMap::<_, String>::new();
+                for s in &p.steps {
+                    labels
+                        .entry(&s.object)
+                        .and_modify(|l| {
+                            l.push_str(" · ");
+                            l.push_str(&step_label(s));
+                        })
+                        .or_insert_with(|| step_label(s));
+                }
                 let result = if report.expected {
                     Verification::Expected
                 } else if report.original {
@@ -181,7 +195,7 @@ pub(super) async fn verify(
     }
     if matches!(
         s.phase,
-        Phase::Running | Phase::Cancelling | Phase::Committing
+        Phase::Running | Phase::Cancelling | Phase::Committing | Phase::Validating
     ) {
         return Ok(s);
     }

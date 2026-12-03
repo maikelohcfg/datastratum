@@ -122,7 +122,9 @@ pub(crate) async fn pg_designer_apply(
             (Phase::Failed, Some(native(e)))
         }
         Outcome::Committed => (Phase::Committed, None),
-        Outcome::CommitUnknown(e) => (Phase::Unknown, Some(native(e))),
+        // The designer runs one transaction and never reports Partial. Treat it
+        // conservatively as an outcome that needs a fresh verification.
+        Outcome::CommitUnknown(e) | Outcome::Partial(e) => (Phase::Unknown, Some(native(e))),
     };
     drop(prepared);
     let view = journal::change(&snapshots, bound.owner.clone(), review_id, move |r| {

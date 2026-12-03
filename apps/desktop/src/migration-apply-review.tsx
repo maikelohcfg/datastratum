@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { MigrationApplyStatus, MigrationEvidenceSection } from "../../../packages/contracts/src/index";
+import type { MigrationApplyEvidence, MigrationApplyStatus, MigrationEvidenceSection } from "../../../packages/contracts/src/index";
 import { catalogText, displayPgIdentifier as identifier } from "./catalog-identifier";
 import { captureScope } from "./schema-comparison-chooser";
 import { numberLabel, PageNav, ReadError, useOffsets, useSnapshotPage } from "./schema-snapshot-inspector";
 import { applyEvidence, type ApplyPair } from "./migration-apply-native";
 import { readPlanSql } from "./migration-plan-native";
+import "./migration-plan.css";
 
 export function ApplyIdentity({ target }: Pick<ApplyPair, "target">) {
   return <dl className="ma-target" aria-label="Execution target">
@@ -50,7 +51,7 @@ export function ReviewedChanges({ status, section = "steps", fresh = false }: {
   const title = section === "omissions" ? "Remaining differences" : section === "unexpected" ? "Additional differences" :
     fresh ? "Fresh target observation" : "Reviewed changes";
   return <section className="ma-card" aria-label={title}><header><h2>{title}</h2><small>{section === "omissions" ? status.omissionCount + " omitted" :
-    section === "unexpected" ? status.unexpectedCount + " additional" : fresh ? "New PostgreSQL session" : "One transaction"}</small></header>
+    section === "unexpected" ? status.unexpectedCount + " additional" : fresh ? "New PostgreSQL session" : "Execution order"}</small></header>
     {page.error ? <ReadError text={page.error} retry={page.retry}/> : !page.value ? <p className="snap-notice" role="status">Reading migration evidence…</p> :
     <>
       {fresh ? <table><thead><tr><th scope="col">Object</th><th scope="col">Expected</th><th scope="col">Observed</th></tr></thead>
@@ -58,7 +59,8 @@ export function ReviewedChanges({ status, section = "steps", fresh = false }: {
           <td><code>{catalogText(row.expected).text}</code></td><td><code>{row.observed === null ? "Unavailable" : catalogText(row.observed).text}</code>{row.matches === false && <p>Differs</p>}</td></tr>)}</tbody></table> :
         <ol className="ma-list" start={cursor.offset + 1}>{page.value.items.map((row,i) => <li key={JSON.stringify(row.object)}>
           <span className="ma-marker" aria-hidden="true">{cursor.offset + i + 1}</span>
-          <div><h3>{row.label} · <code>{identifier(row.object.name)}</code></h3><p>{catalogText(row.expected).text}</p></div></li>)}</ol>}
+          <div><h3>{row.label} · <code>{identifier(row.object.name)}</code>{status.destructiveSteps.includes(cursor.offset + i + 1) &&
+            <span className="mp-risk mp-destructive">Destructive</span>}</h3><p>{catalogText(row.expected).text}</p></div></li>)}</ol>}
       <PageNav cursor={cursor} next={page.value.nextOffset} label={title + " pages"}/>
     </>}
     {!fresh && <footer>{status.omissionCount} {status.omissionCount === 1 ? "difference omitted" : "differences omitted"} from this transaction.</footer>}
@@ -91,9 +93,34 @@ export function useReviewedSql(status: MigrationApplyStatus, open: boolean) {
   return { text: reply?.key === key ? reply.text : undefined, error: reply?.key === key ? reply.error : undefined, retry: () => setAttempt(n => n+1) };
 }
 
-export function ApprovalDialog({ pair, status, close, approve }: { pair: ApplyPair; status: MigrationApplyStatus; close: () => void; approve: () => void }) {
+// Name each destructive step from the reviewed plan so the operator confirms concrete removals.
+function DestructiveConfirmation({ pair, status, confirmed, confirm }: {
+  pair: ApplyPair; status: MigrationApplyStatus; confirmed: boolean; confirm: (value: boolean) => void;
+}) {
+  const numbers = status.destructiveSteps;
+  const read = useSnapshotPage(JSON.stringify([status.referenceId, status.targetId, status.planFingerprint, numbers]), async () => {
+    const rows = new Map<number, MigrationApplyEvidence>();
+    for (const offset of new Set(numbers.map(n => Math.floor((n - 1) / 32) * 32))) {
+      const page = await applyEvidence(status, "steps", offset);
+      page.items.forEach((item, i) => rows.set(offset + i + 1, item));
+    }
+    return rows;
+  });
+  return <fieldset className="ma-destructive"><legend>{numbers.length === 1 ? "1 step removes a target object" : numbers.length + " steps remove target objects"}</legend>
+    {read.error ? <ReadError text={read.error} retry={read.retry}/> : <ul>{numbers.map(n => {
+      const row = read.value?.get(n);
+      return <li key={n}>Step {n}{row && <> · {row.label} · <code>{identifier(row.object.table)} · {identifier(row.object.name)}</code></>}</li>;
+    })}</ul>}
+    <label><input type="checkbox" checked={confirmed} disabled={!read.value} onChange={e => confirm(e.currentTarget.checked)}/>
+      {" "}Remove {numbers.length === 1 ? "this object" : "these objects"} from {pair.target.connectionName}. A dropped column’s values and a dropped definition cannot be recovered from the target.</label>
+  </fieldset>;
+}
+
+export function ApprovalDialog({ pair, status, close, approve }: { pair: ApplyPair; status: MigrationApplyStatus; close: () => void; approve: (confirmed: number[]) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const sql = useReviewedSql(status, true);
+  const [confirmed, setConfirmed] = useState(false);
+  const destructive = status.destructiveSteps.length > 0;
   useLayoutEffect(() => {
     const element = ref.current!, opener = document.activeElement;
     element.showModal();
@@ -107,11 +134,13 @@ export function ApprovalDialog({ pair, status, close, approve }: { pair: ApplyPa
   return <dialog ref={ref} className="snap-dialog ma-dialog" aria-labelledby="ma-confirm" onCancel={e => { e.preventDefault(); close(); }}>
     <header><span className="mp-overline">{pair.target.connectionName} · Migration approval</span>
       <h2 id="ma-confirm">Apply {status.stepCount} {status.stepCount === 1 ? "statement" : "statements"}?</h2></header>
-    <p>Execute this transaction on <code>{captureScope(pair.target)}</code> as <code>{identifier(pair.target.role)}</code> using {pair.target.connectionName} profile revision {pair.target.connectionRevision}.</p>
+    <p>Execute the reviewed SQL on <code>{captureScope(pair.target)}</code> as <code>{identifier(pair.target.role)}</code> using {pair.target.connectionName} profile revision {pair.target.connectionRevision}.</p>
     {sql.error ? <ReadError text={sql.error} retry={sql.retry}/> : sql.text ?
       <pre className="ma-batch" role="region" aria-label="SQL to approve" tabIndex={0}>{sql.text}</pre> : <p role="status">Reading exact SQL…</p>}
     <LockNotice status={status}/>
+    {destructive && <DestructiveConfirmation pair={pair} status={status} confirmed={confirmed} confirm={setConfirmed}/>}
     <footer><button className="snap-button ma-cancel" onClick={close}>Cancel</button>
-      <button className="snap-button snap-primary" disabled={!sql.text} onClick={approve}>Apply to {pair.target.connectionName}</button></footer>
+      <button className="snap-button snap-primary" disabled={!sql.text || (destructive && !confirmed)}
+        onClick={() => approve(destructive && confirmed ? status.destructiveSteps : [])}>Apply to {pair.target.connectionName}</button></footer>
   </dialog>;
 }

@@ -50,13 +50,13 @@ export function useMigrationApply(pair: ApplyPair) {
       checking = true;
       try { await read(false); } finally { checking = false; }
     };
-    const active = ["running", "cancelling", "committing"].includes(status.phase);
+    const active = ["running", "cancelling", "committing", "validating"].includes(status.phase);
     const timer = (active || status.phase === "ready") ? setInterval(poll, active ? 450 : 3000) : undefined;
     window.addEventListener("focus", poll);
     document.addEventListener("visibilitychange", poll);
     return () => { clearInterval(timer); window.removeEventListener("focus", poll); document.removeEventListener("visibilitychange", poll); };
   }, [status?.phase, !!status, !!error, read]);
-  const run = async (action: ApplyAction, approved?: MigrationApplyStatus) => {
+  const run = async (action: ApplyAction, approved?: MigrationApplyStatus, confirmed?: number[]) => {
     if (!alive.current || issuing.current || error) return;
     if (action === "start" && (!approved?.approvalId || approved.approvalId !== current.current?.approvalId || approved.sqlHash !== current.current.sqlHash || current.current.phase !== "ready")) return;
     if (action === "start") submitted.current = true;
@@ -64,7 +64,7 @@ export function useMigrationApply(pair: ApplyPair) {
     const token = ++epoch.current;
     setBusy(true);
     try {
-      const reply = await applyAction(pair, action, current.current ?? undefined);
+      const reply = await applyAction(pair, action, current.current ?? undefined, confirmed);
       if (alive.current && token === epoch.current) accept(reply);
     } catch (cause) {
       if (alive.current && epoch.current === token) setError(problem(cause));

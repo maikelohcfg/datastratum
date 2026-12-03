@@ -123,6 +123,17 @@ impl Cached {
     }
 }
 
+/// Step numbers that remove a target object. Applying requires confirming exactly these.
+pub(in crate::workbench::snapshots) fn destructive_steps(
+    steps: &[datastratum_core::MigrationStep],
+) -> Vec<u32> {
+    steps
+        .iter()
+        .filter(|s| s.risk.destructive)
+        .map(|s| s.number)
+        .collect()
+}
+
 fn rows<T: Clone + serde::Serialize>(items: &[T], offset: u32) -> Result<(Vec<T>, Option<u32>)> {
     let start = offset as usize;
     let tail = items
@@ -171,6 +182,8 @@ pub(crate) async fn migration_plan_page(
                 step_count: 0,
                 omission_count: 0,
                 uncertain_count: pair.comparison.uncertain_count(),
+                destructive_steps: vec![],
+                transaction_count: 0,
                 section,
                 offset,
                 steps: vec![],
@@ -182,6 +195,14 @@ pub(crate) async fn migration_plan_page(
                 page.plan_fingerprint = Some(bound.fingerprint.clone());
                 page.step_count = bound.plan.steps.len() as u32;
                 page.omission_count = bound.plan.omissions.len() as u32;
+                page.destructive_steps = destructive_steps(&bound.plan.steps);
+                page.transaction_count = bound
+                    .plan
+                    .steps
+                    .iter()
+                    .map(|s| s.transaction)
+                    .max()
+                    .unwrap_or(0);
                 match section {
                     MigrationSection::Steps => {
                         (page.steps, page.next_offset) = rows(&bound.plan.steps, offset)?

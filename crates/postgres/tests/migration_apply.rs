@@ -6,8 +6,21 @@ mod commit_reply;
 mod table_fixture;
 
 use datastratum_core::{
-    ComparisonKind, ComparisonObject, MigrationStep, MigrationStepKind as Kind, Value,
+    ComparisonKind, ComparisonObject, MigrationBlocking, MigrationDataAccess, MigrationRisk,
+    MigrationStep, MigrationStepKind as Kind, Value,
 };
+
+#[path = "support/migration_drift.rs"]
+mod migration_drift;
+
+// The driver takes locks from step kinds. Risk is review text and does not affect execution.
+fn risk() -> MigrationRisk {
+    MigrationRisk {
+        blocking: MigrationBlocking::ReadsAndWrites,
+        data: MigrationDataAccess::None,
+        destructive: false,
+    }
+}
 use datastratum_postgres::{
     Session,
     migration::{self, Failure, Outcome, Target},
@@ -103,6 +116,8 @@ async fn seed(schema: &str) -> (Target, Vec<MigrationStep>) {
         effect: String::new(),
         lock: String::new(),
         preconditions: vec![],
+        risk: risk(),
+        transaction: 1,
     })
     .collect();
     (target, steps)

@@ -4,13 +4,14 @@ import { catalogText } from "./catalog-identifier";
 import { captureScope, captureTime, coverage, type Compare } from "./schema-comparison-chooser";
 import { objectId } from "./schema-comparison-native";
 import { numberLabel, ReadError, PageNav, useOffsets } from "./schema-snapshot-inspector";
-import { FullSql, OmissionDetail, omissionLabel, StepDetail } from "./migration-plan-detail";
+import { FullSql, OmissionDetail, omissionLabel, RiskLabels, StepDetail } from "./migration-plan-detail";
 import { getApplyStatus } from "./migration-apply-native";
 import { stepNames } from "./migration-plan-native";
 import { useMigrationPlan } from "./use-migration-plan";
 import "./schema-snapshot.css";
 import "./migration-plan.css";
 
+const stepList = (n: number[]) => n.length === 1 ? "Step " + n[0] : "Steps " + n.slice(0, -1).join(", ") + " and " + n[n.length - 1];
 function CapturePair({ reference, target }: { reference: SnapshotReceipt; target: SnapshotReceipt }) {
   const receipts = [reference, target];
   return <><div className="mp-pair" role="group" aria-label="Comparison direction">
@@ -18,6 +19,7 @@ function CapturePair({ reference, target }: { reference: SnapshotReceipt; target
       <div><span>{i ? "Target" : "Reference"}</span><strong>{r.connectionName}</strong></div>
       <code>{captureScope(r)}</code><small>Capture #{numberLabel(r.sequence)} · <time dateTime={r.capturedAt}>{captureTime(r)}</time></small>
       <small>Profile r{r.connectionRevision} · {r.role}</small></section>)}<span className="mp-arrow" aria-hidden="true">→</span></div>
+    <p className="mp-direction">Direction · Changes the target, {target.connectionName}, to match the reference, {reference.connectionName}. The reference is only read.</p>
     <details className="mp-binding"><summary>Capture details and fingerprints</summary><div className="mp-receipts">
       {receipts.map((r,i) => <section key={r.id}><h3>{i ? "Target" : "Reference"} · {r.connectionName}</h3>
         <dl><dt>Connection</dt><dd><code>{r.connectionId}</code></dd><dt>Receipt</dt><dd><code>{r.id}</code></dd>
@@ -87,9 +89,9 @@ export default function MigrationPlanWorkspace({ reference, target, compare, bac
     }
   }, [step]);
   const rows = isSteps ? (page?.steps ?? []).map(s => ({
-    id: String(s.number), number: s.number, title: stepNames[s.kind], name: catalogText(s.object.name), table: catalogText(s.object.table),
+    id: String(s.number), number: s.number, title: stepNames[s.kind], name: catalogText(s.object.name), table: catalogText(s.object.table), step: s,
   })) : (page?.omissions ?? []).map(o => ({
-    id: objectId(o.observation.object), number: null, title: omissionLabel(o), name: catalogText(o.observation.object.name), table: catalogText(o.observation.object.table),
+    id: objectId(o.observation.object), number: null, title: omissionLabel(o), name: catalogText(o.observation.object.name), table: catalogText(o.observation.object.table), step: null,
   }));
   const selected = isSteps ? String(step?.number) : omission && objectId(omission.observation.object);
   function select(id: string) { if (isSteps) setStepNumber(Number(id)); else setOmissionId(id); }
@@ -100,7 +102,8 @@ export default function MigrationPlanWorkspace({ reference, target, compare, bac
   }
   const rowLabel = (row: typeof rows[number]) => {
     const collision = !isSteps && rows.some(r => r !== row && r.title === row.title && r.name.label === row.name.label);
-    return (row.number ? "Step " + row.number + " · " : "") + row.title + " · " + (collision ? row.table.label + "." : "") + row.name.label;
+    return (row.number ? "Step " + row.number + " · " : "") + row.title + " · " + (collision ? row.table.label + "." : "") + row.name.label +
+      (row.step?.risk.destructive ? " · Destructive" : "");
   };
   return <div className="snap-workspace"><div className="snap-scroll"><section className="snap-surface mp-surface" aria-label="PostgreSQL migration plan">
     <div className="snap-crumb">Local workspace <span>/</span> Saved schema comparison</div>
@@ -112,22 +115,28 @@ export default function MigrationPlanWorkspace({ reference, target, compare, bac
     <CapturePair reference={reference} target={target}/>
     {!error && bar?.state === "ready" && bar.stepCount > 0 && <nav className="mp-bar" aria-label="Plan sections">{(["steps", "omissions"] as const).map(s =>
             <button key={s} aria-pressed={s === section} onClick={() => setSection(s)}>{s === "steps" ? "Planned steps" : "Omitted"} <span>{s === "steps" ? bar.stepCount : bar.omissionCount}</span></button>)}
-            <small>One PostgreSQL transaction</small></nav>}
+            <small>{bar.transactionCount === 2 ? "Two PostgreSQL transactions · Validation after commit" : "One PostgreSQL transaction"}</small></nav>}
     {error ? <ReadError text={error} retry={refresh}/> : !page ? <p role="status">Reading migration plan…</p> :
       page.state !== "ready" ? <PlanState page={page} target={target} newer={r => compare(reference, r)} back={back}/> : <>
+        {page.destructiveSteps.length > 0 && <section className="mp-state snap-notice snap-warn" aria-label="Destructive steps"><h2>
+          {page.destructiveSteps.length === 1 ? "1 step removes" : page.destructiveSteps.length + " steps remove"} target objects</h2>
+          <p>{stepList(page.destructiveSteps)} {page.destructiveSteps.length === 1 ? "drops" : "drop"} a column, index or constraint on {target.connectionName}. Applying this plan requires confirming {page.destructiveSteps.length === 1 ? "this removal" : "these removals"} explicitly.</p></section>}
         {!page.stepCount && <section className="mp-state snap-notice"><h2>No supported steps</h2><p>{page.omissionCount} {page.omissionCount === 1 ? "difference needs" : "differences need"} a separate decision. Review the saved evidence and reason for each omission.</p></section>}
 
         {(step || omission) ? <div className="mp-review" ref={frame}>
           <nav className="mp-list" aria-label={isSteps ? "Execution order" : "Omitted differences"}><h2>{isSteps ? "Execution order" : "Omitted differences"}</h2>
             {rows.map(r => <button key={r.id} aria-label={rowLabel(r)} aria-pressed={selected === r.id} onClick={() => select(r.id)}>
-              {r.number && <span className="mp-number">{r.number}</span>}<span><strong>{r.title}</strong><code>{r.name.text}</code></span></button>)}</nav>
+              {r.number && <span className="mp-number">{r.number}</span>}<span><strong>{r.title}</strong><code>{r.name.text}</code>
+                {r.step && <RiskLabels step={r.step}/>}</span></button>)}</nav>
           <label className="mp-compact">{isSteps ? "Step" : "Difference"}<select aria-label={isSteps ? "Select step" : "Select omission"} value={selected} onChange={e => select(e.target.value)}>
             {rows.map(r => <option key={r.id} value={r.id}>{rowLabel(r)}</option>)}</select></label>
           {step && <StepDetail key={step.number} step={step} count={page.stepCount} pageSteps={page.steps} target={target} jump={jump}/>}
           {omission && <OmissionDetail key={objectId(omission.observation.object)} omission={omission} target={target} reference={reference}/>}</div> :
           <p role="status">{isSteps && page.omissionCount ? "Reading omitted differences…" : "No omitted differences."}</p>}
         <PageNav label={isSteps ? "Step pages" : "Omission pages"} cursor={cursor} next={page.nextOffset}/>
-        {page.stepCount > 0 && <p className="mp-tx">One transaction holds the table locks through commit. These steps can roll back before commit. A committed change needs a separate recovery plan.</p>}
+        {page.stepCount > 0 && <p className="mp-tx">{page.transactionCount === 2 ?
+          "The first transaction holds the table locks through commit and can roll back before commit. A second transaction then validates the added CHECK constraints. If existing rows violate one, PostgreSQL reports it, the first transaction stays committed and the constraint stays NOT VALID. A committed change needs a separate recovery plan." :
+          "One transaction holds the table locks through commit. These steps can roll back before commit. A committed change needs a separate recovery plan."}</p>}
       </>}
     {fingerprint && sqlFingerprint === fingerprint && page && <FullSql reference={reference} target={target} omissions={page.omissionCount} fingerprint={fingerprint}
       close={() => setSqlFingerprint(null)} refresh={refresh}/>}

@@ -19,7 +19,7 @@ use datastratum_postgres::migration::{self, Failure, MigrationError, Target, Wri
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -82,6 +82,7 @@ impl Reviewed {
             approval_id: None,
             endpoint: Some(format!("{}:{}", self.host, self.port)),
             step_count: self.steps.len() as u32,
+            destructive_steps: comparison::migration::destructive_steps(&self.steps),
             completed_steps: 0,
             omission_count: self.omissions.len() as u32,
             unexpected_count: 0,
@@ -240,13 +241,21 @@ fn route_identity(fields: &datastratum_core::ProfileFields, pinned: Option<&str>
 }
 
 fn lock_summary(steps: &[MigrationStep]) -> String {
-    let mut altered = BTreeSet::new();
-    let mut indexed = BTreeSet::new();
+    use datastratum_core::MigrationBlocking as Blocking;
+    // Each step carries the strongest lock its transaction holds on its table.
+    let mut held: [BTreeMap<Blocking, BTreeSet<&str>>; 2] = Default::default();
+    // Data reads that hold the first transaction's locks: index builds and validation.
+    let mut reads = [false; 2];
     for step in steps {
-        if step.kind == MigrationStepKind::CreateIndex {
-            indexed.insert(step.object.table.as_str());
-        } else {
-            altered.insert(step.object.table.as_str());
+        let tables = &mut held[usize::from(step.transaction == 2)];
+        tables
+            .entry(step.risk.blocking)
+            .or_default()
+            .insert(step.object.table.as_str());
+        if step.transaction == 1 {
+            use datastratum_core::MigrationDataAccess as Data;
+            reads[0] |= step.risk.data == Data::Scans;
+            reads[1] |= step.risk.data == Data::Validates;
         }
     }
     let table_scope = |tables: &BTreeSet<&str>| {
@@ -256,32 +265,43 @@ fn lock_summary(steps: &[MigrationStep]) -> String {
             format!("{} tables", tables.len())
         }
     };
-    let mut locks = Vec::new();
-    if !altered.is_empty() {
-        locks.push(format!(
-            "ACCESS EXCLUSIVE on {} blocks reads and writes",
-            table_scope(&altered)
-        ));
-    }
-    let index_only = indexed
-        .difference(&altered)
-        .copied()
-        .collect::<BTreeSet<_>>();
-    if !index_only.is_empty() {
-        locks.push(format!(
-            "SHARE on {} blocks concurrent writes",
-            table_scope(&index_only)
-        ));
-    }
-    let end = if indexed.is_empty() {
-        "through commit"
-    } else {
-        "through the index build and commit"
+    let describe = |tables: &BTreeMap<Blocking, BTreeSet<&str>>| {
+        tables
+            .iter()
+            .rev()
+            .map(|(mode, names)| match mode {
+                Blocking::ReadsAndWrites => format!(
+                    "ACCESS EXCLUSIVE on {} blocks reads and writes",
+                    table_scope(names)
+                ),
+                Blocking::Writes => {
+                    format!("SHARE on {} blocks concurrent writes", table_scope(names))
+                }
+                Blocking::SchemaChanges => format!(
+                    "SHARE UPDATE EXCLUSIVE on {} blocks other schema changes while reads and writes continue",
+                    table_scope(names)
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join(". ")
     };
-    format!(
+    let end = match reads {
+        [true, true] => "through the index builds, validation and commit",
+        [true, false] => "through the index builds and commit",
+        [false, true] => "through the validation and commit",
+        [false, false] => "through commit",
+    };
+    let mut text = format!(
         "{}. PostgreSQL holds these locks {end}. Catalog checks also hold ACCESS SHARE on captured tables and visible foreign-key targets through commit, which can delay exclusive DDL.",
-        locks.join(". ")
-    )
+        describe(&held[0])
+    );
+    if !held[1].is_empty() {
+        text.push_str(&format!(
+            " After the first transaction commits, a second transaction validates the added CHECK constraints: {} until it commits.",
+            describe(&held[1])
+        ));
+    }
+    text
 }
 
 struct Prepared {
@@ -584,6 +604,7 @@ pub(crate) async fn migration_apply_start<R: tauri::Runtime>(
     approval_id: String,
     plan_fingerprint: String,
     sql_hash: String,
+    destructive_steps: Vec<u32>,
 ) -> Result<Status> {
     use tauri::Manager;
     worker::start(
@@ -594,6 +615,7 @@ pub(crate) async fn migration_apply_start<R: tauri::Runtime>(
         approval_id,
         plan_fingerprint,
         sql_hash,
+        destructive_steps,
     )
     .await
 }

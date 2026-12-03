@@ -6,14 +6,18 @@ import { ComparisonSide } from "./schema-comparison-evidence";
 import { comparisonApi, objectId } from "./schema-comparison-native";
 import { numberLabel, ReadError, useSnapshotPage } from "./schema-snapshot-inspector";
 import { captureError } from "./schema-snapshot-native";
-import { readPlanSql, stepNames } from "./migration-plan-native";
+import { keyKindNames, readPlanSql, riskLabels, stepNames } from "./migration-plan-native";
 
 export function omissionLabel(omitted: MigrationOmission) {
   const { classification, object } = omitted.observation;
   const prefix = { changed: "Changed", reference_only: "Reference-only", target_only: "Target-only", uncertain: "Uncertain" }[classification];
-  return prefix + " " + (object.kind === "key" && omitted.keyKind ? omitted.keyKind + " key" : object.kind);
+  return prefix + " " + (object.kind === "key" && omitted.keyKind ? keyKindNames[omitted.keyKind] : object.kind);
 }
-const sqlParts = /("(?:[^"]|"")*"|\b(?:BEGIN|COMMIT|ALTER|TABLE|ONLY|ADD|COLUMN|CREATE|INDEX|ON|USING|SET|DEFAULT)\b|\b\d+\b)/g;
+const sqlParts = /("(?:[^"]|"")*"|\b(?:BEGIN|COMMIT|ALTER|TABLE|ONLY|ADD|DROP|RENAME|TO|COLUMN|CREATE|UNIQUE|INDEX|ON|USING|SET|DEFAULT|NOT|NULL|CONSTRAINT|CHECK|VALID|VALIDATE|ASC|DESC|NULLS|FIRST|LAST)\b|\b\d+\b)/g;
+export function RiskLabels({ step }: { step: MigrationStep }) {
+  return <span className="mp-risks">{riskLabels(step.risk).map(label =>
+    <span key={label} className={"mp-risk" + (label === "Destructive" ? " mp-destructive" : "")}>{label}</span>)}</span>;
+}
 export function StepDetail({ step, count, pageSteps, target, jump }: {
   step: MigrationStep; count: number; pageSteps: MigrationStep[]; target: SnapshotReceipt; jump: (number: number) => void;
 }) {
@@ -26,7 +30,10 @@ export function StepDetail({ step, count, pageSteps, target, jump }: {
       const dependency = pageSteps.find(s => s.number === n);
       return <button className="text-action mp-dependency" key={n} onClick={() => jump(n)}>Step {n}{dependency && " · " +
         (dependency.kind === "add_column" ? "Add " : stepNames[dependency.kind] + " · ") + catalogText(dependency.object.name).text}</button>;
-    }) : "Independent of the other steps"}</dd><dt>Effect</dt><dd>{step.effect}</dd><dt>Table lock</dt><dd>{step.lock}</dd></dl>
+    }) : "Independent of the other steps"}</dd><dt>Risk</dt><dd><RiskLabels step={step}/></dd><dt>Effect</dt><dd>{step.effect}</dd>
+      <dt>Transaction</dt><dd>{step.transaction === 2 ? "Second transaction · Runs only after the first transaction commits" : "First transaction"}</dd>
+      <dt>Table lock</dt><dd>{step.lock}</dd></dl>
+    {step.risk.destructive && <p className="snap-notice snap-warn mp-confirm-note">Applying this plan requires confirming this removal. The target loses this {step.kind === "drop_column" ? "column and its stored values" : step.kind === "drop_index" ? "index definition" : "constraint"}.</p>}
     <details className="mp-preconditions"><summary>Preconditions to recheck</summary><ul>{step.preconditions.map((s,i) => <li key={i}>{s}</li>)}</ul></details>
   </article>;
 }

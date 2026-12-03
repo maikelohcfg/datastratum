@@ -11,7 +11,10 @@ fn decode<T: serde::de::DeserializeOwned>(value: String) -> Result<T> {
 }
 
 fn active(s: Phase) -> bool {
-    matches!(s, Phase::Running | Phase::Cancelling | Phase::Committing)
+    matches!(
+        s,
+        Phase::Running | Phase::Cancelling | Phase::Committing | Phase::Validating
+    )
 }
 fn write(db: &Connection, s: &Status) -> Result<()> {
     let terminal_proof = matches!(
@@ -55,7 +58,12 @@ pub(super) async fn recover(snaps: &Snapshots, key: Pair) -> Result<Option<Statu
         let Some(mut s) = status(&tx, &key)? else { return Ok(None); };
         let run = uuid(s.run_id.as_deref().ok_or_else(storage)?)?;
         if active(s.phase) && !WorkerLock::alive(&directory, "migration", run)? {
-            if s.phase == Phase::Committing {
+            if s.phase == Phase::Validating {
+                // The first COMMIT was acknowledged and recorded. A validation
+                // transaction never received COMMIT, so the server aborted it.
+                s.phase = Phase::Partial;
+                s.message = format!("The original desktop stopped during validation, before its COMMIT. The first transaction committed and its steps are in place. {}", super::worker::PARTIAL_RECOVERY);
+            } else if s.phase == Phase::Committing {
                 s.phase = Phase::Unknown;
                 s.message = "The original desktop stopped while awaiting the commit reply. Verify from a fresh connection.".into();
             } else {

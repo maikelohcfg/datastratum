@@ -1,6 +1,7 @@
 use super::*;
 use migration::{Outcome, Phase as DriverPhase};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn start(
     jobs: &crate::background_jobs::Jobs,
     snaps: &Snapshots,
@@ -9,6 +10,7 @@ pub(super) async fn start(
     approval: String,
     hash: String,
     sql_hash: String,
+    destructive: Vec<u32>,
 ) -> Result<Status> {
     if let Some(status) = journal::recover(snaps, key.clone()).await? {
         return if status.plan_fingerprint == hash && status.sql_hash == sql_hash {
@@ -25,6 +27,14 @@ pub(super) async fn start(
         || prep.status.sql_hash != sql_hash
     {
         return Err(stale());
+    }
+    // Removing a target object needs its own decision: the renderer must name
+    // exactly the destructive steps of this reviewed plan.
+    if destructive != prep.status.destructive_steps {
+        return Err(error(
+            Kind::Invalid,
+            "Confirm each step that removes a target object before applying this plan.",
+        ));
     }
     let permit = jobs.admit().map_err(|s| error(Kind::Limit, s))?;
     let plan = prep.plan.clone();
@@ -201,6 +211,7 @@ async fn execute(
                 s.message = e.message;
                 s.sqlstate = e.sqlstate;
             }
+            Outcome::Partial(e) => mark_partial(s, e),
             Outcome::RolledBack(e) => {
                 let cause = declined.unwrap_or_else(||failure(e));
                 mark_rollback(s, cause);
@@ -215,6 +226,17 @@ async fn execute(
         Ok(())
     }).await;
 }
+
+/// The first transaction is durable and validation definitely did not commit.
+fn mark_partial(s: &mut Status, e: MigrationError) {
+    s.phase = Phase::Partial;
+    s.message = format!(
+        "The first transaction committed and its steps are in place. Validation did not commit. {} {PARTIAL_RECOVERY}",
+        e.message
+    );
+    s.sqlstate = e.sqlstate;
+}
+pub(super) const PARTIAL_RECOVERY: &str = "The added CHECK constraints remain NOT VALID and still check new and updated rows. Correct the existing rows, capture the target again and review the new comparison, which then proposes only the validation.";
 
 fn mark_rollback(s: &mut Status, cause: Error) {
     s.phase = match cause.kind {
@@ -239,13 +261,20 @@ async fn authorize_step(
         if s.phase == Phase::Cancelling {
             return Ok(());
         }
-        if s.phase != Phase::Running {
+        let validating = s.phase == Phase::Validating;
+        let admitted = match phase {
+            DriverPhase::Validating => s.phase == Phase::Committing,
+            _ => s.phase == Phase::Running || validating,
+        };
+        if !admitted {
             return Err(error(
                 Kind::Interrupted,
                 "The run is no longer admitted to execute.",
             ));
         }
-        if matches!(phase, DriverPhase::Committing | DriverPhase::Step(1)) {
+        // The reviewed target capture binds the first transaction. Validation
+        // runs after it committed, so a newer capture is expected there.
+        if !validating && matches!(phase, DriverPhase::Committing | DriverPhase::Step(1)) {
             comparison::migration::still_current(db, &p.target)?;
         }
         match phase {
@@ -256,7 +285,15 @@ async fn authorize_step(
             DriverPhase::Committing => {
                 s.completed_steps = s.step_count;
                 s.phase = Phase::Committing;
-                s.message = "All statements completed. Awaiting PostgreSQL’s commit reply.".into();
+                s.message = if validating {
+                    "The first transaction committed and validation completed. Awaiting PostgreSQL’s reply to the validation commit.".into()
+                } else {
+                    "All statements completed. Awaiting PostgreSQL’s commit reply.".into()
+                };
+            }
+            DriverPhase::Validating => {
+                s.phase = Phase::Validating;
+                s.message = "PostgreSQL acknowledged the first COMMIT. Its steps are in place. Validating the added CHECK constraints in a second transaction.".into();
             }
         }
         Ok(())

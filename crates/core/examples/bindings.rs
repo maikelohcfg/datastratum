@@ -109,8 +109,9 @@ use datastratum_core::{
     MigrationEvidenceSection, MigrationVerification,
 };
 use datastratum_core::{
-    MigrationOmission, MigrationPlanPage, MigrationPlanState, MigrationSection, MigrationSqlPage,
-    MigrationStep, MigrationStepKind,
+    MigrationBlocking, MigrationDataAccess, MigrationOmission, MigrationPlanPage,
+    MigrationPlanState, MigrationRisk, MigrationSection, MigrationSqlPage, MigrationStep,
+    MigrationStepKind,
 };
 use datastratum_core::{
     MongoAggregateEnd, MongoAggregateResult, MongoAggregateRow, MongoAggregateRun,
@@ -334,6 +335,9 @@ fn main() -> io::Result<()> {
         MigrationPlanState::decl(&config),
         MigrationSection::decl(&config),
         MigrationStepKind::decl(&config),
+        MigrationBlocking::decl(&config),
+        MigrationDataAccess::decl(&config),
+        MigrationRisk::decl(&config),
         MigrationStep::decl(&config),
         MigrationOmission::decl(&config),
         MigrationPlanPage::decl(&config),

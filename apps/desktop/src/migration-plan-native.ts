@@ -1,9 +1,31 @@
 import { invoke } from "./native";
-import type { MigrationPlanPage, MigrationSection, MigrationSqlPage, MigrationStepKind, SnapshotReceipt } from "../../../packages/contracts/src/index";
+import type { MigrationPlanPage, MigrationRisk, MigrationSection, MigrationSqlPage, MigrationStep, MigrationStepKind, SnapshotKeyKind, SnapshotReceipt } from "../../../packages/contracts/src/index";
 import { classLabels, validObject } from "./schema-comparison-native";
 import { checkedReceipt } from "./schema-snapshot-native";
 
-export const stepNames = { add_column: "Add column", create_index: "Create index", set_default: "Set default" } satisfies Record<MigrationStepKind, string>;
+export const stepNames = {
+  add_column: "Add column", create_index: "Create index", set_default: "Set default", drop_default: "Drop default",
+  drop_column: "Drop column", build_replacement_index: "Build replacement index", drop_index: "Drop index",
+  rename_index: "Rename replacement index", add_check: "Add CHECK constraint", validate_check: "Validate CHECK constraint",
+  drop_check: "Drop CHECK constraint",
+} satisfies Record<MigrationStepKind, string>;
+export const keyKindNames = {
+  primary: "primary key", foreign: "foreign key", check: "CHECK constraint", unique: "UNIQUE constraint", exclusion: "EXCLUDE constraint",
+} satisfies Record<SnapshotKeyKind, string>;
+const blocking = { reads_and_writes: "Blocks reads and writes", writes: "Blocks writes", schema_changes: "Blocks schema changes" } satisfies Record<MigrationRisk["blocking"], string>;
+const data = { none: null, scans: "Scans table data", validates: "Validates existing rows" } satisfies Record<MigrationRisk["data"], string | null>;
+/** Every risk of a step in words. Color is never the only signal. */
+export function riskLabels(risk: MigrationRisk) {
+  const labels = [blocking[risk.blocking]];
+  if (data[risk.data]) labels.push(data[risk.data]!);
+  if (risk.destructive) labels.push("Destructive");
+  return labels;
+}
+export function validDestructive(numbers: unknown, stepCount: number) {
+  return Array.isArray(numbers) && numbers.every((n, i) => Number.isSafeInteger(n) && n > 0 && n <= stepCount && (i === 0 || n > numbers[i - 1]));
+}
+const validRisk = (s: MigrationStep) => !!s.risk && Object.hasOwn(blocking, s.risk.blocking) && Object.hasOwn(data, s.risk.data) &&
+  typeof s.risk.destructive === "boolean" && (s.transaction === 1 || (s.transaction === 2 && s.kind === "validate_check"));
 const invalid = "The response did not match the selected migration plan.";
 const digest = /^[a-f0-9]{64}$/;
 const natural = (n: number) => Number.isSafeInteger(n) && n >= 0;
@@ -15,13 +37,16 @@ export async function planPage(reference: SnapshotReceipt, target: SnapshotRecei
   if (page.referenceId !== referenceId || page.targetId !== targetId || page.referenceFingerprint !== reference.fingerprint ||
       page.targetFingerprint !== target.fingerprint || page.offset !== offset || page.section !== section ||
       !["ready", "limited", "matching", "stale"].includes(page.state) || ![page.stepCount, page.omissionCount, page.uncertainCount].every(natural) ||
+      !validDestructive(page.destructiveSteps, page.stepCount) || ![0, 1, 2].includes(page.transactionCount) ||
+      (page.stepCount > 0) !== (page.transactionCount > 0) ||
       (page.planFingerprint !== null && !digest.test(page.planFingerprint)) ||
       (page.state === "ready" && page.stepCount > 0 && page.planFingerprint === null) ||
       (page.state !== "ready" && (page.planFingerprint !== null || page.steps.length || page.omissions.length)) ||
       (section === "steps" ? page.omissions.length : page.steps.length) ||
       (page.nextOffset !== null && (!rows.length || page.nextOffset !== offset + rows.length)) ||
       page.steps.some((s, i) => s.number !== offset + i + 1 || s.number > page.stepCount || !Object.hasOwn(stepNames, s.kind) ||
-        !validObject(s.object) || !s.sql || !s.effect || !s.lock || !Array.isArray(s.preconditions) ||
+        !validObject(s.object) || !s.sql || !s.effect || !s.lock || !Array.isArray(s.preconditions) || !validRisk(s) ||
+        s.transaction > page.transactionCount || s.risk.destructive !== page.destructiveSteps.includes(s.number) ||
         s.dependsOn.some(n => !natural(n) || n === 0 || n >= s.number)) ||
       page.omissions.some(o => !o.reason || !validObject(o.observation.object) || !Object.hasOwn(classLabels, o.observation.classification))) throw Error(invalid);
   if (page.state === "stale") {

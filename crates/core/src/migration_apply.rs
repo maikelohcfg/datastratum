@@ -14,8 +14,12 @@ pub enum MigrationApplyPhase {
     Running,
     Cancelling,
     Committing,
+    /// The main transaction committed. Its separate validation transaction is running.
+    Validating,
     RolledBack,
     Committed,
+    /// The main transaction committed. Validation did not commit, so constraints remain NOT VALID.
+    Partial,
     Unknown,
     Failed,
 }
@@ -46,6 +50,9 @@ pub struct MigrationApplyStatus {
     pub endpoint: Option<String>,
     pub lock_summary: String,
     pub step_count: u32,
+    /// Step numbers that remove target objects and need explicit confirmation.
+    #[serde(default)]
+    pub destructive_steps: Vec<u32>,
     pub completed_steps: u32,
     pub omission_count: u32,
     pub unexpected_count: u32,

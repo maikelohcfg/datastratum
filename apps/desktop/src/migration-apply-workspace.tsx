@@ -41,6 +41,7 @@ function ApplyContent({ pair, status:s, busy, act, compare, captures }: {
       : baseline ? "Original schema observed" : "Fresh schema differs from the expected result";
     return <><Notice title={title} text={note} tone={expected ? "good" : baseline ? undefined : "warn"}/>
       {s.phase === "unknown" && <p className="snap-notice snap-warn">The original commit outcome remains unknown.</p>}
+      {s.phase === "partial" && <p className="snap-notice snap-warn">The first transaction committed. The validation transaction did not, so its CHECK constraints remain NOT VALID.</p>}
       <ReviewedChanges key={s.freshTarget?.id} status={s} fresh/>
       <div className="ma-actions">
         {s.omissionCount > 0 && <button className="snap-button" aria-expanded={omissions} onClick={() => setOmissions(!omissions)}>
@@ -63,6 +64,12 @@ function ApplyContent({ pair, status:s, busy, act, compare, captures }: {
       <Notice title={s.phase === "running" ? "Transaction in progress" : s.phase === "cancelling" ? "Cancellation requested" : "Waiting for commit acknowledgement"} text={note}>
         <p>{s.completedSteps} of {s.stepCount} statements completed on {name}.</p>
         {s.phase === "running" && action("Cancel transaction","cancel",false)}</Notice>{changes}</>;
+    case "validating": return <>
+      <Notice title="Validating CHECK constraints" text={note}>
+        <p>The first transaction is committed on {name}. Validation is bounded by the statement timeout and cannot be cancelled from here.</p></Notice>{changes}</>;
+    case "partial": return <>
+      <Notice title="First transaction committed · Validation failed" text={note} tone="warn">
+        <div className="ma-actions">{action("Verify on fresh connection","verify")}{compareNew}</div></Notice>{changes}</>;
     case "committed": case "rolled_back": case "unknown": return <><Notice
       title={s.phase === "committed" ? "Commit acknowledged" : s.phase === "rolled_back" ? "Transaction rolled back" : "Commit outcome unknown"}
       text={note} tone={s.phase === "unknown" ? "warn" : undefined}>
@@ -85,8 +92,8 @@ export default function MigrationApplyWorkspace({ reference, target, fingerprint
     if (approval && !modal) { setApproval(null); title.current?.focus({ preventScroll:true }); }
   }, [approval, modal]);
   const verifying = status && status.verification !== "unchecked";
-  const running = !!status && ["running","committing","cancelling"].includes(status.phase);
-  const outcome = !!status && ["committed","unknown","rolled_back","failed"].includes(status.phase);
+  const running = !!status && ["running","committing","cancelling","validating"].includes(status.phase);
+  const outcome = !!status && ["committed","unknown","rolled_back","failed","partial"].includes(status.phase);
   return <div className="snap-workspace"><div className="snap-scroll"><section className="snap-surface" aria-label="PostgreSQL migration application">
     <div className="snap-crumb">{target.connectionName} <span>/</span> <code>{captureScope(target)}</code></div>
     <div className="snap-title"><h1 id="ma-title" ref={title} tabIndex={-1}>{verifying ? "Migration verification" : running ? "Applying migration" : outcome ? "Migration result" : "Apply migration"}</h1>
@@ -96,8 +103,8 @@ export default function MigrationApplyWorkspace({ reference, target, fingerprint
       <ApplyContent pair={pair} status={status} busy={busy} act={a => void run(a)} compare={compare} captures={openCaptures}/> : <p role="status">Reading migration receipt…</p>}
     {busy && <p className="snap-notice" role="status">Waiting for the native migration service…</p>}
     {status && <><StoredSql status={status}/><ReceiptDetails pair={pair} status={status}/></>}
-    {modal && <ApprovalDialog pair={pair} status={approval} close={() => setApproval(null)} approve={() => {
-      setApproval(null); void run("start",approval);
+    {modal && <ApprovalDialog pair={pair} status={approval} close={() => setApproval(null)} approve={confirmed => {
+      setApproval(null); void run("start",approval,confirmed);
     }}/>}
   </section></div><footer className="snap-footer"><span>PostgreSQL · {target.connectionName}</span>
     <span>{error ? "Receipt unavailable" : busy ? "Waiting for response" : ready ? "Ready for human approval" :

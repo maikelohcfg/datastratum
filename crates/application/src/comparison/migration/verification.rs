@@ -74,18 +74,18 @@ impl Comparison {
         let mut expected = self.target.clone();
         let positions = positions(&expected.tables, |t| &t.name);
         let source: BTreeMap<_, _> = self.reference.tables.iter().map(|t| (&t.name, t)).collect();
-        let mut indexed = BTreeSet::new();
         // Only supported fields are projected. Target-only columns keep their
         // native order, and appending a column preserves their position.
         for s in &plan.steps {
             let table = &mut expected.tables[*positions.get(&s.object.table)?];
             let r = source.get(&s.object.table)?;
             let name = &s.object.name;
+            let source_key = || r.keys.iter().find(|k| &k.name == name);
             match s.kind {
                 Step::AddColumn => table
                     .columns
                     .push(r.columns.iter().find(|c| &c.name == name)?.clone()),
-                Step::SetDefault => {
+                Step::SetDefault | Step::DropDefault => {
                     let new = &r
                         .columns
                         .iter()
@@ -98,18 +98,34 @@ impl Comparison {
                         .default_expression
                         .clone_from(new);
                 }
-                Step::CreateIndex => {
-                    table
-                        .indexes
-                        .push(r.indexes.iter().find(|i| &i.name == name)?.clone());
-                    indexed.insert(s.object.table.as_str());
+                Step::DropColumn => table.columns.retain(|c| &c.name != name),
+                Step::CreateIndex | Step::RenameIndex => table
+                    .indexes
+                    .push(r.indexes.iter().find(|i| &i.name == name)?.clone()),
+                Step::BuildReplacementIndex => (),
+                Step::DropIndex => table.indexes.retain(|i| &i.name != name),
+                Step::DropCheck => table.keys.retain(|k| &k.name != name),
+                Step::AddCheck => {
+                    let mut key = source_key()?.clone();
+                    let definition = key.definition.as_mut()?;
+                    if !definition.ends_with(" NOT VALID") {
+                        definition.push_str(" NOT VALID");
+                    }
+                    table.keys.push(key);
+                }
+                Step::ValidateCheck => {
+                    let validated = source_key()?.definition.clone();
+                    match table.keys.iter_mut().find(|k| &k.name == name) {
+                        Some(key) => key.definition = validated,
+                        None => return None,
+                    }
                 }
             }
         }
+        // The catalog lists indexes and constraints by name in C collation.
         for table in &mut expected.tables {
-            if indexed.contains(table.name.as_str()) {
-                table.indexes.sort_by(|a, b| a.name.cmp(&b.name));
-            }
+            table.indexes.sort_by(|a, b| a.name.cmp(&b.name));
+            table.keys.sort_by(|a, b| a.name.cmp(&b.name));
         }
         Some(expected)
     }

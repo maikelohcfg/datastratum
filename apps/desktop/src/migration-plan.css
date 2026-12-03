@@ -80,6 +80,11 @@
   .mp-origin strong { font-size:13px; }
   .mp-origin > code { font-size:11px; }
   .mp-detail { padding:12px; }
-  .mp-facts { grid-template-columns:68px minmax(0,1fr); }
+  .mp-facts { grid-template-columns:78px minmax(0,1fr); }
   .mp-receipts { grid-template-columns:1fr; }
 }
+.mp-direction { margin:7px 0 0; font-size:12px; color:var(--sub); }
+.mp-risks { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; }
+.mp-risk { font-size:11px; line-height:1.4; padding:0 5px; border:1px solid var(--line); border-radius:4px; background:var(--paper); color:var(--sub); font-weight:500; }
+.mp-risk.mp-destructive { color:var(--dark-amber-text, #60441d); background:var(--dark-amber-surface, #fffaee); border-color:var(--dark-amber-edge, #a1661a); font-weight:620; }
+.mp-confirm-note { font-size:12px; }

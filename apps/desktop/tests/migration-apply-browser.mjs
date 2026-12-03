@@ -14,11 +14,20 @@ function applyFixture() {
     state.receipt = JSON.parse(persisted);
     db.stale = true;
   }
-  const steps = [
+  const steps = db.drift ? [
+    ["Drop CHECK constraint", "key", "orders_status_check", "Removes the target CHECK constraint."],
+    ["Add column", "column", "phone", "Adds a nullable text column."],
+    ["Build replacement index", "index", "orders_customer_lookup", "Builds the new definition."],
+    ["Drop index", "index", "orders_customer_lookup", "Removes the index with the old definition."],
+    ["Rename replacement index", "index", "orders_customer_lookup", "Gives the replacement the reviewed name."],
+    ["Add CHECK constraint (NOT VALID)", "key", "orders_status_check", "Adds the CHECK constraint as NOT VALID."],
+    ["Validate CHECK constraint", "key", "orders_status_check", "Reads every existing row in a separate transaction."],
+  ] : [
     ["Add column", "column", "packing_slot", "Nullable smallint"],
     ["Create index", "index", "Packing slot lookup", "B-tree on packing_slot"],
     ["Set default", "column", "quantity", "1"],
   ];
+  const destructive = db.drift ? [1, 4] : [];
   const omissions = [["Changed index", "index", "Line price lookup", "Old index retained"], ["Reference-only table","table","package_tags","Absent"]];
   const extra = [["Changed column","column","unexpected","Original default"]];
   async function hold(cmd) {
@@ -44,14 +53,14 @@ function applyFixture() {
       const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(db.sql));
       s = state.receipt = { referenceId, targetId, phase:"disconnected",verification:"unchecked", planFingerprint:args.planFingerprint,
         sqlHash:Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2,"0")).join(""), runId:null, approvalId:null,
-        endpoint:"[127.0.0.1]:5432",lockSummary:"ACCESS EXCLUSIVE through commit on Order Lines.",stepCount:3,omissionCount:2,unexpectedCount:0,completedSteps:0,
+        endpoint:"[127.0.0.1]:5432",lockSummary:"ACCESS EXCLUSIVE through commit on Order Lines.",stepCount:steps.length,destructiveSteps:destructive,omissionCount:2,unexpectedCount:0,completedSteps:0,
         message:"Open the saved Staging profile to check its target.",sqlstate:null,freshTarget:null };
       return structuredClone(s);
     }
     if (op === "close") { if (!s?.runId) state.receipt = null; return; }
     if (op === "evidence") {
       const list = args.section === "steps" ? steps : args.section === "omissions" ? omissions : extra;
-      const items = list.slice(args.offset, args.offset+2).map(([label,kind,name,expected]) => {
+      const items = list.slice(args.offset, args.offset+(db.drift ? 32 : 2)).map(([label,kind,name,expected]) => {
         const wrong = s.verification === "different" && name === "quantity";
         return { label, object:{kind,name,table:kind==="table" ? name : "Order Línes"},expected,observed:s.freshTarget ? wrong?"7":expected:null,matches:s.freshTarget ? !wrong:null };
       });
@@ -66,13 +75,14 @@ function applyFixture() {
     if (op === "connect") Object.assign(s,{phase:"connected",message:"The saved connection is open."});
     if (op === "check") Object.assign(s,{phase:state.check,approvalId:state.check==="ready" ? "approval-t1":null,sqlstate:state.check==="denied"?"42501":null,message:"Native preflight completed."});
     if (op === "start") {
-      if (s.phase !== "ready" || args.planFingerprint !== s.planFingerprint || args.sqlHash !== s.sqlHash || args.approvalId !== s.approvalId) throw Error("Invalid approval");
+      if (s.phase !== "ready" || args.planFingerprint !== s.planFingerprint || args.sqlHash !== s.sqlHash || args.approvalId !== s.approvalId ||
+          JSON.stringify(args.destructiveSteps) !== JSON.stringify(s.destructiveSteps)) throw Error("Invalid approval");
       Object.assign(s,{phase:state.start,approvalId:null,runId:"run-65",completedSteps:1,message:"One statement completed."});
       if (state.loseReply) throw Error("Lost delivery");
     }
     if (op === "cancel") Object.assign(s,{phase:"cancelling",message:"PostgreSQL is processing the cancellation request."});
     if (op === "verify") {
-      if (args.runId !== s.runId || !["committed","unknown","rolled_back"].includes(s.phase)) throw Error("Unexpected verification");
+      if (args.runId !== s.runId || !["committed","unknown","rolled_back","partial"].includes(s.phase)) throw Error("Unexpected verification");
       s.verification = state.fresh;
       s.message = s.verification === "expected" ? "The fresh session observed all three changes." : "Fresh session observation.";
       if (["expected","different","baseline"].includes(s.verification)) {
@@ -83,6 +93,52 @@ function applyFixture() {
     }
     return structuredClone(s);
   };
+}
+
+// Destructive confirmation, validation after the first commit and a failed validation on existing rows.
+async function verifyDriftApply(browser, origin, watch) {
+  const page = await browser.newPage({ viewport: {width:1280,height:800} });
+  watch(page);
+  const drift = "window.migrationTest.drift=true;window.migrationTest.pageSize=32;window.migrationTest.sql=window.migrationTest.driftSql;";
+  await page.addInitScript({content: "(" + savedComparison + ")();(" + migrationFixture + ")();" + drift + "(" + applyFixture + ")();"});
+  const button = (name, root = page) => root.getByRole("button",{name,exact:true});
+  const heading = name => page.getByRole("heading",{name,exact:true}).waitFor();
+  const apply = page.getByRole("region",{name:"PostgreSQL migration application"});
+  const dialog = page.getByRole("dialog",{name:"Apply 7 statements?"});
+  try {
+    await page.goto(origin);
+    await button("Saved schema snapshots").click(); await button("Compare captures…").click();
+    const chooser = page.getByRole("dialog",{name:"Compare saved captures"});
+    await chooser.getByLabel("Target capture").selectOption("stage"); await button("Compare captures",chooser).click();
+    await button("Review migration plan").click(); await button("Prepare apply…").click();
+    await button("Connect to Staging",apply).click(); await button("Check live target",apply).click(); await heading("Live target checks");
+    assert.equal(await apply.getByRole("region",{name:"Reviewed changes"}).getByText("Destructive",{exact:true}).count(), 2);
+    await button("Review and apply…",apply).click();
+    await dialog.getByRole("region",{name:"SQL to approve"}).waitFor();
+    const group = dialog.getByRole("group",{name:"2 steps remove target objects"});
+    await group.getByText(/^Step 1 · Drop CHECK constraint · /).waitFor(); await group.getByText(/^Step 4 · Drop index · /).waitFor();
+    const confirm = group.getByRole("checkbox");
+    await confirm.waitFor(); await page.waitForFunction(() => !document.querySelector(".ma-destructive input")?.disabled);
+    assert.ok(await button("Apply to Staging",dialog).isDisabled());
+    await confirm.check(); assert.ok(await button("Apply to Staging",dialog).isEnabled());
+    await confirm.uncheck(); assert.ok(await button("Apply to Staging",dialog).isDisabled());
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await confirm.check();
+    await page.evaluate(()=>{window.applyTest.start="validating";});
+    await button("Apply to Staging",dialog).click(); await heading("Validating CHECK constraints");
+    const started = await page.evaluate(() => window.applyTest.calls.filter(c => c.op === "start").map(c => c.args.destructiveSteps));
+    assert.deepEqual(started, [[1,4]]);
+    assert.equal(await button("Cancel transaction",apply).count(), 0);
+    await page.evaluate(()=>Object.assign(window.applyTest.receipt,{phase:"partial",sqlstate:"23514",completedSteps:7,
+      message:"The first transaction committed and its steps are in place. Validation did not commit. PostgreSQL reported: check constraint \"orders_status_check\" of relation \"orders\" is violated by some row. The added CHECK constraints remain NOT VALID."}));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await heading("First transaction committed · Validation failed");
+    await apply.getByText(/is violated by some row\..* · SQLSTATE 23514$/).waitFor();
+    await page.evaluate(()=>{window.applyTest.fresh="different";});
+    await button("Verify on fresh connection",apply).click(); await heading("Fresh schema differs from the expected result");
+    await apply.getByText("The first transaction committed. The validation transaction did not, so its CHECK constraints remain NOT VALID.").waitFor();
+    assert.equal(await page.evaluate(() => window.applyTest.calls.filter(c => c.op === "start").length), 1);
+  } finally { await page.close(); }
 }
 
 export async function verifyMigrationApply(browser, origin, watch) {
@@ -185,6 +241,7 @@ export async function verifyMigrationApply(browser, origin, watch) {
     await page.evaluate(()=>sessionStorage.removeItem("test-admitted-migration"));
     await startNew(); await page.evaluate(()=>{window.applyTest.check="denied";}); await button("Check live target",apply).click();
     await heading("This capture role cannot apply the plan"); assert.equal(await count("start"),0);
+    await verifyDriftApply(browser, origin, watch);
     console.log("PostgreSQL migration application passed · bound target and SQL, seven sizes, cancellation and commit outcomes, late replies, stale plan recovery, verification and preserved omissions.");
   } finally { await page.close(); }
 }

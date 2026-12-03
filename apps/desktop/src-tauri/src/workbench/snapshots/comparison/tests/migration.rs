@@ -65,15 +65,20 @@ fn migration_commands_bind_order_dependencies_exact_sql_and_foreign_key_evidence
     let offline = Desktop::open(dir.path());
     let page = offline.plan(&l, &r, "steps", 0);
     assert_eq!(page["state"], "ready");
-    assert_eq!(page["stepCount"], 3);
-    assert_eq!(page["omissionCount"], 2);
-    assert_eq!(page["steps"][0]["kind"], "add_column");
-    assert_eq!(page["steps"][1]["dependsOn"], json!([1]));
+    assert_eq!(page["stepCount"], 4);
+    assert_eq!(page["omissionCount"], 1);
+    // The target-only column is dropped only after an explicit confirmation of step 1.
+    assert_eq!(page["steps"][0]["kind"], "drop_column");
+    assert_eq!(page["destructiveSteps"], json!([1]));
+    assert_eq!(page["transactionCount"], 1);
+    assert_eq!(page["steps"][1]["kind"], "add_column");
     assert_eq!(page["steps"][2]["kind"], "set_default");
+    assert_eq!(page["steps"][3]["kind"], "create_index");
+    assert_eq!(page["steps"][3]["dependsOn"], json!([2]));
     let omitted = offline.plan(&l, &r, "omissions", 0);
     assert_eq!(omitted["steps"], json!([]));
     assert_eq!(omitted["omissions"][0]["keyKind"], "foreign");
-    assert_eq!(omitted["omissions"][1]["keyKind"], Value::Null);
+    assert_eq!(omitted["omissions"].as_array().unwrap().len(), 1);
     let hash = &page["planFingerprint"];
     assert_eq!(hash.as_str().unwrap().len(), 64);
     assert_ne!(
@@ -93,9 +98,10 @@ fn migration_commands_bind_order_dependencies_exact_sql_and_foreign_key_evidence
         batch["text"],
         concat!(
             "BEGIN;\n\n",
+            "ALTER TABLE ONLY \"dispatch\".\"Order Lines\"\n  DROP COLUMN \"tracking_note\";\n\n",
             "ALTER TABLE ONLY \"dispatch\".\"Order Lines\"\n  ADD COLUMN \"packing_slot\" pg_catalog.int2;\n\n",
-            "CREATE INDEX \"Packing slot lookup\"\n  ON \"dispatch\".\"Order Lines\" USING btree (\"packing_slot\");\n\n",
-            "ALTER TABLE ONLY \"dispatch\".\"Order Lines\"\n  ALTER COLUMN \"quantity\" SET DEFAULT 1;\n\nCOMMIT;"
+            "ALTER TABLE ONLY \"dispatch\".\"Order Lines\"\n  ALTER COLUMN \"quantity\" SET DEFAULT 1;\n\n",
+            "CREATE INDEX \"Packing slot lookup\"\n  ON \"dispatch\".\"Order Lines\" USING btree (\"packing_slot\");\n\nCOMMIT;"
         )
     );
     assert_eq!(batch["nextOffset"], Value::Null);
