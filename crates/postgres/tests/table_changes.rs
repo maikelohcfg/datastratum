@@ -815,3 +815,112 @@ async fn lost_commit_acknowledgement_retires_session_and_verifies_once_separatel
     })
     .await;
 }
+
+async fn backend(session: &mut Session) -> String {
+    match rows(session, "SELECT pg_catalog.pg_backend_pid()").await[0].as_slice() {
+        [Value::Int64(pid)] => pid.clone(),
+        other => panic!("backend pid: {other:?}"),
+    }
+}
+
+async fn waits_on_a_lock(watch: &mut Session, pid: &str) -> bool {
+    rows(
+        watch,
+        &format!(
+            "SELECT count(*) FROM pg_catalog.pg_stat_activity
+             WHERE pid = {pid} AND state = 'active' AND wait_event_type = 'Lock'"
+        ),
+    )
+    .await
+        == [vec![Value::Int64("1".into())]]
+}
+
+/// Sixth pass. The settle of an abandoned statement asks the server to cancel it only for
+/// a Data tab read. A Data tab's session also runs the staged-edit Apply, so both are
+/// abandoned here on a session that has just read a page.
+///
+/// The Apply is abandoned while its `INSERT` waits on another transaction. No cancel
+/// reaches it: its backend goes on waiting. When the other transaction ends, the settle
+/// rolls the abandoned transaction back and the close is confirmed. Nothing is committed.
+///
+/// The page read is abandoned while it waits on a table lock. The cancel reaches it: the
+/// session ends and its close is confirmed while the lock is still held.
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn an_abandoned_apply_gets_no_cancel_and_an_abandoned_page_read_gets_one() {
+    use std::time::{Duration, Instant};
+    with_schema(|schema| async move {
+        let mut observer = session().await;
+        let mut watch = session().await;
+        let target = format!("{schema}.kept");
+        rows(
+            &mut observer,
+            &format!("CREATE TABLE {target} (id int PRIMARY KEY)"),
+        )
+        .await;
+
+        let mut writer = session().await;
+        let pid = backend(&mut writer).await;
+        let table = Table::describe(&mut writer, &schema, "kept").await.unwrap();
+        table
+            .page(&mut writer, &TableQuery::default(), None)
+            .await
+            .unwrap();
+        rows(&mut observer, "BEGIN").await;
+        rows(&mut observer, &format!("INSERT INTO {target} VALUES (9)")).await;
+        let plan = prepare(&writer, &table, vec![id_insert("9")]).unwrap();
+        let abandoned = tokio::time::timeout(
+            Duration::from_millis(500),
+            apply(&mut writer, plan, |_| ready(true)),
+        )
+        .await;
+        assert!(abandoned.is_err(), "the Apply did not wait: {abandoned:?}");
+        assert!(writer.operation().is_err(), "the session was not retired");
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(
+                waits_on_a_lock(&mut watch, &pid).await,
+                "the abandoned Apply was cancelled or its session ended"
+            );
+        }
+        rows(&mut observer, "ROLLBACK").await;
+        writer.close().await.unwrap();
+        assert!(
+            rows(&mut watch, &format!("SELECT id FROM {target}"))
+                .await
+                .is_empty(),
+            "the abandoned Apply committed"
+        );
+
+        let mut reader = session().await;
+        let pid = backend(&mut reader).await;
+        let table = Table::describe(&mut reader, &schema, "kept").await.unwrap();
+        rows(&mut observer, "BEGIN").await;
+        rows(
+            &mut observer,
+            &format!("LOCK TABLE {target} IN ACCESS EXCLUSIVE MODE"),
+        )
+        .await;
+        let abandoned = tokio::time::timeout(
+            Duration::from_millis(500),
+            table.page(&mut reader, &TableQuery::default(), None),
+        )
+        .await;
+        assert!(abandoned.is_err(), "the page read did not wait");
+        let asked = Instant::now();
+        reader.close().await.unwrap();
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "the close waited {:?}",
+            asked.elapsed()
+        );
+        assert!(
+            !waits_on_a_lock(&mut watch, &pid).await,
+            "the abandoned page read still waits on the lock"
+        );
+        rows(&mut observer, "ROLLBACK").await;
+        observer.close().await.unwrap();
+        watch.close().await.unwrap();
+    })
+    .await;
+}

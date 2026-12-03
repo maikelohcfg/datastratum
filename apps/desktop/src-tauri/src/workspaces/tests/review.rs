@@ -1315,6 +1315,7 @@ mod stalled {
                     crate::table_commands::table_open,
                     crate::table_commands::table_page,
                     crate::table_commands::table_close,
+                    crate::table_commands::table_cancel,
                     crate::table_commands::builder_metadata,
                 ])
                 .build(desktop_context())
@@ -2325,6 +2326,200 @@ mod stalled {
                     let closed = rig.closed();
                     assert!(closed.is_ok(), "the close was not confirmed: {closed:?}");
                     assert_eq!(version(), before, "the transaction was committed");
+                }
+
+                /// Sixth pass (`32ad2ae..2c5d5df`): the one settle every retired session
+                /// goes through.
+                mod sixth {
+                    use super::*;
+
+                    /// A reply of several gigabytes is abandoned at its second row, which is
+                    /// over the page budget. No cancel is sent. The driver reads and discards
+                    /// what follows without keeping it, the settle stops at its bound, and the
+                    /// close is unconfirmed within the bound.
+                    #[test]
+                    #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+                    fn an_abandoned_reply_of_gigabytes_is_discarded_without_keeping_it() {
+                        let rig = super::super::super::rig();
+                        let pid = rig.run("SELECT pg_backend_pid();", 0);
+                        let before = resident();
+                        rig.start("SELECT CASE WHEN g = 2 THEN repeat('x', 2000000) ELSE repeat('y', 1000) END FROM generate_series(1, 8000000) g;");
+                        rig.settle();
+                        assert_eq!(rig.state(), "outcome_unknown");
+                        let started = Instant::now();
+                        let mut peak = resident();
+                        while started.elapsed() < Duration::from_millis(1200) {
+                            assert_eq!(
+                                backend_state(&pid).as_deref(),
+                                Some("active"),
+                                "the server stopped sending: a cancel reached it, or the session ended"
+                            );
+                            peak = peak.max(resident());
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                        let closed = rig.closed();
+                        let took = started.elapsed();
+                        peak = peak.max(resident());
+                        eprintln!(
+                            "  [{:>5.1}] close after {took:.2?} -> {}; resident {before} MiB, peak {peak} MiB",
+                            rig.at(),
+                            short(&closed)
+                        );
+                        assert!(closed.is_err(), "the close was confirmed without an answer");
+                        assert!(took < BOUND, "the close waited {took:?}");
+                        assert!(
+                            peak < before + 64,
+                            "memory grew from {before} to {peak} MiB"
+                        );
+                        assert!(gone(&pid), "the server kept the session");
+                    }
+
+                    /// The frame limit trips while the rest of an abandoned reply is being
+                    /// discarded: a row over the page budget is followed by a frame over the
+                    /// frame limit. The transport's drain ends the session, with `ROLLBACK`
+                    /// once if a transaction is open, and the close is confirmed.
+                    #[test]
+                    #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+                    fn a_frame_refused_while_a_reply_is_discarded_ends_through_the_drain() {
+                        for begin in [false, true] {
+                            let rig = super::super::super::rig();
+                            let pid = if begin {
+                                rig.run("BEGIN; SELECT pg_backend_pid();", 1)
+                            } else {
+                                rig.run("SELECT pg_backend_pid();", 0)
+                            };
+                            let seen = rig.refused(
+                                &pid,
+                                "SELECT repeat('x', CASE g WHEN 1 THEN 2000000 ELSE 9000000 END) FROM generate_series(1, 2) g;",
+                            );
+                            let sent = sent(&seen);
+                            assert!(
+                                sent.iter().all(|message| {
+                                    message.starts_with("C [S")
+                                        || matches!(*message, "S []" | "Q [ROLLBACK.]" | "X []")
+                                }),
+                                "{sent:?}"
+                            );
+                            assert_eq!(
+                                sent.iter()
+                                    .filter(|message| **message == "Q [ROLLBACK.]")
+                                    .count(),
+                                usize::from(begin),
+                                "{sent:?}"
+                            );
+                            assert_eq!(sent.last().copied(), Some("X []"));
+                            let closed = rig.closed();
+                            assert!(closed.is_ok(), "the close was not confirmed: {closed:?}");
+                        }
+                    }
+
+                    /// A plain Stop of a Data tab page read, outside any close. The read is
+                    /// cancelled on the server and says so to the person. The session is then
+                    /// dropped, not settled: nothing but the cancel request is sent, and the
+                    /// server ends the session when the connection closes. A later close of
+                    /// the connection does not report that session again.
+                    #[test]
+                    #[ignore = "requires the DataStratum development PostgreSQL fixture writer"]
+                    fn a_data_tab_read_stopped_outside_a_close_is_cancelled_and_dropped() {
+                        let rig = super::super::super::rig();
+                        let tab = call(
+                            &rig.desktop.main,
+                            Some(&rig.a),
+                            "table_open",
+                            json!({"sessionId": rig.session, "schema": "public", "name": "orders",
+                                "requestId": Uuid::new_v4().to_string()}),
+                        )
+                        .unwrap()["tabId"]
+                            .clone();
+                        let page = |request: &str| {
+                            json!({"sessionId": rig.session, "tabId": tab, "requestId": request,
+                                "query": {"filters": [], "order": [], "limit": 5}, "after": null})
+                        };
+                        call(
+                            &rig.desktop.main,
+                            Some(&rig.a),
+                            "table_page",
+                            page(&Uuid::new_v4().to_string()),
+                        )
+                        .unwrap();
+                        let mut holder = connect();
+                        exec(&mut holder, "BEGIN");
+                        exec(
+                            &mut holder,
+                            "LOCK TABLE public.orders IN ACCESS EXCLUSIVE MODE",
+                        );
+                        let waiting = || {
+                            scalar(
+                                "SELECT count(*)::text FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%orders%' AND pid <> pg_backend_pid()",
+                            )
+                        };
+                        let request = Uuid::new_v4().to_string();
+                        let (sent, read) = channel();
+                        {
+                            let (main, a, args) =
+                                (rig.desktop.main.clone(), rig.a.clone(), page(&request));
+                            std::thread::spawn(move || {
+                                let _ = sent.send(call(&main, Some(&a), "table_page", args));
+                            });
+                        }
+                        let deadline = Instant::now() + Duration::from_secs(5);
+                        while waiting().as_deref() != Some("1") {
+                            assert!(Instant::now() < deadline, "the page read did not wait");
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        tap(true);
+                        call(
+                            &rig.desktop.main,
+                            Some(&rig.a),
+                            "table_cancel",
+                            json!({"sessionId": rig.session, "tabId": tab, "requestId": request}),
+                        )
+                        .unwrap();
+                        let said = read.recv_timeout(Duration::from_secs(5)).unwrap();
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while waiting().as_deref() != Some("0") {
+                            assert!(
+                                Instant::now() < deadline,
+                                "the read still waits on the lock"
+                            );
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        std::thread::sleep(Duration::from_millis(300));
+                        let seen = tap(false);
+                        eprintln!(
+                            "  [{:>5.1}] after Stop: {seen:?}; the read said {}",
+                            rig.at(),
+                            short(&said)
+                        );
+                        assert!(
+                            said.as_ref().is_err_and(|error| error
+                                .to_string()
+                                .contains("This read stopped")),
+                            "{said:?}"
+                        );
+                        let from_here: Vec<&str> = seen
+                            .iter()
+                            .filter(|line| line.starts_with('>'))
+                            .filter_map(|line| line.split_once(' ').map(|(_, message)| message))
+                            .collect();
+                        assert_eq!(from_here.len(), 1, "{from_here:?}");
+                        assert!(from_here[0].starts_with("^ ["), "{from_here:?}");
+                        assert!(
+                            seen.iter().any(|line| line.contains("C57014")),
+                            "the server did not cancel the read: {seen:?}"
+                        );
+                        let again = call(
+                            &rig.desktop.main,
+                            Some(&rig.a),
+                            "table_page",
+                            page(&Uuid::new_v4().to_string()),
+                        );
+                        assert!(again.is_err(), "the tab went on with a retired session");
+                        let closed = rig.closed();
+                        assert!(closed.is_ok(), "the close was not confirmed: {closed:?}");
+                        exec(&mut holder, "ROLLBACK");
+                        let _ = tauri::async_runtime::block_on(holder.close());
+                    }
                 }
             }
         }
