@@ -46,17 +46,19 @@ Four desktop tests failed intermittently when the suite ran with its default par
 | Open-source hygiene and packaging | Security policy, code of conduct, contributor and driver guides, issue and pull-request templates, crate metadata, dependency advisories and licences, third-party notices, and a release workflow. | Integrator review. | The release workflow has never run. Packages are unsigned. [Releasing](../RELEASING.md) |
 
 
-### Local candidate `dd4743a`
+### Local candidate `b323820`
 
-`python3 scripts/release/candidate.py` built all four targets on December 3, 2026 from the clean revision `dd4743af64f8`, on macOS 27.2.1 arm64 with Rust 1.96.1, Node 24.21.0, pnpm 9.15.0, cargo-xwin 0.23.1 and Docker 29.9.2. The files are in `target/release-candidate/dd4743a/`, which is not in version control, with a SHA-256 file and an SPDX inventory beside each installer. `shasum -a 256 -c SHA256SUMS` passed, and every installer contains the licence and notice files. It predates the reviewed fixes and features recorded in the table above after `dd4743a`: table creation, the planner's second round, the AI provider, MCP SQL and assistant changes. A release needs a new candidate from the release revision.
+`python3 scripts/release/candidate.py` built all four targets on December 3, 2026 from the clean revision `b3238206be20`, on macOS 27.2.1 arm64 with Rust 1.96.1, Node 24.21.0, pnpm 9.15.0, cargo-xwin 0.23.1 and Docker 29.9.2. It contains every addition in the table above. The files are in `target/release-candidate/b323820/`, which is not in version control, with a SHA-256 file and an SPDX inventory beside each installer. `shasum -a 256 -c SHA256SUMS` passed, and every installer contains the licence and notice files. Commits after `b323820` change only this note.
 
 | Installer | SHA-256 | Built | Exercised |
 |---|---|---|---|
-| `DataStratum_0.1.0_aarch64.dmg` | `d38eb56bf13cb2e5f517434c3ac4d2912f030aa8919c2cdfcf454de8644af770` | Native | Not mounted or launched |
-| `DataStratum_0.1.0_x64.dmg` | `cd58a0d7505ff298976e1936fa3132561079651c83cf3ac03e3326af5a98f3c9` | Cross-compiled | Not launched. Needs an Intel Mac |
-| `DataStratum_0.1.0_x64-setup.exe` | `0792e4f851e1ca55c64318d575d2fa63b764f49e6673e4390068d55fec7ae97f` | Cross-compiled with cargo-xwin | Not installed. Needs Windows 11 x64 |
-| `DataStratum_0.1.0_amd64.deb` | `2d13f89595ee8484f0909150451553a103aea1ba53418ff53a53fcccd73541f6` | Debian 12 amd64 image under emulation | Unpacked and launched in the container. The packaged WebView mounted the interface and signalled the Rust host |
-| `DataStratum-0.1.0-1.x86_64.rpm` | `3568f8c3c6730f271254f3e2f7879c4a10f139e1a10e7c95e74de285add2dbab` | Same build as the DEB | Not installed |
+| `DataStratum_0.1.0_aarch64.dmg` | `6906e132784c1880a52f8637854f4ee2ce20517c7f02a94dd15f17703c2eea8c` | Native | Not mounted or launched |
+| `DataStratum_0.1.0_x64.dmg` | `079a78b360e94840cee7980d55354d914a8e9ef33b260fa8141ae4d8e7c5e79f` | Cross-compiled | Not launched. Needs an Intel Mac |
+| `DataStratum_0.1.0_x64-setup.exe` | `e9e5a8bb822be50c690494ef84fc3891262d3bd816d0189ff22c4057de4530a6` | Cross-compiled with cargo-xwin | Not installed. Needs Windows 11 x64 |
+| `DataStratum_0.1.0_amd64.deb` | `48aee348e75dba2c85ccc6380c3820f9f7e82ed8b0467cb55474ab5eb4df3f4a` | Debian 12 amd64 image under emulation | Unpacked and launched in the container. The packaged WebView mounted the interface and signalled the Rust host |
+| `DataStratum-0.1.0-1.x86_64.rpm` | `7e849dbb66985bf646109a2053b540e2ebd83585f475766fbc81dacea710ed60` | Same build as the DEB | Not installed |
+
+An earlier candidate, `dd4743a`, was built the same day before most of these additions. Its files no longer exist. On December 3, 2026 the `target` folder of the maintainer's checkout was deleted by mistake during integration: a link named `target` had been committed on a scratch branch, and bringing that branch into the checkout replaced the ignored folder. The commit never reached `main`'s history, and the ignore rule now covers a link as well. Everything that existed only in that folder is gone, including the `dd4743a` installers and any installers, receipts and bundles of earlier candidates that were kept there. The hashes recorded for `73d7f38` in the verification documents can no longer be checked against files in this checkout.
 
 The candidate is unsigned and not notarized. None of the [qualification gates](verification/release-candidate.md) has been run against it, and the table in [RELEASING.md](../RELEASING.md) still describes the earlier candidate `73d7f38`.
 
