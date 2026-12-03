@@ -2,7 +2,7 @@
 
 **Status** Implemented in the desktop. Extends the session ownership in [ADR-004–007](0004-native-results.md) to several open connections. **Owner** Coordinating engineer.
 
-The desktop window can hold several database connections at once, in any mix of engines and including two profiles of the same engine. Each open connection lives in its own native workspace. A workspace owns one connection's state machine (PostgreSQL from a saved profile or the launcher, MySQL or MariaDB, Redis or Valkey, SQLite, DuckDB or local analytics) and its own MongoDB browser. Rust keeps an ordered registry of up to 16 workspaces and always keeps one, so the window has a place to connect. Rust issues each workspace key as a random UUID. The key is not derived from a profile or a session. [Registry](../../apps/desktop/src-tauri/src/workspaces.rs)
+The desktop window can hold several database connections at once, in any mix of engines and including two profiles of the same engine. Each open connection lives in its own native workspace. A workspace owns one connection's state machine (PostgreSQL from a saved profile or the launcher, MySQL or MariaDB, Redis or Valkey, SQLite, DuckDB or local analytics) and its own MongoDB browser. Rust keeps an ordered registry of up to 32 workspaces and always keeps one, so the window has a place to connect. Rust issues each workspace key as a random UUID. The key is not derived from a profile or a session. [Registry](../../apps/desktop/src-tauri/src/workspaces.rs)
 
 ## One explicit target per command
 
@@ -37,15 +37,15 @@ Closing a workspace closes its sessions and file handles: PostgreSQL rolls back 
 
 The WebView keeps a connection's pane after a failed close only while `workspaces_list` still lists its workspace. It never remounts a pane for a workspace the registry has removed. Closing a tab whose state is Checking asks first, as for a live connection, because native may still hold its sessions. Closing a connection flushes that pane's private drafts before the workspace closes.
 
-## Why 16 open connections
+## Why 32 open connections
 
-The registry holds at most 16 workspaces. The bound is not a measured ceiling: an independent review measured registry lookups, routing, shutdown and idle memory as flat or linear and small up to 64 open connections, with nothing breaking at 128 panes or 1,024 registry entries. It is kept for what it protects:
+The registry holds at most 32 workspaces. The bound is not a measured ceiling: an independent review measured registry lookups, routing, shutdown and idle memory as flat or linear and small up to 64 open connections, with nothing breaking at 128 panes or 1,024 registry entries. The bound exists for what it limits:
 
-- **Shared editor sessions.** At 16, every PostgreSQL connection can open a SQL or Data tab from the shared pool of 20, with four to spare. Above 20 PostgreSQL connections some cannot open one tab.
-- **Server connections.** One catalog session per PostgreSQL workspace plus the 20 editors gives at most 36 backends on one server. About 77 workspaces on one default server (`max_connections = 100`) would leave no room for the editors.
-- **Per-pane costs.** Every open connection keeps a mounted pane, a 30-second status poll and its window listeners, and each engine has its own ceilings that multiply with the count: DuckDB's 64 MB memory limit per engine and eight MySQL editors per connection. An idle connection measured about 0.15 to 0.2 MB of renderer heap and 256 DOM nodes; open tabs, results and engine sessions were not measured and will dominate.
+- **Shared editor sessions.** The 20 PostgreSQL SQL and Data sessions are one pool for the window. With more than 20 PostgreSQL connections open, some cannot open a tab until a tab closes in another connection; the refusal says so.
+- **Server connections.** One catalog session per PostgreSQL workspace plus the 20 editors gives at most 52 backends on one server, about half of a default `max_connections = 100`. At 64 connections that would be 84, most of the server.
+- **Per-pane costs.** Every open connection keeps a mounted pane, a 30-second status poll and its window listeners, and each engine has its own ceilings that multiply with the count: DuckDB's 64 MB memory limit per engine and eight MySQL editors per connection. An idle connection measured about 0.15 to 0.2 MB of renderer heap and 256 DOM nodes; at 32 that is about 8 MB of heap and 8,000 DOM nodes. Open tabs, results and engine sessions were not measured and will dominate.
 
-The renderer takes the bound from `workspaces_list` instead of repeating it. Raising it to 32 is supportable once a stalled connection cannot delay the others, hidden panes are inert and stop polling, the strip shows overflow, and the shared-pool refusal names the pool; this change meets those conditions but keeps 16. Removing the bound is not: the other guards are per pool, and none limits mounted panes or server connections. A later replacement could suspend panes that are not on screen, or count connected sessions instead of open tabs.
+The first release held 16. The review that measured the costs above named the conditions for 32, and the limit was raised once all of them held: a stalled connection no longer delays the others, hidden panes are inert and stop their short polling, the strip shows overflow and keeps the selection in view, and the shared-pool refusal names the pool. Nothing measured supports 64, which would use most of a default PostgreSQL server for one window. The renderer takes the bound from `workspaces_list` instead of repeating it. Removing the bound is not an option: the other guards are per pool, and none limits mounted panes or server connections. A later replacement could suspend panes that are not on screen, or count connected sessions instead of open tabs.
 
 ## Consequences
 
@@ -55,6 +55,6 @@ The renderer takes the bound from `workspaces_list` instead of repeating it. Rai
 - Credentials stored for the session are desktop-wide per saved profile and revision. Closing the workspace that entered one does not drop it; only the same profile and revision can use it.
 - The same SQLite file can be open read-write in two workspaces. Each has its own session, and SQLite arbitrates the file lock. Nothing tells the person that both tabs hold one file.
 - One workspace can take all 20 shared PostgreSQL editor sessions and all three job slots. There is no per-workspace share.
-- Each open connection keeps its React tree and native state. That memory is bounded by the 16-workspace limit and the shared session limits.
+- Each open connection keeps its React tree and native state. That memory is bounded by the 32-workspace limit and the shared session limits.
 
 [Registry and isolation tests](../../apps/desktop/src-tauri/src/workspaces/tests.rs) · [Review tests](../../apps/desktop/src-tauri/src/workspaces/tests/review.rs) · [Live proof](../../apps/desktop/src-tauri/src/workspaces/live_proof.rs) · [Switching browser checks](../../apps/desktop/tests/multi-connection-browser.mjs) · [Verification](../verification/multi-connection.md)

@@ -210,7 +210,7 @@ async fn the_registry_is_bounded_and_always_keeps_a_place_to_connect() {
         .map(|_| registry.open().unwrap().key())
         .collect();
     assert_eq!(registry.keys().len(), MAX_WORKSPACES);
-    assert_eq!(registry.open().err(), Some(FULL));
+    assert_eq!(registry.open().err(), Some(full()));
     assert_eq!(
         registry.close(Uuid::new_v4()).await.err().as_deref(),
         Some(CLOSED)
@@ -267,6 +267,26 @@ async fn work_bound_to_a_closed_session_resolves_to_no_connection() {
     assert!(detached.saved_postgres_target().await.is_none());
     assert!(!detached.owns_session(""));
     assert!(registry.saved_postgres_profile("any").await.is_none());
+}
+
+#[test]
+fn a_window_opens_32_connections_and_refuses_the_33rd() {
+    assert_eq!(MAX_WORKSPACES, 32);
+    let desktop = Desktop::new();
+    let opened: Vec<_> = (1..32).map(|_| desktop.open()).collect();
+    let keys = desktop.keys();
+    assert_eq!(keys.len(), 32);
+    assert!(opened.iter().all(|key| keys.contains(key)));
+    let refused = call(&desktop.main, None, "workspace_open", json!({})).unwrap_err();
+    assert_eq!(
+        refused,
+        "32 connections are open, the most one window holds. Close a connection before opening another."
+    );
+    assert_eq!(desktop.keys(), keys);
+    // Every one of them still answers through its own key.
+    for key in &keys {
+        assert!(desktop.context(key).is_ok());
+    }
 }
 
 #[tokio::test]

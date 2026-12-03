@@ -38,19 +38,26 @@ pub(crate) const EDITOR_SLOTS: usize = 20;
 /// Open connection workspaces in one window.
 ///
 /// Not a measured ceiling: memory, lookups and shutdown stay small well beyond it. The
-/// bound keeps the number of PostgreSQL connections below the 20 shared editor sessions,
-/// so every one of them can open a SQL or Data tab, and it limits how many mounted panes
-/// and held server sessions one window carries (ADR-022, "Why 16 open connections").
-pub(crate) const MAX_WORKSPACES: usize = 16;
+/// bound limits how many mounted panes, status polls and held server sessions one window
+/// carries: at 32, one catalog session per PostgreSQL workspace plus the 20 shared editor
+/// sessions stays near half of a default server's `max_connections`. Above 20 PostgreSQL
+/// connections some cannot open a SQL or Data tab, and the pool refusal says the pool is
+/// shared. 32 was chosen once a stalled connection could no longer delay the others and
+/// hidden panes stopped polling (ADR-022, "Why 32 open connections").
+pub(crate) const MAX_WORKSPACES: usize = 32;
 /// How long `workspace_close` waits for a workspace's sessions to end before it reports
 /// the close as unconfirmed. The close keeps running after that.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 const UNNAMED: &str = "This request does not identify an open connection.";
 const CLOSED: &str = "That connection workspace is no longer open.";
-const FULL: &str =
-    "Sixteen connections are open. Close a connection before opening another workspace.";
 const CLOSING: &str = "This connection is closing. Wait until its close is confirmed.";
+/// The refusal of a workspace beyond [`MAX_WORKSPACES`].
+pub(crate) fn full() -> String {
+    format!(
+        "{MAX_WORKSPACES} connections are open, the most one window holds. Close a connection before opening another."
+    )
+}
 const STILL_CLOSING: &str = "The connection did not confirm that it closed within 2 seconds. It stays open here, and its profile stays reserved, until its sessions end. An open transaction remains on the server until then. Try closing it again.";
 
 /// Limits shared by every connection workspace.
@@ -240,10 +247,10 @@ impl Workspaces {
     }
 
     /// Open an empty workspace that can connect any saved profile or local file.
-    pub(crate) fn open(&self) -> Result<Arc<Workspace>, &'static str> {
+    pub(crate) fn open(&self) -> Result<Arc<Workspace>, String> {
         let mut entries = self.entries.lock().expect("workspace registry");
         if entries.len() >= MAX_WORKSPACES {
-            return Err(FULL);
+            return Err(full());
         }
         let workspace = self.empty();
         entries.push(workspace.clone());

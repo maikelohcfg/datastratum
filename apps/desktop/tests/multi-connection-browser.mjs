@@ -16,7 +16,7 @@ export function multiHost() {
   window.__TAURI_INTERNALS__ = { async invoke(cmd, args = {}, options) {
     const key = options?.headers?.["datastratum-workspace"] ?? null;
     host.calls.push({ cmd, args: structuredClone(args), key });
-    if (cmd === "workspaces_list") return { keys: [...host.order], limit: window.hostLimit ?? 16 };
+    if (cmd === "workspaces_list") return { keys: [...host.order], limit: window.hostLimit ?? 32 };
     if (cmd === "workspace_open") {
       const key = create(host.next ?? { state: "disconnected" });
       host.spaces.get(key).slow = host.slow ?? 0; host.slow = 0;
@@ -250,5 +250,57 @@ export async function verifyMultiConnection(browser, origin, watch) {
     assert.equal(await open.isDisabled(), false);
   } finally {
     await page.close();
+  }
+
+  // At the limit Rust reports (32), the strip still lists, scrolls and selects every connection.
+  const full = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  watch(full);
+  try {
+    await full.addInitScript(multiHost);
+    await full.goto(origin);
+    const strip = full.getByRole("tablist", { name: "Open connections" });
+    const tabs = strip.getByRole("tab");
+    const visible = full.locator(".connection-pane:not([hidden])");
+    await strip.getByRole("tab", { name: /PostgreSQL Orders dev development Connected/ }).waitFor();
+    const open = full.getByRole("button", { name: "Open another connection" });
+    for (let n = 1; n < 32; n++) {
+      await full.evaluate(n => { window.host.next = { state: "connected", target: window.host.target(n, "staging", "Orders replica " + n) }; }, n);
+      await open.click();
+      await strip.getByRole("tab", { name: new RegExp("Orders replica " + n + " staging Connected") }).waitFor();
+    }
+    assert.equal(await tabs.count(), 32);
+    assert.equal(await full.evaluate(() => window.host.order.length), 32);
+    assert.equal(await open.isDisabled(), true);
+    assert.equal(await open.getAttribute("title"), "32 connections are open, the most one window holds");
+    const inView = async () => {
+      const [box, tab] = await Promise.all([strip.boundingBox(), strip.getByRole("tab", { selected: true }).boundingBox()]);
+      return tab.x >= box.x - 1 && tab.x + tab.width <= box.x + box.width + 1;
+    };
+    assert.ok(await strip.getByRole("tab", { name: /Orders replica 31 / }).getAttribute("aria-selected") === "true");
+    assert.ok(await inView(), "the newest of 32 connections is in view");
+    await visible.getByRole("button", { name: "orders_replica_31", exact: true }).waitFor();
+    // The overflow control reaches the first connection, which can then be selected.
+    const left = full.getByRole("button", { name: /^Show \d+ more connections? to the left$/ });
+    const right = full.getByRole("button", { name: /^Show \d+ more connections? to the right$/ });
+    assert.ok(Number((await left.getAttribute("aria-label")).match(/\d+/)[0]) > 20, "most of 32 connections are reported out of view");
+    // Each click scrolls most of a strip's width smoothly; let it settle before the next.
+    for (let i = 0; i < 20 && await left.count(); i++) { await left.click(); await full.waitForTimeout(600); }
+    assert.equal(await left.count(), 0);
+    await right.waitFor();
+    await strip.getByRole("tab", { name: /Orders dev/ }).click();
+    await visible.getByRole("button", { name: "orders_dev", exact: true }).waitFor();
+    assert.ok(await inView());
+    // Arrow keys still move through a full strip, and the selection stays in view.
+    await strip.getByRole("tab", { name: /Orders dev/ }).focus();
+    for (let n = 1; n <= 12; n++) await full.keyboard.press("ArrowRight");
+    await visible.getByRole("button", { name: "orders_replica_12", exact: true }).waitFor();
+    assert.ok(await inView(), "a connection reached by keyboard is scrolled into view");
+    // Closing one frees a place.
+    await full.getByRole("button", { name: "Close connection Orders replica 12" }).click();
+    await full.getByRole("dialog", { name: "Close Orders replica 12?" }).getByRole("button", { name: "Close connection" }).click();
+    await full.waitForFunction(() => window.host.order.length === 31);
+    assert.equal(await open.isDisabled(), false);
+  } finally {
+    await full.close();
   }
 }
