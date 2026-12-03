@@ -7,6 +7,7 @@ import { verifyMigrationApply } from "../tests/migration-apply-browser.mjs";
 import { verifyMigrationPlan } from "../tests/migration-plan-browser.mjs";
 import { verifySchemaComparison } from "../tests/schema-comparison-browser.mjs";
 import { verifyTableDesigner } from "../tests/table-designer-browser.mjs";
+import { verifyTableCreate } from "../tests/table-create-browser.mjs";
 import { verifyMcpComparison } from "../tests/mcp-comparison-browser.mjs";
 import {verifyPgCompletion} from "../tests/pg-completion-browser.mjs";
 import {verifyMcpCatalog} from "../tests/mcp-catalog-browser.mjs";
@@ -77,7 +78,7 @@ const suites = [
   verifyMcpComparison, verifyMcpRows, verifyMcpQuery, verifyMcpChange, verifyMcpSql,
   verifyPortableWorkspace, verifyM6Extensions, verifyPgCompletion, verifyMcpCatalog,
   verifyAppearance, verifyDeferredEditors, verifySqlserver, verifyWorkbenchShortcuts,
-  verifyLargeResult, verifyTableDesigner, verifySchemaComparison, verifyMigrationPlan,
+  verifyLargeResult, verifyTableDesigner, verifyTableCreate, verifySchemaComparison, verifyMigrationPlan,
   verifyMigrationApply, verifyExports, verifyQueryBuilder, verifySshRoutes,
   verifyMultiConnection,
 ];

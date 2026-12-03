@@ -327,9 +327,19 @@ export type CustomerCompareStatus = { runId: string, sessionId: string, tabId: s
 
 export type DesignerSource = { connectionId: string, connectionRevision: number, sessionId: string, database: string, schema: string, table: string, };
 
-export type DesignerType = "text" | "bigint" | "integer" | "boolean";
+export type DesignerType = "text" | "bigint" | "integer" | "boolean" | "smallint" | "numeric" | "real" | "double_precision" | "varchar" | "char" | "date" | "time" | "timestamp" | "timestamptz" | "uuid" | "json" | "jsonb" | "bytea";
 
-export type DesignerDraft = { column: string, dataType: DesignerType, uniqueName: string | null, };
+export type DesignerDefault = { "kind": "literal", "value": string } | { "kind": "now" } | { "kind": "current_date" } | { "kind": "random_uuid" } | { "kind": "null" };
+
+export type DesignerIdentity = "always" | "by_default";
+
+export type DesignerColumnDraft = { name: string, dataType: DesignerType, length: number | null, precision: number | null, scale: number | null, nullable: boolean, default: DesignerDefault | null, identity: DesignerIdentity | null, };
+
+export type DesignerKey = { name: string | null, columns: Array<string>, };
+
+export type DesignerTableDraft = { columns: Array<DesignerColumnDraft>, primaryKey: DesignerKey | null, uniques: Array<DesignerKey>, comment: string | null, };
+
+export type DesignerDraft = { column: string, dataType: DesignerType, uniqueName: string | null, length: number | null, precision: number | null, scale: number | null, default: DesignerDefault | null, create: DesignerTableDraft | null, };
 
 export type DesignerColumn = { name: string, nativeType: string, nullable: boolean, expression: string | null, };
 

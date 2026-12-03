@@ -35,10 +35,9 @@ use datastratum_core::{
 use datastratum_core::{
     CustomerCompareEngine, CustomerCompareEntry, CustomerCompareError, CustomerCompareExample,
     CustomerCompareKind, CustomerComparePhase, CustomerCompareResult, CustomerCompareStatus,
-    CustomerCompareValues, DesignerBaseline, DesignerColumn, DesignerColumnDraft,
-    DesignerDefault, DesignerDefinition, DesignerDraft, DesignerIdentity, DesignerKey,
-    DesignerTableDraft,
-    DesignerError, DesignerErrorKind, DesignerPhase, DesignerSource, DesignerType,
+    CustomerCompareValues, DesignerBaseline, DesignerColumn, DesignerColumnDraft, DesignerDefault,
+    DesignerDefinition, DesignerDraft, DesignerError, DesignerErrorKind, DesignerIdentity,
+    DesignerKey, DesignerPhase, DesignerSource, DesignerTableDraft, DesignerType,
     DesignerVerification, DesignerView,
 };
 use datastratum_core::{

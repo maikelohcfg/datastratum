@@ -1,4 +1,5 @@
-//! Review one typed additive change on the current Explorer table.
+//! Review one typed additive change on the current Explorer table, or the creation of a
+//! table whose name is still free in the current Explorer schema.
 pub(crate) mod execution;
 mod journal;
 mod source;
@@ -124,13 +125,20 @@ pub(crate) async fn pg_designer_open(
     snapshots: tauri::State<'_, Snapshots>,
     source: DesignerSource,
     fresh: bool,
+    create: Option<bool>,
 ) -> Result<DesignerView> {
+    let create = create.unwrap_or(false);
     let mut slot = snapshots.designer.entries.lock().await;
     let bound = source::bind(&workbench, &source).await?;
     let mut reader = bound.open().await?;
-    let current = designer::authority(&mut reader.session, &source.schema, &source.table)
-        .await
-        .map_err(native)?;
+    // A table that does not exist yet is identified by its schema and the role that
+    // would own it; receipts for its creation are kept apart from any table's receipts.
+    let current = if create {
+        designer::schema_authority(&mut reader.session, &source.schema, &source.table).await
+    } else {
+        designer::authority(&mut reader.session, &source.schema, &source.table).await
+    }
+    .map_err(native)?;
     bound.matches(&current)?;
     let prior = journal::latest(&snapshots, bound.owner.clone(), &current)
         .await
@@ -151,9 +159,12 @@ pub(crate) async fn pg_designer_open(
             ));
         }
     }
-    let b = designer::capture(&mut reader.session, &source.schema, &source.table)
-        .await
-        .map_err(native)?;
+    let b = if create {
+        designer::vacancy(&mut reader.session, &source.schema, &source.table).await
+    } else {
+        designer::capture(&mut reader.session, &source.schema, &source.table).await
+    }
+    .map_err(native)?;
     bound.matches(&b)?;
     bound.current(&workbench, &source).await?;
     let view = DesignerView {

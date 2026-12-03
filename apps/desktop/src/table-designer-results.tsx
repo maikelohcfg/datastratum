@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { DesignerBaseline, DesignerView, DesignerError } from "../../../packages/contracts/src/index";
 import { Button, Facts, Heading, Notice, safe } from "./table-designer-panels";
+import { createdRows } from "./table-designer-create";
 
 export function errorText(e:DesignerError) {
   return safe(e.message)+(e.sqlstate ? " · SQLSTATE "+e.sqlstate : "");
@@ -14,11 +15,33 @@ export function Catalog({b,expanded=false}: {b:DesignerBaseline;expanded?:boolea
     <div className="dsnr-native">{b.definitions.filter(d=>d.kind!=="column").map(d=><p key={JSON.stringify([d.kind,d.name])}>
       <strong>{safe(d.kind)} · {safe(d.name)}</strong><br/><code>{d.definition}</code></p>)}</div></details>;
 }
-export function Result({v,busy,verify,fresh}: {v:DesignerView;busy:boolean;verify:()=>void;fresh:()=>void}) {
+/// `created` carries the two exits only a table creation has: design the new table, or pick another name.
+export function Result({v,busy,verify,fresh,created}: {v:DesignerView;busy:boolean;verify:()=>void;fresh:()=>void;created?:{adopt:()=>void;rename:()=>void}}) {
   const [inspect,setInspect]=useState(false);
   const box=useRef<HTMLDivElement>(null);
   const {verification:proof,phase,draft,observed}=v;
   if (!draft) return null;
+  const table=draft.create;
+  if(table && phase==="failed" && proof==="unchecked") {
+    const taken=v.error?.sqlstate==="42P07";
+    return <><Heading title="Create stopped" description="The reviewed write is closed. No table was created.">
+      <Button run={fresh} disabled={busy}>Return to draft</Button>{taken && <Button run={created!.rename} disabled={busy}>Choose another name</Button>}</Heading>
+      <div className="dsnr-card"><Notice title={taken?"Table name already in use":v.error?.kind==="stale"?"Schema changed before DDL":"DDL was not committed"}>
+        {v.error?errorText(v.error):"Read the current schema before preparing another table."}</Notice></div></>;
+  }
+  if(table && ["expected","original","different"].includes(proof)) {
+    const expected=proof==="expected", absent=proof==="original";
+    return <><Heading title="Verification receipt" description="A fresh connection read the target catalog.">
+      {expected?<Button primary run={created!.adopt} disabled={busy}>Design this table</Button>:absent?<Button run={fresh} disabled={busy}>Return to draft</Button>:
+        <Button run={created!.rename} disabled={busy}>Choose another name</Button>}
+      {observed && !absent && <Button run={()=>{setInspect(true);requestAnimationFrame(()=>box.current?.querySelector("summary")?.focus());}}>Inspect native definitions</Button>}</Heading>
+      <div className="dsnr-card"><Notice good={expected} title={expected?"Reviewed table created":absent?"Table was not created":"A different table has this name"}>
+        {expected?"The fresh observation matches every reviewed column, key and comment.":absent?"The name is still free. Nothing was committed.":"Inspect the current catalog before preparing any further change."}
+        {phase==="unknown" && " The original commit acknowledgement remains unknown."}</Notice>
+        {!absent && <table className="dsnr-table"><thead><tr><th>Reviewed column</th><th>Fresh observation</th></tr></thead><tbody>{createdRows(table,observed).map(([k,val],i)=>
+          <tr key={i}><td>{k}</td><td>{val}</td></tr>)}</tbody></table>}
+        {inspect && observed && !absent && <div ref={box}><Catalog b={observed} expanded/></div>}</div></>;
+  }
   if(phase==="failed" && proof==="unchecked") {
     const drift=v.error?.kind==="stale", locked=v.error?.sqlstate==="55P03";
     return <><Heading title={drift?"Review stopped":"Apply stopped"} description={drift?"The target no longer matches the reviewed observation.":"The reviewed write is closed."}>
@@ -46,7 +69,8 @@ export function Result({v,busy,verify,fresh}: {v:DesignerView;busy:boolean;verif
   return <><Heading title={writing?"Apply in progress":"Verify table"} description={writing?"The native transaction is in progress.":"The original write is closed to further execution."}>
     {!writing && <Button primary run={verify} disabled={busy}>Verify from fresh session</Button>}</Heading>
     <div className="dsnr-card"><Notice title={title} good={phase==="committed" && proof==="unchecked"}>
-      {v.error?errorText(v.error):writing?"Waiting for the native transaction receipt.":proof==="writer_active"?"Wait for the original writer to close, then verify again.":phase==="unknown"?"A fresh catalog read can establish the current table shape.":"Compare the current catalog with the reviewed change."}</Notice>
+      {v.error?errorText(v.error):writing?"Waiting for the native transaction receipt.":proof==="writer_active"?"Wait for the original writer to close, then verify again.":phase==="unknown"?"A fresh catalog read can establish the current table shape.":table?"Compare the current catalog with the reviewed table.":"Compare the current catalog with the reviewed change."}</Notice>
       {(proof==="unavailable" || proof==="writer_active") && <p>Original receipt · {phase==="unknown"?"Commit outcome unknown":"Commit acknowledged"}</p>}
-      <Facts rows={[["Reviewed column",safe(draft.column)],["Native type",draft.dataType],["Named UNIQUE constraint",draft.uniqueName!==null?safe(draft.uniqueName):"None requested"]]}/></div></>;
+      {table?<Facts rows={[["New table",safe(v.baseline.table)],["Reviewed columns",String(table.columns.length)],["Reviewed keys",String((table.primaryKey?1:0)+table.uniques.length)]]}/>:
+        <Facts rows={[["Reviewed column",safe(draft.column)],["Native type",draft.dataType],["Named UNIQUE constraint",draft.uniqueName!==null?safe(draft.uniqueName):"None requested"]]}/>}</div></>;
 }

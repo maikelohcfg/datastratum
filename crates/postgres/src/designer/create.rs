@@ -108,12 +108,12 @@ fn temporal(value: &str, date: bool, time: bool, zone: bool) -> bool {
         |from: usize, len: usize| value[from..from + len].parse::<u32>().unwrap_or(u32::MAX);
     let mut at = 0;
     if date {
-        if !(digits(0, 4) && bytes.get(4) == Some(&b'-') && digits(5, 2))
-            || bytes.get(7) != Some(&b'-')
-            || !digits(8, 2)
-            || !(1..=12).contains(&number(5, 2))
-            || !(1..=31).contains(&number(8, 2))
-        {
+        let shaped = digits(0, 4)
+            && bytes.get(4) == Some(&b'-')
+            && digits(5, 2)
+            && bytes.get(7) == Some(&b'-')
+            && digits(8, 2);
+        if !shaped || !(1..=12).contains(&number(5, 2)) || !(1..=31).contains(&number(8, 2)) {
             return false;
         }
         at = 10;
@@ -268,7 +268,7 @@ fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
             cast(value)
         }
         T::Bytea => {
-            if trimmed.len() % 2 != 0 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !trimmed.len().is_multiple_of(2) || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(refused("an even number of hexadecimal digits"));
             }
             format!("decode('{}','hex')", trimmed.to_ascii_lowercase())
@@ -405,7 +405,7 @@ fn key(
     });
     if name.len() > max as usize {
         return Err(invalid(&format!(
-            "The generated constraint name exceeds {max} bytes. Enter a shorter constraint name."
+            "The generated constraint name exceeds {max} bytes. Shorten the table or column names."
         )));
     }
     validate(&name, max)?;

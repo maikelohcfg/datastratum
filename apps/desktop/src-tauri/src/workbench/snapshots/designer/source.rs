@@ -147,7 +147,7 @@ impl Bound {
     }
     pub async fn check_receipt(&self, reader: &mut LiveDatabase, plan: &Plan) -> Result<()> {
         let b = &plan.baseline;
-        let current = designer::authority(&mut reader.session, &b.schema, &b.table)
+        let current = designer::authority_for(&mut reader.session, b)
             .await
             .map_err(native)?;
         self.matches(&current)?;

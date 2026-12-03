@@ -434,6 +434,12 @@ Select the table in Explorer and choose **Open table designer**. Enter a column 
 
 After application, choose **Verify from fresh session** to read the actual column, constraint, index and preserved definitions. If the app closes during commit, reconnect to the original database and reopen the same table’s designer. Its saved receipt can distinguish the reviewed shape, the original shape, a different definition and a writer that is still active. [Verification](../../docs/verification/postgres-table-designer.md)
 
+### Create a PostgreSQL table
+
+Choose **New table…** under the schema in Explorer, or run **New table…** from the command palette. Enter the table name and choose **Continue**. DataStratum checks that the name is free and that the effective role may create tables in the schema. Add the columns: each has a name, a native type with its length or precision where the type takes one, an optional default and the **Key**, **Required** and **Unique** rules. Whole-number columns can be identity columns. A default is a typed value, `NULL`, or one of `now()`, `CURRENT_DATE` and `gen_random_uuid()` where the type allows it. **Rename…** returns to the name and keeps the columns.
+
+**Review SQL…** shows the exact `CREATE TABLE` statement and any `COMMENT ON TABLE`. Choose **Review and apply…** to confirm the connection, database, table and role. Nothing is sent before that confirmation. Afterwards, **Verify from fresh session** reads the new table on a separate connection, and **Design this table** continues in the ordinary table designer. If the app closes during commit, choose **New table…** again and enter the same name to recover the receipt. [Verification](../../docs/verification/postgres-table-create.md)
+
 ### Compare two saved PostgreSQL schemas
 
 Open **Saved schema snapshots** in Explorer, select a capture, then choose **Compare captures…**. The selected capture is the reference. Choose a target with the same exact schema name. The captures may come from different databases, connections or roles. The comparison also works offline.

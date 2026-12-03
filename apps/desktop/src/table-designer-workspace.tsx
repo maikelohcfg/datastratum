@@ -1,16 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { DesignerDraft, DesignerError, DesignerSource, DesignerType, DesignerView } from "../../../packages/contracts/src/index";
+import type { DesignerDraft, DesignerError, DesignerSource, DesignerTableDraft, DesignerType, DesignerView } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import type { DesignerDocument } from "./use-designer-documents";
-import { designerAction, designerSource, draftSql, openDesigner, reason, reviewDesigner } from "./table-designer-native";
+import { addColumn as empty, designerAction, designerSource, draftSql, openDesigner, reason, reviewDesigner } from "./table-designer-native";
+import { createDraft, CreateImpact, emptyTable, TableEditor, tableReady } from "./table-designer-create";
 import { Button, Confirmation, Heading, Impact, Notice, qualified, safe, Sql } from "./table-designer-panels";
 import { Catalog, errorText, Result } from "./table-designer-results";
 import "./schema-snapshot.css";
 import "./table-designer.css";
 
 const types:DesignerType[]=["text","bigint","integer","boolean"];
-const empty:DesignerDraft={column:"",dataType:"text",uniqueName:null};
-type Props={document:DesignerDocument;active:boolean;current:Target|null;retain:(v:DesignerView|null)=>void};
+type Props={document:DesignerDocument;active:boolean;current:Target|null;retain:(v:DesignerView|null)=>void;
+  rename:(table:string,columns?:DesignerTableDraft)=>void;adopt:()=>void};
 const isWriting=(v:DesignerView)=>v.phase==="applying" || v.phase==="committing";
 function phaseLabel(v:DesignerView|null,editing:boolean) {
   if(!v)return "Opening";
@@ -20,13 +21,14 @@ function phaseLabel(v:DesignerView|null,editing:boolean) {
 }
 function Header({d,v,stage}: {d:DesignerDocument;v:DesignerView|null;stage:string}) {
   return <><div className="snap-crumb">{safe(d.target.connectionName)}<span>/</span>{safe(d.target.database)}<span>/</span>{safe(d.schema)}</div>
-    <header className="snap-title"><h1>Table designer</h1><span className={"dsnr-phase "+(stage==="Verified"?"good":["Draft","SQL review","Opening"].includes(stage)?"":"warn")}>{stage}</span></header>
-    <div className="dsnr-context"><strong>{qualified(d.schema,d.table)}</strong><span>{v?"PostgreSQL "+safe(v.baseline.serverVersion):safe(d.target.engine)}</span>
+    <header className="snap-title"><h1>{d.create?"New table":"Table designer"}</h1><span className={"dsnr-phase "+(stage==="Verified"?"good":["Draft","SQL review","Opening"].includes(stage)?"":"warn")}>{stage}</span></header>
+    <div className="dsnr-context"><strong>{d.table?qualified(d.schema,d.table):safe(d.schema)}</strong><span>{v?"PostgreSQL "+safe(v.baseline.serverVersion):safe(d.target.engine)}</span>
       {v && <span>Role <code>{safe(v.baseline.role)}</code></span>}<span>{safe(d.target.connectionName)} · Revision {d.target.connectionRevision}</span></div></>;
 }
-function Live({d,source,active,retain}: {d:DesignerDocument;source:DesignerSource;active:boolean;retain:Props["retain"]}) {
+function Live({d,source,active,retain,rename,adopt}: {d:DesignerDocument;source:DesignerSource;active:boolean}&Pick<Props,"retain"|"rename"|"adopt">) {
+  const creating=!!d.create;
   const [view,setView]=useState<DesignerView|null>(null);
-  const [draft,setDraft]=useState<DesignerDraft>(empty);
+  const [draft,setDraft]=useState<DesignerDraft>(()=>creating?createDraft(d.columns ?? emptyTable()):empty);
   const [editing,setEditing]=useState(false);
   const [dispatchNote,setDispatchNote]=useState("");
   const [error,setError]=useState<DesignerError|null>(null);
@@ -64,15 +66,16 @@ function Live({d,source,active,retain}: {d:DesignerDocument;source:DesignerSourc
   }
   const open=(fresh:boolean)=>{
     setDispatchNote("");
-    if(fresh && view && ["expected","original","different"].includes(view.verification))setDraft(empty);
-    void operate("Reading native definitions",()=>openDesigner(source,fresh));
+    if(!creating && fresh && view && ["expected","original","different"].includes(view.verification))setDraft(empty);
+    void operate(creating?"Checking the table name":"Reading native definitions",()=>openDesigner(source,fresh,creating));
   };
   useEffect(()=>{
-    live.current=true;open(false);
+    // A new table starts from the current schema; a held receipt is recovered first.
+    live.current=true;open(creating && !d.seed);
     return ()=>{live.current=false;epoch.current++;lock.current=false;};
   },[source]);
   useEffect(()=>{
-    if(!editor || !baseline || !draft.column || (draft.uniqueName!==null && !draft.uniqueName))return;
+    if(!editor || !baseline || (draft.create?!tableReady(draft.create):!draft.column || (draft.uniqueName!==null && !draft.uniqueName)))return;
     let current=true;
     const timer=window.setTimeout(()=>{
       void draftSql(source,baseline,draft).then(statements=>{if(current)setPreview({for:draft,baseline,sql:statements});},
@@ -114,12 +117,21 @@ function Live({d,source,active,retain}: {d:DesignerDocument;source:DesignerSourc
     {busy && <p className="side-note" role="status">{busy}…</p>}
     {error && (!expired || !view) && <Notice title={uncertain?"Transaction receipt unavailable":"Designer request unavailable"}>{errorText(error)}</Notice>}
     {dispatchNote && reviewing && <Notice title="Apply not confirmed">{dispatchNote}</Notice>}
-    {(editor || reviewing) && ([error?.kind,sql?.error?.kind].some(k=>k==="stale" || k==="expired")) && <Button run={()=>open(true)} disabled={!!busy}>Inspect current table</Button>}
-    {!view && !busy && <Button run={()=>open(false)}>Read current table</Button>}
-    {view && <section className="dsnr-board">{expired ? <><Heading title="SQL review expired" description="Read the current table definition, then review and confirm a new statement.">
-      <Button run={()=>open(true)} disabled={!!busy}>Read current table</Button></Heading>
+    {(editor || reviewing) && ([error?.kind,sql?.error?.kind].some(k=>k==="stale" || k==="expired")) && <Button run={()=>open(true)} disabled={!!busy}>{creating?"Check the name again":"Inspect current table"}</Button>}
+    {!view && !busy && (creating ? <Button run={()=>rename("")}>Choose another name</Button> : <Button run={()=>open(false)}>Read current table</Button>)}
+    {view && <section className="dsnr-board">{expired ? <><Heading title="SQL review expired" description={creating?"Check the table name again, then review and confirm the statements.":"Read the current table definition, then review and confirm a new statement."}>
+      <Button run={()=>open(true)} disabled={!!busy}>{creating?"Check the name again":"Read current table"}</Button></Heading>
       {error && <div className="dsnr-card"><Notice title="Review closed">{errorText(error)}</Notice></div>}</> : uncertain ? <><Heading title="Check transaction receipt" description="A new read can recover the reviewed operation.">
       <Button run={()=>void operate("Reading transaction receipt",()=>designerAction("status",view),()=>setUncertain(true))} disabled={!!busy}>Read transaction receipt</Button></Heading></> :
+      readOnly && creating ? <><Heading title="Create a table" description={"Connected as "+safe(view.baseline.role)+"."}/><div className="dsnr-card"><Notice title="CREATE privilege required">
+        {view.error?errorText(view.error):"The effective role cannot create tables in this schema."}</Notice></div></> :
+      editor && draft.create ? <><Heading title="Create a table" description="Define the columns, keys and comment. Nothing is sent until you review and confirm the SQL.">
+        <Button disabled={!!busy} run={()=>rename("",draft.create!)}>Rename…</Button>
+        <Button primary disabled={!!busy || !sql?.sql.length} run={()=>{if(sql && active)void operate("Reviewing exact SQL",()=>reviewDesigner(source,view.baselineId,draft,sql.sql));}}>Review SQL…</Button></Heading>
+        <div className="dsnr-card"><h3>Columns</h3><TableEditor table={draft.create} busy={!!busy} max={view.baseline.maxIdentifierBytes} change={t=>setDraft(createDraft(t))}/>
+          <div className="dsnr-error" aria-live="polite">{sql?.error?errorText(sql.error):tableReady(draft.create)?"":"Name every column and enter each default value."}</div></div>
+        <div className="dsnr-card dsnr-below"><Sql statements={sql?.sql??[]} empty="Name every column to preview SQL."/><CreateImpact table={draft.create}/></div>
+        <footer className="dsnr-foot"><span>Local draft</span><span>0 statements sent</span></footer></> :
       readOnly ? <><Heading title="Table details" description={"Connected as "+safe(view.baseline.role)+"."}/><div className="dsnr-card"><Notice title="Table ownership required">
         {view.error?errorText(view.error):"This connection can inspect the table. The effective role cannot alter its definition."}</Notice><Catalog b={view.baseline} expanded/></div></> :
       editor ? <><Heading title="Add a column" description="Stage one nullable column on the selected table.">
@@ -136,23 +148,35 @@ function Live({d,source,active,retain}: {d:DesignerDocument;source:DesignerSourc
           <Catalog b={view.baseline}/></div><div className="dsnr-card"><Sql statements={sql?.sql??[]}/><Impact unique={draft.uniqueName!==null}/></div></div>
         <footer className="dsnr-foot"><span>Local draft</span><span>0 statements sent</span></footer></> :
       reviewing && view.draft ? <><Heading title="Review SQL" description="Review the exact statements and their target before opening the confirmation.">
-        <Button disabled={!!busy} run={()=>{setDispatchNote("");setEditing(true);}}>Edit column</Button><Button primary disabled={!!busy} run={()=>{if(active)setConfirm(view);}}>Review and apply…</Button></Heading>
-        <div className="dsnr-layout"><div className="dsnr-card"><Sql statements={view.sql}/><Catalog b={view.baseline}/></div>
+        <Button disabled={!!busy} run={()=>{setDispatchNote("");setEditing(true);}}>{view.draft.create?"Edit table":"Edit column"}</Button><Button primary disabled={!!busy} run={()=>{if(active)setConfirm(view);}}>Review and apply…</Button></Heading>
+        <div className="dsnr-layout"><div className="dsnr-card"><Sql statements={view.sql}/>{!view.draft.create && <Catalog b={view.baseline}/>}</div>
+          {view.draft.create ? <div className="dsnr-card"><h3>Execution impact</h3><CreateImpact table={view.draft.create}/><p>The table is created only if its name is still free when the transaction runs.</p></div> :
           <div className="dsnr-card"><h3>Execution impact</h3><Impact unique={view.draft.uniqueName!==null}/><p>The table lock can block reads and writes.
-            {view.draft.uniqueName!==null && " PostgreSQL builds a backing index and may scan the table."}</p></div></div>
+            {view.draft.uniqueName!==null && " PostgreSQL builds a backing index and may scan the table."}</p></div>}</div>
         <footer className="dsnr-foot"><span>Reviewed target · {safe(d.target.connectionName)} · {safe(view.baseline.role)}</span><span>{view.sql.length} {view.sql.length===1?"statement":"statements"} prepared</span></footer></> :
-      <Result v={view} busy={!!busy} fresh={()=>open(true)} verify={()=>void operate("Reading on a fresh session",()=>designerAction("verify",view))}/>}</section>}
+      <Result v={view} busy={!!busy} fresh={()=>open(true)} verify={()=>void operate("Reading on a fresh session",()=>designerAction("verify",view))}
+        created={creating?{adopt,rename:()=>rename("",view.draft?.create ?? undefined)}:undefined}/>}</section>}
     {confirm && confirm===view && reviewing && active && <Confirmation connection={d.target.connectionName} database={source.database} revision={source.connectionRevision}
-      table={qualified(source.schema,source.table)} role={confirm.baseline.role} statements={confirm.sql} dismiss={()=>setConfirm(null)} apply={()=>send(confirm)}/>}
+      table={qualified(source.schema,source.table)} role={confirm.baseline.role} statements={confirm.sql} create={!!confirm.draft?.create} dismiss={()=>setConfirm(null)} apply={()=>send(confirm)}/>}
   </article>;
 }
-export default function DesignerWorkspace({document:d,current,active,retain}:Props) {
+function Naming({d,choose}: {d:DesignerDocument;choose:(table:string)=>void}) {
+  const [name,setName]=useState("");
+  return <article><Header d={d} v={null} stage="Unnamed"/><section className="dsnr-board">
+    <Heading title="Name the table" description={"The table is created in schema "+safe(d.schema)+" after you review and confirm its SQL."}/>
+    <form className="dsnr-card" onSubmit={e=>{e.preventDefault();if(name)choose(name);}}><label className="dsnr-key">Table name
+      <input value={name} autoFocus autoComplete="off" spellCheck={false} onChange={e=>setName(e.target.value)}/></label>
+      <p className="dsnr-hint">PostgreSQL keeps the name exactly as typed, including capitals and spaces.</p>
+      <button type="submit" className="snap-button snap-primary" disabled={!name}>Continue</button></form></section></article>;
+}
+export default function DesignerWorkspace({document:d,current,active,retain,rename,adopt}:Props) {
   const source=useMemo(()=>designerSource(d.target,d.schema,d.table),[d.target,d.schema,d.table]);
   const available=current?.sessionId===source.sessionId && current.connectionId===source.connectionId && current.connectionRevision===source.connectionRevision && current.database===source.database;
   return <section className="snap-workspace" aria-label="PostgreSQL table designer"><div className="snap-scroll"><div className="snap-surface dsnr-surface">
-    {available ? <Live d={d} source={source} active={active} retain={retain}/> :
+    {available && d.create && !d.table ? <Naming d={d} choose={rename}/> :
+      available ? <Live key={d.create?"create":"alter"} d={d} source={source} active={active} retain={retain} rename={rename} adopt={adopt}/> :
       <><Header d={d} v={d.seed} stage="Disconnected"/><Notice title="Designer connection unavailable">
-        Reconnect to the original PostgreSQL target and open this table’s designer to recover its receipt and verify on a fresh session.</Notice>
+        {d.create?"Reconnect to the original PostgreSQL target to continue with this table.":"Reconnect to the original PostgreSQL target and open this table’s designer to recover its receipt and verify on a fresh session."}</Notice>
         {d.seed && <div className="dsnr-card"><h2>Reviewed SQL</h2><Sql statements={d.seed.sql}/><p>Last known receipt · {d.seed.phase==="reviewed"?"Apply acknowledgement unconfirmed":phaseLabel(d.seed,false)}</p></div>}</>}
   </div></div></section>;
 }

@@ -9,9 +9,15 @@ export function sameSource(a:DesignerSource,b:DesignerSource) {
   return a.connectionId===b.connectionId && a.connectionRevision===b.connectionRevision && a.sessionId===b.sessionId &&
     a.database===b.database && a.schema===b.schema && a.table===b.table;
 }
+export const addColumn:DesignerDraft={column:"",dataType:"text",uniqueName:null,length:null,precision:null,scale:null,default:null,create:null};
+// Field order differs between the native serializer and a draft assembled here.
+const ordered=(v:unknown):unknown=>Array.isArray(v)?v.map(ordered):v && typeof v==="object"
+  ?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,x])=>[k,ordered(x)])):v??null;
 export function sameDraft(a:DesignerDraft|null,b:DesignerDraft|null) {
-  return !!a && !!b && a.column===b.column && a.dataType===b.dataType && a.uniqueName===b.uniqueName;
+  return !!a && !!b && JSON.stringify(ordered(a))===JSON.stringify(ordered(b));
 }
+/// One statement, plus the named UNIQUE constraint or the new table's comment.
+const statements=(d:DesignerDraft)=>d.create?(d.create.comment?2:1):d.uniqueName===null?1:2;
 export function reason(error:unknown): DesignerError {
   return error && typeof error==="object" && "kind" in error && "message" in error && typeof error.message==="string"
     ? error as DesignerError : {kind:"unavailable",message:"The native designer response could not be verified.",sqlstate:null};
@@ -23,17 +29,20 @@ function checked(source:DesignerSource,v:DesignerView,baselineId?:string,reviewI
     !b.fingerprint || !b.role || !b.login || !Number.isSafeInteger(b.maxIdentifierBytes) || b.maxIdentifierBytes<1 ||
     !["draft","reviewed","applying","committing","committed","unknown","failed"].includes(v.phase) ||
     !["unchecked","expected","original","different","writer_active","unavailable"].includes(v.verification) ||
-    (v.phase!=="draft" && (!v.reviewId || !v.draft || v.sql.length!==(v.draft.uniqueName===null?1:2))) ||
+    (v.phase!=="draft" && (!v.reviewId || !v.draft || v.sql.length!==statements(v.draft))) ||
     (v.observed && (v.observed.database!==b.database || v.observed.schema!==b.schema || v.observed.table!==b.table ||
       v.observed.role!==b.role || v.observed.login!==b.login))) throw Error("Designer target mismatch");
   return v;
 }
-export async function openDesigner(source:DesignerSource,fresh:boolean) {
-  return checked(source,await invoke<DesignerView>("pg_designer_open",{source,fresh}));
+export async function openDesigner(source:DesignerSource,fresh:boolean,create=false) {
+  const v=checked(source,await invoke<DesignerView>("pg_designer_open",{source,fresh,create}));
+  // A table designer never shows a creation receipt, and the reverse.
+  if(v.draft && !!v.draft.create!==create)throw Error("Designer target mismatch");
+  return v;
 }
 export async function draftSql(source:DesignerSource,baselineId:string,draft:DesignerDraft) {
   const sql=await invoke<string[]>("pg_designer_preview",{source,baselineId,draft});
-  if (sql.length!==(draft.uniqueName===null?1:2) || sql.some(s=>typeof s!=="string" || !s.length)) throw Error("Invalid SQL preview");
+  if (sql.length!==statements(draft) || sql.some(s=>typeof s!=="string" || !s.length)) throw Error("Invalid SQL preview");
   return sql;
 }
 export async function reviewDesigner(source:DesignerSource,baselineId:string,draft:DesignerDraft,preview:string[]) {

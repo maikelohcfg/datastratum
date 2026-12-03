@@ -129,6 +129,47 @@ fn independent_reviews_duplicate_dispatch_and_reconnect() {
         );
     }
     assert!(action("pg_designer_apply", &b, &ra).is_err());
+
+    // A table that does not exist yet is reviewed and created through the same commands.
+    let c = source(&first_session, "table_c");
+    let open_new = |s: &Value, fresh: bool| {
+        invoke(
+            "pg_designer_open",
+            json!({"source":s, "fresh":fresh, "create":true}),
+        )
+    };
+    assert_eq!(open_new(&a, true).unwrap_err()["sqlstate"], "42P07");
+    let vacant = open_new(&c, true).unwrap();
+    assert_eq!(vacant["phase"], "draft");
+    assert_eq!(vacant["baseline"]["fingerprint"], "absent");
+    assert_eq!(vacant["baseline"]["canAlter"], true);
+    let column = |name: &str, kind: &str, more: Value| {
+        let mut column = json!({"name":name, "dataType":kind, "length":null, "precision":null,
+            "scale":null, "nullable":true, "default":null, "identity":null});
+        column
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        column
+    };
+    let creation = json!({"source":c, "baselineId":vacant["baselineId"], "draft":{
+        "column":"", "dataType":"text", "uniqueName":null, "create":{
+            "columns":[
+                column("id", "bigint", json!({"nullable":false, "identity":"always"})),
+                column("note", "varchar", json!({"length":40, "default":{"kind":"literal","value":"new"}})),
+            ],
+            "primaryKey":{"name":null, "columns":["id"]}, "uniques":[],
+            "comment":"Created by the desktop designer test"}}});
+    let created_sql = invoke("pg_designer_preview", creation.clone()).unwrap();
+    assert_eq!(created_sql.as_array().unwrap().len(), 2);
+    let rc = invoke("pg_designer_review", creation).unwrap();
+    assert_eq!(rc["sql"], created_sql);
+    // A creation review cannot be redirected at an existing table.
+    assert!(action("pg_designer_apply", &a, &rc).is_err());
+    let created = action("pg_designer_apply", &c, &rc).unwrap();
+    assert_eq!(created["phase"], "committed");
+    assert_eq!(action("pg_designer_apply", &c, &rc).unwrap(), created);
+
     let committed = action("pg_designer_apply", &a, &ra).unwrap();
     assert_eq!(committed["phase"], "committed");
     assert_eq!(action("pg_designer_apply", &a, &ra).unwrap(), committed);
@@ -164,6 +205,26 @@ fn independent_reviews_duplicate_dispatch_and_reconnect() {
         assert_eq!(observed[1]["nativeType"], "integer");
         assert_eq!(observed[1]["nullable"], true);
     }
+    // The creation receipt is recovered by name in the new session and verified there.
+    let current = source(&next_session, "table_c");
+    let receipt = invoke(
+        "pg_designer_open",
+        json!({"source":current, "fresh":true, "create":true}),
+    )
+    .unwrap();
+    assert_eq!(receipt["phase"], "committed");
+    assert_eq!(receipt["reviewId"], rc["reviewId"]);
+    let proof = action("pg_designer_verify", &current, &rc).unwrap();
+    assert_eq!(proof["verification"], "expected");
+    let observed = proof["observed"]["columns"].as_array().unwrap();
+    assert_eq!(observed.len(), 2);
+    assert_eq!(observed[0]["nullable"], false);
+    assert_eq!(observed[1]["nativeType"], "character varying(40)");
+    // The table that now exists opens in the ordinary designer with no inherited receipt.
+    let table = invoke("pg_designer_open", json!({"source":current, "fresh":false})).unwrap();
+    assert_eq!(table["phase"], "draft");
+    assert_eq!(table["reviewId"], Value::Null);
+    assert_eq!(table["baseline"]["columns"].as_array().unwrap().len(), 2);
     invoke(
         "profile_disconnect",
         json!({"profileId":profile,"sessionId":next_session.session_id}),

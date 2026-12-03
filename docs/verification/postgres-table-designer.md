@@ -2,6 +2,8 @@
 
 The desktop adds a nullable column to an existing standalone PostgreSQL heap table. The author can choose text, bigint, integer or boolean and optionally add a named UNIQUE constraint on that column. Explorer identifies the database, schema, table and connection revision. The author reviews the quoted SQL, the exclusive table lock and the cost of building the backing index before confirming the write. [Approved walkthrough](../design/postgres-table-designer-v1/review.md) · [Desktop instructions](../../apps/desktop/README.md)
 
+Creating a new table was added later and is recorded separately. [Table creation](postgres-table-create.md)
+
 ## Execution and recovery
 
 Rust generates the SQL from typed inputs and binds it to the original database, login, effective role, schema and table object identities. Apply consumes the review once. The writer acquires an exclusive table lock and rechecks the native baseline, including existing definitions, before it runs either statement. It examines the actual post-DDL catalog inside the transaction. The original writer and the before/after fingerprints let a different session verify later. A review expires after five minutes. An expired review returns to a fresh catalog read and another SQL review. Each open table keeps its own review. [Native driver](../../crates/postgres/src/designer.rs) · [Catalog projection](../../crates/postgres/src/designer/catalog.sql)

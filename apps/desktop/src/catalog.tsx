@@ -72,9 +72,9 @@ const categoryLabels = new Map([
   ["BASE TABLE", "Tables"], ["VIEW", "Views"], ["FOREIGN", "Foreign tables"], ["LOCAL TEMPORARY", "Temporary tables"],
 ]);
 
-export function CatalogExplorer({ target, visible, selected, inspect, inspectSchema, inspectDatabase, openAdministration, fixture, onRead, checkCurrent, profiles }: {
+export function CatalogExplorer({ target, visible, selected, inspect, inspectSchema, newTable, reload = 0, inspectDatabase, openAdministration, fixture, onRead, checkCurrent, profiles }: {
   fixture?: { active: boolean; open: () => void };
-  target: Target; visible: boolean; openAdministration: () => void; inspectDatabase: () => void; inspectSchema: (schema: string) => void; selected: string | null; inspect: (object: ObjectSummary) => void;
+  target: Target; visible: boolean; openAdministration: () => void; inspectDatabase: () => void; inspectSchema: (schema: string) => void; newTable?: () => void; reload?: number; selected: string | null; inspect: (object: ObjectSummary) => void;
   onRead: (read: CatalogRead) => void; checkCurrent: () => void; profiles: ExplorerProfiles;
 }) {
   const [visited, setVisited] = useState(visible);
@@ -89,6 +89,8 @@ export function CatalogExplorer({ target, visible, selected, inspect, inspectSch
   const pending = !page && !failure;
 
   useEffect(() => { if (visible) setVisited(true); }, [visible]);
+  // A table the designer just created appears without leaving the current page.
+  useEffect(() => { if (reload) setCursor(c => ({ ...c })); }, [reload]);
   useEffect(() => {
     if (!visited) return;
     let current = true;
@@ -163,6 +165,7 @@ export function CatalogExplorer({ target, visible, selected, inspect, inspectSch
                     ref={object.name === first ? firstRow : undefined} aria-current={selected === object.name ? "true" : undefined}
                     title={object.name} onClick={() => inspect(object)}><Icon name="table" /><span>{object.name}</span></button></li>)}
                 </Branch>)}
+              {newTable && <li><button className="tree-item" data-tree-node onClick={newTable}><Icon name="table" /><span>New table…</span></button></li>}
               {pending && <li className="tree-note" role="status">Loading objects…</li>}
               {failure && <li className="tree-note"><span role="status">Couldn’t load schema objects.
                 {failure.sqlstate && <small className="error-code">SQLSTATE {failure.sqlstate}</small>}</span>{" "}

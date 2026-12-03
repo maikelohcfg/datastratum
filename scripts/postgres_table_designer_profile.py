@@ -55,7 +55,13 @@ def main():
             for table in ("table_a", "table_b"):
                 count = logs.count(f'ALTER TABLE ONLY "dispatch"."{table}"')
                 assert count == 1, f"Expected one logged ALTER TABLE on {table}, saw {count}."
-            print("PostgreSQL logged one ALTER per table. Both original rows retained NULL in their new column.")
+            count = logs.count('CREATE TABLE "dispatch"."table_c"')
+            assert count == 1, f"Expected one logged CREATE TABLE for table_c, saw {count}."
+            shape = sql(db, """INSERT INTO dispatch.table_c DEFAULT VALUES;
+                SELECT id, note, obj_description('dispatch.table_c'::regclass, 'pg_class') FROM dispatch.table_c""")
+            assert shape.splitlines()[-1] == "1|new|Created by the desktop designer test", shape
+            print("PostgreSQL logged one ALTER per table and one CREATE TABLE. Both original rows "
+                  "retained NULL in their new column and the created table stored its reviewed defaults.")
 
 
 if __name__ == "__main__":

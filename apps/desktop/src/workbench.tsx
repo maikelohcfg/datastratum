@@ -226,6 +226,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     setSnapshotNavigation(false);showObject(key);
   },()=>{setActiveName(activeName);setActiveQuery(activeQuery);});
   const designer = useDesignerDocuments(designerTab,activeQuery ? null : activeName,showObject);
+  const [catalogReload, setCatalogReload] = useState(0);
   const data = useTableDocuments(target, activeQuery ? null : activeName, showObject);
   const objectTabs = data.documents;
   const [sqlError, setSqlError] = useState("");
@@ -411,6 +412,10 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     setPlanOpen(false);
     setComparison(null);
     if (comparisonActive || planActive) showObject(snapshotsOpen ? snapshotDocument : null);
+  }
+  function newTable() {
+    if (!target) return;
+    setSnapshotNavigation(false); designer.create(target, target.schema);
   }
   function closeSnapshotTab(schema: boolean) {
     if (schema) setSchemaOpen(false); else setSnapshotsOpen(false);
@@ -718,7 +723,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     { label: "Show saved queries", run: () => showArea("Queries") },
     { label: "Show activity", run: () => showArea("Activity") },
     { label: "Show workspace", run: () => showObject(null) },
-    ...(target ? [{ label: "Inspect PostgreSQL schema", run: showSchema }] : []),
+    ...(target ? [{ label: "Inspect PostgreSQL schema", run: showSchema }, { label: "New table…", run: newTable }] : []),
     ...(profiles.available ? [{ label: "Open saved schema snapshots", run: () => showSnapshots(true) }] : []),
     ...(profiles.available ? [{ label: "New connection", run: () => profiles.open(null) }] : []),
     ...(target ? [{ label: "Open query history", run: showHistory }, { label: "Open private drafts", run: showDrafts }, { label: "New SQL editor", run: () => void newQuery() }, { label: "Disconnect current session", run: () => void disconnectCurrent() }] : []),
@@ -761,7 +766,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         </div>
       </header>
       <aside id="side-panel" className="side-panel" aria-label="Workspace navigation" hidden={!layout.sideOpen}>
-        {target && <CatalogExplorer target={target} visible={explorerVisible} selected={explorerSelection?.schema === target.schema ? explorerSelection.name : null} inspect={data.inspect} inspectSchema={showSchema} inspectDatabase={() => showDatabase(false)} openAdministration={openAdministration} fixture={fixtureOpen ? {active:fixtureActive,open:showFixture} : undefined}
+        {target && <CatalogExplorer target={target} visible={explorerVisible} selected={explorerSelection?.schema === target.schema ? explorerSelection.name : null} inspect={data.inspect} inspectSchema={showSchema} newTable={newTable} reload={catalogReload} inspectDatabase={() => showDatabase(false)} openAdministration={openAdministration} fixture={fixtureOpen ? {active:fixtureActive,open:showFixture} : undefined}
           onRead={setLatest} checkCurrent={checkCurrent} profiles={profiles} />}
         {!target && area === "Explorer" && <>
           <SideHeading name="Explorer"><NewConnection profiles={profiles} /></SideHeading><h2 className="side-section">Connections</h2>
@@ -850,8 +855,8 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           {designer.docs.map(d=><div className="table-doc-tab" key={d.key}>
             <button role="tab" className="editor-tab" id={"tab-"+d.key} aria-controls={"panel-"+d.key} aria-selected={designer.active?.key===d.key}
               tabIndex={designer.active?.key===d.key?0:-1} onClick={()=>showObject(d.key)} onKeyDown={e=>{if(e.key==="Delete"){e.preventDefault();designer.close(d.key);}}}
-              title={catalogText(d.schema).text+"."+catalogText(d.table).text}><Icon name="schema"/>Table designer · {catalogText(d.table).text}</button>
-            <button aria-label={"Close table designer for "+catalogText(d.table).text} className="table-close-tab" tabIndex={designer.active?.key===d.key?0:-1}
+              title={catalogText(d.schema).text+"."+catalogText(d.table).text}><Icon name="schema"/>{d.create?"New table":"Table designer"}{d.table && " · "+catalogText(d.table).text}</button>
+            <button aria-label={d.table?"Close table designer for "+catalogText(d.table).text:"Close new table"} className="table-close-tab" tabIndex={designer.active?.key===d.key?0:-1}
               onClick={()=>designer.close(d.key)}><Icon name="close"/></button>
           </div>)}
           {diagram && <div className="table-doc-tab">
@@ -1026,7 +1031,8 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           </Suspense></div>}
         {designer.docs.map(d=><div className="workspace-dock" key={d.key} role="tabpanel" id={"panel-"+d.key} aria-labelledby={"tab-"+d.key} hidden={designer.active?.key!==d.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening table designer…</p>}>
-            <DesignerWorkspace document={d} active={designer.active?.key===d.key} current={target} retain={v=>designer.retain(d.key,v)}/>
+            <DesignerWorkspace document={d} active={designer.active?.key===d.key} current={target} retain={v=>designer.retain(d.key,v)}
+              rename={(table,columns)=>designer.rename(d.key,table,columns)} adopt={()=>{designer.adopt(d.key);setCatalogReload(n=>n+1);}}/>
           </Suspense></div>)}
         {diagram && <div className="workspace-dock" id="pg-diagram-panel" role="tabpanel" aria-labelledby="pg-diagram-tab" hidden={!diagramActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening physical diagram…</p>}>
