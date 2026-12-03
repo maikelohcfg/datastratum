@@ -28,7 +28,7 @@ Run the commands below from the repository root. To confirm that your checkout i
 
 ## Added on December 3, 2026
 
-These additions landed after the baseline above and after the last installers were built. They were developed in parallel branches, integrated in one line of history and checked together on macOS 27.2.1 arm64 only. No package has been built from them and no CI run covers them.
+These additions landed after the baseline above and after the last installers were built. They were developed in parallel branches, integrated in one line of history and checked together on macOS 27.2.1 arm64 only. No CI run covers them. One unsigned local candidate was built from them and is described below.
 
 | Addition | State | Review by someone other than the author | Open |
 |---|---|---|---|
@@ -40,6 +40,20 @@ These additions landed after the baseline above and after the last installers we
 | Open-source hygiene and packaging | Security policy, code of conduct, contributor and driver guides, issue and pull-request templates, crate metadata, dependency advisories and licences, third-party notices, and a release workflow. | Integrator review. | The release workflow has never run. Packages are unsigned. [Releasing](../RELEASING.md) |
 
 **Not merged: creating a PostgreSQL table from the table designer.** The branch `wave1/designer-create-table` adds typed columns, constant defaults, a primary key and UNIQUE constraints to the designer, with the same review, dedicated writer and lost-acknowledgement recovery as column additions. It passed the full local checks, a live PostgreSQL 16.16 driver run and a run through the Tauri commands. Its author is also the integrator, so no one else has reviewed it, and it stays off `main` until someone does. Rebase it onto `main` and regenerate the contracts before review.
+
+### Local candidate `dd4743a`
+
+`python3 scripts/release/candidate.py` built all four targets on December 3, 2026 from the clean revision `dd4743af64f8`, on macOS 27.2.1 arm64 with Rust 1.96.1, Node 24.21.0, pnpm 9.15.0, cargo-xwin 0.23.1 and Docker 29.9.2. The files are in `target/release-candidate/dd4743a/`, which is not in version control, with a SHA-256 file and an SPDX inventory beside each installer. `shasum -a 256 -c SHA256SUMS` passed, and every installer contains the licence and notice files. Later commits on `main` change documentation only.
+
+| Installer | SHA-256 | Built | Exercised |
+|---|---|---|---|
+| `DataStratum_0.1.0_aarch64.dmg` | `d38eb56bf13cb2e5f517434c3ac4d2912f030aa8919c2cdfcf454de8644af770` | Native | Not mounted or launched |
+| `DataStratum_0.1.0_x64.dmg` | `cd58a0d7505ff298976e1936fa3132561079651c83cf3ac03e3326af5a98f3c9` | Cross-compiled | Not launched. Needs an Intel Mac |
+| `DataStratum_0.1.0_x64-setup.exe` | `0792e4f851e1ca55c64318d575d2fa63b764f49e6673e4390068d55fec7ae97f` | Cross-compiled with cargo-xwin | Not installed. Needs Windows 11 x64 |
+| `DataStratum_0.1.0_amd64.deb` | `2d13f89595ee8484f0909150451553a103aea1ba53418ff53a53fcccd73541f6` | Debian 12 amd64 image under emulation | Unpacked and launched in the container. The packaged WebView mounted the interface and signalled the Rust host |
+| `DataStratum-0.1.0-1.x86_64.rpm` | `3568f8c3c6730f271254f3e2f7879c4a10f139e1a10e7c95e74de285add2dbab` | Same build as the DEB | Not installed |
+
+The candidate is unsigned and not notarized. None of the [qualification gates](verification/release-candidate.md) has been run against it, and the table in [RELEASING.md](../RELEASING.md) still describes the earlier candidate `73d7f38`.
 
 Maintainer decisions still open: the security contact and the proposed 7-day acknowledgement and 90-day disclosure windows in `SECURITY.md`, the repository owner and project name for a public repository, whether to publish unsigned binaries or source only, code owners, and whether to rewrite the author email in history before publication.
 
