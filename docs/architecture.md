@@ -114,7 +114,7 @@ Running a PostgreSQL statement from a SQL tab follows this path:
 
 Ownership rules apply throughout:
 
-- Every SQL or Data tab has its own physical database session, transaction and cancellation handle. A workbench allows at most 20 such sessions per connection.
+- Every SQL or Data tab has its own physical database session, transaction and cancellation handle. The desktop allows at most 20 such PostgreSQL sessions in all, shared by every open connection.
 - Operations carry an `OperationContext` (`crates/core/src/execution.rs`): operation ID, connection ID, connection revision and session ID. The host rechecks the saved profile's revision; if the profile changed, the session is closed rather than retargeted.
 - Sessions are never reconnected with replayed work. A lost connection or an uncertain transaction ends the session.
 
