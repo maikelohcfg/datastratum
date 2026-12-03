@@ -83,7 +83,7 @@ If you change a Rust type that is exported to TypeScript, run the two bindings c
 
 `pnpm desktop:build` type-checks and builds the React frontend. To exercise the workbench in a browser against a test bridge, run `pnpm desktop:test --list` to see the test groups, then `pnpm desktop:test <group> ...` for the flows you touched, or `pnpm desktop:test` for all of them. Set `CHROME_BIN` to use a local Chromium. The desktop host crate, `datastratum-desktop`, is excluded from the workspace commands above; if you change it, run `cargo test --locked -p datastratum-desktop --bin datastratum-desktop` on your platform. The native workflow builds and tests it on each operating system.
 
-CI also checks dependencies with `cargo deny check advisories licenses sources`, `pnpm audit --audit-level high` and a frontend license check. `.github/workflows/native.yml` builds and launches installable packages on Linux, macOS and Windows.
+CI also checks dependencies with `cargo deny check advisories licenses sources`, `pnpm audit --audit-level high` and a frontend license check. If you add, remove or update a Rust dependency, run `python3 scripts/release/licenses.py` (it needs `cargo-about` 0.9.3) and commit the regenerated `licenses/THIRD-PARTY-RUST.txt`; CI fails while it is stale. `.github/workflows/native.yml` builds and launches installable packages on Linux, macOS and Windows.
 
 ## Use the database fixtures
 

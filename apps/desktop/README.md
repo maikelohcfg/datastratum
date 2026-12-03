@@ -152,7 +152,7 @@ python3 scripts/fixtures/manage.py exec --target development --role reader -- no
 
 ## Package and launch
 
-Build the format for your host from the repository root.
+Build the format for your host from the repository root. To build every installer with checksums and inventories for a release candidate, follow [RELEASING.md](../../RELEASING.md).
 
 | Host | Build command | Package location |
 | --- | --- | --- |
