@@ -390,7 +390,7 @@ async fn mysql_targets(profiles: &Profiles) -> Result<Vec<TransferEndpoint>> {
 #[tauri::command]
 pub(crate) async fn transfer_open(
     app: State<'_, Transfers>,
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     tab_id: String,
@@ -406,7 +406,7 @@ pub(crate) async fn transfer_open(
 }
 #[tauri::command]
 pub(crate) async fn transfer_tables(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     tab_id: String,
@@ -445,7 +445,7 @@ pub(crate) async fn transfer_tables(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn transfer_prepare(
     app: State<'_, Transfers>,
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     tab_id: String,
@@ -605,7 +605,7 @@ pub(crate) async fn transfer_close(app: State<'_, Transfers>, id: String) -> Res
 }
 #[tauri::command]
 pub(crate) async fn transfer_start(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     app: State<'_, Transfers>,
     profiles: State<'_, Profiles>,
     id: String,
@@ -622,7 +622,7 @@ pub(crate) async fn transfer_start(
 }
 #[tauri::command]
 pub(crate) async fn transfer_resume(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     app: State<'_, Transfers>,
     profiles: State<'_, Profiles>,
     id: String,

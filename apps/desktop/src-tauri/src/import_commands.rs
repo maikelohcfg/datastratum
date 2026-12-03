@@ -289,7 +289,7 @@ impl Imports {
 #[tauri::command]
 pub async fn import_pick(
     window: tauri::WebviewWindow,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     imports: State<'_, Imports>,
     session_id: String,
     tab_id: String,
@@ -340,7 +340,7 @@ fn invalid(rows: u32, issue: Problem) -> ImportReview {
 #[tauri::command]
 pub async fn import_review(
     imports: State<'_, Imports>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     token: String,
@@ -435,7 +435,7 @@ impl From<String> for StartError {
 #[tauri::command]
 pub async fn import_start(
     imports: State<'_, Imports>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     review_id: String,
@@ -526,7 +526,7 @@ async fn start(
 #[tauri::command]
 pub async fn import_list(
     imports: State<'_, Imports>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
 ) -> Result<Vec<Job>> {
@@ -537,7 +537,7 @@ pub async fn import_list(
 #[tauri::command]
 pub async fn import_status(
     imports: State<'_, Imports>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     job_id: String,
@@ -553,7 +553,7 @@ pub async fn import_status(
 #[tauri::command]
 pub async fn import_cancel(
     imports: State<'_, Imports>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     job_id: String,
@@ -569,7 +569,7 @@ pub async fn import_cancel(
 #[tauri::command]
 pub async fn import_verify(
     imports: State<'_, Imports>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     job_id: String,

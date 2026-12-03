@@ -1,4 +1,4 @@
-import {invoke} from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type {DuckdbEditorSnapshot,DuckdbSourceKind} from "../../../packages/contracts/src/index";
 import {localEditorCommands} from "./local-sql-native";
 

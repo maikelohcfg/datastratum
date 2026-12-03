@@ -137,6 +137,11 @@ fn saved_customer_comparison_pins_both_reads() {
         d.call("customer_compare_status", partial_query.clone()),
         denied
     );
-    block_on(d.app.state::<Workbench>().close());
+    block_on(
+        d.app
+            .state::<crate::workspaces::Workspaces>()
+            .sole()
+            .close(),
+    );
     assert!(test_invoke(&d.window, "customer_compare_status", partial_query).is_err());
 }

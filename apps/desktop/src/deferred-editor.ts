@@ -1,4 +1,4 @@
-import {invoke} from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type {EditorSnapshot} from "../../../packages/contracts/src/index";
 import type {Target} from "./native";
 import {checkEditor,editorApi} from "./sql-native";

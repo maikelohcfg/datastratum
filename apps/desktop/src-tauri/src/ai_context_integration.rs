@@ -22,7 +22,10 @@ fn saved_profile_two_disclosures() {
             smoke_test: false,
             connected_smoke: false,
         })
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(AiContexts::new(state))
         .invoke_handler(tauri::generate_handler![
             crate::schema_objects,
@@ -40,7 +43,7 @@ fn saved_profile_two_disclosures() {
         .build()
         .unwrap();
     let (_, session) = block_on(connect_saved_fixture(
-        &app.state::<Workbench>(),
+        &app.state::<crate::workspaces::Workspaces>().sole(),
         &app.state::<Profiles>(),
         None,
     ));

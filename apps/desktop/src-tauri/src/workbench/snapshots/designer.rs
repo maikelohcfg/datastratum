@@ -120,7 +120,7 @@ fn draft_entry<'a>(
 
 #[tauri::command]
 pub(crate) async fn pg_designer_open(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     snapshots: tauri::State<'_, Snapshots>,
     source: DesignerSource,
     fresh: bool,
@@ -183,7 +183,7 @@ pub(crate) async fn pg_designer_open(
 
 #[tauri::command]
 pub(crate) async fn pg_designer_preview(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     snapshots: tauri::State<'_, Snapshots>,
     source: DesignerSource,
     baseline_id: String,
@@ -197,7 +197,7 @@ pub(crate) async fn pg_designer_preview(
 
 #[tauri::command]
 pub(crate) async fn pg_designer_review(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     snapshots: tauri::State<'_, Snapshots>,
     source: DesignerSource,
     baseline_id: String,

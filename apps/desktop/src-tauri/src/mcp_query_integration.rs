@@ -1,5 +1,5 @@
 //! Exercise the query grant and the fresh native editor through the desktop's real commands.
-use crate::{editor_commands::test_invoke, mcp_clients::McpClients, workbench::Workbench};
+use crate::{editor_commands::test_invoke, mcp_clients::McpClients};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -87,7 +87,7 @@ pub(super) fn exercise(
         body(tool("explain_query", args.clone())),
         review["resultJson"]
     );
-    let host = window.state::<Workbench>();
+    let host = window.state::<crate::workspaces::Workspaces>().sole();
     let catalog = Uuid::parse_str(session).unwrap();
     let existing = block_on(host.open_editor(catalog)).unwrap();
     thread::scope(|threads| {

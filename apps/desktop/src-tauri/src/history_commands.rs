@@ -1,10 +1,9 @@
 use crate::{profiles::id, workbench::Workbench};
 use datastratum_core::{BuilderEditor, HistoryDetail, HistoryPage, HistoryPolicy};
-use tauri::State;
 
 #[tauri::command]
 pub async fn query_history_policy(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
 ) -> Result<HistoryPolicy, String> {
     workbench
@@ -14,7 +13,7 @@ pub async fn query_history_policy(
 
 #[tauri::command]
 pub async fn query_history_set_policy(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     policy: HistoryPolicy,
 ) -> Result<HistoryPolicy, String> {
@@ -27,7 +26,7 @@ pub async fn query_history_set_policy(
 
 #[tauri::command]
 pub async fn query_history_list(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     before: Option<String>,
     limit: u16,
@@ -41,7 +40,7 @@ pub async fn query_history_list(
 
 #[tauri::command]
 pub async fn query_history_detail(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     entry_id: String,
 ) -> Result<Option<HistoryDetail>, String> {
@@ -55,7 +54,7 @@ pub async fn query_history_detail(
 
 #[tauri::command]
 pub async fn query_history_delete(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     entry_id: String,
 ) -> Result<bool, String> {
@@ -69,7 +68,7 @@ pub async fn query_history_delete(
 
 #[tauri::command]
 pub async fn query_history_clear(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
 ) -> Result<String, String> {
     let count = workbench
@@ -80,7 +79,7 @@ pub async fn query_history_clear(
 
 #[tauri::command]
 pub async fn query_history_open_draft(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     entry_id: String,
     request_id: String,
@@ -92,7 +91,7 @@ pub async fn query_history_open_draft(
 
 #[tauri::command]
 pub async fn query_history_adopt_draft(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
     editor_id: String,
@@ -104,7 +103,7 @@ pub async fn query_history_adopt_draft(
 
 #[tauri::command]
 pub async fn query_history_release_draft(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
 ) -> Result<Option<String>, String> {

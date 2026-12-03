@@ -6,8 +6,10 @@ use tauri::{App, WebviewWindow, WebviewWindowBuilder, webview::InvokeRequest};
 
 pub(super) fn host(workbench: Workbench) -> App<MockRuntime> {
     mock_builder()
-        .manage(workbench)
-        .manage(crate::mongo_browser::MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            workbench,
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .invoke_handler(tauri::generate_handler![
             crate::workbench_context,
             crate::schema_columns,
@@ -228,5 +230,5 @@ fn scoped_values(mode: datastratum_application::connection::ConnectionMode) {
     .unwrap();
     assert_eq!(finished()["batch"]["statements"][0]["sqlstate"], "42P18");
     invoke(&window, "editor_close", key).unwrap();
-    tauri::async_runtime::block_on(app.state::<Workbench>().close());
+    tauri::async_runtime::block_on(app.state::<crate::workspaces::Workspaces>().sole().close());
 }

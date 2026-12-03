@@ -1,4 +1,4 @@
-use crate::{Workbench, editor_commands::test_invoke as invoke, sqlite_file_ipc_tests::Desktop};
+use crate::{editor_commands::test_invoke as invoke, sqlite_file_ipc_tests::Desktop};
 use datastratum_core::DuckdbSourceKind as Kind;
 use serde_json::{Value, json};
 use std::{
@@ -9,7 +9,7 @@ use tauri::{Manager, WebviewWindowBuilder};
 use uuid::Uuid;
 
 pub(super) fn capture(desktop: &Desktop, path: &Path, kind: Kind) -> String {
-    let host = desktop.app.state::<Workbench>();
+    let host = desktop.app.state::<crate::workspaces::Workspaces>().sole();
     tauri::async_runtime::block_on(async {
         let stamp = host.duck_picker_generation().await;
         host.capture_duck_source(
@@ -52,7 +52,7 @@ fn picker_grants_are_revocable_and_a_disconnected_renderer_cannot_submit_a_path(
     let data = tempfile::tempdir().unwrap();
     let path = data.path().join("sample.parquet");
     fs::write(&path, b"invalid source").unwrap();
-    let host = desktop.app.state::<Workbench>();
+    let host = desktop.app.state::<crate::workspaces::Workspaces>().sole();
     let expired = tauri::async_runtime::block_on(host.duck_picker_generation());
     let old = capture(&desktop, &path, Kind::Database);
     let current = capture(&desktop, &path, Kind::Parquet);
@@ -291,7 +291,7 @@ fn switching_engines_revokes_pending_duckdb_picker_grants() {
     let source = dir.path().join("pending.duckdb");
     fs::write(&source, b"pending").unwrap();
     let old = capture(&desktop, &source, Kind::Database);
-    let host = desktop.app.state::<Workbench>();
+    let host = desktop.app.state::<crate::workspaces::Workspaces>().sole();
     let stamp = tauri::async_runtime::block_on(host.duck_picker_generation());
     let other = desktop.capture(
         &dir.path().join("other.sqlite"),
@@ -394,7 +394,7 @@ fn local_picker_grants_preserve_the_database_lock_until_disconnect() {
     release_writer(initial);
     let sqlite_grant = desktop.capture(&path, datastratum_core::SqliteFileIntent::Open);
     let token = capture(&desktop, &path, Kind::Database);
-    let host = desktop.app.state::<Workbench>();
+    let host = desktop.app.state::<crate::workspaces::Workspaces>().sole();
     let stamp = tauri::async_runtime::block_on(host.duck_picker_generation());
     let job = args(&token);
     let (writer, opened) = native_writer(&path);

@@ -120,9 +120,9 @@ fn local<'a>(state: &'a mut State, id: &str) -> Result<&'a mut Local> {
 
 #[tauri::command]
 pub(crate) async fn analytics_open(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
-    mongo: tauri::State<'_, MongoBrowser>,
+    mongo: crate::workspaces::Scoped<MongoBrowser>,
     request_id: String,
     definition_id: Option<String>,
 ) -> Result<AnalyticsSnapshot> {
@@ -205,7 +205,7 @@ pub(crate) async fn analytics_open(
 
 #[tauri::command]
 pub(crate) async fn analytics_status(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     workspace_id: String,
 ) -> Result<AnalyticsSnapshot> {
     let mut state = workbench.state.lock().await;
@@ -216,7 +216,7 @@ pub(crate) async fn analytics_status(
 
 #[tauri::command]
 pub(crate) async fn analytics_copy(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     workspace_id: String,
     request_id: String,
     review_id: String,
@@ -237,7 +237,7 @@ pub(crate) async fn analytics_copy(
 
 #[tauri::command]
 pub(crate) async fn analytics_join(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     workspace_id: String,
     request_id: String,
     config: AnalyticsConfig,
@@ -255,7 +255,7 @@ pub(crate) async fn analytics_join(
 
 #[tauri::command]
 pub(crate) async fn analytics_cancel(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     workspace_id: String,
     job_id: String,
 ) -> Result<AnalyticsSnapshot> {
@@ -271,7 +271,7 @@ pub(crate) async fn analytics_cancel(
 
 #[tauri::command]
 pub(crate) async fn analytics_close(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     workspace_id: String,
 ) -> Result<()> {
     uuid(&workspace_id)?;
@@ -294,7 +294,7 @@ pub(crate) async fn analytics_definitions(
 
 #[tauri::command]
 pub(crate) async fn analytics_save(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
     workspace_id: String,
     request_id: String,

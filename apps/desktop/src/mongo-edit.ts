@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import { useEffect, useRef, useState } from "react";
 import type { MongoEditField, MongoEditObservation, MongoEditReceipt, MongoEditReview } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";

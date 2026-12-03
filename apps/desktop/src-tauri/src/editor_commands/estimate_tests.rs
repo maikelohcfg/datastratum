@@ -190,7 +190,12 @@ mod live {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            tauri::async_runtime::block_on(self.app.state::<Workbench>().close());
+            tauri::async_runtime::block_on(
+                self.app
+                    .state::<crate::workspaces::Workspaces>()
+                    .sole()
+                    .close(),
+            );
         }
     }
 

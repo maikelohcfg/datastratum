@@ -372,9 +372,9 @@ impl Workbench {
 #[tauri::command]
 pub(crate) async fn duckdb_source_select(
     window: tauri::WebviewWindow,
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
-    mongo: tauri::State<'_, MongoBrowser>,
+    mongo: crate::workspaces::Scoped<MongoBrowser>,
     kind: SourceKind,
 ) -> Result<Option<DuckdbSourceChoice>> {
     let _action = profiles.actions.lock().await;
@@ -403,7 +403,7 @@ pub(crate) async fn duckdb_source_select(
 
 #[tauri::command]
 pub(crate) async fn duckdb_source_release(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     selection_id: String,
 ) -> Result<()> {
     let mut choices = workbench.duck_choices.lock().await;
@@ -419,9 +419,9 @@ pub(crate) async fn duckdb_source_release(
 
 #[tauri::command]
 pub(crate) async fn duckdb_source_open(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
-    mongo: tauri::State<'_, MongoBrowser>,
+    mongo: crate::workspaces::Scoped<MongoBrowser>,
     selection_id: String,
     request_id: String,
 ) -> Result<WorkbenchContext> {
@@ -440,7 +440,7 @@ pub(crate) async fn duckdb_source_open(
 
 #[tauri::command]
 pub(crate) async fn duckdb_source_status(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
 ) -> Result<WorkbenchContext> {
     let mut state = workbench.state.lock().await;
@@ -452,7 +452,7 @@ pub(crate) async fn duckdb_source_status(
 
 #[tauri::command]
 pub(crate) async fn duckdb_source_preview(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     table_id: Option<String>,
 ) -> Result<DuckdbSourcePreview> {
@@ -478,9 +478,9 @@ pub(crate) async fn duckdb_source_preview(
 
 #[tauri::command]
 pub(crate) async fn workbench_disconnect(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
-    mongo: tauri::State<'_, MongoBrowser>,
+    mongo: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
 ) -> Result<WorkbenchContext> {
     let _action = profiles.actions.lock().await;

@@ -1,4 +1,4 @@
-import {invoke} from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { SqliteEditorSnapshot, SqliteFileAccess } from "../../../packages/contracts/src/index";
 import {localEditorCommands,type LocalSqlInput} from "./local-sql-native";
 

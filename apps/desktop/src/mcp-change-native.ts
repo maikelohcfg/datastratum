@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { McpChangeGrant, McpChangeScope, TableDataInfo, TableDataRow } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import { bigintKey } from "./mcp-row-native";

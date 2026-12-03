@@ -27,8 +27,10 @@ use tokio::{
 fn host(directory: &Path) -> App<MockRuntime> {
     mock_builder()
         .manage(Profiles::new(directory.into()))
-        .manage(MongoBrowser::new(None))
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
         .build(desktop_context())
         .unwrap()
 }
@@ -190,7 +192,7 @@ fn live_changed_during_denied_read() {
         };
         let denied = |generation| {
             mongo_open(
-                app.state(),
+                crate::workspaces::Scoped::sole(app.handle()),
                 target.session_id.clone(),
                 MongoSlot::Collection,
                 generation,
@@ -264,7 +266,7 @@ fn live_revision_changed_while_aggregation_waited_for_admission() {
             panic!("fixture connection did not open");
         };
         mongo_open(
-            app.state(),
+            crate::workspaces::Scoped::sole(app.handle()),
             target.session_id.clone(),
             MongoSlot::Catalog,
             1,
@@ -276,8 +278,8 @@ fn live_revision_changed_while_aggregation_waited_for_admission() {
         .unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let run = crate::mongo_browser::aggregation::mongo_aggregate_run(
-            app.state(),
-            app.state(),
+            crate::workspaces::Scoped::sole(app.handle()),
+            crate::workspaces::Scoped::sole(app.handle()),
             target.session_id,
             "activity".into(),
             id.clone(),

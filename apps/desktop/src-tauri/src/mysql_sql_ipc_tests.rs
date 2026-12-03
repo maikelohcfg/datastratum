@@ -91,8 +91,10 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     let profiles = Profiles::new(private.path().into());
     let app = mock_builder()
         .manage(profiles)
-        .manage(Workbench::new(None))
-        .manage(MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
         .invoke_handler(tauri::generate_handler![
             profile_commands::profile_save,
             profile_commands::profile_connect,

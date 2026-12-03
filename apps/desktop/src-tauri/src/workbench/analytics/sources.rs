@@ -156,7 +156,7 @@ impl Workbench {
 #[tauri::command]
 pub(crate) async fn analytics_select(
     window: tauri::WebviewWindow,
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
     workspace_id: String,
     kind: Kind,
@@ -177,7 +177,7 @@ pub(crate) async fn analytics_select(
 
 #[tauri::command]
 pub(crate) async fn analytics_review(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     workspace_id: String,
     selection_id: String,
     table_id: Option<String>,
@@ -192,7 +192,7 @@ pub(crate) async fn analytics_review(
 
 #[tauri::command]
 pub(crate) async fn analytics_release(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     workspace_id: String,
     selection_id: String,
 ) -> Result<()> {

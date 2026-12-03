@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { KeyEditObservation, KeyEditReceipt, KeyEditReview, KeyInspection } from "../../../packages/contracts/src/index";
 import { boundedBytes, replacementBytes, sameBytes, type ByteFormat } from "./key-bytes";

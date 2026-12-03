@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {initializeAppearance} from "./appearance";
-import {invoke,isTauri} from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import { createRoot } from "react-dom/client";
 import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./native";
 import type { HeldDesigner } from "./use-designer-documents";

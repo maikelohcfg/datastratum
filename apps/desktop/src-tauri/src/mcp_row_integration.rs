@@ -65,7 +65,10 @@ fn exercise(feature: Feature) {
             smoke_test: false,
             connected_smoke: false,
         })
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(McpClients::with_bridge(directory, bridge))
         .invoke_handler(tauri::generate_handler![
             crate::mcp_clients::catalog::mcp_catalog_scope,
@@ -104,7 +107,7 @@ fn exercise(feature: Feature) {
     let desktop =
         |cmd, args| test_invoke(&window, cmd, args).unwrap_or_else(|e| panic!("{cmd}: {e}"));
     let (_, session) = block_on(profile_fixture::connect_fixture_fields(
-        &app.state::<Workbench>(),
+        &app.state::<crate::workspaces::Workspaces>().sole(),
         &app.state::<Profiles>(),
         None,
         profile_fixture::fields(false),

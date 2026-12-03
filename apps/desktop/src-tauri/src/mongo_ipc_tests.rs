@@ -18,8 +18,10 @@ fn live_saved_profile_revision() {
     let profiles = Profiles::new(directory.path().into());
     let app = mock_builder()
         .manage(profiles.clone())
-        .manage(MongoBrowser::new(None))
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
         .invoke_handler(tauri::generate_handler![
             super::workbench_context,
             commands::profile_open,
@@ -186,11 +188,10 @@ fn launcher_requires_an_explicit_connection_and_one_supported_engine() {
 fn live_cursor_ownership() {
     let state = tempfile::tempdir().unwrap();
     let app = mock_builder()
-        .manage(MongoBrowser::new(Some((
-            ConnectionMode::VerifiedTls,
-            state.path().into(),
-        ))))
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(Some((ConnectionMode::VerifiedTls, state.path().into()))),
+        ))
         .invoke_handler(tauri::generate_handler![
             super::workbench_context,
             mongo_browser::mongo_open,
@@ -273,5 +274,10 @@ fn live_cursor_ownership() {
     .unwrap();
     stale(invoke(&main, "mongo_inspect", inspect(2, &fresh)));
     stale(invoke(&main, "mongo_open", open(2, "activity")));
-    tauri::async_runtime::block_on(app.state::<MongoBrowser>().shutdown());
+    tauri::async_runtime::block_on(
+        app.state::<crate::workspaces::Workspaces>()
+            .sole()
+            .mongo
+            .shutdown(),
+    );
 }

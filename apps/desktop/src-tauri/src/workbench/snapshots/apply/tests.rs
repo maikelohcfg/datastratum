@@ -18,7 +18,10 @@ struct Desktop {
 impl Desktop {
     fn open(dir: &Path, ca: Vec<u8>) -> Self {
         let app = mock_builder()
-            .manage(crate::workbench::Workbench::new(None))
+            .manage(crate::workspaces::Workspaces::single_with_mongo(
+                crate::workbench::Workbench::new(None),
+                crate::mongo_browser::MongoBrowser::new(None),
+            ))
             .manage(Snapshots::open(dir))
             .manage(Profiles::with_fixture_ca(dir.into(), ca))
             .invoke_handler(tauri::generate_handler![

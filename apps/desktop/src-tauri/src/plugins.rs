@@ -199,7 +199,7 @@ pub(crate) fn plugin_remove(
 pub(crate) async fn plugin_destination(
     window: tauri::WebviewWindow,
     plugins: State<'_, Plugins>,
-    workbench: State<'_, crate::workbench::Workbench>,
+    workbench: crate::workspaces::Scoped<crate::workbench::Workbench>,
     id: String,
     fingerprint: String,
     session_id: String,
@@ -229,7 +229,7 @@ pub(crate) async fn plugin_destination(
 #[tauri::command]
 pub(crate) async fn plugin_start(
     plugins: State<'_, Plugins>,
-    workbench: State<'_, crate::workbench::Workbench>,
+    workbench: crate::workspaces::Scoped<crate::workbench::Workbench>,
     review_id: String,
     fingerprint: String,
 ) -> Result<PluginRun, String> {

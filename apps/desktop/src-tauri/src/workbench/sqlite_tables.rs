@@ -312,7 +312,7 @@ impl Workbench {
 
 #[tauri::command]
 pub(crate) async fn sqlite_table_open(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
     session_id: String,
     page_id: String,
@@ -330,7 +330,7 @@ pub(crate) async fn sqlite_table_open(
 }
 #[tauri::command]
 pub(crate) async fn sqlite_table_status(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     data_id: String,
 ) -> Result<Snapshot> {
@@ -342,7 +342,7 @@ pub(crate) async fn sqlite_table_status(
 }
 #[tauri::command]
 pub(crate) async fn sqlite_table_page(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     data_id: String,
     version: u32,
@@ -357,7 +357,7 @@ pub(crate) async fn sqlite_table_page(
 }
 #[tauri::command]
 pub(crate) async fn sqlite_table_stage(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     data_id: String,
     version: u32,
@@ -374,7 +374,7 @@ pub(crate) async fn sqlite_table_stage(
 }
 #[tauri::command]
 pub(crate) async fn sqlite_table_review(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     data_id: String,
     version: u32,
@@ -389,7 +389,7 @@ pub(crate) async fn sqlite_table_review(
 
 #[tauri::command]
 pub(crate) async fn sqlite_table_apply(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     data_id: String,
     review_id: String,
@@ -408,7 +408,7 @@ pub(crate) async fn sqlite_table_apply(
 }
 #[tauri::command]
 pub(crate) async fn sqlite_table_resolve(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     data_id: String,
     version: u32,
@@ -423,7 +423,7 @@ pub(crate) async fn sqlite_table_resolve(
 }
 #[tauri::command]
 pub(crate) async fn sqlite_table_verify(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
     session_id: String,
     data_id: String,
@@ -445,7 +445,7 @@ pub(crate) async fn sqlite_table_verify(
 
 #[tauri::command]
 pub(crate) async fn sqlite_table_close(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     data_id: String,
 ) -> std::result::Result<(), EditorCloseError> {

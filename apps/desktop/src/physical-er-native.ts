@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { ErDetail, ErKey, ErPage, SnapshotDefinitionsPage, SnapshotReceipt } from "../../../packages/contracts/src/index";
 
 const mismatch = { kind: "invalid", message: "The diagram response does not belong to the selected snapshot or relationship." };

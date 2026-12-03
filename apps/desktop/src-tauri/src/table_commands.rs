@@ -4,7 +4,6 @@ use datastratum_core::{
     TableChangeReview, TableDataInfo, TableDataPage, TableDraft, TableEditRequest, TableNavigation,
     TableQuery, TableVerification,
 };
-use tauri::State;
 use uuid::Uuid;
 
 fn reference(session: &str, tab: &str) -> Result<(Uuid, Uuid), String> {
@@ -13,7 +12,7 @@ fn reference(session: &str, tab: &str) -> Result<(Uuid, Uuid), String> {
 
 #[tauri::command]
 pub async fn builder_metadata(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     foreign_key: Option<u32>,
@@ -30,7 +29,7 @@ pub async fn builder_metadata(
 
 #[tauri::command]
 pub async fn builder_preview(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     catalog_id: String,
@@ -47,7 +46,7 @@ pub async fn builder_preview(
 
 #[tauri::command]
 pub async fn builder_open_editor(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
     tab_id: String,
@@ -62,7 +61,7 @@ pub async fn builder_open_editor(
 
 #[tauri::command]
 pub async fn builder_adopt_editor(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
     editor_id: String,
@@ -74,7 +73,7 @@ pub async fn builder_adopt_editor(
 
 #[tauri::command]
 pub async fn builder_release_editor(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
 ) -> Result<Option<String>, String> {
@@ -85,7 +84,7 @@ pub async fn builder_release_editor(
 
 #[tauri::command]
 pub async fn table_open(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
     schema: String,
@@ -97,7 +96,7 @@ pub async fn table_open(
 }
 #[tauri::command]
 pub async fn table_page(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     request_id: String,
@@ -130,7 +129,7 @@ pub async fn table_page(
 }
 #[tauri::command]
 pub async fn table_follow(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
     tab_id: String,
@@ -152,7 +151,7 @@ pub async fn table_follow(
 }
 #[tauri::command]
 pub async fn table_available(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
 ) -> Result<bool, String> {
@@ -161,7 +160,7 @@ pub async fn table_available(
 }
 #[tauri::command]
 pub async fn table_audit(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     review_id: String,
@@ -175,7 +174,7 @@ pub async fn table_audit(
 }
 #[tauri::command]
 pub async fn table_draft(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
 ) -> Result<TableDraft, String> {
@@ -184,7 +183,7 @@ pub async fn table_draft(
 }
 #[tauri::command]
 pub async fn table_stage(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     version: u32,
@@ -200,7 +199,7 @@ pub async fn table_stage(
 }
 #[tauri::command]
 pub async fn table_discard(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     version: u32,
@@ -216,7 +215,7 @@ pub async fn table_discard(
 }
 #[tauri::command]
 pub async fn table_rebase(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     version: u32,
@@ -232,7 +231,7 @@ pub async fn table_rebase(
 }
 #[tauri::command]
 pub async fn table_review(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     version: u32,
@@ -247,7 +246,7 @@ pub async fn table_review(
 }
 #[tauri::command]
 pub async fn table_apply(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     review_id: String,
@@ -262,7 +261,7 @@ pub async fn table_apply(
 }
 #[tauri::command]
 pub fn table_receipt(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     review_id: String,
@@ -274,7 +273,7 @@ pub fn table_receipt(
 }
 #[tauri::command]
 pub async fn table_verify(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     review_id: String,
@@ -284,7 +283,7 @@ pub async fn table_verify(
 }
 #[tauri::command]
 pub fn table_cancel(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
     request_id: String,
@@ -297,7 +296,7 @@ pub fn table_cancel(
 }
 #[tauri::command]
 pub async fn table_close_request(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
 ) -> Result<Option<String>, String> {
@@ -307,7 +306,7 @@ pub async fn table_close_request(
 }
 #[tauri::command]
 pub async fn table_close(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
 ) -> Result<Option<String>, String> {

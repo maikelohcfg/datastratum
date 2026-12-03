@@ -31,8 +31,10 @@ impl SavedWindow {
         let profiles = Profiles::new(state.path().into());
         let app = mock_builder()
             .manage(profiles.clone())
-            .manage(Workbench::new(None))
-            .manage(MongoBrowser::new(None))
+            .manage(crate::workspaces::Workspaces::single_with_mongo(
+                Workbench::new(None),
+                MongoBrowser::new(None),
+            ))
             .invoke_handler(tauri::generate_handler![
                 crate::workbench_context,
                 profile_commands::profile_open,

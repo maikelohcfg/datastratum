@@ -1,4 +1,4 @@
-import {invoke} from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import {useSyncExternalStore} from "react";
 import type {InstalledPlugin,PluginExportReview,PluginInfo,PluginReview,PluginRun} from "../../../packages/contracts/src/index";
 

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiTurn } from "../../../packages/contracts/src/index";
 
 import { validIndexPlan } from "./index-proposal-native";

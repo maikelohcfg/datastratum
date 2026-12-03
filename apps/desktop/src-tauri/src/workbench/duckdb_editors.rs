@@ -199,7 +199,7 @@ impl Workbench {
 
 #[tauri::command]
 pub(crate) async fn duckdb_editor_open(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
     session_id: String,
     request_id: String,
@@ -300,7 +300,7 @@ async fn open_tab(
 
 #[tauri::command]
 pub(crate) async fn duckdb_editor_status(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
 ) -> Result<DuckdbEditorSnapshot, String> {
@@ -314,7 +314,7 @@ pub(crate) async fn duckdb_editor_status(
 
 #[tauri::command]
 pub(crate) async fn duckdb_editor_preview(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     sql: String,
@@ -333,7 +333,7 @@ pub(crate) async fn duckdb_editor_preview(
 
 #[tauri::command]
 pub(crate) async fn duckdb_editor_format(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     sql: String,
@@ -364,7 +364,7 @@ pub(crate) async fn duckdb_editor_format(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn duckdb_editor_run(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     sql: String,
@@ -420,7 +420,7 @@ pub(crate) async fn duckdb_editor_run(
 
 #[tauri::command]
 pub(crate) async fn duckdb_editor_cancel(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     run_id: String,
@@ -433,7 +433,7 @@ pub(crate) async fn duckdb_editor_cancel(
 
 #[tauri::command]
 pub(crate) async fn duckdb_editor_page(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     run_id: String,
@@ -454,7 +454,7 @@ pub(crate) async fn duckdb_editor_page(
 
 #[tauri::command]
 pub(crate) async fn duckdb_editor_close(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
 ) -> Result<(), EditorCloseError> {

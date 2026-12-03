@@ -3,7 +3,6 @@ use datastratum_core::{
     BuilderEditor, PrivateDraftDocument, PrivateDraftError, PrivateDraftErrorKind,
     PrivateDraftSummary,
 };
-use tauri::State;
 use uuid::Uuid;
 
 fn parse_id(value: &str) -> Result<Uuid, PrivateDraftError> {
@@ -12,7 +11,7 @@ fn parse_id(value: &str) -> Result<Uuid, PrivateDraftError> {
 
 #[tauri::command]
 pub async fn private_draft_list(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     earlier: bool,
 ) -> Result<Vec<PrivateDraftSummary>, PrivateDraftError> {
@@ -25,7 +24,7 @@ pub async fn private_draft_list(
 
 #[tauri::command]
 pub async fn private_draft_prepare(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
 ) -> Result<String, PrivateDraftError> {
@@ -40,7 +39,7 @@ pub async fn private_draft_prepare(
 
 #[tauri::command]
 pub async fn private_draft_receipt(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     request_id: String,
@@ -57,7 +56,7 @@ pub async fn private_draft_receipt(
 
 #[tauri::command]
 pub async fn private_draft_create(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     request_id: String,
@@ -77,7 +76,7 @@ pub async fn private_draft_create(
 
 #[tauri::command]
 pub async fn private_draft_update(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     draft_id: String,
@@ -96,7 +95,7 @@ pub async fn private_draft_update(
 
 #[tauri::command]
 pub async fn private_draft_read(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     revision: u32,
     draft_id: String,
@@ -111,7 +110,7 @@ pub async fn private_draft_read(
 
 #[tauri::command]
 pub async fn private_draft_remove(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     revision: u32,
     draft_id: String,
@@ -127,7 +126,7 @@ pub async fn private_draft_remove(
 
 #[tauri::command]
 pub async fn private_draft_open(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     draft_id: String,
     expected_version: u32,
@@ -145,7 +144,7 @@ pub async fn private_draft_open(
 
 #[tauri::command]
 pub async fn private_draft_adopt(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
     editor_id: String,
@@ -157,7 +156,7 @@ pub async fn private_draft_adopt(
 
 #[tauri::command]
 pub async fn private_draft_release(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
 ) -> Result<Option<String>, String> {

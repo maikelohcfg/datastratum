@@ -1,4 +1,4 @@
-import {invoke} from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type {McpCatalogEdge,McpCatalogGrant,McpCatalogObject,McpCatalogReview,McpCatalogScope} from "../../../packages/contracts/src/index";
 import type {Target} from "./native";
 

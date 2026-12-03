@@ -1,4 +1,4 @@
-import {invoke} from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type {
   FixtureDestination, FixtureEntry, FixtureHistoryPage, FixtureKeyPage, FixtureKey, FixturePreset, FixturePreview, FixtureReceipt
 } from "../../../packages/contracts/src/index";

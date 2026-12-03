@@ -151,14 +151,17 @@ async fn exercise(observer: &mut Session, schema: &str, owner: i32, block: Block
     let previous = b"the pre-existing chosen file\n";
     fs::write(&destination, previous).unwrap();
     let app = mock_builder()
-        .manage(Workbench::new(Some((
-            ConnectionMode::LoopbackFixture,
-            directory.path().into(),
-        ))))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(Some((
+                ConnectionMode::LoopbackFixture,
+                directory.path().into(),
+            ))),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(Exports::open(directory.path()))
         .build(crate::desktop_context())
         .unwrap();
-    let host = app.state::<Workbench>();
+    let host = app.state::<crate::workspaces::Workspaces>().sole();
     let exports = app.state::<Exports>();
     // Only the second row enters the lock. The source Data tab can still read row one.
     sql(
@@ -218,7 +221,7 @@ async fn exercise(observer: &mut Session, schema: &str, owner: i32, block: Block
     );
     let job = Uuid::new_v4().to_string();
     export_start(
-        host.clone(),
+        crate::workspaces::Scoped::sole(app.handle()),
         exports.clone(),
         target.session_id.clone(),
         opened.tab_id,

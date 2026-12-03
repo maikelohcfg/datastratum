@@ -19,8 +19,10 @@ const SOURCE: &str = "-- pedido 📦; conservar espacios  \r\nSELECT :customer::
 
 fn app(profiles: Profiles, host: Workbench) -> App<MockRuntime> {
     mock_builder()
-        .manage(host)
-        .manage(crate::mongo_browser::MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            host,
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(profiles)
         .invoke_handler(tauri::generate_handler![
             crate::workbench_context,
@@ -142,7 +144,7 @@ fn a_launcher_editor_cannot_persist_or_recover_private_sql() {
         );
     }
     assert!(!dir.path().join(DRAFT_FILE).exists());
-    block_on(app.state::<Workbench>().close());
+    block_on(app.state::<crate::workspaces::Workspaces>().sole().close());
 }
 
 struct Session {
@@ -159,7 +161,7 @@ impl Session {
         let ca = std::fs::read(std::env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap();
         let profiles = Profiles::with_fixture_ca(directory.into(), ca);
         let app = app(profiles.clone(), Workbench::new(None));
-        let host = app.state::<Workbench>();
+        let host = app.state::<crate::workspaces::Workspaces>().sole();
         let (owner, revision) = block_on(async {
             let saved = profiles
                 .run(move |registry| {
@@ -239,7 +241,12 @@ impl Session {
     }
 
     fn close(self) {
-        block_on(self.app.state::<Workbench>().close());
+        block_on(
+            self.app
+                .state::<crate::workspaces::Workspaces>()
+                .sole()
+                .close(),
+        );
     }
 }
 

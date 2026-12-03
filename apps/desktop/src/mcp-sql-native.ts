@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { McpSqlReview, McpSqlState, RestrictedReadCaps } from "../../../packages/contracts/src/index";
 
 export const SQL_LIMITS = { maxRows: 200, minBytes: 1024, maxBytes: 256 * 1024, maxSeconds: 30 };

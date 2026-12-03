@@ -37,9 +37,11 @@ fn live_schedule() {
             dir.clone(),
             fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
         ))
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
         .manage(crate::workbench::snapshots::Snapshots::open(&dir))
-        .manage(MongoBrowser::new(None))
         .manage(portable_workspace::PortableWorkspace::new(dir.clone()))
         .manage(Schedules::new(dir))
         .invoke_handler(tauri::generate_handler![
@@ -63,7 +65,7 @@ fn live_schedule() {
         .build()
         .unwrap();
     let call = |name, args| test_invoke(&window, name, args);
-    let w = app.state::<Workbench>();
+    let w = app.state::<crate::workspaces::Workspaces>().sole();
     let profiles = app.state::<Profiles>();
     let mut fields = profile_fixture::fields(false);
     fields.environment = ProfileEnvironment::Development;

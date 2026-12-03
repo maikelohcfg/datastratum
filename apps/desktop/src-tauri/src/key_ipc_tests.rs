@@ -20,8 +20,10 @@ fn live_page_ownership_and_reconnect() {
     workbench.keys =
         key_browser::KeyBrowser::new(engine, ConnectionMode::VerifiedTls, state.path().into());
     let app = mock_builder()
-        .manage(workbench)
-        .manage(MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            workbench,
+            MongoBrowser::new(None),
+        ))
         .invoke_handler(tauri::generate_handler![
             super::workbench_context,
             key_browser::key_scan_start,
@@ -155,7 +157,7 @@ fn live_page_ownership_and_reconnect() {
     journal.execute_batch(refuse_completion).unwrap();
     let last = json!({"sessionId":fresh["sessionId"],"generation":2});
     assert!(invoke(&main, "key_scan_start", last).is_err());
-    let workbench = app.state::<Workbench>();
+    let workbench = app.state::<crate::workspaces::Workspaces>().sole();
     let keys = &workbench.keys;
     assert!(tauri::async_runtime::block_on(keys.shutdown()).is_err());
     assert_eq!(
@@ -200,8 +202,10 @@ fn live_saved_profile_route() {
     let profiles = Profiles::new(directory.path().into());
     let app = mock_builder()
         .manage(profiles.clone())
-        .manage(Workbench::new(None))
-        .manage(MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
         .invoke_handler(tauri::generate_handler![
             super::workbench_context,
             profile_commands::profile_open,

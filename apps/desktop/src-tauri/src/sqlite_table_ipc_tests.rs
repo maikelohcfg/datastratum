@@ -1,5 +1,4 @@
 use crate::{
-    Workbench,
     editor_commands::test_invoke as invoke,
     sqlite_file_ipc_tests::{Desktop, request},
 };
@@ -92,7 +91,8 @@ impl Fixture {
         tauri::async_runtime::block_on(
             self.desktop
                 .app
-                .state::<Workbench>()
+                .state::<crate::workspaces::Workspaces>()
+                .sole()
                 .lose_table_commit_reply(
                     self.session.as_str().unwrap(),
                     reviewed["dataId"].as_str().unwrap(),

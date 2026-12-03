@@ -240,7 +240,7 @@ async fn current(connection: &Connected) -> Result<(), MongoDesktopError> {
 
 #[tauri::command]
 pub async fn mongo_edit_field(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     generation: u32,
     page_id: String,
@@ -316,7 +316,7 @@ pub async fn mongo_edit_field(
 
 #[tauri::command]
 pub async fn mongo_edit_stage(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     capture_id: String,
     value: String,
@@ -355,7 +355,7 @@ pub async fn mongo_edit_stage(
 
 #[tauri::command]
 pub async fn mongo_edit_discard(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     review_id: String,
 ) -> Result<(), MongoDesktopError> {
@@ -370,7 +370,7 @@ pub async fn mongo_edit_discard(
 
 #[tauri::command]
 pub async fn mongo_edit_receipt(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     review_id: String,
 ) -> Result<Option<MongoEditReceipt>, MongoDesktopError> {
@@ -565,7 +565,7 @@ async fn apply(
 
 #[tauri::command]
 pub async fn mongo_edit_apply(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     review_id: String,
 ) -> Result<MongoEditReceipt, MongoDesktopError> {
@@ -581,7 +581,7 @@ pub async fn mongo_edit_apply(
 
 #[tauri::command]
 pub async fn mongo_edit_verify(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     review_id: String,
 ) -> Result<MongoEditObservation, MongoDesktopError> {
@@ -611,7 +611,7 @@ pub async fn mongo_edit_verify(
 
 #[tauri::command]
 pub async fn mongo_edit_rebase(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     review_id: String,
 ) -> Result<MongoEditField, MongoDesktopError> {

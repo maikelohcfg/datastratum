@@ -147,7 +147,7 @@ fn active<'a>(
 
 #[tauri::command]
 pub async fn key_edit_stage(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     capture_id: String,
     proposed: Vec<u8>,
@@ -203,7 +203,7 @@ pub async fn key_edit_stage(
 
 #[tauri::command]
 pub async fn key_edit_discard(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     review_id: String,
 ) -> Result<(), KeyBrowserError> {
@@ -346,7 +346,7 @@ async fn apply(
 
 #[tauri::command]
 pub async fn key_edit_apply(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     review_id: String,
 ) -> Result<KeyEditReceipt, KeyBrowserError> {
@@ -360,7 +360,7 @@ pub async fn key_edit_apply(
 
 #[tauri::command]
 pub async fn key_edit_status(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     review_id: String,
 ) -> Result<KeyEditReceipt, KeyBrowserError> {
@@ -431,7 +431,7 @@ fn read_state(data: &Result<Inspection, Error>) -> OperationState {
 
 #[tauri::command]
 pub async fn key_edit_verify(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     review_id: String,
 ) -> Result<KeyEditObservation, KeyBrowserError> {
@@ -505,7 +505,7 @@ pub async fn key_edit_verify(
 
 #[tauri::command]
 pub async fn key_edit_refresh(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     review_id: String,
 ) -> Result<KeyEditObservation, KeyBrowserError> {

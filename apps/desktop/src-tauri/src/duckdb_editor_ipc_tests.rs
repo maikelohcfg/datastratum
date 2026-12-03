@@ -393,7 +393,7 @@ fn a_completed_native_query_keeps_its_receipt_when_cancellation_arrives_during_d
     let w = Workspace::open(&desktop, &db, Kind::Database);
     let tab = w.tab(&w.table("samples"));
     let sibling = w.tab(&w.table("samples"));
-    let host = desktop.app.state::<crate::Workbench>();
+    let host = desktop.app.state::<crate::workspaces::Workspaces>().sole();
     let (observed, release) = tauri::async_runtime::block_on(
         host.pause_duckdb_receipt(w.session.as_str().unwrap(), tab.as_str().unwrap()),
     );

@@ -652,7 +652,7 @@ impl KeyBrowser {
 
 #[tauri::command]
 pub async fn key_scan_start(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     generation: u32,
 ) -> Result<KeyScanPage, KeyBrowserError> {
@@ -663,7 +663,7 @@ pub async fn key_scan_start(
 }
 #[tauri::command]
 pub async fn key_scan_next(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     generation: u32,
     page_id: String,
@@ -675,7 +675,7 @@ pub async fn key_scan_next(
 }
 #[tauri::command]
 pub async fn key_inspect(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     generation: u32,
     page_id: String,
@@ -688,7 +688,7 @@ pub async fn key_inspect(
 }
 #[tauri::command]
 pub async fn key_reopen(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
 ) -> Result<WorkbenchTarget, KeyBrowserError> {
     workbench.keys.reopen(session_id).await

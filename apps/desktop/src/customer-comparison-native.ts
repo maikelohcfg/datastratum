@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type {
   CustomerCompareEntry, CustomerCompareExample, CustomerCompareResult, CustomerCompareStatus,
   CustomerCompareValues, TableDataInfo, TransferEndpoint,

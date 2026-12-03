@@ -150,8 +150,8 @@ async fn execute(
 
 #[tauri::command]
 pub async fn mongo_aggregate_run(
-    browser: tauri::State<'_, MongoBrowser>,
-    workbench: tauri::State<'_, crate::workbench::Workbench>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
+    workbench: crate::workspaces::Scoped<crate::workbench::Workbench>,
     session_id: String,
     collection: String,
     run_id: String,
@@ -211,7 +211,7 @@ pub async fn mongo_aggregate_run(
 
 #[tauri::command]
 pub async fn mongo_aggregate_cancel(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     run_id: String,
 ) -> Result<(), MongoDesktopError> {

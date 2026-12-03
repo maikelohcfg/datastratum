@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MongoAggregateResult, MongoAggregateRun, MongoAggregateSpec, MongoDesktopError } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";

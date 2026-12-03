@@ -87,7 +87,7 @@ pub(crate) fn mcp_clients_revoke(
 #[tauri::command]
 pub(crate) async fn mcp_clients_scope(
     state: State<'_, McpClients>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     client_id: String,
     session_id: String,
@@ -154,7 +154,7 @@ pub(crate) async fn mcp_clients_scope(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn mcp_clients_grant(
     state: State<'_, McpClients>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     client_id: String,
     scope_id: String,

@@ -141,7 +141,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ca = fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap();
         let app = mock_builder()
-            .manage(Workbench::new(None))
+            .manage(crate::workspaces::Workspaces::single_with_mongo(
+                Workbench::new(None),
+                crate::mongo_browser::MongoBrowser::new(None),
+            ))
             .manage(Profiles::with_fixture_ca(dir.path().into(), ca))
             .invoke_handler(tauri::generate_handler![
                 crate::editor_commands::editor_open,
@@ -157,7 +160,7 @@ mod tests {
             .build()
             .unwrap();
         let invoke = |cmd, args| test_invoke(&window, cmd, args);
-        let host = app.state::<Workbench>();
+        let host = app.state::<crate::workspaces::Workspaces>().sole();
         let profiles = app.state::<Profiles>();
         let (_, catalog) = block_on(profile_fixture::connect_saved_fixture(
             &host, &profiles, None,

@@ -268,7 +268,7 @@ impl Session {
 
 #[tauri::command]
 pub async fn key_hash_open(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     capture_id: String,
 ) -> Result<KeyHashSource, KeyBrowserError> {
@@ -281,7 +281,7 @@ pub async fn key_hash_open(
 
 #[tauri::command]
 pub async fn key_hash_resume(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     hash_id: String,
 ) -> Result<KeyHashSource, KeyBrowserError> {
@@ -294,7 +294,7 @@ pub async fn key_hash_resume(
 
 #[tauri::command]
 pub async fn key_hash_start(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     hash_id: String,
     generation: u32,
@@ -307,7 +307,7 @@ pub async fn key_hash_start(
 
 #[tauri::command]
 pub async fn key_hash_next(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     hash_id: String,
     generation: u32,
@@ -321,7 +321,7 @@ pub async fn key_hash_next(
 
 #[tauri::command]
 pub async fn key_hash_read(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     hash_id: String,
     page_id: String,

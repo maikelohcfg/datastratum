@@ -176,7 +176,7 @@ async fn observe_with_activity(
 
 #[tauri::command]
 pub(crate) async fn pg_admin_observe(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: AdminSource,
     previous_observation_id: Option<String>,
 ) -> Result<AdminObservation, AdminReadError> {

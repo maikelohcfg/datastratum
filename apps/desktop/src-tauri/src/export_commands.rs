@@ -73,7 +73,7 @@ fn columns(table: &Table) -> Vec<ExportColumn> {
 
 #[tauri::command]
 pub async fn export_formats(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     tab_id: String,
 ) -> Result<Vec<ExportCapability>, String> {
@@ -95,7 +95,7 @@ pub async fn export_formats(
 #[tauri::command]
 pub async fn export_pick_destination(
     window: tauri::WebviewWindow,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     exports: State<'_, Exports>,
     session_id: String,
     tab_id: String,
@@ -217,7 +217,7 @@ fn scope(table: &Table, query: &TableQuery, show_values: bool) -> String {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn export_start(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     exports: State<'_, Exports>,
     session_id: String,
     tab_id: String,

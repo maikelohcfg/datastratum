@@ -65,7 +65,10 @@ impl Desktop {
         let ca = fs::read(envs("DS_TLS_FIXTURE_CA")).unwrap();
         let app = mock_builder()
             .manage(Profiles::with_fixture_ca(dir.into(), ca))
-            .manage(Workbench::new(None))
+            .manage(crate::workspaces::Workspaces::single_with_mongo(
+                Workbench::new(None),
+                crate::mongo_browser::MongoBrowser::new(None),
+            ))
             .manage(Transfers::open(dir))
             .manage(comparison::Comparisons::default())
             .invoke_handler(tauri::generate_handler![
@@ -162,7 +165,7 @@ impl Desktop {
     fn table(&self, owner: (Uuid, u32)) -> (String, String) {
         block_on(async {
             let profiles = self.app.state::<Profiles>();
-            let w = self.app.state::<Workbench>();
+            let w = self.app.state::<crate::workspaces::Workspaces>().sole();
             let m = profiles
                 .run(move |r| r.saved_material(owner))
                 .await

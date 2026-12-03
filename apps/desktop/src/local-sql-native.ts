@@ -1,4 +1,4 @@
-import {invoke} from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type {EditorPage,EditorScope,EditorRange} from "../../../packages/contracts/src/index";
 import type {EditorKey} from "./sql-native";
 

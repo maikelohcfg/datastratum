@@ -143,7 +143,7 @@ async fn read<T: Send + 'static>(
 
 #[tauri::command]
 pub(crate) async fn sqlite_catalog_objects(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     page_id: Option<String>,
     direction: Direction,
@@ -201,7 +201,7 @@ pub(crate) async fn sqlite_catalog_objects(
 
 #[tauri::command]
 pub(crate) async fn sqlite_catalog_columns(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     page_id: String,
     object_id: String,
@@ -270,7 +270,7 @@ pub(crate) async fn sqlite_catalog_columns(
 
 #[tauri::command]
 pub(crate) async fn sqlite_catalog_validate(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     page_id: String,
 ) -> Result<i32, SqliteCatalogError> {

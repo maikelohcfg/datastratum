@@ -42,7 +42,7 @@ async fn dispatch_guard(
 
 #[tauri::command]
 pub(crate) async fn pg_designer_status(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     snapshots: tauri::State<'_, Snapshots>,
     source: DesignerSource,
     review_id: String,
@@ -72,7 +72,7 @@ pub(crate) async fn pg_designer_status(
 
 #[tauri::command]
 pub(crate) async fn pg_designer_apply(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     snapshots: tauri::State<'_, Snapshots>,
     source: DesignerSource,
     review_id: String,
@@ -139,7 +139,7 @@ pub(crate) async fn pg_designer_apply(
 
 #[tauri::command]
 pub(crate) async fn pg_designer_verify(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     snapshots: tauri::State<'_, Snapshots>,
     source: DesignerSource,
     review_id: String,

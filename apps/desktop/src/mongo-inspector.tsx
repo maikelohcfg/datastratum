@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { MongoDesktopError, MongoDesktopPage, MongoEditField, MongoInspection } from "../../../packages/contracts/src/index";

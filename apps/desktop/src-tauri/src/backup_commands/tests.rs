@@ -22,7 +22,10 @@ impl Desktop {
                 fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
             ))
             .manage(Backups::open(dir))
-            .manage(Workbench::new(None))
+            .manage(crate::workspaces::Workspaces::single_with_mongo(
+                Workbench::new(None),
+                crate::mongo_browser::MongoBrowser::new(None),
+            ))
             .invoke_handler(tauri::generate_handler![
                 backup_open,
                 backup_start,
@@ -81,7 +84,8 @@ impl Desktop {
             let live = m.connect(p.fixture_ca()).await.unwrap();
             let WorkbenchContext::Connected { target } = self
                 .app
-                .state::<Workbench>()
+                .state::<crate::workspaces::Workspaces>()
+                .sole()
                 .connect_saved(live, owner, f, &p)
                 .await
                 .unwrap()
@@ -94,7 +98,7 @@ impl Desktop {
     fn choose(&self, session: &str, path: PathBuf) -> BackupStatus {
         block_on(select(
             &self.app.state::<Backups>(),
-            &self.app.state::<Workbench>(),
+            &self.app.state::<crate::workspaces::Workspaces>().sole(),
             &self.app.state::<Profiles>(),
             session,
             path,

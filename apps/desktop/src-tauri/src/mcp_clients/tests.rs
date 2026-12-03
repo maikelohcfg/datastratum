@@ -389,7 +389,10 @@ fn native_authority_changes_before_delivery() {
             directory.clone(),
             std::fs::read(std::env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
         ))
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(McpClients::new(directory))
         .manage(crate::LaunchMode {
             smoke_test: false,
@@ -406,7 +409,7 @@ fn native_authority_changes_before_delivery() {
         .build()
         .unwrap();
     let (_, session) = block_on(connect_saved_fixture(
-        &app.state::<Workbench>(),
+        &app.state::<crate::workspaces::Workspaces>().sole(),
         &app.state::<Profiles>(),
         None,
     ));

@@ -239,7 +239,7 @@ impl MysqlSession {
 
 #[tauri::command]
 pub(crate) async fn mysql_catalog_objects(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     after: Option<String>,
 ) -> Result<MysqlCatalogObjects, MysqlCatalogError> {
@@ -252,7 +252,7 @@ pub(crate) async fn mysql_catalog_objects(
 
 #[tauri::command]
 pub(crate) async fn mysql_catalog_columns(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     page_id: String,
     object_name: String,

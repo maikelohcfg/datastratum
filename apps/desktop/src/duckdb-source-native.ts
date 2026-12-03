@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type {
   DuckdbSourceChoice, DuckdbSourceError, DuckdbSourceKind, DuckdbSourcePreview, DuckdbSourceReceipt, WorkbenchContext,
 } from "../../../packages/contracts/src/index";

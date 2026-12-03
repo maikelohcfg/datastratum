@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { MysqlCatalogSource, MysqlTableSnapshot, Value } from "../../../packages/contracts/src/index";
 import { sameMysqlSource } from "./mysql-sql-native";
 import { sqlValueText } from "./sql-result-grid";

@@ -13,11 +13,10 @@ use uuid::Uuid;
 fn live_aggregation_ownership_and_audit() {
     let state = tempfile::tempdir().unwrap();
     let app = mock_builder()
-        .manage(MongoBrowser::new(Some((
-            ConnectionMode::VerifiedTls,
-            state.path().into(),
-        ))))
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(Some((ConnectionMode::VerifiedTls, state.path().into()))),
+        ))
         .invoke_handler(tauri::generate_handler![
             super::workbench_context,
             mongo_browser::mongo_open,
@@ -138,7 +137,12 @@ fn live_aggregation_ownership_and_audit() {
     assert!(invoke(&main, "mongo_aggregate_run", request("activity", &spec)).is_err());
     assert_eq!(registered(), 4);
     audit.execute_batch("DROP TRIGGER reject_terminal").unwrap();
-    tauri::async_runtime::block_on(app.state::<MongoBrowser>().shutdown());
+    tauri::async_runtime::block_on(
+        app.state::<crate::workspaces::Workspaces>()
+            .sole()
+            .mongo
+            .shutdown(),
+    );
     assert_eq!(state_of(&interrupted["runId"]), "completed");
     let matches: u32 = audit
         .query_row(

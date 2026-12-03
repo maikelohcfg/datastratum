@@ -6,7 +6,6 @@ use datastratum_core::{
     EditorStartError,
 };
 use datastratum_sql_text::{MAX_SQL_BYTES, Scope, Statement};
-use tauri::State;
 use tokio::sync::Semaphore;
 
 #[cfg(test)]
@@ -22,7 +21,7 @@ static TEXT_WORKERS: Semaphore = Semaphore::const_new(4);
 
 #[tauri::command]
 pub async fn editor_draft_ticket(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     kind: datastratum_core::DraftTicketKind,
 ) -> Result<String, String> {
@@ -170,7 +169,7 @@ pub enum EditorOpenError {
 
 #[tauri::command]
 pub async fn editor_open(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: Option<String>,
 ) -> Result<EditorSnapshot, EditorOpenError> {
@@ -192,7 +191,7 @@ pub async fn editor_open(
 
 #[tauri::command]
 pub async fn editor_release_open(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     request_id: String,
 ) -> Result<bool, String> {
@@ -203,7 +202,7 @@ pub async fn editor_release_open(
 
 #[tauri::command]
 pub async fn editor_peek(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
 ) -> Result<EditorSnapshot, String> {
@@ -215,7 +214,7 @@ pub async fn editor_peek(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn editor_start(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     previous_run_id: Option<String>,
@@ -273,7 +272,7 @@ fn start_error(error: EditorError) -> EditorStartError {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn editor_estimate(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     previous_estimate_id: Option<String>,
@@ -316,7 +315,7 @@ pub async fn editor_estimate(
 
 #[tauri::command]
 pub async fn editor_estimate_status(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
 ) -> Result<Option<EditorPlanSnapshot>, String> {
@@ -328,7 +327,7 @@ pub async fn editor_estimate_status(
 /// Read the original PostgreSQL JSON only for the explicitly named completed estimate.
 #[tauri::command]
 pub async fn editor_estimate_json(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     estimate_id: String,
@@ -343,7 +342,7 @@ pub async fn editor_estimate_json(
 
 #[tauri::command]
 pub async fn editor_cancel_estimate(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     estimate_id: String,
@@ -357,7 +356,7 @@ pub async fn editor_cancel_estimate(
 
 #[tauri::command]
 pub async fn editor_cancel(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     run_id: String,
@@ -371,7 +370,7 @@ pub async fn editor_cancel(
 
 #[tauri::command]
 pub async fn editor_page(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     run_id: String,
@@ -387,7 +386,7 @@ pub async fn editor_page(
 
 #[tauri::command]
 pub async fn editor_close(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
 ) -> Result<(), EditorCloseError> {
@@ -402,7 +401,7 @@ pub async fn editor_close(
 
 #[tauri::command]
 pub fn editor_attached(
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     editor_id: String,
     only_adopted: Option<bool>,

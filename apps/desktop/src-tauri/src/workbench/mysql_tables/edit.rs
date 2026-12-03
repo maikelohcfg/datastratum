@@ -183,7 +183,7 @@ impl Owner {
 
 #[tauri::command]
 pub(crate) async fn mysql_table_stage(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     data_id: String,
     version: u32,
@@ -228,7 +228,7 @@ pub(crate) async fn mysql_table_stage(
 }
 #[tauri::command]
 pub(crate) async fn mysql_table_review(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     data_id: String,
     version: u32,
@@ -262,7 +262,7 @@ pub(crate) async fn mysql_table_review(
 
 #[tauri::command]
 pub(crate) async fn mysql_table_apply(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     data_id: String,
     review_id: String,
@@ -281,7 +281,7 @@ pub(crate) async fn mysql_table_apply(
 }
 #[tauri::command]
 pub(crate) async fn mysql_table_resolve(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     data_id: String,
     version: u32,
@@ -363,7 +363,7 @@ pub(crate) async fn mysql_table_resolve(
 
 #[tauri::command]
 pub(crate) async fn mysql_table_verify(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     data_id: String,
     review_id: String,

@@ -39,7 +39,10 @@ fn reviewed_model_proposal() {
             smoke_test: false,
             connected_smoke: false,
         })
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(IndexProposals::new(state.clone()))
         .manage(AiContexts::new(state))
         .invoke_handler(tauri::generate_handler![
@@ -59,7 +62,7 @@ fn reviewed_model_proposal() {
         .build()
         .unwrap();
     let (_, session) = block_on(connect_saved_fixture(
-        &app.state::<Workbench>(),
+        &app.state::<crate::workspaces::Workspaces>().sole(),
         &app.state::<Profiles>(),
         None,
     ));

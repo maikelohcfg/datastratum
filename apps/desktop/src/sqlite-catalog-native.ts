@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { SqliteCatalogColumns, SqliteCatalogDirection, SqliteCatalogError, SqliteCatalogObject, SqliteCatalogObjects } from "../../../packages/contracts/src/index";
 
 const invalid = {kind:"stale", message:"The metadata reply belongs to a different page. Reload the objects.", code:null, symbol:null} satisfies SqliteCatalogError;

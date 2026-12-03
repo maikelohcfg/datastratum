@@ -33,8 +33,10 @@ fn saved_profile_binds_refresh_receipts_to_session_and_revision() {
     let profiles = Profiles::with_fixture_ca(root.path().into(), ca);
     let app = mock_builder()
         .manage(profiles.clone())
-        .manage(Workbench::new(None))
-        .manage(crate::MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::MongoBrowser::new(None),
+        ))
         .invoke_handler(tauri::generate_handler![
             super::pg_admin_observe,
             profile_commands::profile_disconnect
@@ -74,7 +76,8 @@ fn saved_profile_binds_refresh_receipts_to_session_and_revision() {
             let owner = (profile, revision);
             let live = reader(&profiles, owner).await;
             let WorkbenchContext::Connected { target } = app
-                .state::<Workbench>()
+                .state::<crate::workspaces::Workspaces>()
+                .sole()
                 .connect_saved(live, owner, fields, &profiles)
                 .await
                 .unwrap()

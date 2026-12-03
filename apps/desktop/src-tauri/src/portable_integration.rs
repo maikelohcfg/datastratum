@@ -30,8 +30,10 @@ fn inspect_map_connect_and_open_unsent_sql() {
             directory.clone(),
             fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
         ))
-        .manage(Workbench::new(None))
-        .manage(MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
         .manage(portable_workspace::PortableWorkspace::new(directory))
         .invoke_handler(tauri::generate_handler![
             portable_profile::portable_profiles,
@@ -50,7 +52,7 @@ fn inspect_map_connect_and_open_unsent_sql() {
         .build()
         .unwrap();
     let call = |name, args| test_invoke(&window, name, args);
-    let host = app.state::<Workbench>();
+    let host = app.state::<crate::workspaces::Workspaces>().sole();
     let profiles = app.state::<Profiles>();
     let mut fields = profile_fixture::fields(false);
     fields.environment = ProfileEnvironment::Development;

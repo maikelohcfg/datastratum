@@ -119,7 +119,7 @@ impl PrivateFixtures {
 
 #[tauri::command]
 pub(crate) async fn private_fixture_open(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     fixtures: State<'_, PrivateFixtures>,
     session_id: String,
@@ -156,7 +156,7 @@ pub(crate) async fn private_fixture_open(
 
 #[tauri::command]
 pub(crate) async fn private_fixture_history(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     fixtures: State<'_, PrivateFixtures>,
     session_id: String,
@@ -172,7 +172,7 @@ pub(crate) async fn private_fixture_history(
 
 #[tauri::command]
 pub(crate) async fn private_fixture_keys(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     fixtures: State<'_, PrivateFixtures>,
     session_id: String,
@@ -187,7 +187,7 @@ pub(crate) async fn private_fixture_keys(
 }
 #[tauri::command]
 pub(crate) async fn private_fixture_key(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     fixtures: State<'_, PrivateFixtures>,
     session_id: String,
@@ -205,7 +205,7 @@ pub(crate) async fn private_fixture_key(
 #[tauri::command]
 pub(crate) async fn private_fixture_choose(
     window: tauri::WebviewWindow,
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     fixtures: State<'_, PrivateFixtures>,
     session_id: String,
@@ -280,7 +280,7 @@ pub(crate) async fn select(
 }
 #[tauri::command]
 pub(crate) async fn private_fixture_preview(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     fixtures: State<'_, PrivateFixtures>,
     session_id: String,

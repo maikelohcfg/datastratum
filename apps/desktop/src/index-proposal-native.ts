@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { IndexPlanNode, IndexProposal } from "../../../packages/contracts/src/index";
 
 const phases = new Set(["review", "declined", "expired", "production", "changed", "running", "stale",

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import { MAX_PRIVATE_DRAFT_BYTES, type BuilderEditor, type PrivateDraftDocument, type PrivateDraftError,
   type PrivateDraftSummary } from "../../../packages/contracts/src/index";
 

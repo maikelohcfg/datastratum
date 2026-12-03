@@ -97,7 +97,10 @@ fn cooperating_client() {
             smoke_test: false,
             connected_smoke: false,
         })
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(McpClients::with_bridge(state, bridge))
         .invoke_handler(tauri::generate_handler![
             mcp_clients_state,
@@ -126,7 +129,7 @@ fn cooperating_client() {
     let record = root.join("reviewed.json");
     if phase == "grant" {
         let (owner, session) = block_on(connect_saved_fixture(
-            &app.state::<Workbench>(),
+            &app.state::<crate::workspaces::Workspaces>().sole(),
             &app.state::<Profiles>(),
             None,
         ));
@@ -176,7 +179,7 @@ fn cooperating_client() {
             );
             external.denied(&["id"]);
             let (reopened, new_session) = block_on(connect_saved_fixture(
-                &app.state::<Workbench>(),
+                &app.state::<crate::workspaces::Workspaces>().sole(),
                 &app.state::<Profiles>(),
                 Some(owner),
             ));
@@ -189,7 +192,7 @@ fn cooperating_client() {
         } else {
             assert!(matches!(phase.as_str(), "revoked" | "expired"));
             block_on(connect_saved_fixture(
-                &app.state::<Workbench>(),
+                &app.state::<crate::workspaces::Workspaces>().sole(),
                 &app.state::<Profiles>(),
                 Some(owner),
             ));

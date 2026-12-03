@@ -28,10 +28,12 @@ impl Window {
         let state = tempfile::tempdir().unwrap();
         let app = mock_builder()
             .manage(Profiles::new(state.path().into()))
-            .manage(MongoBrowser::new(
-                launcher.then(|| (ConnectionMode::VerifiedTls, state.path().into())),
+            .manage(crate::workspaces::Workspaces::single_with_mongo(
+                Workbench::new(None),
+                MongoBrowser::new(
+                    launcher.then(|| (ConnectionMode::VerifiedTls, state.path().into())),
+                ),
             ))
-            .manage(Workbench::new(None))
             .invoke_handler(tauri::generate_handler![
                 crate::workbench_context,
                 profile_commands::profile_open,

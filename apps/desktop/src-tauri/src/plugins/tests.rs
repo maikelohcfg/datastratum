@@ -18,7 +18,10 @@ fn installed_formatter_exports_a_real_reviewed_query_page() {
     let dir = temp.path().join("private");
     let app = mock_builder()
         .manage(Plugins::new(dir.clone()))
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(Profiles::with_fixture_ca(
             dir,
             fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
@@ -38,7 +41,7 @@ fn installed_formatter_exports_a_real_reviewed_query_page() {
         .build()
         .unwrap();
     let call = |cmd, args| test_invoke(&window, cmd, args);
-    let host = app.state::<Workbench>();
+    let host = app.state::<crate::workspaces::Workspaces>().sole();
     let profiles = app.state::<Profiles>();
     let plugins = app.state::<Plugins>();
     let artifact = PathBuf::from(env::var_os("DS_LOCAL_FORMATTER").unwrap());

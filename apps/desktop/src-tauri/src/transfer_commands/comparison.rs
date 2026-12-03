@@ -146,7 +146,7 @@ async fn origin(
 }
 #[tauri::command]
 pub(crate) async fn customer_compare_open(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     tab_id: String,
@@ -166,7 +166,7 @@ pub(crate) async fn customer_compare_open(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn customer_compare_start<R: Runtime>(
     app: tauri::AppHandle<R>,
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     comparisons: State<'_, Comparisons>,
     session_id: String,
@@ -279,7 +279,7 @@ pub(crate) async fn customer_compare_start<R: Runtime>(
 }
 #[tauri::command]
 pub(crate) async fn customer_compare_status(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     comparisons: State<'_, Comparisons>,
     session_id: String,
@@ -295,7 +295,7 @@ pub(crate) async fn customer_compare_status(
 }
 #[tauri::command]
 pub(crate) async fn customer_compare_cancel(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     comparisons: State<'_, Comparisons>,
     session_id: String,

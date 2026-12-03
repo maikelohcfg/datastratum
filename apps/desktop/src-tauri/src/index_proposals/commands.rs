@@ -59,7 +59,7 @@ impl IndexProposals {
 #[tauri::command]
 pub(crate) async fn index_proposal_status(
     proposals: State<'_, IndexProposals>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     proposal_id: String,
@@ -70,7 +70,7 @@ pub(crate) async fn index_proposal_status(
 #[tauri::command]
 pub(crate) async fn index_proposal_list(
     proposals: State<'_, IndexProposals>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     schema: Option<String>,
@@ -105,7 +105,7 @@ pub(crate) async fn index_proposal_list(
 #[tauri::command]
 pub(crate) async fn index_proposal_decline(
     proposals: State<'_, IndexProposals>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     proposal_id: String,
@@ -133,7 +133,7 @@ pub(crate) async fn index_proposal_decline(
 pub(crate) async fn index_proposal_approve<R: Runtime>(
     app: AppHandle<R>,
     proposals: State<'_, IndexProposals>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     proposal_id: String,
@@ -230,7 +230,7 @@ async fn run<R: Runtime>(app: &AppHandle<R>, source: Source, r: Record) {
 #[tauri::command]
 pub(crate) async fn index_proposal_verify(
     proposals: State<'_, IndexProposals>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     proposal_id: String,

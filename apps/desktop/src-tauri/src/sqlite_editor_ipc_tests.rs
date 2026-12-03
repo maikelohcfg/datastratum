@@ -1,5 +1,4 @@
 use crate::{
-    Workbench,
     editor_commands::test_invoke as invoke,
     sqlite_file_ipc_tests::{Desktop, request},
 };
@@ -208,7 +207,8 @@ fn isolated_transactions_busy_commit_and_lost_native_reply() {
     tauri::async_runtime::block_on(
         w.desktop
             .app
-            .state::<Workbench>()
+            .state::<crate::workspaces::Workspaces>()
+            .sole()
             .lose_sqlite_reply(w.session.as_str().unwrap(), writer.as_str().unwrap()),
     );
     let commit = w.run_args(&writer, "COMMIT; UPDATE edits SET n=77;");

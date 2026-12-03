@@ -451,7 +451,7 @@ impl Snapshots {
 
 #[tauri::command]
 pub(crate) async fn snapshot_start(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     snapshots: tauri::State<'_, Snapshots>,
     session_id: String,
     schema: String,
@@ -473,7 +473,7 @@ pub(crate) async fn snapshot_status(
 }
 #[tauri::command]
 pub(crate) async fn snapshot_cancel(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     snapshots: tauri::State<'_, Snapshots>,
     session_id: String,
     request_id: String,
@@ -562,7 +562,7 @@ pub(crate) async fn snapshot_definitions(
 
 #[tauri::command]
 pub(crate) async fn snapshot_schemas(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     after: Option<String>,
 ) -> Result<datastratum_core::SnapshotSchemasPage> {

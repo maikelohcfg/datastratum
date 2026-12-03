@@ -275,7 +275,7 @@ impl Tab {
 
 #[tauri::command]
 pub(crate) async fn mysql_table_open(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     page_id: String,
     object_name: String,
@@ -291,7 +291,7 @@ pub(crate) async fn mysql_table_open(
 }
 #[tauri::command]
 pub(crate) async fn mysql_table_fresh(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     data_id: String,
     request_id: String,
@@ -306,7 +306,7 @@ pub(crate) async fn mysql_table_fresh(
 }
 #[tauri::command]
 pub(crate) async fn mysql_table_status(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     data_id: String,
 ) -> Result<Snapshot> {
@@ -318,7 +318,7 @@ pub(crate) async fn mysql_table_status(
 }
 #[tauri::command]
 pub(crate) async fn mysql_table_page(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     data_id: String,
     version: u32,
@@ -334,7 +334,7 @@ pub(crate) async fn mysql_table_page(
 }
 #[tauri::command]
 pub(crate) async fn mysql_table_close(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     data_id: String,
 ) -> std::result::Result<(), datastratum_core::EditorCloseError> {

@@ -1,6 +1,5 @@
 use super::{jobs::Gate, local};
 use crate::{
-    Workbench,
     duckdb_source_ipc_tests::{native_writer, release_writer},
     editor_commands::test_invoke as invoke,
     sqlite_file_ipc_tests::Desktop,
@@ -97,7 +96,11 @@ impl<'a> Workspace<'a> {
         self.invoke(cmd, args).unwrap()
     }
     fn select(&self, path: &Path, kind: Kind) -> Value {
-        let wb = self.desktop.app.state::<Workbench>();
+        let wb = self
+            .desktop
+            .app
+            .state::<crate::workspaces::Workspaces>()
+            .sole();
         tauri::async_runtime::block_on(async {
             let generation = wb.analytics_picker(&self.id, kind).await.unwrap();
             serde_json::to_value(
@@ -160,7 +163,11 @@ impl<'a> Workspace<'a> {
     fn gate(&self, before: bool) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (entered, wait) = oneshot::channel();
         let (release, done) = oneshot::channel();
-        let wb = self.desktop.app.state::<Workbench>();
+        let wb = self
+            .desktop
+            .app
+            .state::<crate::workspaces::Workspaces>()
+            .sole();
         tauri::async_runtime::block_on(async {
             let mut state = wb.state.lock().await;
             local(&mut state, &self.id).unwrap().receipt_gate = Some(Gate {
@@ -342,7 +349,7 @@ fn picker_grants_cannot_release_another_readers_lock_or_cross_workspace_boundari
     let old_sqlite = desktop.capture(&path, SqliteFileIntent::Open);
     let workspace = Workspace::open(&desktop, None);
     let selected = workspace.select(&path, Kind::Database);
-    let host = desktop.app.state::<Workbench>();
+    let host = desktop.app.state::<crate::workspaces::Workspaces>().sole();
     let replaced =
         tauri::async_runtime::block_on(host.analytics_picker(&workspace.id, Kind::Database))
             .unwrap();

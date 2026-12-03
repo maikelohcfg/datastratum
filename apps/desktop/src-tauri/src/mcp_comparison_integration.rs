@@ -45,7 +45,10 @@ fn stock_client_compares_and_opens() {
             smoke_test: false,
             connected_smoke: false,
         })
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(Snapshots::open(&directory))
         .manage(McpClients::with_bridge(directory, bridge))
         .invoke_handler(tauri::generate_handler![
@@ -77,7 +80,7 @@ fn stock_client_compares_and_opens() {
         fields.database = db.into();
         fields.name = db.into();
         let (_, session) = block_on(profile_fixture::connect_fixture_fields(
-            &app.state::<Workbench>(),
+            &app.state::<crate::workspaces::Workspaces>().sole(),
             &app.state::<Profiles>(),
             None,
             fields,
@@ -104,7 +107,7 @@ fn stock_client_compares_and_opens() {
         }
     };
     let reference = capture("orders_dev");
-    block_on(app.state::<Workbench>().close());
+    block_on(app.state::<crate::workspaces::Workspaces>().sole().close());
     let target = capture("orders_staging");
     start_mcp_host(app.handle().clone());
     let config = desktop("mcp_clients_state", json!({}));

@@ -42,8 +42,10 @@ fn catalog_pages_and_late_results_are_bound_to_a_saved_session() {
     let profiles = Profiles::new(directory.path().into());
     let app = mock_builder()
         .manage(profiles.clone())
-        .manage(Workbench::new(None))
-        .manage(MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
         .invoke_handler(tauri::generate_handler![
             crate::workbench_context,
             profile_commands::profile_save,

@@ -187,7 +187,12 @@ mod live {
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
-            tauri::async_runtime::block_on(self.app.state::<Workbench>().close());
+            tauri::async_runtime::block_on(
+                self.app
+                    .state::<crate::workspaces::Workspaces>()
+                    .sole()
+                    .close(),
+            );
         }
     }
 
@@ -321,7 +326,7 @@ mod live {
         f.finished(&run);
         let entry = Uuid::parse_str(run["requestId"].as_str().unwrap()).unwrap();
         let catalog = Uuid::parse_str(&f.session).unwrap();
-        let host = f.app.state::<Workbench>();
+        let host = f.app.state::<crate::workspaces::Workspaces>().sole();
         let suppressed = f.ticket("history");
         tauri::async_runtime::block_on(async {
             host.release_history_draft(catalog, suppressed)

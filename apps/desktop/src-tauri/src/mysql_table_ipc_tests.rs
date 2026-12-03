@@ -74,8 +74,10 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
     let private = tempfile::tempdir().unwrap();
     let app = mock_builder()
         .manage(Profiles::new(private.path().into()))
-        .manage(Workbench::new(None))
-        .manage(MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
         .invoke_handler(tauri::generate_handler![
             profile_commands::profile_save,
             profile_commands::profile_connect,

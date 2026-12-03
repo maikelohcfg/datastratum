@@ -256,10 +256,10 @@ mod fixture {
     impl Desktop {
         fn open(path: &Path) -> Self {
             let app = mock_builder()
-                .manage(Workbench::new(Some((
-                    ConnectionMode::LoopbackFixture,
-                    path.into(),
-                ))))
+                .manage(crate::workspaces::Workspaces::single_with_mongo(
+                    Workbench::new(Some((ConnectionMode::LoopbackFixture, path.into()))),
+                    crate::mongo_browser::MongoBrowser::new(None),
+                ))
                 .manage(Snapshots::open(path))
                 .invoke_handler(tauri::generate_handler![
                     snapshot_schemas,
@@ -277,9 +277,12 @@ mod fixture {
             let window = WebviewWindowBuilder::new(&app, "main", Default::default())
                 .build()
                 .unwrap();
-            let WorkbenchContext::Connected { target } =
-                block_on(app.state::<Workbench>().context(false)).unwrap()
-            else {
+            let WorkbenchContext::Connected { target } = block_on(
+                app.state::<crate::workspaces::Workspaces>()
+                    .sole()
+                    .context(false),
+            )
+            .unwrap() else {
                 panic!()
             };
             Self {
@@ -426,7 +429,13 @@ mod fixture {
         assert_ne!(changed["fingerprint"], first["fingerprint"]);
         assert_eq!(changed["sequence"], 3);
         let original_session = desktop.target.session_id.clone();
-        block_on(desktop.app.state::<Workbench>().close());
+        block_on(
+            desktop
+                .app
+                .state::<crate::workspaces::Workspaces>()
+                .sole()
+                .close(),
+        );
         drop(desktop);
         let reopened = Desktop::open(tmp.path());
         let receipts = reopened
@@ -471,6 +480,12 @@ mod fixture {
             .unwrap();
         assert_eq!(detail["reference"]["column"]["defaultExpression"], "1");
         assert_eq!(detail["target"]["column"]["defaultExpression"], "2");
-        block_on(reopened.app.state::<Workbench>().close());
+        block_on(
+            reopened
+                .app
+                .state::<crate::workspaces::Workspaces>()
+                .sole()
+                .close(),
+        );
     }
 }

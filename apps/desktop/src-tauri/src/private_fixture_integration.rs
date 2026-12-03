@@ -26,7 +26,10 @@ impl Desktop {
             fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
         );
         let app = mock_builder()
-            .manage(Workbench::new(None))
+            .manage(crate::workspaces::Workspaces::single_with_mongo(
+                Workbench::new(None),
+                crate::mongo_browser::MongoBrowser::new(None),
+            ))
             .manage(profiles)
             .manage(PrivateFixtures::for_test(path.into()))
             .invoke_handler(tauri::generate_handler![
@@ -51,7 +54,7 @@ impl Desktop {
     }
     fn connect(&self, prior: Option<Uuid>) -> (Uuid, String) {
         block_on(profile_fixture::connect_saved_fixture(
-            &self.app.state::<Workbench>(),
+            &self.app.state::<crate::workspaces::Workspaces>().sole(),
             &self.app.state::<Profiles>(),
             prior,
         ))
@@ -62,7 +65,7 @@ impl Desktop {
     fn select(&self, session: &str, path: &Path) -> String {
         block_on(select(
             &self.app.state::<PrivateFixtures>(),
-            &self.app.state::<Workbench>(),
+            &self.app.state::<crate::workspaces::Workspaces>().sole(),
             &self.app.state::<Profiles>(),
             session,
             path.into(),
@@ -234,7 +237,12 @@ fn saved_profile_private_fixture_workflow() {
         json!({"sessionId":session,"previewId":run}),
     );
     assert_eq!(fs::read(&path).unwrap(), original_bytes);
-    block_on(d.app.state::<Workbench>().close());
+    block_on(
+        d.app
+            .state::<crate::workspaces::Workspaces>()
+            .sole()
+            .close(),
+    );
     drop(d);
     let restarted = Desktop::new(&state);
     let (_, fresh) = restarted.connect(Some(profile));

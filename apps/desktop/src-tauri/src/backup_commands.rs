@@ -200,7 +200,7 @@ async fn discover(major: u32) -> Result<pg::Utilities> {
 #[tauri::command]
 pub(crate) async fn backup_open(
     app: State<'_, Backups>,
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     after: Option<String>,
@@ -235,7 +235,7 @@ pub(crate) async fn backup_open(
 pub(crate) async fn backup_choose(
     window: tauri::WebviewWindow,
     app: State<'_, Backups>,
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
 ) -> Result<Option<BackupStatus>> {
@@ -318,7 +318,7 @@ async fn select(
 #[tauri::command]
 pub(crate) async fn backup_start(
     app: State<'_, Backups>,
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     id: String,
 ) -> Result<BackupStatus> {
@@ -435,7 +435,7 @@ pub(crate) async fn backup_prepare(
 
 #[tauri::command]
 pub(crate) async fn backup_restore(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     app: State<'_, Backups>,
     profiles: State<'_, Profiles>,
     id: String,

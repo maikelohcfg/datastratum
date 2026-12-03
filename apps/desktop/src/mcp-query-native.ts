@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { McpQueryOpen, McpQueryReview, McpRowScope } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import { bigintKey, checkedRowScope, tableScope } from "./mcp-row-native";

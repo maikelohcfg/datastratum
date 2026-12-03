@@ -1,4 +1,4 @@
-import {invoke} from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type {SqlServerBatch,SqlServerCatalogColumn,SqlServerNativeError,SqlServerObjects,SqlServerOpened,SqlServerTransaction} from "../../../packages/contracts/src/index";
 
 export const server={

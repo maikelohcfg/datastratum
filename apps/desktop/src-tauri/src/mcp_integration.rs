@@ -34,7 +34,10 @@ fn stock_client_reviewed_grant() {
             smoke_test: false,
             connected_smoke: false,
         })
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(McpClients::with_bridge(directory, binary))
         .invoke_handler(tauri::generate_handler![
             mcp_clients_state,
@@ -51,7 +54,7 @@ fn stock_client_reviewed_grant() {
         .build()
         .unwrap();
     let (_, session) = block_on(connect_saved_fixture(
-        &app.state::<Workbench>(),
+        &app.state::<crate::workspaces::Workspaces>().sole(),
         &app.state::<Profiles>(),
         None,
     ));

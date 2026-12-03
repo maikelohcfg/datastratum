@@ -329,7 +329,7 @@ fn display_ident(s: &str) -> String {
 #[tauri::command]
 pub(crate) async fn ai_context_open(
     state: State<'_, AiContexts>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     schema: String,
@@ -373,7 +373,7 @@ pub(crate) async fn ai_context_open(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_context_review(
     state: State<'_, AiContexts>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     context_id: String,
@@ -478,7 +478,7 @@ pub(crate) async fn ai_context_review(
 pub(crate) async fn ai_context_send<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AiContexts>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     turn_id: String,
@@ -500,7 +500,7 @@ pub(crate) async fn ai_context_send<R: tauri::Runtime>(
 #[tauri::command]
 pub(crate) async fn ai_context_allow(
     state: State<'_, AiContexts>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     turn_id: String,
@@ -530,7 +530,7 @@ pub(crate) async fn ai_context_stop(
 #[tauri::command]
 pub(crate) async fn ai_context_status(
     state: State<'_, AiContexts>,
-    workbench: State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     session_id: String,
     turn_id: String,

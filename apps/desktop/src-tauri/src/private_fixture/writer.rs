@@ -29,7 +29,7 @@ async fn current_key(fixtures: &PrivateFixtures, review: &Review) -> Result<()> 
 #[tauri::command]
 pub(crate) async fn private_fixture_create<R: Runtime>(
     app: tauri::AppHandle<R>,
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     fixtures: State<'_, PrivateFixtures>,
     session_id: String,
@@ -226,7 +226,7 @@ async fn finish(
 }
 #[tauri::command]
 pub(crate) async fn private_fixture_status(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     fixtures: State<'_, PrivateFixtures>,
     session_id: String,
@@ -239,7 +239,7 @@ pub(crate) async fn private_fixture_status(
 }
 #[tauri::command]
 pub(crate) async fn private_fixture_cancel(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     fixtures: State<'_, PrivateFixtures>,
     session_id: String,
@@ -270,7 +270,7 @@ pub(crate) async fn private_fixture_cancel(
 
 #[tauri::command]
 pub(crate) async fn private_fixture_verify(
-    w: State<'_, Workbench>,
+    w: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
     fixtures: State<'_, PrivateFixtures>,
     session_id: String,

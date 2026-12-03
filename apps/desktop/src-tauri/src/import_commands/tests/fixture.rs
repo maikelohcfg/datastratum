@@ -40,10 +40,10 @@ struct Desktop {
 impl Desktop {
     fn open(private: &Path, schema: &str) -> Self {
         let app = mock_builder()
-            .manage(Workbench::new(Some((
-                ConnectionMode::LoopbackFixture,
-                private.into(),
-            ))))
+            .manage(crate::workspaces::Workspaces::single_with_mongo(
+                Workbench::new(Some((ConnectionMode::LoopbackFixture, private.into()))),
+                crate::mongo_browser::MongoBrowser::new(None),
+            ))
             .manage(Imports::open(private))
             .invoke_handler(tauri::generate_handler![
                 import_release,
@@ -59,7 +59,7 @@ impl Desktop {
         let window = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
-        let wb = app.state::<Workbench>();
+        let wb = app.state::<crate::workspaces::Workspaces>().sole();
         let WorkbenchContext::Connected { target } = block_on(wb.context(false)).unwrap() else {
             panic!()
         };
@@ -69,7 +69,7 @@ impl Desktop {
         Self { app, window, ids }
     }
     fn pick(&self, path: &Path) -> ImportSelection {
-        let wb = self.app.state::<Workbench>();
+        let wb = self.app.state::<crate::workspaces::Workspaces>().sole();
         let service = self.app.state::<Imports>();
         block_on(service.select(&wb, self.ids, ExportFormat::Csv, path.into())).unwrap()
     }
@@ -250,7 +250,7 @@ fn exercise(s: &mut Session, schema: &str) {
     assert_eq!(host.receipt(changed)["phase"], "rejected");
 
     let service = host.app.state::<Imports>();
-    let wb = host.app.state::<Workbench>();
+    let wb = host.app.state::<crate::workspaces::Workspaces>().sole();
     let target = block_on(capture(&wb, host.ids)).unwrap();
     let scope = scope(&target).unwrap();
     let ledger = service.ledger().unwrap();

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { MigrationApplyEvidencePage, MigrationApplyStatus, MigrationEvidenceSection, SnapshotReceipt } from "../../../packages/contracts/src/index";
 import { validObject } from "./schema-comparison-native";
 import { checkedReceipt } from "./schema-snapshot-native";

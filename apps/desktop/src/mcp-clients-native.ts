@@ -2,7 +2,7 @@ import { checkedChange, observations } from "./mcp-change-native";
 import { projectedPlan } from "./mcp-query-native";
 import { checkedRowScope, checkedRowWindow } from "./mcp-row-native";
 import { reviewedResult } from "./mcp-comparison-native";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import type { McpClient, McpClientsState, McpScope } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 

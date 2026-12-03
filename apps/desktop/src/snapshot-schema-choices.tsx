@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import { useEffect, useState } from "react";
 import type { SnapshotSchemasPage } from "../../../packages/contracts/src/index";
 import { accessibleIdentifier, displayPgIdentifier } from "./catalog-identifier";

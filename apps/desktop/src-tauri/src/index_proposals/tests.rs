@@ -72,7 +72,10 @@ fn approved_index_commands() {
             directory.clone(),
             fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
         ))
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(crate::LaunchMode {
             smoke_test: false,
             connected_smoke: false,
@@ -90,7 +93,7 @@ fn approved_index_commands() {
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .unwrap();
-    let w = app.state::<Workbench>();
+    let w = app.state::<crate::workspaces::Workspaces>().sole();
     let p = app.state::<Profiles>();
     let proposals = app.state::<IndexProposals>();
     if phase == "create" {

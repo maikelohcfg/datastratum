@@ -805,7 +805,7 @@ impl MongoBrowser {
 
 #[tauri::command]
 pub async fn mongo_open(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     slot: MongoSlot,
     generation: u32,
@@ -820,7 +820,7 @@ pub async fn mongo_open(
 
 #[tauri::command]
 pub async fn mongo_next(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     slot: MongoSlot,
     generation: u32,
@@ -831,7 +831,7 @@ pub async fn mongo_next(
 
 #[tauri::command]
 pub async fn mongo_close(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     slot: MongoSlot,
     generation: u32,
@@ -841,7 +841,7 @@ pub async fn mongo_close(
 
 #[tauri::command]
 pub async fn mongo_inspect(
-    browser: tauri::State<'_, MongoBrowser>,
+    browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
     generation: u32,
     page_id: String,

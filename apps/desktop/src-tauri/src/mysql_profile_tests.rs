@@ -130,8 +130,10 @@ fn saved_family_has_one_owned_socket_and_never_routes_to_postgres() {
     let temp = tempfile::tempdir().unwrap();
     let app = mock_builder()
         .manage(Profiles::new(temp.path().into()))
-        .manage(Workbench::new(None))
-        .manage(MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
         .build(desktop_context())
         .unwrap();
     tauri::async_runtime::block_on(async {
@@ -161,7 +163,7 @@ fn saved_family_has_one_owned_socket_and_never_routes_to_postgres() {
             target.mysql_identity.as_ref().unwrap().database.as_deref(),
             Some("datastratum_fixture")
         );
-        let wb = app.state::<Workbench>();
+        let wb = app.state::<crate::workspaces::Workspaces>().sole();
         let session = id(&target.session_id).unwrap();
         assert!(wb.open_editor(session).await.is_err());
         assert!(

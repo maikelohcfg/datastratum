@@ -41,8 +41,10 @@ fn independent_reviews_duplicate_dispatch_and_reconnect() {
     let owner = (profile, saved.revision);
     let app = mock_builder()
         .manage(profiles.clone())
-        .manage(Workbench::new(None))
-        .manage(crate::MongoBrowser::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::MongoBrowser::new(None),
+        ))
         .manage(Snapshots::open(directory.path()))
         .invoke_handler(tauri::generate_handler![
             designer::pg_designer_open,
@@ -71,7 +73,8 @@ fn independent_reviews_duplicate_dispatch_and_reconnect() {
                 .unwrap();
             let live = material.connect(profiles.fixture_ca()).await.unwrap();
             let WorkbenchContext::Connected { target } = app
-                .state::<Workbench>()
+                .state::<crate::workspaces::Workspaces>()
+                .sole()
                 .connect_saved(live, owner, fields, &profiles)
                 .await
                 .unwrap()

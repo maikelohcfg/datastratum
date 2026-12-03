@@ -23,8 +23,10 @@ impl Desktop {
         let private = tempfile::tempdir().unwrap();
         let app = mock_builder()
             .manage(Profiles::new(private.path().to_owned()))
-            .manage(MongoBrowser::new(None))
-            .manage(Workbench::new(None))
+            .manage(crate::workspaces::Workspaces::single_with_mongo(
+                Workbench::new(None),
+                MongoBrowser::new(None),
+            ))
             .invoke_handler(tauri::generate_handler![
                 crate::workbench_context,
                 crate::workbench::analytics::analytics_open,
@@ -84,11 +86,12 @@ impl Desktop {
         Self { private, app, main }
     }
     pub(super) fn capture(&self, path: &Path, intent: Intent) -> String {
-        tauri::async_runtime::block_on(self.app.state::<Workbench>().capture_sqlite_file(
-            path.to_owned(),
-            self.private.path().to_owned(),
-            intent,
-        ))
+        tauri::async_runtime::block_on(
+            self.app
+                .state::<crate::workspaces::Workspaces>()
+                .sole()
+                .capture_sqlite_file(path.to_owned(), self.private.path().to_owned(), intent),
+        )
         .unwrap()
         .selection_id
     }
@@ -168,7 +171,11 @@ fn native_admission_is_owned_and_recoverable_after_a_lost_reply() {
         "stale"
     );
     assert!(tauri::async_runtime::block_on(
-        desktop.app.state::<Workbench>().has_active(None)
+        desktop
+            .app
+            .state::<crate::workspaces::Workspaces>()
+            .sole()
+            .has_active(None)
     ));
     assert_eq!(
         desktop.close(&receipt["sessionId"]).unwrap()["state"],
@@ -274,7 +281,11 @@ fn replacing_an_opened_file_retires_its_session_and_requires_a_fresh_selection()
         closed
     );
     assert!(!tauri::async_runtime::block_on(
-        desktop.app.state::<Workbench>().has_active(None)
+        desktop
+            .app
+            .state::<crate::workspaces::Workspaces>()
+            .sole()
+            .has_active(None)
     ));
     desktop.close(&opened["receipt"]["sessionId"]).unwrap();
     assert_eq!(fs::read(path).unwrap(), b"replacement");
@@ -321,13 +332,18 @@ fn native_non_unicode_choices_and_receipts_preserve_distinct_filenames() {
     for byte in [0xFE, 0xFF] {
         let name = [b'd', b'b', byte];
         let path = data.path().join(OsStr::from_bytes(&name));
-        let choice =
-            tauri::async_runtime::block_on(desktop.app.state::<Workbench>().capture_sqlite_file(
-                path.clone(),
-                desktop.private.path().to_owned(),
-                Intent::Create,
-            ))
-            .unwrap();
+        let choice = tauri::async_runtime::block_on(
+            desktop
+                .app
+                .state::<crate::workspaces::Workspaces>()
+                .sole()
+                .capture_sqlite_file(
+                    path.clone(),
+                    desktop.private.path().to_owned(),
+                    Intent::Create,
+                ),
+        )
+        .unwrap();
         assert_eq!(choice.name, format!("\"db\\x{byte:02X}\""));
         assert!(choice.path.contains(&format!("\\x{byte:02X}")));
         // APFS accepts Unicode filenames. Linux supports these raw bytes on disk.

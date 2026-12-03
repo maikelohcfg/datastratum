@@ -312,7 +312,7 @@ impl Workbench {
 #[tauri::command]
 pub(crate) async fn sqlite_file_pick(
     window: tauri::WebviewWindow,
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
     intent: Intent,
 ) -> Result<Option<SqliteFileChoice>, SqliteFileError> {
@@ -337,7 +337,7 @@ pub(crate) async fn sqlite_file_pick(
 
 #[tauri::command]
 pub(crate) async fn sqlite_file_forget(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     selection_id: String,
 ) -> Result<(), SqliteFileError> {
     workbench
@@ -351,9 +351,9 @@ pub(crate) async fn sqlite_file_forget(
 
 #[tauri::command]
 pub(crate) async fn sqlite_file_admit(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
-    mongo: tauri::State<'_, MongoBrowser>,
+    mongo: crate::workspaces::Scoped<MongoBrowser>,
     selection_id: String,
     access: Access,
     request_id: String,
@@ -373,9 +373,9 @@ pub(crate) async fn sqlite_file_admit(
 
 #[tauri::command]
 pub(crate) async fn sqlite_file_disconnect(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     profiles: tauri::State<'_, Profiles>,
-    mongo: tauri::State<'_, MongoBrowser>,
+    mongo: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
 ) -> Result<WorkbenchContext, SqliteFileError> {
     let _action = profiles.actions.lock().await;

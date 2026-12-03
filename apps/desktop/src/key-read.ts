@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { KeyBrowserError, KeyInspection, KeyScanPage } from "../../../packages/contracts/src/index";
 import { keyFamily, signalReady, type Target } from "./native";

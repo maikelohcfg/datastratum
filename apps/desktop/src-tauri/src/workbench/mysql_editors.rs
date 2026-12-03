@@ -219,7 +219,7 @@ impl Workbench {
 
 #[tauri::command]
 pub(crate) async fn mysql_editor_open(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     request_id: String,
 ) -> Result<MysqlEditorSnapshot, String> {
@@ -244,7 +244,7 @@ async fn plan(
 
 #[tauri::command]
 pub(crate) async fn mysql_editor_preview(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     editor_id: String,
     sql: String,
@@ -261,7 +261,7 @@ pub(crate) async fn mysql_editor_preview(
 
 #[tauri::command]
 pub(crate) async fn mysql_editor_validate_format(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     editor_id: String,
     sql: String,
@@ -298,7 +298,7 @@ pub(crate) async fn mysql_editor_validate_format(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn mysql_editor_run(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     editor_id: String,
     sql: String,
@@ -323,7 +323,7 @@ pub(crate) async fn mysql_editor_run(
 
 #[tauri::command]
 pub(crate) async fn mysql_editor_status(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     editor_id: String,
 ) -> Result<MysqlEditorSnapshot, String> {
@@ -337,7 +337,7 @@ pub(crate) async fn mysql_editor_status(
 
 #[tauri::command]
 pub(crate) async fn mysql_editor_page(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     editor_id: String,
     run_id: String,
@@ -359,7 +359,7 @@ pub(crate) async fn mysql_editor_page(
 
 #[tauri::command]
 pub(crate) async fn mysql_editor_cancel(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     editor_id: String,
     run_id: String,
@@ -371,7 +371,7 @@ pub(crate) async fn mysql_editor_cancel(
 
 #[tauri::command]
 pub(crate) async fn mysql_editor_close(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     editor_id: String,
 ) -> Result<(), EditorCloseError> {

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./native";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { MongoAggregateSpec } from "../../../packages/contracts/src/index";
 import { scalarType } from "./mongo-filter";
