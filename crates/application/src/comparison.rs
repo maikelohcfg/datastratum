@@ -65,7 +65,14 @@ fn compare_members<T>(
     }
 }
 
-fn compare_table(out: &mut Vec<ComparisonObservation>, l: &SnapshotTable, r: &SnapshotTable) {
+/// `partial_checks` is set when only one capture recorded CHECK, UNIQUE or EXCLUDE constraints.
+/// The other capture cannot establish their absence.
+fn compare_table(
+    out: &mut Vec<ComparisonObservation>,
+    l: &SnapshotTable,
+    r: &SnapshotTable,
+    partial_checks: bool,
+) {
     let left = by_name(&l.columns, |c| &c.name);
     let right = by_name(&r.columns, |c| &c.name);
     let lr = shared_ranks(&l.columns, &right);
@@ -73,12 +80,15 @@ fn compare_table(out: &mut Vec<ComparisonObservation>, l: &SnapshotTable, r: &Sn
     compare_members(out, &l.name, Kind::Column, &left, &right, |name, a, b| {
         (a != b || lr[name] != rr[name]).then_some(Class::Changed)
     });
+    let left_keys = by_name(&l.keys, |k| &k.name);
+    let right_keys = by_name(&r.keys, |k| &k.name);
+    let first = out.len();
     compare_members(
         out,
         &l.name,
         Kind::Key,
-        &by_name(&l.keys, |k| &k.name),
-        &by_name(&r.keys, |k| &k.name),
+        &left_keys,
+        &right_keys,
         |_, a, b| {
             if a.definition.is_none() || b.definition.is_none() {
                 Some(Class::Uncertain)
@@ -87,6 +97,17 @@ fn compare_table(out: &mut Vec<ComparisonObservation>, l: &SnapshotTable, r: &Sn
             }
         },
     );
+    if partial_checks {
+        for o in &mut out[first..] {
+            let key = left_keys
+                .get(o.object.name.as_str())
+                .or_else(|| right_keys.get(o.object.name.as_str()));
+            if o.classification != Class::Changed && key.is_some_and(|k| k.kind.table_constraint())
+            {
+                o.classification = Class::Uncertain;
+            }
+        }
+    }
     compare_members(
         out,
         &l.name,
@@ -124,7 +145,12 @@ impl Comparison {
             let l = left.get(table);
             let r = right.get(table);
             if let (Some(a), Some(b)) = (l, r) {
-                compare_table(&mut observations, a, b);
+                compare_table(
+                    &mut observations,
+                    a,
+                    b,
+                    reference.table_constraints != target.table_constraints,
+                );
             } else {
                 let (coverage, side) = if l.is_some() {
                     (target.coverage, Class::ReferenceOnly)

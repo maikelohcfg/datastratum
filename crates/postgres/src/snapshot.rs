@@ -344,6 +344,7 @@ pub(crate) async fn locked_content(
                 indexes: vec![],
             })
             .collect(),
+        table_constraints: true,
     };
     let ids: Vec<_> = scope.tables.iter().map(|r| r.oid).collect();
     let reference_ids: Vec<_> = scope.references.iter().map(|r| r.oid).collect();
@@ -450,10 +451,13 @@ impl Section {
                 if r.try_get::<_, bool>(4)? {
                     return Err(SnapshotError::Limit);
                 }
-                let kind = if r.try_get(2)? {
-                    SnapshotKeyKind::Primary
-                } else {
-                    SnapshotKeyKind::Foreign
+                let kind = match r.try_get::<_, &str>(2)? {
+                    "p" => SnapshotKeyKind::Primary,
+                    "f" => SnapshotKeyKind::Foreign,
+                    "c" => SnapshotKeyKind::Check,
+                    "u" => SnapshotKeyKind::Unique,
+                    "x" => SnapshotKeyKind::Exclusion,
+                    _ => return Err(SnapshotError::Changed),
                 };
                 let definition: Option<String> = r.try_get(3)?;
                 if definition.is_none() && r.try_get::<_, bool>(5)? {

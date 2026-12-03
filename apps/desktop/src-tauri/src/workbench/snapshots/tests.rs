@@ -31,6 +31,7 @@ fn metadata(count: usize) -> CapturedSchema {
         format_version: 1,
         schema: "dispatch".into(),
         coverage: SnapshotCoverage::CapturedScope,
+        table_constraints: true,
         tables: vec![SnapshotTable {
             name: "Order Lines".into(),
             columns: (0..count)

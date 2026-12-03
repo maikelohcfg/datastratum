@@ -5,6 +5,7 @@ import { Icon } from "./icons";
 import { captureError, snapshotApi, type Section } from "./schema-snapshot-native";
 
 // Each response belongs to the exact capture, table, category and cursor that requested it.
+const keyLabels = { primary: "Primary key", foreign: "Foreign key", check: "CHECK constraint", unique: "UNIQUE constraint", exclusion: "EXCLUDE constraint" } as const;
 export function useSnapshotPage<T>(key: string, read: () => Promise<T>) {
   const [retry, setRetry] = useState(0);
   const [reply, setReply] = useState<{ key: string; value?: T; error?: string } | null>(null);
@@ -55,7 +56,7 @@ export function Definitions({ id, table, section, compact = false, comparison }:
         <tbody>{columns.map(c => <tr key={c.name}><td><code>{identifier(c.name)}</code></td><td><code>{c.nativeType}</code></td>
           <td>{c.nullable ? "Yes" : "No"}</td><td>{c.defaultExpression == null ? <span className="snap-muted">None</span> : <code>{c.defaultExpression}</code>}</td></tr>)}</tbody>
       </table></div>}
-    {section === "keys" && keys.map(k => <div className="snap-definition" key={k.name}><div>{k.kind === "primary" ? "Primary key" : "Foreign key"}
+    {section === "keys" && keys.map(k => <div className="snap-definition" key={k.name}><div>{keyLabels[k.kind]}
       {!compact && <small><code>{identifier(k.name)}</code></small>}</div>
       {k.definition == null ? <p>Definition unavailable for this login</p> : <code>{k.definition}</code>}</div>)}
     {section === "indexes" && indexes.map(i => <div className="snap-definition" key={i.name}><div>Index<small><code>{identifier(i.name)}</code></small></div><code>{i.definition}</code></div>)}

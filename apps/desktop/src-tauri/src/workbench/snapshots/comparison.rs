@@ -92,6 +92,8 @@ pub(super) fn read_content(db: &Connection, receipt: &SnapshotReceipt) -> Result
         schema: receipt.schema.clone(),
         coverage: receipt.coverage,
         tables: Vec::with_capacity(receipt.table_count as usize),
+        // The fingerprint check below binds this flag to the saved content.
+        table_constraints: receipt.table_constraints == Some(true),
     };
     let mut tables = db.prepare(
         "SELECT ordinal, name, columns, key_count, indexes FROM snapshot_tables WHERE capture=?1 ORDER BY ordinal LIMIT 501",

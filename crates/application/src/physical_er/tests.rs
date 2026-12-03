@@ -34,6 +34,7 @@ fn snapshot(tables: Vec<SnapshotTable>) -> SnapshotContent {
         schema: "dispatch".into(),
         coverage: SnapshotCoverage::Limited,
         tables,
+        table_constraints: false,
     }
 }
 

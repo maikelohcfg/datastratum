@@ -266,6 +266,7 @@ pub(super) fn publish(
         sequence,
         previous_sequence: previous.as_ref().map(|v| v.0),
         previous_fingerprint: previous.map(|v| v.1),
+        table_constraints: data.table_constraints.then_some(true),
     };
     let encoded = encode(&receipt, RECEIPT_BYTES)?;
     tx.execute("INSERT INTO captures(id,session,connection,schema_name,origin,sequence,receipt,schema_oid) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![id,target.session_id,target.connection_id,data.schema,origin,sequence,encoded,capture.schema_oid]).map_err(|_|storage())?;

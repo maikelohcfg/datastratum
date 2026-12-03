@@ -98,6 +98,7 @@ fn content(tables: Vec<SnapshotTable>) -> SnapshotContent {
         format_version: 1,
         schema: "s".into(),
         coverage: SnapshotCoverage::CapturedScope,
+        table_constraints: true,
         tables,
     }
 }

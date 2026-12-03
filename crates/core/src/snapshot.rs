@@ -14,6 +14,19 @@ pub enum SnapshotCoverage {
 pub enum SnapshotKeyKind {
     Primary,
     Foreign,
+    /// Captures record the following constraints when `table_constraints` is set.
+    Check,
+    /// A UNIQUE constraint. Its backing index is also listed among the indexes.
+    Unique,
+    /// An EXCLUDE constraint. Its backing index is also listed among the indexes.
+    Exclusion,
+}
+
+impl SnapshotKeyKind {
+    /// Kinds that only captures with `table_constraints` record.
+    pub fn table_constraint(self) -> bool {
+        matches!(self, Self::Check | Self::Unique | Self::Exclusion)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -58,6 +71,10 @@ pub struct SnapshotContent {
     pub schema: String,
     pub coverage: SnapshotCoverage,
     pub tables: Vec<SnapshotTable>,
+    /// Set when the capture recorded CHECK, UNIQUE and EXCLUDE constraints among
+    /// its keys. Captures saved before they were recorded leave this unset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub table_constraints: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -84,6 +101,11 @@ pub struct SnapshotReceipt {
     pub sequence: u32,
     pub previous_sequence: Option<u32>,
     pub previous_fingerprint: Option<String>,
+    /// Present and true when the capture recorded CHECK, UNIQUE and EXCLUDE
+    /// constraints. Older receipts omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub table_constraints: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

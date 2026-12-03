@@ -463,6 +463,7 @@ async fn synthetic_capture(
         format_version: 1,
         schema: target.schema.clone(),
         coverage: SnapshotCoverage::CapturedScope,
+        table_constraints: true,
         tables: vec![SnapshotTable {
             name: "orders".into(),
             columns: vec![SnapshotColumn {

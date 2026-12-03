@@ -76,14 +76,14 @@ CROSS JOIN LATERAL (
 ) native ORDER BY e.attrelid,e.attnum"#;
 
 pub const KEYS: &str = r#"
-SELECT e.conrelid,e.name,e.primary_key,CASE WHEN octet_length(native.definition)<=$3 THEN native.definition END,
+SELECT e.conrelid,e.name,e.kind,CASE WHEN octet_length(native.definition)<=$3 THEN native.definition END,
        coalesce(octet_length(native.definition)>$3,false),e.visible
 FROM (
-    SELECT k.oid,k.conrelid,k.conname::text AS name,k.contype='p' AS primary_key,
-           k.contype='p' OR (ref.oid=ANY($4::oid[]) AND has_schema_privilege(ref.relnamespace,'USAGE')
+    SELECT k.oid,k.conrelid,k.conname::text AS name,k.contype::text AS kind,
+           k.contype<>'f' OR (ref.oid=ANY($4::oid[]) AND has_schema_privilege(ref.relnamespace,'USAGE')
                              AND has_table_privilege(ref.oid,'SELECT')) AS visible
     FROM pg_constraint k LEFT JOIN pg_class ref ON ref.oid=k.confrelid
-    WHERE k.conrelid=ANY($1::oid[]) AND k.contype IN ('p','f')
+    WHERE k.conrelid=ANY($1::oid[]) AND k.contype IN ('p','f','c','u','x')
     ORDER BY k.conrelid,k.conname COLLATE "C" LIMIT $2
 ) e CROSS JOIN LATERAL (
     SELECT CASE WHEN e.visible THEN pg_get_constraintdef(e.oid,false) END AS definition OFFSET 0

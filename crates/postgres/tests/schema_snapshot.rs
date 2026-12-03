@@ -13,15 +13,28 @@ use sha2::{Digest, Sha256};
 use table_fixture::{rows, session, with_schema};
 
 fn canonical(capture: &CapturedSchema) -> String {
+    // Captures that record CHECK, UNIQUE and EXCLUDE constraints say so in the digest.
+    assert!(capture.content.table_constraints);
+    let mut data = definitions(capture);
+    data["tableConstraints"] = json!(true);
+    data.sort_all_objects();
+    serde_json::to_string(&data).unwrap()
+}
+
+/// The captured definitions without the constraint flag, in the form approved before it existed.
+fn definitions(capture: &CapturedSchema) -> Json {
     let tables: Vec<_> = capture.content.tables.iter().map(|t| json!({
         "name": t.name, "columns": t.columns.iter().map(|c|json!([c.name,c.native_type,c.nullable,c.default_expression])).collect::<Vec<_>>(),
-        "keys": t.keys.iter().map(|k|json!([k.name,if k.kind==SnapshotKeyKind::Primary { "Primary key" } else { "Foreign key" },k.definition])).collect::<Vec<_>>(),
+        "keys": t.keys.iter().map(|k|json!([k.name,match k.kind {
+            SnapshotKeyKind::Primary => "Primary key", SnapshotKeyKind::Foreign => "Foreign key", SnapshotKeyKind::Check => "Check constraint",
+            SnapshotKeyKind::Unique => "Unique constraint", SnapshotKeyKind::Exclusion => "Exclusion constraint",
+        },k.definition])).collect::<Vec<_>>(),
         "indexes":t.indexes.iter().map(|i|json!([i.name,i.definition])).collect::<Vec<_>>(),
     })).collect();
     let mut data: Json = json!({"formatVersion":1, "schema":capture.content.schema, "tables":tables,
         "coverage": if capture.content.coverage==SnapshotCoverage::Limited {"Limited"} else {"Captured scope"}});
     data.sort_all_objects();
-    serde_json::to_string(&data).unwrap()
+    data
 }
 
 fn matches_design(capture: &CapturedSchema, expected: &str) {
@@ -30,8 +43,9 @@ fn matches_design(capture: &CapturedSchema, expected: &str) {
     assert_eq!(hash(&canonical), capture.fingerprint);
     // Each parallel test has a disposable schema. Normalize only that name to
     // compare the actual captured PostgreSQL definitions to the approved fixture.
+    let approved = serde_json::to_string(&definitions(capture)).unwrap();
     assert_eq!(
-        hash(&canonical.replace(&capture.content.schema, "dispatch")),
+        hash(&approved.replace(&capture.content.schema, "dispatch")),
         expected
     );
 }

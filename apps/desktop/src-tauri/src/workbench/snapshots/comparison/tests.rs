@@ -119,6 +119,7 @@ fn content(tables: Vec<SnapshotTable>, coverage: SnapshotCoverage) -> SnapshotCo
         schema: "Ops.".into(),
         coverage,
         tables,
+        table_constraints: true,
     }
 }
 

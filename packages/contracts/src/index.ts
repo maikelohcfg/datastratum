@@ -409,7 +409,7 @@ export type TransferStatus = { id: string, source: TransferEndpoint, destination
 
 export type SnapshotCoverage = "captured_scope" | "limited";
 
-export type SnapshotKeyKind = "primary" | "foreign";
+export type SnapshotKeyKind = "primary" | "foreign" | "check" | "unique" | "exclusion";
 
 export type SnapshotColumn = { name: string, nativeType: string, nullable: boolean, defaultExpression: string | null, };
 
@@ -425,7 +425,12 @@ export type SnapshotReceipt = { id: string, connectionId: string, connectionRevi
 /**
  * Observed on the capture session. Older receipts omit this field.
  */
-serverVersion?: string, capturedAt: string, formatVersion: number, fingerprint: string, coverage: SnapshotCoverage, tableCount: number, definitionCount: number, sequence: number, previousSequence: number | null, previousFingerprint: string | null, };
+serverVersion?: string, capturedAt: string, formatVersion: number, fingerprint: string, coverage: SnapshotCoverage, tableCount: number, definitionCount: number, sequence: number, previousSequence: number | null, previousFingerprint: string | null,
+/**
+ * Present and true when the capture recorded CHECK, UNIQUE and EXCLUDE
+ * constraints. Older receipts omit it.
+ */
+tableConstraints?: boolean, };
 
 export type SnapshotErrorKind = "denied" | "limit" | "interrupted" | "stale" | "storage" | "invalid";
 
