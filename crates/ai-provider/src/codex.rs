@@ -428,11 +428,16 @@ fn arguments(shell_for_test: bool) -> Vec<String> {
     arguments
 }
 
-/// A `.cmd` or `.bat` file, which Windows starts through `cmd.exe`.
-fn batch_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+/// A file Windows starts as a program rather than through `cmd.exe`: its name ends in `.exe`
+/// once the trailing dots and spaces Windows ignores are removed, so `codex.cmd.` or
+/// `codex.cmd ` is not one.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn windows_executable(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.trim_end_matches(['.', ' ']))
+        .and_then(|n| n.rsplit_once('.'))
+        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("exe"))
 }
 
 /// Arguments joined into a Windows command line, quoted by the Microsoft C runtime rules that Rust
@@ -480,7 +485,7 @@ fn windows_command_line(arguments: &[String]) -> Option<String> {
 impl Live {
     async fn start(binary: &Path, shell_for_test: bool) -> Result<Self, ProviderError> {
         // Windows would run a batch file through `cmd.exe`; Codex is only ever an executable.
-        if batch_file(binary) {
+        if cfg!(windows) && !windows_executable(binary) {
             return Err(config_error());
         }
         let arguments = arguments(shell_for_test);
@@ -1268,17 +1273,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn batch_files_are_never_started() {
-        for name in ["codex.cmd", "codex.CMD", "codex.bat"] {
-            assert!(batch_file(Path::new(name)));
-            let error = Live::start(&std::env::temp_dir().join(name), false)
-                .await
-                .err()
-                .unwrap();
-            assert_eq!(error.code(), config_error().code());
+    async fn only_exe_files_are_started_on_windows() {
+        for name in [
+            "codex.exe",
+            "codex.EXE",
+            "codex.exe.",
+            "codex.exe ",
+            "codex.exe. .",
+            "C:\\x\\codex.exe",
+        ] {
+            assert!(windows_executable(Path::new(name)), "{name}");
         }
-        assert!(!batch_file(Path::new("codex.exe")));
-        assert!(!batch_file(Path::new("codex")));
+        for name in [
+            "codex.cmd",
+            "codex.CMD",
+            "codex.bat",
+            "codex.cmd.",
+            "codex.cmd ",
+            "codex.bat. .",
+            "codex.com",
+            "codex.ps1",
+            "codex",
+            ".exe",
+            "codex.exe:stream",
+            "codex.exe.cmd",
+        ] {
+            assert!(!windows_executable(Path::new(name)), "{name}");
+            #[cfg(windows)]
+            assert_eq!(
+                Live::start(&std::env::temp_dir().join(name), false)
+                    .await
+                    .err()
+                    .unwrap()
+                    .code(),
+                config_error().code()
+            );
+        }
     }
 
     #[test]
