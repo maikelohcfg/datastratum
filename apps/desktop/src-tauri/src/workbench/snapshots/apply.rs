@@ -587,7 +587,7 @@ pub(crate) async fn migration_apply_start<R: tauri::Runtime>(
 ) -> Result<Status> {
     use tauri::Manager;
     worker::start(
-        &app.state::<crate::workbench::Workbench>().jobs,
+        app.state::<crate::workspaces::Workspaces>().jobs(),
         &app.state::<Snapshots>(),
         &app.state::<Profiles>(),
         pair(reference_id, target_id)?,

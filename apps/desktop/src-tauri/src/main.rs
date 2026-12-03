@@ -95,6 +95,7 @@ mod table_commands;
 mod transfer_commands;
 mod tunnel;
 mod workbench;
+mod workspaces;
 
 use datastratum_application::connection::ConnectionMode;
 use datastratum_core::{MetadataPage, WorkbenchContext};
@@ -102,6 +103,7 @@ use mongo_browser::MongoBrowser;
 use std::ffi::OsString;
 use tauri::Manager;
 use workbench::Workbench;
+use workspaces::{Scoped, Workspaces};
 
 const SMOKE_READY_EXIT_CODE: i32 = 42;
 
@@ -119,8 +121,7 @@ struct LaunchMode {
 async fn shell_ready(
     app: tauri::AppHandle,
     mode: tauri::State<'_, LaunchMode>,
-    workbench: tauri::State<'_, Workbench>,
-    mongo: tauri::State<'_, MongoBrowser>,
+    workspaces: tauri::State<'_, Workspaces>,
     session_id: Option<String>,
     first_object: Option<String>,
 ) -> Result<(), ()> {
@@ -132,9 +133,7 @@ async fn shell_ready(
     let ready = if !mode.connected_smoke {
         true
     } else {
-        workbench.keys.confirms_page(session, object).await
-            || mongo.confirms_rendered_object(session, object).await
-            || workbench.confirms_rendered_object(session, object).await
+        workspaces.confirms_rendered_object(session, object).await
     };
     if ready {
         app.exit(SMOKE_READY_EXIT_CODE);
@@ -144,8 +143,8 @@ async fn shell_ready(
 
 #[tauri::command]
 async fn workbench_context(
-    workbench: tauri::State<'_, Workbench>,
-    mongo: tauri::State<'_, MongoBrowser>,
+    workbench: Scoped<Workbench>,
+    mongo: Scoped<MongoBrowser>,
     retry: Option<bool>,
 ) -> Result<WorkbenchContext, serde_json::Value> {
     let _route = mongo.route.lock().await;
@@ -175,7 +174,7 @@ async fn workbench_context(
 
 #[tauri::command]
 async fn schema_columns(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: Scoped<Workbench>,
     session_id: String,
     schema: String,
     table: String,
@@ -185,7 +184,7 @@ async fn schema_columns(
 
 #[tauri::command]
 async fn schema_objects(
-    workbench: tauri::State<'_, Workbench>,
+    workbench: Scoped<Workbench>,
     mode: tauri::State<'_, LaunchMode>,
     session_id: String,
     schema: String,
@@ -328,20 +327,22 @@ fn main() {
             app.manage(transfer_commands::comparison::Comparisons::default());
             app.manage(transfer_commands::Transfers::open(&directory));
             let target = connection.map(|mode| (mode, directory));
-            let (workbench, mongo) = match engine {
-                LauncherEngine::SqlServer => (Workbench::new(None), None),
-                LauncherEngine::Mongo => (Workbench::new(None), target),
-                LauncherEngine::Postgres => (Workbench::new(target), None),
+            let shared = workspaces::Shared::default();
+            let first = match engine {
+                LauncherEngine::SqlServer => workspaces::launch_pair(&shared, None, None),
+                LauncherEngine::Mongo => workspaces::launch_pair(&shared, None, target),
+                LauncherEngine::Postgres => workspaces::launch_pair(&shared, target, None),
                 LauncherEngine::Keys(engine) => {
-                    let mut workbench = Workbench::new(None);
+                    let (mut workbench, mongo) = workspaces::launch_pair(&shared, None, None);
                     if let Some((mode, directory)) = target {
                         workbench.keys = key_browser::KeyBrowser::new(engine, mode, directory);
                     }
-                    (workbench, None)
+                    (workbench, mongo)
                 }
             };
-            app.manage(MongoBrowser::new(mongo));
-            app.manage(workbench);
+            // A launcher connection opens in the first workspace. Saved profiles and local
+            // files can open further workspaces in the same window.
+            app.manage(Workspaces::new(shared, first));
             schedules::start(app.handle().clone());
             mcp_clients::start_mcp_host(app.handle().clone());
             Ok(())
@@ -349,6 +350,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             shell_ready,
             workbench_context,
+            workspaces::workspaces_list,
+            workspaces::workspace_open,
+            workspaces::workspace_close,
             workbench::snapshots::snapshot_schemas,
             workbench::snapshots::snapshot_start,
             workbench::snapshots::snapshot_status,
@@ -725,23 +729,8 @@ fn main() {
                     window.with_webview(|view| unsafe { ds_install_editor_history(view.inner()) });
             }
             if let tauri::RunEvent::Exit = event {
-                tauri::async_runtime::block_on(async {
-                    let state = app.state::<Workbench>();
-                    let keys = &state.keys;
-                    if keys.shutdown().await.is_err() {
-                        // Keep the observed outcome and lease for a second
-                        // attempt if another process briefly owns SQLite.
-                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                        if keys.shutdown().await.is_err() {
-                            eprintln!(
-                                "The key browser could not finish recording its local activity."
-                            );
-                        }
-                    }
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), state.close())
-                        .await;
-                    app.state::<MongoBrowser>().shutdown().await;
-                });
+                // Close every open connection workspace concurrently.
+                tauri::async_runtime::block_on(app.state::<Workspaces>().close_all());
             }
         });
 }

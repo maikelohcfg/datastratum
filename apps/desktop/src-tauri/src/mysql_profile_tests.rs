@@ -89,7 +89,8 @@ async fn connect(
     profile_connect(
         app.state(),
         app.state(),
-        app.state(),
+        crate::workspaces::Scoped::sole(app.handle()),
+        crate::workspaces::Scoped::sole(app.handle()),
         draft.draft_id.clone(),
         draft.fields.clone(),
     )
@@ -97,7 +98,6 @@ async fn connect(
 }
 async fn save(app: &App<MockRuntime>, draft: &ProfileDraft) -> ProfileDraft {
     profile_save(
-        app.state(),
         app.state(),
         app.state(),
         draft.draft_id.clone(),
@@ -140,7 +140,6 @@ fn saved_family_has_one_owned_socket_and_never_routes_to_postgres() {
         let tested = profile_test(
             app.state(),
             app.state(),
-            app.state(),
             good.draft_id.clone(),
             good.fields.clone(),
         )
@@ -175,7 +174,6 @@ fn saved_family_has_one_owned_socket_and_never_routes_to_postgres() {
         let check = profile_test(
             app.state(),
             app.state(),
-            app.state(),
             wrong.draft_id.clone(),
             wrong.fields.clone(),
         )
@@ -188,18 +186,26 @@ fn saved_family_has_one_owned_socket_and_never_routes_to_postgres() {
         let wrong = save(&app, &wrong).await;
         assert!(connect(&app, &wrong).await.unwrap_err().is_string());
         assert_eq!(
-            workbench_context(app.state(), app.state(), None)
-                .await
-                .unwrap(),
+            workbench_context(
+                crate::workspaces::Scoped::sole(app.handle()),
+                crate::workspaces::Scoped::sole(app.handle()),
+                None
+            )
+            .await
+            .unwrap(),
             WorkbenchContext::Connected {
                 target: target.clone()
             }
         );
         stamp(&root, "kill").await;
         assert_eq!(
-            workbench_context(app.state(), app.state(), None)
-                .await
-                .unwrap(),
+            workbench_context(
+                crate::workspaces::Scoped::sole(app.handle()),
+                crate::workspaces::Scoped::sole(app.handle()),
+                None
+            )
+            .await
+            .unwrap(),
             WorkbenchContext::ProfileClosed { changed: false }
         );
         let err = connect(&app, &wrong).await.unwrap_err();
@@ -212,8 +218,8 @@ fn saved_family_has_one_owned_socket_and_never_routes_to_postgres() {
         assert!(
             profile_disconnect(
                 app.state(),
-                app.state(),
-                app.state(),
+                crate::workspaces::Scoped::sole(app.handle()),
+                crate::workspaces::Scoped::sole(app.handle()),
                 target.connection_id.clone(),
                 target.session_id
             )
@@ -231,9 +237,13 @@ fn saved_family_has_one_owned_socket_and_never_routes_to_postgres() {
         .await
         .unwrap();
         assert_eq!(
-            workbench_context(app.state(), app.state(), None)
-                .await
-                .unwrap(),
+            workbench_context(
+                crate::workspaces::Scoped::sole(app.handle()),
+                crate::workspaces::Scoped::sole(app.handle()),
+                None
+            )
+            .await
+            .unwrap(),
             WorkbenchContext::ProfileClosed { changed: true }
         );
         assert!(!wb.has_active(None).await);

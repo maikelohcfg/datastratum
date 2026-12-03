@@ -142,6 +142,7 @@ impl EditorRegistry {
         revision: u32,
         activity: Activity,
         directory: &Path,
+        slots: Arc<Semaphore>,
     ) -> Self {
         Self {
             source,
@@ -150,7 +151,7 @@ impl EditorRegistry {
             activity,
             results: EditorResults::new(directory),
             lazy: HashMap::new(),
-            slots: Arc::new(Semaphore::new(20)),
+            slots,
         }
     }
 

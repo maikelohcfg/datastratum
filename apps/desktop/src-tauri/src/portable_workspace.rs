@@ -455,6 +455,7 @@ pub(crate) async fn portable_map<R: Runtime>(
 #[tauri::command]
 pub(crate) async fn portable_connect<R: Runtime>(
     app: AppHandle<R>,
+    connection: crate::workspaces::Scoped<Workbench>,
     workspace_id: String,
     fingerprint: String,
     reference: String,
@@ -479,7 +480,7 @@ pub(crate) async fn portable_connect<R: Runtime>(
             Ok(())
         })
     };
-    portable_profile::connect(&app, &profile, admit).await
+    portable_profile::connect(&app, connection.workspace(), &profile, admit).await
 }
 
 #[cfg(test)]

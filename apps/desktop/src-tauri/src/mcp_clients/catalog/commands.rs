@@ -25,7 +25,10 @@ pub(crate) async fn mcp_catalog_scope<R: Runtime>(
         };
         Ok(session)
     })?;
-    let w = app.state::<Workbench>();
+    let w = app
+        .state::<crate::workspaces::Workspaces>()
+        .for_session(&session_id)
+        .await;
     let p = app.state::<Profiles>();
     let source = tokio::time::timeout(TOOL_LIMIT, Source::capture(&w, &p, &session_id))
         .await
@@ -124,22 +127,30 @@ pub(crate) async fn mcp_catalog_review<R: Runtime>(
     recheck(&app, &review).await?;
     scope
         .source
-        .with_authority(&app.state::<Workbench>(), &app.state::<Profiles>(), || {
-            clients.access(|r, _| {
-                if r.comparison_session(&client_id)? != session {
-                    return Err(CHANGED.into());
-                }
-                let slot = r
-                    .catalogs
-                    .get_mut(&session)
-                    .filter(|s| {
-                        s.request == id && s.scope.as_ref().is_some_and(|x| Arc::ptr_eq(x, &scope))
-                    })
-                    .ok_or(CHANGED)?;
-                slot.review = Some(review);
-                Ok(view)
-            })
-        })
+        .with_authority(
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(&scope.source.target.session_id)
+                .await
+                .workbench,
+            &app.state::<Profiles>(),
+            || {
+                clients.access(|r, _| {
+                    if r.comparison_session(&client_id)? != session {
+                        return Err(CHANGED.into());
+                    }
+                    let slot = r
+                        .catalogs
+                        .get_mut(&session)
+                        .filter(|s| {
+                            s.request == id
+                                && s.scope.as_ref().is_some_and(|x| Arc::ptr_eq(x, &scope))
+                        })
+                        .ok_or(CHANGED)?;
+                    slot.review = Some(review);
+                    Ok(view)
+                })
+            },
+        )
         .await
 }
 
@@ -174,38 +185,45 @@ pub(crate) async fn mcp_catalog_grant<R: Runtime>(
     review
         .scope
         .source
-        .with_authority(&app.state::<Workbench>(), &app.state::<Profiles>(), || {
-            clients.access(|r, now| {
-                if r.comparison_session(&client_id)? != session {
-                    return Err(CHANGED.into());
-                }
-                let slot = r
-                    .catalogs
-                    .get_mut(&session)
-                    .filter(|s| {
-                        s.active.is_none()
-                            && s.review.as_ref().is_some_and(|v| Arc::ptr_eq(v, &review))
-                    })
-                    .ok_or(CHANGED)?;
-                let deadline = clients.clock.deadline(now, Duration::from_secs(900));
-                let view = McpCatalogGrant {
-                    id: review.handle.clone(),
-                    status: "active".into(),
-                    expires_utc: deadline.expires()?,
-                };
-                r.store
-                    .event(&client_id, "Reviewed catalog discovery approved", 0)?;
-                slot.active = Some(Active {
-                    review: review.clone(),
-                    deadline,
-                    view: view.clone(),
-                });
-                slot.review = None;
-                slot.scope = None;
-                slot.receipt = None;
-                Ok(view)
-            })
-        })
+        .with_authority(
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(&review.scope.source.target.session_id)
+                .await
+                .workbench,
+            &app.state::<Profiles>(),
+            || {
+                clients.access(|r, now| {
+                    if r.comparison_session(&client_id)? != session {
+                        return Err(CHANGED.into());
+                    }
+                    let slot = r
+                        .catalogs
+                        .get_mut(&session)
+                        .filter(|s| {
+                            s.active.is_none()
+                                && s.review.as_ref().is_some_and(|v| Arc::ptr_eq(v, &review))
+                        })
+                        .ok_or(CHANGED)?;
+                    let deadline = clients.clock.deadline(now, Duration::from_secs(900));
+                    let view = McpCatalogGrant {
+                        id: review.handle.clone(),
+                        status: "active".into(),
+                        expires_utc: deadline.expires()?,
+                    };
+                    r.store
+                        .event(&client_id, "Reviewed catalog discovery approved", 0)?;
+                    slot.active = Some(Active {
+                        review: review.clone(),
+                        deadline,
+                        view: view.clone(),
+                    });
+                    slot.review = None;
+                    slot.scope = None;
+                    slot.receipt = None;
+                    Ok(view)
+                })
+            },
+        )
         .await
 }
 #[tauri::command]

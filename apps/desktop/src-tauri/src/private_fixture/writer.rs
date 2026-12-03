@@ -98,10 +98,14 @@ pub(crate) async fn private_fixture_create<R: Runtime>(
         (record, lease, permit)
     };
     let answer = record.receipt.clone();
+    let session = record.session.clone();
     tauri::async_runtime::spawn(async move {
         let _permit = permit;
         let fixtures = app.state::<PrivateFixtures>();
-        let w = app.state::<Workbench>();
+        let w = app
+            .state::<crate::workspaces::Workspaces>()
+            .for_session(&session)
+            .await;
         let p = app.state::<Profiles>();
         finish(&fixtures, &w, &p, id, review, flag, record, lease).await;
     });

@@ -43,7 +43,10 @@ pub(crate) async fn mcp_change_scope<R: Runtime>(
         .try_acquire()
         .map_err(|_| "Other source checks are in progress.")?;
     let (source, view) = ChangeSource::capture(
-        &app.state::<Workbench>(),
+        &app.state::<crate::workspaces::Workspaces>()
+            .for_session(&session_id)
+            .await
+            .workbench,
         &app.state::<Profiles>(),
         &session_id,
         &tab_id,
@@ -99,61 +102,74 @@ pub(crate) async fn mcp_change_grant<R: Runtime>(
         .map_err(|_| "Other source checks are in progress.")?;
     scope
         .source
-        .recheck_scope(&app.state::<Workbench>(), &app.state::<Profiles>())
+        .recheck_scope(
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(&scope.source.target.session_id)
+                .await
+                .workbench,
+            &app.state::<Profiles>(),
+        )
         .await?;
     scope
         .source
-        .with_authority(&app.state::<Workbench>(), &app.state::<Profiles>(), || {
-            clients.access(|r, now| {
-                if r.comparison_session(&client_id)? != session {
-                    return Err(CHANGED.into());
-                }
-                let slot = r
-                    .changes
-                    .slots
-                    .get_mut(&session)
-                    .filter(|s| {
-                        s.pending
-                            .as_ref()
-                            .is_some_and(|pending| Arc::ptr_eq(pending, &scope))
-                    })
-                    .ok_or(CHANGED)?;
-                let deadline = clients.clock.deadline(now, LIFE);
-                let id = new_id();
-                let g = Change {
-                    owner: client_id,
-                    session: session.clone(),
-                    source: scope.source.clone(),
-                    view: McpChangeGrant {
-                        id: id.clone(),
-                        scope: scope.view.clone(),
-                        phase: "granted".into(),
-                        can_revoke: true,
-                        expires_at: deadline.expires()?,
-                        proposal_id: None,
-                        approval_id: None,
-                        job_id: None,
-                        digest: None,
-                        decision_expires_at: None,
-                        replacement: None,
-                        observed: None,
-                        observation: None,
-                    },
-                    deadline,
-                    decision: None,
-                    enabled: true,
-                };
-                r.store.scoped(
-                    &g.audit(None, "propose_data_changes"),
-                    "One staging proposal allowed",
-                    0,
-                )?;
-                slot.pending = None;
-                slot.latest = Some(id.clone());
-                r.changes.grants.insert(id, g);
-                Ok(())
-            })
-        })
+        .with_authority(
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(&scope.source.target.session_id)
+                .await
+                .workbench,
+            &app.state::<Profiles>(),
+            || {
+                clients.access(|r, now| {
+                    if r.comparison_session(&client_id)? != session {
+                        return Err(CHANGED.into());
+                    }
+                    let slot = r
+                        .changes
+                        .slots
+                        .get_mut(&session)
+                        .filter(|s| {
+                            s.pending
+                                .as_ref()
+                                .is_some_and(|pending| Arc::ptr_eq(pending, &scope))
+                        })
+                        .ok_or(CHANGED)?;
+                    let deadline = clients.clock.deadline(now, LIFE);
+                    let id = new_id();
+                    let g = Change {
+                        owner: client_id,
+                        session: session.clone(),
+                        source: scope.source.clone(),
+                        view: McpChangeGrant {
+                            id: id.clone(),
+                            scope: scope.view.clone(),
+                            phase: "granted".into(),
+                            can_revoke: true,
+                            expires_at: deadline.expires()?,
+                            proposal_id: None,
+                            approval_id: None,
+                            job_id: None,
+                            digest: None,
+                            decision_expires_at: None,
+                            replacement: None,
+                            observed: None,
+                            observation: None,
+                        },
+                        deadline,
+                        decision: None,
+                        enabled: true,
+                    };
+                    r.store.scoped(
+                        &g.audit(None, "propose_data_changes"),
+                        "One staging proposal allowed",
+                        0,
+                    )?;
+                    slot.pending = None;
+                    slot.latest = Some(id.clone());
+                    r.changes.grants.insert(id, g);
+                    Ok(())
+                })
+            },
+        )
         .await?;
     clients.view()
 }
@@ -221,7 +237,13 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
             .try_acquire()
             .map_err(|_| "Other source checks are in progress.")?;
         if source
-            .check_writer_authority(&app.state::<Workbench>(), &app.state::<Profiles>())
+            .check_writer_authority(
+                &app.state::<crate::workspaces::Workspaces>()
+                    .for_session(&source.target.session_id)
+                    .await
+                    .workbench,
+                &app.state::<Profiles>(),
+            )
             .await
             .is_err()
         {
@@ -281,7 +303,10 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
             .clone()
             .try_acquire_owned()
             .map_err(|_| "Other staging jobs are running. Review this decision again.")?;
-        let desktop_slot = app.state::<Workbench>().jobs.admit()?;
+        let desktop_slot = app
+            .state::<crate::workspaces::Workspaces>()
+            .jobs()
+            .admit()?;
         let replacement = g.view.replacement.clone().ok_or(CHANGED)?;
         let job = new_id();
         let writer_key = getrandom::u64().map_err(|_| store::PRIVATE)? as i64;
@@ -320,9 +345,14 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
     };
     let work = if approve {
         source
-            .with_authority(&app.state::<Workbench>(), &app.state::<Profiles>(), || {
-                clients.access(decide)
-            })
+            .with_authority(
+                &app.state::<crate::workspaces::Workspaces>()
+                    .for_session(&source.target.session_id)
+                    .await
+                    .workbench,
+                &app.state::<Profiles>(),
+                || clients.access(decide),
+            )
             .await?
     } else {
         clients.access(decide)?

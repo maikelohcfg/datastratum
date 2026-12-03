@@ -17,7 +17,10 @@ impl Lease {
         let editor = Uuid::parse_str(&snapshot.editor_id).map_err(|_| STALE)?;
         let cleanup: Cleanup = Box::new(move || {
             Box::pin(async move {
-                let w = app.state::<Workbench>();
+                let w = app
+                    .state::<crate::workspaces::Workspaces>()
+                    .for_session(&session.to_string())
+                    .await;
                 if w.editor_adopted(session, editor) == Some(false) {
                     let _ = w.close_editor(session, editor).await;
                 }
@@ -162,7 +165,10 @@ pub(crate) async fn portable_draft<R: Runtime>(
             Ok(())
         });
     });
-    let w = app.state::<Workbench>();
+    let w = app
+        .state::<crate::workspaces::Workspaces>()
+        .for_session(&session_id)
+        .await;
     let p = app.state::<Profiles>();
     let result = async {
         let source =
@@ -232,7 +238,10 @@ pub(crate) async fn portable_opened<R: Runtime>(
             })
             .ok_or_else(|| STALE.into())
     })?;
-    let w = app.state::<Workbench>();
+    let w = app
+        .state::<crate::workspaces::Workspaces>()
+        .for_session(&request.session)
+        .await;
     let p = app.state::<Profiles>();
     let result = async {
         let catalog = Uuid::parse_str(&request.session).map_err(|_| STALE)?;

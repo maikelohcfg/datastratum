@@ -89,7 +89,10 @@ async fn read<R: Runtime>(
         .readers
         .try_acquire()
         .map_err(|_| "Other metadata reads are in progress.")?;
-    let w = app.state::<Workbench>();
+    let w = app
+        .state::<crate::workspaces::Workspaces>()
+        .for_session(&src.target.session_id)
+        .await;
     let p = app.state::<Profiles>();
     tokio::time::timeout(TOOL_LIMIT, async {
         src.check(&w, &p).await?;
@@ -208,43 +211,50 @@ pub(super) async fn dispatch<R: Runtime>(
         return Err(CHANGED.into());
     }
     let src = &review.scope.source;
-    src.with_authority(&app.state::<Workbench>(), &app.state::<Profiles>(), || {
-        clients.access(|r, _| {
-            if r.comparison_session(&owner)? != session {
-                return Err(CHANGED.into());
-            }
-            let active = r
-                .catalogs
-                .get(session)
-                .and_then(|s| s.active.as_ref())
-                .filter(|g| Arc::ptr_eq(&g.review, &review))
-                .ok_or(CHANGED)?;
-            let audit = Audit {
-                client: owner,
-                grant: review.handle.clone(),
-                profile: src.owner.to_string(),
-                revision: src.target.connection_revision,
-                operation: Some(new_id()),
-                tool: Some(tool.name()),
-            };
-            let bytes = review.payload.get(tool.name()).ok_or(CHANGED)?.to_string();
-            r.store.scoped(&audit, "Catalog disclosure admitted", 0)?;
-            if clients
-                .clock
-                .remaining(&active.deadline, clients.clock.now()?)
-                == 0
-            {
-                return Err(CHANGED.into());
-            }
-            let sent = send(&bytes);
-            let result = if sent {
-                "Catalog handed to paired bridge"
-            } else {
-                "Catalog handoff unconfirmed"
-            };
-            r.receipt_warning |= r.store.scoped(&audit, result, 0).is_err();
-            if sent { Ok(()) } else { Err(CHANGED.into()) }
-        })
-    })
+    src.with_authority(
+        &app.state::<crate::workspaces::Workspaces>()
+            .for_session(&src.target.session_id)
+            .await
+            .workbench,
+        &app.state::<Profiles>(),
+        || {
+            clients.access(|r, _| {
+                if r.comparison_session(&owner)? != session {
+                    return Err(CHANGED.into());
+                }
+                let active = r
+                    .catalogs
+                    .get(session)
+                    .and_then(|s| s.active.as_ref())
+                    .filter(|g| Arc::ptr_eq(&g.review, &review))
+                    .ok_or(CHANGED)?;
+                let audit = Audit {
+                    client: owner,
+                    grant: review.handle.clone(),
+                    profile: src.owner.to_string(),
+                    revision: src.target.connection_revision,
+                    operation: Some(new_id()),
+                    tool: Some(tool.name()),
+                };
+                let bytes = review.payload.get(tool.name()).ok_or(CHANGED)?.to_string();
+                r.store.scoped(&audit, "Catalog disclosure admitted", 0)?;
+                if clients
+                    .clock
+                    .remaining(&active.deadline, clients.clock.now()?)
+                    == 0
+                {
+                    return Err(CHANGED.into());
+                }
+                let sent = send(&bytes);
+                let result = if sent {
+                    "Catalog handed to paired bridge"
+                } else {
+                    "Catalog handoff unconfirmed"
+                };
+                r.receipt_warning |= r.store.scoped(&audit, result, 0).is_err();
+                if sent { Ok(()) } else { Err(CHANGED.into()) }
+            })
+        },
+    )
     .await
 }

@@ -30,7 +30,10 @@ pub(crate) async fn mcp_query_scope<R: Runtime>(
         .try_acquire()
         .map_err(|_| "Other PostgreSQL reviews are in progress.")?;
     let (source, view) = RowSource::capture(
-        &app.state::<Workbench>(),
+        &app.state::<crate::workspaces::Workspaces>()
+            .for_session(&session_id)
+            .await
+            .workbench,
         &app.state::<Profiles>(),
         &session_id,
         &schema,
@@ -93,24 +96,31 @@ pub(crate) async fn mcp_query_review<R: Runtime>(
     };
     scope
         .source
-        .with_authority(&app.state::<Workbench>(), &app.state::<Profiles>(), || {
-            clients.access(|r, _| {
-                if r.comparison_session(&client_id)? != session {
-                    return Err(CHANGED.into());
-                }
-                let slot = r
-                    .queries
-                    .get_mut(&session)
-                    .filter(|s| s.request == id && s.scope.is_some())
-                    .ok_or(CHANGED)?;
-                slot.review = Some(Arc::new(Review {
-                    scope: scope.clone(),
-                    view: view.clone(),
-                    plan,
-                }));
-                Ok(view)
-            })
-        })
+        .with_authority(
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(scope.source.session_id())
+                .await
+                .workbench,
+            &app.state::<Profiles>(),
+            || {
+                clients.access(|r, _| {
+                    if r.comparison_session(&client_id)? != session {
+                        return Err(CHANGED.into());
+                    }
+                    let slot = r
+                        .queries
+                        .get_mut(&session)
+                        .filter(|s| s.request == id && s.scope.is_some())
+                        .ok_or(CHANGED)?;
+                    slot.review = Some(Arc::new(Review {
+                        scope: scope.clone(),
+                        view: view.clone(),
+                        plan,
+                    }));
+                    Ok(view)
+                })
+            },
+        )
         .await
 }
 #[tauri::command]
@@ -149,58 +159,65 @@ pub(crate) async fn mcp_query_grant<R: Runtime>(
     review
         .scope
         .source
-        .with_authority(&app.state::<Workbench>(), &app.state::<Profiles>(), || {
-            clients.access(|r, now| {
-                if r.comparison_session(&client_id)? != session {
-                    return Err(CHANGED.into());
-                }
-                let slot = r
-                    .queries
-                    .get_mut(&session)
-                    .filter(|s| {
-                        s.grant.is_none()
-                            && s.review.as_ref().is_some_and(|v| Arc::ptr_eq(v, &review))
-                    })
-                    .ok_or(CHANGED)?;
-                let deadline = clients.clock.deadline(now, Duration::from_secs(15 * 60));
-                let id = new_id();
-                let audit = Audit {
-                    client: client_id,
-                    grant: id.clone(),
-                    profile: review.scope.source.profile_id.clone(),
-                    revision: review.scope.source.revision,
-                    tool: Some("explain_query"),
-                    operation: None,
-                };
-                let view = McpQueryGrant {
-                    id,
-                    expires_at: deadline.expires()?,
-                    status: "active".into(),
-                    allow_editor,
-                    review: review.view.clone(),
-                };
-                r.store.scoped(
-                    &audit,
-                    if allow_editor {
-                        "Estimate and unsent editor grant issued"
-                    } else {
-                        "Estimate-only grant issued"
-                    },
-                    review.view.columns.len(),
-                )?;
-                slot.grant = Some(Grant {
-                    view,
-                    deadline,
-                    review: Some(review.clone()),
-                    audit,
-                    open: None,
-                    awaiting_stdout: None,
-                });
-                slot.scope = None;
-                slot.review = None;
-                Ok(())
-            })
-        })
+        .with_authority(
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(review.scope.source.session_id())
+                .await
+                .workbench,
+            &app.state::<Profiles>(),
+            || {
+                clients.access(|r, now| {
+                    if r.comparison_session(&client_id)? != session {
+                        return Err(CHANGED.into());
+                    }
+                    let slot = r
+                        .queries
+                        .get_mut(&session)
+                        .filter(|s| {
+                            s.grant.is_none()
+                                && s.review.as_ref().is_some_and(|v| Arc::ptr_eq(v, &review))
+                        })
+                        .ok_or(CHANGED)?;
+                    let deadline = clients.clock.deadline(now, Duration::from_secs(15 * 60));
+                    let id = new_id();
+                    let audit = Audit {
+                        client: client_id,
+                        grant: id.clone(),
+                        profile: review.scope.source.profile_id.clone(),
+                        revision: review.scope.source.revision,
+                        tool: Some("explain_query"),
+                        operation: None,
+                    };
+                    let view = McpQueryGrant {
+                        id,
+                        expires_at: deadline.expires()?,
+                        status: "active".into(),
+                        allow_editor,
+                        review: review.view.clone(),
+                    };
+                    r.store.scoped(
+                        &audit,
+                        if allow_editor {
+                            "Estimate and unsent editor grant issued"
+                        } else {
+                            "Estimate-only grant issued"
+                        },
+                        review.view.columns.len(),
+                    )?;
+                    slot.grant = Some(Grant {
+                        view,
+                        deadline,
+                        review: Some(review.clone()),
+                        audit,
+                        open: None,
+                        awaiting_stdout: None,
+                    });
+                    slot.scope = None;
+                    slot.review = None;
+                    Ok(())
+                })
+            },
+        )
         .await?;
     clients.view()
 }
@@ -239,7 +256,10 @@ pub(crate) async fn mcp_query_take<R: Runtime>(
     let (_, _, review) = clients.access(|r, _| r.query_request(&request_id))?;
     recheck(&app, &review).await?;
     let source = &review.scope.source;
-    let w = app.state::<Workbench>();
+    let w = app
+        .state::<crate::workspaces::Workspaces>()
+        .for_session(source.session_id())
+        .await;
     let catalog = Uuid::parse_str(source.session_id()).map_err(|_| CHANGED)?;
     let prior = source
         .with_authority(&w, &app.state::<Profiles>(), || {
@@ -307,7 +327,10 @@ pub(crate) async fn mcp_query_opened<R: Runtime>(
     let (s, id, review) = clients.access(|r, _| r.query_request(&request_id))?;
     let source = &review.scope.source;
     let catalog = Uuid::parse_str(source.session_id()).map_err(|_| CHANGED)?;
-    let w = app.state::<Workbench>();
+    let w = app
+        .state::<crate::workspaces::Workspaces>()
+        .for_session(source.session_id())
+        .await;
     let result = async {
         let ed = Uuid::parse_str(&editor_id).map_err(|_| CHANGED)?;
         if sql_fingerprint != fingerprint(&review.plan.sql) {

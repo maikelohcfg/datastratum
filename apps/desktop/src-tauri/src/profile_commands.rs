@@ -2,6 +2,7 @@ use crate::mongo_browser::MongoBrowser;
 use crate::profile_network::diagnostic;
 use crate::profiles::{Profiles, id};
 use crate::workbench::Workbench;
+use crate::workspaces::{Scoped, Workspaces};
 use datastratum_core::{
     ProfileCheck, ProfileCheckStatus, ProfileDraft, ProfileEngine, ProfileFields, ProfileSummary,
     WorkbenchContext,
@@ -33,14 +34,10 @@ pub async fn profile_open(
         .await
 }
 
-async fn editable(
-    profiles: &Profiles,
-    workbench: &Workbench,
-    mongo: &MongoBrowser,
-    draft: Uuid,
-) -> Result<(), String> {
+/// A saved profile stays read-only while any connection workspace holds it open.
+async fn editable(profiles: &Profiles, workspaces: &Workspaces, draft: Uuid) -> Result<(), String> {
     let owner = profiles.run(move |r| r.current_profile_id(draft)).await?;
-    if owner.is_some() && (workbench.has_active(owner).await || mongo.has_active(owner).await) {
+    if owner.is_some() && workspaces.has_active(owner).await {
         return Err("Disconnect this profile before editing it.".into());
     }
     Ok(())
@@ -49,14 +46,13 @@ async fn editable(
 #[tauri::command]
 pub async fn profile_save(
     profiles: State<'_, Profiles>,
-    workbench: State<'_, Workbench>,
-    mongo: State<'_, MongoBrowser>,
+    workspaces: State<'_, Workspaces>,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, &mongo, draft).await?;
+    editable(&profiles, &workspaces, draft).await?;
     profiles.run(move |r| r.save(draft, fields)).await
 }
 
@@ -73,14 +69,13 @@ pub async fn profile_discard(
 #[tauri::command]
 pub async fn profile_test(
     profiles: State<'_, Profiles>,
-    workbench: State<'_, Workbench>,
-    mongo: State<'_, MongoBrowser>,
+    workspaces: State<'_, Workspaces>,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileCheck, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, &mongo, draft).await?;
+    editable(&profiles, &workspaces, draft).await?;
     let (material, owner) = profiles
         .run(move |r| r.material(draft, &fields, false))
         .await?;
@@ -153,15 +148,14 @@ pub async fn profile_test(
 #[tauri::command]
 pub async fn profile_select_ca(
     profiles: State<'_, Profiles>,
-    workbench: State<'_, Workbench>,
-    mongo: State<'_, MongoBrowser>,
+    workspaces: State<'_, Workspaces>,
     window: tauri::WebviewWindow,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, &mongo, draft).await?;
+    editable(&profiles, &workspaces, draft).await?;
     let before = fields.clone();
     profiles
         .run(move |registry| registry.can_select_ca(draft, &before))
@@ -185,15 +179,14 @@ pub async fn profile_select_ca(
 #[tauri::command]
 pub async fn profile_pin(
     profiles: State<'_, Profiles>,
-    workbench: State<'_, Workbench>,
-    mongo: State<'_, MongoBrowser>,
+    workspaces: State<'_, Workspaces>,
     draft_id: String,
     fields: ProfileFields,
     fingerprint: String,
 ) -> Result<ProfileCheck, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, &mongo, draft).await?;
+    editable(&profiles, &workspaces, draft).await?;
     let requested = fields.clone();
     profiles.run(move |r| r.can_pin(draft, &requested)).await?;
     let bastion = fields
@@ -225,13 +218,15 @@ pub async fn profile_pin(
 #[tauri::command]
 pub async fn profile_connect(
     profiles: State<'_, Profiles>,
-    workbench: State<'_, Workbench>,
-    mongo: State<'_, crate::mongo_browser::MongoBrowser>,
+    workspaces: State<'_, Workspaces>,
+    workbench: Scoped<Workbench>,
+    mongo: Scoped<MongoBrowser>,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<WorkbenchContext, serde_json::Value> {
     let _action = profiles.actions.lock().await;
     let _route = mongo.route.lock().await;
+    // Each workspace holds one connection. Other workspaces keep theirs open.
     if workbench.has_active(None).await || mongo.has_active(None).await {
         return Err("Disconnect the active session before connecting to this profile.".into());
     }
@@ -241,6 +236,11 @@ pub async fn profile_connect(
         .run(move |r| r.material(draft, &requested, true))
         .await?;
     let owner = owner.ok_or("Save the profile before connecting.")?;
+    // One workspace per saved profile keeps every grant, job and disconnect bound to
+    // exactly one open connection of that profile.
+    if workspaces.open_elsewhere(owner.0, workbench.key()).await {
+        return Err("This profile is already open in another connection tab.".into());
+    }
     if fields.mysql.is_some() {
         let client = match material.connect_mysql().await {
             Ok(client) => client,
@@ -310,8 +310,8 @@ async fn connect_failure(profiles: &Profiles, owner: (Uuid, u32), check: Profile
 #[tauri::command]
 pub async fn profile_disconnect(
     profiles: State<'_, Profiles>,
-    workbench: State<'_, Workbench>,
-    mongo: State<'_, MongoBrowser>,
+    workbench: Scoped<Workbench>,
+    mongo: Scoped<MongoBrowser>,
     profile_id: String,
     session_id: String,
 ) -> Result<(), String> {
@@ -330,15 +330,14 @@ pub async fn profile_disconnect(
 #[tauri::command]
 pub async fn profile_credential(
     profiles: State<'_, Profiles>,
-    workbench: State<'_, Workbench>,
-    mongo: State<'_, MongoBrowser>,
+    workspaces: State<'_, Workspaces>,
     window: tauri::WebviewWindow,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, &mongo, draft).await?;
+    editable(&profiles, &workspaces, draft).await?;
     let target = fields.clone();
     let context = profiles
         .run(move |r| {
@@ -355,14 +354,13 @@ pub async fn profile_credential(
 #[tauri::command]
 pub async fn profile_reconcile(
     profiles: State<'_, Profiles>,
-    workbench: State<'_, Workbench>,
-    mongo: State<'_, MongoBrowser>,
+    workspaces: State<'_, Workspaces>,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workbench, &mongo, draft).await?;
+    editable(&profiles, &workspaces, draft).await?;
     profiles
         .run(move |r| {
             r.refresh_storage();

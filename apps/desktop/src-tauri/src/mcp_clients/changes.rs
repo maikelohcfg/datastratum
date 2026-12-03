@@ -338,7 +338,14 @@ pub(super) async fn invoke<R: Runtime>(
             Ok(r.change(session, &id)?.source.clone())
         })?;
         source
-            .with_authority(&app.state::<Workbench>(), &app.state::<Profiles>(), call)
+            .with_authority(
+                &app.state::<crate::workspaces::Workspaces>()
+                    .for_session(&source.target.session_id)
+                    .await
+                    .workbench,
+                &app.state::<Profiles>(),
+                call,
+            )
             .await?
     } else {
         call()?

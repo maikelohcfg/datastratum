@@ -36,7 +36,10 @@ impl Draft {
         let id = Uuid::parse_str(&snapshot.editor_id).map_err(|_| CHANGED)?;
         let release: Cleanup = Box::new(move || {
             Box::pin(async move {
-                let w = app.state::<Workbench>();
+                let w = app
+                    .state::<crate::workspaces::Workspaces>()
+                    .for_session(&catalog.to_string())
+                    .await;
                 if w.editor_adopted(catalog, id) == Some(false) {
                     let _ = w.close_editor(catalog, id).await;
                 }
@@ -284,7 +287,10 @@ async fn estimate<R: Runtime>(
     let plan = timeout(
         TOOL_LIMIT,
         scope.source.estimate(
-            &app.state::<Workbench>(),
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(scope.source.session_id())
+                .await
+                .workbench,
             &app.state::<Profiles>(),
             columns,
             after,

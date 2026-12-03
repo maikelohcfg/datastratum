@@ -15,7 +15,10 @@ async fn execute<R: Runtime>(
     op: &Work,
 ) -> Result<(&'static str, Option<String>)> {
     let clients = app.state::<McpClients>();
-    let w = app.state::<Workbench>();
+    let w = app
+        .state::<crate::workspaces::Workspaces>()
+        .for_session(&op.source.target.session_id)
+        .await;
     let p = app.state::<Profiles>();
     clients.access(|r, _| r.change(&op.session, &op.audit.grant).map(|_| ()))?;
     let mut live = op.source.connect_writer(&w, &p).await?;

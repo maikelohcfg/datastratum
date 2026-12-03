@@ -205,6 +205,7 @@ pub(crate) async fn customer_compare_start<R: Runtime>(
         &fields.database,
         "customers",
     );
+    let bound_session = session_id.clone();
     let blank = Status {
         run_id,
         session_id,
@@ -266,7 +267,10 @@ pub(crate) async fn customer_compare_start<R: Runtime>(
     let view = new.view();
     tauri::async_runtime::spawn(async move {
         let p = app.state::<Profiles>();
-        let w = app.state::<Workbench>();
+        let w = app
+            .state::<crate::workspaces::Workspaces>()
+            .for_session(&bound_session)
+            .await;
         worker::run(&new, &w, &p, rx).await;
         drop(permit);
         app.state::<Comparisons>().release_later(run, &new);

@@ -167,7 +167,10 @@ async fn checked_page<R: Runtime>(
     let page = tokio::time::timeout(
         TOOL_LIMIT,
         scope.source.page(
-            &app.state::<Workbench>(),
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(scope.source.session_id())
+                .await
+                .workbench,
             &app.state::<Profiles>(),
             columns,
             after,

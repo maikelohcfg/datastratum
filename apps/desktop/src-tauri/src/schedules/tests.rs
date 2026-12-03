@@ -175,6 +175,7 @@ fn live_schedule() {
     let cancellable = wait(&|v| v["runs"][0]["steps"][2]["phase"] == "running");
     let catalog = block_on(crate::portable_profile::connect(
         app.handle(),
+        &app.state::<crate::workspaces::Workspaces>().sole(),
         &ws.profiles[0],
         |publish| {
             publish();

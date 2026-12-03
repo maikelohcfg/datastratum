@@ -5,7 +5,7 @@ use tauri::State;
 #[tauri::command]
 pub(crate) async fn mcp_clients_state(
     state: State<'_, McpClients>,
-    workbench: State<'_, Workbench>,
+    workspaces: State<'_, crate::workspaces::Workspaces>,
     profiles: State<'_, Profiles>,
 ) -> Result<McpClientsState> {
     let active = state.access(|r, _| {
@@ -15,8 +15,13 @@ pub(crate) async fn mcp_clients_state(
             .collect::<Vec<_>>())
     })?;
     if !active.is_empty() {
-        let current = workbench.saved_postgres_target().await;
         for (id, grant, owner_session) in active {
+            // Check each grant against its own connection workspace only.
+            let current = workspaces
+                .for_session(&owner_session)
+                .await
+                .saved_postgres_target()
+                .await;
             if !current
                 .as_ref()
                 .is_some_and(|t| t.session_id == owner_session && grant.matches_target(t))

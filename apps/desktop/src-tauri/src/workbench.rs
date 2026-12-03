@@ -52,6 +52,9 @@ pub struct Workbench {
     handles: EditorHandles,
     tables: tables::TableHandles,
     draft_handoffs: builder::Handoffs,
+    /// PostgreSQL editor sessions draw from one desktop-wide pool shared by every
+    /// open connection workspace.
+    editor_slots: Arc<tokio::sync::Semaphore>,
 }
 
 enum State {
@@ -95,7 +98,17 @@ struct Origin {
 }
 
 impl Workbench {
+    /// A standalone workbench with its own limits, for native tests.
+    #[cfg(test)]
     pub fn new(pending: Option<(ConnectionMode, PathBuf)>) -> Self {
+        Self::with_shared(pending, &crate::workspaces::Shared::default())
+    }
+
+    /// Create one connection workspace's state machine over the desktop-wide limits.
+    pub(crate) fn with_shared(
+        pending: Option<(ConnectionMode, PathBuf)>,
+        shared: &crate::workspaces::Shared,
+    ) -> Self {
         let state = if pending.is_some() {
             State::Pending
         } else {
@@ -103,7 +116,8 @@ impl Workbench {
         };
         Self {
             launch: pending,
-            jobs: Default::default(),
+            jobs: shared.jobs.clone(),
+            editor_slots: shared.editor_slots.clone(),
             keys: Default::default(),
             file_choices: Default::default(),
             duck_choices: Default::default(),
@@ -139,10 +153,11 @@ impl Workbench {
         if let Some((mode, directory)) = &self.launch
             && (matches!(*state, State::Pending) || retry && matches!(*state, State::Failed(_)))
         {
-            *state = match Connected::open(*mode, directory.clone()).await {
-                Ok(connection) => State::Connected(Box::new(connection)),
-                Err(message) => State::Failed(message),
-            };
+            *state =
+                match Connected::open(*mode, directory.clone(), self.editor_slots.clone()).await {
+                    Ok(connection) => State::Connected(Box::new(connection)),
+                    Err(message) => State::Failed(message),
+                };
         }
         match &*state {
             State::Connected(connection) => Ok(WorkbenchContext::Connected {
@@ -355,6 +370,28 @@ impl Workbench {
         }
     }
 
+    /// Report whether a native session identifier belongs to this workspace's current
+    /// relational, file or analytical connection. Key-value and document sessions live in
+    /// their own browsers and are checked by the registry.
+    pub(crate) async fn owns_session(&self, session: &str) -> bool {
+        let state = self.state.lock().await;
+        match &*state {
+            State::Connected(c) => c.target.session_id == session,
+            State::Mysql(c) => c.target.session_id == session,
+            State::Analytics(local) => local.id() == session,
+            State::Duckdb(c) => c.receipt.session_id == session,
+            State::Sqlite(c) => c.receipt.session_id == session,
+            _ => false,
+        }
+    }
+
+    /// The saved PostgreSQL target this workspace holds, if its catalog session is idle.
+    pub(crate) async fn saved_postgres_profile(&self, profile: &str) -> Option<WorkbenchTarget> {
+        self.saved_postgres_target()
+            .await
+            .filter(|target| target.connection_id == profile)
+    }
+
     pub async fn close(&self) {
         let mut state = self.state.lock().await;
         match std::mem::replace(&mut *state, State::Disconnected) {
@@ -467,7 +504,13 @@ impl Workbench {
             port: fields.port,
             source: EditorSource::Saved(profiles.clone(), owner),
         };
-        let connected = Connected::adopt(live, origin, profiles.directory()).await?;
+        let connected = Connected::adopt(
+            live,
+            origin,
+            profiles.directory(),
+            self.editor_slots.clone(),
+        )
+        .await?;
         profiles.run(move |r| r.check_revision(owner)).await?;
         let target = Box::new(connected.target.clone());
         let mut choices = self.duck_choices.lock().await;
@@ -533,7 +576,11 @@ impl Connected {
         }
     }
 
-    async fn open(mode: ConnectionMode, directory: PathBuf) -> Result<Self, String> {
+    async fn open(
+        mode: ConnectionMode,
+        directory: PathBuf,
+        slots: Arc<tokio::sync::Semaphore>,
+    ) -> Result<Self, String> {
         let source =
             Arc::new(LauncherConnection::from_environment(mode).map_err(|e| e.to_string())?);
         let native = source.connect().await.map_err(|e| e.to_string())?;
@@ -558,10 +605,15 @@ impl Connected {
             port: source.endpoint.port,
             source: EditorSource::Launcher(source),
         };
-        Self::adopt(LiveDatabase { session: native }, origin, directory).await
+        Self::adopt(LiveDatabase { session: native }, origin, directory, slots).await
     }
 
-    async fn adopt(live: LiveDatabase, origin: Origin, directory: PathBuf) -> Result<Self, String> {
+    async fn adopt(
+        live: LiveDatabase,
+        origin: Origin,
+        directory: PathBuf,
+        slots: Arc<tokio::sync::Semaphore>,
+    ) -> Result<Self, String> {
         let mut native = live.session;
         let (database, schema, server_version) = server_identity(&mut native).await?;
         let transaction = match native.transaction_status() {
@@ -619,6 +671,7 @@ impl Connected {
                 origin.revision,
                 activity,
                 &results_directory,
+                slots,
             ),
         })
     }

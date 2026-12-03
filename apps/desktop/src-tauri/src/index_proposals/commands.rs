@@ -173,7 +173,10 @@ pub(crate) async fn index_proposal_approve<R: Runtime>(
 
 async fn run<R: Runtime>(app: &AppHandle<R>, source: Source, r: Record) {
     let proposals = app.state::<IndexProposals>();
-    let w = app.state::<Workbench>();
+    let w = app
+        .state::<crate::workspaces::Workspaces>()
+        .for_session(&source.target.session_id)
+        .await;
     let p = app.state::<Profiles>();
     let i = &r.intent;
     let operation = async {

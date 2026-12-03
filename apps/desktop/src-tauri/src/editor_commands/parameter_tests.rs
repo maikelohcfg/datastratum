@@ -58,7 +58,7 @@ pub(crate) fn invoke(
             error: CallbackFn(1),
             url: url.parse().unwrap(),
             body: InvokeBody::Json(args),
-            headers: Default::default(),
+            headers: crate::workspaces::test_headers(window),
             invoke_key: INVOKE_KEY.into(),
         },
     )

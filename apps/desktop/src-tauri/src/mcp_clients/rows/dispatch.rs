@@ -58,7 +58,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
     let checked = async {
         recheck(app, &review).await?;
         review.scope.source.with_authority(
-            &app.state::<Workbench>(), &app.state::<Profiles>(), || {
+            &app.state::<crate::workspaces::Workspaces>().for_session(review.scope.source.session_id()).await.workbench, &app.state::<Profiles>(), || {
                 clients.access(|r, _| {
                     let grant = r.row_grant(session, &id)?;
                     if !read {

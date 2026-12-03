@@ -30,7 +30,10 @@ pub(crate) async fn mcp_row_scope<R: Runtime>(
     let (source, view) = tokio::time::timeout(
         TOOL_LIMIT,
         RowSource::capture(
-            &app.state::<Workbench>(),
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(&session_id)
+                .await
+                .workbench,
             &app.state::<Profiles>(),
             &session_id,
             &schema,
@@ -98,24 +101,31 @@ pub(crate) async fn mcp_row_review<R: Runtime>(
     };
     scope
         .source
-        .with_authority(&app.state::<Workbench>(), &app.state::<Profiles>(), || {
-            clients.access(|r, _| {
-                if r.comparison_session(&client_id)? != session {
-                    return Err(CHANGED.into());
-                }
-                let slot = r
-                    .rows
-                    .get_mut(&session)
-                    .filter(|s| s.request == id && s.scope.is_some())
-                    .ok_or(CHANGED)?;
-                slot.review = Some(Arc::new(Review {
-                    view: view.clone(),
-                    scope: scope.clone(),
-                    page,
-                }));
-                Ok(view)
-            })
-        })
+        .with_authority(
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(scope.source.session_id())
+                .await
+                .workbench,
+            &app.state::<Profiles>(),
+            || {
+                clients.access(|r, _| {
+                    if r.comparison_session(&client_id)? != session {
+                        return Err(CHANGED.into());
+                    }
+                    let slot = r
+                        .rows
+                        .get_mut(&session)
+                        .filter(|s| s.request == id && s.scope.is_some())
+                        .ok_or(CHANGED)?;
+                    slot.review = Some(Arc::new(Review {
+                        view: view.clone(),
+                        scope: scope.clone(),
+                        page,
+                    }));
+                    Ok(view)
+                })
+            },
+        )
         .await
 }
 #[tauri::command]
@@ -154,51 +164,58 @@ pub(crate) async fn mcp_row_grant<R: Runtime>(
     review
         .scope
         .source
-        .with_authority(&app.state::<Workbench>(), &app.state::<Profiles>(), || {
-            clients.access(|r, now| {
-                if r.comparison_session(&client_id)? != session {
-                    return Err(CHANGED.into());
-                }
-                let slot = r
-                    .rows
-                    .get_mut(&session)
-                    .filter(|s| {
-                        s.grant.is_none()
-                            && s.review.as_ref().is_some_and(|v| Arc::ptr_eq(v, &review))
-                    })
-                    .ok_or(CHANGED)?;
-                let deadline = clients
-                    .clock
-                    .deadline(now, Duration::from_secs(u64::from(minutes) * 60));
-                let id = new_id();
-                let scope = Audit {
-                    client: client_id.clone(),
-                    grant: id.clone(),
-                    profile: review.scope.source.profile_id.clone(),
-                    revision: review.scope.source.revision,
-                    tool: Some("execute_read_query"),
-                    operation: None,
-                };
-                let audit = RowAudit {
-                    scope,
-                    review_id: review.view.id.clone(),
-                    columns: review.view.columns.len(),
-                    rows: review.view.row_count,
-                    bytes: review.page.result_json.len(),
-                };
-                r.store.row(&audit, "One-use row grant issued")?;
-                slot.grant = Some(Grant {
-                    expires: deadline.expires()?,
-                    id,
-                    deadline,
-                    review: review.clone(),
-                    audit,
-                });
-                slot.scope = None;
-                slot.review = None;
-                Ok(())
-            })
-        })
+        .with_authority(
+            &app.state::<crate::workspaces::Workspaces>()
+                .for_session(review.scope.source.session_id())
+                .await
+                .workbench,
+            &app.state::<Profiles>(),
+            || {
+                clients.access(|r, now| {
+                    if r.comparison_session(&client_id)? != session {
+                        return Err(CHANGED.into());
+                    }
+                    let slot = r
+                        .rows
+                        .get_mut(&session)
+                        .filter(|s| {
+                            s.grant.is_none()
+                                && s.review.as_ref().is_some_and(|v| Arc::ptr_eq(v, &review))
+                        })
+                        .ok_or(CHANGED)?;
+                    let deadline = clients
+                        .clock
+                        .deadline(now, Duration::from_secs(u64::from(minutes) * 60));
+                    let id = new_id();
+                    let scope = Audit {
+                        client: client_id.clone(),
+                        grant: id.clone(),
+                        profile: review.scope.source.profile_id.clone(),
+                        revision: review.scope.source.revision,
+                        tool: Some("execute_read_query"),
+                        operation: None,
+                    };
+                    let audit = RowAudit {
+                        scope,
+                        review_id: review.view.id.clone(),
+                        columns: review.view.columns.len(),
+                        rows: review.view.row_count,
+                        bytes: review.page.result_json.len(),
+                    };
+                    r.store.row(&audit, "One-use row grant issued")?;
+                    slot.grant = Some(Grant {
+                        expires: deadline.expires()?,
+                        id,
+                        deadline,
+                        review: review.clone(),
+                        audit,
+                    });
+                    slot.scope = None;
+                    slot.review = None;
+                    Ok(())
+                })
+            },
+        )
         .await?;
     clients.view()
 }

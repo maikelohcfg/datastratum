@@ -2,7 +2,6 @@
 //! explicit connection action resolves authentication material.
 use crate::{
     ai_context::source::Source,
-    mongo_browser::MongoBrowser,
     profiles::{Profiles, id},
     workbench::Workbench,
 };
@@ -107,14 +106,22 @@ pub(crate) async fn source(
 
 pub(crate) async fn connect<R: Runtime>(
     app: &AppHandle<R>,
+    workspace: &crate::workspaces::Workspace,
     profile: &PortableProfile,
     admit: impl Fn(Box<dyn FnOnce() + '_>) -> Result<()>,
 ) -> Result<WorkbenchTarget> {
-    let w = app.state::<Workbench>();
+    let w = &workspace.workbench;
     let p = app.state::<Profiles>();
-    let mongo = app.state::<MongoBrowser>();
+    let mongo = &workspace.mongo;
     let _action = p.actions.lock().await;
     let _route = mongo.route.lock().await;
+    if app
+        .state::<crate::workspaces::Workspaces>()
+        .open_elsewhere(id(&profile.id)?, workspace.key())
+        .await
+    {
+        return Err("This profile is already open in another connection tab.".into());
+    }
     if let Some(target) = w.saved_postgres_target().await {
         let captured = source(&w, &p, &target.session_id, profile).await?;
         captured

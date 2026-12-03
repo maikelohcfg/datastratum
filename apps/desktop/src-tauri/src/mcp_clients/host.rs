@@ -43,21 +43,28 @@ impl<R: Runtime> Host<R> {
         a: &Admission,
         names: &[String],
     ) -> Result<(Source, Vec<Column>)> {
-        let w = self.0.state::<Workbench>();
+        let registry = self.0.state::<crate::workspaces::Workspaces>();
         let p = self.0.state::<Profiles>();
         let state = self.0.state::<McpClients>();
         let _permit = state
             .readers
             .try_acquire()
             .map_err(|_| "Other metadata reads are in progress.")?;
-        let target = w
-            .saved_postgres_target()
-            .await
-            .ok_or(if a.binding.is_some() {
-                STALE
-            } else {
-                "Open the saved PostgreSQL connection."
-            })?;
+        // Resolve only the workspace that holds the grant's own connection: its bound
+        // session, or for a restored registration the open workspace of its saved profile.
+        let bound = match &a.binding {
+            Some(id) => {
+                let w = registry.for_session(id).await;
+                let target = w.saved_postgres_target().await;
+                target.map(|target| (w, target))
+            }
+            None => registry.saved_postgres_profile(&a.grant.owner).await,
+        };
+        let (w, target) = bound.ok_or(if a.binding.is_some() {
+            STALE
+        } else {
+            "Open the saved PostgreSQL connection."
+        })?;
         if a.binding.is_none() && target.connection_id != a.grant.owner {
             return Err("Open the saved PostgreSQL connection.".into());
         }
@@ -377,7 +384,11 @@ impl<R: Runtime> Broker for Host<R> {
             // Read again after transport backpressure or a delayed delivery. Only a
             // newly verified projection may reach the socket.
             let (source, columns) = self.read(session, &admission, &held.names).await?;
-            let workbench = self.0.state::<Workbench>();
+            let workbench = self
+                .0
+                .state::<crate::workspaces::Workspaces>()
+                .for_session(&source.target.session_id)
+                .await;
             let profiles = self.0.state::<Profiles>();
             source
                 .with_authority(&workbench, &profiles, || {

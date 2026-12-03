@@ -138,8 +138,8 @@ fn tick<R: Runtime>(app: &AppHandle<R>, at: i64) -> Result<()> {
             return Ok(vec![]);
         }
         let awake = s.last_tick <= at && at.saturating_sub(s.last_tick) <= GAP;
-        let workbench = app.state::<crate::workbench::Workbench>();
-        let claims = s.db()?.due(at, s.started_ms, awake, &workbench.jobs)?;
+        let workspaces = app.state::<crate::workspaces::Workspaces>();
+        let claims = s.db()?.due(at, s.started_ms, awake, workspaces.jobs())?;
         s.last_tick = at;
         Ok(claims
             .into_iter()

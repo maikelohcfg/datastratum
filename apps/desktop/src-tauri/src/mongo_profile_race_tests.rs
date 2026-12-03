@@ -110,7 +110,8 @@ impl Changes {
         profile_connect(
             app.state(),
             app.state(),
-            app.state(),
+            crate::workspaces::Scoped::sole(app.handle()),
+            crate::workspaces::Scoped::sole(app.handle()),
             self.saved.draft_id.clone(),
             self.saved.fields.clone(),
         )
@@ -152,9 +153,13 @@ fn changed_during_failed_connect() {
             "This profile changed. Reopen it before continuing."
         );
         assert_eq!(
-            workbench_context(app.state(), app.state(), None)
-                .await
-                .unwrap(),
+            workbench_context(
+                crate::workspaces::Scoped::sole(app.handle()),
+                crate::workspaces::Scoped::sole(app.handle()),
+                None
+            )
+            .await
+            .unwrap(),
             WorkbenchContext::Disconnected,
         );
     });
@@ -236,9 +241,13 @@ fn live_changed_during_denied_read() {
             2
         );
         assert_eq!(
-            workbench_context(app.state(), app.state(), None)
-                .await
-                .unwrap(),
+            workbench_context(
+                crate::workspaces::Scoped::sole(app.handle()),
+                crate::workspaces::Scoped::sole(app.handle()),
+                None
+            )
+            .await
+            .unwrap(),
             WorkbenchContext::ProfileClosed { changed: true },
         );
     });
@@ -306,9 +315,13 @@ fn live_revision_changed_while_aggregation_waited_for_admission() {
             .unwrap();
         assert_eq!(result, "failed");
         assert_eq!(
-            workbench_context(app.state(), app.state(), None)
-                .await
-                .unwrap(),
+            workbench_context(
+                crate::workspaces::Scoped::sole(app.handle()),
+                crate::workspaces::Scoped::sole(app.handle()),
+                None
+            )
+            .await
+            .unwrap(),
             WorkbenchContext::ProfileClosed { changed: true }
         );
     });
