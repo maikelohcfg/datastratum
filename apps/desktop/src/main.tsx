@@ -14,6 +14,7 @@ import { nativeMessage } from "./sql-native";
 import { useExportJobs } from "./use-export-jobs";
 import type { DuckdbSourceReceipt, DuckdbSourceKind } from "./duckdb-source-native";
 import type { FileReceipt } from "./sqlite-file-native";
+import { ConnectionShell, summarize, type PaneProps } from "./connection-shell";
 import "./workbench.css";
 
 const ConnectionSheet=lazy(()=>import("./connection-sheet").then(m=>({default:m.ConnectionSheet})));
@@ -26,8 +27,11 @@ const MongoWorkbench = lazy(() => import("./mongo-workbench"));
 const KeyWorkbench = lazy(() => import("./key-workbench"));
 const MysqlWorkbench = lazy(() => import("./mysql-workbench"));
 
-function Desktop() {
-  const workbench = useWorkbenchContext();
+type Pane = Partial<PaneProps>;
+
+function Desktop({ workspace, report, request = null, routeProfile }: Pane) {
+  const workbench = useWorkbenchContext(workspace ?? null);
+  useEffect(() => { report?.(summarize(workbench.context)); }, [report, workbench.context]);
   const [analyticsLobby,setAnalyticsLobby]=useState(false);
   const { context, refresh, checkCurrent } = workbench;
   const lastMongo = useRef<{session: string; changed: boolean} | null>(null);
@@ -67,10 +71,10 @@ function Desktop() {
     </main>;
   }
   if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastMongo.current = null;
-  return <ProfileDesktop workbench={workbench} openAnalytics={()=>setAnalyticsLobby(true)}/>;
+  return <ProfileDesktop workbench={workbench} openAnalytics={()=>setAnalyticsLobby(true)} request={request} routeProfile={routeProfile}/>;
 }
 
-function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void }) {
+function ProfileDesktop({ workbench,openAnalytics,request,routeProfile }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void } & Pick<Pane,"request"|"routeProfile">) {
   const { context, refresh, checkCurrent, accept } = workbench;
   const profiles = useProfileList();
   const jobs = useExportJobs();
@@ -125,7 +129,11 @@ function ProfileDesktop({ workbench,openAnalytics }: { workbench: ReturnType<typ
   // Keep the in-memory query documents during a status transport failure.
   // A confirmed generation change unmounts the old workbench and its sessions.
   const key = currentKey ?? lastConfirmedKey.current ?? context.state;
-  const explorerProfiles = { ...profiles, open: (id: string | null) => setSheet({ id }) };
+  // A workspace holds one connection. Another profile opens beside it in its own workspace.
+  const holding = context.state !== "disconnected" && context.state !== "profile_closed";
+  const explorerProfiles = { ...profiles, open: (id: string | null) => { if (!(holding && routeProfile?.(id))) setSheet({ id }); } };
+  const requested = request?.serial;
+  useEffect(() => { if (request) setSheet({ id: request.profile }); }, [requested]);
   const mongo = context.state === "connected" && context.target.engine === "MongoDB" ? context.target : null;
   const keys = context.state === "connected" && keyFamily(context.target.engine) ? context.target : null;
   const connectedMysql = context.state === "connected" && (context.target.mysqlIdentity || mysqlFamily(context.target.engine)) ? context.target : null;
@@ -169,7 +177,8 @@ function LaunchSurface(){
   useEffect(()=>{let active=true;if(isTauri())void invoke<boolean>("sqlserver_launcher").then(value=>{if(active)setSqlServer(value===true);},()=>{if(active)setSqlServer(false);});
     return ()=>{active=false;};},[]);
   if(sqlServer===null)return <div className="empty-workspace" role="status">Opening workbench…</div>;
-  return sqlServer ? <Suspense fallback={<div className="empty-workspace" role="status">Opening SQL Server workbench…</div>}><SqlServerWorkbench/></Suspense> : <Desktop/>;
+  return sqlServer ? <Suspense fallback={<div className="empty-workspace" role="status">Opening SQL Server workbench…</div>}><SqlServerWorkbench/></Suspense>
+    : <ConnectionShell single={<Desktop/>} pane={props => <Desktop {...props}/>}/>;
 }
 initializeAppearance();
 const container = document.getElementById("root");

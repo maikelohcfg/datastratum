@@ -123,9 +123,9 @@ pub(crate) async fn connect<R: Runtime>(
         return Err("This profile is already open in another connection tab.".into());
     }
     if let Some(target) = w.saved_postgres_target().await {
-        let captured = source(&w, &p, &target.session_id, profile).await?;
+        let captured = source(w, &p, &target.session_id, profile).await?;
         captured
-            .with_authority(&w, &p, || admit(Box::new(|| {})))
+            .with_authority(w, &p, || admit(Box::new(|| {})))
             .await?;
         return Ok(target);
     }

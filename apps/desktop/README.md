@@ -1,6 +1,6 @@
 # Native desktop workbench
 
-The desktop opens the approved Cobalt workbench inside the operating system’s WebView. Rust manages saved profiles, credential references and the active database session. The default launch starts disconnected. [Approved Cobalt concept](../../docs/design/workbench-shell-v2/review.md)
+The desktop opens the approved Cobalt workbench inside the operating system’s WebView. Rust manages saved profiles, credential references and each open connection’s database sessions. The default launch starts disconnected. [Approved Cobalt concept](../../docs/design/workbench-shell-v2/review.md)
 
 ## Build locally
 
@@ -21,7 +21,7 @@ The Vite development server binds to the loopback address on port 1420. The pack
 1. In **Explorer**, choose **New connection → PostgreSQL**. Enter a profile name, environment, database host, port, database and user. **Transport & trust** shows the logical hostname that PostgreSQL TLS must verify against the operating system’s trust store.
 2. For a tunneled connection, enable **Use bastion** and enter its host, port and SSH user. Install OpenSSH’s `ssh` and `ssh-keyscan` and load the login key into your local SSH agent. On first use, choose **Test connection** to inspect the presented ED25519 host key. Obtain the full SHA256 fingerprint independently from the bastion administrator, then use **Compare and trust this host**. The pin applies to that bastion host and port on this device. A changed key blocks the connection. PostgreSQL TLS still verifies the logical database hostname through the tunnel.
 3. **Test connection** reads catalog metadata, reports any error and closes its temporary session. **Save profile** persists the settings locally. Choose **Connect** to open the saved revision. Explorer lists visible objects, and the footer shows the active session and transaction state.
-4. Reopen a profile under **Saved profiles** to inspect or edit it. **Disconnect** releases its active session and enables editing. The command palette also offers **Disconnect current session**, including for sessions opened from the launcher. The workbench supports one active connection profile and a separate database session for each SQL or Data tab, with up to 20 such sessions on one connection. [Approved profile design](../../docs/design/connection-setup-v1/review.md)
+4. Reopen a profile under **Saved profiles** to inspect or edit it. **Disconnect** releases its active session and enables editing. The command palette also offers **Disconnect current session**, including for sessions opened from the launcher. Each open connection holds a separate database session for each SQL or Data tab. Up to 20 such PostgreSQL sessions are shared by all open connections. [Approved profile design](../../docs/design/connection-setup-v1/review.md)
 
 **Open native entry** opens the operating system’s protected password field for the displayed database target. Choose device storage or **This session only**. A new or edited draft shows **Credential ready for this target** until you save it. An unchanged saved profile can receive an immediate credential update or a session-only override that expires when the app exits. When the profile reports **Credential outcome unconfirmed**, choose **Check status** to reconcile the original native item. [Native credential approval](../../docs/design/native-credential-v1/review.md) · [Platform verification](../../docs/verification/m0.md)
 
@@ -35,6 +35,17 @@ Saved MySQL, MariaDB, MongoDB, Redis and Valkey profiles can use the same bastio
 4. Test again, then save. **Connect** opens the workspace through the bastion.
 
 Each database session opens its own private OpenSSH channel: MySQL and MariaDB query tabs, Data tabs and their control connections, MongoDB’s monitoring and pooled connections, and every Redis or Valkey socket. TLS still verifies the certificate against the profile’s database hostname and CA, never against the tunnel. MongoDB connects to the one saved server only, so topology discovery cannot reach other hosts through the bastion. A changed bastion key blocks every new session with **SSH host key changed** until you review the profile. If the bastion drops, the affected session reports a connection failure. Nothing is resent automatically. Disconnecting or quitting closes the session’s channels and its private loopback listener. [Verification](../../docs/verification/ssh-all-engines.md)
+
+## Work with several connections
+
+The strip above the workbench lists every open connection with its engine, name, environment label and state. A production environment is labelled in text, in capitals and with a heavier border, not by colour alone. Each connection keeps its own Explorer, editor and data tabs, results, staged edits, open transactions and status bar. Switching connections leaves all of them in place, including the other connection's open transaction.
+
+1. While a connection is open, choose another profile or **New connection** in **Explorer**. It opens beside the current one. Choosing a profile that is already open switches to it. A saved profile can be open in only one place at a time.
+2. **Open another connection** (**+**) adds an empty connection for a profile, a SQLite or DuckDB file, or local analytics. Up to 16 connections can be open, in any mix of engines, including two profiles of the same engine.
+3. Select a connection in the strip, or use the arrow keys there. The status bar shows the active tab's environment, connection and transaction state.
+4. **Disconnect** affects only the connection on screen. **Close connection** (**×**) asks first when the connection has an open session. It then ends that connection's sessions, rolls back its open transactions and discards its unsent work, and leaves the others open. Closing the last connection leaves an empty one. Quitting closes every connection.
+
+Every native command names exactly one open connection, and Rust refuses any other. MCP, AI, background jobs and schedules stay bound to the session they were granted for. If that session ends, they stop rather than reach another connection. Three background job slots are shared by all connections. An external MCP hand-off opens only in the connection on screen. The SQL Server workbench still uses its own launch mode. [Sessions and transactions](../../docs/adr/0022-sessions-and-transactions.md) · [Verification](../../docs/verification/multi-connection.md)
 
 ## Use the SQL workspace
 

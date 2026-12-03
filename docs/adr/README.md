@@ -15,5 +15,6 @@ An architecture decision record (ADR) explains a decision about shared contracts
 | ADR-017, ADR-019, ADR-020 | Platform packaging, measured certification and reusable core boundaries. [Desktop distribution](0017-local-release.md) |
 | ADR-018 | Adopted Apache-2.0, maintainer-led governance and DCO contributor sign-off. [Repository governance](../../GOVERNANCE.md) |
 | ADR-021 | Adopted one restricted read service for client-submitted SQL: a dedicated session per statement, native read-only enforcement per engine, statement digests with one audit event per call, and expiring per-client, per-connection MCP query grants with operator release. [Restricted read service](0021-restricted-read-service.md) |
+| ADR-022 | Implemented several open connections in one window, each in its own native workspace. Every command names one workspace, and background grants resolve only their own session. [Sessions, transactions and open connections](0022-sessions-and-transactions.md) |
 
 The [implementation plan](../implementation-plan.md) assigns the other decisions to the milestones that exercise them.

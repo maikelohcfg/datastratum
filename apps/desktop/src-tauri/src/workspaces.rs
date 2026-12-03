@@ -126,12 +126,17 @@ impl Workspaces {
     /// this with [`Workspaces::sole`] and the test invoke helpers.
     #[cfg(test)]
     pub(crate) fn single(workbench: Workbench) -> Self {
-        Self::new(Shared::default(), (workbench, MongoBrowser::new(None)))
+        Self::single_with_mongo(workbench, MongoBrowser::new(None))
     }
 
     #[cfg(test)]
     pub(crate) fn single_with_mongo(workbench: Workbench, mongo: MongoBrowser) -> Self {
-        Self::new(Shared::default(), (workbench, mongo))
+        // Workspaces opened later share the given workbench's job and editor limits.
+        let shared = Shared {
+            jobs: workbench.jobs.clone(),
+            editor_slots: workbench.editor_slots.clone(),
+        };
+        Self::new(shared, (workbench, mongo))
     }
 
     /// The only open workspace of a single-workspace test registry.

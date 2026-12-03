@@ -54,7 +54,7 @@ pub struct Workbench {
     draft_handoffs: builder::Handoffs,
     /// PostgreSQL editor sessions draw from one desktop-wide pool shared by every
     /// open connection workspace.
-    editor_slots: Arc<tokio::sync::Semaphore>,
+    pub(crate) editor_slots: Arc<tokio::sync::Semaphore>,
 }
 
 enum State {

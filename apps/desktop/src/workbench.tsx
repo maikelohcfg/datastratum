@@ -3,7 +3,7 @@ import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} fro
 import { listen } from "@tauri-apps/api/event";
 import type {PortableController} from "./use-portable-workspace";
 import type { ProposalCell } from "./mcp-change-native";
-import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, RefObject } from "react";
 import type { BuilderEditor, EditorCloseError, EditorSnapshot, ObjectSummary, PrivateDraftSummary, SnapshotReceipt } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
@@ -14,7 +14,7 @@ import { clamp, CommandPalette, navigateTabs, Splitter, useLayout, usePaneSize, 
 import { editorAdoption, useMcpQueryHandoff } from "./use-mcp-query-handoff";
 import { useMcpPlanHandoff } from "./use-mcp-plan-handoff";
 import { closeApply } from "./migration-apply-native";
-import { closedProfileMessage, type SessionContext, type Target } from "./native";
+import { closedProfileMessage, isForegroundWorkspace, WorkspaceKey, type SessionContext, type Target } from "./native";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 const ExportDock=lazy(()=>import("./export-jobs").then(m=>({default:m.ExportDock})));
 const ExportHistory=lazy(()=>import("./export-jobs").then(m=>({default:m.ExportHistory})));
@@ -190,13 +190,15 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const [externalOpen, setExternalOpen] = useState(false);
   const [queuedChange,setQueuedChange]=useState<string|null>(null);
   const [reviewClient,setReviewClient]=useState<{clientId:string}|null>(null);
+  const workspace=useContext(WorkspaceKey);
   useEffect(()=>{
     let alive=true;
     const registration=listen<{clientId:string}>("mcp-change-request",({payload})=>{
-      if(alive && typeof payload?.clientId==="string" && payload.clientId)setQueuedChange(payload.clientId);
+      // Several connection panes stay mounted; only the one on screen opens the review.
+      if(alive && isForegroundWorkspace(workspace) && typeof payload?.clientId==="string" && payload.clientId)setQueuedChange(payload.clientId);
     },{target:"main"}).catch(()=>null);
     return ()=>{alive=false;void registration.then(remove=>remove?.()).catch(()=>{});};
-  },[]);
+  },[workspace]);
   const [proposalCell,setProposalCell]=useState<ProposalCell|null>(null);
   const [preferredTable, setPreferredTable] = useState<{ schema: string; name: string; sessionId: string; revision: number } | null>(null);
   const [indexDocs, setIndexDocs] = useState<IndexDocument[]>([]);

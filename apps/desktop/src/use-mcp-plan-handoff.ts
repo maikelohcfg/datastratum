@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { isForegroundWorkspace, WorkspaceKey } from "./native";
 import type { McpComparisonOpen, SnapshotReceipt } from "../../../packages/contracts/src/index";
 import { comparisonGrantApi } from "./mcp-comparison-native";
 
@@ -11,6 +12,7 @@ const planKey=(p:Pair)=>"mcp-plan-"+p.reference.id+"-"+p.target.id;
 export function useMcpPlanHandoff(manual:Pair|null, manualKey:string, active:string|null, show:(key:string|null)=>void, restore:()=>void) {
   const [tabs,setTabs]=useState<PlanTab[]>([]),[request,setRequest]=useState<Request|null>(null);
   const latest=useRef({manual,active,show,restore,tabs}), current=useRef<Request|null>(null);
+  const workspace=useContext(WorkspaceKey);
   latest.current={manual,active,show,restore,tabs};
   const finish=useCallback((ticket:Request,ok:boolean)=>{
     if(current.current!==ticket)return;
@@ -23,7 +25,7 @@ export function useMcpPlanHandoff(manual:Pair|null, manualKey:string, active:str
   useEffect(()=>{
     let alive=true, taking=false;
     const unsub=listen<string>("mcp-migration-request",async ({payload:id})=>{
-      if(!alive || taking || current.current || typeof id!=="string" || document.querySelector("dialog[open]"))return;
+      if(!alive || taking || current.current || typeof id!=="string" || !isForegroundWorkspace(workspace) || document.querySelector("dialog[open]"))return;
       taking=true;
       try {
         const open:McpComparisonOpen=await comparisonGrantApi.take(id);
@@ -39,7 +41,7 @@ export function useMcpPlanHandoff(manual:Pair|null, manualKey:string, active:str
       finally {taking=false;}
     },{target:"main"}).catch(()=>null);
     return ()=>{alive=false;current.current=null;void unsub.then(remove=>remove?.()).catch(()=>{});};
-  },[manualKey]);
+  },[manualKey,workspace]);
   useEffect(()=>{
     if(!request)return;
     const timer=setTimeout(()=>finish(request,false),20000);

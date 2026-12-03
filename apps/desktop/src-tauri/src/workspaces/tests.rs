@@ -334,7 +334,51 @@ fn commands_reach_only_the_workspace_their_header_names() {
         call(&desktop.main, Some(&b), "workspace_close", json!({})).unwrap(),
     )
     .unwrap();
-    assert_eq!(remaining, [a.clone()]);
+    assert_eq!(remaining, std::slice::from_ref(&a));
     assert_eq!(desktop.context(&b).unwrap_err(), json!(CLOSED));
     assert!(desktop.query(&a, &second, "SELECT n FROM marker").is_err());
+}
+
+/// The confusion case for MCP and AI grants: background work carries only the session it
+/// was issued for. It must resolve to that session's workspace whichever connection is on
+/// screen, and to no connection at all once that session ends, even while another stays open.
+#[test]
+fn a_grant_bound_to_one_connection_never_resolves_to_another() {
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let a = desktop.keys().remove(0);
+    let b = desktop.open();
+    let first = desktop.admit(&a, &file(data.path(), "first.sqlite", 1));
+    let second = desktop.admit(&b, &file(data.path(), "second.sqlite", 2));
+    let registry = desktop.app.state::<Workspaces>();
+    let resolve = |session: &str| {
+        tauri::async_runtime::block_on(registry.for_session(session))
+            .key()
+            .to_string()
+    };
+    assert_eq!(resolve(&first), a);
+    assert_eq!(resolve(&second), b);
+    // A grant never names a workspace, so a forged or stale key gives it nothing.
+    assert!(Uuid::parse_str(&resolve(&a)).unwrap().is_nil());
+    assert!(
+        Uuid::parse_str(&resolve(&Uuid::new_v4().to_string()))
+            .unwrap()
+            .is_nil()
+    );
+
+    // Closing A leaves B open; A's grant now fails closed instead of reaching B.
+    call(&desktop.main, Some(&a), "workspace_close", json!({})).unwrap();
+    let detached = tauri::async_runtime::block_on(registry.for_session(&first));
+    assert!(detached.key().is_nil());
+    assert!(!tauri::async_runtime::block_on(
+        detached.owns_session(&second)
+    ));
+    assert!(tauri::async_runtime::block_on(detached.saved_postgres_target()).is_none());
+    assert_eq!(resolve(&second), b);
+    // Work resolved for A cannot run B's session either.
+    assert!(
+        tauri::async_runtime::block_on(detached.workbench.context(false))
+            .map(|c| !matches!(c, datastratum_core::WorkbenchContext::Sqlite { .. }))
+            .unwrap_or(true)
+    );
 }

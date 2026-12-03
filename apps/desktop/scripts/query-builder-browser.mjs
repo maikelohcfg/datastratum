@@ -189,6 +189,8 @@ function installFixture({ firstSql, finalSql }) {
       check(args.runId === entry.snap.batch?.id, "Result page was requested from another run");
       return { columns: response(entry.query).columns, firstRow: "1", page: { encodedBytes: 103, rows: [[{ kind: "text", value: "Customer 16" }, { kind: "decimal", value: "9007199254740993.01" }]] } };
     }
+    // A single-connection host has no workspace registry; the shell then runs one pane.
+    if (command === "workspaces_list") throw "Not a multi-connection host";
     check(false, "Unexpected native command " + command);
   } };
 }

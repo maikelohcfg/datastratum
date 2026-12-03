@@ -1,6 +1,62 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke as nativeInvoke, isTauri, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
+import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import type { MetadataColumns, MetadataPage, WorkbenchContext } from "../../../packages/contracts/src/index";
+
+// Each open connection lives in its own native workspace. Every command names
+// exactly one through this header; Rust refuses a missing or closed workspace.
+export const workspaceHeader = "datastratum-workspace";
+let foreground: string | null = null;
+const owners = new Map<string, string>();
+const held = new Map<string, string[]>();
+/** The workspace key of the connection pane a component renders in, or null in a single-connection shell. */
+export const WorkspaceKey = createContext<string | null>(null);
+
+export function setForegroundWorkspace(key: string | null) { foreground = key; }
+/** Global native events (MCP hand-offs) are taken only by the connection on screen. */
+export function isForegroundWorkspace(key: string | null) { return key === null || foreground === null || key === foreground; }
+/** Record which session and analytics ids a workspace has confirmed, replacing its earlier ones. */
+export function bindWorkspace(key: string, ids: string[]) {
+  for (const id of held.get(key) ?? []) if (owners.get(id) === key) owners.delete(id);
+  if (ids.length) held.set(key, ids); else held.delete(key);
+  for (const id of ids) owners.set(id, key);
+}
+export function forgetWorkspace(key: string) { bindWorkspace(key, []); }
+
+function boundId(args: InvokeArgs | undefined): string | undefined {
+  if (!args || typeof args !== "object" || Array.isArray(args) || args instanceof ArrayBuffer || ArrayBuffer.isView(args)) return;
+  const record = args as Record<string, unknown>;
+  for (const name of ["sessionId", "workspaceId"]) if (typeof record[name] === "string") return record[name] as string;
+  for (const value of Object.values(record)) {
+    if (value && typeof value === "object" && !Array.isArray(value) && typeof (value as { sessionId?: unknown }).sessionId === "string") {
+      return (value as { sessionId: string }).sessionId;
+    }
+  }
+}
+
+/**
+ * Invoke a native command in one connection workspace: the explicit `workspace`,
+ * else the workspace that confirmed the session named in the arguments, else the
+ * connection on screen (user-initiated commands that open a session).
+ */
+export function invoke<T>(command: string, args?: InvokeArgs, options?: Partial<InvokeOptions> & { workspace?: string | null }): Promise<T> {
+  const { workspace, headers: given } = options ?? {};
+  const id = boundId(args);
+  const key = workspace ?? (id === undefined ? undefined : owners.get(id)) ?? foreground;
+  if (!key) return nativeInvoke<T>(command, args, given ? { headers: given } : undefined);
+  const headers = new Headers(given);
+  headers.set(workspaceHeader, key);
+  return nativeInvoke<T>(command, args, { headers: Object.fromEntries(headers) });
+}
+
+/** Session and analytics ids a confirmed context owns. */
+export function contextIds(context: WorkbenchContext): string[] {
+  switch (context.state) {
+    case "connected": return [context.target.sessionId];
+    case "sqlite": case "sqlite_closed": case "duckdb": case "duckdb_closed": return [context.receipt.sessionId];
+    case "analytics": return [context.workspaceId];
+    default: return [];
+  }
+}
 
 export type Target = Extract<WorkbenchContext, { state: "connected" }>["target"];
 export function keyFamily(label: string) { return /^(Redis|Valkey)(?:\s|$)/.exec(label)?.[1]; }
@@ -16,7 +72,7 @@ export function nativeSqlstate(error: unknown): string | undefined {
   return typeof error === "string" ? /\bSQLSTATE ([0-9A-Z]{5})\b/.exec(error)?.[1] : undefined;
 }
 
-export function useWorkbenchContext() {
+export function useWorkbenchContext(workspace: string | null = null) {
   const native = isTauri();
   const [context, setContext] = useState<SessionContext>({ state: native ? "loading" : "disconnected" });
   const [attempt, setAttempt] = useState(0);
@@ -27,7 +83,7 @@ export function useWorkbenchContext() {
     if (!native) return;
     const issued = ++request.current;
     if (showLoading) setContext({ state: "loading" });
-    return invoke<WorkbenchContext>("workbench_context", { retry }).then(
+    return invoke<WorkbenchContext>("workbench_context", { retry }, workspace ? { workspace } : undefined).then(
       next => {
         if (issued !== request.current) return;
         setContext(previous => {
@@ -45,7 +101,7 @@ export function useWorkbenchContext() {
         } else setContext({ state: "unavailable", sqlstate: nativeSqlstate(error) });
       },
     );
-  }, [native]);
+  }, [native, workspace]);
   useEffect(() => {
     read(attempt > 0, true);
     return () => { request.current++; };
@@ -71,6 +127,9 @@ export function useWorkbenchContext() {
   }, [context.state, checkCurrent]);
 
   const accept = useCallback((next: WorkbenchContext) => { request.current++; setContext(next); }, []);
+  // Bind during render so the children's first effects already route to this workspace.
+  // Transient states keep the last confirmed sessions, as the documents do.
+  if (workspace && context.state !== "loading" && context.state !== "unavailable") bindWorkspace(workspace, contextIds(context));
   return { context, refresh, checkCurrent, accept };
 }
 

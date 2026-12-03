@@ -1,0 +1,29 @@
+.connection-shell { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+.connection-pane { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.connection-shell .workbench { height: auto; flex: 1 1 0; min-height: 0; }
+.connection-strip {
+  flex: none; display: flex; align-items: stretch; gap: 4px; height: 33px; padding: 0 8px 0 0;
+  background: var(--rail); color: var(--rail-ink); font-size: 11.5px;
+}
+.connection-tabs { display: flex; align-items: stretch; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.connection-tab { display: flex; align-items: center; flex: none; max-width: 330px; border-right: 1px solid var(--rail-hover); }
+.connection-tab:has([aria-selected=true]) { background: var(--paper); color: var(--ink); box-shadow: inset 0 2px var(--rule); }
+.connection-tab > [role=tab] { display: flex; align-items: center; gap: 7px; min-width: 0; height: 100%; padding: 0 4px 0 12px; white-space: nowrap; }
+.connection-tab > [role=tab]:focus-visible, .connection-tab-close:focus-visible, .connection-new:focus-visible { outline-color: var(--rail-focus); }
+.connection-tab:has([aria-selected=true]) :focus-visible { outline-color: var(--rule); }
+.connection-tab:not(:has([aria-selected=true])):hover { background: var(--rail-hover); }
+.connection-tab-engine { font: 600 10px/1 var(--mono); letter-spacing: .2px; opacity: .85; }
+.connection-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.connection-tab-environment { padding: 1px 6px; border: 1px solid currentColor; border-radius: 3px; font-size: 10px; font-weight: 650; line-height: 14px; }
+.connection-tab.production .connection-tab-environment { border-width: 2px; text-transform: uppercase; letter-spacing: .4px; }
+.connection-tab-state { opacity: .8; font-size: 10.5px; }
+.connection-tab.live .connection-tab-state::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--connected); vertical-align: 1px;
+}
+.connection-tab-close, .connection-new { display: inline-grid; place-items: center; width: 24px; height: 24px; margin: auto 4px; border-radius: 4px; color: inherit; }
+.connection-tab-close .icon { width: 12px; height: 12px; }
+.connection-tab-close:hover, .connection-new:hover:not(:disabled) { background: var(--rail-select); color: #fff; }
+.connection-tab:has([aria-selected=true]) .connection-tab-close:hover { background: var(--active); color: var(--ink); }
+.connection-new .icon { width: 14px; height: 14px; }
+.connection-new:disabled { opacity: .5; color: inherit; }
+.connection-notice { align-self: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import { isForegroundWorkspace, WorkspaceKey } from "./native";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { McpQueryOpen } from "../../../packages/contracts/src/index";
 import { acknowledged } from "./editor-handoff";
 import { fingerprint, queryApi } from "./mcp-query-native";
@@ -25,6 +26,7 @@ export async function editorAdoption(sessionId:string,editorId:string) {
 export function useMcpQueryHandoff(options:Options) {
   const latest=useRef(options),current=useRef<Ticket|null>(null),taking=useRef(false),alive=useRef(true);
   const [request,setRequest]=useState<Ticket|null>(null);
+  const workspace=useContext(WorkspaceKey);
   latest.current=options;
   const finish=useCallback((ticket:Ticket,outcome:"opened"|"retired"|"unconfirmed")=>{
     if(current.current!==ticket)return;
@@ -60,10 +62,11 @@ export function useMcpQueryHandoff(options:Options) {
   useEffect(()=>{
     alive.current=true;
     const unsub=listen<string>("mcp-query-editor-request",({payload:id})=>{
-      if(typeof id==="string")void receive(async()=>({requestId:id,open:await queryApi.take(id)})).catch(()=>{});
+      // Taking a request consumes it: only the connection on screen may take one.
+      if(typeof id==="string" && isForegroundWorkspace(workspace))void receive(async()=>({requestId:id,open:await queryApi.take(id)})).catch(()=>{});
     },{target:"main"}).catch(()=>null);
     return ()=>{alive.current=false;current.current?.release?.();current.current=null;void unsub.then(remove=>remove?.()).catch(()=>{});};
-  },[receive]);
+  },[receive,workspace]);
   useEffect(()=>{
     if(!request || request.confirming)return;
     if(options.active!==request.open.editor.editorId || !matches(options.target,request.open)){finish(request,"retired");return;}

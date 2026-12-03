@@ -38,6 +38,9 @@ fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "shell_ready",
         "workbench_context",
+        "workspaces_list",
+        "workspace_open",
+        "workspace_close",
         "sqlite_table_open",
         "sqlite_table_status",
         "sqlite_table_page",
