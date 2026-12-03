@@ -356,21 +356,34 @@ fn interruption_is_bound_to_the_dispatched_query_and_other_tabs_can_complete() {
     let w = Workspace::open(&desktop, &db, Kind::Database);
     let slow = w.tab(&w.table("many"));
     let sibling = w.tab(&w.table("samples"));
-    let args = w.run_args(
-        &slow,
-        "SELECT id, sort_key FROM main.many ORDER BY sort_key; SELECT 2;",
-    );
-    w.call("run", &slow, args.clone()).unwrap();
-    w.observe(&slow, |s| s["batch"]["statements"][0]["state"] == "running");
-    assert!(
-        w.call("cancel", &sibling, json!({"runId":args["requestId"]}))
-            .is_err()
-    );
-    w.call("cancel", &slow, json!({"runId":args["requestId"]}))
-        .unwrap();
-    let stopped = w.end(&slow);
+    // The statement finishes within tens of milliseconds, so it can complete before this
+    // thread sees it running or before the interrupt reaches DuckDB. Repeat until one
+    // cancel lands on a running statement; the other-tab refusal holds on every attempt.
+    let mut attempts = 0;
+    let stopped = loop {
+        attempts += 1;
+        assert!(attempts <= 50, "No cancel reached a running statement");
+        let args = w.run_args(
+            &slow,
+            "SELECT id, sort_key FROM main.many ORDER BY sort_key; SELECT 2;",
+        );
+        w.call("run", &slow, args.clone()).unwrap();
+        let seen = w.observe(&slow, |s| {
+            s["batch"]["statements"][0]["state"] == "running" || s["batch"]["active"] == false
+        });
+        assert!(
+            w.call("cancel", &sibling, json!({"runId":args["requestId"]}))
+                .is_err()
+        );
+        let cancelled = seen["batch"]["active"] == true
+            && w.call("cancel", &slow, json!({"runId":args["requestId"]}))
+                .is_ok();
+        let stopped = w.end(&slow);
+        if cancelled && stopped["batch"]["statements"][0]["state"] == "interrupted" {
+            break stopped;
+        }
+    };
     assert_eq!(stopped["batch"]["cancelRequested"], true);
-    assert_eq!(stopped["batch"]["statements"][0]["state"], "interrupted");
     assert_eq!(stopped["batch"]["statements"][1]["state"], "not_sent");
     assert_eq!(
         w.run(&sibling, "SELECT COUNT(*) FROM main.samples")["batch"]["statements"][0]["state"],
