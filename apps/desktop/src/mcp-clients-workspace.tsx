@@ -7,6 +7,7 @@ import { McpCatalogWorkspace } from "./mcp-catalog-workspace";
 import { McpQueryWorkspace } from "./mcp-query-workspace";
 import { McpRowWorkspace } from "./mcp-row-workspace";
 import { McpComparisonWorkspace } from "./mcp-comparison-workspace";
+import { McpSqlWorkspace } from "./mcp-sql-workspace";
 import { mcpNative } from "./mcp-clients-native";
 import { GrantReview, text, type CatalogProps, type Run } from "./mcp-grant-review";
 import "./schema-snapshot.css";
@@ -29,6 +30,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
   const [queryClient,setQueryClient]=useState<string|null>(null);
   const [rowClient,setRowClient]=useState<string|null>(null);
   const [comparisonClient,setComparisonClient] = useState<string|null>(null);
+  const [sqlClient,setSqlClient] = useState<string|null>(null);
   const [review, setReview] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [reconnect, setReconnect] = useState(false);
@@ -79,7 +81,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
   };
   function choose(next: Selection) {
     if (mutating.current) return;
-    select(next); setCatalogClient(null); setChangeRoute(null); setQueryClient(null); setRowClient(null); setComparisonClient(null); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
+    select(next); setCatalogClient(null); setChangeRoute(null); setQueryClient(null); setRowClient(null); setComparisonClient(null); setSqlClient(null); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
     requestAnimationFrame(() => heading.current?.focus());
   }
   const request = selection.type === "pending" ? view?.pending.find(p => p.id === selection.id) : undefined;
@@ -99,6 +101,8 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
     client={client} busy={busy} run={run} notice={notice} back={()=>choose({type:"client",id:client.id})}/>;
   if(client && comparisonClient===client.id && client.connected && !unavailable) return <McpComparisonWorkspace key={client.id}
     client={client} busy={busy} run={run} notice={notice} back={()=>choose({type:"client",id:client.id})}/>;
+  if(client && sqlClient===client.id && !unavailable) return <McpSqlWorkspace key={client.id}
+    client={client} back={()=>choose({type:"client",id:client.id})}/>;
   return <div className="mcp-scroll"><div className="mcp-layout">
     <div className="mcp-crumb">Workspace / External clients</div><h1 ref={heading} tabIndex={-1}>External MCP clients</h1>
     <ol className="mcp-steps" aria-label="Pairing progress">{["Configure","Pair","Grant","Session"].map((name,i) => <li key={name} aria-current={i === step ? "step" : undefined}>{name}</li>)}</ol>
@@ -134,6 +138,8 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
             {!activeReview && (client.connected || client.rowRead) && <div className="mcp-actions">
               <button disabled={busy || unavailable} onClick={()=>{setRowClient(client.id);setNotice("");}}>
                 {client.rowRead ? "View row grant" : "Review row-read grant"}</button></div>}
+            {!activeReview && client.connected && <div className="mcp-actions">
+              <button disabled={busy || unavailable} onClick={()=>{setSqlClient(client.id);setNotice("");}}>Review SQL query grants</button></div>}
             {!activeReview && (client.connected || client.query) && <div className="mcp-actions">
               <button disabled={busy || unavailable} onClick={()=>{setQueryClient(client.id);setNotice("");}}>
                 {client.query ? "View query grant" : "Review query plan"}</button></div>}
