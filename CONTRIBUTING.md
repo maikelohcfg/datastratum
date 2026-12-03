@@ -1,7 +1,143 @@
 # Contributing to DataStratum
 
-Start with the [development instructions](README.md) and [project rules](AGENTS.md). Choose one workflow or defect and identify the engine, fixture and expected result in your change. Include the applicable tests, native behavior, known limits and user-facing documentation.
+Thank you for your interest in DataStratum. It is a technical preview, so bug reports with clear reproduction steps are as valuable as code. This guide covers how to set up a checkout, which checks to run, how to use the database fixtures, and what a pull request needs.
 
-Sign off your own commits with `git commit -s` to certify the Developer Certificate of Origin. Contributions use the repository’s Apache-2.0 license. [Developer Certificate of Origin 1.1](https://developercertificate.org/)
+By taking part you agree to follow the [code of conduct](CODE_OF_CONDUCT.md). Report security problems privately as described in [SECURITY.md](SECURITY.md), never in a public issue.
 
-Changes to shared contracts, authorization, data semantics or platform support should explain the alternatives, trade-offs and verification in an architecture decision record. The coordinator will arrange an independent review of these paths. The design agent reviews routine visual changes against the Cobalt workbench. Group affected checks and record which installed package exercised the workflow.
+## Before you start
+
+- **Small fixes** (typos, documentation, an obvious bug with a test) can go straight to a pull request.
+- **Larger changes** (a new workflow, a new engine, a change to a shared contract) should start with an issue that describes the use case, the engines affected and the expected behavior, so the approach can be agreed before you invest in it.
+- Pick one workflow or defect per pull request. Name the engine and version, the fixture you used and the result you expect.
+
+Read the [architecture overview](docs/architecture.md) before changing shared behavior. The [foundation](docs/foundation.md) is the product and engineering specification, and the [implementation plan](docs/implementation-plan.md) defines milestone scope. If you are extending a database engine, read the [driver development guide](docs/driver-development.md).
+
+## Set up a checkout
+
+You need:
+
+- Rust through [rustup](https://rustup.rs/). The repository pins the toolchain in `rust-toolchain.toml`, and rustup installs it on first use.
+- Node 24.21.0 and pnpm 9.15.0.
+- The [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system: the C++ build tools and WebView2 on Windows, the Xcode command-line tools on macOS, or WebKitGTK 4.1 and the native development packages on Linux.
+- Python 3 (3.11 or later for release qualification scripts) and Docker with Compose for the database fixtures.
+
+From the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm desktop:build
+pnpm tauri dev
+```
+
+The desktop starts disconnected. The [desktop guide](apps/desktop/README.md) explains each workflow, and the [CLI guide](apps/cli/README.md) covers the `datastratum` command.
+
+## Where things live
+
+| Path | What it contains |
+|---|---|
+| `apps/desktop/src` | React/TypeScript workbench and Monaco editor integration |
+| `apps/desktop/src-tauri` | Tauri host: commands, native dialogs, credential prompts, session state, scheduling |
+| `apps/cli` | The headless `datastratum` command, a second consumer of the shared crates |
+| `crates/core` | Platform-independent wire contracts shared by every consumer; the source of the generated TypeScript |
+| `crates/application` | Shared application services: editor sessions, table browsing, comparison |
+| `crates/postgres`, `mysql`, `sqlite`, `sqlserver`, `mongodb`, `keyvalue`, `duckdb` | One crate per engine family |
+| `crates/results`, `profiles`, `credentials`, `activity`, `workspace`, `export`, `export-jobs`, `import` | Bounded result pages, saved profiles, credential storage, redacted history, portable workspaces and data exchange |
+| `crates/mcp-bridge`, `plugin-host`, `ai-provider` | External MCP companion, formatter plugin host, local AI provider |
+| `packages/contracts` | TypeScript contracts generated from Rust; do not edit by hand |
+| `fixtures`, `scripts/fixtures`, `compose.yaml` | Disposable database fixtures |
+| `docs/adr` | Architecture decision records |
+| `docs/verification` | What has been exercised, on which platform and engine version |
+| `docs/design` | Design concepts and reviews for workbench surfaces |
+| `examples/markdown-export` | A separately built formatter plugin |
+
+The [architecture overview](docs/architecture.md) explains how these fit together.
+
+## Engineering rules
+
+These rules hold across the codebase. Reviews check them.
+
+- **Rust owns database connections, credentials, authorization and execution.** The WebView renders and edits; it never opens database sockets or receives secrets. Keep the shared crates free of Tauri, windowing and operating-system UI dependencies.
+- **Generate frontend contracts from Rust.** Change the Rust type, then regenerate the TypeScript.
+- **Preserve engine-native types and error codes.** Do not round, normalize or reinterpret values. Carry wide integers and exact decimals as strings across the JavaScript boundary.
+- **Bound every result by rows and bytes.** Mark partial results explicitly.
+- **Bind work to a specific connection and session.** Check ownership and revision in Rust.
+- **Report uncertain outcomes honestly.** If a write may or may not have committed, say so, and verify with a fresh read before anything retries it. Never retry a mutating operation automatically.
+- **Keep the operator in control.** Decisions about credentials, trust, database changes and disclosures to AI providers or external clients belong to the person running DataStratum, through an explicit review in the desktop.
+- **Keep secrets and data out of version control.** No credentials, database outputs, generated fixture state or real customer data in commits, issues or screenshots.
+- **Follow the existing workbench design.** New surfaces should match the Cobalt workbench in `docs/design/workbench-shell-v2`; ask in the issue if a change needs a new pattern.
+
+## Run the checks
+
+Continuous integration runs the following on every push and pull request (see `.github/workflows/checks.yml`). Run the ones your change affects before opening a pull request.
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --exclude datastratum-desktop --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --exclude datastratum-desktop
+cargo run --locked -p datastratum-core --example bindings -- --check
+cargo run --locked -p datastratum-sqlserver --example bindings -- --check
+pnpm desktop:build
+```
+
+If you change a Rust type that is exported to TypeScript, run the two bindings commands without `--check` to regenerate `packages/contracts`, and commit the result with your change.
+
+`pnpm desktop:build` type-checks and builds the React frontend. To exercise the workbench in a browser against a test bridge, run `pnpm desktop:test --list` to see the test groups, then `pnpm desktop:test <group> ...` for the flows you touched, or `pnpm desktop:test` for all of them. Set `CHROME_BIN` to use a local Chromium. The desktop host crate, `datastratum-desktop`, is excluded from the workspace commands above; if you change it, run `cargo test --locked -p datastratum-desktop --bin datastratum-desktop` on your platform. The native workflow builds and tests it on each operating system.
+
+CI also checks dependencies with `cargo deny check advisories licenses sources`, `pnpm audit --audit-level high` and a frontend license check. `.github/workflows/native.yml` builds and launches installable packages on Linux, macOS and Windows.
+
+## Use the database fixtures
+
+Integration tests run against disposable, project-owned databases under Docker Compose. Every port binds to loopback and each checkout gets its own generated credentials under `fixtures/.local/`, which is ignored by Git.
+
+```sh
+python3 scripts/fixtures/manage.py init
+python3 scripts/fixtures/manage.py up --profile core
+python3 scripts/fixtures/manage.py seed --size small
+python3 scripts/fixtures/manage.py verify --size small
+```
+
+Profiles include `core` (PostgreSQL development and staging), `relational` (adds MySQL and MariaDB), `nosql` (MongoDB, Redis and Valkey), `full`, `network` (SSH bastion and Toxiproxy), `ai` (local Ollama) and `sqlserver-x64`. Run a fixture test with the generated credentials in its environment:
+
+```sh
+python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-postgres --features fixtures --test fixture -- --ignored --test-threads=1
+```
+
+Fixture tests are marked `#[ignore]` so that `cargo test` stays offline; the `--ignored` flag runs them. The [fixture guide](fixtures/README.md) lists ports, roles, seed sizes, SSH and teardown. Use synthetic data only.
+
+## Sign your commits (DCO)
+
+DataStratum uses the [Developer Certificate of Origin 1.1](https://developercertificate.org/) instead of a contributor license agreement. By signing off a commit you certify that you wrote it, or otherwise have the right to submit it under the project's Apache-2.0 license. Add the sign-off with:
+
+```sh
+git commit -s
+```
+
+This appends a `Signed-off-by: Your Name <you@example.com>` line using your Git identity. Every commit in a pull request needs one. To fix a missing sign-off on your last commit, run `git commit --amend -s --no-edit`, or sign off a whole branch with `git rebase --signoff main`.
+
+Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
+
+## What a good pull request contains
+
+- A clear description of the user-visible change and why it is needed, linked to its issue.
+- The engine(s) and version(s) affected, and the fixture and entry point you used to exercise it: desktop workbench, CLI or MCP companion. Exercise a feature through its real entry point, not only a unit test.
+- Tests at the natural boundary: unit tests for pure logic, fixture tests for database behavior, browser tests for workbench flows.
+- The checks you ran, with your operating system and architecture. Say what you could not run.
+- Updated user documentation (`apps/desktop/README.md`, `apps/cli/README.md` or the engine's README) and a `CHANGELOG.md` entry under **Unreleased** for user-visible changes.
+- Regenerated contracts if a Rust contract changed.
+- Known limitations stated plainly. A partial feature with honest limits is better than an overstated one.
+
+Keep commits focused, with a subject that is one imperative sentence, as in the existing history. The [pull request template](.github/pull_request_template.md) has a checklist.
+
+Changes to execution, credential handling, authorization or data integrity get a review from someone other than the author before they are merged.
+
+## Record architecture decisions
+
+Changes to shared contracts, authorization, data semantics, process boundaries or platform support should be recorded in an architecture decision record (ADR) in [`docs/adr`](docs/adr/README.md). An ADR states the context, the decision, the alternatives considered and their trade-offs, and how the decision was verified. Follow the format of the existing records, take the next unused identifier from section 24.1 of the [foundation](docs/foundation.md#241-required-adrs) or the next number after the highest existing one, and add a row to the index in `docs/adr/README.md`. Propose the ADR in the same pull request as the change, or in an earlier one for a decision that several changes depend on.
+
+## Governance
+
+DataStratum uses maintainer-led governance. The maintainer decides scope, supported releases and release exceptions. See [GOVERNANCE.md](GOVERNANCE.md).
+
+## Working with AI coding agents
+
+If you use an AI coding agent in this repository, [AGENTS.md](AGENTS.md) contains the instructions written for it. You remain responsible for what you submit, including its DCO sign-off.

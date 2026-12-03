@@ -1,10 +1,13 @@
-# DataStratum contributor instructions
+# Instructions for AI coding agents
 
-Read the [foundation](docs/foundation.md), [engineering directive](docs/engineering-directive.md) and [implementation plan](docs/implementation-plan.md) before changing shared behavior. The plan defines milestone scope, work ownership and acceptance.
+This file is for AI coding agents working in the DataStratum repository. Human contributors should start with [CONTRIBUTING.md](CONTRIBUTING.md); the rules below apply to everyone, and the person who directs the agent remains responsible for its changes and their DCO sign-off.
+
+Read the [architecture overview](docs/architecture.md), [foundation](docs/foundation.md), [engineering directive](docs/engineering-directive.md) and [implementation plan](docs/implementation-plan.md) before changing shared behavior. The plan defines milestone scope and acceptance. Read the [driver development guide](docs/driver-development.md) before changing an engine crate.
 
 - Rust owns database connections, native credentials, authorization and execution. Keep the shared core portable. Generate frontend contracts from their Rust definitions.
 - Preserve engine-native types and error codes. Bound results by row and byte counts. Bind work to a specific connection and session. Report uncertain outcomes and use explicit verification before a write can be retried.
-- Use disposable, project-owned fixtures for database integration. The development instructions identify the local endpoints. Keep secrets, database outputs and generated fixture state out of version control.
-- The maintainer delegated routine visual decisions on December 2, 2026. The dedicated design agent reviews new surfaces against the Cobalt workbench and can proceed directly to implementation. Keep runtime decisions for credentials, trust, database effects and external disclosures under the operator’s control.
-- Give parallel agents disjoint write ownership. The coordinator integrates root manifests, shared contracts, lockfiles and evidence. Use independent review for execution, data integrity and credential handling.
+- Use disposable, project-owned fixtures for database integration. The [fixture guide](fixtures/README.md) identifies the local endpoints. Keep secrets, database outputs and generated fixture state out of version control.
+- Review new surfaces against the established Cobalt workbench (`docs/design/workbench-shell-v2`). Routine visual decisions that follow it can proceed directly to implementation without separate maintainer approval. Keep runtime decisions for credentials, trust, database effects and external disclosures under the operator’s control: never add a path that applies a database change, resolves a credential or discloses data without an explicit decision by the person running DataStratum.
+- When several agents work in parallel, give each disjoint write ownership. One integrator handles root manifests, shared contracts, lockfiles and evidence. Changes to execution, data integrity and credential handling need review by someone other than their author.
 - Exercise a feature through its actual entry point. Record the OS/architecture, fixture version and what ran. Group affected checks into one integration run and build each release package once after the shared code settles. Reuse applicable fixture evidence and rerun the smallest failed case. A configured CI job earns platform evidence when that job has run successfully.
+- Run the checks listed in [CONTRIBUTING.md](CONTRIBUTING.md#run-the-checks) that your change affects, and say which ones you could not run. Do not claim a workflow works on a platform, engine or version you did not exercise.

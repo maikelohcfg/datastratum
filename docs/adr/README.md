@@ -1,6 +1,6 @@
 # Architecture decisions
 
-The coordinator owns shared contracts and records evidence before a provisional decision becomes a public SDK commitment. The identifiers follow §24.1 of the foundation.
+An architecture decision record (ADR) explains a decision about shared contracts, authorization, data semantics, process boundaries or platform support: its context, the alternatives and trade-offs, and how it was verified. A provisional decision needs recorded evidence before it becomes a public SDK commitment. The identifiers follow [§24.1 of the foundation](../foundation.md#241-required-adrs); several related identifiers can share one record. To propose a new decision, follow the format of the existing records, add a row below, and submit it with the change it describes. [How to contribute](../../CONTRIBUTING.md#record-architecture-decisions)
 
 | Decision | Status and evidence |
 |---|---|

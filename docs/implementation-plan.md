@@ -24,7 +24,9 @@ The scope comes from the foundation’s feature matrix, engine contracts, POC sc
 
 M0–M1 and the early M3 experiments determine the shared contracts. M2 and the remaining drivers can then overlap. M4 transfer needs the MySQL destination driver, and M5’s external schema-comparison demo needs M4’s comparison service. M6’s export plugin needs an actual exporter. These dependencies determine when a workflow can finish. An agent can start a bounded experiment or service earlier if its inputs are available.
 
-## Sub-agent assignments
+## How the proof-of-concept work was organised
+
+This section records how the proof of concept was staffed and sequenced. Under the maintainer's direction, the work was organised around a coordinating agent and up to three concurrent specialist sub-agents, each given a role and a set of modules to own. It is kept as project history. Outside contributors do not need to adopt these roles; see [CONTRIBUTING.md](../CONTRIBUTING.md) for how to propose a change.
 
 The coordinating agent owns integration, shared Rust contracts and generated TypeScript bindings, architectural decisions, and the acceptance record. It reconciles cross-cutting changes in the root manifests, lockfiles and CI configuration with the assigned platform engineer. The maintainer owns product scope and release exceptions. The design agent owns routine visual decisions. Use **up to three concurrent sub-agents plus the coordinator**. An assignment can span multiple sessions. The dedicated design agent retains the concept history when it returns for another review.
 
