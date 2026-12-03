@@ -259,6 +259,11 @@ async fn relay(
 
 /// Carry one connection over one channel. A channel that ends closes the
 /// driver socket; bytes are never replayed on a different channel.
+///
+/// The driver may half-close first and still read the reply, so its EOF
+/// waits for the channel. When the channel ends first, the driver's side is
+/// abandoned at once: an idle driver must not hold the relay, its permit or
+/// the exited OpenSSH child.
 async fn pipe(socket: TcpStream, channel: Channel) {
     let Channel { io, mut child } = channel;
     let (mut output, mut input) = io.into_inner();
@@ -272,7 +277,11 @@ async fn pipe(socket: TcpStream, channel: Channel) {
         let _ = tokio::io::copy(&mut output, &mut to_driver).await;
         let _ = to_driver.shutdown().await;
     };
-    tokio::join!(upstream, downstream);
+    tokio::pin!(upstream, downstream);
+    tokio::select! {
+        () = &mut upstream => downstream.await,
+        () = &mut downstream => {}
+    }
     if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
         let _ = child.start_kill();
     }
@@ -454,6 +463,54 @@ mod tests {
         assert!(ended.is_ok(), "the relay outlived its forward");
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(TcpStream::connect(address).await.is_err());
+    }
+
+    /// A route whose channel ends at once, as when the bastion or the
+    /// database closes the connection.
+    struct Ended;
+
+    impl Route for Ended {
+        fn open(&self) -> io::Result<Channel> {
+            let child = Command::new("true")
+                .kill_on_drop(true)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()?;
+            Channel::from_child(child)
+        }
+        fn owns_utility_socket(&self, pid: u32, _: u16, _: u16) -> bool {
+            pid == std::process::id()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ended_channel_releases_its_relay_while_the_driver_stays_idle() {
+        let forward = Forward::plain(Arc::new(Ended)).await.unwrap();
+        // Fill every permit with drivers that never write or close.
+        let mut idle = Vec::new();
+        for _ in 0..MAX_CHANNELS {
+            idle.push(TcpStream::connect(forward.address()).await.unwrap());
+        }
+        let stats = settle(&forward, |s| s.opened == MAX_CHANNELS && s.open == 0).await;
+        assert_eq!(
+            (stats.opened, stats.open, stats.refused),
+            (MAX_CHANNELS, 0, 0)
+        );
+        for socket in &mut idle {
+            let mut rest = Vec::new();
+            let ended = timeout(Duration::from_secs(5), socket.read_to_end(&mut rest)).await;
+            assert!(ended.is_ok(), "the driver did not see the channel end");
+        }
+        // The released permits admit new drivers while the old ones stay open.
+        for _ in 0..8 {
+            idle.push(TcpStream::connect(forward.address()).await.unwrap());
+        }
+        let stats = settle(&forward, |s| s.opened == MAX_CHANNELS + 8 && s.open == 0).await;
+        assert_eq!(
+            (stats.opened, stats.open, stats.refused),
+            (MAX_CHANNELS + 8, 0, 0)
+        );
     }
 
     async fn greet(socket: &mut TcpStream, user: &str, password: &str) -> u8 {
