@@ -205,10 +205,14 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     }
     setHidden(old => old.before === before && old.after === after ? old : { before, after });
   }, []);
+  // Bring the selection into view when it, the set of connections or the selected tab's own
+  // text changes. Status reports from other panes, or an unchanged one from this pane, must
+  // not undo a scroll the person made.
+  const selectedText = active ? JSON.stringify(summaries[active] ?? null) : "";
   useLayoutEffect(() => {
     if (active) document.getElementById("connection-tab-" + active)?.parentElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    measure();
-  }, [active, keys, summaries, measure]);
+  }, [active, keys, selectedText]);
+  useLayoutEffect(measure, [keys, summaries, measure]);
   useEffect(() => {
     const element = strip.current;
     if (!element || typeof ResizeObserver === "undefined") return;
