@@ -1,12 +1,15 @@
 use super::{
     CatalogTool, ChangeTool, Column, ComparisonTool, Describe, FlushReceipt, Pairing, QueryTool,
-    RowTool, invalid,
+    RowTool, SqlTool, invalid,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{future::Future, io, time::Duration};
 use tokio::time::timeout;
 
 pub(crate) const MAX_FRAME: usize = 8192;
+/// After authentication, one frame may carry submitted SQL or a bounded result:
+/// at most 256 KiB of row JSON plus column descriptors and envelope.
+pub(crate) const MAX_SESSION_FRAME: usize = 512 * 1024;
 pub(crate) trait Socket: Sync {
     fn readable(&self) -> impl Future<Output = io::Result<()>> + Send;
     fn writable(&self) -> impl Future<Output = io::Result<()>> + Send;
@@ -67,6 +70,7 @@ pub(crate) enum Request {
     RowFlushed(String),
     Query(QueryTool),
     Change(ChangeTool),
+    Sql(SqlTool),
     Denied,
 }
 #[derive(Serialize, Deserialize)]
@@ -81,11 +85,15 @@ pub(crate) enum Reply {
     RowRecorded,
     Query(Box<serde_json::value::RawValue>),
     Change(Box<serde_json::value::RawValue>),
+    Sql(Box<serde_json::value::RawValue>),
 }
 
 pub(crate) fn encode(value: &impl Serialize) -> io::Result<Vec<u8>> {
+    encode_within(value, MAX_FRAME)
+}
+pub(crate) fn encode_within(value: &impl Serialize, max: usize) -> io::Result<Vec<u8>> {
     let payload = serde_json::to_vec(value).map_err(|_| invalid())?;
-    if payload.len() > MAX_FRAME {
+    if payload.len() > max {
         return Err(invalid());
     }
     let mut bytes = Vec::with_capacity(4 + payload.len());
@@ -94,7 +102,14 @@ pub(crate) fn encode(value: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 pub(crate) async fn write(socket: &impl Socket, value: &impl Serialize) -> io::Result<()> {
-    let bytes = encode(value)?;
+    write_within(socket, value, MAX_FRAME).await
+}
+pub(crate) async fn write_within(
+    socket: &impl Socket,
+    value: &impl Serialize,
+    max: usize,
+) -> io::Result<()> {
+    let bytes = encode_within(value, max)?;
     timeout(Duration::from_secs(5), async {
         let mut remaining = &bytes[..];
         while !remaining.is_empty() {
@@ -126,10 +141,16 @@ pub(crate) async fn next_byte(socket: &impl Socket) -> io::Result<()> {
     exact(socket, &mut [0u8; 1]).await
 }
 pub(crate) async fn recv<T: DeserializeOwned>(socket: &impl Socket) -> io::Result<T> {
+    recv_within(socket, MAX_FRAME).await
+}
+pub(crate) async fn recv_within<T: DeserializeOwned>(
+    socket: &impl Socket,
+    max: usize,
+) -> io::Result<T> {
     let mut header = [0; 4];
     exact(socket, &mut header).await?;
     let len = u32::from_be_bytes(header) as usize;
-    if len == 0 || len > MAX_FRAME {
+    if len == 0 || len > max {
         return Err(invalid());
     }
     let mut bytes = vec![0; len];

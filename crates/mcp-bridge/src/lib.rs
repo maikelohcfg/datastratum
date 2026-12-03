@@ -178,16 +178,45 @@ impl ChangeTool {
         valid_grant(id)
     }
 }
+/// Client-submitted SQL under a desktop query grant. The desktop executes it
+/// through the natively enforced restricted read service.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum SqlTool {
+    Discover,
+    Execute { grant: String, sql: String },
+    Explain { grant: String, sql: String },
+    Result { result: String },
+}
+/// Submitted SQL in UTF-8 bytes, as enforced again by the desktop service.
+pub const MAX_SQL_TEXT: usize = 16 * 1024;
+impl SqlTool {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Discover => true,
+            Self::Execute { grant, sql } | Self::Explain { grant, sql } => {
+                valid_grant(grant)
+                    && !sql.trim().is_empty()
+                    && sql.len() <= MAX_SQL_TEXT
+                    && !sql.contains('\0')
+            }
+            Self::Result { result } => valid_grant(result),
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub enum FlushReceipt {
     Row(String),
     Estimate(String),
     Editor(String),
+    Sql(String),
 }
 impl FlushReceipt {
     fn valid(&self) -> bool {
         match self {
-            Self::Row(id) | Self::Estimate(id) | Self::Editor(id) => valid_grant(id),
+            Self::Row(id) | Self::Estimate(id) | Self::Editor(id) | Self::Sql(id) => {
+                valid_grant(id)
+            }
         }
     }
 }
@@ -276,6 +305,15 @@ pub trait Broker: Send + Sync + 'static {
     fn row_flushed(&self, _session: &str, _grant: &str) -> Result<(), Denial> {
         Err(Denial::new("permission_denied"))
     }
+    /// Authorize and, where released, commit one SQL result for delivery. The
+    /// returned JSON object is written in full after the desktop has marked the
+    /// result dispatched; revocation can no longer recall it from that point.
+    async fn sql(&self, _session: &str, _request: SqlTool) -> Result<String, Denial> {
+        Err(Denial::new("permission_denied"))
+    }
+    fn sql_flushed(&self, _session: &str, _result: &str) -> Result<(), Denial> {
+        Err(Denial::new("permission_denied"))
+    }
     /// Commit disclosure while holding the authority which serializes grant invalidation.
     async fn deliver(
         &self,
@@ -341,7 +379,7 @@ async fn handle(
     loop {
         // Retain the same frame decoder across liveness checks, including a tick between
         // individual header bytes. Only a terminal decision discards the pending frame.
-        let frame = recv::<Request>(&socket);
+        let frame = recv_within::<Request>(&socket, MAX_SESSION_FRAME);
         tokio::pin!(frame);
         let request = loop {
             tokio::select! {

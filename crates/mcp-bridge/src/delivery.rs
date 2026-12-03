@@ -1,4 +1,7 @@
-use super::{Broker, Denial, FlushReceipt, QueryTool, Reply, Request, Socket, encode};
+use super::{
+    Broker, Denial, FlushReceipt, MAX_SESSION_FRAME, QueryTool, Reply, Request, Socket, SqlTool,
+    encode, write_within,
+};
 use serde_json::value::RawValue;
 use std::{io, time::Duration};
 use tokio::time::timeout;
@@ -44,6 +47,7 @@ pub(super) async fn publish(
 ) -> io::Result<Option<Denial>> {
     let request = match request {
         Request::RowFlushed(grant) => Request::Flushed(FlushReceipt::Row(grant)),
+        Request::Sql(sql) => return deliver_sql(socket, broker, session, sql).await,
         request => request,
     };
     let mut handoff = Handoff {
@@ -133,6 +137,7 @@ pub(super) async fn publish(
                         broker.query_flushed(session, &grant, false)?
                     }
                     FlushReceipt::Editor(grant) => broker.query_flushed(session, &grant, true)?,
+                    FlushReceipt::Sql(result) => broker.sql_flushed(session, &result)?,
                 }
                 socket
                     .writable()
@@ -168,4 +173,46 @@ pub(super) async fn publish(
                 .unwrap_or_else(|| Denial::new("delivery_failed")),
         ))
     }
+}
+
+/// SQL results exceed one nonblocking socket write. The desktop commits the
+/// disclosure under its authority lock by marking the result dispatched, then
+/// this frame is written in full. A failed or partial write aborts the
+/// connection and leaves the desktop record "dispatched" (uncertain) until a
+/// STDIO receipt confirms it.
+async fn deliver_sql(
+    socket: &impl Socket,
+    broker: &impl Broker,
+    session: &str,
+    request: SqlTool,
+) -> io::Result<Option<Denial>> {
+    if !request.valid() {
+        broker.denied(session);
+        return Ok(Some(Denial::new("permission_denied")));
+    }
+    let limit = match request {
+        SqlTool::Execute { .. } | SqlTool::Explain { .. } => 75,
+        _ => 15,
+    };
+    let payload = match timeout(Duration::from_secs(limit), broker.sql(session, request)).await {
+        Ok(Ok(payload)) => payload,
+        Ok(Err(denial)) => return Ok(Some(denial)),
+        Err(_) => return Ok(Some(Denial::new("request_timeout"))),
+    };
+    let frame = (payload.len() <= MAX_SESSION_FRAME - 64
+        && payload.starts_with('{')
+        && payload.ends_with('}'))
+    .then(|| RawValue::from_string(payload).ok())
+    .flatten()
+    .map(Reply::Sql);
+    let Some(frame) = frame else {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "incomplete_delivery",
+        ));
+    };
+    write_within(socket, &frame, MAX_SESSION_FRAME)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::ConnectionAborted, "incomplete_delivery"))?;
+    Ok(None)
 }

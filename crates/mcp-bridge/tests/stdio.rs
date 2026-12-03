@@ -17,6 +17,17 @@ use tokio::{
 };
 
 const GRANT: &str = "117faab7-76d0-40ad-8db5-92f86887a22b";
+const RESULT: &str = "2a4f3b8e-1c9d-4e6f-8a7b-5c3d2e1f0a9b";
+const PENDING: &str = "3b5e4c9f-2d0e-4f70-9b8c-6d4e3f2a1b0c";
+
+/// A released SQL result far larger than one nonblocking socket write.
+fn large_sql_result() -> String {
+    let cell = "x".repeat(1000);
+    let rows: Vec<Value> = (0..250)
+        .map(|i| json!([{"kind":"text","value":format!("{i}{cell}")}]))
+        .collect();
+    json!({"result":RESULT,"status":"released","rows":rows}).to_string()
+}
 
 fn reviewed_json() -> String {
     // The complete UTF-8 payload fits the budget even when quoting it again would exceed it.
@@ -46,6 +57,7 @@ struct Fixture {
     held: AtomicBool,
     pending: Notify,
     release: Notify,
+    sql_receipts: Mutex<Vec<String>>,
 }
 impl Default for Fixture {
     fn default() -> Self {
@@ -62,6 +74,7 @@ impl Default for Fixture {
             held: AtomicBool::new(false),
             pending: Notify::new(),
             release: Notify::new(),
+            sql_receipts: Mutex::default(),
         }
     }
 }
@@ -198,6 +211,29 @@ impl Broker for Fixture {
         } else {
             Err(Denial::new("delivery_failed"))
         }
+    }
+    async fn sql(&self, session: &str, request: SqlTool) -> Result<String, Denial> {
+        self.check_session(session)?;
+        Ok(match request {
+            SqlTool::Discover => json!({"grants":[{"grant":GRANT,"engine":"postgresql"}]}).to_string(),
+            SqlTool::Execute { grant, sql } if grant == GRANT && sql == "SELECT large" => {
+                large_sql_result()
+            }
+            SqlTool::Execute { grant, sql } if grant == GRANT && sql == "SELECT reviewed" => {
+                json!({"result":PENDING,"status":"pending_review"}).to_string()
+            }
+            SqlTool::Explain { grant, sql } if grant == GRANT && sql.starts_with("INSERT") => {
+                json!({"result":RESULT,"status":"failed","error":{"code":"native_refusal","sqlstate":"25006"}}).to_string()
+            }
+            SqlTool::Result { result } if result == PENDING => {
+                json!({"result":PENDING,"status":"released","rows":[]}).to_string()
+            }
+            _ => return Err(Denial::new("permission_denied")),
+        })
+    }
+    fn sql_flushed(&self, _: &str, result: &str) -> Result<(), Denial> {
+        self.sql_receipts.lock().unwrap().push(result.into());
+        Ok(())
     }
     fn row_flushed(&self, _: &str, grant: &str) -> Result<(), Denial> {
         assert_eq!(grant, GRANT);
@@ -375,7 +411,7 @@ async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
     client.rpc("tools/list", json!({}), 2).await;
     let tools = client.read().await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 20);
     for name in [
         "list_connections",
         "get_connection_capabilities",
@@ -731,6 +767,105 @@ async fn cooperating_client_proves_independent_key_on_each_new_process() {
     assert_ne!(peers[0].bridge_key, peers[1].bridge_key);
     server.abort();
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn submitted_sql_crosses_large_frames_and_confirms_released_results() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut client = Stdio::open(&path);
+    assert!(client.initialize(json!({})).await["result"].is_object());
+    client.initialized().await;
+    let list = client.tool("list_sql_grants", json!({})).await;
+    assert!(list["content"][0]["text"].as_str().unwrap().contains(GRANT));
+    // Malformed SQL requests never reach the desktop or fall back to row reads.
+    for (name, args) in [
+        ("execute_read_query", json!({"grant":GRANT,"sql":""})),
+        (
+            "execute_read_query",
+            json!({"grant":GRANT,"sql":"x".repeat(16 * 1024 + 1)}),
+        ),
+        (
+            "execute_read_query",
+            json!({"grant":GRANT,"sql":"SELECT 1","limit":5}),
+        ),
+        (
+            "execute_read_query",
+            json!({"grant":"bad","sql":"SELECT 1"}),
+        ),
+        ("explain_query", json!({"grant":GRANT,"sql":"SELECT\u{0}"})),
+        ("get_query_result", json!({"result":"bad"})),
+        ("list_sql_grants", json!({"grant":GRANT})),
+        (
+            "execute_read_query",
+            json!({"grant":GRANT,"sql":"SELECT denied"}),
+        ),
+    ] {
+        assert_eq!(client.tool(name, args).await["isError"], true, "{name}");
+    }
+    let large = client
+        .tool(
+            "execute_read_query",
+            json!({"grant":GRANT,"sql":"SELECT large"}),
+        )
+        .await;
+    assert_eq!(large["content"][0]["text"], large_sql_result());
+    assert!(large_sql_result().len() > 200 * 1024);
+    assert!(large.get("_meta").is_none());
+    let pending = client
+        .tool(
+            "execute_read_query",
+            json!({"grant":GRANT,"sql":"SELECT reviewed"}),
+        )
+        .await;
+    assert_eq!(
+        pending["content"][0]["text"],
+        json!({"result":PENDING,"status":"pending_review"}).to_string()
+    );
+    let failed = client
+        .tool(
+            "explain_query",
+            json!({"grant":GRANT,"sql":"INSERT INTO t VALUES (1)"}),
+        )
+        .await;
+    assert!(
+        failed["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("25006")
+    );
+    let released = client
+        .tool("get_query_result", json!({"result":PENDING}))
+        .await;
+    assert!(
+        released["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("released")
+    );
+    timeout(Duration::from_secs(2), async {
+        while broker.sql_receipts.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    // Only released deliveries carry a receipt; pending and failed answers do not.
+    assert_eq!(*broker.sql_receipts.lock().unwrap(), [RESULT, PENDING]);
+    // A desktop that stops mid-session answers every later call with this code.
+    server.abort();
+    let _ = server.await;
+    let after = client
+        .tool(
+            "execute_read_query",
+            json!({"grant":GRANT,"sql":"SELECT large"}),
+        )
+        .await;
+    assert_eq!(after["content"][0]["text"], "application_not_running");
+    client.close().await;
+}
+
 #[tokio::test]
 async fn absent_desktop_returns_a_protocol_error_and_stderr_is_empty() {
     let mut c = Stdio::open(&state_path());

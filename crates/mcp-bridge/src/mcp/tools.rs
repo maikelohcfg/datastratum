@@ -1,7 +1,7 @@
 use super::denied;
 use datastratum_mcp_bridge::{
-    CatalogTool, ChangeTool, Client, ComparisonTool, Describe, FlushReceipt, QueryTool,
-    Replacement, RowTool,
+    CatalogTool, ChangeTool, Client, ComparisonTool, Describe, FlushReceipt, MAX_SQL_TEXT,
+    QueryTool, Replacement, RowTool, SqlTool,
 };
 use rmcp::model::*;
 use serde::Deserialize;
@@ -56,8 +56,9 @@ pub(super) fn catalog() -> Vec<Tool> {
         ),
         tool(
             "execute_read_query",
-            "Read the exact PostgreSQL page reviewed on the desktop once. A new page needs another desktop grant.",
-            json!({"grant":{"type":"string","format":"uuid","description":"One-use handle returned by list_row_read_grants"}}),
+            "With only grant: read the exact PostgreSQL page reviewed on the desktop once. With grant and sql: run one read-only statement under an SQL query grant from list_sql_grants. The database enforces read-only execution natively; results are capped by rows, bytes and time and, unless the grant allows automatic release, wait for the operator's review (poll get_query_result).",
+            json!({"grant":{"type":"string","format":"uuid","description":"Handle from list_row_read_grants, or from list_sql_grants when sql is present"},
+                   "sql":{"type":"string","minLength":1,"maxLength":MAX_SQL_TEXT,"description":"Exactly one statement without bind parameters (only with an SQL query grant)"}}),
             &["grant"],
         ),
         tool(
@@ -68,9 +69,22 @@ pub(super) fn catalog() -> Vec<Tool> {
         ),
         tool(
             "explain_query",
-            "Receive one reviewed estimate as structural PostgreSQL plan nodes.",
-            json!({"grant":{"type":"string","format":"uuid","description":"Opaque handle returned by list_query_grants"}}),
+            "With only grant: receive one reviewed estimate as structural PostgreSQL plan nodes. With grant and sql: return the engine's estimated plan for one statement under an SQL query grant. The statement is never executed.",
+            json!({"grant":{"type":"string","format":"uuid","description":"Handle from list_query_grants, or from list_sql_grants when sql is present"},
+                   "sql":{"type":"string","minLength":1,"maxLength":MAX_SQL_TEXT,"description":"Exactly one statement to estimate (only with an SQL query grant)"}}),
             &["grant"],
+        ),
+        tool(
+            "list_sql_grants",
+            "List this paired session’s SQL query grants: engine, database role, caps, expiry and release mode.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "get_query_result",
+            "Read the status of a submitted statement, and its result once the operator releases it. A released result is delivered once.",
+            json!({"result":{"type":"string","format":"uuid","description":"Handle returned by execute_read_query or explain_query"}}),
+            &["result"],
         ),
         tool(
             "open_in_editor",
@@ -165,6 +179,51 @@ pub(super) async fn call(
             .as_str()
             .map(str::to_owned)
     };
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SqlArgs {
+        grant: String,
+        sql: String,
+    }
+    let submitted = args.as_object().is_some_and(|a| a.contains_key("sql"));
+    let sql = match params.name.as_ref() {
+        "list_sql_grants" if args.as_object().is_some_and(|a| a.is_empty()) => {
+            Some(SqlTool::Discover)
+        }
+        "execute_read_query" | "explain_query" if submitted => {
+            serde_json::from_value::<SqlArgs>(args.clone())
+                .ok()
+                .map(|a| {
+                    if params.name == "explain_query" {
+                        SqlTool::Explain {
+                            grant: a.grant,
+                            sql: a.sql,
+                        }
+                    } else {
+                        SqlTool::Execute {
+                            grant: a.grant,
+                            sql: a.sql,
+                        }
+                    }
+                })
+        }
+        "get_query_result" => handle("result").map(|result| SqlTool::Result { result }),
+        _ => None,
+    };
+    if let Some(op) = sql.filter(SqlTool::valid) {
+        let answer = client.sql(op).await?;
+        // A released result is spent at dispatch; confirm it after the STDIO flush.
+        let receipt = answer.as_ref().ok().and_then(|payload| {
+            let v: Value = serde_json::from_str(payload).ok()?;
+            (v["status"] == "released")
+                .then(|| v["result"].as_str().map(|id| FlushReceipt::Sql(id.into())))
+                .flatten()
+        });
+        return Ok(reviewed_result(answer, receipt));
+    }
+    if submitted || params.name == "get_query_result" || params.name == "list_sql_grants" {
+        return Ok(denied("permission_denied"));
+    }
     let catalog = match params.name.as_ref() {
         "list_connections" if args.as_object().is_some_and(|a| a.is_empty()) => {
             Some(CatalogTool::Connections)

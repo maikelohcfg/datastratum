@@ -1,6 +1,6 @@
 use crate::{
     CatalogTool, ChangeTool, Column, ComparisonTool, Describe, Endpoint, FlushReceipt, Pairing,
-    QueryTool, RowTool, crypto, invalid, local::ClientSocket, wire::*,
+    QueryTool, RowTool, SqlTool, crypto, invalid, local::ClientSocket, wire::*,
 };
 use std::{io, time::Duration};
 use tokio::time::timeout;
@@ -122,6 +122,14 @@ impl Client {
             _ => Err(invalid()),
         }
     }
+    /// Submitted SQL, its reviewed result or the client's own grant list.
+    pub async fn sql(&mut self, request: SqlTool) -> io::Result<Result<String, String>> {
+        match self.exchange(Request::Sql(request)).await? {
+            Ok(Reply::Sql(raw)) if raw.get().starts_with('{') => Ok(Ok(raw.get().to_owned())),
+            Err(code) => Ok(Err(code)),
+            _ => Err(invalid()),
+        }
+    }
     pub async fn confirm_row_stdout(&mut self, grant: String) -> io::Result<()> {
         self.confirm_stdout(FlushReceipt::Row(grant)).await
     }
@@ -139,16 +147,19 @@ impl Client {
         if let Some(code) = &self.retired {
             return Ok(Err(code.clone()));
         }
-        let wait = if matches!(
-            &request,
-            Request::Comparison(_) | Request::Query(QueryTool::Open { .. })
-        ) {
-            65
-        } else {
-            20
+        let wait = match &request {
+            Request::Comparison(_) | Request::Query(QueryTool::Open { .. }) => 65,
+            Request::Sql(SqlTool::Execute { .. } | SqlTool::Explain { .. }) => 80,
+            _ => 20,
         };
-        let reply = match write(&self.socket, &request).await {
-            Ok(()) => timeout(Duration::from_secs(wait), recv(&self.socket)).await??,
+        let reply = match write_within(&self.socket, &request, MAX_SESSION_FRAME).await {
+            Ok(()) => {
+                timeout(
+                    Duration::from_secs(wait),
+                    recv_within(&self.socket, MAX_SESSION_FRAME),
+                )
+                .await??
+            }
             Err(write_error) => {
                 // An idle peer may already have sent its terminal reason and closed the
                 // stream. Recover only that terminal frame, never an uncorrelated result.
@@ -165,6 +176,7 @@ impl Client {
             | Reply::Row(_)
             | Reply::Query(_)
             | Reply::Change(_)
+            | Reply::Sql(_)
             | Reply::RowRecorded) => Ok(Ok(value)),
             Reply::Denied(code) if valid_reason(&code) => Ok(Err(code)),
             Reply::Retired(code) if valid_reason(&code) => {
