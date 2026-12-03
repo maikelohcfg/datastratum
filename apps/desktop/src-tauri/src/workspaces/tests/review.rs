@@ -228,16 +228,27 @@ mod stalled {
         let paused = Arc::new(AtomicBool::new(false));
         let flag = paused.clone();
         std::thread::spawn(move || {
-            for client in listener.incoming().flatten() {
+            for (conn, client) in listener.incoming().flatten().enumerate() {
                 let Ok(server) = TcpStream::connect(("127.0.0.1", upstream)) else {
                     continue;
                 };
-                for (mut from, mut to) in [
+                for (side, (mut from, mut to)) in [
                     (client.try_clone().unwrap(), server.try_clone().unwrap()),
                     (server, client),
-                ] {
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     let paused = flag.clone();
                     std::thread::spawn(move || {
+                        let mut tap = Tap {
+                            front: side == 0,
+                            conn,
+                            first: side == 0,
+                            header: Vec::new(),
+                            skip: 0,
+                            keep: None,
+                        };
                         from.set_read_timeout(Some(Duration::from_millis(25)))
                             .unwrap();
                         let mut buffer = [0; 16 * 1024];
@@ -249,6 +260,14 @@ mod stalled {
                             match from.read(&mut buffer) {
                                 Ok(0) => break,
                                 Ok(n) => {
+                                    tap.feed(&buffer[..n]);
+                                    // A cancel request can be held back on its own.
+                                    while n >= 8
+                                        && buffer[..8] == [0, 0, 0, 16, 4, 210, 22, 46]
+                                        && HOLD_CANCEL.load(Ordering::SeqCst)
+                                    {
+                                        std::thread::sleep(Duration::from_millis(10));
+                                    }
                                     // Bytes caught by the stall are delivered when it ends.
                                     while paused.load(Ordering::SeqCst) {
                                         std::thread::sleep(Duration::from_millis(25));
@@ -272,6 +291,107 @@ mod stalled {
             }
         });
         (port, paused)
+    }
+
+    /// While set, the relay holds back cancel requests and delivers everything else.
+    static HOLD_CANCEL: AtomicBool = AtomicBool::new(false);
+    static TAP_ON: AtomicBool = AtomicBool::new(false);
+    static TAP: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    /// Names the protocol messages that cross the relay while [`TAP_ON`] is set: every
+    /// message from the client, and the server's control messages.
+    struct Tap {
+        front: bool,
+        conn: usize,
+        first: bool,
+        header: Vec<u8>,
+        skip: usize,
+        keep: Option<(u8, Vec<u8>)>,
+    }
+    impl Tap {
+        fn feed(&mut self, mut input: &[u8]) {
+            while !input.is_empty() {
+                if self.skip > 0 {
+                    let used = self.skip.min(input.len());
+                    if let Some((_, body)) = &mut self.keep {
+                        let room = 40usize.saturating_sub(body.len());
+                        body.extend_from_slice(&input[..used.min(room)]);
+                    }
+                    self.skip -= used;
+                    input = &input[used..];
+                    if self.skip == 0 {
+                        self.emit();
+                    }
+                    continue;
+                }
+                let want = if self.first { 4 } else { 5 };
+                let used = (want - self.header.len()).min(input.len());
+                self.header.extend_from_slice(&input[..used]);
+                input = &input[used..];
+                if self.header.len() == want {
+                    let (tag, len) = if self.first {
+                        (
+                            b'^',
+                            u32::from_be_bytes(self.header[..4].try_into().unwrap()),
+                        )
+                    } else {
+                        (
+                            self.header[0],
+                            u32::from_be_bytes(self.header[1..5].try_into().unwrap()),
+                        )
+                    };
+                    self.first = false;
+                    self.header.clear();
+                    self.skip = (len as usize).saturating_sub(4);
+                    if !self.front && len > 1_000_000 && TAP_ON.load(Ordering::SeqCst) {
+                        TAP.lock().unwrap().push(format!(
+                            "<{} {} of {len} bytes begins",
+                            self.conn, tag as char
+                        ));
+                    }
+                    self.keep = Some((tag, Vec::new()));
+                    if self.skip == 0 {
+                        self.emit();
+                    }
+                }
+            }
+        }
+        fn emit(&mut self) {
+            let Some((tag, body)) = self.keep.take() else {
+                return;
+            };
+            if !TAP_ON.load(Ordering::SeqCst) {
+                return;
+            }
+            if !self.front
+                && !matches!(
+                    tag,
+                    b'Z' | b'C' | b'E' | b'A' | b'N' | b'S' | b'H' | b'c' | b's' | b'1' | b'3'
+                )
+            {
+                return;
+            }
+            let text: String = body
+                .iter()
+                .map(|b| {
+                    if b.is_ascii_graphic() || *b == b' ' {
+                        *b as char
+                    } else {
+                        '.'
+                    }
+                })
+                .collect();
+            TAP.lock().unwrap().push(format!(
+                "{}{} {} [{text}]",
+                if self.front { ">" } else { "<" },
+                self.conn,
+                tag as char
+            ));
+        }
+    }
+    fn tap(on: bool) -> Vec<String> {
+        TAP_ON.store(on, Ordering::SeqCst);
+        std::mem::take(&mut *TAP.lock().unwrap())
     }
 
     /// Ask the fixture directly, not through the relay, what one backend is doing.
@@ -1195,6 +1315,7 @@ mod stalled {
                     crate::table_commands::table_open,
                     crate::table_commands::table_page,
                     crate::table_commands::table_close,
+                    crate::table_commands::builder_metadata,
                 ])
                 .build(desktop_context())
                 .unwrap();
@@ -1803,6 +1924,408 @@ mod stalled {
                     writable(&data.path().join("late.sqlite")),
                     "the file is still held"
                 );
+            }
+
+            /// Fifth pass (`b1c761d..32ad2ae`): the drain after a refused frame, the
+            /// `ROLLBACK` after an answered cancel, and the closes that still end
+            /// unconfirmed on a route that works.
+            mod fifth {
+                use super::*;
+
+                const BIG: &str = "repeat('x', 9000000)";
+                const STREAM: &str =
+                    "SELECT g, repeat('y', 100) FROM generate_series(1, 30000000) g;";
+
+                fn version() -> Option<String> {
+                    scalar(&format!(
+                        "SELECT xmin::text FROM public.orders WHERE id = {ROW}"
+                    ))
+                }
+
+                /// This process's resident memory in MiB.
+                fn resident() -> u64 {
+                    let out = std::process::Command::new("ps")
+                        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                        .output()
+                        .unwrap();
+                    String::from_utf8_lossy(&out.stdout)
+                        .trim()
+                        .parse::<u64>()
+                        .unwrap()
+                        / 1024
+                }
+
+                /// Lets held cancel requests through again, also when a test fails.
+                struct Held;
+                impl Drop for Held {
+                    fn drop(&mut self) {
+                        HOLD_CANCEL.store(false, Ordering::SeqCst);
+                    }
+                }
+                fn hold_cancels() -> Held {
+                    HOLD_CANCEL.store(true, Ordering::SeqCst);
+                    Held
+                }
+
+                impl Rig {
+                    fn view(&self) -> Value {
+                        call(&self.desktop.main, Some(&self.a), "editor_peek", self.ids()).unwrap()
+                    }
+                    fn state(&self) -> String {
+                        first_text(&self.view()["batch"]["statements"][0]["state"])
+                    }
+                    fn stop(&self, run: &str) {
+                        let mut cancel = self.ids();
+                        cancel
+                            .as_object_mut()
+                            .unwrap()
+                            .insert("runId".into(), json!(run));
+                        call(&self.desktop.main, Some(&self.a), "editor_cancel", cancel).unwrap();
+                    }
+                    /// Whether the tab still accepts a statement.
+                    fn usable(&self) -> bool {
+                        let mut start = self.ids();
+                        start.as_object_mut().unwrap().extend(
+                            json!({"previousRunId": self.previous.borrow().clone(),
+                                "requestId": Uuid::new_v4().to_string(), "source": "SELECT 1;",
+                                "start": 0, "end": 0, "scope": "all"})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                        );
+                        call(&self.desktop.main, Some(&self.a), "editor_start", start).is_ok()
+                    }
+                    /// Run a statement whose reply holds a frame over the limit, wait for the
+                    /// server to end the session, and return what crossed the wire on that
+                    /// session from the refused frame on: `>` from here, `<` from the server.
+                    fn refused(&self, pid: &str, sql: &str) -> Vec<String> {
+                        tap(true);
+                        self.start(sql);
+                        self.settle();
+                        assert_eq!(self.state(), "outcome_unknown");
+                        assert!(gone(pid), "the server kept the session");
+                        let seen = tap(false);
+                        let at = seen
+                            .iter()
+                            .position(|line| line.ends_with("bytes begins"))
+                            .expect("no oversized frame crossed the relay");
+                        let session = seen[at].split(' ').next().unwrap()[1..].to_owned();
+                        let seen: Vec<String> = seen[at + 1..]
+                            .iter()
+                            .filter_map(|line| {
+                                let (who, message) = line.split_once(' ')?;
+                                (who[1..] == session).then(|| format!("{}{message}", &who[..1]))
+                            })
+                            .collect();
+                        eprintln!("  [{:>5.1}] after the refused frame: {seen:?}", self.at());
+                        seen
+                    }
+                }
+
+                fn sent(seen: &[String]) -> Vec<&str> {
+                    seen.iter()
+                        .filter_map(|line| line.strip_prefix('>'))
+                        .collect()
+                }
+
+                /// R15, not finished. Stop on a result that is already delivering rows ends
+                /// the statement here, without the server's answer, as "outcome unknown".
+                /// The server ends the session at once. The close that follows must not
+                /// report an unconfirmed end. Stop before the first row is answered by the
+                /// server and does close confirmed.
+                #[test]
+                #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+                fn stopping_a_result_that_is_streaming_then_closing_on_a_healthy_route_is_confirmed()
+                 {
+                    let mut unconfirmed = Vec::new();
+                    for begin in [false, true] {
+                        let rig = super::super::rig();
+                        let pid = if begin {
+                            rig.run("BEGIN; SELECT pg_backend_pid();", 1)
+                        } else {
+                            rig.run("SELECT pg_backend_pid();", 0)
+                        };
+                        let run = rig.start(STREAM);
+                        let first = Instant::now() + Duration::from_secs(30);
+                        while rig.view()["batch"]["statements"][0]["rows"] == "0" {
+                            assert!(Instant::now() < first, "no row arrived");
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        rig.stop(&run);
+                        rig.settle();
+                        let state = rig.state();
+                        assert!(gone(&pid), "the server kept the session after Stop");
+                        let closed = rig.closed();
+                        eprintln!(
+                            "  [{:>5.1}] transaction {begin}: Stop ended the statement as {state}; close -> {}",
+                            rig.at(),
+                            short(&closed)
+                        );
+                        if let Err(error) = closed {
+                            unconfirmed
+                                .push(format!("transaction {begin}, statement {state}: {error}"));
+                        }
+                    }
+                    assert!(
+                        unconfirmed.is_empty(),
+                        "Stop on a streaming result, then close, on a healthy route was reported as unconfirmed: {unconfirmed:#?}"
+                    );
+                }
+
+                /// R15, not finished. A row over the SQL tab's 1 MiB page budget is refused
+                /// here long before the 8 MiB frame limit. The session is dropped without
+                /// reading the rest of the reply, the server ends it at once, and the close
+                /// that follows must not report an unconfirmed end.
+                #[test]
+                #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+                fn closing_after_a_row_over_the_page_budget_on_a_healthy_route_is_confirmed() {
+                    let rig = super::super::rig();
+                    let pid = rig.run("SELECT pg_backend_pid();", 0);
+                    rig.start("SELECT repeat('x', 2000000);");
+                    rig.settle();
+                    assert_eq!(rig.state(), "outcome_unknown");
+                    assert!(gone(&pid), "the server kept the session");
+                    let closed = rig.closed();
+                    assert!(
+                        closed.is_ok(),
+                        "a close after a row over the page budget on a healthy route was reported as unconfirmed: {closed:?}"
+                    );
+                }
+
+                /// R15, not finished. A close that lands while the query builder loads its
+                /// metadata drops that read; the server ends the session at once and the
+                /// close must not report an unconfirmed end. The read takes tens of
+                /// milliseconds on loopback, so several delays are tried.
+                #[test]
+                #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+                fn closing_while_the_query_builder_loads_metadata_on_a_healthy_route_is_confirmed()
+                {
+                    let mut unconfirmed = Vec::new();
+                    for delay in [1, 2, 3, 5, 8, 13] {
+                        let rig = super::super::rig();
+                        let tab = call(
+                            &rig.desktop.main,
+                            Some(&rig.a),
+                            "table_open",
+                            json!({"sessionId": rig.session, "schema": "public", "name": "orders",
+                                "requestId": Uuid::new_v4().to_string()}),
+                        )
+                        .unwrap()["tabId"]
+                            .clone();
+                        let (sent, read) = channel();
+                        {
+                            let (main, a) = (rig.desktop.main.clone(), rig.a.clone());
+                            let args =
+                                json!({"sessionId": rig.session, "tabId": tab, "refresh": true});
+                            std::thread::spawn(move || {
+                                let _ = sent.send(call(&main, Some(&a), "builder_metadata", args));
+                            });
+                        }
+                        std::thread::sleep(Duration::from_millis(delay));
+                        let closed = rig.closed();
+                        let _ = read.recv_timeout(Duration::from_secs(5));
+                        if let Err(error) = closed {
+                            unconfirmed.push(format!("{delay} ms after the read began: {error}"));
+                        }
+                    }
+                    assert!(
+                        unconfirmed.is_empty(),
+                        "a close while the query builder loads metadata on a healthy route was reported as unconfirmed: {unconfirmed:#?}"
+                    );
+                }
+
+                /// A frame refused inside a transaction: the transport reads the reply to
+                /// ReadyForQuery, sends `ROLLBACK` and Terminate and nothing else, and the
+                /// close is confirmed. Nothing is committed, whether the transaction was
+                /// healthy or had failed. The refused statement stays "outcome unknown".
+                #[test]
+                #[ignore = "requires the DataStratum development PostgreSQL fixture writer"]
+                fn a_frame_refused_inside_a_transaction_ends_with_rollback_and_nothing_else() {
+                    for failed in [false, true] {
+                        let rig = super::super::rig();
+                        let before = version();
+                        let pid = rig.run(
+                            &format!("BEGIN; UPDATE public.orders SET total = total WHERE id = {ROW}; SELECT pg_backend_pid();"),
+                            2,
+                        );
+                        let seen = rig.refused(
+                            &pid,
+                            &if failed {
+                                format!("SELECT CASE WHEN g = 1 THEN {BIG} ELSE (1 / (g - 2))::text END FROM generate_series(1, 2) g;")
+                            } else {
+                                format!("UPDATE public.orders SET total = total WHERE id = {ROW} RETURNING {BIG};")
+                            },
+                        );
+                        assert_eq!(sent(&seen), ["Q [ROLLBACK.]", "X []"]);
+                        let status = if failed { "<Z [E]" } else { "<Z [T]" };
+                        assert!(seen.iter().any(|line| line == status), "{seen:?}");
+                        assert_eq!(seen.last().map(String::as_str), Some(">X []"));
+                        assert_eq!(
+                            journal(&rig).first().map(String::as_str),
+                            Some("outcome_unknown")
+                        );
+                        assert!(!rig.usable(), "the tab went on after the refusal");
+                        let closed = rig.closed();
+                        assert!(closed.is_ok(), "the close was not confirmed: {closed:?}");
+                        assert_eq!(version(), before, "the transaction was committed");
+                    }
+                }
+
+                /// A write in autocommit whose reply is refused: the transport reads the
+                /// reply to the end, so the write commits on the server, and only Terminate
+                /// is sent. The statement is recorded as "outcome unknown", never as failed
+                /// or rolled back, and the close is confirmed. Before this round the
+                /// connection was dropped mid-reply.
+                #[test]
+                #[ignore = "requires the DataStratum development PostgreSQL fixture writer"]
+                fn a_refused_write_in_autocommit_commits_and_is_recorded_as_outcome_unknown() {
+                    let rig = super::super::rig();
+                    let before = version();
+                    let pid = rig.run("SELECT pg_backend_pid();", 0);
+                    let seen = rig.refused(
+                        &pid,
+                        &format!("UPDATE public.orders SET total = total WHERE id = {ROW} RETURNING {BIG};"),
+                    );
+                    assert_eq!(sent(&seen), ["X []"]);
+                    assert!(seen.iter().any(|line| line == "<C [UPDATE 1.]"), "{seen:?}");
+                    assert_ne!(version(), before, "the write did not commit");
+                    assert_eq!(
+                        journal(&rig).first().map(String::as_str),
+                        Some("outcome_unknown")
+                    );
+                    let closed = rig.closed();
+                    assert!(closed.is_ok(), "the close was not confirmed: {closed:?}");
+                }
+
+                /// Asynchronous messages in the discarded reply (a parameter change and a
+                /// notification, both sent before ReadyForQuery) do not confuse the drain.
+                #[test]
+                #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+                fn asynchronous_messages_after_a_refused_frame_are_discarded() {
+                    let rig = super::super::rig();
+                    let pid = rig.run("LISTEN review_drain; SELECT pg_backend_pid();", 1);
+                    let seen = rig.refused(
+                        &pid,
+                        &format!("SELECT set_config('application_name', 'drained', false), pg_notify('review_drain', 'p'), {BIG};"),
+                    );
+                    assert!(
+                        seen.iter()
+                            .any(|line| line.starts_with("<S [application_name")),
+                        "{seen:?}"
+                    );
+                    assert!(seen.iter().any(|line| line.starts_with("<A [")), "{seen:?}");
+                    assert_eq!(sent(&seen), ["X []"]);
+                    let closed = rig.closed();
+                    assert!(closed.is_ok(), "the close was not confirmed: {closed:?}");
+                }
+
+                /// After a refused frame the server keeps sending far more than two
+                /// seconds of result. The drain stops at its bound, keeps nothing, and the
+                /// close is unconfirmed within the bound.
+                #[test]
+                #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+                fn a_refused_frame_followed_by_an_endless_reply_ends_unconfirmed_within_the_bound()
+                {
+                    let rig = super::super::rig();
+                    let pid = rig.run("SELECT pg_backend_pid();", 0);
+                    let before = resident();
+                    rig.start(&format!("SELECT {BIG} FROM generate_series(1, 4000);"));
+                    rig.settle();
+                    assert_eq!(rig.state(), "outcome_unknown");
+                    let started = Instant::now();
+                    let closed = rig.closed();
+                    let took = started.elapsed();
+                    let after = resident();
+                    eprintln!(
+                        "  [{:>5.1}] close after {took:.2?} -> {}; resident {before} -> {after} MiB",
+                        rig.at(),
+                        short(&closed)
+                    );
+                    assert!(
+                        closed.is_err(),
+                        "the close was confirmed without ReadyForQuery"
+                    );
+                    assert!(took < BOUND, "the close waited {took:?}");
+                    assert!(
+                        after < before + 64,
+                        "memory grew from {before} to {after} MiB"
+                    );
+                    assert!(gone(&pid), "the server kept the session");
+                }
+
+                /// Stop while `COMMIT` runs (a deferred trigger makes it take three seconds).
+                /// With the cancel held back, the `COMMIT` completes: it is recorded as
+                /// completed and the row is changed. With the cancel delivered, the `COMMIT`
+                /// is cancelled: it is recorded as cancelled and the row is unchanged. Either
+                /// way the server answered with no transaction open and the close is confirmed.
+                #[test]
+                #[ignore = "requires the DataStratum development PostgreSQL fixture owner"]
+                fn stop_during_commit_is_recorded_as_what_the_server_answered() {
+                    for late in [true, false] {
+                        let rig = super::super::rig();
+                        let before = version();
+                        let pid = rig.run("SELECT pg_backend_pid();", 0);
+                        rig.start("CREATE TEMP TABLE slow_commit (i int); CREATE FUNCTION pg_temp.wait() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM pg_sleep(3); RETURN NULL; END $f$; CREATE CONSTRAINT TRIGGER w AFTER INSERT ON slow_commit DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pg_temp.wait();");
+                        rig.settle();
+                        rig.start(&format!("BEGIN; UPDATE public.orders SET total = total WHERE id = {ROW}; INSERT INTO slow_commit VALUES (1);"));
+                        rig.settle();
+                        assert_eq!(rig.view()["transaction"], "active");
+                        let run = rig.start("COMMIT;");
+                        rig.wait_active(&pid);
+                        let held = late.then(hold_cancels);
+                        std::thread::sleep(Duration::from_millis(300));
+                        rig.stop(&run);
+                        rig.settle();
+                        let recorded = journal(&rig);
+                        let after = version();
+                        drop(held);
+                        let closed = rig.closed();
+                        eprintln!(
+                            "  [{:>5.1}] cancel held back {late}: COMMIT recorded {:?}; row version {before:?} -> {after:?}; close -> {}",
+                            rig.at(),
+                            recorded.first(),
+                            short(&closed)
+                        );
+                        if late {
+                            assert_eq!(recorded.first().map(String::as_str), Some("completed"));
+                            assert_ne!(after, before, "the COMMIT did not commit");
+                        } else {
+                            assert_eq!(recorded.first().map(String::as_str), Some("cancelled"));
+                            assert_eq!(after, before, "a cancelled COMMIT committed");
+                        }
+                        assert!(closed.is_ok(), "the close was not confirmed: {closed:?}");
+                        assert!(gone(&pid), "the server kept the session");
+                    }
+                }
+
+                /// Stop inside a transaction, with the cancel held back so that the
+                /// statement completes: the session then ends with `ROLLBACK`, nothing is
+                /// committed, no further statement runs on it, and the close is confirmed.
+                #[test]
+                #[ignore = "requires the DataStratum development PostgreSQL fixture writer"]
+                fn stop_inside_a_transaction_with_a_late_cancel_ends_with_rollback() {
+                    let rig = super::super::rig();
+                    let before = version();
+                    let pid = rig.run(
+                        &format!("BEGIN; UPDATE public.orders SET total = total WHERE id = {ROW}; SELECT pg_backend_pid();"),
+                        2,
+                    );
+                    let run = rig.start(&format!("UPDATE public.orders SET total = total WHERE id = {ROW} AND pg_sleep(1.5) IS NOT NULL;"));
+                    rig.wait_active(&pid);
+                    let held = hold_cancels();
+                    rig.stop(&run);
+                    rig.settle();
+                    assert_eq!(rig.state(), "completed");
+                    assert!(gone(&pid), "the server kept the session");
+                    assert!(
+                        !rig.usable(),
+                        "a statement was accepted after the answered cancel"
+                    );
+                    drop(held);
+                    let closed = rig.closed();
+                    assert!(closed.is_ok(), "the close was not confirmed: {closed:?}");
+                    assert_eq!(version(), before, "the transaction was committed");
+                }
             }
         }
     }
