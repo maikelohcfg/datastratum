@@ -1139,4 +1139,303 @@ mod stalled {
             );
         }
     }
+
+    /// Third review pass: a SQL tab with a statement in flight when the route stops delivering.
+    mod third {
+        use super::*;
+        use std::sync::mpsc::channel;
+
+        struct Rig {
+            desktop: Desktop,
+            a: String,
+            session: String,
+            connection: String,
+            editor: String,
+            paused: Arc<AtomicBool>,
+            previous: std::cell::RefCell<Option<String>>,
+            began: Instant,
+        }
+
+        fn rig() -> Rig {
+            let direct: u16 = std::env::var("PGPORT").unwrap().parse().unwrap();
+            let (through, paused) = relay(direct);
+            let port = |value: u16| {
+                // SAFETY: these ignored tests run one at a time (`--test-threads=1`).
+                unsafe { std::env::set_var("PGPORT", value.to_string()) };
+            };
+            unsafe { std::env::set_var("DATASTRATUM_FIXTURE_TARGET", "development") };
+            port(through);
+            let private = tempfile::tempdir().unwrap();
+            let shared = Shared::default();
+            let first = launch_pair(
+                &shared,
+                Some((
+                    ConnectionMode::LoopbackFixture,
+                    private.path().join("development"),
+                )),
+                None,
+            );
+            let app = mock_builder()
+                .manage(Profiles::new(private.path().join("profiles")))
+                .manage(Workspaces::new(shared, first))
+                .invoke_handler(tauri::generate_handler![
+                    crate::workbench_context,
+                    crate::schema_columns,
+                    workspaces_list,
+                    workspace_open,
+                    workspace_close,
+                    crate::editor_commands::editor_open,
+                    crate::editor_commands::editor_start,
+                    crate::editor_commands::editor_peek,
+                    crate::editor_commands::editor_page,
+                    crate::profile_commands::profile_disconnect,
+                    sqlite_files::sqlite_file_admit,
+                ])
+                .build(desktop_context())
+                .unwrap();
+            let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .unwrap();
+            let desktop = Desktop { private, app, main };
+            let a = desktop.keys().remove(0);
+            let target = desktop.context(&a).unwrap()["target"].clone();
+            let session = target["sessionId"].as_str().unwrap().to_owned();
+            let connection = target["connectionId"].as_str().unwrap().to_owned();
+            let editor = call(
+                &desktop.main,
+                Some(&a),
+                "editor_open",
+                json!({"sessionId": session}),
+            )
+            .unwrap()["editorId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            // Direct observations of the fixture do not go through the relay.
+            port(direct);
+            Rig {
+                desktop,
+                a,
+                session,
+                connection,
+                editor,
+                paused,
+                previous: Default::default(),
+                began: Instant::now(),
+            }
+        }
+
+        impl Rig {
+            fn ids(&self) -> Value {
+                json!({"sessionId": self.session, "editorId": self.editor})
+            }
+            fn at(&self) -> f32 {
+                self.began.elapsed().as_secs_f32()
+            }
+            fn stall(&self, on: bool) {
+                self.paused.store(on, Ordering::SeqCst);
+            }
+            /// Start a batch in A's SQL tab without waiting for it.
+            fn start(&self, source: &str) -> String {
+                let request = Uuid::new_v4().to_string();
+                let before = self.previous.replace(Some(request.clone()));
+                let mut start = self.ids();
+                start.as_object_mut().unwrap().extend(
+                    json!({"previousRunId": before, "requestId": request, "source": source,
+                        "start": 0, "end": 0, "scope": "all"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                );
+                call(&self.desktop.main, Some(&self.a), "editor_start", start).unwrap();
+                request
+            }
+            fn run(&self, source: &str, statement: u32) -> String {
+                let request = self.start(source);
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while call(&self.desktop.main, Some(&self.a), "editor_peek", self.ids()).unwrap()["batch"]
+                    ["active"]
+                    != false
+                {
+                    assert!(Instant::now() < deadline, "editor did not finish");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let mut page = self.ids();
+                page.as_object_mut().unwrap().extend(
+                    json!({"runId": request, "statement": statement, "index": 0})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                );
+                first_text(
+                    &call(&self.desktop.main, Some(&self.a), "editor_page", page).unwrap()["page"]
+                        ["rows"][0][0],
+                )
+            }
+            fn listed(&self) -> bool {
+                self.desktop.keys().contains(&self.a)
+            }
+            fn close(&self) -> (Duration, Result<Value, Value>) {
+                let started = Instant::now();
+                let result = call(
+                    &self.desktop.main,
+                    Some(&self.a),
+                    "workspace_close",
+                    json!({}),
+                );
+                (started.elapsed(), result)
+            }
+            /// A file choice captured for `key`, ready to be admitted from another thread.
+            fn choice(&self, key: &str, name: &str) -> (tempfile::TempDir, Value) {
+                let data = tempfile::tempdir().unwrap();
+                let path = file(data.path(), name, 7);
+                let registry = self.desktop.app.state::<Workspaces>();
+                let workspace = registry.get(Uuid::parse_str(key).unwrap()).unwrap();
+                let choice =
+                    tauri::async_runtime::block_on(workspace.workbench.capture_sqlite_file(
+                        path,
+                        self.desktop.private.path().to_owned(),
+                        SqliteFileIntent::Open,
+                    ))
+                    .unwrap();
+                (
+                    data,
+                    json!({"selectionId": choice.selection_id, "requestId": Uuid::new_v4().to_string(), "access": "read_only"}),
+                )
+            }
+        }
+
+        fn short(value: &impl std::fmt::Debug) -> String {
+            let text = format!("{value:?}");
+            text.chars().take(230).collect()
+        }
+
+        /// Disconnect in one connection whose SQL tab has a statement in flight on a
+        /// route that stopped delivering must not hold the desktop-wide profile lock
+        /// while it waits for that statement: another connection's file open, connect,
+        /// disconnect or profile edit would wait with it.
+        #[test]
+        #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+        fn a_disconnect_waiting_on_a_stalled_statement_does_not_hold_the_profile_lock() {
+            let rig = rig();
+            let pid = rig.run("SELECT pg_backend_pid();", 0);
+            let b = rig.desktop.open();
+            let (_data, admit) = rig.choice(&b, "other.sqlite");
+            rig.start("SELECT pg_sleep(40);");
+            let active = Instant::now() + Duration::from_secs(10);
+            while backend_state(&pid).as_deref() != Some("active") {
+                assert!(Instant::now() < active, "the statement did not start");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            rig.stall(true);
+            let stalled = Instant::now();
+
+            let (sent, disconnect) = channel();
+            {
+                let (main, a) = (rig.desktop.main.clone(), rig.a.clone());
+                let args = json!({"profileId": rig.connection, "sessionId": rig.session});
+                std::thread::spawn(move || {
+                    let started = Instant::now();
+                    let result = call(&main, Some(&a), "profile_disconnect", args);
+                    let _ = sent.send((started.elapsed(), result));
+                });
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            let (sent, opened) = channel();
+            {
+                let main = rig.desktop.main.clone();
+                std::thread::spawn(move || {
+                    let started = Instant::now();
+                    let result = call(&main, Some(&b), "sqlite_file_admit", admit);
+                    let _ = sent.send((started.elapsed(), result.map(|_| "opened")));
+                });
+            }
+            let prompt = opened.recv_timeout(Duration::from_secs(12));
+            eprintln!(
+                "  [{:>5.1}] file open in another workspace while A's Disconnect waits: {}",
+                rig.at(),
+                short(&prompt)
+            );
+            let early = disconnect.try_recv().ok();
+            let server = backend_state(&pid);
+            eprintln!(
+                "  [{:>5.1}] A's Disconnect while stalled: {}; backend {pid}: {server:?}",
+                rig.at(),
+                short(&early)
+            );
+            rig.stall(false);
+            let recovered = stalled.elapsed();
+            let late = prompt
+                .clone()
+                .ok()
+                .or_else(|| opened.recv_timeout(Duration::from_secs(60)).ok());
+            eprintln!(
+                "  [{:>5.1}] route recovered after {recovered:.1?}; file open: {}; Disconnect: {}",
+                rig.at(),
+                short(&late),
+                short(
+                    &early
+                        .clone()
+                        .or_else(|| disconnect.recv_timeout(Duration::from_secs(60)).ok())
+                )
+            );
+            // However the wait is bounded, a Disconnect that could not end the statement
+            // must not report that the session ended.
+            assert!(
+                !(server.is_some() && early.is_some_and(|(_, result)| result.is_ok())),
+                "Disconnect was confirmed while the server still ran the statement"
+            );
+            let waited = prompt.map(|(took, _)| took);
+            assert!(
+                waited.is_ok_and(|took| took < BOUND),
+                "opening a file in another workspace waited {waited:?} on workspace A's Disconnect, which holds the desktop-wide profile lock while it waits for a statement on a stalled route"
+            );
+        }
+
+        /// Close with a statement in flight inside a transaction, on a route that stopped
+        /// delivering: neither the statement nor the transaction can be ended from here,
+        /// so the close is never reported as confirmed while the server still runs it,
+        /// however the wait for the SQL tab is bounded.
+        #[test]
+        #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+        fn a_close_with_a_statement_in_flight_is_never_confirmed_while_the_server_runs_it() {
+            let rig = rig();
+            let pid = rig.run("BEGIN; SELECT pg_backend_pid();", 1);
+            rig.start("SELECT pg_sleep(60);");
+            let active = Instant::now() + Duration::from_secs(10);
+            while backend_state(&pid).as_deref() != Some("active") {
+                assert!(Instant::now() < active, "the statement did not start");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            rig.stall(true);
+            for attempt in 1..=4 {
+                let (took, result) = rig.close();
+                let server = backend_state(&pid);
+                eprintln!(
+                    "  [{:>5.1}] workspace_close #{attempt} after {took:.1?} -> {}; listed: {}; backend {pid}: {server:?}",
+                    rig.at(),
+                    short(&result),
+                    rig.listed()
+                );
+                assert!(
+                    result.is_err() || server.is_none(),
+                    "the close was confirmed while the server still ran the statement in its transaction"
+                );
+                assert!(took < BOUND, "workspace_close waited {took:?}");
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            rig.stall(false);
+            let end = Instant::now() + Duration::from_secs(20);
+            while backend_state(&pid).is_some() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            eprintln!(
+                "  [{:>5.1}] route recovered: listed {}; backend {pid}: {:?}",
+                rig.at(),
+                rig.listed(),
+                backend_state(&pid)
+            );
+            assert_eq!(backend_state(&pid), None, "the session outlived the close");
+        }
+    }
 }
