@@ -44,10 +44,12 @@ use std::{collections::HashSet, fs, future::ready, path::PathBuf, sync::Arc, tim
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-/// A catalog read or liveness check that has not answered by then is treated as a lost
-/// connection, so one unreachable server cannot hold this workspace's state indefinitely.
+/// How long one PostgreSQL catalog read may wait for the server while it holds this
+/// workspace's state. A read that outlives it fails and retires only the catalog
+/// session's native connection; SQL and Data tabs keep their sessions and any open
+/// transaction, because a slow lookup is no reason to roll back someone's work.
 const CATALOG_DEADLINE: Duration = Duration::from_secs(15);
-const STOPPED_ANSWERING: &str = "The database stopped answering within 15 seconds, so this connection was closed. The server may keep its sessions, and any open transaction, until it notices the connection ended. Verify outstanding work before retrying it.";
+const CATALOG_EXPIRED: &str = "The database did not answer this catalog read within 15 seconds, so DataStratum closed the Explorer's catalog session. SQL and Data tabs keep their sessions and any open transaction. Refresh the Explorer or choose Try again to reopen the catalog.";
 
 pub struct Workbench {
     pub(crate) jobs: crate::background_jobs::Jobs,
@@ -63,6 +65,9 @@ pub struct Workbench {
     /// PostgreSQL editor sessions draw from one desktop-wide pool shared by every
     /// open connection workspace.
     pub(crate) editor_slots: Arc<tokio::sync::Semaphore>,
+    /// Sessions this workbench ended on its own (a lost catalog, a changed profile) that
+    /// did not confirm their end. Closing the workspace reports them.
+    unconfirmed: std::sync::Mutex<Vec<String>>,
 }
 
 enum State {
@@ -157,6 +162,7 @@ impl Workbench {
             tables: tables::TableHandles::default(),
             draft_handoffs: builder::Handoffs::default(),
             state: StateCell::new(state),
+            unconfirmed: Default::default(),
         }
     }
 
@@ -169,16 +175,14 @@ impl Workbench {
             return Ok(context);
         }
         self.check_saved_source(&mut state).await?;
-        if let State::Connected(connection) = &*state
-            && connection.metadata.transaction_status() == TransactionStatus::Unknown
-        {
+        if matches!(&*state, State::Connected(c) if c.lost()) {
             self.end_closed_session(&mut state, false).await;
         }
+        if retry {
+            self.reopen_catalog(&mut state).await?;
+        }
         if let State::Mysql(connection) = &mut *state {
-            let closed = !matches!(
-                tokio::time::timeout(CATALOG_DEADLINE, connection.client.ping()).await,
-                Ok(Ok(_))
-            );
+            let closed = connection.client.ping().await.is_err();
             self.check_saved_source(&mut state).await?;
             if closed && matches!(*state, State::Mysql(_)) {
                 self.end_closed_session(&mut state, false).await;
@@ -231,13 +235,13 @@ impl Workbench {
         if id != connection.target.session_id || schema != connection.target.schema {
             return Err("The catalog session or selected schema changed.".into());
         }
-        let Ok(result) =
-            tokio::time::timeout(CATALOG_DEADLINE, connection.metadata.columns(schema, table))
-                .await
-        else {
-            self.end_closed_session(&mut state, false).await;
-            return Err(STOPPED_ANSWERING.into());
-        };
+        if connection.metadata.expired() {
+            return Err(CATALOG_EXPIRED.into());
+        }
+        let result = connection.metadata.columns(schema, table).await;
+        if connection.metadata.expired() {
+            return Err(CATALOG_EXPIRED.into());
+        }
         self.finish_metadata_read(&mut state).await?;
         result.map_err(|e| e.to_string())
     }
@@ -252,26 +256,32 @@ impl Workbench {
     ) -> Result<MetadataPage, String> {
         let mut state = self.state.lock().await;
         self.check_saved_source(&mut state).await?;
-        let State::Connected(connection) = &mut *state else {
-            return Err("No active database session.".into());
-        };
-        if session_id != connection.target.session_id || schema != connection.target.schema {
-            return Err("This request belongs to a different database session or schema.".into());
+        if !matches!(&*state, State::Connected(c) if session_id == c.target.session_id && schema == c.target.schema)
+        {
+            return Err(match &*state {
+                State::Connected(_) => {
+                    "This request belongs to a different database session or schema."
+                }
+                _ => "No active database session.",
+            }
+            .into());
         }
         if !(1..=500).contains(&limit) || after.is_some_and(|s| s.len() > 63) {
             return Err("Invalid metadata page request.".into());
         }
-        let Ok(result) = tokio::time::timeout(
-            CATALOG_DEADLINE,
-            connection
-                .metadata
-                .list(Actor::Desktop, schema, after, limit),
-        )
-        .await
-        else {
-            self.end_closed_session(&mut state, false).await;
-            return Err(STOPPED_ANSWERING.into());
+        // Listing objects is how the Explorer loads or refreshes, so it reopens a catalog
+        // session that an earlier read retired at the deadline.
+        self.reopen_catalog(&mut state).await?;
+        let State::Connected(connection) = &mut *state else {
+            return Err("No active database session.".into());
         };
+        let result = connection
+            .metadata
+            .list(Actor::Desktop, schema, after, limit)
+            .await;
+        if connection.metadata.expired() {
+            return Err(CATALOG_EXPIRED.into());
+        }
         if let Ok(page) = &result
             && smoke
             && after.is_none()
@@ -282,9 +292,44 @@ impl Workbench {
         result.map_err(|e| e.to_string())
     }
 
+    /// Reopen a catalog session whose read outlived [`CATALOG_DEADLINE`], on a new native
+    /// connection from the same source, keeping its session identity so SQL and Data
+    /// tabs stay bound to it. Bounded by the same deadline.
+    async fn reopen_catalog(&self, state: &mut State) -> Result<(), String> {
+        let State::Connected(connection) = state else {
+            return Ok(());
+        };
+        if !connection.metadata.expired() {
+            return Ok(());
+        }
+        let reopened = tokio::time::timeout(CATALOG_DEADLINE, async {
+            let mut native = connection.editors.source.open().await?.session;
+            let (database, schema, _) = server_identity(&mut native).await?;
+            if database != connection.target.database || schema != connection.target.schema {
+                return Err(
+                    "The reopened catalog session reached a different database or schema.".into(),
+                );
+            }
+            Ok::<_, String>(native)
+        })
+        .await;
+        match reopened {
+            Ok(Ok(native)) => {
+                let retired = connection.metadata.replace_native(native);
+                // Its connection was already aborted when the read was dropped.
+                let _ = retired.close().await;
+                *connection.administration.lock().await = None;
+                Ok(())
+            }
+            Ok(Err(message)) => Err(format!(
+                "The catalog session could not be reopened: {message} SQL and Data tabs keep their sessions."
+            )),
+            Err(_) => Err("The database did not answer within 15 seconds, so the catalog session could not be reopened. SQL and Data tabs keep their sessions and any open transaction.".into()),
+        }
+    }
+
     async fn finish_metadata_read(&self, state: &mut State) -> Result<(), String> {
-        if matches!(&*state, State::Connected(c) if c.metadata.transaction_status() == TransactionStatus::Unknown)
-        {
+        if matches!(&*state, State::Connected(c) if c.lost()) {
             self.end_closed_session(state, false).await;
         } else {
             self.check_saved_source(state).await?;
@@ -431,6 +476,22 @@ impl Workbench {
             .filter(|target| target.connection_id == profile)
     }
 
+    /// Take the desktop-wide profile action lock once this workspace's own state is free,
+    /// so a command never holds that lock while it waits on this workspace's network I/O
+    /// and another workspace's connect, file open or profile edit is not delayed by it.
+    pub(crate) async fn profile_action(
+        &self,
+        actions: &Arc<Mutex<()>>,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        loop {
+            self.state.wait_free().await;
+            let guard = actions.clone().lock_owned().await;
+            if self.state.is_free() {
+                return guard;
+            }
+        }
+    }
+
     /// Close every session this workbench holds. An error lists what did not confirm
     /// that it closed; the workbench is disconnected either way.
     pub async fn close(&self) -> Result<(), String> {
@@ -445,10 +506,9 @@ impl Workbench {
         };
         self.duck_choices.lock().await.reset();
         let tables = self.tables.close_all(None).await;
-        let errors: Vec<String> = [closed, tables]
-            .into_iter()
-            .filter_map(Result::err)
-            .collect();
+        let mut errors: Vec<String> =
+            std::mem::take(&mut *self.unconfirmed.lock().unwrap_or_else(|e| e.into_inner()));
+        errors.extend([closed, tables].into_iter().filter_map(Result::err));
         if errors.is_empty() {
             Ok(())
         } else {
@@ -569,21 +629,37 @@ impl Workbench {
     }
     async fn end_closed_session(&self, state: &mut State, changed: bool) {
         let previous = std::mem::replace(state, State::Disconnected);
-        if let State::Mysql(c) = previous {
+        let closed = if let State::Mysql(c) = previous {
             *state = State::ProfileClosed { changed };
-            let _ = c.close().await;
+            c.close().await
         } else if let State::Connected(connection) = previous {
             *state = if matches!(connection.editors.source, EditorSource::Saved(..)) {
                 State::ProfileClosed { changed }
             } else {
                 State::Failed("The database session closed.".into())
             };
-            let _ = connection.close(&self.handles, &self.tables).await;
+            connection.close(&self.handles, &self.tables).await
+        } else {
+            Ok(())
+        };
+        if let Err(error) = closed {
+            self.unconfirmed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!(
+                    "An earlier session of this connection ended without confirmation: {error}"
+                ));
         }
     }
 }
 
 impl Connected {
+    /// Whether the catalog connection was lost, as opposed to retired on purpose at the
+    /// catalog deadline. A lost catalog ends the connection.
+    fn lost(&self) -> bool {
+        self.metadata.transaction_status() == TransactionStatus::Unknown && !self.metadata.expired()
+    }
+
     async fn close(
         self,
         handles: &EditorHandles,
@@ -669,7 +745,8 @@ impl Connected {
         .map_err(|_| "The desktop activity worker stopped.")??;
         let metadata = MetadataSession::new(native, origin.id, origin.revision, activity.clone())
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .with_read_deadline(CATALOG_DEADLINE);
         let target = WorkbenchTarget {
             mysql_identity: None,
             mysql_username: None,

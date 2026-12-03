@@ -193,14 +193,19 @@ impl EditorHandles {
             }
         }
         let mut failures = 0;
+        let mut causes = std::collections::BTreeSet::new();
         while let Some(outcome) = closing.join_next().await {
-            if !matches!(outcome, Ok(Ok(()))) {
-                failures += 1;
-            }
+            match outcome {
+                Ok(Ok(())) => continue,
+                Ok(Err(error)) => causes.insert(error.to_string()),
+                Err(_) => causes.insert("A SQL tab's worker stopped.".to_owned()),
+            };
+            failures += 1;
         }
         if failures > 0 {
+            let causes = causes.into_iter().collect::<Vec<_>>().join(" ");
             return Err(format!(
-                "Could not confirm shutdown and activity recording for {failures} SQL tab(s). Verify outstanding work before retrying."
+                "{failures} SQL tab(s) did not confirm that they closed. {causes}"
             ));
         }
         Ok(())
@@ -259,8 +264,7 @@ impl Workbench {
     ) -> Result<&'a mut EditorRegistry, String> {
         self.check_saved_source(state).await?;
         if let State::Connected(connected) = state
-            && connected.metadata.transaction_status()
-                == datastratum_postgres::TransactionStatus::Unknown
+            && connected.lost()
         {
             self.end_closed_session(state, false).await;
         }
@@ -277,7 +281,12 @@ impl Workbench {
             .slots
             .clone()
             .try_acquire_owned()
-            .map_err(|_| "All 20 PostgreSQL SQL and Data tabs, shared by every open connection, are in use. Close one in any connection before opening another.")?;
+            .map_err(|_| {
+                format!(
+                    "All {} PostgreSQL SQL and Data tabs, shared by every open connection, are in use. Close one in any connection before opening another.",
+                    crate::workspaces::EDITOR_SLOTS
+                )
+            })?;
         Ok(OpeningTab {
             source: registry.source.clone(),
             connection: registry.connection,

@@ -19,7 +19,10 @@ pub mod table;
 use datastratum_activity::{Action, Actor, Journal, SessionLease};
 use datastratum_core::{MetadataPage, ObjectSummary, OperationContext, OperationState};
 use datastratum_postgres::Session;
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -71,6 +74,10 @@ pub struct MetadataSession {
     lease: Arc<SessionLease>,
     activity: Activity,
     pending: Option<ObservedTerminal>,
+    /// How long one metadata read may wait for the server.
+    deadline: Option<Duration>,
+    /// A read outlived the deadline and its native session was retired.
+    expired: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -110,7 +117,31 @@ impl MetadataSession {
             lease,
             activity,
             pending: None,
+            deadline: None,
+            expired: false,
         })
+    }
+
+    /// Bound every metadata read. A read that outlives `deadline` is recorded with an
+    /// unknown outcome and retires only this session's native connection; the session's
+    /// identity and audit lease stay, so [`Self::replace_native`] can reopen it.
+    pub fn with_read_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// Whether a read outlived the deadline, so the native connection was retired on
+    /// purpose rather than lost.
+    pub fn expired(&self) -> bool {
+        self.expired
+    }
+
+    /// Reopen an expired session on a new native connection to the same database. The
+    /// identity, revision and audit lease stay, so work bound to this session keeps its
+    /// binding. Returns the retired connection.
+    pub fn replace_native(&mut self, native: Session) -> Session {
+        self.expired = false;
+        std::mem::replace(&mut self.native, native)
     }
 
     pub fn session_id(&self) -> Uuid {
@@ -252,7 +283,17 @@ impl MetadataSession {
             .activity
             .record(move |log| log.begin_running(&lease, &started, actor, Action::Metadata))
             .await?;
-        let result = read(&mut self.native).await;
+        let result = match self.deadline {
+            Some(limit) => match tokio::time::timeout(limit, read(&mut self.native)).await {
+                Ok(result) => result,
+                // Dropping the read retires the native connection; nothing else is lost.
+                Err(_) => {
+                    self.expired = true;
+                    Err(datastratum_postgres::Error::Deadline)
+                }
+            },
+            None => read(&mut self.native).await,
+        };
         let state = result
             .as_ref()
             .map_or_else(|e| e.operation_state(), |_| OperationState::Completed);

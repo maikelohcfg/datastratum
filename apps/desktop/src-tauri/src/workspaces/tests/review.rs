@@ -565,9 +565,11 @@ mod stalled {
         );
     }
 
-    /// Added with the fix for M1: a catalog read on a route that stops delivering ends at
-    /// the client deadline, the connection is closed and reported as such, and the
-    /// workspace stops holding the session, so closing it afterwards is not delayed.
+    /// Added with the fix for M1 and changed with R2 of the re-review: a catalog read on a
+    /// route that stops delivering fails at the client deadline and retires only the catalog
+    /// session. The SQL tab keeps its session and open transaction, the session still
+    /// resolves to its workspace, and once the route recovers the Explorer's next object
+    /// list reopens the catalog under the same session id without reconnecting the tab.
     #[test]
     #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
     fn a_stalled_catalog_read_ends_at_its_deadline() {
@@ -597,6 +599,10 @@ mod stalled {
                 workspaces_list,
                 workspace_open,
                 workspace_close,
+                crate::editor_commands::editor_open,
+                crate::editor_commands::editor_start,
+                crate::editor_commands::editor_peek,
+                crate::editor_commands::editor_page,
             ])
             .build(desktop_context())
             .unwrap();
@@ -606,9 +612,55 @@ mod stalled {
         let desktop = Desktop { private, app, main };
         let a = desktop.keys().remove(0);
         let target = desktop.context(&a).unwrap()["target"].clone();
-        unsafe { std::env::set_var("PGPORT", direct.to_string()) };
         let session = target["sessionId"].as_str().unwrap().to_owned();
         let schema = target["schema"].as_str().unwrap().to_owned();
+
+        // A SQL tab with an open transaction, through the same relay.
+        let editor = call(
+            &desktop.main,
+            Some(&a),
+            "editor_open",
+            json!({"sessionId": session}),
+        )
+        .unwrap()["editorId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        unsafe { std::env::set_var("PGPORT", direct.to_string()) };
+        let ids = json!({"sessionId": session, "editorId": editor});
+        let previous = std::cell::RefCell::new(None::<String>);
+        let run = |source: &str, statement: u32| {
+            let request = Uuid::new_v4().to_string();
+            let before = previous.replace(Some(request.clone()));
+            let mut start = ids.clone();
+            start.as_object_mut().unwrap().extend(
+                json!({"previousRunId": before, "requestId": request, "source": source,
+                    "start": 0, "end": 0, "scope": "all"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            call(&desktop.main, Some(&a), "editor_start", start).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while call(&desktop.main, Some(&a), "editor_peek", ids.clone()).unwrap()["batch"]["active"]
+                != false
+            {
+                assert!(Instant::now() < deadline, "editor did not finish");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut page = ids.clone();
+            page.as_object_mut().unwrap().extend(
+                json!({"runId": request, "statement": statement, "index": 0})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            first_text(
+                &call(&desktop.main, Some(&a), "editor_page", page).unwrap()["page"]["rows"][0][0],
+            )
+        };
+        let pid = run("BEGIN; SELECT pg_backend_pid();", 1);
+        assert_eq!(backend_state(&pid).as_deref(), Some("idle in transaction"));
 
         paused.store(true, Ordering::SeqCst);
         let started = Instant::now();
@@ -620,23 +672,64 @@ mod stalled {
         );
         let took = started.elapsed();
         eprintln!("stalled catalog read -> {read:?} after {took:?}");
-        let refused = read.unwrap_err();
-        assert!(
-            refused.to_string().contains("stopped answering"),
-            "{refused}"
-        );
+        let refused = read.unwrap_err().to_string();
+        assert!(refused.contains("within 15 seconds"), "{refused}");
+        assert!(refused.contains("keep their sessions"), "{refused}");
         assert!(took >= Duration::from_secs(14), "ended early: {took:?}");
         assert!(
             took < Duration::from_secs(30),
             "no client deadline: {took:?}"
         );
 
+        // Nothing else of the connection ended.
         let registry = desktop.app.state::<Workspaces>();
         let resolved = tauri::async_runtime::block_on(registry.for_session(&session));
-        assert!(resolved.key().is_nil(), "the closed session still resolves");
-        let closed = call(&desktop.main, Some(&a), "workspace_close", json!({}));
+        assert_eq!(
+            resolved.key().to_string(),
+            a,
+            "the tab's session no longer resolves"
+        );
+        assert_eq!(desktop.context(&a).unwrap()["state"], "connected");
         paused.store(false, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(
+            backend_state(&pid).as_deref(),
+            Some("idle in transaction"),
+            "the stall ended the SQL tab's transaction"
+        );
+
+        // The Explorer's next object list reopens the catalog under the same session id.
+        let workspace = registry.get(Uuid::parse_str(&a).unwrap()).unwrap();
+        let page = tauri::async_runtime::block_on(
+            workspace
+                .workbench
+                .objects(&session, &schema, None, 50, false),
+        );
+        drop(workspace);
+        assert!(page.is_ok(), "the catalog was not reopened: {page:?}");
+        let columns = call(
+            &desktop.main,
+            Some(&a),
+            "schema_columns",
+            json!({"sessionId": session, "schema": schema, "table": "orders"}),
+        );
+        assert!(columns.is_ok(), "{columns:?}");
+        assert_eq!(
+            desktop.context(&a).unwrap()["target"]["sessionId"],
+            session.as_str()
+        );
+        // The same tab, on the same backend, still in its transaction.
+        assert_eq!(run("SELECT pg_backend_pid();", 0), pid);
+        assert_eq!(backend_state(&pid).as_deref(), Some("idle in transaction"));
+
+        // With the route up, closing rolls the transaction back and is confirmed.
+        let closed = call(&desktop.main, Some(&a), "workspace_close", json!({}));
         assert!(closed.is_ok(), "{closed:?}");
+        let gone = Instant::now() + Duration::from_secs(5);
+        while backend_state(&pid).is_some() && Instant::now() < gone {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(backend_state(&pid), None);
     }
 
     /// Re-review of the fixes for M1 and M2: the same stalled route, closed and retried.

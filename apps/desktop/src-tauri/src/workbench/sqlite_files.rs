@@ -316,7 +316,7 @@ pub(crate) async fn sqlite_file_pick(
     profiles: tauri::State<'_, Profiles>,
     intent: Intent,
 ) -> Result<Option<SqliteFileChoice>, SqliteFileError> {
-    let _action = profiles.actions.lock().await;
+    let _action = workbench.profile_action(&profiles.actions).await;
     if matches!(
         *workbench.state.lock().await,
         State::Sqlite(_) | State::Duckdb(_) | State::Analytics(_)
@@ -358,7 +358,7 @@ pub(crate) async fn sqlite_file_admit(
     access: Access,
     request_id: String,
 ) -> Result<WorkbenchContext, SqliteFileError> {
-    let _action = profiles.actions.lock().await;
+    let _action = workbench.profile_action(&profiles.actions).await;
     let _route = mongo.route.lock().await;
     if mongo.has_active(None).await || workbench.keys.has_active(None).await {
         return Err(busy());
@@ -378,7 +378,7 @@ pub(crate) async fn sqlite_file_disconnect(
     mongo: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
 ) -> Result<WorkbenchContext, SqliteFileError> {
-    let _action = profiles.actions.lock().await;
+    let _action = workbench.profile_action(&profiles.actions).await;
     let _route = mongo.route.lock().await;
     let mut state = workbench.state.lock().await;
     match &*state {

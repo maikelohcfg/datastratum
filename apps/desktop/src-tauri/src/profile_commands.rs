@@ -224,7 +224,7 @@ pub async fn profile_connect(
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<WorkbenchContext, serde_json::Value> {
-    let _action = profiles.actions.lock().await;
+    let _action = workbench.profile_action(&profiles.actions).await;
     let _route = mongo.route.lock().await;
     // Each workspace holds one connection. Other workspaces keep theirs open.
     if workbench.has_active(None).await || mongo.has_active(None).await {
@@ -315,7 +315,7 @@ pub async fn profile_disconnect(
     profile_id: String,
     session_id: String,
 ) -> Result<(), String> {
-    let _action = profiles.actions.lock().await;
+    let _action = workbench.profile_action(&profiles.actions).await;
     let _route = mongo.route.lock().await;
     let (profile, session) = (id(&profile_id)?, id(&session_id)?);
     if workbench.keys.has_active(Some(profile)).await {

@@ -8,7 +8,6 @@ use datastratum_core::{
 };
 use datastratum_keyvalue::{Error, Inspection, StringConflict, StringEditOutcome};
 use std::{collections::VecDeque, sync::Arc};
-use tokio::sync::Mutex;
 use uuid::Uuid;
 
 const MAX_RECEIPTS: usize = 64;
@@ -155,7 +154,7 @@ pub async fn key_edit_stage(
     if proposed.len() > MAX_VALUE {
         return Err(unavailable("The proposed string exceeds 4,096 bytes."));
     }
-    let mut state = workbench.keys.state.lock().await;
+    let mut state = workbench.keys.lock().await;
     state.validate().await?;
     let State { session, edits, .. } = &mut *state;
     let session = active(session, &session_id)?;
@@ -207,7 +206,7 @@ pub async fn key_edit_discard(
     session_id: String,
     review_id: String,
 ) -> Result<(), KeyBrowserError> {
-    let mut state = workbench.keys.state.lock().await;
+    let mut state = workbench.keys.lock().await;
     state.validate().await?;
     let owner = active(&mut state.session, &session_id)?.source.owner;
     state.edits.pending(owner, &review_id)?;
@@ -252,11 +251,13 @@ fn outcome(review: &Review, result: StringEditOutcome) -> KeyEditReceipt {
 }
 
 async fn apply(
-    state: Arc<Mutex<State>>,
+    workspace: Arc<crate::workspaces::Workspace>,
     session_id: String,
     review_id: String,
 ) -> Result<KeyEditReceipt, KeyBrowserError> {
-    let mut guard = state.lock().await;
+    // Released through the browser's guard, so a session that validation retires is no
+    // longer reported as held.
+    let mut guard = workspace.workbench.keys.lock().await;
     let owner = active(&mut guard.session, &session_id)?.source.owner;
     if let Some(previous) = guard.edits.attempt(owner, &review_id) {
         let receipt = previous.receipt.clone();
@@ -351,7 +352,7 @@ pub async fn key_edit_apply(
     review_id: String,
 ) -> Result<KeyEditReceipt, KeyBrowserError> {
     // Native dispatch and settlement outlive the WebView invocation.
-    tauri::async_runtime::spawn(apply(workbench.keys.state.clone(), session_id, review_id))
+    tauri::async_runtime::spawn(apply(workbench.workspace().clone(), session_id, review_id))
         .await
         .map_err(|_| {
             unavailable("The native worker stopped. Check the review receipt before continuing.")
@@ -364,7 +365,7 @@ pub async fn key_edit_status(
     session_id: String,
     review_id: String,
 ) -> Result<KeyEditReceipt, KeyBrowserError> {
-    let mut state = workbench.keys.state.lock().await;
+    let mut state = workbench.keys.lock().await;
     state.validate().await?;
     let session = active(&mut state.session, &session_id)?;
     let owner = session.source.owner;
@@ -435,7 +436,7 @@ pub async fn key_edit_verify(
     session_id: String,
     review_id: String,
 ) -> Result<KeyEditObservation, KeyBrowserError> {
-    let mut guard = workbench.keys.state.lock().await;
+    let mut guard = workbench.keys.lock().await;
     guard.validate().await?;
     let State { session, edits, .. } = &mut *guard;
     let session = active(session, &session_id)?;
@@ -509,7 +510,7 @@ pub async fn key_edit_refresh(
     session_id: String,
     review_id: String,
 ) -> Result<KeyEditObservation, KeyBrowserError> {
-    let mut guard = workbench.keys.state.lock().await;
+    let mut guard = workbench.keys.lock().await;
     guard.validate().await?;
     let State { session, edits, .. } = &mut *guard;
     let session = active(session, &session_id)?;

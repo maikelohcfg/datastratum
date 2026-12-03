@@ -103,6 +103,10 @@ pub enum Error {
     TransactionRolledBack { transaction: TransactionStatus },
     #[error("the metadata page size must be between 1 and 1000")]
     InvalidMetadataLimit,
+    #[error(
+        "PostgreSQL did not confirm that it rolled back the open transaction before the session closed"
+    )]
+    RollbackUnconfirmed,
 }
 
 // Debug and Display are safe for normal logs. Explicit access to the native
@@ -463,9 +467,27 @@ impl Session {
         }
     }
 
+    /// Close the session. Writing Terminate is local and says nothing about the server,
+    /// so a session that may hold a transaction first asks the server to roll it back.
+    /// If the server does not confirm that within [`ROLLBACK_WAIT`], the close fails with
+    /// [`Error::RollbackUnconfirmed`]: the transaction stays open on the server, holding
+    /// its locks, until the server notices the disconnect. It is never committed.
     pub async fn close(mut self) -> Result<(), Error> {
-        if self.client.take().is_none() {
+        let Some(client) = self.client.take() else {
             return Ok(());
+        };
+        let open = !client.is_closed() && self.wire.transaction.load(Ordering::Acquire) != b'I';
+        let rolled_back = !open
+            || matches!(
+                tokio::time::timeout(ROLLBACK_WAIT, client.batch_execute("ROLLBACK")).await,
+                Ok(Ok(()))
+            );
+        drop(client);
+        if !rolled_back {
+            // Let Terminate leave if the route allows, then stop waiting on it.
+            let _ = tokio::time::timeout(Duration::from_secs(1), &mut self.connection).await;
+            self.connection.abort();
+            return Err(Error::RollbackUnconfirmed);
         }
         let result = tokio::time::timeout(Duration::from_secs(5), &mut self.connection).await;
         match result {
@@ -474,6 +496,9 @@ impl Session {
         }
     }
 }
+
+/// How long closing a session waits for the server to confirm a ROLLBACK.
+pub const ROLLBACK_WAIT: Duration = Duration::from_secs(2);
 
 impl Drop for Session {
     fn drop(&mut self) {

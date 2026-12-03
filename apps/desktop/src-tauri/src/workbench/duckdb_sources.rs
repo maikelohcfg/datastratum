@@ -377,7 +377,7 @@ pub(crate) async fn duckdb_source_select(
     mongo: crate::workspaces::Scoped<MongoBrowser>,
     kind: SourceKind,
 ) -> Result<Option<DuckdbSourceChoice>> {
-    let _action = profiles.actions.lock().await;
+    let _action = workbench.profile_action(&profiles.actions).await;
     let generation = {
         let _route = mongo.route.lock().await;
         if workbench.has_active(None).await || mongo.has_active(None).await {
@@ -425,7 +425,7 @@ pub(crate) async fn duckdb_source_open(
     selection_id: String,
     request_id: String,
 ) -> Result<WorkbenchContext> {
-    let _action = profiles.actions.lock().await;
+    let _action = workbench.profile_action(&profiles.actions).await;
     let _route = mongo.route.lock().await;
     if mongo.has_active(None).await || workbench.keys.has_active(None).await {
         return Err(busy());
@@ -483,7 +483,7 @@ pub(crate) async fn workbench_disconnect(
     mongo: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
 ) -> Result<WorkbenchContext> {
-    let _action = profiles.actions.lock().await;
+    let _action = workbench.profile_action(&profiles.actions).await;
     let _route = mongo.route.lock().await;
     let mut state = workbench.state.lock().await;
     if receipt(&state).is_none_or(|r| r.session_id != session_id) {

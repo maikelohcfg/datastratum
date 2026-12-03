@@ -18,6 +18,7 @@ use datastratum_application::connection::ConnectionMode;
 use datastratum_core::WorkspaceList;
 use held::Held;
 use std::{
+    collections::HashMap,
     marker::PhantomData,
     ops::Deref,
     path::PathBuf,
@@ -52,13 +53,27 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const UNNAMED: &str = "This request does not identify an open connection.";
 const CLOSED: &str = "That connection workspace is no longer open.";
 const CLOSING: &str = "This connection is closing. Wait until its close is confirmed.";
+fn empty(shared: &Shared) -> Arc<Workspace> {
+    Arc::new(Workspace::new(
+        Workbench::with_shared(None, shared),
+        MongoBrowser::new(None),
+    ))
+}
+
+/// How a close that finished without every session confirming its end is reported.
+fn unconfirmed(error: String) -> String {
+    format!(
+        "The connection closed here, but not every session confirmed that it ended. {error} A transaction such a session held stays open on the server, holding its locks, until the server notices the disconnect; it is never committed. Verify outstanding work before retrying it."
+    )
+}
+
 /// The refusal of a workspace beyond [`MAX_WORKSPACES`].
 pub(crate) fn full() -> String {
     format!(
         "{MAX_WORKSPACES} connections are open, the most one window holds. Close a connection before opening another."
     )
 }
-const STILL_CLOSING: &str = "The connection did not confirm that it closed within 2 seconds. It stays open here, and its profile stays reserved, until its sessions end. An open transaction remains on the server until then. Try closing it again.";
+const STILL_CLOSING: &str = "The connection did not confirm that it closed within 2 seconds. It stays listed as closing, and its profile stays reserved, until the close finishes; it then leaves on its own and reports how it ended. Any open transaction stays open on the server until then.";
 
 /// Limits shared by every connection workspace.
 #[derive(Clone)]
@@ -127,8 +142,13 @@ impl Workspace {
         self.held().iter().any(|held| held.has_active(profile))
     }
 
-    /// Start closing this workspace once, and return the receiver of its outcome.
-    fn begin_close(self: &Arc<Self>) -> watch::Receiver<Outcome> {
+    /// Start closing this workspace once, and return the receiver of its outcome. When the
+    /// close finishes, `retire` runs before the outcome is published, so the workspace
+    /// leaves the registry whether or not anyone is still waiting for it.
+    fn begin_close(
+        self: &Arc<Self>,
+        retire: impl FnOnce(&Result<(), String>) + Send + 'static,
+    ) -> watch::Receiver<Outcome> {
         let mut closing = self.closing.lock().expect("workspace close");
         if let Some(outcome) = &*closing {
             return outcome.clone();
@@ -137,6 +157,7 @@ impl Workspace {
         let workspace = self.clone();
         tokio::spawn(async move {
             let outcome = workspace.shutdown().await;
+            retire(&outcome);
             let _ = sender.send(Some(outcome));
         });
         *closing = Some(receiver.clone());
@@ -183,7 +204,10 @@ impl Deref for Workspace {
 /// The registry of open connection workspaces, in the order they were opened.
 pub struct Workspaces {
     shared: Shared,
-    entries: Mutex<Vec<Arc<Workspace>>>,
+    entries: Arc<Mutex<Vec<Arc<Workspace>>>>,
+    /// Outcomes of closes that finished after their `workspace_close` stopped waiting,
+    /// kept until a later `workspace_close` for the same key reports them.
+    finished: Arc<Mutex<HashMap<Uuid, Result<(), String>>>>,
     /// Resolution target for background work whose session is no longer open. It never
     /// connects, so every binding check against it fails closed.
     detached: Arc<Workspace>,
@@ -202,7 +226,8 @@ impl Workspaces {
                 )
             }),
             shared,
-            entries: Mutex::default(),
+            entries: Arc::default(),
+            finished: Arc::default(),
         };
         registry.insert(first.0, first.1);
         registry
@@ -280,10 +305,33 @@ impl Workspaces {
     }
 
     fn empty(&self) -> Arc<Workspace> {
-        Arc::new(Workspace::new(
-            Workbench::with_shared(None, &self.shared),
-            MongoBrowser::new(None),
-        ))
+        empty(&self.shared)
+    }
+
+    /// What a finished close of `key` does to the registry: the workspace leaves it (the
+    /// last one is replaced by an empty workspace) and the outcome is kept for a later
+    /// `workspace_close` to report.
+    fn retirement(&self, key: Uuid) -> impl FnOnce(&Result<(), String>) + Send + 'static {
+        let (entries, finished, shared) = (
+            self.entries.clone(),
+            self.finished.clone(),
+            self.shared.clone(),
+        );
+        move |outcome| {
+            let mut entries = entries.lock().expect("workspace registry");
+            let before = entries.len();
+            entries.retain(|w| w.key != key);
+            if entries.len() == before {
+                return;
+            }
+            if entries.is_empty() {
+                entries.push(empty(&shared));
+            }
+            finished
+                .lock()
+                .expect("finished closes")
+                .insert(key, outcome.clone());
+        }
     }
 
     /// Close one workspace's connections. It leaves the registry only once its close has
@@ -295,28 +343,26 @@ impl Workspaces {
     /// workspace stays open, or it finished without every session confirming its end
     /// and the workspace has left the registry. The registry's key list tells them apart.
     pub(crate) async fn close(&self, key: Uuid) -> Result<Vec<Uuid>, String> {
-        let workspace = self.get(key).ok_or(CLOSED)?;
-        let mut outcome = workspace.begin_close();
+        let Some(workspace) = self.get(key) else {
+            // A close that finished on its own after an earlier call stopped waiting.
+            let outcome = self
+                .finished
+                .lock()
+                .expect("finished closes")
+                .remove(&key)
+                .ok_or(CLOSED)?;
+            return outcome.map(|()| self.keys()).map_err(unconfirmed);
+        };
+        let mut outcome = workspace.begin_close(self.retirement(key));
         let finished = tokio::time::timeout(CLOSE_WAIT, outcome.wait_for(Option::is_some))
             .await
             .ok()
             .and_then(Result::ok)
             .and_then(|done| done.clone());
         let result = finished.ok_or(STILL_CLOSING)?;
-        let remaining = {
-            let mut entries = self.entries.lock().expect("workspace registry");
-            entries.retain(|w| w.key != key);
-            if entries.is_empty() {
-                entries.push(self.empty());
-            }
-            entries.iter().map(|w| w.key).collect()
-        };
-        result.map_err(|error| {
-            format!(
-                "The connection closed here, but not every session confirmed that it ended. {error} The server keeps such a session, and any open transaction, until it notices the connection ended. Verify outstanding work before retrying it."
-            )
-        })?;
-        Ok(remaining)
+        // The close task has already removed the workspace; this call reports it.
+        self.finished.lock().expect("finished closes").remove(&key);
+        result.map(|()| self.keys()).map_err(unconfirmed)
     }
 
     /// Close every workspace concurrently when the desktop exits, waiting a bounded time.
@@ -324,7 +370,7 @@ impl Workspaces {
         let all = std::mem::take(&mut *self.entries.lock().expect("workspace registry"));
         let mut closing = tokio::task::JoinSet::new();
         for workspace in all {
-            let mut outcome = workspace.begin_close();
+            let mut outcome = workspace.begin_close(|_| {});
             closing.spawn(async move {
                 let _ = tokio::time::timeout(CLOSE_WAIT, outcome.wait_for(Option::is_some)).await;
             });
@@ -506,7 +552,7 @@ pub(crate) fn resolve(
 
 /// Commands that may still reach a workspace whose close has started: retrying the close
 /// and reading its status.
-const WHILE_CLOSING: [&str; 2] = ["workspace_close", "workbench_context"];
+const WHILE_CLOSING: [&str; 1] = ["workbench_context"];
 
 impl<'de, R: Runtime, T: Part> CommandArg<'de, R> for Scoped<T> {
     fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
@@ -546,18 +592,34 @@ pub(crate) fn workspace_open(workspaces: tauri::State<'_, Workspaces>) -> Result
     Ok(workspaces.open()?.key.to_string())
 }
 
+/// The workspace key an invoke names, whether or not that workspace is still open.
+pub struct Named(Uuid);
+
+impl<'de, R: Runtime> CommandArg<'de, R> for Named {
+    fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
+        let header = command
+            .message
+            .headers()
+            .get(HEADER)
+            .map(|value| value.as_bytes());
+        header_key(header).map(Named).map_err(InvokeError::from)
+    }
+}
+
 /// Close every connection a workspace holds. Returns the remaining keys once every
-/// session confirmed that it ended. An error reports a close that was not confirmed;
-/// `workspaces_list` then says whether the workspace is still open.
+/// session confirmed that it ended; a PostgreSQL session that may hold a transaction
+/// confirms only once the server acknowledged a ROLLBACK.
+///
+/// An error reports a close that was not confirmed. While the close is still running the
+/// workspace stays listed and keeps its profile; once it finishes, it leaves the
+/// registry on its own, and the next call for the same key reports how it finished.
 #[tauri::command]
 pub(crate) async fn workspace_close(
     workspaces: tauri::State<'_, Workspaces>,
-    workspace: Scoped<Workbench>,
+    workspace: Named,
 ) -> Result<Vec<String>, String> {
-    let key = workspace.key();
-    drop(workspace);
     Ok(workspaces
-        .close(key)
+        .close(workspace.0)
         .await?
         .iter()
         .map(Uuid::to_string)

@@ -64,7 +64,9 @@ pub enum EditorError {
     Page,
     #[error("The result store could not retain this output within its limits.")]
     Storage,
-    #[error("The PostgreSQL session ended without a clean disconnect acknowledgement.")]
+    #[error(
+        "PostgreSQL did not confirm that this session ended or that it rolled back its transaction."
+    )]
     Disconnect,
     #[error("The PostgreSQL disconnect and local audit retirement could not both be confirmed.")]
     DisconnectAndAudit,

@@ -58,6 +58,16 @@ impl StateCell {
     pub(super) fn held(&self) -> Held {
         self.held.get()
     }
+
+    /// Wait until the state lock is free, without keeping it.
+    pub(super) async fn wait_free(&self) {
+        drop(self.state.lock().await);
+    }
+
+    /// Whether the state lock is free right now.
+    pub(super) fn is_free(&self) -> bool {
+        self.state.try_lock().is_ok()
+    }
 }
 
 impl WeakStateCell {
