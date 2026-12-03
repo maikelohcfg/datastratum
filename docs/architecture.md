@@ -118,7 +118,7 @@ Ownership rules apply throughout:
 - Operations carry an `OperationContext` (`crates/core/src/execution.rs`): operation ID, connection ID, connection revision and session ID. The host rechecks the saved profile's revision; if the profile changed, the session is closed rather than retargeted.
 - Sessions are never reconnected with replayed work. A lost connection or an uncertain transaction ends the session.
 
-The desktop currently holds **one active database connection** at a time (`Workbench` state in `apps/desktop/src-tauri/src/workbench.rs`; MongoDB and Redis/Valkey targets have their own browser state), and asks the user to disconnect before opening another target or editing the active profile. Support for several simultaneous connections is being developed separately and is not described here.
+The desktop holds up to 16 open connections, each in its own native workspace (`apps/desktop/src-tauri/src/workspaces.rs`). A workspace owns one connection's `Workbench` state and its own MongoDB browser. Every command names one workspace in the `datastratum-workspace` invoke header, and Rust refuses a missing or closed one. Background grants resolve only their own session, or for an MCP SQL grant the workspace holding its saved connection revision. They fail closed when that connection closes ([ADR-022](adr/0022-sessions-and-transactions.md)).
 
 ## How results are bounded and paged
 

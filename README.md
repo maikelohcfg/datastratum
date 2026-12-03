@@ -12,7 +12,7 @@ DataStratum is an Apache-2.0, local-first desktop database workbench for Postgre
 - **SQL Server awaits live qualification.** The TDS adapter, CLI commands and desktop launcher exist, but SQL Server 2022 and 2025 still need to be exercised on a supported x64 host. [SQL Server driver](crates/sqlserver/README.md)
 - **Manual upgrades.** There is no automatic update. Install a newer package over the old one yourself.
 - **Feature depth varies by engine.** PostgreSQL has the fullest workflow. MongoDB edits are limited to an existing top-level Int64 field. Redis and Valkey support standalone servers, and string edits up to 4 KiB. The table designer adds a nullable column with an optional UNIQUE constraint. [Engine compatibility](docs/verification/engine-compatibility.md)
-- **One database session at a time in the desktop.** Disconnect the active session before editing its profile or opening another target.
+- **Several connections, one window.** The desktop can hold up to 16 connections open at once, in any mix of engines. Each keeps its own sessions and transactions. A saved profile can be open in only one place at a time. The SQL Server workbench still uses its own launch mode.
 - **Bounded import.** PostgreSQL import holds the reviewed input in memory, limited to 32 MiB and 100,000 rows. [Import limits](docs/verification/postgres-import.md)
 - **AI and MCP are deliberately narrow.** The embedded assistant uses a local Ollama model. Paired MCP clients get scoped metadata, estimates, a reviewed page of up to five rows and staging proposals that the desktop operator approves.
 - **Jobs run only while the desktop is open.** The CLI can run a saved job once on request.

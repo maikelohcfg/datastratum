@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Hold several database connections open in one window, each with its own tabs, results, staged edits and transactions. A strip lists every open connection with its engine, environment and state. MCP and AI grants stay bound to the connection they were issued for. [Work with several connections](apps/desktop/README.md#work-with-several-connections)
+
 The 0.1.0 technical preview now packages the desktop, CLI and MCP companion together. Portable Git workspaces can carry saved queries, connection references, jobs and analysis definitions. The desktop can schedule a reviewed PostgreSQL backup while it is open, or the CLI can run the job once. A separately built Go formatter demonstrates plugin installation, review, result export and removal. [Candidate packages and platform evidence](docs/verification/desktop-candidate.md) · [Workspace and extension workflows](docs/verification/workspace-jobs-plugins-cli.md)
 
 The workbench includes MySQL and MariaDB SQL and table workflows, local SQLite and DuckDB, and a SQL Server TDS adapter awaiting live x64 qualification. PostgreSQL workflows include schema comparison and migration, transfer to MySQL, backup and restore, physical ER diagrams and administration. A local model can propose an index for an explicit staging review. Paired MCP clients can request scoped reads, query estimates and staging proposals. [Engine compatibility](docs/verification/engine-compatibility.md) · [Scenarios and reproduction](docs/verification/release-candidate.md)
