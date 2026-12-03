@@ -2,6 +2,8 @@ name: Native desktop
 
 on: [push, pull_request, workflow_dispatch]
 
+# Pull requests from forks run here with a read-only token and no secrets.
+# Keep it that way: no pull_request_target, no secrets, no write permissions.
 permissions:
   contents: read
 
@@ -142,3 +144,11 @@ jobs:
             target/release-candidate/*-execution.json
           if-no-files-found: error
           retention-days: 14
+      # POC-10 portability on the installed NSIS package. New in this revision:
+      # it reports without failing the job until it has passed on a Windows
+      # runner. Then remove continue-on-error.
+      - name: Open the shared workspace, check created-file ACLs and export with the installed CLI
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: python scripts/release/windows_portability.py (Join-Path $env:RUNNER_TEMP 'datastratum-nsis')
