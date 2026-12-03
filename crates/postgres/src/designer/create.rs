@@ -53,7 +53,9 @@ pub(super) fn type_sql(
         T::Bytea => plain("bytea"),
         T::Numeric => {
             if length.is_some() {
-                return Err(invalid("numeric takes a precision and scale, not a length."));
+                return Err(invalid(
+                    "numeric takes a precision and scale, not a length.",
+                ));
             }
             match (precision, scale) {
                 (None, None) => Ok("numeric".into()),
@@ -102,9 +104,8 @@ fn temporal(value: &str, date: bool, time: bool, zone: bool) -> bool {
     let digits = |from: usize, len: usize| {
         bytes.len() >= from + len && bytes[from..from + len].iter().all(u8::is_ascii_digit)
     };
-    let number = |from: usize, len: usize| {
-        value[from..from + len].parse::<u32>().unwrap_or(u32::MAX)
-    };
+    let number =
+        |from: usize, len: usize| value[from..from + len].parse::<u32>().unwrap_or(u32::MAX);
     let mut at = 0;
     if date {
         if !(digits(0, 4) && bytes.get(4) == Some(&b'-') && digits(5, 2))
@@ -166,6 +167,13 @@ fn temporal(value: &str, date: bool, time: bool, zone: bool) -> bool {
     at == bytes.len()
 }
 
+/// The declared `(n)` or `(p,s)` of a canonical type name such as `numeric(12,2)`.
+fn declared(native: &str) -> Option<(usize, usize)> {
+    let (_, bounds) = native.strip_suffix(')')?.split_once('(')?;
+    let (first, second) = bounds.split_once(',').unwrap_or((bounds, "0"));
+    Some((first.parse().ok()?, second.parse().ok()?))
+}
+
 fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
     use DesignerType as T;
     if value.len() > MAX_LITERAL || value.contains('\0') {
@@ -177,6 +185,12 @@ fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
     let refused = |what: &str| invalid(&format!("Enter {what} for this column's default."));
     let cast = |text: &str| format!("{}::{native}", text_literal(text));
     Ok(match kind {
+        // PostgreSQL would accept a longer default and then refuse every insert that uses it.
+        T::Varchar | T::Char
+            if declared(native).is_some_and(|(n, _)| value.chars().count() > n) =>
+        {
+            return Err(refused("text no longer than the column's length"));
+        }
         T::Text | T::Varchar | T::Char => text_literal(value),
         T::Smallint => trimmed
             .parse::<i16>()
@@ -195,10 +209,23 @@ fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
             let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
             if whole.is_empty()
                 || fraction.is_empty()
-                || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+                || !whole
+                    .bytes()
+                    .chain(fraction.bytes())
+                    .all(|b| b.is_ascii_digit())
                 || trimmed.len() > 1100
             {
                 return Err(refused("a decimal number such as 12.50"));
+            }
+            // A default outside the declared precision fails only when a row uses it, and
+            // extra fraction digits would be rounded to a value nobody reviewed.
+            if let Some((precision, scale)) = declared(native)
+                && (whole.trim_start_matches('0').len() > precision - scale
+                    || fraction.trim_end_matches('0').len() > scale)
+            {
+                return Err(refused(
+                    "a number that fits the column's precision and scale",
+                ));
             }
             trimmed.to_owned()
         }
@@ -398,7 +425,9 @@ pub(super) fn layout(base: &Baseline, draft: &DesignerTableDraft) -> Result<Layo
         return Err(invalid("A new table needs 1–64 columns."));
     }
     if draft.uniques.len() > MAX_KEYS {
-        return Err(invalid("A new table can have at most 16 unique constraints."));
+        return Err(invalid(
+            "A new table can have at most 16 unique constraints.",
+        ));
     }
     let mut constraints = Vec::new();
     if let Some(primary) = &draft.primary_key {
@@ -409,7 +438,9 @@ pub(super) fn layout(base: &Baseline, draft: &DesignerTableDraft) -> Result<Layo
     }
     for (index, constraint) in constraints.iter().enumerate() {
         if constraint.name == base.table
-            || constraints[..index].iter().any(|c| c.name == constraint.name)
+            || constraints[..index]
+                .iter()
+                .any(|c| c.name == constraint.name)
         {
             return Err(collision());
         }
@@ -473,7 +504,10 @@ pub(super) fn statements(base: &Baseline, layout: &Layout) -> Vec<String> {
                 .join(", ")
         ));
     }
-    let mut sql = vec![format!("CREATE TABLE {table} (\n  {}\n);", lines.join(",\n  "))];
+    let mut sql = vec![format!(
+        "CREATE TABLE {table} (\n  {}\n);",
+        lines.join(",\n  ")
+    )];
     if let Some(comment) = &layout.comment {
         sql.push(format!(
             "COMMENT ON TABLE {table} IS {};",
@@ -555,7 +589,13 @@ mod tests {
             (T::Char, Some(3), None, None, "character(3)"),
             (T::Date, None, None, None, "date"),
             (T::Time, None, None, None, "time without time zone"),
-            (T::Timestamp, None, None, None, "timestamp without time zone"),
+            (
+                T::Timestamp,
+                None,
+                None,
+                None,
+                "timestamp without time zone",
+            ),
             (T::Timestamptz, None, None, None, "timestamp with time zone"),
             (T::Uuid, None, None, None, "uuid"),
             (T::Json, None, None, None, "json"),
@@ -676,6 +716,23 @@ mod tests {
         refuse(T::Integer, text("2147483648"));
         refuse(T::Smallint, text("40000"));
         refuse(T::Numeric, text("1e5"));
+        let bounded = |kind, length, precision, scale, value: &str| {
+            let native = type_sql(kind, length, precision, scale).unwrap();
+            default_sql(kind, &native, &text(value))
+        };
+        assert!(bounded(T::Numeric, None, Some(3), Some(1), "12345.6").is_err());
+        assert!(bounded(T::Numeric, None, Some(3), Some(1), "1.25").is_err());
+        assert_eq!(
+            bounded(T::Numeric, None, Some(3), Some(1), "-012.50").unwrap(),
+            "-012.50"
+        );
+        assert!(bounded(T::Numeric, None, Some(2), None, "0.5").is_err());
+        assert!(bounded(T::Varchar, Some(3), None, None, "four").is_err());
+        assert_eq!(
+            bounded(T::Varchar, Some(3), None, None, "añb").unwrap(),
+            "'añb'"
+        );
+        assert!(bounded(T::Char, None, None, None, "ab").is_err());
         refuse(T::Numeric, text("."));
         refuse(T::Real, text("NaN"));
         refuse(T::DoublePrecision, text("infinity"));
@@ -700,7 +757,9 @@ mod tests {
     fn invalid_tables_are_refused() {
         let refused = |draft: DesignerTableDraft| assert!(sql(&draft).is_err());
         refused(table(Vec::new()));
-        refused(table((0..65).map(|i| col(&format!("c{i}"), T::Text)).collect()));
+        refused(table(
+            (0..65).map(|i| col(&format!("c{i}"), T::Text)).collect(),
+        ));
         refused(table(vec![col("a", T::Text), col("a", T::Integer)]));
         refused(table(vec![col("ctid", T::Text)]));
         refused(table(vec![col("", T::Text)]));
@@ -756,13 +815,15 @@ mod tests {
         refused(long_comment);
         let mut existing = vacant();
         existing.table_oid = 7;
-        assert!(preview(
-            &existing,
-            &DesignerDraft {
-                create: Some(table(vec![col("a", T::Text)])),
-                ..DesignerDraft::add_column("", T::Text, None)
-            }
-        )
-        .is_err());
+        assert!(
+            preview(
+                &existing,
+                &DesignerDraft {
+                    create: Some(table(vec![col("a", T::Text)])),
+                    ..DesignerDraft::add_column("", T::Text, None)
+                }
+            )
+            .is_err()
+        );
     }
 }

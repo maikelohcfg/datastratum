@@ -317,11 +317,7 @@ pub(super) async fn created_shape(
             return Ok(false);
         }
     }
-    let attached = seen
-        .records
-        .iter()
-        .filter(|r| r.kind == "index")
-        .count()
+    let attached = seen.records.iter().filter(|r| r.kind == "index").count()
         == layout.constraints.len()
         && !seen.records.iter().any(|r| {
             matches!(

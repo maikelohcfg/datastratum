@@ -1,9 +1,12 @@
 #![cfg(feature = "fixtures")]
 #[path = "support/commit_reply.rs"]
 mod commit_reply;
-use datastratum_core::{DesignerDraft, DesignerType, MigrationVerification as V};
+use datastratum_core::{
+    DesignerColumnDraft, DesignerDefault, DesignerDraft, DesignerIdentity, DesignerKey,
+    DesignerTableDraft, DesignerType, MigrationVerification as V, Value,
+};
 use datastratum_postgres::{
-    Config, PageLimits, Session,
+    Config, Event, PageLimits, Session,
     designer::*,
     migration::{Failure, Outcome},
 };
@@ -257,6 +260,378 @@ async fn verified_addition_and_transaction_failures() {
         serde_json::to_vec(&p).unwrap(),
     )
     .unwrap();
+}
+
+fn column(
+    name: &str,
+    data_type: DesignerType,
+    nullable: bool,
+    default: Option<DesignerDefault>,
+) -> DesignerColumnDraft {
+    DesignerColumnDraft {
+        name: name.into(),
+        data_type,
+        length: None,
+        precision: None,
+        scale: None,
+        nullable,
+        default,
+        identity: None,
+    }
+}
+fn creation(table: DesignerTableDraft) -> DesignerDraft {
+    DesignerDraft {
+        create: Some(table),
+        ..DesignerDraft::add_column("", DesignerType::Text, None)
+    }
+}
+fn literal(value: &str) -> Option<DesignerDefault> {
+    Some(DesignerDefault::Literal(value.into()))
+}
+/// One column of every supported type, with a composite primary key and a unique key.
+fn every_type() -> DesignerTableDraft {
+    use DesignerType as T;
+    let mut id = column("id", T::Bigint, false, None);
+    id.identity = Some(DesignerIdentity::Always);
+    let mut amount = column("amount", T::Numeric, false, literal("-12.50"));
+    amount.precision = Some(12);
+    amount.scale = Some(2);
+    let mut label = column("Label \"x\"", T::Varchar, false, literal("it's \\ new"));
+    label.length = Some(80);
+    let mut code = column("code", T::Char, true, None);
+    code.length = Some(3);
+    DesignerTableDraft {
+        columns: vec![
+            id,
+            column("small", T::Smallint, true, literal("-7")),
+            column("whole", T::Integer, false, literal("42")),
+            amount,
+            column("ratio", T::Real, true, literal("1.5")),
+            column("precise", T::DoublePrecision, true, literal("2.5e3")),
+            column("flag", T::Boolean, false, literal("true")),
+            column("note", T::Text, true, Some(DesignerDefault::Null)),
+            label,
+            code,
+            column("day", T::Date, true, Some(DesignerDefault::CurrentDate)),
+            column("at", T::Time, true, literal("09:30:00")),
+            column(
+                "seen",
+                T::Timestamp,
+                true,
+                literal("2026-12-03 09:30:00.25"),
+            ),
+            column("created", T::Timestamptz, false, Some(DesignerDefault::Now)),
+            column("token", T::Uuid, false, Some(DesignerDefault::RandomUuid)),
+            column("raw", T::Json, true, literal("{\"a\":\"it's\"}")),
+            column("doc", T::Jsonb, true, literal("[1,2]")),
+            column("bytes", T::Bytea, true, literal("00ff")),
+        ],
+        primary_key: Some(DesignerKey {
+            name: None,
+            columns: vec!["id".into(), "whole".into()],
+        }),
+        uniques: vec![DesignerKey {
+            name: Some("one token".into()),
+            columns: vec!["token".into()],
+        }],
+        comment: Some("Parcels the designer's test created".into()),
+    }
+}
+async fn rows(s: &mut Session, text: &str) -> Vec<Vec<Option<String>>> {
+    let mut seen = Vec::new();
+    s.operation()
+        .unwrap()
+        .run(text, &[], PageLimits::default(), |event| {
+            if let Event::Page(page) = event {
+                seen.extend(page.rows.into_iter().map(|row| {
+                    row.into_iter()
+                        .map(|v| match v {
+                            Value::Null => None,
+                            Value::Bool(b) => Some(b.to_string()),
+                            Value::Text(t) => Some(t),
+                            other => panic!("cast the column to text: {other:?}"),
+                        })
+                        .collect()
+                }));
+            }
+            ready(Ok(()))
+        })
+        .await
+        .unwrap();
+    seen
+}
+
+#[tokio::test]
+#[ignore = "Run crates/postgres/tests/designer_fixture.py for an isolated PostgreSQL server."]
+async fn verified_table_creation() {
+    let f = Fixture::from_env();
+    let schema = "dispatch";
+    let table = "New \"Parcels\"";
+    let mut reader = f.login("ds_reader").await;
+    let mut owner = f.owner().await;
+    let mut observer = f.owner().await;
+    let d = creation(every_type());
+
+    // A role without CREATE on the schema can read the review but is not admitted.
+    let read_base = vacancy(&mut reader, schema, table).await.unwrap();
+    assert!(read_base.is_absent() && !read_base.can_alter);
+    assert_eq!(
+        prepare(&mut reader, &read_base, &d).await.unwrap_err().kind,
+        Failure::Denied
+    );
+    // An occupied table name is refused with PostgreSQL's duplicate_table code.
+    let taken = vacancy(&mut owner, schema, "Shipment Items")
+        .await
+        .unwrap_err();
+    assert_eq!(taken.sqlstate.as_deref(), Some("42P07"));
+    assert_eq!(
+        vacancy(&mut owner, "pg_catalog", table)
+            .await
+            .unwrap_err()
+            .kind,
+        Failure::Denied
+    );
+
+    let base = vacancy(&mut owner, schema, table).await.unwrap();
+    assert!(base.is_absent() && base.can_alter && base.fingerprint == ABSENT);
+    // A key name that an existing relation in the schema already uses is refused.
+    let mut clash = every_type();
+    clash.uniques[0].name = Some("occupied key".into());
+    assert_eq!(
+        prepare(&mut owner, &base, &creation(clash))
+            .await
+            .unwrap_err()
+            .kind,
+        Failure::Database
+    );
+
+    let mut writer = f.owner().await;
+    let plan = prepare(&mut writer, &base, &d).await.unwrap();
+    assert_eq!(plan.sql, preview(&base, &d).unwrap());
+    assert!(plan.sql[0].starts_with("CREATE TABLE \"dispatch\".\"New \"\"Parcels\"\"\" ("));
+    // The reviewing session is still open, so nothing can be concluded yet.
+    assert_eq!(
+        verify(&mut observer, &plan, None)
+            .await
+            .unwrap()
+            .verification,
+        V::WriterActive
+    );
+    let mut digest = None;
+    let mut statements = 0;
+    let outcome = apply(&mut writer, &plan, |hash| {
+        match hash {
+            Some(hash) => digest = Some(hash),
+            None => statements += 1,
+        }
+        ready(true)
+    })
+    .await;
+    assert!(matches!(outcome, Outcome::Committed), "{outcome:?}");
+    assert_eq!(statements, 2);
+    let digest = digest.unwrap();
+    let seen = verify(&mut observer, &plan, Some(&digest)).await.unwrap();
+    assert_eq!(seen.verification, V::Expected);
+    let live = seen.baseline.unwrap();
+    assert_eq!(live.fingerprint, digest);
+    let shape: Vec<(&str, &str, bool)> = live
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.native_type.as_str(), c.nullable))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("id", "bigint", false),
+            ("small", "smallint", true),
+            ("whole", "integer", false),
+            ("amount", "numeric(12,2)", false),
+            ("ratio", "real", true),
+            ("precise", "double precision", true),
+            ("flag", "boolean", false),
+            ("note", "text", true),
+            ("Label \"x\"", "character varying(80)", false),
+            ("code", "character(3)", true),
+            ("day", "date", true),
+            ("at", "time without time zone", true),
+            ("seen", "timestamp without time zone", true),
+            ("created", "timestamp with time zone", false),
+            ("token", "uuid", false),
+            ("raw", "json", true),
+            ("doc", "jsonb", true),
+            ("bytes", "bytea", true),
+        ]
+    );
+    // An independent session sees the reviewed defaults produce the reviewed values.
+    sql(
+        &mut observer,
+        "INSERT INTO dispatch.\"New \"\"Parcels\"\"\" DEFAULT VALUES",
+    )
+    .await;
+    let stored = rows(
+        &mut observer,
+        "SELECT id::text,small::text,whole::text,amount::text,ratio::text,precise::text,flag::text,\
+         note,\"Label \"\"x\"\"\",code,day=CURRENT_DATE,at::text,seen::text,created IS NOT NULL,\
+         token IS NOT NULL,raw::text,doc::text,encode(bytes,'hex'),\
+         obj_description('dispatch.\"New \"\"Parcels\"\"\"'::regclass,'pg_class') \
+         FROM dispatch.\"New \"\"Parcels\"\"\"",
+    )
+    .await;
+    let expected = [
+        Some("1"),
+        Some("-7"),
+        Some("42"),
+        Some("-12.50"),
+        Some("1.5"),
+        Some("2500"),
+        Some("true"),
+        None,
+        Some("it's \\ new"),
+        None,
+        Some("true"),
+        Some("09:30:00"),
+        Some("2026-12-03 09:30:00.25"),
+        Some("true"),
+        Some("true"),
+        Some("{\"a\":\"it's\"}"),
+        Some("[1, 2]"),
+        Some("00ff"),
+        Some("Parcels the designer's test created"),
+    ];
+    assert_eq!(
+        stored,
+        vec![
+            expected
+                .iter()
+                .map(|v| v.map(str::to_owned))
+                .collect::<Vec<_>>()
+        ]
+    );
+
+    // The same review cannot run twice, and the name is now occupied.
+    let mut writer = f.owner().await;
+    let again = apply(&mut writer, &plan, |_| ready(true)).await;
+    assert!(
+        matches!(&again, Outcome::RolledBack(e) | Outcome::Rejected(e) if e.sqlstate.as_deref() == Some("42P07")),
+        "{again:?}"
+    );
+    assert_eq!(
+        vacancy(&mut owner, schema, table)
+            .await
+            .unwrap_err()
+            .sqlstate
+            .as_deref(),
+        Some("42P07")
+    );
+
+    // A table another session creates between review and apply is never touched.
+    let racing = creation(DesignerTableDraft {
+        columns: vec![column("id", DesignerType::Integer, true, None)],
+        primary_key: None,
+        uniques: Vec::new(),
+        comment: None,
+    });
+    let race_base = vacancy(&mut owner, schema, "race").await.unwrap();
+    let mut writer = f.owner().await;
+    let race = prepare(&mut writer, &race_base, &racing).await.unwrap();
+    sql(&mut observer, "CREATE TABLE dispatch.race(other text)").await;
+    let lost = apply(&mut writer, &race, |_| ready(true)).await;
+    assert!(
+        matches!(&lost, Outcome::RolledBack(e) if e.sqlstate.as_deref() == Some("42P07")),
+        "{lost:?}"
+    );
+    assert_eq!(proof(&mut observer, &race, None).await, V::Different);
+    assert_eq!(
+        rows(&mut observer, "SELECT count(*)::text FROM information_schema.columns WHERE table_schema='dispatch' AND table_name='race' AND column_name='other'").await,
+        vec![vec![Some("1".to_owned())]]
+    );
+
+    // A default the column could never store is refused before any SQL is shown.
+    let mut overflow = column("amount", DesignerType::Numeric, true, literal("12345.6"));
+    overflow.precision = Some(3);
+    overflow.scale = Some(1);
+    let fail_base = vacancy(&mut owner, schema, "withdrawn").await.unwrap();
+    let unstorable = creation(DesignerTableDraft {
+        columns: vec![overflow],
+        primary_key: None,
+        uniques: Vec::new(),
+        comment: None,
+    });
+    assert_eq!(
+        preview(&fail_base, &unstorable).unwrap_err().kind,
+        Failure::Limit
+    );
+
+    // An approval withdrawn after CREATE TABLE ran rolls the new table back.
+    let failing = creation(DesignerTableDraft {
+        columns: vec![column("id", DesignerType::Integer, true, None)],
+        primary_key: None,
+        uniques: Vec::new(),
+        comment: Some("never committed".into()),
+    });
+    let mut writer = f.owner().await;
+    let fail = prepare(&mut writer, &fail_base, &failing).await.unwrap();
+    assert_eq!(fail.sql.len(), 2);
+    let mut asked = 0;
+    let failed = apply(&mut writer, &fail, |_| {
+        asked += 1;
+        ready(asked < 2)
+    })
+    .await;
+    assert!(
+        matches!(&failed, Outcome::RolledBack(e) if e.kind == Failure::Cancelled),
+        "{failed:?}"
+    );
+    assert_eq!(asked, 2);
+    assert_eq!(proof(&mut observer, &fail, None).await, V::Baseline);
+    assert!(
+        vacancy(&mut owner, schema, "withdrawn")
+            .await
+            .unwrap()
+            .is_absent()
+    );
+
+    // A withdrawn approval before the first statement leaves nothing behind.
+    let cancel_base = vacancy(&mut owner, schema, "cancelled").await.unwrap();
+    let mut writer = f.owner().await;
+    let cancelled = prepare(&mut writer, &cancel_base, &racing).await.unwrap();
+    let stopped = apply(&mut writer, &cancelled, |_| ready(false)).await;
+    assert!(
+        matches!(&stopped, Outcome::RolledBack(e) if e.kind == Failure::Cancelled),
+        "{stopped:?}"
+    );
+    assert_eq!(proof(&mut observer, &cancelled, None).await, V::Baseline);
+
+    // A discarded COMMIT acknowledgement is unknown until a fresh session verifies it.
+    let unknown_base = vacancy(&mut owner, schema, "unacknowledged").await.unwrap();
+    // The first table already owns the explicit key name, so this one takes the default.
+    let mut second = every_type();
+    second.uniques[0].name = None;
+    let (unknown, hash) = lost_receipt(&f, &unknown_base, &creation(second)).await;
+    assert_eq!(
+        proof(&mut observer, &unknown, Some(&hash)).await,
+        V::Expected
+    );
+    // Without the recorded fingerprint the same table cannot be claimed as expected.
+    assert_eq!(proof(&mut observer, &unknown, None).await, V::Different);
+    // A later outside change is reported as different.
+    sql(
+        &mut observer,
+        "ALTER TABLE dispatch.unacknowledged ADD COLUMN extra text",
+    )
+    .await;
+    assert_eq!(
+        proof(&mut observer, &unknown, Some(&hash)).await,
+        V::Different
+    );
+
+    for name in ["\"New \"\"Parcels\"\"\"", "race", "unacknowledged"] {
+        sql(&mut observer, &format!("DROP TABLE dispatch.{name}")).await;
+    }
+    assert_eq!(
+        proof(&mut observer, &plan, Some(&digest)).await,
+        V::Baseline
+    );
 }
 
 async fn lost_receipt(f: &Fixture, base: &Baseline, change: &DesignerDraft) -> (Plan, String) {

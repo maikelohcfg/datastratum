@@ -77,6 +77,7 @@ def main():
             print(f"PostgreSQL {sql(db, 'SHOW server_version')}", flush=True)
 
             native(root, db, "verified_addition_and_transaction_failures")
+            native(root, db, "verified_table_creation")
             sql(
                 db,
                 """
