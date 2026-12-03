@@ -49,6 +49,13 @@ pub(super) struct Ledger {
 pub(super) struct Lease {
     _file: File,
 }
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // Closing the handle is not enough: a child process started at that moment holds a copy
+        // of it until it replaces its image, and would keep the lease for that long.
+        let _ = self._file.unlock();
+    }
+}
 pub(super) enum Admission {
     Existing(Job),
     New(Lease, Job),
