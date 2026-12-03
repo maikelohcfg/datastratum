@@ -225,75 +225,91 @@ pub async fn profile_connect(
     fields: ProfileFields,
 ) -> Result<WorkbenchContext, serde_json::Value> {
     let _action = workbench.profile_action(&profiles.actions).await;
+    if workbench.workspace().is_closing() {
+        return Err("This connection is closing.".into());
+    }
     let _route = mongo.route.lock().await;
-    // Each workspace holds one connection. Other workspaces keep theirs open.
-    if workbench.has_active(None).await || mongo.has_active(None).await {
-        return Err("Disconnect the active session before connecting to this profile.".into());
+    let connected: Result<WorkbenchContext, serde_json::Value> = async {
+        // Each workspace holds one connection. Other workspaces keep theirs open.
+        if workbench.has_active(None).await || mongo.has_active(None).await {
+            return Err("Disconnect the active session before connecting to this profile.".into());
+        }
+        let draft = id(&draft_id)?;
+        let requested = fields.clone();
+        let (material, owner) = profiles
+            .run(move |r| r.material(draft, &requested, true))
+            .await?;
+        let owner = owner.ok_or("Save the profile before connecting.")?;
+        // One workspace per saved profile keeps every grant, job and disconnect bound to
+        // exactly one open connection of that profile.
+        if workspaces.open_elsewhere(owner.0, workbench.key()).await {
+            return Err("This profile is already open in another connection tab.".into());
+        }
+        if fields.mysql.is_some() {
+            let client = match material.connect_mysql().await {
+                Ok(client) => client,
+                Err(check) => {
+                    profiles.run(move |r| r.check_revision(owner)).await?;
+                    return Err(serde_json::json!(check));
+                }
+            };
+            let context = workbench
+                .connect_mysql(client, owner, fields, &profiles)
+                .await?;
+            mongo.selected_other().await;
+            workbench.keys.selected_other().await;
+            Ok(context)
+        } else if fields.key.is_some() {
+            let client = match material.connect_key().await {
+                Ok(client) => client,
+                Err(cause) => {
+                    return Err(connect_failure(&profiles, owner, cause.diagnostic())
+                        .await
+                        .into());
+                }
+            };
+            let result = workbench
+                .keys
+                .connect_saved(client, owner, fields, profiles.inner().clone())
+                .await?;
+            let _ = workbench.close().await;
+            mongo.selected_other().await;
+            Ok(result)
+        } else if fields.mongo.is_some() {
+            let client = match material.connect_mongo(owner).await {
+                Ok(client) => client,
+                Err(check) => return Err(connect_failure(&profiles, owner, check).await.into()),
+            };
+            let result = mongo
+                .connect_saved(client, owner, fields, profiles.inner().clone())
+                .await?;
+            let _ = workbench.close().await;
+            workbench.keys.selected_other().await;
+            Ok(result)
+        } else {
+            let live = match material.connect(None).await {
+                Ok(live) => live,
+                Err(check) => return Err(connect_failure(&profiles, owner, check).await.into()),
+            };
+            let result = workbench
+                .connect_saved(live, owner, fields, profiles.inner())
+                .await?;
+            mongo.selected_other().await;
+            workbench.keys.selected_other().await;
+            Ok(result)
+        }
     }
-    let draft = id(&draft_id)?;
-    let requested = fields.clone();
-    let (material, owner) = profiles
-        .run(move |r| r.material(draft, &requested, true))
-        .await?;
-    let owner = owner.ok_or("Save the profile before connecting.")?;
-    // One workspace per saved profile keeps every grant, job and disconnect bound to
-    // exactly one open connection of that profile.
-    if workspaces.open_elsewhere(owner.0, workbench.key()).await {
-        return Err("This profile is already open in another connection tab.".into());
+    .await;
+    // A close that ran while this connect waited leaves the new session in a workspace
+    // that has left. End it, so its end is recorded, and report that instead.
+    if let Some(mut message) = workbench.closed_meanwhile().await {
+        if let Err(error) = mongo.shutdown().await {
+            message.push(' ');
+            message.push_str(&error);
+        }
+        return Err(message.into());
     }
-    if fields.mysql.is_some() {
-        let client = match material.connect_mysql().await {
-            Ok(client) => client,
-            Err(check) => {
-                profiles.run(move |r| r.check_revision(owner)).await?;
-                return Err(serde_json::json!(check));
-            }
-        };
-        let context = workbench
-            .connect_mysql(client, owner, fields, &profiles)
-            .await?;
-        mongo.selected_other().await;
-        workbench.keys.selected_other().await;
-        Ok(context)
-    } else if fields.key.is_some() {
-        let client = match material.connect_key().await {
-            Ok(client) => client,
-            Err(cause) => {
-                return Err(connect_failure(&profiles, owner, cause.diagnostic())
-                    .await
-                    .into());
-            }
-        };
-        let result = workbench
-            .keys
-            .connect_saved(client, owner, fields, profiles.inner().clone())
-            .await?;
-        let _ = workbench.close().await;
-        mongo.selected_other().await;
-        Ok(result)
-    } else if fields.mongo.is_some() {
-        let client = match material.connect_mongo(owner).await {
-            Ok(client) => client,
-            Err(check) => return Err(connect_failure(&profiles, owner, check).await.into()),
-        };
-        let result = mongo
-            .connect_saved(client, owner, fields, profiles.inner().clone())
-            .await?;
-        let _ = workbench.close().await;
-        workbench.keys.selected_other().await;
-        Ok(result)
-    } else {
-        let live = match material.connect(None).await {
-            Ok(live) => live,
-            Err(check) => return Err(connect_failure(&profiles, owner, check).await.into()),
-        };
-        let result = workbench
-            .connect_saved(live, owner, fields, profiles.inner())
-            .await?;
-        mongo.selected_other().await;
-        workbench.keys.selected_other().await;
-        Ok(result)
-    }
+    connected
 }
 
 async fn connect_failure(profiles: &Profiles, owner: (Uuid, u32), check: ProfileCheck) -> String {
@@ -315,7 +331,7 @@ pub async fn profile_disconnect(
     profile_id: String,
     session_id: String,
 ) -> Result<(), String> {
-    let _action = workbench.profile_action(&profiles.actions).await;
+    let action = workbench.profile_action(&profiles.actions).await;
     let _route = mongo.route.lock().await;
     let (profile, session) = (id(&profile_id)?, id(&session_id)?);
     if workbench.keys.has_active(Some(profile)).await {
@@ -323,7 +339,9 @@ pub async fn profile_disconnect(
     } else if mongo.has_active(Some(profile)).await {
         mongo.disconnect(profile, session).await
     } else {
-        workbench.disconnect(profile, session).await
+        workbench
+            .disconnect_releasing(profile, session, Some(action))
+            .await
     }
 }
 

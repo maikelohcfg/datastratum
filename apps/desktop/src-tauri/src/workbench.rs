@@ -49,6 +49,8 @@ use uuid::Uuid;
 /// session's native connection; SQL and Data tabs keep their sessions and any open
 /// transaction, because a slow lookup is no reason to roll back someone's work.
 const CATALOG_DEADLINE: Duration = Duration::from_secs(15);
+const CLOSED_MEANWHILE: &str =
+    "This connection was closed while the request waited, so what it opened has been closed again.";
 const CATALOG_EXPIRED: &str = "The database did not answer this catalog read within 15 seconds, so DataStratum closed the Explorer's catalog session. SQL and Data tabs keep their sessions and any open transaction. Refresh the Explorer or choose Try again to reopen the catalog.";
 
 pub struct Workbench {
@@ -68,6 +70,9 @@ pub struct Workbench {
     /// Sessions this workbench ended on its own (a lost catalog, a changed profile) that
     /// did not confirm their end. Closing the workspace reports them.
     unconfirmed: std::sync::Mutex<Vec<String>>,
+    /// Set under the state lock by the workspace's final close. A command that was
+    /// waiting when the close ran and then opened a session finds it set.
+    sealed: std::sync::atomic::AtomicBool,
 }
 
 enum State {
@@ -163,6 +168,7 @@ impl Workbench {
             draft_handoffs: builder::Handoffs::default(),
             state: StateCell::new(state),
             unconfirmed: Default::default(),
+            sealed: Default::default(),
         }
     }
 
@@ -322,7 +328,8 @@ impl Workbench {
                 Ok(())
             }
             Ok(Err(message)) => Err(format!(
-                "The catalog session could not be reopened: {message} SQL and Data tabs keep their sessions."
+                "The catalog session could not be reopened: {}. SQL and Data tabs keep their sessions.",
+                message.trim_end().trim_end_matches('.')
             )),
             Err(_) => Err("The database did not answer within 15 seconds, so the catalog session could not be reopened. SQL and Data tabs keep their sessions and any open transaction.".into()),
         }
@@ -479,6 +486,13 @@ impl Workbench {
     /// Take the desktop-wide profile action lock once this workspace's own state is free,
     /// so a command never holds that lock while it waits on this workspace's network I/O
     /// and another workspace's connect, file open or profile edit is not delayed by it.
+    ///
+    /// Another command of this workspace can still take the state lock between the check
+    /// and the command's own use of it. Closing that gap would mean handing the state
+    /// guard to every command body. It is left open because the state lock is held across
+    /// network I/O only for bounded waits: a catalog read until its 15-second deadline, a
+    /// catalog reopen until its connect timeout, a MySQL ping until its 10-second I/O
+    /// timeout, and a close until the waits in `Session::close` and the SQL tab's close.
     pub(crate) async fn profile_action(
         &self,
         actions: &Arc<Mutex<()>>,
@@ -495,7 +509,39 @@ impl Workbench {
     /// Close every session this workbench holds. An error lists what did not confirm
     /// that it closed; the workbench is disconnected either way.
     pub async fn close(&self) -> Result<(), String> {
+        self.close_sealing(false).await
+    }
+
+    /// The workspace's final close. It seals the workbench under the state lock, so a
+    /// command that takes the lock after it knows that its workspace has left.
+    pub(crate) async fn close_final(&self) -> Result<(), String> {
+        self.close_sealing(true).await
+    }
+
+    /// Call after a command that may have opened a session, once it returns. If the
+    /// workspace's final close ran while the command waited, the command's session lives
+    /// in a workspace that has left: close it now, so its end is recorded, and return the
+    /// error the command should report instead of its result.
+    pub(crate) async fn closed_meanwhile(&self) -> Option<String> {
+        if !self.sealed.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        let ended = self.close_sealing(true).await;
+        let keys = self.keys.shutdown().await.err().map(|e| e.message);
+        let mut message = String::from(CLOSED_MEANWHILE);
+        for error in [ended.err(), keys].into_iter().flatten() {
+            message.push(' ');
+            message.push_str(&error);
+        }
+        Some(message)
+    }
+
+    async fn close_sealing(&self, seal: bool) -> Result<(), String> {
         let mut state = self.state.lock().await;
+        if seal {
+            self.sealed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         let closed = match std::mem::replace(&mut *state, State::Disconnected) {
             State::Analytics(mut local) => local.close().await.map_err(|e| e.message),
             State::Duckdb(c) => c.close().await.map_err(|e| e.message),
@@ -506,8 +552,7 @@ impl Workbench {
         };
         self.duck_choices.lock().await.reset();
         let tables = self.tables.close_all(None).await;
-        let mut errors: Vec<String> =
-            std::mem::take(&mut *self.unconfirmed.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut errors = self.take_unconfirmed();
         errors.extend([closed, tables].into_iter().filter_map(Result::err));
         if errors.is_empty() {
             Ok(())
@@ -523,7 +568,22 @@ impl Workbench {
         self.keys.has_active(profile).await || self.held().has_active(profile)
     }
 
+    #[cfg(test)]
     pub async fn disconnect(&self, profile: Uuid, session: Uuid) -> Result<(), String> {
+        self.disconnect_releasing(profile, session, None).await
+    }
+
+    /// End this workbench's connection to `profile`. `action`, the desktop-wide profile
+    /// action lock, is released once the session is taken out of the state, before
+    /// waiting for its tabs and catalog to end, so a stalled route cannot hold it. The
+    /// state lock is kept until they end, so the published record still reserves the
+    /// profile meanwhile.
+    pub(crate) async fn disconnect_releasing(
+        &self,
+        profile: Uuid,
+        session: Uuid,
+        action: Option<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<(), String> {
         let mut state = self.state.lock().await;
         let owns = match &*state {
             State::Connected(c) => {
@@ -535,11 +595,25 @@ impl Workbench {
         if !owns {
             return Err("This session is no longer active.".into());
         }
-        match std::mem::replace(&mut *state, State::Disconnected) {
+        let previous = std::mem::replace(&mut *state, State::Disconnected);
+        drop(action);
+        let closed = match previous {
             State::Connected(c) => c.close(&self.handles, &self.tables).await,
             State::Mysql(c) => c.close().await,
             _ => unreachable!(),
+        };
+        let mut errors = self.take_unconfirmed();
+        errors.extend(closed.err());
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(" "))
         }
+    }
+
+    /// Ends that did not confirm since they were last reported.
+    fn take_unconfirmed(&self) -> Vec<String> {
+        std::mem::take(&mut *self.unconfirmed.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub async fn connect_saved(
@@ -627,28 +701,41 @@ impl Workbench {
         }
         Ok(())
     }
+    /// End a session the workbench found closed or changed. An end that did not confirm is
+    /// reported at once where the pane shows a message (a launcher session's failure);
+    /// for a saved profile, by the next Disconnect or Close of this connection.
     async fn end_closed_session(&self, state: &mut State, changed: bool) {
         let previous = std::mem::replace(state, State::Disconnected);
-        let closed = if let State::Mysql(c) = previous {
+        let (closed, launcher) = if let State::Mysql(c) = previous {
             *state = State::ProfileClosed { changed };
-            c.close().await
+            (c.close().await, false)
         } else if let State::Connected(connection) = previous {
-            *state = if matches!(connection.editors.source, EditorSource::Saved(..)) {
-                State::ProfileClosed { changed }
-            } else {
+            let launcher = !matches!(connection.editors.source, EditorSource::Saved(..));
+            *state = if launcher {
                 State::Failed("The database session closed.".into())
+            } else {
+                State::ProfileClosed { changed }
             };
-            connection.close(&self.handles, &self.tables).await
+            (
+                connection.close(&self.handles, &self.tables).await,
+                launcher,
+            )
         } else {
-            Ok(())
+            (Ok(()), false)
         };
         if let Err(error) = closed {
-            self.unconfirmed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(format!(
-                    "An earlier session of this connection ended without confirmation: {error}"
+            if launcher {
+                *state = State::Failed(format!(
+                    "The database session closed, and not every session confirmed that it ended. {error}"
                 ));
+            } else {
+                self.unconfirmed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(format!(
+                        "An earlier session of this connection ended without confirmation: {error}"
+                    ));
+            }
         }
     }
 }

@@ -23,7 +23,7 @@ use std::{
     ops::Deref,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
     Manager, Runtime,
@@ -73,6 +73,8 @@ pub(crate) fn full() -> String {
         "{MAX_WORKSPACES} connections are open, the most one window holds. Close a connection before opening another."
     )
 }
+/// The renderer recognises a close that is still running by this text's first sentence
+/// (`connection-shell.tsx`), so keep it unchanged.
 const STILL_CLOSING: &str = "The connection did not confirm that it closed within 2 seconds. It stays listed as closing, and its profile stays reserved, until the close finishes; it then leaves on its own and reports how it ended. Any open transaction stays open on the server until then.";
 
 /// Limits shared by every connection workspace.
@@ -90,6 +92,12 @@ impl Default for Shared {
         }
     }
 }
+
+/// How long the outcome of a close that finished on its own is kept for a later
+/// `workspace_close` to report.
+const KEPT_OUTCOME: Duration = Duration::from_secs(600);
+/// The most such outcomes kept at once.
+const KEPT_OUTCOMES: usize = MAX_WORKSPACES;
 
 /// The outcome of a workspace's close, once it has finished.
 type Outcome = Option<Result<(), String>>;
@@ -127,7 +135,7 @@ impl Workspace {
         ]
     }
 
-    fn is_closing(&self) -> bool {
+    pub(crate) fn is_closing(&self) -> bool {
         self.closing.lock().expect("workspace close").is_some()
     }
 
@@ -180,7 +188,7 @@ impl Workspace {
                 ));
             }
         }
-        if let Err(error) = self.workbench.close().await {
+        if let Err(error) = self.workbench.close_final().await {
             unconfirmed.push(error);
         }
         if let Err(error) = self.mongo.shutdown().await {
@@ -201,13 +209,17 @@ impl Deref for Workspace {
     }
 }
 
+/// Close outcomes by workspace key, with when each close finished.
+type KeptOutcomes = HashMap<Uuid, (Instant, Result<(), String>)>;
+
 /// The registry of open connection workspaces, in the order they were opened.
 pub struct Workspaces {
     shared: Shared,
     entries: Arc<Mutex<Vec<Arc<Workspace>>>>,
     /// Outcomes of closes that finished after their `workspace_close` stopped waiting,
-    /// kept until a later `workspace_close` for the same key reports them.
-    finished: Arc<Mutex<HashMap<Uuid, Result<(), String>>>>,
+    /// kept until a later `workspace_close` for the same key reports them, for at most
+    /// [`KEPT_OUTCOME`] and never more than [`KEPT_OUTCOMES`] at once.
+    finished: Arc<Mutex<KeptOutcomes>>,
     /// Resolution target for background work whose session is no longer open. It never
     /// connects, so every binding check against it fails closed.
     detached: Arc<Workspace>,
@@ -327,10 +339,21 @@ impl Workspaces {
             if entries.is_empty() {
                 entries.push(empty(&shared));
             }
-            finished
-                .lock()
-                .expect("finished closes")
-                .insert(key, outcome.clone());
+            let mut finished = finished.lock().expect("finished closes");
+            // A renderer that follows a close asks within seconds. Outcomes nobody asked
+            // for are dropped so the map stays bounded.
+            finished.retain(|_, (at, _)| at.elapsed() < KEPT_OUTCOME);
+            while finished.len() >= KEPT_OUTCOMES {
+                let Some(oldest) = finished
+                    .iter()
+                    .min_by_key(|(_, (at, _))| *at)
+                    .map(|(k, _)| *k)
+                else {
+                    break;
+                };
+                finished.remove(&oldest);
+            }
+            finished.insert(key, (Instant::now(), outcome.clone()));
         }
     }
 
@@ -350,6 +373,7 @@ impl Workspaces {
                 .lock()
                 .expect("finished closes")
                 .remove(&key)
+                .map(|(_, outcome)| outcome)
                 .ok_or(CLOSED)?;
             return outcome.map(|()| self.keys()).map_err(unconfirmed);
         };

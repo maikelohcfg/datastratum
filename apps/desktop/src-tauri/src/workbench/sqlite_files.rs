@@ -359,13 +359,20 @@ pub(crate) async fn sqlite_file_admit(
     request_id: String,
 ) -> Result<WorkbenchContext, SqliteFileError> {
     let _action = workbench.profile_action(&profiles.actions).await;
+    if workbench.workspace().is_closing() {
+        return Err(stale());
+    }
     let _route = mongo.route.lock().await;
     if mongo.has_active(None).await || workbench.keys.has_active(None).await {
         return Err(busy());
     }
     let result = workbench
         .admit_sqlite_file(selection_id, access, request_id)
-        .await?;
+        .await;
+    if let Some(message) = workbench.closed_meanwhile().await {
+        return Err(error(Kind::Stale, &message));
+    }
+    let result = result?;
     mongo.selected_other().await;
     workbench.keys.selected_other().await;
     Ok(result)
