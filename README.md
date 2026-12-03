@@ -112,6 +112,7 @@ Build the renderer once with `pnpm desktop:build`. Use `pnpm desktop:test --list
 - [Product and architecture foundation](docs/foundation.md)
 - [Engineering directive](docs/engineering-directive.md)
 - [Accepted implementation plan and sub-agent responsibilities](docs/implementation-plan.md)
+- [Development handoff, implemented features and remaining release work](docs/development-handoff.md)
 - [Tested engine versions and capabilities](docs/verification/engine-compatibility.md)
 - [Installer qualification, benchmarks and ten reproducible POC scenarios](docs/verification/release-candidate.md)
 - [Portable scheduled job example](docs/design/workspace-schedules-v1/example/datastratum.yaml) and [native formatter SDK](docs/plugin-development/README.md)
