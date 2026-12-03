@@ -29,6 +29,9 @@ use tokio::time::{Instant, timeout_at};
 pub const CODEX_TESTED_VERSION: &str = "0.159.2";
 const MINIMUM: (u64, u64, u64) = (0, 159, 0);
 const LINE_LIMIT: usize = 4 * 1024 * 1024;
+/// Total bytes of unrequested messages held while waiting for a response.
+const BACKLOG_LIMIT: usize = 4 * 1024 * 1024;
+const BACKLOG_MESSAGES: usize = 4096;
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const TURN_TIMEOUT: Duration = Duration::from_secs(180);
 const TEXT_LIMIT: usize = 64 * 1024;
@@ -164,7 +167,8 @@ struct Live {
     pending: Option<Value>,
     texts: Vec<(String, String)>,
     /// Messages that arrived while waiting for a response, processed by the next pump.
-    backlog: std::collections::VecDeque<Value>,
+    backlog: std::collections::VecDeque<(Value, usize)>,
+    backlog_bytes: usize,
     directory: PathBuf,
 }
 
@@ -244,6 +248,8 @@ impl Live {
             }
         };
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.start_kill();
+            let _ = std::fs::remove_dir_all(&directory);
             return Err(unavailable());
         };
         let mut live = Live {
@@ -256,6 +262,7 @@ impl Live {
             pending: None,
             texts: vec![],
             backlog: Default::default(),
+            backlog_bytes: 0,
             directory,
         };
         let deadline = Instant::now() + START_TIMEOUT;
@@ -296,12 +303,20 @@ impl Live {
 
     async fn next(&mut self, deadline: Instant) -> Result<Value, ProviderError> {
         match self.backlog.pop_front() {
-            Some(message) => Ok(message),
+            Some((message, size)) => {
+                self.backlog_bytes -= size;
+                Ok(message)
+            }
             None => self.read(deadline).await,
         }
     }
 
     async fn read(&mut self, deadline: Instant) -> Result<Value, ProviderError> {
+        self.read_sized(deadline).await.map(|(message, _)| message)
+    }
+
+    /// One message and the size of its line.
+    async fn read_sized(&mut self, deadline: Instant) -> Result<(Value, usize), ProviderError> {
         let mut line = Vec::new();
         loop {
             let available = timeout_at(deadline, self.stdout.fill_buf())
@@ -326,7 +341,10 @@ impl Live {
                     line.clear();
                     continue;
                 }
-                return serde_json::from_slice(text).map_err(|_| protocol());
+                let size = line.len();
+                return serde_json::from_slice(text)
+                    .map(|message| (message, size))
+                    .map_err(|_| protocol());
             }
         }
     }
@@ -343,12 +361,15 @@ impl Live {
         self.write(&json!({"id":id,"method":method,"params":params}).to_string())
             .await?;
         loop {
-            let message = self.read(deadline).await?;
+            let (message, size) = self.read_sized(deadline).await?;
             if message.get("method").is_some() {
-                if self.backlog.len() >= 4096 {
-                    return Err(protocol());
+                if self.backlog.len() >= BACKLOG_MESSAGES
+                    || self.backlog_bytes + size > BACKLOG_LIMIT
+                {
+                    return Err(backlog_exceeded());
                 }
-                self.backlog.push_back(message);
+                self.backlog_bytes += size;
+                self.backlog.push_back((message, size));
                 continue;
             }
             if message.get("id").and_then(Value::as_u64) != Some(id) {
@@ -762,6 +783,14 @@ where
     Ok(completion)
 }
 
+fn backlog_exceeded() -> ProviderError {
+    ProviderError::new(
+        "codex_backlog_exceeded",
+        "Codex sent more unrequested messages than DataStratum holds. The Codex session was closed.",
+        Delivery::Unconfirmed,
+    )
+}
+
 fn context_changed() -> ProviderError {
     ProviderError::new(
         "context_changed",
@@ -846,5 +875,54 @@ mod tests {
         );
         assert!(version("datastratum/0.158.9 (x)").is_some_and(|v| v < MINIMUM));
         assert_eq!(version("no version"), None);
+    }
+
+    /// Process tests run one at a time.
+    static PROCESSES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A scripted stand-in for `codex app-server`. It answers `initialize`, then runs `on_account`
+    /// when `account/read` arrives.
+    #[cfg(unix)]
+    fn fake_codex(directory: &Path, on_account: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = directory.join("codex");
+        let script = format!(
+            "#!/bin/sh\nwhile read -r line; do case \"$line\" in\n\
+             *'\"initialize\"'*) printf '%s\\n' '{{\"id\":1,\"result\":{{\"userAgent\":\"codex/0.159.2\"}}}}' ;;\n\
+             *'\"account/read\"'*) {on_account} ;;\nesac; done\n"
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unrequested_messages_are_bounded_by_bytes() {
+        let _serial = PROCESSES.lock().await;
+        let directory = Scratch(private_directory().unwrap());
+        // Ten 512 KiB notifications: well under the message count, over the byte budget.
+        let flood = "pad=$(head -c 524288 /dev/zero | tr '\\0' a); i=0; \
+                     while [ $i -lt 10 ]; do printf '{\"method\":\"x\",\"params\":{\"p\":\"%s\"}}\\n' \"$pad\"; i=$((i+1)); done";
+        let binary = fake_codex(directory.path(), flood);
+        let mut live = Live::start(&binary, false).await.unwrap();
+        let error = live
+            .request("account/read", json!({}), Instant::now() + START_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "codex_backlog_exceeded");
+        assert!(live.backlog_bytes <= BACKLOG_LIMIT);
     }
 }
