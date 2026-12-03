@@ -127,7 +127,7 @@ impl Forward {
     }
 
     async fn start(route: Arc<dyn Route>, socks: Option<Arc<Socks>>) -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let listener = loopback_listener()?;
         let address = listener.local_addr()?;
         let counters = Arc::new(Counters::default());
         let task = tokio::spawn(accept(
@@ -163,6 +163,40 @@ impl Forward {
             opened: self.counters.opened.load(Ordering::Acquire),
             refused: self.counters.refused.load(Ordering::Acquire),
         }
+    }
+}
+
+/// Bind an ephemeral IPv4 loopback port that no other socket can share.
+/// Windows lets a later `SO_REUSEADDR` bind take over a port unless the
+/// owner asks for exclusive use. Other platforms already refuse that bind.
+fn loopback_listener() -> io::Result<TcpListener> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    #[cfg(windows)]
+    exclusive(&socket)?;
+    socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    socket.listen(1024)
+}
+
+#[cfg(windows)]
+fn exclusive(socket: &tokio::net::TcpSocket) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{SO_EXCLUSIVEADDRUSE, SOL_SOCKET, setsockopt};
+    let enabled: i32 = 1;
+    // SAFETY: the socket handle is open for this call and the option value
+    // points to a live i32 of the stated length.
+    let status = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as usize,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&enabled as *const i32).cast(),
+            std::mem::size_of::<i32>() as i32,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
