@@ -1,5 +1,50 @@
-# Security reporting
+# Security policy
 
-Use the canonical repository’s private vulnerability-reporting channel when available. Otherwise request a private reporting contact from a maintainer before sharing details. Include the affected version, operating system, database family and observed impact. Use synthetic records and redact credentials and personal data.
+DataStratum handles database credentials, connects to live databases and can apply changes to them, so we take reports about it seriously. Thank you for helping keep its users safe.
 
-The engineering POC uses local fixtures. Supported platforms and verified workflows are recorded in the milestone evidence. Security-sensitive fixes receive independent review and targeted regression checks before release.
+## Supported versions
+
+DataStratum is a technical preview and is not production-ready. Security fixes are made on the `main` branch and apply to the 0.1.x preview line. There are no maintained release branches yet, and no published binaries: if you build DataStratum yourself, rebuild from the latest `main` to pick up fixes.
+
+| Version | Supported |
+|---|---|
+| 0.1.x (technical preview, `main`) | Yes |
+| Anything older | No |
+
+## Reporting a vulnerability
+
+**Please do not report security vulnerabilities in public issues, pull requests or discussions.**
+
+Report them privately through GitHub's private vulnerability reporting: open the repository's **Security** tab and choose **Report a vulnerability**. Only the maintainers can see the report. GitHub documents the process in [Privately reporting a security vulnerability](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
+
+If that option is not available to you, open a public issue that asks for a private contact *without* describing the vulnerability, and a maintainer will follow up.
+
+## What to include
+
+A useful report lets us reproduce the problem and judge its impact:
+
+- The DataStratum version or Git commit, and how you built or installed it.
+- Your operating system and architecture.
+- The database engine and version involved, and how you connected (direct, TLS, SSH bastion, local file).
+- The entry point: desktop workbench, `datastratum` CLI, `datastratum-mcp` companion, or a plugin.
+- Step-by-step reproduction, the expected behavior, and what happened instead.
+- The impact as you understand it, for example credential disclosure, an unapproved database write, bypass of a review or grant, or data loss.
+- Any proof-of-concept code, kept as small as possible.
+
+Use synthetic data only. Redact passwords, keys, tokens, connection strings, hostnames and personal data from logs, screenshots and samples before you send them.
+
+## What to expect
+
+- We aim to acknowledge a report within seven days.
+- We will confirm whether we can reproduce the problem, discuss its severity with you, and keep you informed while a fix is prepared.
+- Security fixes are reviewed by someone other than their author and get a targeted regression test before they are merged.
+- We will publish a GitHub security advisory once a fix is available, and credit you there unless you ask us not to.
+- Please give us a reasonable chance to fix the problem before disclosing it publicly. We will agree a disclosure date with you, normally no later than 90 days after the report.
+
+This is a volunteer-maintained preview, so response times are best effort.
+
+## Scope
+
+In scope: the code in this repository, including the desktop host and WebView boundary, the CLI, the MCP companion and its pairing and grants, the plugin host, credential storage, profile and workspace files, and the bundled fixtures and scripts.
+
+Out of scope: vulnerabilities in the database servers themselves, in third-party dependencies that are already publicly known (report those upstream; we track advisories with `cargo deny` and `pnpm audit`), and attacks that require prior control of your operating-system account. Reports that another local process can bypass a DataStratum control, such as MCP pairing, a grant or a one-time approval, are in scope. The [threat model](docs/security/threat-model.md) describes the trust boundaries the project is designed around.
