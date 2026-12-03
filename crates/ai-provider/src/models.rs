@@ -159,13 +159,24 @@ pub(crate) async fn list(
     });
     models.truncate(MAX_MODELS);
     for m in &mut models {
-        if let Some(name) = &m.display_name
-            && (name.len() > 128 || name.chars().any(char::is_control))
-        {
-            m.display_name = None;
-        }
+        m.display_name = m.display_name.take().and_then(displayable);
     }
     Ok(models)
+}
+
+/// A provider-supplied display name without control, line-separator, zero-width or bidirectional
+/// formatting characters, so it cannot reorder or hide text where it is shown.
+fn displayable(name: String) -> Option<String> {
+    let text: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}')
+        })
+        .collect();
+    let text = text.trim();
+    (!text.is_empty() && text.len() <= 128).then(|| text.to_owned())
 }
 
 impl Target {
@@ -175,5 +186,24 @@ impl Target {
         credential: Option<&str>,
     ) -> Result<Vec<ModelDescriptor>, ProviderError> {
         list(self, credential).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::displayable;
+
+    #[test]
+    fn display_names_lose_bidirectional_and_control_characters() {
+        assert_eq!(
+            displayable("GPT \u{202e}lmth.exe\u{202c} mini\u{200b}\n".into()).as_deref(),
+            Some("GPT lmth.exe mini")
+        );
+        assert_eq!(displayable("\u{2066}\u{2069}\t".into()), None);
+        assert_eq!(displayable("x".repeat(129)), None);
+        assert_eq!(
+            displayable("Claude Fixture 4".into()).as_deref(),
+            Some("Claude Fixture 4")
+        );
     }
 }

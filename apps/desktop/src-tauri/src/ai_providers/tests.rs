@@ -385,3 +385,23 @@ fn local_only_blocks_model_listing_for_off_device_providers() {
     assert_eq!(list(&remote).unwrap_err(), LISTING_LOCAL_ONLY);
     assert_ne!(list(&local).unwrap_err(), LISTING_LOCAL_ONLY);
 }
+
+#[test]
+fn the_key_sheet_shows_the_host_the_connection_uses() {
+    let directory = tempfile::tempdir().unwrap();
+    let r = registry(directory.path());
+    let settings = r
+        .save_draft(draft(
+            OpenAiCompatible,
+            "https://API.Fixture.Example:443/v1",
+            "",
+        ))
+        .unwrap();
+    let (_, text, _, _) = r.key_target(&settings.providers[0].id).unwrap();
+    assert!(
+        text.contains("Endpoint    https://api.fixture.example/v1/chat/completions"),
+        "{text}"
+    );
+    assert!(text.contains("Host    api.fixture.example\n"), "{text}");
+    assert!(!text.contains("Example") && !text.contains(":443"));
+}

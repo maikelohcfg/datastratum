@@ -571,13 +571,8 @@ impl AiProviders {
         if needs_key(stored.kind, target.on_device()).is_none() {
             return Err("This provider does not use a DataStratum API key.".into());
         }
-        // The endpoint already parsed as a URL without user information.
-        let host = stored
-            .endpoint
-            .split_once("://")
-            .and_then(|(_, rest)| rest.split('/').next())
-            .unwrap_or_default()
-            .to_owned();
+        // The ASCII host the connection uses, matching the Endpoint line.
+        let host = target.host().unwrap_or_default();
         let text = format!(
             "{} · {}\nProvider type    {}\nEndpoint    {}\nHost    {}\nRequests    {}",
             literal(&stored.label),

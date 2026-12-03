@@ -185,6 +185,20 @@ impl Target {
     }
 
     /// Displayed endpoint: the full generation URL, or the Codex executable path.
+    /// The host and any explicit port, in the ASCII (punycode) form the connection uses.
+    pub fn host(&self) -> Option<String> {
+        match &self.location {
+            Location::Http(h) => {
+                let host = h.url.host_str()?;
+                Some(match h.url.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_owned(),
+                })
+            }
+            Location::Process(_) => None,
+        }
+    }
+
     pub fn endpoint(&self) -> String {
         match &self.location {
             Location::Http(h) => {
