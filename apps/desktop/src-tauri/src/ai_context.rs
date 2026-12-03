@@ -8,8 +8,11 @@ pub(crate) mod source;
 
 use crate::{profile_network::LiveDatabase, profiles::Profiles, workbench::Workbench};
 use audit::Audit;
-use datastratum_ai_provider::{Envelope, Scope, ToolCall};
-use datastratum_core::{AiContextEntry, AiDisclosure, AiPhase, AiRecipient, AiTask, AiTurn};
+use datastratum_ai_provider::{Envelope, RateLimit, Scope, ToolCall, Usage};
+use datastratum_core::{
+    AI_STREAM_EVENT, AiContextEntry, AiDisclosure, AiFailure, AiPhase, AiRateLimit, AiRecipient,
+    AiStreamEvent, AiTask, AiTurn, AiUsage, MAX_AI_REPLY_BYTES,
+};
 use datastratum_postgres::ai_context as catalog;
 use routes::Route;
 use source::Source;
@@ -140,8 +143,43 @@ struct TurnState {
     index_review: Option<datastratum_postgres::index_proposal::Review>,
     reading: bool,
     dispatched: bool,
+    // Requests this turn has claimed for dispatch. Streamed text names the request it answers.
+    requests: u32,
+}
+// Streaming stops at the bound past which the provider layer refuses the reply.
+const _: () = assert!(MAX_AI_REPLY_BYTES == datastratum_ai_provider::MAX_ANSWER);
+
+fn count(value: Option<u64>) -> Option<u32> {
+    value.map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+}
+fn sum(total: &mut Option<u32>, value: Option<u64>) {
+    if let Some(value) = count(value) {
+        *total = Some(total.unwrap_or(0).saturating_add(value));
+    }
 }
 impl TurnState {
+    /// Keep what the adapter reported for one request: numbers and a bounded reset time only.
+    fn absorb(&mut self, usage: Usage, rate_limit: Option<RateLimit>) {
+        if usage != Usage::default() {
+            let total = self.view.usage.get_or_insert_with(AiUsage::default);
+            total.requests += 1;
+            sum(&mut total.input_tokens, usage.input_tokens);
+            sum(&mut total.output_tokens, usage.output_tokens);
+        }
+        if let Some(rate) = rate_limit {
+            self.view.rate_limit = Some(AiRateLimit {
+                requests_remaining: count(rate.requests_remaining),
+                tokens_remaining: count(rate.tokens_remaining),
+                reset: rate.reset.filter(|r| {
+                    r.len() <= 64
+                        && r.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b".:+-".contains(&b))
+                }),
+                retry_after_seconds: rate.retry_after_seconds,
+                used_percent: rate.used_percent,
+            });
+        }
+    }
     fn terminal(&self) -> bool {
         !matches!(
             self.view.phase,
@@ -232,21 +270,32 @@ impl Turn {
         }
     }
     async fn end(&self, phase: AiPhase, message: &str) -> Result<AiTurn> {
-        self.settle(phase, message, None).await
+        self.settle(phase, message, |_| {}).await
+    }
+    /// Close the turn after a failed provider request, keeping its stable code and numbers.
+    async fn fail(&self, phase: AiPhase, message: &str, failure: AiFailure) -> Result<AiTurn> {
+        self.settle(phase, message, |view| view.failure = Some(failure))
+            .await
     }
     /// Close a draft turn with the provider's reply. The statement, when the reply holds exactly
     /// one SELECT, becomes visible in the same transition that completes the turn.
     async fn answer(&self, reply: &str) -> Result<AiTurn> {
         let drafting = lock(&self.state).view.task == AiTask::Draft;
         let sql = drafting.then(|| draft::extract(reply)).flatten();
-        self.settle(AiPhase::Completed, reply, sql).await
+        self.settle(AiPhase::Completed, reply, |view| view.sql_draft = sql)
+            .await
     }
-    async fn settle(&self, phase: AiPhase, message: &str, sql: Option<String>) -> Result<AiTurn> {
+    async fn settle(
+        &self,
+        phase: AiPhase,
+        message: &str,
+        apply: impl FnOnce(&mut AiTurn),
+    ) -> Result<AiTurn> {
         let (view, changed) = {
             let mut s = lock(&self.state);
             let changed = !s.terminal();
             if changed {
-                s.view.sql_draft = sql;
+                apply(&mut s.view);
             }
             self.end_locked(&mut s, phase, message);
             (s.view.clone(), changed)
@@ -470,6 +519,9 @@ pub(crate) async fn ai_context_review(
             proposal_id: None,
             task,
             sql_draft: None,
+            usage: None,
+            rate_limit: None,
+            failure: None,
             plan: vec![],
             message: "Review the exact first request before sending it.".into(),
             events: vec!["first_reviewed".into()],
@@ -479,6 +531,7 @@ pub(crate) async fn ai_context_review(
         index_review: None,
         reading: false,
         dispatched: false,
+        requests: 0,
     };
     turn_state.set_disclosure(envelope);
     let turn = Arc::new(Turn {
@@ -505,7 +558,7 @@ pub(crate) async fn ai_context_review(
 
 #[tauri::command]
 pub(crate) async fn ai_context_send<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     state: State<'_, AiContexts>,
     workbench: crate::workspaces::Scoped<Workbench>,
     profiles: State<'_, Profiles>,
@@ -515,13 +568,19 @@ pub(crate) async fn ai_context_send<R: tauri::Runtime>(
 ) -> Result<AiTurn> {
     let turn = state.turn(uuid(&turn_id)?, &session_id)?;
     use tauri::Manager;
-    let proposals = app.try_state::<crate::index_proposals::IndexProposals>();
+    let proposals = window.try_state::<crate::index_proposals::IndexProposals>();
+    // Reply text goes only to the window that sent this request. A failed emit loses that
+    // fragment on screen; the settled turn still carries the complete reply.
+    let progress = |event: AiStreamEvent| {
+        let _ = tauri::Emitter::emit_to(&window, window.label(), AI_STREAM_EVENT, event);
+    };
     exchange::send(
         &turn,
         &workbench,
         &profiles,
         &consent_id,
         proposals.as_deref(),
+        &progress,
     )
     .await
 }

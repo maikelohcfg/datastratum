@@ -36,9 +36,8 @@ impl Capabilities {
             experimental: false,
         };
         match kind {
-            // The native Ollama adapter keeps the reviewed non-streaming body of earlier releases.
+            // Ollama streams one JSON object per line and reports no rate limits.
             ProviderKind::Ollama => Self {
-                streaming: false,
                 rate_limits: false,
                 ..http
             },

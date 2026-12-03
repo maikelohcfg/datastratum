@@ -1,13 +1,14 @@
 use datastratum_core::{
+    AI_STREAM_EVENT, AiColumn, AiContextEntry, AiDisclosure, AiFailure, AiIndexQuery, AiKeyStatus,
+    AiModelEntry, AiPhase, AiProviderDraft, AiProviderEntry, AiProviderKind, AiProviderSettings,
+    AiRateLimit, AiRecipient, AiStreamEvent, AiTask, AiTurn, AiUsage, IndexPhase, IndexPlanNode,
+    IndexProposal, MAX_AI_REPLY_BYTES, MAX_AI_SQL_DRAFT_BYTES,
+};
+use datastratum_core::{
     AdminData, AdminError, AdminErrorKind, AdminObservation, AdminPrivilege, AdminReadError,
     AdminScope, AdminScopeKind, AdminServer, AdminSession, AdminSource, FixtureCustomer,
     FixtureDestination, FixtureEntry, FixtureHistoryPage, FixtureKey, FixtureKeyPage, FixtureOrder,
     FixturePhase, FixturePreset, FixturePreview, FixtureReceipt, FixtureRows,
-};
-use datastratum_core::{
-    AiColumn, AiContextEntry, AiDisclosure, AiIndexQuery, AiKeyStatus, AiModelEntry, AiPhase,
-    AiProviderDraft, AiProviderEntry, AiProviderKind, AiProviderSettings, AiRecipient, AiTask,
-    AiTurn, IndexPhase, IndexPlanNode, IndexProposal, MAX_AI_SQL_DRAFT_BYTES,
 };
 use datastratum_core::{
     AnalyticsConfig, AnalyticsDataset, AnalyticsDefinition, AnalyticsInput, AnalyticsJob,
@@ -241,6 +242,10 @@ fn main() -> io::Result<()> {
         AiDisclosure::decl(&config),
         AiTurn::decl(&config),
         AiTask::decl(&config),
+        AiUsage::decl(&config),
+        AiRateLimit::decl(&config),
+        AiFailure::decl(&config),
+        AiStreamEvent::decl(&config),
         AiPhase::decl(&config),
         BackupOperation::decl(&config),
         BackupPhase::decl(&config),
@@ -589,6 +594,8 @@ fn main() -> io::Result<()> {
          export const MAX_EDITOR_BINDINGS_BYTES = {MAX_EDITOR_BINDINGS_BYTES} as const;\n\
          export const MAX_PRIVATE_DRAFT_BYTES = {MAX_PRIVATE_DRAFT_BYTES} as const;\n\
          export const MAX_AI_SQL_DRAFT_BYTES = {MAX_AI_SQL_DRAFT_BYTES} as const;\n\
+         export const MAX_AI_REPLY_BYTES = {MAX_AI_REPLY_BYTES} as const;\n\
+         export const AI_STREAM_EVENT = \"{AI_STREAM_EVENT}\" as const;\n\
          export const MONGO_MAX_PAGE_ROWS = {MONGO_MAX_PAGE_ROWS} as const;\n\
          export const MONGO_MAX_PAGE_BYTES = {MONGO_MAX_PAGE_BYTES} as const;\n\
          export const MONGO_MAX_DOCUMENT_BYTES = {MONGO_MAX_DOCUMENT_BYTES} as const;\n\

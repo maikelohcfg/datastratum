@@ -47,6 +47,34 @@ fn saved_profile_two_disclosures() {
         &app.state::<Profiles>(),
         None,
     ));
+    // Reply text streamed to the window, as the WebView would receive it.
+    let streamed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    {
+        use tauri::Listener;
+        let streamed = streamed.clone();
+        window.listen(datastratum_core::AI_STREAM_EVENT, move |event| {
+            streamed
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(event.payload()).unwrap());
+        });
+    }
+    // The fragments received for one request of one turn. Their offsets must be contiguous.
+    let fragments = |turn: &Value, request: u64| -> Vec<String> {
+        let mut units = 0;
+        streamed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["turnId"] == turn["id"] && e["request"] == request)
+            .map(|e| {
+                assert_eq!(e["offset"], units, "{e}");
+                let text = e["text"].as_str().unwrap().to_owned();
+                units += text.encode_utf16().count() as u64;
+                text
+            })
+            .collect()
+    };
     let invoke = |name, args| test_invoke(&window, name, args);
     let call = |name, args| invoke(name, args).unwrap_or_else(|e| panic!("{name} failed: {e}"));
     let other = call(
@@ -153,6 +181,24 @@ fn saved_profile_two_disclosures() {
     );
     assert_eq!(done["task"], "explain");
     assert!(done["sqlDraft"].is_null());
+    // Whatever was streamed for the answer is the answer, and nothing arrived for another turn.
+    let answer = fragments(&first, 2);
+    if !answer.is_empty() {
+        assert_eq!(answer.concat(), done["message"].as_str().unwrap());
+    }
+    assert!(
+        streamed
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|e| e["turnId"] == first["id"])
+    );
+    fs::write(
+        root.join("stream-outcome.json"),
+        json!({"fragments":answer.len(),"usage":done["usage"],"rateLimit":done["rateLimit"]})
+            .to_string(),
+    )
+    .unwrap();
 
     // A draft turn sends the same two reviewed requests. Its reply is offered to an SQL editor
     // only when it is exactly one SELECT statement. Nothing in this path runs the statement.
@@ -208,6 +254,16 @@ fn saved_profile_two_disclosures() {
         assert_eq!(drafted["phase"], "completed", "{}", drafted["message"]);
         assert_eq!(drafted["sqlDraft"], expected);
         assert!(drafted["message"].as_str().unwrap().contains("```sql"));
+        // The scripted provider streams this reply in three lines and reports token counts.
+        let reply = fragments(&drafting, 2);
+        assert_eq!(reply.len(), 3);
+        assert_eq!(reply.concat(), drafted["message"].as_str().unwrap());
+        assert!(fragments(&drafting, 1).is_empty());
+        assert_eq!(
+            drafted["usage"],
+            json!({"requests":1,"inputTokens":212,"outputTokens":31})
+        );
+        assert!(drafted["failure"].is_null() && drafted["rateLimit"].is_null());
         assert_eq!(
             call("ai_context_status", turn_args(&drafting))["sqlDraft"],
             expected
@@ -278,12 +334,38 @@ fn saved_profile_two_disclosures() {
                 "firstSending"
             );
             assert!(invoke("ai_context_send", dispatch(&slow)).is_err());
+            // The reply has started to arrive. Stopping now is still delivery unconfirmed, and
+            // the partial text is in neither receipt.
+            while fragments(&slow, 1).is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "No reply text was streamed for the slow request"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            assert_eq!(fragments(&slow, 1), ["Partial "]);
             let stopped = call("ai_context_stop", turn_args(&slow));
             fs::write(root.join("stopped-slow"), []).unwrap();
             assert_eq!(stopped["phase"], "uncertain");
             assert_eq!(stopped["columns"], json!([]));
-            assert_eq!(request.join().unwrap()["phase"], "uncertain");
+            let settled = request.join().unwrap();
+            assert_eq!(settled["phase"], "uncertain");
+            for receipt in [&stopped, &settled] {
+                assert!(!receipt["message"].as_str().unwrap().contains("Partial"));
+            }
         });
+        assert_eq!(fragments(&slow, 1), ["Partial "]);
+        // A refused request reports its HTTP status and the wait the provider asked for. The
+        // provider's error text, which names a key here, is not kept.
+        let limited = review("limited");
+        let refused = call("ai_context_send", dispatch(&limited));
+        assert_eq!(refused["phase"], "unavailable", "{}", refused["message"]);
+        assert_eq!(
+            refused["failure"],
+            json!({"code":"rate_limited","status":429,"retryAfterSeconds":7})
+        );
+        assert!(!refused.to_string().contains("sk-fixture-private"));
+        assert!(fragments(&limited, 1).is_empty());
         fixture_action("explorer-after");
         let page = call(
             "schema_objects",

@@ -62,9 +62,69 @@ pub struct AiTurn {
     /// editor. DataStratum has neither run nor verified it.
     #[serde(default)]
     pub sql_draft: Option<String>,
+    /// Token counts the provider reported for this turn's requests.
+    #[serde(default)]
+    pub usage: Option<AiUsage>,
+    /// Rate-limit state the provider reported with its latest reply.
+    #[serde(default)]
+    pub rate_limit: Option<AiRateLimit>,
+    /// Why the provider request failed, reduced to a fixed code and numbers.
+    #[serde(default)]
+    pub failure: Option<AiFailure>,
     pub message: String,
     pub events: Vec<String>,
 }
+
+/// Token counts summed over the requests of one turn that reported them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiUsage {
+    /// Requests of this turn that reported usage.
+    pub requests: u32,
+    pub input_tokens: Option<u32>,
+    pub output_tokens: Option<u32>,
+}
+
+/// Rate-limit state as the provider reported it. Missing fields were not reported.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRateLimit {
+    pub requests_remaining: Option<u32>,
+    pub tokens_remaining: Option<u32>,
+    /// Provider-formatted reset time, such as `6m0s` or an RFC 3339 timestamp.
+    pub reset: Option<String>,
+    pub retry_after_seconds: Option<u32>,
+    pub used_percent: Option<u8>,
+}
+
+/// A failed provider request. Provider error text can hold secrets and is never kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiFailure {
+    /// Stable DataStratum error code, such as `rate_limited`.
+    pub code: String,
+    /// HTTP status of the rejected request, when one was received.
+    pub status: Option<u16>,
+    pub retry_after_seconds: Option<u32>,
+}
+
+/// Reply text for the assistant panel, sent while a reviewed request is in flight. The complete
+/// reply has not been validated yet; the settled turn replaces whatever was streamed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStreamEvent {
+    pub turn_id: String,
+    /// Which request of the turn this text answers, counted from 1.
+    pub request: u32,
+    /// UTF-16 code units of this request's reply that came before `text`.
+    pub offset: u32,
+    pub text: String,
+}
+
+/// Name of the native event that carries [`AiStreamEvent`] to the window that sent the request.
+pub const AI_STREAM_EVENT: &str = "ai-context-stream";
+/// Upper bound of a reply's text. Streaming stops at this bound and a longer reply is refused.
+pub const MAX_AI_REPLY_BYTES: usize = 8192;
 
 /// What the operator asked the assistant to do in one turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

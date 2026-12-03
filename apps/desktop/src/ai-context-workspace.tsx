@@ -1,6 +1,6 @@
 import { ExactDisclosureBody } from "./exact-disclosure-body";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { AiColumn, AiDisclosure, AiPhase, AiRecipient, AiTask } from "../../../packages/contracts/src/index";
+import type { AiColumn, AiDisclosure, AiPhase, AiRecipient, AiTask, AiTurn } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import { catalogText, displayPgIdentifier } from "./catalog-identifier";
 import { useAiContext } from "./use-ai-context";
@@ -65,6 +65,23 @@ function RemoteChoice({ close }: { close: (allow: boolean) => void }) {
     <h2 id={id}>Switch to a remote recipient?</h2><p>Disclosures approved for a remote recipient leave this device.</p>
     <div className="ai-actions"><button ref={first} onClick={() => close(false)}>Keep local only</button>
       <button className="ai-primary" onClick={() => close(true)}>Enable remote selection</button></div></dialog>;
+}
+
+const amount = (n: number) => n.toLocaleString("en-US");
+// What the provider reported about this turn's requests: token counts, rate limits and, after a
+// failure, the HTTP status. These are numbers and a fixed code; provider error text is never kept.
+function Telemetry({ turn }: { turn: AiTurn }) {
+  const { usage, rateLimit: rate, failure } = turn;
+  const tokens = usage && [usage.inputTokens != null && amount(usage.inputTokens) + " input", usage.outputTokens != null && amount(usage.outputTokens) + " output"].filter(Boolean).join(" · ");
+  const limit = rate && [rate.requestsRemaining != null && amount(rate.requestsRemaining) + " requests remaining", rate.tokensRemaining != null && amount(rate.tokensRemaining) + " tokens remaining",
+    rate.usedPercent != null && rate.usedPercent + "% of the plan window used", rate.reset && "resets " + text(rate.reset),
+    rate.retryAfterSeconds != null && !failure && "retry after " + amount(rate.retryAfterSeconds) + " s"].filter(Boolean).join(" · ");
+  const failed = failure && [failure.status != null && "HTTP " + failure.status, failure.retryAfterSeconds != null && "retry after " + amount(failure.retryAfterSeconds) + " s"].filter(Boolean).join(" · ");
+  if (!tokens && !limit && !failure) return null;
+  return <dl className="ai-telemetry" aria-label="Provider report">
+    {failure && <div><dt>Provider failure</dt><dd>{failed && failed + " · "}<code>{failure.code}</code></dd></div>}
+    {tokens && <div><dt>Tokens</dt><dd>{tokens} · {usage!.requests === 1 ? "1 request" : usage!.requests + " requests"}</dd></div>}
+    {limit && <div><dt>Rate limit</dt><dd>{limit}</dd></div>}</dl>;
 }
 
 // The statement is model text. It is shown escaped and handed to an ordinary SQL editor as unsent text.
@@ -158,7 +175,10 @@ export default function AiContextWorkspace({ target, schema, table, active, open
             <div className="ai-actions">{turn && <button className="ai-primary" disabled={busy} onClick={() => void m.action("status")}>Check turn status</button>}
             <button disabled={busy} onClick={newTurn}>Start a new turn</button></div></Panel>
         : sending ? <Panel title="Waiting for the provider" body="The desktop is processing the reviewed request. After dispatch the recipient may already have received its contents.">
-            <progress aria-label="Waiting for reply"/><div className="ai-actions"><button disabled={busy && m.busy !== "Waiting for the provider"} onClick={() => void m.action("stop")}>Stop waiting</button>
+            <progress aria-label="Waiting for reply"/>
+            {m.stream && <div className="ai-stream"><b>Reply so far</b><p className="ai-plain" aria-label="Reply so far">{m.stream}</p>
+              <small>Incomplete. The desktop checks the complete reply before the turn continues.</small></div>}
+            <div className="ai-actions"><button disabled={busy && m.busy !== "Waiting for the provider"} onClick={() => void m.action("stop")}>Stop waiting</button>
             {!busy && <button onClick={() => void m.action("status")}>Check turn status</button>}</div></Panel>
         : !turn ? <Panel title="Prepare an assistant turn" body="Choose the recipient and context for this turn.">
             <form onSubmit={e => { e.preventDefault(); if (recipient && !busy && prompt.trim() && chosen.length && (!indexMode || validIndexQuery(indexQuery))) void m.review({ recipient, columns: chosen, indexQuery: indexMode ? indexQuery : null, task }, localOnly, prompt); }}>
@@ -204,6 +224,7 @@ export default function AiContextWorkspace({ target, schema, table, active, open
             {turn.proposalId && <button className="ai-primary" disabled={busy} onClick={()=>openProposal(turn.proposalId!)}>Open index proposal</button>}
             <button className={turn.proposalId ? undefined : "ai-primary"} disabled={busy} onClick={newTurn}>Prepare new turn</button></Panel>}
       {m.error && <p role="alert" className="ai-alert">{m.error}</p>}
+      {turn && !m.unknown && <Telemetry turn={turn}/>}
       <details className="ai-log"><summary>Local activity · {turn?.events.length ?? 0} events</summary>
         {turn?.events.length ? <ol>{turn.events.map((event, i) => <li key={i}>{(estimating ? indexEvents[event] : undefined) ?? eventNames[event] ?? text(event)}</li>)}</ol> : <p>No events recorded.</p>}
         <p>History is off for this turn.</p></details>

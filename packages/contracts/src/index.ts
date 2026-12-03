@@ -6,6 +6,8 @@ export const MAX_EDITOR_BINDING_BYTES = 65536 as const;
 export const MAX_EDITOR_BINDINGS_BYTES = 262144 as const;
 export const MAX_PRIVATE_DRAFT_BYTES = 524288 as const;
 export const MAX_AI_SQL_DRAFT_BYTES = 4096 as const;
+export const MAX_AI_REPLY_BYTES = 8192 as const;
+export const AI_STREAM_EVENT = "ai-context-stream" as const;
 export const MONGO_MAX_PAGE_ROWS = 100 as const;
 export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
@@ -283,9 +285,53 @@ export type AiTurn = { id: string, contextId: string, phase: AiPhase, recipient:
  * One SELECT statement taken from a completed draft turn's reply. It is text for an SQL
  * editor. DataStratum has neither run nor verified it.
  */
-sqlDraft: string | null, message: string, events: Array<string>, };
+sqlDraft: string | null,
+/**
+ * Token counts the provider reported for this turn's requests.
+ */
+usage: AiUsage | null,
+/**
+ * Rate-limit state the provider reported with its latest reply.
+ */
+rateLimit: AiRateLimit | null,
+/**
+ * Why the provider request failed, reduced to a fixed code and numbers.
+ */
+failure: AiFailure | null, message: string, events: Array<string>, };
 
 export type AiTask = "explain" | "index" | "draft";
+
+export type AiUsage = {
+/**
+ * Requests of this turn that reported usage.
+ */
+requests: number, inputTokens: number | null, outputTokens: number | null, };
+
+export type AiRateLimit = { requestsRemaining: number | null, tokensRemaining: number | null,
+/**
+ * Provider-formatted reset time, such as `6m0s` or an RFC 3339 timestamp.
+ */
+reset: string | null, retryAfterSeconds: number | null, usedPercent: number | null, };
+
+export type AiFailure = {
+/**
+ * Stable DataStratum error code, such as `rate_limited`.
+ */
+code: string,
+/**
+ * HTTP status of the rejected request, when one was received.
+ */
+status: number | null, retryAfterSeconds: number | null, };
+
+export type AiStreamEvent = { turnId: string,
+/**
+ * Which request of the turn this text answers, counted from 1.
+ */
+request: number,
+/**
+ * UTF-16 code units of this request's reply that came before `text`.
+ */
+offset: number, text: string, };
 
 export type AiPhase = "firstReview" | "firstSending" | "toolRequested" | "metadataReview" | "metadataSending" | "completed" | "declined" | "kept" | "denied" | "stale" | "unavailable" | "uncertain" | "withheld" | "stopped";
 

@@ -97,7 +97,20 @@ export function aiContextBridge() {
     } else if (action === "send") {
       if (a.consentId !== t.disclosure?.id || !["firstReview","metadataReview"].includes(t.phase)) throw "Invalid disclosure";
       const first = t.phase === "firstReview"; t.phase = first ? "firstSending" : "metadataSending"; t.disclosure = null;
-      if (f.mode === "pause") {
+      // Mode "rate-limited": the provider refuses the request with a status and a wait.
+      if (f.mode === "rate-limited") {
+        t.phase = "unavailable"; t.columns = []; t.message = "The provider is limiting requests. Try again later.";
+        t.failure = {code:"rate_limited",status:429,retryAfterSeconds:7};
+        t.events.push("unavailable");
+        return structuredClone(t);
+      }
+      // Mode "stream": reply text arrives while the request is in flight. One fragment is out of
+      // order and one belongs to another turn; neither may reach the panel.
+      if (f.mode === "stream") {
+        const emit = (turnId,offset,text) => window.emitMcpFixture?.("ai-context-stream",{turnId,request:first ? 1 : 2,offset,text});
+        emit(t.id,0,"The selected ");emit(t.id,13,"columns are ");emit(t.id,99,"out of order");emit("another-turn",0,"another turn");
+      }
+      if (f.mode === "pause" || f.mode === "stream") {
         const prior = t.phase;
         await new Promise(r => {f.resume = r;});
         if (t.phase !== prior) return structuredClone(t);
@@ -114,6 +127,10 @@ export function aiContextBridge() {
           parameterType:"bigint",parameterValue:t.indexQuery.value,plan:t.plan,events:["Proposed"],phase:"review",remainingSeconds:300,message:"Review the staging target."});
       }
       t.message = "A literal <img src=x> provider reply.";
+      if (f.mode === "stream") {
+        t.usage = {requests:first ? 1 : 2,inputTokens:412,outputTokens:1087};
+        t.rateLimit = {requestsRemaining:59,tokensRemaining:149000,reset:"6m0s",retryAfterSeconds:null,usedPercent:null};
+      }
       if (t.task === "draft" && t.phase === "completed") {
         const statement = f.mode === "write" ? "DELETE FROM public.orders;" : f.draft;
         t.message = "```sql\n" + statement + "\n```\n" + t.message;

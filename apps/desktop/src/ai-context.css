@@ -56,6 +56,15 @@
 .ai-columns td, .ai-columns th { text-align: left; vertical-align: top; padding: 7px 9px; border-bottom: 1px solid var(--line); }
 .ai-columns th { font-size: 11px; background: var(--side); color: var(--sub); }
 .ai-plain { white-space: pre-wrap; unicode-bidi: plaintext; }
+.ai-panel progress { display: block; max-width: 100%; }
+.ai-stream { margin: 10px 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--side); }
+.ai-stream b, .ai-stream small { display: block; font-size: 11px; color: var(--muted); }
+.ai-stream p { margin: 4px 0; max-height: 240px; overflow: auto; overflow-wrap: anywhere; }
+.ai-telemetry { margin: 12px 0 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font-size: 12px; }
+.ai-telemetry div { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 0; }
+.ai-telemetry dt { color: var(--sub); min-width: 110px; }
+.ai-telemetry dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ai-telemetry code { font-family: var(--mono); }
 .ai-callout { margin-top: 11px; padding: 9px 12px; background: var(--side); border-left: 3px solid var(--rule); }
 .ai-callout.remote, .ai-alert { color: var(--dark-amber-text, #714914); border-left-color: var(--dark-amber-edge, #a77a33); background: var(--dark-amber-surface, #fff7e8); }
 .ai-alert { padding: 9px; }

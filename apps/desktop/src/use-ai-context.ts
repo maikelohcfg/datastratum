@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AiContextEntry, AiTurn } from "../../../packages/contracts/src/index";
-import { issue, openContext, releaseContext, reviewContext, takeAction, type Choice } from "./ai-context-native";
+import { issue, openContext, releaseContext, reviewContext, streamed, takeAction, watchReplyStream, type Choice, type ReplyStream } from "./ai-context-native";
 
 export function useAiContext(sessionId: string, schema: string, table: string) {
   const [entry, setEntry] = useState<AiContextEntry | null>(null);
@@ -12,11 +12,15 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
   const epoch = useRef(0);
   const pending = useRef("");
   const owned = useRef<string | null>(null);
+  // Reply text of the request in flight. The settled turn replaces it.
+  const [stream, setStream] = useState<ReplyStream | null>(null);
+  const waiting = useRef<string | null>(null);
+  useEffect(() => watchReplyStream(event => setStream(shown => streamed(shown, event, waiting.current))), []);
   useEffect(() => {
     let current = true;
     let contextId: string | undefined;
     setBusy("Opening context"); pending.current = "Opening context";
-    setError(""); setEntry(null); setTurn(null); setUnknown(false);
+    setError(""); setEntry(null); setTurn(null); setUnknown(false); setStream(null); waiting.current = null;
     void openContext(sessionId, schema, table).then(next => {
       contextId = next.id;
       if (current) { owned.current = next.id; setEntry(next); }
@@ -55,11 +59,14 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
   async function action(op: "send" | "allow" | "stop" | "status") {
     if (!entry || !turn || (pending.current && !(op === "stop" && pending.current === "Waiting for the provider"))) return;
     const request = begin({send:"Waiting for the provider", allow:"Reading column metadata", stop:"Stopping turn", status:"Checking turn status"}[op]);
+    // Only a request sent from here can show reply text, and only until that request settles.
+    if (op !== "status") { waiting.current = op === "send" ? turn.id : null; setStream(null); }
     try {
       const next = await takeAction(op, sessionId, entry, turn);
-      if (request === epoch.current) { setTurn(next); setUnknown(false); }
+      if (request === epoch.current) { setTurn(next); setUnknown(false); if (op !== "status") { waiting.current = null; setStream(null); } }
     } catch (e) {
       if (request !== epoch.current) return;
+      waiting.current = null; setStream(null);
       setUnknown(true);
       setError(issue(e, "The desktop could not confirm this operation."));
       if (op !== "status") {
@@ -86,5 +93,5 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
     }
     setAttempt(x => x + 1);
   }
-  return {entry, turn, error, busy, unknown, review, action, restart};
+  return {entry, turn, error, busy, unknown, stream: stream && stream.turnId === turn?.id ? stream.text : "", review, action, restart};
 }

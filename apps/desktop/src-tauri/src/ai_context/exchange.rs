@@ -1,7 +1,8 @@
 use super::*;
-use datastratum_ai_provider::{Column, Delivery, Reply, dispatch_checked};
+use datastratum_ai_provider::{Column, Delivery, Reply, StreamEvent};
 
 struct SendPlan {
+    request: u32,
     phase: AiPhase,
     authorized: &'static str,
     dispatched: &'static str,
@@ -30,8 +31,10 @@ fn claim(t: &Turn, consent: &str) -> Result<SendPlan> {
     s.view.phase = phase;
     s.view.disclosure = None;
     s.dispatched = false;
+    s.requests += 1;
     s.view.message = "Waiting for the selected provider.".into();
     Ok(SendPlan {
+        request: s.requests,
         phase,
         authorized,
         dispatched,
@@ -96,6 +99,7 @@ pub(super) async fn send(
     p: &Profiles,
     consent: &str,
     proposals: Option<&crate::index_proposals::IndexProposals>,
+    progress: &(dyn Fn(AiStreamEvent) + Send + Sync),
 ) -> Result<AiTurn> {
     if t.expired() {
         return t.expire().await;
@@ -117,7 +121,34 @@ pub(super) async fn send(
         Err(e) => return stale(t, &e).await,
     };
     let rejection = Mutex::new(None::<String>);
-    let response = dispatch_checked(&plan.envelope, route.bearer(), || async {
+    // Reply text reaches the panel as it arrives, before the complete reply is validated. Only
+    // the request this turn is still waiting for may put text on screen, and never more than a
+    // valid reply can hold.
+    let (mut bytes, mut units) = (0usize, 0u32);
+    let mut stream = |event: StreamEvent| {
+        let StreamEvent::Text(text) = event else {
+            return;
+        };
+        bytes = bytes.saturating_add(text.len());
+        if bytes > MAX_AI_REPLY_BYTES || *t.stop.borrow() {
+            return;
+        }
+        {
+            let s = lock(&t.state);
+            if s.view.phase != plan.phase || !s.dispatched {
+                return;
+            }
+        }
+        let offset = units;
+        units = units.saturating_add(text.encode_utf16().count() as u32);
+        progress(AiStreamEvent {
+            turn_id: t.id.to_string(),
+            request: plan.request,
+            offset,
+            text,
+        });
+    };
+    let admit = || async {
         // Preflight traffic contains only the model name. Recheck native authority after
         // the target socket and model are ready and immediately before releasing body bytes.
         if let Err(e) = index::recheck(t, w, p).await {
@@ -149,7 +180,8 @@ pub(super) async fn send(
             return false;
         }
         true
-    });
+    };
+    let response = plan.envelope.send(route.bearer(), admit, &mut stream);
     let result = tokio::select! {
         biased;
         _=cancelled.wait_for(|cancel|*cancel)=>return Ok(t.view()),
@@ -179,9 +211,21 @@ pub(super) async fn send(
                 (_, _) => AiPhase::Unavailable,
             };
             let message = lock(&rejection).take().unwrap_or_else(|| e.to_string());
-            return t.end(phase, &message).await;
+            let failure = AiFailure {
+                code: e.code().into(),
+                status: e.status(),
+                retry_after_seconds: e.retry_after(),
+            };
+            return t.fail(phase, &message, failure).await;
         }
-        Ok(r) => r,
+        Ok(outcome) => {
+            let mut s = lock(&t.state);
+            if s.view.phase != plan.phase {
+                return Ok(s.view.clone());
+            }
+            s.absorb(outcome.usage, outcome.rate_limit);
+            outcome.reply
+        }
     };
     // The provider may have taken time. A revoked source cannot introduce a new grant.
     if let Err(detail) = t.verify(w, p).await {
@@ -365,6 +409,9 @@ mod tests {
             proposal_id: None,
             task: datastratum_core::AiTask::Draft,
             sql_draft: Some("SELECT hidden".into()),
+            usage: None,
+            rate_limit: None,
+            failure: None,
             message: "sensitive".into(),
             events: vec!["completed".into()],
         };

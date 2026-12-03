@@ -112,7 +112,8 @@ def run(upstream, model):
                         if (root / f"{name}-reviewed.json").exists()]
             # The scripted run adds a draft turn, a refused write draft and an explain turn at two requests
             # each, and a draft answered without the metadata read at one. A real model may skip the read too.
-            assert len(observer.chat) == (len(reviewed) if upstream else 16)
+            # The scripted run also sends one request that the provider refuses with HTTP 429.
+            assert len(observer.chat) == (len(reviewed) if upstream else 17)
             assert reviewed[:3] == ["first", "second", "draft-first"]
             for name, sent in zip(reviewed, observer.chat):
                 assert (root / f"{name}-reviewed.json").read_bytes() == sent
@@ -152,6 +153,9 @@ def run(upstream, model):
                 if file.is_file():
                     assert all(x.encode() not in file.read_bytes() for x in
                                [password, COMMENT, SOURCE_MARKER, "Explain their native types", "assistant\",\"content"])
+            stream = json.loads((root / "stream-outcome.json").read_text())
+            print(f"Explain answer streamed to the window in {stream['fragments']} fragments. "
+                  f"Usage reported: {json.dumps(stream['usage'])}. Rate limit reported: {json.dumps(stream['rateLimit'])}.")
             print(f"Draft turn: {draft['phase']}. "
                   + (f"Statement offered to an SQL editor ({len(draft['sqlDraft'].encode())} bytes): {draft['sqlDraft']!r}. "
                      if draft["sqlDraft"] else f"No statement offered. Reply: {draft['message']!r}. ")

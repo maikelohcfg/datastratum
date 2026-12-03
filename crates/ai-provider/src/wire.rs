@@ -89,7 +89,7 @@ fn ollama(recipient: &Recipient, c: &Conversation) -> Result<Value, ProviderErro
             }
         });
     }
-    let mut body = json!({"model":recipient.model(),"messages":messages,"stream":false,
+    let mut body = json!({"model":recipient.model(),"messages":messages,"stream":true,
         "options":{"num_predict":c.max_output_tokens,"temperature":0}});
     if !c.tools.is_empty() {
         body["tools"] = json!(
@@ -239,7 +239,7 @@ where
         if recipient.is_loopback() {
             check_local_model(recipient, secret).await?;
         }
-        let mut bytes = Vec::new();
+        let mut lines = OllamaLines::new(recipient);
         http::send(
             target,
             Call {
@@ -250,16 +250,13 @@ where
                 headers: &[],
                 event_stream: false,
             },
-            OLLAMA_REPLY_LIMIT,
+            STREAM_LIMIT,
             CHAT_TIMEOUT,
             async || admit().await,
-            &mut |chunk| {
-                bytes.extend_from_slice(chunk);
-                Ok(())
-            },
+            &mut |chunk| lines.feed(chunk, events),
         )
         .await?;
-        let completion = parse_ollama(recipient, &bytes)?;
+        let completion = lines.finish(events)?;
         if !completion.usage.eq(&Usage::default()) {
             events(StreamEvent::Usage(completion.usage));
         }
@@ -351,52 +348,126 @@ fn denied_tool() -> ProviderError {
     )
 }
 
+/// Ollama answers a streaming chat with one JSON object per line. A server that ignores
+/// `stream` answers with one object, which is the same format with a single line.
+struct OllamaLines<'a> {
+    recipient: &'a Recipient,
+    pending: Vec<u8>,
+    completion: Completion,
+    done: bool,
+}
+
+impl<'a> OllamaLines<'a> {
+    fn new(recipient: &'a Recipient) -> Self {
+        Self {
+            recipient,
+            pending: vec![],
+            completion: Completion::new(),
+            done: false,
+        }
+    }
+
+    fn feed(
+        &mut self,
+        chunk: &[u8],
+        events: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> Result<(), ProviderError> {
+        self.pending.extend_from_slice(chunk);
+        while let Some(end) = self.pending.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=end).collect();
+            self.line(&line, events)?;
+        }
+        if self.pending.len() > OLLAMA_REPLY_LIMIT {
+            return Err(too_large());
+        }
+        Ok(())
+    }
+
+    fn line(
+        &mut self,
+        line: &[u8],
+        events: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> Result<(), ProviderError> {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(());
+        }
+        // Nothing may follow the object that ends the reply.
+        if self.done {
+            return Err(protocol());
+        }
+        let response: OllamaResponse = serde_json::from_slice(line).map_err(|_| protocol())?;
+        if self.recipient.is_loopback()
+            && (!response.remote_host.is_empty() || !response.remote_model.is_empty())
+        {
+            return Err(ProviderError::new(
+                "unexpected_remote_model",
+                "The local provider reported upstream inference. No further disclosure is authorized.",
+                Delivery::Received,
+            ));
+        }
+        if response.message.role != "assistant"
+            || response.model != self.recipient.model()
+            || self.completion.text.len() + response.message.content.len() > TEXT_LIMIT
+        {
+            return Err(protocol());
+        }
+        if !response.message.content.is_empty() {
+            self.completion.text.push_str(&response.message.content);
+            events(StreamEvent::Text(response.message.content));
+        }
+        for call in response.message.tool_calls {
+            if call.kind.as_deref().is_some_and(|v| v != "function")
+                || self.completion.calls.len() >= MAX_CALLS
+            {
+                return Err(denied_tool());
+            }
+            self.completion.calls.push(ToolUse {
+                id: call.id,
+                name: call.function.name,
+                arguments: call.function.arguments,
+                index: call.function.index,
+            });
+        }
+        if response.done {
+            self.done = true;
+            self.completion.stop = if response.done_reason.as_deref() == Some("length") {
+                StopReason::MaxTokens
+            } else {
+                StopReason::EndTurn
+            };
+            self.completion.usage = Usage {
+                input_tokens: response.prompt_eval_count,
+                output_tokens: response.eval_count,
+            };
+        }
+        Ok(())
+    }
+
+    fn finish(
+        mut self,
+        events: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> Result<Completion, ProviderError> {
+        let rest = std::mem::take(&mut self.pending);
+        self.line(&rest, events)?;
+        if !self.done {
+            return Err(protocol());
+        }
+        if !self.completion.calls.is_empty() {
+            self.completion.stop = StopReason::ToolUse;
+        }
+        Ok(self.completion)
+    }
+}
+
+/// Decode a complete Ollama reply: one object, or the lines of a stream.
+#[cfg(test)]
 pub(crate) fn parse_ollama(
     recipient: &Recipient,
     bytes: &[u8],
 ) -> Result<Completion, ProviderError> {
-    let response: OllamaResponse = serde_json::from_slice(bytes).map_err(|_| protocol())?;
-    if recipient.is_loopback()
-        && (!response.remote_host.is_empty() || !response.remote_model.is_empty())
-    {
-        return Err(ProviderError::new(
-            "unexpected_remote_model",
-            "The local provider reported upstream inference. No further disclosure is authorized.",
-            Delivery::Received,
-        ));
-    }
-    if !response.done
-        || response.message.role != "assistant"
-        || response.model != recipient.model()
-        || response.message.content.len() > TEXT_LIMIT
-    {
-        return Err(protocol());
-    }
-    let mut completion = Completion::new();
-    completion.text = response.message.content;
-    for call in response.message.tool_calls {
-        if call.kind.as_deref().is_some_and(|v| v != "function") {
-            return Err(denied_tool());
-        }
-        completion.calls.push(ToolUse {
-            id: call.id,
-            name: call.function.name,
-            arguments: call.function.arguments,
-            index: call.function.index,
-        });
-    }
-    completion.stop = if !completion.calls.is_empty() {
-        StopReason::ToolUse
-    } else if response.done_reason.as_deref() == Some("length") {
-        StopReason::MaxTokens
-    } else {
-        StopReason::EndTurn
-    };
-    completion.usage = Usage {
-        input_tokens: response.prompt_eval_count,
-        output_tokens: response.eval_count,
-    };
-    Ok(completion)
+    let mut lines = OllamaLines::new(recipient);
+    lines.feed(bytes, &mut |_| {})?;
+    lines.finish(&mut |_| {})
 }
 
 /// Assembles tool calls from fragments keyed by the provider's index.

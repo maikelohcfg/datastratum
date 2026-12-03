@@ -42,6 +42,26 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def write_lines(self, model, parts, pause=None):
+        """Stream one reply as line-delimited JSON, the way Ollama answers `stream: true`."""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            for text in parts:
+                line = {"model": model, "done": False, "message": {"role": "assistant", "content": text}}
+                self.wfile.write(json.dumps(line).encode() + b"\n")
+                self.wfile.flush()
+            if pause:
+                pause()
+                return
+            done = {"model": model, "done": True, "done_reason": "stop", "prompt_eval_count": 212,
+                    "eval_count": 31, "message": {"role": "assistant", "content": ""}}
+            self.wfile.write(json.dumps(done).encode() + b"\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def do_POST(self):
         size = int(self.headers.get("Content-Length", "-1"))
         if self.path not in ("/api/chat", "/api/show") or not 0 <= size <= 32768:
@@ -76,8 +96,17 @@ class Handler(BaseHTTPRequestHandler):
             context = json.loads(request["messages"][1]["content"])
             prompt = context["prompt"]
             if prompt == "slow" and self.server.pause:
-                self.server.pause()
-                self.close_connection = True
+                # The reply starts, then stalls: the turn is stopped while text is arriving.
+                self.write_lines(request["model"], ["Partial "], self.server.pause)
+                return
+            if prompt == "limited":
+                data = json.dumps({"error": "rate limit reached for key sk-fixture-private"}).encode()
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Retry-After", "7")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
                 return
             if prompt == "disconnect":
                 self.close_connection = True
@@ -93,8 +122,11 @@ class Handler(BaseHTTPRequestHandler):
                 # Some models answer from the selected names without asking for the metadata read.
                 assistant["content"] = "```sql\nSELECT id, placed_at FROM public.orders ORDER BY placed_at DESC LIMIT 20;\n```"
             elif request["messages"][-1]["role"] == "tool" and prompt == "draft":
-                assistant["content"] = ("```sql\nSELECT \"id\", \"placed_at\" FROM public.orders WHERE \"customer_id\" = $1 "
-                                        "ORDER BY \"placed_at\" DESC LIMIT 20;\n```\nIt lists one customer's latest orders.")
+                self.write_lines(request["model"], [
+                    "```sql\nSELECT \"id\", \"placed_at\" FROM public.orders ",
+                    "WHERE \"customer_id\" = $1 ORDER BY \"placed_at\" DESC LIMIT 20;\n```\n",
+                    "It lists one customer's latest orders."])
+                return
             elif request["messages"][-1]["role"] == "tool" and prompt == "draft-write":
                 assistant["content"] = "```sql\nDELETE FROM public.orders;\n```"
             elif request["messages"][-1]["role"] == "tool":

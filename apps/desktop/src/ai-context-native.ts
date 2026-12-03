@@ -1,6 +1,7 @@
 import { invoke } from "./native";
-import { MAX_AI_SQL_DRAFT_BYTES } from "../../../packages/contracts/src/index";
-import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiTask, AiTurn } from "../../../packages/contracts/src/index";
+import { listen } from "@tauri-apps/api/event";
+import { AI_STREAM_EVENT, MAX_AI_REPLY_BYTES, MAX_AI_SQL_DRAFT_BYTES } from "../../../packages/contracts/src/index";
+import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiStreamEvent, AiTask, AiTurn } from "../../../packages/contracts/src/index";
 
 import { validIndexPlan } from "./index-proposal-native";
 
@@ -54,6 +55,15 @@ function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) 
   ensure(t.sqlDraft == null || (t.task === "draft" && t.phase === "completed" && typeof t.sqlDraft === "string" &&
     t.sqlDraft.trim() === t.sqlDraft && t.sqlDraft.length > 0 && encoder.encode(t.sqlDraft).byteLength <= MAX_AI_SQL_DRAFT_BYTES));
   ensure(!t.plan || validIndexPlan(t.plan));
+  // Telemetry is numbers, a bounded reset time and a fixed error code. Nothing else is shown.
+  const amount = (v: unknown) => v == null || (Number.isSafeInteger(v) && (v as number) >= 0);
+  ensure(t.usage == null || (Number.isSafeInteger(t.usage.requests) && t.usage.requests >= 1 && amount(t.usage.inputTokens) && amount(t.usage.outputTokens)));
+  const rate = t.rateLimit;
+  ensure(rate == null || (amount(rate.requestsRemaining) && amount(rate.tokensRemaining) && amount(rate.retryAfterSeconds) && amount(rate.usedPercent) &&
+    (rate.reset == null || /^[0-9A-Za-z.:+-]{1,64}$/.test(rate.reset))));
+  const failure = t.failure;
+  ensure(failure == null || (/^[a-z_]{1,64}$/.test(failure.code) && amount(failure.retryAfterSeconds) &&
+    (failure.status == null || (Number.isSafeInteger(failure.status) && failure.status >= 100 && failure.status <= 599))));
   if (t.phase === "metadataReview") {
     ensure(t.metadata.length === t.columns.length);
     if (t.indexQuery) ensure(t.plan.length > 0);
@@ -80,6 +90,25 @@ export async function takeAction(action: "send" | "allow" | "stop" | "status", s
   if (action === "send") ensure((turn.phase === "firstReview" || turn.phase === "metadataReview") && turn.disclosure?.id);
   const next = await invoke<AiTurn>("ai_context_" + action, action === "send" ? { ...args, consentId: turn.disclosure!.id } : args);
   return checked(next, entry, turn, turn.id);
+}
+
+export type ReplyStream = { turnId: string; request: number; text: string };
+
+/** Add one native stream event to the reply shown for `turnId`. Anything out of order is ignored. */
+export function streamed(shown: ReplyStream | null, event: AiStreamEvent, turnId: string | null): ReplyStream | null {
+  if (!turnId || event.turnId !== turnId || (shown?.turnId === turnId && shown.request > event.request)) return shown;
+  const text = shown?.turnId === turnId && shown.request === event.request ? shown.text : "";
+  if (event.offset !== text.length || encoder.encode(text + event.text).byteLength > MAX_AI_REPLY_BYTES) return shown;
+  return { turnId, request: event.request, text: text + event.text };
+}
+
+/** Receive reply text for requests this window sent. Returns the function that stops listening. */
+export function watchReplyStream(receive: (event: AiStreamEvent) => void) {
+  const registration = listen<AiStreamEvent>(AI_STREAM_EVENT, ({ payload: e }) => {
+    if (e && typeof e.turnId === "string" && typeof e.text === "string" && e.text.length > 0 && e.text.length <= MAX_AI_REPLY_BYTES &&
+      Number.isSafeInteger(e.request) && e.request >= 1 && Number.isSafeInteger(e.offset) && e.offset >= 0) receive(e);
+  }).catch(() => null);
+  return () => { void registration.then(remove => remove?.()).catch(() => {}); };
 }
 
 export function issue(error: unknown, fallback: string) {

@@ -2,8 +2,9 @@
 //! wire formats: streaming, tool calls, errors, rate limits and cancellation. No live service is
 //! contacted.
 use datastratum_ai_provider::{
-    AiProvider, Column, Conversation, Delivery, Envelope, Message, ProviderKind, Recipient, Reply,
-    Scope, Session, StopReason, StreamEvent, Target, ToolSpec, dispatch, generate,
+    AiProvider, Column, Conversation, Delivery, Envelope, MAX_ANSWER, Message, ProviderKind,
+    Recipient, Reply, Scope, Session, StopReason, StreamEvent, Target, ToolSpec, dispatch,
+    generate,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -778,5 +779,172 @@ async fn a_draft_turn_sends_its_reviewed_bytes_on_both_http_wire_formats() {
         };
         assert_eq!(reply, SQL);
         server.await.unwrap();
+    }
+}
+
+/// Answer the local model check, then one chat request with the given line-delimited chunks.
+async fn ollama_exchange(listener: TcpListener, expected: Vec<u8>, lines: Vec<String>) {
+    let (mut s, _) = listener.accept().await.unwrap();
+    assert!(
+        read_request(&mut s)
+            .await
+            .head
+            .starts_with("POST /api/show ")
+    );
+    let show = json!({"capabilities":["tools"],"details":{"format":"gguf"},
+        "model_info":{"general.architecture":"fixture"}})
+    .to_string();
+    respond(&mut s, "200 OK", &[], &[&show]).await;
+    let (mut s, _) = listener.accept().await.unwrap();
+    let seen = read_request(&mut s).await;
+    assert!(seen.head.starts_with("POST /api/chat "));
+    assert_eq!(seen.body, expected);
+    let parts: Vec<&str> = lines.iter().map(String::as_str).collect();
+    respond(
+        &mut s,
+        "200 OK",
+        &[("Content-Type", "application/x-ndjson")],
+        &parts,
+    )
+    .await;
+}
+
+fn ollama_line(message: Value, done: bool) -> String {
+    let mut line = json!({"model":"local-model","message":message,"done":done});
+    if done {
+        line["done_reason"] = "stop".into();
+        line["prompt_eval_count"] = 212.into();
+        line["eval_count"] = 9.into();
+    }
+    format!("{line}\n")
+}
+
+#[tokio::test]
+async fn ollama_streams_text_lines_a_tool_call_and_usage() {
+    let local = |port: u16| {
+        Recipient::new(&format!("http://127.0.0.1:{port}"), "local-model", true).unwrap()
+    };
+    // Reply text arrives in fragments, split across transport chunks and line boundaries.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let first = Envelope::first(
+        &local(listener.local_addr().unwrap().port()),
+        "Explain",
+        scope(),
+    )
+    .unwrap();
+    assert!(first.json().contains("\"stream\":true"));
+    let mut lines = vec![
+        ollama_line(json!({"role":"assistant","content":"Both "}), false),
+        ollama_line(json!({"role":"assistant","content":"columns "}), false),
+    ];
+    let last = ollama_line(json!({"role":"assistant","content":"exist."}), false)
+        + &ollama_line(json!({"role":"assistant","content":""}), true);
+    let (head, tail) = last.split_at(40);
+    lines.extend([head.to_owned(), tail.to_owned()]);
+    let server = tokio::spawn(ollama_exchange(
+        listener,
+        first.json().as_bytes().to_vec(),
+        lines,
+    ));
+    let mut seen = vec![];
+    let outcome = first
+        .send(None, || std::future::ready(true), &mut |e| seen.push(e))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    let Reply::Answer(answer) = outcome.reply else {
+        panic!("expected text")
+    };
+    assert_eq!(answer, "Both columns exist.");
+    assert_eq!(
+        (outcome.usage.input_tokens, outcome.usage.output_tokens),
+        (Some(212), Some(9))
+    );
+    let text: Vec<_> = seen
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, ["Both ", "columns ", "exist."]);
+    assert!(seen.iter().any(|e| matches!(e, StreamEvent::Usage(_))));
+
+    // A tool call arrives in a chunk of its own. A single unterminated object is still a reply.
+    for single in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first = Envelope::first(
+            &local(listener.local_addr().unwrap().port()),
+            "Explain",
+            scope(),
+        )
+        .unwrap();
+        let call = json!({"role":"assistant","content":"","tool_calls":[{"function":{"name":"describe_object","arguments":scope()}}]});
+        let lines = if single {
+            vec![ollama_line(call, true).trim_end().to_owned()]
+        } else {
+            vec![
+                ollama_line(call, false),
+                ollama_line(json!({"role":"assistant","content":""}), true),
+            ]
+        };
+        let server = tokio::spawn(ollama_exchange(
+            listener,
+            first.json().as_bytes().to_vec(),
+            lines,
+        ));
+        let outcome = first
+            .send(None, || std::future::ready(true), &mut |_| {})
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert!(matches!(outcome.reply, Reply::Tool(_)));
+    }
+
+    // A stream that ends early, continues after its end, or exceeds the reply bound is refused.
+    let long = "x".repeat(MAX_ANSWER + 1);
+    for (lines, code) in [
+        (
+            vec![ollama_line(
+                json!({"role":"assistant","content":"Both"}),
+                false,
+            )],
+            "provider_protocol",
+        ),
+        (
+            vec![
+                ollama_line(json!({"role":"assistant","content":"Both"}), true),
+                ollama_line(json!({"role":"assistant","content":" more"}), false),
+            ],
+            "provider_protocol",
+        ),
+        (
+            vec![ollama_line(
+                json!({"role":"assistant","content":long}),
+                true,
+            )],
+            "provider_protocol",
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first = Envelope::first(
+            &local(listener.local_addr().unwrap().port()),
+            "Explain",
+            scope(),
+        )
+        .unwrap();
+        let server = tokio::spawn(ollama_exchange(
+            listener,
+            first.json().as_bytes().to_vec(),
+            lines,
+        ));
+        let error = first
+            .send(None, || std::future::ready(true), &mut |_| {})
+            .await
+            .err()
+            .unwrap();
+        let _ = server.await;
+        assert_eq!(error.code(), code);
+        assert_eq!(error.delivery(), Delivery::Received);
     }
 }
