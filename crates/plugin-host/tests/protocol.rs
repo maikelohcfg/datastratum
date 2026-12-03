@@ -6,7 +6,9 @@ use ring::{
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::time::Duration;
 use tokio::sync::watch;
 
 fn hex(b: &[u8]) -> String {
