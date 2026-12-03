@@ -90,7 +90,8 @@ async fn execute<R: Runtime>(
         Err(RestrictedReadError::new(
             RestrictedReadErrorKind::Unavailable,
             "The dedicated connection did not open in time.",
-        ))
+        )
+        .infrastructure())
     });
     let outcome = match connected {
         Ok(target) => run(target, &request, cancelled, &journal).await.result,
@@ -141,13 +142,18 @@ pub(super) async fn connect<R: Runtime>(
     revision: u32,
     authority: &str,
 ) -> std::result::Result<RestrictedTarget, RestrictedReadError> {
-    let changed = || RestrictedReadError::new(RestrictedReadErrorKind::SessionChanged, CHANGED);
+    // Nothing here depends on the client's statement, so none of these failures
+    // spends the grant's failure budget.
+    let changed = || {
+        RestrictedReadError::new(RestrictedReadErrorKind::SessionChanged, CHANGED).infrastructure()
+    };
     let unavailable =
         |message: String, sqlstate: Option<String>, code: Option<i32>| RestrictedReadError {
             kind: RestrictedReadErrorKind::Unavailable,
             sqlstate,
             native_code: code,
             message,
+            infrastructure: true,
         };
     // The grant names a saved connection. It runs only while a desktop workspace holds
     // that exact revision, and fails closed once the connection is closed.
@@ -175,7 +181,7 @@ pub(super) async fn connect<R: Runtime>(
         }
         ProfileEngine::Mysql | ProfileEngine::Mariadb => {
             let conn = material
-                .connect_mysql()
+                .connect_mysql_restricted()
                 .await
                 .map_err(|c| unavailable(c.message, c.sqlstate, c.server_code))?;
             Ok(RestrictedTarget::Mysql(conn))
@@ -184,7 +190,8 @@ pub(super) async fn connect<R: Runtime>(
             Err(RestrictedReadError::new(
                 RestrictedReadErrorKind::Unsupported,
                 "This engine accepts structured reads only.",
-            ))
+            )
+            .infrastructure())
         }
     }
 }

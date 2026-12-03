@@ -7,7 +7,8 @@
 //!   session-level `set_config`, advisory lock, prepared statement or temporary
 //!   object cannot reach a later request.
 //! * The login must run as itself (`current_user = session_user`), must not be a
-//!   superuser and must not be able to assume a superuser role. A role reached
+//!   superuser and must not be able to assume a superuser role, a server file
+//!   or program role, `pg_read_all_stats` or `pg_monitor`. A role reached
 //!   with `SET ROLE` is not a boundary against submitted SQL: `RESET ROLE` or
 //!   `set_config('role', …)` inside a statement returns to the session user.
 //! * `BEGIN … READ ONLY` (SQLSTATE 25006 for writes, DDL, `nextval`, locking
@@ -28,8 +29,10 @@
 //! * Defence in depth, not a guarantee: statements naming functions that
 //!   signal other sessions or the server (`pg_terminate_backend`,
 //!   `pg_cancel_backend`, `pg_reload_conf`, `pg_rotate_logfile`,
-//!   `pg_promote`), run SQL text (`query_to_xml…`) or open other connections
-//!   (`dblink…`) are refused, and so is `PREPARE` (including `PREPARE
+//!   `pg_promote`), run SQL text (`query_to_xml…`), open other connections
+//!   (`dblink…`) or read other sessions' statement text (`pg_stat_activity`,
+//!   `pg_stat_get_activity`, `pg_stat_get_backend_activity`,
+//!   `pg_stat_statements`) are refused, and so is `PREPARE` (including `PREPARE
 //!   TRANSACTION`). PostgreSQL lets every login signal its own other sessions;
 //!   only revoking EXECUTE on those functions or a dedicated login prevents it.
 use crate::{Error, Session, TransactionStatus, cancel_backend, value};
@@ -113,6 +116,7 @@ async fn identity(client: &impl GenericClient) -> Result<RestrictedIdentity> {
         write_privileges,
         assumable_roles: row.get(5),
         signals_sessions: row.get(7),
+        reads_other_sessions: row.get(8),
     })
 }
 
@@ -128,6 +132,12 @@ fn eligible(id: &RestrictedIdentity) -> Result<()> {
         return Err(RestrictedReadError::new(
             RestrictedReadErrorKind::Ineligible,
             "A superuser, or a login that can assume one, cannot run restricted reads.",
+        ));
+    }
+    if id.reads_other_sessions {
+        return Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Ineligible,
+            "A login with pg_read_all_stats or pg_monitor can read every session's statements and cannot run restricted reads.",
         ));
     }
     Ok(())
@@ -191,11 +201,13 @@ async fn guarded<T>(
         .client
         .as_ref()
         .map(Client::cancel_token)
-        .ok_or_else(|| changed("The dedicated PostgreSQL read connection closed."))?;
+        .ok_or_else(|| {
+            changed("The dedicated PostgreSQL read connection closed.").infrastructure()
+        })?;
     let transport = session.transport.clone();
     let deadline = Duration::from_secs(u64::from(caps.timeout_seconds)) + GRACE;
     let outcome = {
-        let client = live(&mut session)?;
+        let client = live(&mut session).map_err(RestrictedReadError::infrastructure)?;
         let run = work(client);
         tokio::pin!(run);
         tokio::pin!(cancel);
@@ -245,6 +257,12 @@ const REFUSED_NAMES: &[&str] = &[
     "xpath_table",
     // Open another connection that is not read-only.
     "dblink",
+    // Read other sessions' statement text. A login always sees its own other
+    // sessions here; `pg_read_all_stats` and `pg_monitor` (ineligible) see all.
+    "pg_stat_activity",
+    "pg_stat_get_activity",
+    "pg_stat_get_backend_activity",
+    "pg_stat_statements",
 ];
 
 /// Whether the statement contains a Unicode-escape identifier or string
@@ -348,7 +366,10 @@ pub async fn execute(
     let caps = caps.checked()?;
     guarded(session, caps, cancel, async move |client| {
         let started = Instant::now();
-        let (tx, _, before) = begin(client, caps).await?;
+        // Everything before the submitted statement's Parse is infrastructure.
+        let (tx, _, before) = begin(client, caps)
+            .await
+            .map_err(RestrictedReadError::infrastructure)?;
         // Parse/Describe: PostgreSQL rejects more than one statement here.
         let statement = tx.prepare(sql).await.map_err(refused)?;
         if !statement.params().is_empty() {
@@ -386,17 +407,16 @@ pub async fn execute(
                     "The restricted read exceeded its time limit.",
                 ));
             }
-            tx.batch_execute(&format!(
-                "SET LOCAL statement_timeout = {}",
-                left.as_millis().max(1)
-            ))
+            let wanted = (caps.max_rows as usize + 1 - rows.len()).min(PORTAL_BATCH);
+            let limit = format!("SET LOCAL statement_timeout = {}", left.as_millis().max(1));
+            // Both messages are sent before either reply is awaited, so the
+            // limit costs no extra round trip.
+            let (_, stream) = futures_util::future::try_join(
+                tx.batch_execute(&limit),
+                tx.query_portal_raw(&portal, wanted as i32),
+            )
             .await
             .map_err(refused)?;
-            let wanted = (caps.max_rows as usize + 1 - rows.len()).min(PORTAL_BATCH);
-            let stream = tx
-                .query_portal_raw(&portal, wanted as i32)
-                .await
-                .map_err(refused)?;
             futures_util::pin_mut!(stream);
             let mut received = 0;
             while let Some(row) = stream.try_next().await.map_err(refused)? {
@@ -453,7 +473,10 @@ pub async fn explain(
     let caps = caps.checked()?;
     guarded(session, caps, cancel, async move |client| {
         let started = Instant::now();
-        let (tx, _, before) = begin(client, caps).await?;
+        // Everything before the submitted statement's Parse is infrastructure.
+        let (tx, _, before) = begin(client, caps)
+            .await
+            .map_err(RestrictedReadError::infrastructure)?;
         // Parsing the statement alone proves it is exactly one statement. The
         // EXPLAIN grammar then accepts only that explainable statement without
         // ANALYZE, which PostgreSQL plans but never executes.

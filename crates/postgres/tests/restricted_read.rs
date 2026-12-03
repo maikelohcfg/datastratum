@@ -470,6 +470,8 @@ async fn restricted_reads_are_enforced_natively() {
     );
     let e = run(owner_session, "SELECT 1").await.unwrap_err();
     assert_eq!(e.kind, RestrictedReadErrorKind::Ineligible);
+    // Refused before the statement reached the server, so no grant budget is spent.
+    assert!(e.infrastructure, "{e:?}");
     let hop = format!("rr_hop_{}", &schema[3..15]);
     let password = uuid::Uuid::new_v4().simple().to_string();
     admin
@@ -565,6 +567,96 @@ async fn server_file_and_program_roles_are_ineligible() {
         assert!(written.is_none(), "{role} wrote {marker}");
         println!("{role}: ineligible, nothing written");
     }
+}
+
+/// `pg_read_all_stats` and `pg_monitor` show every session's statement text in
+/// `pg_stat_activity`, so a login holding either must be ineligible. Without
+/// them a login still sees its own other sessions, so the activity views and
+/// functions are refused as well.
+#[tokio::test]
+#[ignore = "requires the development PostgreSQL fixture"]
+async fn other_sessions_statements_are_not_readable() {
+    let admin = owner().await;
+    let mut s = reader().await;
+    let id = restricted_read::inspect(&mut s).await.unwrap();
+    assert!(!id.reads_other_sessions, "{id:?}");
+    for role in ["pg_read_all_stats", "pg_monitor"] {
+        let name = format!("rr_{}", uuid::Uuid::new_v4().simple());
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        admin
+            .batch_execute(&format!(
+                "CREATE ROLE {name} LOGIN PASSWORD '{password}';
+                 GRANT {role} TO {name};
+                 GRANT CONNECT ON DATABASE datastratum_fixture TO {name};"
+            ))
+            .await
+            .unwrap();
+        let mut s = login(&name, &password).await;
+        let id = restricted_read::inspect(&mut s).await.unwrap();
+        let outcome = run(login(&name, &password).await, "SELECT 1").await;
+        admin
+            .batch_execute(&format!(
+                "REVOKE CONNECT ON DATABASE datastratum_fixture FROM {name}; DROP ROLE {name}"
+            ))
+            .await
+            .unwrap();
+        assert!(id.reads_other_sessions && !id.superuser, "{role}: {id:?}");
+        let e = outcome.expect_err(role);
+        assert_eq!(e.kind, RestrictedReadErrorKind::Ineligible, "{role}: {e:?}");
+        assert!(e.infrastructure, "{role}: {e:?}");
+        println!("{role}: ineligible");
+    }
+
+    // Another session of the same login, as the desktop's own editor would be.
+    let (other, connection) = tokio_postgres::connect(
+        &format!(
+            "host=127.0.0.1 port={} dbname=datastratum_fixture user=ds_reader password={}",
+            local("port"),
+            local("dev-reader")
+        ),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    tokio::spawn(connection);
+    let marker = format!("rr-activity-{}", uuid::Uuid::new_v4().simple());
+    let pid: i32 = other
+        .query_one(&format!("SELECT pg_backend_pid() /* {marker} */"), &[])
+        .await
+        .unwrap()
+        .get(0);
+    // Unscreened, the same login reads the other session's statement text.
+    let (probe, connection) = tokio_postgres::connect(
+        &format!(
+            "host=127.0.0.1 port={} dbname=datastratum_fixture user=ds_reader password={}",
+            local("port"),
+            local("dev-reader")
+        ),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    tokio::spawn(connection);
+    let seen: String = probe
+        .query_one("SELECT query FROM pg_stat_activity WHERE pid = $1", &[&pid])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(seen.contains(&marker), "{seen}");
+    println!("unscreened, the login read its other session's statement text");
+    for sql in [
+        format!("SELECT query FROM pg_stat_activity WHERE pid = {pid}"),
+        "SELECT query FROM pg_catalog.PG_STAT_ACTIVITY".to_owned(),
+        "SELECT * FROM pg_stat_get_activity(NULL)".to_owned(),
+        "SELECT pg_stat_get_backend_activity(b) FROM pg_stat_get_backend_idset() b".to_owned(),
+        "SELECT query FROM pg_stat_statements".to_owned(),
+    ] {
+        let e = run(reader().await, &sql).await.unwrap_err();
+        assert_eq!(e.kind, RestrictedReadErrorKind::Unsupported, "{sql}: {e:?}");
+        assert!(!e.infrastructure, "{sql}: {e:?}");
+    }
+    drop(other);
+    println!("pg_stat_activity, its functions and pg_stat_statements refused");
 }
 
 #[tokio::test]

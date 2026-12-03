@@ -103,6 +103,11 @@ pub struct RestrictedIdentity {
     /// Submitted SQL could cancel or end other sessions of the same login
     /// (PostgreSQL `pg_cancel_backend`/`pg_terminate_backend` are executable).
     pub signals_sessions: bool,
+    /// The login can read other accounts' statement text or the binary log
+    /// (MySQL/MariaDB PROCESS or replication and binlog monitoring
+    /// privileges, PostgreSQL `pg_read_all_stats`/`pg_monitor`). Such a login
+    /// cannot run restricted reads.
+    pub reads_other_sessions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -171,6 +176,14 @@ pub struct RestrictedReadError {
     pub sqlstate: Option<String>,
     pub native_code: Option<i32>,
     pub message: String,
+    /// The failure cannot depend on the submitted statement: it happened
+    /// before the statement reached the server (connecting, starting the
+    /// restricted transaction, checking eligibility) or while recording the
+    /// local audit event. Everything from native prepare onwards is the
+    /// statement's. Not serialized.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub infrastructure: bool,
 }
 
 impl RestrictedReadError {
@@ -180,7 +193,13 @@ impl RestrictedReadError {
             sqlstate: None,
             native_code: None,
             message: message.into(),
+            infrastructure: false,
         }
+    }
+    /// Mark a failure that happened before the submitted statement reached the server.
+    pub fn infrastructure(mut self) -> Self {
+        self.infrastructure = true;
+        self
     }
     pub fn native(
         sqlstate: Option<String>,
@@ -196,6 +215,7 @@ impl RestrictedReadError {
             sqlstate,
             native_code,
             message: message.into(),
+            infrastructure: false,
         }
     }
 }

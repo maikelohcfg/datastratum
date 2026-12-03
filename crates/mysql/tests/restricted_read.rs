@@ -4,7 +4,7 @@ use datastratum_core::{
     RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind, RestrictedReadResult,
     RestrictedTruncation, Value,
 };
-use datastratum_mysql::{Family, MysqlConnection, restricted_read};
+use datastratum_mysql::{Family, MysqlConnection, Packets, restricted_read};
 use std::{
     env, fs,
     future::pending,
@@ -36,7 +36,7 @@ impl Fixture {
         }
     }
     async fn login(&self, user: &str) -> MysqlConnection {
-        MysqlConnection::connect(
+        MysqlConnection::connect_via(
             self.family,
             "127.0.0.1",
             self.port,
@@ -44,6 +44,8 @@ impl Fixture {
             user,
             self.password.as_bytes(),
             Some(&self.ca),
+            None,
+            Packets::RestrictedRead,
         )
         .await
         .unwrap()
@@ -267,6 +269,52 @@ async fn restricted_reads_are_enforced_natively() {
     assert_eq!(r.truncated, Some(RestrictedTruncation::Bytes));
     assert!(r.encoded_bytes <= 4096, "{}", r.encoded_bytes);
     println!("row cap and byte cap truncated explicitly");
+    // A row over 16 KiB: the byte cap, not the packet limit, decides.
+    let wide = "SELECT REPEAT('x', 20000) AS wide";
+    let r = restricted_read::execute(
+        f.login("ds_rr_reader").await,
+        wide,
+        caps(200, 64 * 1024, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((r.row_count, r.truncated), (1, None), "{r:?}");
+    assert_eq!(r.rows[0][0], Value::Text("x".repeat(20000)));
+    let r = restricted_read::execute(
+        f.login("ds_rr_reader").await,
+        wide,
+        caps(200, 8 * 1024, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (r.row_count, r.truncated),
+        (0, Some(RestrictedTruncation::Bytes)),
+        "{r:?}"
+    );
+    // A row over the 1 MiB packet limit fails while the statement runs, and the
+    // statement chose it, so it is not an infrastructure failure.
+    for (predicate, large) in [("1 = 1", true), ("1 = 0", false)] {
+        let sql = format!("SELECT IF({predicate}, REPEAT('x', 2000000), 'small') AS probe");
+        let outcome = restricted_read::execute(
+            f.login("ds_rr_reader").await,
+            &sql,
+            caps(200, 64 * 1024, 30),
+            pending(),
+        )
+        .await;
+        match outcome {
+            Err(e) if large => {
+                assert_eq!(e.kind, RestrictedReadErrorKind::TooLarge, "{e:?}");
+                assert!(!e.infrastructure, "{e:?}");
+            }
+            Ok(r) if !large => assert_eq!(r.rows[0][0], Value::Text("small".into())),
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+    println!("a 20000-byte row read whole or truncated by bytes; a 2 MB row is too_large");
     let started = Instant::now();
     let e = restricted_read::execute(
         f.login("ds_rr_reader").await,
@@ -374,7 +422,25 @@ async fn restricted_reads_are_enforced_natively() {
 
     let e = f.run("ds_rr_super", "SELECT 1").await.unwrap_err();
     assert_eq!(e.kind, RestrictedReadErrorKind::Ineligible, "{e:?}");
+    // Refused before the statement reached the server: no grant budget is spent.
+    assert!(e.infrastructure, "{e:?}");
     println!("an account with SUPER is ineligible");
+    for user in ["ds_rr_process", "ds_rr_replica", "ds_rr_binlog"] {
+        let mut c = f.login(user).await;
+        let id = restricted_read::inspect(&mut c).await.unwrap();
+        assert!(id.reads_other_sessions && !id.superuser, "{user}: {id:?}");
+        let e = f.run(user, "SELECT id FROM rr_probe").await.unwrap_err();
+        assert_eq!(e.kind, RestrictedReadErrorKind::Ineligible, "{user}: {e:?}");
+        assert!(e.infrastructure, "{user}: {e:?}");
+    }
+    let mut c = f.login("ds_rr_reader").await;
+    assert!(
+        !restricted_read::inspect(&mut c)
+            .await
+            .unwrap()
+            .reads_other_sessions
+    );
+    println!("accounts with PROCESS, REPLICATION SLAVE or REPLICATION CLIENT are ineligible");
 }
 
 #[tokio::test]
@@ -437,8 +503,9 @@ async fn hints_and_other_session_reports_are_refused_before_the_server() {
     let find = "SELECT ID FROM information_schema.PROCESSLIST WHERE USER = 'ds_rr_reader' \
                 AND ID <> CONNECTION_ID() AND INFO LIKE 'SELECT SLEEP(4)%'";
     let deadline = Instant::now() + Duration::from_secs(3);
+    // Unscreened, the same login reads the other session's statement text.
     let id = loop {
-        let r = f.run("ds_rr_reader", find).await.unwrap();
+        let r = f.raw("ds_rr_reader", find).await.unwrap();
         if let Some(Value::UInt64(id) | Value::Int64(id)) = r.rows.first().map(|r| r[0].clone()) {
             break id;
         }
@@ -481,8 +548,25 @@ async fn hints_and_other_session_reports_are_refused_before_the_server() {
         let e = f.run("ds_rr_reader", sql).await.unwrap_err();
         assert_eq!(e.kind, RestrictedReadErrorKind::Unsupported, "{sql}: {e:?}");
     }
+    let reads = [
+        find,
+        "SHOW PROCESSLIST",
+        "SHOW FULL PROCESSLIST",
+        "SELECT INFO FROM information_schema.processlist",
+        "SELECT * FROM performance_schema.threads",
+        "SELECT * FROM sys.processlist",
+        "SHOW ENGINE INNODB STATUS",
+        "SHOW BINLOG EVENTS",
+        "SHOW RELAYLOG EVENTS",
+    ];
+    for sql in reads {
+        let e = f.run("ds_rr_reader", sql).await.unwrap_err();
+        assert_eq!(e.kind, RestrictedReadErrorKind::Unsupported, "{sql}: {e:?}");
+        assert!(!e.infrastructure, "{sql}: {e:?}");
+    }
     victim.await.unwrap().unwrap();
     println!(
-        "EXPLAIN FOR CONNECTION, SHOW EXPLAIN FOR and SHOW ANALYZE FOR refused before the server"
+        "EXPLAIN FOR CONNECTION, SHOW EXPLAIN FOR, SHOW ANALYZE FOR, the process list, \
+         performance_schema, SHOW ENGINE and binary/relay log events refused before the server"
     );
 }

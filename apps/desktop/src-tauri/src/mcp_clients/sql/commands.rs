@@ -82,7 +82,9 @@ pub(crate) async fn mcp_sql_inspect<R: Runtime>(
         connection_revision: revision,
         connection_name: fields.name.clone(),
         environment: fields.environment,
-        grantable: !identity.superuser && (!production || enabled),
+        grantable: !identity.superuser
+            && !identity.reads_other_sessions
+            && (!production || enabled),
         identity,
         warnings,
     };
@@ -210,6 +212,12 @@ pub(super) fn review_warnings(
     if identity.superuser {
         warnings.push(format!(
             "{} is a superuser or can become one. SQL query grants are refused for this login.",
+            identity.login
+        ));
+    }
+    if identity.reads_other_sessions {
+        warnings.push(format!(
+            "{} can read other accounts' statements or the binary log (PROCESS or replication privileges on MySQL and MariaDB, pg_read_all_stats or pg_monitor on PostgreSQL). SQL query grants are refused for this login.",
             identity.login
         ));
     }

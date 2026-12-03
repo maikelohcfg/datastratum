@@ -868,6 +868,11 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
         "ds_acc_super",
         ProfileEnvironment::Staging,
     );
+    let monitor = save(
+        "Fixture monitor",
+        "ds_acc_monitor",
+        ProfileEnvironment::Staging,
+    );
     let production = save(
         "Production reader",
         "ds_acc_reader",
@@ -898,7 +903,7 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
     };
     let reader_space = registry.sole();
     let reader_session = connect(reader, &reader_space);
-    for profile in [writer, admin, production] {
+    for profile in [writer, admin, monitor, production] {
         connect(profile, &registry.open().unwrap());
     }
 
@@ -937,6 +942,31 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
             &window,
             "mcp_sql_grant",
             grant_args(&admin_review, false, true)
+        )
+        .is_err()
+    );
+    // An account with PROCESS can read other accounts' statements.
+    let monitor_review = review(monitor);
+    assert_eq!(
+        (
+            monitor_review["identity"]["readsOtherSessions"].clone(),
+            monitor_review["identity"]["superuser"].clone(),
+            monitor_review["grantable"].clone(),
+        ),
+        (json!(true), json!(false), json!(false)),
+        "{monitor_review}"
+    );
+    assert!(
+        monitor_review["warnings"]
+            .to_string()
+            .contains("other accounts' statements"),
+        "{monitor_review}"
+    );
+    assert!(
+        test_invoke(
+            &window,
+            "mcp_sql_grant",
+            grant_args(&monitor_review, false, true)
         )
         .is_err()
     );
@@ -1105,9 +1135,24 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
         "EXPLAIN FORMAT=JSON FOR CONNECTION 1",
         "SHOW EXPLAIN FOR 1",
         "SHOW ANALYZE FOR 1",
+        // Other sessions' statement text and the server's logs.
+        "SHOW FULL PROCESSLIST",
+        "SELECT INFO FROM information_schema.PROCESSLIST",
+        "SELECT * FROM performance_schema.events_statements_current",
+        "SHOW ENGINE INNODB STATUS",
+        "SHOW BINLOG EVENTS",
     ] {
         coded(&mut mcp, &grant, sql, "unsupported");
     }
+    // A row over the 1 MiB packet limit fails during the statement, which
+    // chose to produce it, so it is held and spends the budget like any
+    // statement error (`held` checks the suspension at each eighth failure).
+    coded(
+        &mut mcp,
+        &grant,
+        "SELECT IF(1 = 1, REPEAT('x', 2000000), 'small') AS probe",
+        "too_large",
+    );
     // Admission's MySQL segmenter refuses hints and executable comments first.
     for sql in [
         "SELECT /*+ MAX_EXECUTION_TIME(60000) */ SLEEP(5)",
@@ -1145,6 +1190,14 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
     );
     assert_eq!(bytes["truncated"], "bytes", "{bytes}");
     assert_eq!(bytes["rowCount"], 7, "{bytes}");
+    // A single row over 16 KiB is decided by the 8 KiB byte cap, not by the
+    // connection's packet limit.
+    let wide = released(&mut mcp, "SELECT REPEAT('x', 20000) AS wide");
+    assert_eq!(
+        (wide["truncated"].clone(), wide["rowCount"].clone()),
+        (json!("bytes"), json!(0)),
+        "{wide}"
+    );
 
     // explain_query plans without executing.
     let plan = payload(&mcp.tool(
@@ -1234,6 +1287,29 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
     let direct = run(&mut mcp, &auto_grant, "SELECT COUNT(*) FROM acc_orders");
     assert_eq!(direct["status"], "released", "{direct}");
     assert_eq!(direct["rows"][0][0], json!({"kind":"int64","value":"2"}));
+    // Under a 64 KiB byte cap the same 20000-byte row is returned whole. A
+    // connection holds one grant at a time, so this grant replaces the first.
+    desktop("mcp_sql_revoke", json!({"grantId":auto_grant}));
+    let auto_grant = newest(
+        &desktop(
+            "mcp_sql_grant",
+            json!({"clientId":client,"reviewId":review(reader)["id"],"minutes":15,
+                   "caps":{"maxRows":200,"maxBytes":65536,"timeoutSeconds":3},
+                   "automaticRelease":true,"consent":true,"acknowledgeWrite":false}),
+        ),
+        reader,
+    );
+    let wide = run(&mut mcp, &auto_grant, "SELECT REPEAT('x', 20000) AS wide");
+    assert_eq!(
+        (wide["status"].clone(), wide["truncated"].clone()),
+        (json!("released"), Value::Null),
+        "{}",
+        wide["status"]
+    );
+    assert_eq!(
+        wide["rows"][0][0]["value"].as_str().map(str::len),
+        Some(20000)
+    );
 
     // A grant bound to a connection revision is refused after the profile changes.
     block_on(profiles.run(move |r| {

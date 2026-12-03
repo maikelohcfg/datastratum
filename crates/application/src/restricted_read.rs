@@ -264,7 +264,8 @@ pub async fn run(
         Err(AuditUnavailable) => Err(RestrictedReadError::new(
             RestrictedReadErrorKind::Unavailable,
             "The restricted read audit event could not be written. The result was withheld.",
-        )),
+        )
+        .infrastructure()),
     };
     RestrictedRun {
         statement_digest,

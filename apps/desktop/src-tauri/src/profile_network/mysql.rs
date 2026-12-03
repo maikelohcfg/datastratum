@@ -2,7 +2,7 @@ use super::{Material, diagnostic};
 use datastratum_core::{
     MysqlIdentityState, MysqlProfileEngine, MysqlProfileIdentity, ProfileCheck, ProfileCheckStatus,
 };
-use datastratum_mysql::{Error, Failure, Family, MysqlConnection, Report};
+use datastratum_mysql::{Error, Failure, Family, MysqlConnection, Packets, Report};
 
 pub(crate) fn identity(
     state: MysqlIdentityState,
@@ -45,14 +45,19 @@ fn failure(error: Error) -> ProfileCheck {
 
 impl Material {
     pub(crate) async fn connect_mysql(self) -> Result<MysqlConnection, ProfileCheck> {
-        self.open_mysql(false).await
+        self.open_mysql(Packets::Session).await
     }
 
     pub(crate) async fn connect_mysql_editor(self) -> Result<MysqlConnection, ProfileCheck> {
-        self.open_mysql(true).await
+        self.open_mysql(Packets::Editor).await
     }
 
-    async fn open_mysql(self, editor: bool) -> Result<MysqlConnection, ProfileCheck> {
+    /// A dedicated connection for one restricted read of client-submitted SQL.
+    pub(crate) async fn connect_mysql_restricted(self) -> Result<MysqlConnection, ProfileCheck> {
+        self.open_mysql(Packets::RestrictedRead).await
+    }
+
+    async fn open_mysql(self, packets: Packets) -> Result<MysqlConnection, ProfileCheck> {
         let invalid = || {
             diagnostic(
                 ProfileCheckStatus::Error,
@@ -99,7 +104,7 @@ impl Material {
             password.expose(),
             self.ca.as_deref(),
             forward,
-            editor,
+            packets,
         )
         .await
         .map_err(failure)

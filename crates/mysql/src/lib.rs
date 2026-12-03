@@ -256,6 +256,33 @@ fn verified_tls(ca_pem: Option<&[u8]>) -> Result<SslOpts, Error> {
     Ok(ssl)
 }
 
+/// The largest packet a connection accepts, by what the connection is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Packets {
+    /// Profile checks, catalog and other bounded reads: 16 KiB.
+    Session,
+    /// SQL editor, table and transfer connections: 8 MiB.
+    Editor,
+    /// Restricted reads of caller-supplied SQL: 1 MiB, four times the largest
+    /// byte cap, so the byte cap rather than the packet limit decides whether
+    /// a row is returned or the result is truncated.
+    RestrictedRead,
+}
+
+impl Packets {
+    pub const fn limit(self) -> usize {
+        match self {
+            Self::Session => 16 * 1024,
+            Self::Editor => 8 * 1024 * 1024,
+            Self::RestrictedRead => 1024 * 1024,
+        }
+    }
+}
+
+const _: () = assert!(
+    Packets::RestrictedRead.limit() >= 4 * datastratum_core::RESTRICTED_READ_MAX_BYTES as usize
+);
+
 impl MysqlConnection {
     pub async fn connect(
         family: Family,
@@ -292,11 +319,18 @@ impl MysqlConnection {
         password: &[u8],
         ca_pem: Option<&[u8]>,
         forward: Option<Arc<datastratum_ssh::Forward>>,
-        editor: bool,
+        packets: Packets,
     ) -> Result<Self, Error> {
-        let limit = if editor { 8 * 1024 * 1024 } else { 16 * 1024 };
         Self::admit(
-            family, host, port, database, username, password, ca_pem, limit, forward,
+            family,
+            host,
+            port,
+            database,
+            username,
+            password,
+            ca_pem,
+            packets.limit(),
+            forward,
         )
         .await
     }

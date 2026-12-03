@@ -123,11 +123,15 @@ fn tokens(mut rest: &str, n: usize) -> Vec<&str> {
 
 /// `EXPLAIN [FORMAT = name] FOR CONNECTION n` (both engines, with `DESCRIBE`
 /// or `DESC`), `SHOW EXPLAIN … FOR n` and `SHOW ANALYZE … FOR n` (MariaDB)
-/// report another session's running statement.
+/// report another session's running statement. `SHOW ENGINE … STATUS` shows
+/// running transactions' statements, and `SHOW BINLOG EVENTS` and `SHOW
+/// RELAYLOG EVENTS` can show other accounts' statement text.
 fn other_session(head: &[&str]) -> bool {
     let is = |i: usize, word: &str| head.get(i).is_some_and(|t| t.eq_ignore_ascii_case(word));
     if is(0, "SHOW") {
-        return is(1, "EXPLAIN") || is(1, "ANALYZE");
+        return ["EXPLAIN", "ANALYZE", "ENGINE", "BINLOG", "RELAYLOG"]
+            .iter()
+            .any(|w| is(1, w));
     }
     if !(is(0, "EXPLAIN") || is(0, "DESCRIBE") || is(0, "DESC")) {
         return false;
@@ -153,7 +157,14 @@ fn other_session(head: &[&str]) -> bool {
 /// executable comments (`/*!…*/`, `/*M!…*/`) are refused anywhere in the
 /// statement, even inside a string literal, because a hint overrides the
 /// session's execution limits for that statement. Statements that report
-/// another session's running statement are refused too.
+/// another session's running statement are refused too, and so is any
+/// statement naming `processlist` (`SHOW PROCESSLIST`,
+/// `information_schema.PROCESSLIST`, `sys.processlist`) or
+/// `performance_schema`, which show the statement text of the login's own
+/// other sessions, or of every account with PROCESS. A SELECT has no dynamic
+/// SQL once `PREPARE` and `CALL` are refused, so these names cannot be built
+/// at run time; a view an administrator defines over these tables can still
+/// reach them.
 pub fn screen(sql: &str) -> Result<()> {
     let refuse = || {
         Err(RestrictedReadError::new(
@@ -166,6 +177,19 @@ pub fn screen(sql: &str) -> Result<()> {
             RestrictedReadErrorKind::Unsupported,
             "Restricted reads cannot carry optimizer hints or executable comments.",
         ));
+    }
+    let other = || {
+        Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Unsupported,
+            "Restricted reads cannot read other sessions' statements, the process list or the server's logs.",
+        ))
+    };
+    let lower = sql.to_ascii_lowercase();
+    if ["processlist", "performance_schema"]
+        .iter()
+        .any(|name| lower.contains(name))
+    {
+        return other();
     }
     let mut rest = sql;
     loop {
@@ -186,10 +210,7 @@ pub fn screen(sql: &str) -> Result<()> {
         return refuse();
     }
     if other_session(&head) {
-        return Err(RestrictedReadError::new(
-            RestrictedReadErrorKind::Unsupported,
-            "Restricted reads cannot report another session's statement.",
-        ));
+        return other();
     }
     Ok(())
 }
@@ -206,12 +227,6 @@ const TRANSACTIONAL_GLOBAL: &[&str] = &[
     "SHOW DATABASES",
     "SHOW VIEW",
     "SHOW CREATE ROUTINE",
-    "PROCESS",
-    "REPLICATION CLIENT",
-    "REPLICATION SLAVE",
-    "BINLOG MONITOR",
-    "SLAVE MONITOR",
-    "REPLICA MONITOR",
     "REFERENCES",
     "EXECUTE",
     "CREATE TEMPORARY TABLES",
@@ -232,17 +247,59 @@ const TRANSACTIONAL_GLOBAL: &[&str] = &[
     "CREATE TABLESPACE",
 ];
 
+/// Global privileges that change nothing but show other accounts' statement
+/// text (PROCESS: `SHOW PROCESSLIST`, `INNODB_TRX`, `SHOW ENGINE INNODB
+/// STATUS`) or the binary and relay logs and replication status (`SHOW
+/// BINLOG EVENTS`, `SHOW RELAYLOG EVENTS`). They make the account ineligible
+/// and are named as such in the review.
+const MONITORING: &[&str] = &[
+    "PROCESS",
+    "REPLICATION CLIENT",
+    "REPLICATION SLAVE",
+    "BINLOG MONITOR",
+    "SLAVE MONITOR",
+    "REPLICA MONITOR",
+];
+
 /// Whether the account can act outside a read-only transaction. Privileges
 /// reached through a granted role are not listed in `USER_PRIVILEGES`, and a
 /// statement may activate any granted role, so any applicable role counts.
 fn administrative(held: &[(String, String)], roles: u64) -> bool {
     roles > 0
         || held.iter().any(|(p, scope)| {
-            scope == "all databases" && !TRANSACTIONAL_GLOBAL.contains(&p.as_str())
+            scope == "all databases"
+                && !TRANSACTIONAL_GLOBAL.contains(&p.as_str())
+                && !MONITORING.contains(&p.as_str())
         })
 }
 
+/// Whether the account can read other accounts' statements or the binary log.
+fn monitoring(held: &[(String, String)]) -> bool {
+    held.iter()
+        .any(|(p, scope)| scope == "all databases" && MONITORING.contains(&p.as_str()))
+}
+
+/// A row or result packet larger than the connection's packet limit.
+fn packet_too_large(e: &mysql_async::Error) -> bool {
+    use mysql_common::proto::codec::error::PacketCodecError;
+    match e {
+        mysql_async::Error::Driver(mysql_async::DriverError::PacketTooLarge) => true,
+        mysql_async::Error::Io(mysql_async::IoError::Io(io)) => io
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<PacketCodecError>())
+            .is_some_and(|c| matches!(c, PacketCodecError::PacketTooLarge)),
+        _ => false,
+    }
+}
+
 fn native(e: mysql_async::Error) -> RestrictedReadError {
+    if packet_too_large(&e) {
+        // The statement chose a value larger than any byte cap permits.
+        return RestrictedReadError::new(
+            RestrictedReadErrorKind::TooLarge,
+            "A row exceeds the 1 MiB packet limit of restricted reads.",
+        );
+    }
     match e {
         mysql_async::Error::Server(s) => {
             let mut e =
@@ -322,6 +379,7 @@ async fn identity(conn: &mut Conn, engine: RestrictedEngine) -> Result<Restricte
         assumable_roles,
         // KILL never passes the keyword screen.
         signals_sessions: false,
+        reads_other_sessions: monitoring(&held),
     })
 }
 
@@ -377,6 +435,12 @@ async fn begin(conn: &mut Conn, engine: RestrictedEngine, caps: RestrictedReadCa
             "An account with administrative privileges or granted roles cannot run restricted reads.",
         ));
     }
+    if id.reads_other_sessions {
+        return Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Ineligible,
+            "An account that can read other accounts' statements or the binary log (PROCESS or replication privileges) cannot run restricted reads.",
+        ));
+    }
     let (read_only,): (i64,) = conn
         .query_first("SELECT @@session.transaction_read_only")
         .await
@@ -405,7 +469,7 @@ async fn guarded<T>(
     work: impl AsyncFnOnce(&mut Conn, RestrictedEngine) -> Result<(T, bool)>,
 ) -> Result<T> {
     if !conn.usable {
-        return Err(changed("The dedicated read connection is unavailable."));
+        return Err(changed("The dedicated read connection is unavailable.").infrastructure());
     }
     let engine = engine(&conn);
     let opts = conn.conn.opts().clone();
@@ -500,7 +564,10 @@ async fn execute_statement(
     guarded(conn, caps, cancel, async move |conn, engine| {
         let started = Instant::now();
         let conn_opts = conn.opts().clone();
-        let thread = begin(conn, engine, caps).await?;
+        // Everything before the submitted statement's prepare is infrastructure.
+        let thread = begin(conn, engine, caps)
+            .await
+            .map_err(RestrictedReadError::infrastructure)?;
         let statement = prepare(conn, sql).await?;
         let mut result = conn.exec_iter(&statement, ()).await.map_err(native)?;
         let fields = result.columns().unwrap_or_default();
@@ -588,7 +655,9 @@ pub async fn explain(
     let caps = caps.checked()?;
     guarded(conn, caps, cancel, async move |conn, engine| {
         let started = Instant::now();
-        begin(conn, engine, caps).await?;
+        begin(conn, engine, caps)
+            .await
+            .map_err(RestrictedReadError::infrastructure)?;
         // The statement alone must prepare as exactly one statement first.
         drop(prepare(conn, sql).await?);
         let plan: Option<String> = conn
@@ -617,7 +686,7 @@ pub async fn explain(
 
 #[cfg(test)]
 mod tests {
-    use super::administrative;
+    use super::{administrative, monitoring};
 
     fn held(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter()
@@ -649,6 +718,22 @@ mod tests {
         }
         // A role's privileges are not listed for the account itself.
         assert!(administrative(&reader, 1));
+        // Monitoring privileges change nothing but read other accounts'
+        // statements or the binary log: ineligible, and named as such.
+        assert!(!monitoring(&reader));
+        for privilege in [
+            "PROCESS",
+            "REPLICATION CLIENT",
+            "REPLICATION SLAVE",
+            "BINLOG MONITOR",
+            "SLAVE MONITOR",
+            "REPLICA MONITOR",
+        ] {
+            let mut account = reader.clone();
+            account.push((privilege.to_owned(), "all databases".to_owned()));
+            assert!(!administrative(&account, 0), "{privilege}");
+            assert!(monitoring(&account), "{privilege}");
+        }
     }
 
     #[test]
@@ -675,6 +760,9 @@ mod tests {
             "SELECT 'for connection'",
             "SELECT 'a /* b */ c'",
             "SELECT * FROM t FOR UPDATE",
+            "SHOW ENGINES",
+            "SHOW BINARY LOGS",
+            "SELECT * FROM information_schema.TABLES",
         ] {
             assert!(super::screen(sql).is_ok(), "{sql}");
         }
@@ -726,6 +814,22 @@ mod tests {
             "SHOW EXPLAIN FORMAT=JSON FOR 7",
             "show analyze for 7",
             "SHOW /* x */ ANALYZE FORMAT=JSON FOR 7",
+            // Process lists, statement history and logs of other sessions.
+            "SHOW PROCESSLIST",
+            "show full processlist",
+            "SELECT USER, INFO FROM information_schema.PROCESSLIST",
+            "SELECT info FROM INFORMATION_SCHEMA.processlist WHERE id <> CONNECTION_ID()",
+            "SELECT * FROM `information_schema`.`ProcessList`",
+            "SELECT * FROM sys.processlist",
+            "SELECT * FROM sys.x$processlist",
+            "SELECT sql_text FROM performance_schema.events_statements_current",
+            "SELECT * FROM PERFORMANCE_SCHEMA.threads",
+            "WITH p AS (SELECT * FROM information_schema.processlist) SELECT * FROM p",
+            "SHOW ENGINE INNODB STATUS",
+            "show engine innodb mutex",
+            "SHOW BINLOG EVENTS",
+            "SHOW BINLOG EVENTS IN 'binlog.000001'",
+            "SHOW RELAYLOG EVENTS",
             "/* unterminated SELECT 1",
             "--x\nSELECT 1",
             "SELECTED",

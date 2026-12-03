@@ -44,7 +44,16 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, EXECUTE, LOCK 
   CREATE TEMPORARY TABLES ON {db}.* TO 'ds_rr_writer'@'%';
 CREATE USER 'ds_rr_super'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
 GRANT SUPER ON *.* TO 'ds_rr_super'@'%';
-GRANT SELECT ON {db}.* TO 'ds_rr_super'@'%'""")
+GRANT SELECT ON {db}.* TO 'ds_rr_super'@'%';
+CREATE USER 'ds_rr_process'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT PROCESS ON *.* TO 'ds_rr_process'@'%';
+GRANT SELECT ON {db}.rr_probe TO 'ds_rr_process'@'%';
+CREATE USER 'ds_rr_replica'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT REPLICATION SLAVE ON *.* TO 'ds_rr_replica'@'%';
+GRANT SELECT ON {db}.rr_probe TO 'ds_rr_replica'@'%';
+CREATE USER 'ds_rr_binlog'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT REPLICATION CLIENT ON *.* TO 'ds_rr_binlog'@'%';
+GRANT SELECT ON {db}.rr_probe TO 'ds_rr_binlog'@'%'""")
                 fixture._admin("SET GLOBAL log_bin_trust_function_creators = 1" if engine == "mysql" else "SELECT 1")
                 fixture._admin(f"""DELIMITER //
 CREATE FUNCTION {db}.rr_stamp() RETURNS INT NOT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY DEFINER

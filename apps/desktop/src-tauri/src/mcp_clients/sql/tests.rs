@@ -59,6 +59,7 @@ impl Fixture {
         identity: RestrictedIdentity,
     ) -> String {
         let grantable = !identity.superuser
+            && !identity.reads_other_sessions
             && (environment != ProfileEnvironment::Production
                 || self.r.production_enabled(owner, 1));
         let view = McpSqlReview {
@@ -124,6 +125,7 @@ fn reader() -> RestrictedIdentity {
         write_privileges: vec![],
         assumable_roles: vec![],
         signals_sessions: false,
+        reads_other_sessions: false,
     }
 }
 
@@ -176,6 +178,23 @@ fn grants_refuse_superusers_unacknowledged_writers_and_unenabled_production() {
         f.grant(&client, &review, false)
             .unwrap_err()
             .contains("superuser")
+    );
+
+    let monitor = RestrictedIdentity {
+        reads_other_sessions: true,
+        ..reader()
+    };
+    let review = f.review(
+        &client,
+        &session,
+        owner,
+        ProfileEnvironment::Staging,
+        monitor,
+    );
+    assert!(
+        f.grant(&client, &review, false)
+            .unwrap_err()
+            .contains("other accounts' statements")
     );
 
     let writer = RestrictedIdentity {
@@ -550,6 +569,18 @@ fn review_warns_when_submitted_sql_can_signal_other_sessions() {
 }
 
 #[test]
+fn review_refuses_a_login_that_reads_other_sessions_statements() {
+    let identity = RestrictedIdentity {
+        reads_other_sessions: true,
+        ..reader()
+    };
+    let warnings = super::commands::review_warnings(&identity, false, false);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("ds_reader can read other accounts' statements"));
+    assert!(warnings[0].contains("SQL query grants are refused"));
+}
+
+#[test]
 fn a_result_over_the_delivery_limit_fails_stably() {
     let mut f = Fixture::new();
     let (client, session) = f.client(10);
@@ -695,7 +726,7 @@ fn automatic_release_returns_failure_codes_directly() {
 }
 
 #[test]
-fn infrastructure_failures_are_held_but_do_not_spend_the_budget() {
+fn failures_before_the_statement_are_held_but_do_not_spend_the_budget() {
     use datastratum_core::RestrictedReadErrorKind as Kind;
     let mut f = Fixture::new();
     let (client, session) = f.client(13);
@@ -707,15 +738,22 @@ fn infrastructure_failures_are_held_but_do_not_spend_the_budget() {
         reader(),
     );
     let grant = f.grant(&client, &review, false).unwrap();
+    // Opening the dedicated connection, beginning the read-only transaction and
+    // the eligibility check happen before the statement reaches the server.
     let infrastructure = [
-        RestrictedReadError::new(Kind::Unavailable, "The read connection closed."),
+        RestrictedReadError::new(Kind::Unavailable, "The read connection closed.").infrastructure(),
         RestrictedReadError::new(Kind::Cancelled, "The restricted read was cancelled."),
-        RestrictedReadError::new(Kind::Ineligible, "The login can now assume a superuser."),
-        RestrictedReadError::native(Some("53300".into()), None, "too many connections"),
-        RestrictedReadError::native(Some("57P01".into()), None, "terminating connection"),
-        RestrictedReadError::native(Some("08006".into()), None, "connection failure"),
-        RestrictedReadError::native(Some("08004".into()), Some(1040), "Too many connections"),
-        RestrictedReadError::native(Some("42000".into()), Some(1203), "max_user_connections"),
+        RestrictedReadError::new(Kind::Ineligible, "The login can now assume a superuser.")
+            .infrastructure(),
+        RestrictedReadError::new(Kind::SessionChanged, "The profile changed.").infrastructure(),
+        RestrictedReadError::native(Some("53300".into()), None, "too many connections")
+            .infrastructure(),
+        RestrictedReadError::native(Some("08006".into()), None, "connection failure")
+            .infrastructure(),
+        RestrictedReadError::native(Some("08004".into()), Some(1040), "Too many connections")
+            .infrastructure(),
+        RestrictedReadError::native(Some("42000".into()), Some(1203), "max_user_connections")
+            .infrastructure(),
     ];
     for (n, error) in infrastructure
         .into_iter()
@@ -734,19 +772,22 @@ fn infrastructure_failures_are_held_but_do_not_spend_the_budget() {
     assert_eq!(f.r.sql.grants[&grant].view.status, "active");
     assert_eq!(f.r.sql.grants[&grant].view.failures, 0);
 
-    // Refusals and errors the statement causes, including its own timeout, count.
+    // From prepare onwards every failure counts, whatever its kind or code,
+    // because the statement can choose which error it raises. A row over the
+    // packet limit, a lost connection or a server shutdown during the
+    // statement are no exception.
     for error in [
         refused(),
-        RestrictedReadError::native(Some("57014".into()), None, "statement timeout"),
+        RestrictedReadError::new(Kind::Unavailable, "The read connection closed."),
+        RestrictedReadError::new(Kind::TooLarge, "A row exceeds the packet limit."),
+        RestrictedReadError::native(Some("57P01".into()), None, "terminating connection"),
+        RestrictedReadError::native(Some("25P03".into()), None, "idle in transaction"),
+        RestrictedReadError::native(Some("08S01".into()), Some(1927), "Connection was killed"),
+        RestrictedReadError::new(Kind::SessionChanged, "COMMIT"),
         RestrictedReadError::new(
             Kind::Timeout,
             "The restricted read exceeded its time limit.",
         ),
-        RestrictedReadError::native(Some("55P03".into()), None, "lock timeout"),
-        RestrictedReadError::new(Kind::Unsupported, "screened"),
-        RestrictedReadError::new(Kind::MultipleStatements, "two statements"),
-        RestrictedReadError::new(Kind::SessionChanged, "COMMIT"),
-        RestrictedReadError::native(Some("HY000".into()), Some(1205), "lock wait timeout"),
     ] {
         let a = f.admit(&session, &grant).unwrap();
         f.r.finish_sql(&session, &a, Err(error), &f.clock, f.now)
@@ -755,4 +796,15 @@ fn infrastructure_failures_are_held_but_do_not_spend_the_budget() {
     }
     assert_eq!(f.r.sql.grants[&grant].view.failures, FAILURE_BUDGET);
     assert_eq!(f.r.sql.grants[&grant].view.status, "suspended");
+    for error in [
+        RestrictedReadError::native(Some("57014".into()), None, "statement timeout"),
+        RestrictedReadError::native(Some("55P03".into()), None, "lock timeout"),
+        RestrictedReadError::native(Some("53300".into()), None, "too many connections"),
+        RestrictedReadError::native(Some("HY000".into()), Some(1205), "lock wait timeout"),
+        RestrictedReadError::new(Kind::Ineligible, "raised by the statement"),
+        RestrictedReadError::new(Kind::Unsupported, "screened"),
+        RestrictedReadError::new(Kind::MultipleStatements, "two statements"),
+    ] {
+        assert!(super::client_caused(&error), "{error:?}");
+    }
 }

@@ -93,7 +93,14 @@ assumableRoles: Array<string>,
  * Submitted SQL could cancel or end other sessions of the same login
  * (PostgreSQL `pg_cancel_backend`/`pg_terminate_backend` are executable).
  */
-signalsSessions: boolean, };
+signalsSessions: boolean,
+/**
+ * The login can read other accounts' statement text or the binary log
+ * (MySQL/MariaDB PROCESS or replication and binlog monitoring
+ * privileges, PostgreSQL `pg_read_all_stats`/`pg_monitor`). Such a login
+ * cannot run restricted reads.
+ */
+readsOtherSessions: boolean, };
 
 export type RestrictedReadResult = { columns: Array<Column>, rows: Array<Array<Value>>, rowCount: number, truncated: RestrictedTruncation | null,
 /**

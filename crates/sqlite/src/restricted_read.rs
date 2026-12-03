@@ -57,6 +57,7 @@ pub fn inspect(session: &Session) -> Result<RestrictedIdentity, RestrictedReadEr
         write_privileges: Vec::new(),
         assumable_roles: Vec::new(),
         signals_sessions: false,
+        reads_other_sessions: false,
     })
 }
 
@@ -257,6 +258,7 @@ fn prepare<'c>(db: &'c Connection, sql: &str) -> Result<Statement<'c>, Restricte
             sqlstate: None,
             native_code: Some(ffi::SQLITE_READONLY),
             message: "SQLite reports that the statement can write.".into(),
+            infrastructure: false,
         });
     }
     Ok(statement)
@@ -360,6 +362,7 @@ fn file(e: FileError) -> RestrictedReadError {
         sqlstate: None,
         native_code: e.code,
         message: e.to_string(),
+        infrastructure: false,
     }
 }
 

@@ -46,4 +46,7 @@ SELECT current_user::text,
        COALESCE((SELECT pg_catalog.array_agg(label ORDER BY o, label) FROM writes), '{}'),
        -- A login can always signal its own other sessions unless EXECUTE was revoked.
        pg_catalog.has_function_privilege('pg_catalog.pg_terminate_backend(integer, bigint)', 'EXECUTE')
-         OR pg_catalog.has_function_privilege('pg_catalog.pg_cancel_backend(integer)', 'EXECUTE')
+         OR pg_catalog.has_function_privilege('pg_catalog.pg_cancel_backend(integer)', 'EXECUTE'),
+       -- pg_read_all_stats (and pg_monitor, which includes it) shows every
+       -- session's statement text in pg_stat_activity.
+       EXISTS (SELECT 1 FROM assumable WHERE rolname IN ('pg_read_all_stats', 'pg_monitor'))
