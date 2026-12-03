@@ -10,7 +10,7 @@ Status: Product direction confirmed; technical design is the implementation base
 
 DataStratum is a free, Apache-2.0-licensed, local-first database workbench for professional developers and database administrators. It will unify database exploration, query development, data editing, administration, schema design, migration, synchronization, backup, automation and AI-assisted engineering across relational, document, key-value and analytical databases.
 
-The commercial benchmark is [Navicat Premium Enterprise](https://www.navicat.com/en/products/navicat-premium-feature-matrix). The aim is comparable professional functionality over successive desktop releases, not a pixel-for-pixel clone or a promise of complete parity at V1. DataStratum must combine the breadth of Navicat and DBeaver, the SQL intelligence of IDEs, the approachable experience of modern database clients and a first-class, provider-neutral AI and MCP integration.
+The commercial benchmark is [Navicat Premium Enterprise](https://www.navicat.com/en/products/navicat-premium-feature-matrix). The aim is comparable professional functionality over successive desktop releases, not a pixel-for-pixel clone or a promise of complete parity at V1. DataStratum aims to combine broad multi-engine coverage, the SQL intelligence of IDEs, the approachable experience of modern database clients and a first-class, provider-neutral AI and MCP integration.
 
 Tagline: Every database. One workspace. Your machine. Your AI.
 
@@ -610,7 +610,7 @@ CI gates: formatting/Clippy/lint/type checks, license/dependency checks, unit te
 
 ## 22.1 Objective and scope
 
-Prove the architecture can become a credible Navicat alternative without structural rewrite. POC is a working vertical slice across all eight database families, deeper PostgreSQL/MySQL/SQLite, real MongoDB document and Redis/Valkey key operations, SQL Server typed queries and DuckDB analytics. It is not a production-ready V1. Build native packages on all three OS from day one and validate the hardest risks early.
+Prove the architecture can grow toward the benchmark's professional feature set without structural rewrite. POC is a working vertical slice across all eight database families, deeper PostgreSQL/MySQL/SQLite, real MongoDB document and Redis/Valkey key operations, SQL Server typed queries and DuckDB analytics. It is not a production-ready V1. Build native packages on all three OS from day one and validate the hardest risks early.
 
 POC must include connection manager, capability-aware object tree, Monaco editor with basic metadata completion, virtualized typed grid, staged edits/transactions, cancel and progress, PostgreSQL ER reverse engineering/schema diff/migration, PostgreSQL→MySQL transfer, CSV/JSON/Parquet export/import, PostgreSQL backup/restore, basic charts, app-open scheduler, portable workspace, CLI, one external plugin, one embedded AI provider and one external MCP client, plus human-approval security. Attempt supported subscription authorization as an explicit spike; use a real API or local provider if not eligible. Do not fake tool calls. Demonstrate read-only enforcement, denial and successful exact approved write.
 
@@ -757,3 +757,5 @@ Use current primary documentation at implementation; cited versioned specs and e
 * [SQLite documentation](https://sqlite.org/docs.html), [MongoDB Rust driver](https://www.mongodb.com/docs/drivers/rust/current/), and [Redis Rust client](https://docs.rs/redis/latest/redis/).  
 * [PostgreSQL documentation](https://www.postgresql.org/docs/), [MySQL documentation](https://dev.mysql.com/doc/), [MariaDB documentation](https://mariadb.com/docs/), and [SQL Server documentation](https://learn.microsoft.com/en-us/sql/).  
 * [DBeaver](https://dbeaver.io/), [DataGrip](https://www.jetbrains.com/datagrip/), [Beekeeper Studio](https://www.beekeeperstudio.io/), and [DbGate](https://dbgate.org/) as UX and feature benchmarks; do not copy proprietary assets or incompatible licensed code.
+
+*Navicat, DataGrip, DBeaver, Beekeeper Studio, DbGate and other product names in this document are trademarks of their respective owners. DataStratum is an independent project, not affiliated with or endorsed by them; the names identify feature and usability benchmarks only.*

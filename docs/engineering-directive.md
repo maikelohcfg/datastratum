@@ -6,14 +6,13 @@
 **Target platforms:** Windows, macOS and Linux  
 **Intended audience:** Software architects, implementation engineers, QA engineers, maintainers and AI coding agents
 
-**Foundational specification:**  
-https://docs.google.com/document/d/1-e8S4xI8-BBef-Pf2hOWBlb6Zb9ETK44QR1mEIEnOH8/edit
+**Foundational specification:** [DataStratum foundation](foundation.md)
 
 ---
 
 ## 1. Mission and expectations
 
-The engineering team is responsible for establishing the technical foundation of DataStratum, an entirely free, open-source, local-first database management platform intended to become a credible alternative to Navicat Premium, DataGrip and DBeaver.
+The engineering team is responsible for establishing the technical foundation of DataStratum, an entirely free, open-source, local-first database management platform whose long-term feature benchmark is established professional tools such as Navicat Premium, DataGrip and DBeaver.
 
 The objective is not to build another basic SQL client.
 
@@ -425,7 +424,7 @@ Production AI writes are disabled by default and require explicit enablement bef
 
 The workbench should feel like a modern professional development application.
 
-It should not simply reproduce Navicat's older interface conventions.
+It should have its own interaction design rather than reproduce the conventions of existing database tools.
 
 The primary workspace should contain:
 
@@ -1089,3 +1088,7 @@ Build something that developers and database administrators would genuinely want
 **The central measure of success is whether the POC establishes an architecture that can evolve into DataStratum V1 and beyond without requiring a fundamental rewrite.**
 
 Proceed with M0 and the initial technical spikes. Use the results to refine the implementation plan while preserving the established product direction.
+
+---
+
+*Navicat, DataGrip, DBeaver and other product names mentioned in this document are trademarks of their respective owners. DataStratum is an independent project and is not affiliated with or endorsed by them. The names are used only to describe feature benchmarks.*
