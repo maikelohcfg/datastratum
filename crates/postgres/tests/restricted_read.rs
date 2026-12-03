@@ -295,7 +295,56 @@ async fn restricted_reads_are_enforced_natively() {
         (r.row_count, r.truncated),
         (0, Some(RestrictedTruncation::Bytes))
     );
-    println!("row cap 200 and byte cap 4096 truncated explicitly");
+    // Execution stops near the byte cap. The statement fails at row 40, but the
+    // cap is reached at row 4 of the first 16-row batch, so the server never
+    // computes row 40 (it used to run to the 201-row limit first).
+    let r = restricted_read::execute(
+        reader().await,
+        "SELECT repeat('x', 1000) || (1 / (40 - g))::text \
+         FROM generate_series(1, 250) g",
+        caps(200, 4096, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (r.row_count, r.truncated),
+        (3, Some(RestrictedTruncation::Bytes))
+    );
+    // Batches still deliver every row up to the row cap.
+    let r = restricted_read::execute(
+        reader().await,
+        "SELECT g FROM generate_series(1, 33) g",
+        caps(200, 4096, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((r.row_count, r.truncated), (33, None));
+    let r = restricted_read::execute(
+        reader().await,
+        "SELECT g FROM generate_series(1, 32) g",
+        caps(32, 4096, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((r.row_count, r.truncated), (32, None));
+    let r = restricted_read::execute(
+        reader().await,
+        "SELECT g FROM generate_series(1, 33) g",
+        caps(32, 4096, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (r.row_count, r.truncated),
+        (32, Some(RestrictedTruncation::Rows))
+    );
+    println!(
+        "row cap 200 and byte cap 4096 truncated explicitly; execution stopped near the byte cap"
+    );
     let started = Instant::now();
     let e = restricted_read::execute(
         reader().await,

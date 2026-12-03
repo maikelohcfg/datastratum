@@ -16,8 +16,10 @@
 //! * The extended query protocol: Parse accepts exactly one statement (42601).
 //! * `statement_timeout`, `lock_timeout`, `client_connection_check_interval`
 //!   and a client-side deadline that sends a native cancel request.
-//! * The row cap is the protocol Execute row limit. The byte cap is applied to
-//!   the decoded values. Both mark explicit truncation.
+//! * The portal is executed in batches of 16 rows, streamed and decoded as
+//!   they arrive. Execution stops at the row cap (one row past it detects
+//!   truncation) or within one batch of the byte cap, which is applied to each
+//!   decoded row. Both mark explicit truncation.
 //! * After the statement the transaction start time, read-only setting and
 //!   identities must be unchanged, so `COMMIT`, `ROLLBACK` or a role switch
 //!   withholds the result.
@@ -34,6 +36,7 @@ use datastratum_core::{
     RestrictedIdentity, RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind,
     RestrictedReadResult, RestrictedTruncation,
 };
+use futures_util::TryStreamExt;
 use std::{future::Future, time::Instant};
 use tokio::time::{Duration, timeout};
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
@@ -289,6 +292,9 @@ pub fn screen(sql: &str) -> Result<()> {
     Ok(())
 }
 
+/// Rows per protocol Execute of the submitted statement's portal.
+const PORTAL_BATCH: usize = 16;
+
 /// Execute one caller-supplied statement and return at most `caps` of its result.
 pub async fn execute(
     session: Session,
@@ -318,41 +324,52 @@ pub async fn execute(
             })
             .collect();
         let portal = tx.bind(&statement, &[]).await.map_err(refused)?;
-        // The Execute row limit stops PostgreSQL after one row past the cap.
-        let fetched = tx
-            .query_portal(&portal, caps.max_rows as i32 + 1)
-            .await
-            .map_err(refused)?;
-        unchanged(&tx, &before).await?;
+        // The portal is executed in small batches whose rows are decoded as they
+        // arrive, so at most one undecoded row is held and neither this process
+        // nor the server runs far past the byte cap. The final Execute asks for
+        // one row past the row cap to detect row truncation.
         let budget = caps.max_bytes as usize;
         let mut rows = Vec::new();
         let mut bytes = 2usize;
         let mut truncated = None;
-        for (i, row) in fetched.iter().enumerate() {
-            if i as u32 == caps.max_rows {
-                truncated = Some(RestrictedTruncation::Rows);
+        'portal: loop {
+            let wanted = (caps.max_rows as usize + 1 - rows.len()).min(PORTAL_BATCH);
+            let stream = tx
+                .query_portal_raw(&portal, wanted as i32)
+                .await
+                .map_err(refused)?;
+            futures_util::pin_mut!(stream);
+            let mut received = 0;
+            while let Some(row) = stream.try_next().await.map_err(refused)? {
+                received += 1;
+                if rows.len() as u32 == caps.max_rows {
+                    truncated = Some(RestrictedTruncation::Rows);
+                    break 'portal;
+                }
+                let separator = usize::from(!rows.is_empty());
+                let remaining = budget.saturating_sub(bytes + separator);
+                match value::decode_row(&row, remaining) {
+                    Ok((values, size)) if size <= remaining => {
+                        bytes += size + separator;
+                        rows.push(values);
+                    }
+                    Ok(_) | Err(Error::RowTooLarge) => {
+                        truncated = Some(RestrictedTruncation::Bytes);
+                        break 'portal;
+                    }
+                    Err(e) => {
+                        return Err(RestrictedReadError::new(
+                            RestrictedReadErrorKind::Unsupported,
+                            e.to_string(),
+                        ));
+                    }
+                }
+            }
+            if received < wanted {
                 break;
             }
-            let separator = usize::from(i != 0);
-            let remaining = budget.saturating_sub(bytes + separator);
-            match value::decode_row(row, remaining) {
-                Ok((values, size)) if size <= remaining => {
-                    bytes += size + separator;
-                    rows.push(values);
-                }
-                Ok(_) | Err(Error::RowTooLarge) => {
-                    truncated = Some(RestrictedTruncation::Bytes);
-                    break;
-                }
-                Err(e) => {
-                    return Err(RestrictedReadError::new(
-                        RestrictedReadErrorKind::Unsupported,
-                        e.to_string(),
-                    ));
-                }
-            }
         }
-        drop(fetched);
+        unchanged(&tx, &before).await?;
         tx.rollback().await.map_err(refused)?;
         Ok(RestrictedReadResult {
             columns,
