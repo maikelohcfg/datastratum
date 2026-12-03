@@ -10,7 +10,7 @@ mod sse;
 mod transport;
 mod wire;
 
-pub use codex::CODEX_TESTED_VERSION;
+pub use codex::{CODEX_TESTED_VERSION, terminate_codex_processes};
 pub use envelope::{Column, Envelope, Reply, Scope, ToolCall};
 pub use provider::{
     AiProvider, Capabilities, Completion, Conversation, Message, ModelDescriptor, Prepared,

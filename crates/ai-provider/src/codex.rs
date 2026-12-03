@@ -170,10 +170,13 @@ struct Live {
     backlog: std::collections::VecDeque<(Value, usize)>,
     backlog_bytes: usize,
     directory: PathBuf,
+    group: group::Group,
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
+        // Codex and anything it started are stopped together, then the working directory goes.
+        self.group.terminate();
         let _ = self.child.start_kill();
         let _ = std::fs::remove_dir_all(&self.directory);
     }
@@ -213,6 +216,140 @@ fn version(user_agent: &str) -> Option<(u64, u64, u64)> {
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
+/// Codex and every process it starts, so they can be stopped together on drop, cancellation and
+/// application exit. Unix uses a new process group; Windows uses a job object that also kills its
+/// processes when DataStratum's handle closes.
+mod group {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[cfg(unix)]
+    type Raw = i32;
+    #[cfg(windows)]
+    type Raw = usize;
+    #[cfg(not(any(unix, windows)))]
+    type Raw = ();
+
+    static LIVE: Mutex<Option<HashMap<u64, Raw>>> = Mutex::new(None);
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn live<T>(f: impl FnOnce(&mut HashMap<u64, Raw>) -> T) -> T {
+        let mut guard = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        f(guard.get_or_insert_with(HashMap::new))
+    }
+
+    pub(super) fn configure(command: &mut tokio::process::Command) {
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(not(unix))]
+        let _ = command;
+    }
+
+    pub(super) struct Group(Option<u64>);
+
+    impl Group {
+        pub(super) fn adopt(child: &tokio::process::Child) -> Option<Self> {
+            #[cfg(unix)]
+            let raw = i32::try_from(child.id()?).ok()?;
+            #[cfg(windows)]
+            let raw = windows::job(child.raw_handle()?)?;
+            #[cfg(not(any(unix, windows)))]
+            let raw = {
+                let _ = child;
+                return None;
+            };
+            let token = NEXT.fetch_add(1, Ordering::Relaxed);
+            live(|m| m.insert(token, raw));
+            Some(Self(Some(token)))
+        }
+
+        pub(super) fn terminate(&mut self) {
+            if let Some(raw) = self.0.take().and_then(|t| live(|m| m.remove(&t))) {
+                kill(raw);
+            }
+        }
+
+        #[cfg(all(test, unix))]
+        pub(super) fn id(&self) -> Option<i32> {
+            self.0.and_then(|t| live(|m| m.get(&t).copied()))
+        }
+    }
+
+    impl Drop for Group {
+        fn drop(&mut self) {
+            self.terminate();
+        }
+    }
+
+    /// Stop every running Codex process group. Called when the application exits.
+    pub fn terminate_all() {
+        for (_, raw) in live(std::mem::take) {
+            kill(raw);
+        }
+    }
+
+    #[cfg(unix)]
+    fn kill(group: Raw) {
+        // SAFETY: signals a process group this module created; failure leaves nothing to clean up.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+
+    #[cfg(windows)]
+    fn kill(job: Raw) {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        // SAFETY: the job handle was created by `windows::job` and is closed exactly once here.
+        unsafe {
+            TerminateJobObject(job as HANDLE, 1);
+            CloseHandle(job as HANDLE);
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn kill(_: Raw) {}
+
+    #[cfg(windows)]
+    mod windows {
+        use std::os::windows::io::RawHandle;
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+
+        /// A job that holds the process and kills everything in it when its handle closes.
+        pub(super) fn job(process: RawHandle) -> Option<usize> {
+            // SAFETY: plain Win32 calls on a handle owned by this function and a live process handle.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const core::ffi::c_void,
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ) != 0
+                    && AssignProcessToJobObject(job, process as HANDLE) != 0;
+                if !ok {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(job as usize)
+            }
+        }
+    }
+}
+
+pub use group::terminate_all as terminate_codex_processes;
+
 impl Live {
     async fn start(binary: &Path, shell_for_test: bool) -> Result<Self, ProviderError> {
         let directory = private_directory()?;
@@ -240,6 +377,7 @@ impl Live {
             // Codex diagnostics can include account details; they are discarded.
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        group::configure(&mut command);
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(_) => {
@@ -247,7 +385,11 @@ impl Live {
                 return Err(unavailable());
             }
         };
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(group), Some(stdin), Some(stdout)) = (
+            group::Group::adopt(&child),
+            child.stdin.take(),
+            child.stdout.take(),
+        ) else {
             let _ = child.start_kill();
             let _ = std::fs::remove_dir_all(&directory);
             return Err(unavailable());
@@ -264,6 +406,7 @@ impl Live {
             backlog: Default::default(),
             backlog_bytes: 0,
             directory,
+            group,
         };
         let deadline = Instant::now() + START_TIMEOUT;
         let init = live
@@ -877,15 +1020,19 @@ mod tests {
         assert_eq!(version("no version"), None);
     }
 
-    /// Process tests run one at a time.
+    /// Process tests run one at a time: the exit test stops every Codex group in this process.
+    #[cfg(unix)]
     static PROCESSES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    #[cfg(unix)]
     struct Scratch(PathBuf);
+    #[cfg(unix)]
     impl Scratch {
         fn path(&self) -> &Path {
             &self.0
         }
     }
+    #[cfg(unix)]
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -924,5 +1071,78 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), "codex_backlog_exceeded");
         assert!(live.backlog_bytes <= BACKLOG_LIMIT);
+    }
+
+    #[cfg(unix)]
+    fn running(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[cfg(unix)]
+    async fn gone(pid: i32) -> bool {
+        for _ in 0..100 {
+            if !running(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    /// Start a fake Codex that leaves a grandchild running and reports its PID.
+    #[cfg(unix)]
+    async fn with_grandchild(directory: &Path) -> (Live, i32) {
+        let marker = directory.join("grandchild");
+        let binary = fake_codex(
+            directory,
+            &format!(
+                "sleep 300 & echo $! > '{}'; printf '%s\\n' '{{\"id\":2,\"result\":{{}}}}'",
+                marker.display()
+            ),
+        );
+        let mut live = Live::start(&binary, false).await.unwrap();
+        live.request("account/read", json!({}), Instant::now() + START_TIMEOUT)
+            .await
+            .unwrap();
+        let pid = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(running(pid));
+        (live, pid)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_a_session_stops_everything_codex_started() {
+        let _serial = PROCESSES.lock().await;
+        let directory = Scratch(private_directory().unwrap());
+        let (live, pid) = with_grandchild(directory.path()).await;
+        let group = live.group.id().unwrap();
+        let workdir = live.directory.clone();
+        drop(live);
+        assert!(
+            gone(pid).await,
+            "a process Codex started outlived the session"
+        );
+        assert!(gone(group).await);
+        assert!(!workdir.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn application_exit_stops_every_codex_process_group() {
+        let _serial = PROCESSES.lock().await;
+        let directory = Scratch(private_directory().unwrap());
+        let (live, pid) = with_grandchild(directory.path()).await;
+        terminate_codex_processes();
+        assert!(
+            gone(pid).await,
+            "a process Codex started outlived application exit"
+        );
+        assert_eq!(live.group.id(), None);
+        drop(live);
     }
 }

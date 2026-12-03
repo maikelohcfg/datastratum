@@ -1157,6 +1157,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "native-tls",
  "serde",
  "serde_json",
@@ -1164,6 +1165,7 @@ dependencies = [
  "tokio",
  "tokio-native-tls",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

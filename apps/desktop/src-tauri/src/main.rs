@@ -729,6 +729,8 @@ fn main() {
                     window.with_webview(|view| unsafe { ds_install_editor_history(view.inner()) });
             }
             if let tauri::RunEvent::Exit = event {
+                // Stop every Codex app server and anything it started.
+                datastratum_ai_provider::terminate_codex_processes();
                 // Close every open connection workspace concurrently.
                 tauri::async_runtime::block_on(app.state::<Workspaces>().close_all());
             }
