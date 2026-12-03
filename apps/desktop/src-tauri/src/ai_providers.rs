@@ -60,13 +60,17 @@ pub(crate) struct Usable {
     pub secret: Option<SecretValue>,
 }
 
+/// A resolved key and the binding it was resolved under.
+type Bound = ([u8; 32], Arc<SecretValue>);
+
 pub(crate) struct AiProviders {
     directory: PathBuf,
     file: Mutex<Option<File>>,
     session: CredentialVault,
     native: Mutex<Option<Arc<CredentialVault>>>,
-    /// Resolved keys, so admission checks do not reopen the OS vault on every request.
-    cache: Mutex<HashMap<Uuid, Arc<SecretValue>>>,
+    /// Resolved keys and their bindings, so admission checks do not reopen the OS vault on every
+    /// request.
+    cache: Mutex<HashMap<Uuid, Bound>>,
     #[cfg(test)]
     test_native: Option<Arc<CredentialVault>>,
 }
@@ -86,6 +90,25 @@ pub(crate) fn usable() -> (bool, Vec<Usable>) {
         Some(registry) => registry.usable(),
         None => (false, vec![]),
     }
+}
+
+/// Binds a key to the provider, type and endpoint it was entered for. The binding is stored in the
+/// vault item ahead of the key, so editing the settings file can neither redirect a key to another
+/// endpoint nor make another vault item, such as a database password, act as a provider key.
+fn binding(stored: &Stored) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(b"datastratum-ai-provider-key-v1\0");
+    digest.update(stored.id.as_bytes());
+    digest.update(serde_json::to_vec(&stored.kind).unwrap_or_default());
+    digest.update(b"\0");
+    digest.update(stored.endpoint.as_bytes());
+    digest.finalize().into()
+}
+
+/// The key in a vault item, when the item is bound to this provider as currently configured.
+fn bound_key(stored: &Stored, item: &SecretValue) -> Option<SecretValue> {
+    let (prefix, key) = item.expose().split_at_checked(32)?;
+    (!key.is_empty() && prefix == binding(stored)).then(|| SecretValue::new(key.to_vec()))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -215,16 +238,19 @@ impl AiProviders {
     }
 
     fn resolve(&self, stored: &Stored) -> Option<Arc<SecretValue>> {
-        if let Some(secret) = lock(&self.cache).get(&stored.id) {
+        let bound = binding(stored);
+        if let Some((cached, secret)) = lock(&self.cache).get(&stored.id)
+            && *cached == bound
+        {
             return Some(secret.clone());
         }
         let reference: CredentialRef = stored.credential.as_deref()?.parse().ok()?;
-        let secret = match self.vault(reference) {
+        let item = match self.vault(reference) {
             Some(vault) => vault.resolve(reference).ok()?,
             None => self.session.resolve(reference).ok()?,
         };
-        let secret = Arc::new(secret);
-        lock(&self.cache).insert(stored.id, secret.clone());
+        let secret = Arc::new(bound_key(stored, &item)?);
+        lock(&self.cache).insert(stored.id, (bound, secret.clone()));
         Some(secret)
     }
 
@@ -346,6 +372,15 @@ impl AiProviders {
         let Ok(reference) = text.parse::<CredentialRef>() else {
             return Ok(());
         };
+        // Delete only an item bound to this provider. A reference to any other vault item was not
+        // written by this registry, so only the reference is dropped.
+        let item = match self.vault(reference) {
+            Some(vault) => vault.resolve(reference),
+            None => self.session.resolve(reference),
+        };
+        if item.is_ok_and(|item| bound_key(stored, &item).is_none()) {
+            return Ok(());
+        }
         let removed = match self.vault(reference) {
             Some(vault) => vault.remove(reference),
             None if reference.storage() == datastratum_credentials::CredentialStorage::Native => {
@@ -549,13 +584,17 @@ impl AiProviders {
         let mut providers = file.providers.clone();
         // Remove the previous key before recording the new reference.
         self.forget(&mut providers[index])?;
+        let mut item = Vec::with_capacity(32 + secret.expose().len());
+        item.extend_from_slice(&binding(&providers[index]));
+        item.extend_from_slice(secret.expose());
+        let item = SecretValue::new(item);
         let reference = match choice.storage {
             ProfileStorage::Native => self
                 .native()
                 .ok_or(VAULT)?
-                .create(&secret)
+                .create(&item)
                 .map_err(|_| VAULT)?,
-            _ => self.session.create(&secret).map_err(|_| VAULT)?,
+            _ => self.session.create(&item).map_err(|_| VAULT)?,
         };
         providers[index].credential = Some(reference.to_string());
         providers[index].revision += 1;

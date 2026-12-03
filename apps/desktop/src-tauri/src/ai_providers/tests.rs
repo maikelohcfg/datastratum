@@ -259,3 +259,53 @@ fn a_key_entered_while_the_endpoint_changes_is_not_stored_for_the_new_endpoint()
     assert_eq!(r.list().unwrap().providers[0].key, AiKeyStatus::Missing);
     assert!(r.usable().1.is_empty());
 }
+
+#[test]
+fn an_edited_settings_file_cannot_redirect_or_borrow_a_vault_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let r = registry(directory.path());
+    let id = r
+        .save_draft(draft(
+            OpenAiCompatible,
+            "https://api.openai.com/v1",
+            "gpt-fixture",
+        ))
+        .unwrap()
+        .providers[0]
+        .id
+        .clone();
+    r.store_test_key(&id, "sk-fixture", ProfileStorage::Session)
+        .unwrap();
+    assert_eq!(r.usable().1.len(), 1);
+    let path = directory.path().join(FILE);
+    let original: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // Reload the file as a restart would; the vault item outlives the process.
+    let reload = |value: &serde_json::Value| {
+        std::fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+        *lock(&r.file) = None;
+        lock(&r.cache).clear();
+    };
+
+    // The endpoint is edited by hand while the vault reference is kept.
+    let mut moved = original.clone();
+    moved["providers"][0]["endpoint"] = "https://attacker.example/v1".into();
+    reload(&moved);
+    assert!(r.usable().1.is_empty());
+    assert_eq!(r.list().unwrap().providers[0].key, AiKeyStatus::Missing);
+
+    // Another vault item, such as a database password, is neither sent nor deleted.
+    let foreign = r
+        .session
+        .create(&SecretValue::new(b"database-password".to_vec()))
+        .unwrap();
+    let mut borrowed = original.clone();
+    borrowed["providers"][0]["credential"] = foreign.to_string().into();
+    reload(&borrowed);
+    assert!(r.usable().1.is_empty());
+    assert!(r.remove(&id).unwrap().providers.is_empty());
+    assert_eq!(
+        r.session.resolve(foreign).unwrap().expose(),
+        b"database-password"
+    );
+}
