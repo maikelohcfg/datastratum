@@ -105,8 +105,9 @@ const PROFILE_SELECT: &str = "SELECT id,revision,name,environment,host,port,db_n
 
 /// Any stored network engine may carry an SSH route. Earlier releases treated
 /// a direct-engine route as corrupt. Their list fails at the first such row,
-/// so the whole page fails to load, and opening the profile fails too. They
-/// never connect it without its bastion.
+/// so the whole page fails to load, and opening the profile fails too. The
+/// profile can only be removed from a newer release, or the app upgraded.
+/// They never connect it without its bastion.
 fn stored_engine(
     engine: &str,
     direct: bool,

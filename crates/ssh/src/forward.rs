@@ -302,9 +302,12 @@ async fn relay(
 /// driver socket; bytes are never replayed on a different channel.
 ///
 /// The driver may half-close first and still read the reply, so its EOF
-/// waits for the channel. When the channel ends first, the driver's side is
-/// abandoned at once: an idle driver must not hold the relay, its permit or
-/// the exited OpenSSH child.
+/// waits for the channel. When the channel's output ends first, the relay
+/// stops reading from the driver at once: anything the driver writes after
+/// that is dropped, never sent, and the driver sees the connection close.
+/// An idle driver therefore cannot hold the relay, its permit or the exited
+/// OpenSSH child. The database servers routed here close both directions
+/// together, and nothing retries the dropped bytes.
 async fn pipe(socket: TcpStream, channel: Channel) {
     let Channel { io, mut child } = channel;
     let (mut output, mut input) = io.into_inner();
