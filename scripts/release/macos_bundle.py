@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from mac_mongo_acceptance import package_executable  # noqa: E402
 from installed_sidecars import check  # noqa: E402
+from notices import NOTICES  # noqa: E402
 
 
 def output(*argv, **kwargs):
@@ -42,7 +43,7 @@ def main():
         binaries = [desktop, cli, mcp, duck]
         for binary in binaries:
             assert output("lipo", "-archs", binary) == a.arch, binary.name
-        for notice in ["LICENSE", "NOTICE", "DuckDB-NOTICES.txt"]:
+        for notice in NOTICES:
             assert (contents / "Resources" / notice).stat().st_size > 0, notice
         state = Path(tmp) / "app"
         state.mkdir(mode=0o700)

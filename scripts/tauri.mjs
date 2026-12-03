@@ -64,6 +64,12 @@ if (["dev", "build", "bundle"].includes(args[0]) && !options.some(a => ["--help"
     return stem;
   });
   const bundle = {externalBin: stems};
+  if (args[0] !== "dev") {
+    // Vite writes the renderer's third-party notices beside the built assets.
+    // Ship them as readable files too. Development runs have no built renderer.
+    bundle.resources = Object.fromEntries(["third-party-licenses.md", "monaco-third-party-notices.txt",
+      "sql-format-worker-licenses.txt"].map(name => ["../dist/" + name, name]));
+  }
   if (release && target.endsWith("-apple-darwin") && target !== "universal-apple-darwin") {
     // Upstream distributes a universal DuckDB. Ship only the slice this app can load.
     run("python3", ["scripts/prepare_duckdb.py", "--target", target, ...(cargoArgs.includes("--offline") ? ["--offline"] : [])]);

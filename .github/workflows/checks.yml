@@ -51,6 +51,10 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda
         with:
           command: check advisories licenses sources
+      - name: Check the Rust licence bundle shipped in the installers is current
+        run: |
+          cargo install --locked cargo-about@0.9.3 --features cli
+          python3 scripts/release/licenses.py --check
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 24.21.0
