@@ -6,6 +6,7 @@ import { catalogText, displayPgIdentifier } from "./catalog-identifier";
 import { useAiContext } from "./use-ai-context";
 import { emptyIndexQuery, IndexFields, SavedProposals, validIndexQuery } from "./ai-index-context";
 import { IndexPlan } from "./index-plan";
+import AiProviderSettingsDialog, { Badges } from "./ai-provider-settings";
 import "./ai-context.css";
 
 const text = (s: string) => catalogText(s).text;
@@ -47,7 +48,7 @@ function Panel({ title, body, children }: { title: string; body?: string; childr
 function Facts({ recipient, object, role, revision }: { recipient?: AiRecipient; object: string; role: string; revision: number }) {
   return <div className="ai-facts">
     <div><small>Recipient</small><strong>{recipient ? text(recipient.label) + " · " + text(recipient.model) : "Select a recipient"}</strong>
-      {recipient && <code>{text(recipient.endpoint)}</code>}</div>
+      {recipient && <code>{text(recipient.endpoint)}</code>}{recipient && <Badges local={recipient.local} experimental={recipient.experimental}/>}</div>
     <div><small>Selected object</small><strong>{object}</strong><code>{role} · Revision {revision}</code></div>
   </div>;
 }
@@ -77,6 +78,9 @@ export default function AiContextWorkspace({ target, schema, table, active, open
   const [recipientId, setRecipientId] = useState("");
   const [localOnly, setLocalOnly] = useState(true);
   const [confirmRemote, setConfirmRemote] = useState(false);
+  const [managing, setManaging] = useState(false);
+  const [refocus, setRefocus] = useState(false);
+  const providers = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const phase = turn?.phase;
   const sending = m.busy === "Waiting for the provider" || phase === "firstSending" || phase === "metadataSending";
@@ -96,7 +100,9 @@ export default function AiContextWorkspace({ target, schema, table, active, open
     if (lastStep.current !== screen && active) heading.current?.focus();
     lastStep.current = screen;
   }, [active, screen]);
-  useEffect(() => { if (!active) setConfirmRemote(false); }, [active]);
+  useEffect(() => { if (!active) { setConfirmRemote(false); setManaging(false); } }, [active]);
+  // The opener is disabled while the context reloads, so return focus once it is enabled again.
+  useEffect(() => { if (refocus && !busy && !sending) { providers.current?.focus(); setRefocus(false); } }, [refocus, busy, sending]);
 
   function toggleColumn(name: string) {
     const included = new Set(chosen);
@@ -113,7 +119,9 @@ export default function AiContextWorkspace({ target, schema, table, active, open
     setLocalOnly(true); setRecipientId(""); setPrompt(defaultPrompt); setColumns(null); setConfirmRemote(false);
     void m.restart();
   }
-  const route = recipient?.local ? "The recipient is a loopback endpoint on this device."
+  const route = recipient?.kind === "codex"
+    ? "Experimental. This request goes to your installed Codex CLI, which adds its own instructions and sends it to OpenAI under your Codex account. Its retention policy applies. Codex commands and file changes are declined."
+    : recipient?.local ? "The recipient is a loopback endpoint on this device."
     : "This request sends the displayed content to your remote provider. Its retention policy applies.";
 
   return <div className="ai-scroll"><div className="ai-layout">
@@ -122,7 +130,8 @@ export default function AiContextWorkspace({ target, schema, table, active, open
       {entry && (!phase || selected.length > 0) && <section className="ai-catalog"><h3>Selected columns</h3><Columns columns={selected}/><p>Visible to {role}.</p></section>}</aside>
     <section className="ai-assistant" aria-label="Contextual assistant">
       <header className="ai-head"><div><span className="ai-crumb">Assistant</span><h1 ref={heading} tabIndex={-1}>AI context &amp; disclosure</h1></div>
-        {entry && <button disabled={busy || sending} onClick={newTurn}>New turn…</button>}</header>
+        <div className="ai-actions"><button ref={providers} disabled={busy || sending} onClick={() => setManaging(true)}>AI providers…</button>
+        {entry && <button disabled={busy || sending} onClick={newTurn}>New turn…</button>}</div></header>
       <ol className="ai-steps" aria-label="Turn progress">{steps.map((s, i) => <li key={s} aria-current={step === i ? "step" : undefined}>{s}</li>)}</ol>
       <Facts recipient={recipient} object={object} role={role} revision={target.connectionRevision}/>
       {!entry ? <Panel title={busy ? "Opening context…" : "Metadata context unavailable"}>{!busy && <button onClick={newTurn}>Check context</button>}</Panel>
@@ -139,7 +148,7 @@ export default function AiContextWorkspace({ target, schema, table, active, open
               <label htmlFor={formId + "-provider"}>Provider and model</label>
               <select id={formId + "-provider"} value={recipient?.id ?? ""} disabled={busy} onChange={e => setRecipientId(e.target.value)}>
                 {!recipient && <option value="">Select a recipient</option>}
-                {entry.recipients.map(r => <option key={r.id} value={r.id} disabled={localOnly && !r.local}>{text(r.label)} · {text(r.model)}</option>)}</select>
+                {entry.recipients.map(r => <option key={r.id} value={r.id} disabled={localOnly && !r.local}>{text(r.label)} · {text(r.model)}{r.local ? "" : " · leaves this device"}{r.experimental ? " · experimental" : ""}</option>)}</select>
               <label htmlFor={formId + "-task"}>Assistant task</label><select id={formId + "-task"} value={indexMode ? "index" : "metadata"} disabled={busy} onChange={e=>changeTask(e.target.value === "index")}>
                 <option value="metadata">Explain column metadata</option><option value="index">Investigate a query for an index</option></select>
               <label htmlFor={formId + "-prompt"}>Prompt</label><textarea id={formId + "-prompt"} maxLength={500} value={prompt} disabled={busy} onChange={e => setPrompt(e.target.value)} />
@@ -175,6 +184,7 @@ export default function AiContextWorkspace({ target, schema, table, active, open
         {turn?.events.length ? <ol>{turn.events.map((event, i) => <li key={i}>{(estimating ? indexEvents[event] : undefined) ?? eventNames[event] ?? text(event)}</li>)}</ol> : <p>No events recorded.</p>}
         <p>History is off for this turn.</p></details>
       <span className="ai-sr-only" role="status">{m.busy || title}</span>
+      {managing && active && <AiProviderSettingsDialog close={() => { setManaging(false); setRefocus(true); if (!turn && !busy) void m.restart(); }}/>}
       {confirmRemote && active && <RemoteChoice close={allow => { setConfirmRemote(false); if (allow) setLocalOnly(false); }}/>}
     </section></div></div>;
 }

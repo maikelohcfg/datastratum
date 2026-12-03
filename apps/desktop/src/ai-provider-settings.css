@@ -1,0 +1,38 @@
+.aip-dialog { width: min(680px,94vw); max-height: 88vh; overflow: auto; padding: 18px 20px; border: 1px solid var(--line); border-radius: 7px;
+  color: var(--ink); background: var(--paper); font-size: 13px; box-sizing: border-box; }
+.aip-dialog * { box-sizing: border-box; }
+.aip-dialog::backdrop { background: #14244a55; }
+.aip-dialog p { margin: 7px 0; color: var(--sub); line-height: 1.5; }
+.aip-head { display: flex; justify-content: space-between; align-items: start; gap: 10px; }
+.aip-head h2 { font-size: 19px; margin: 3px 0; color: var(--ink); }
+.aip-dialog button { color: var(--sub); background: var(--paper); border: 1px solid var(--line); border-radius: 4px;
+  padding: 6px 10px; font-weight: 600; font-size: 12px; cursor: pointer; }
+.aip-dialog button:disabled { opacity: .55; cursor: default; }
+.aip-dialog .ai-primary { color: #fff; background: var(--dark-action-fill, var(--action)); border-color: var(--action); }
+.aip-local { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; padding: 9px 11px; margin: 10px 0; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--side); font-weight: 600; }
+.aip-local small { flex-basis: 100%; color: var(--muted); font-weight: 400; margin-left: 22px; }
+.aip-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.aip-list > li { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; background: var(--paper); overflow-wrap: anywhere; }
+.aip-list > li[aria-current="true"] { border-color: var(--action); }
+.aip-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.aip-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; color: var(--muted); font-size: 11px; }
+.aip-meta code, .aip-dialog code { font-family: var(--mono); }
+.aip-empty { color: var(--muted); }
+.aip-badges { display: inline-flex; gap: 5px; flex-wrap: wrap; }
+.aip-badge { border: 1px solid var(--tint-line); border-radius: 3px; padding: 2px 6px; font-size: 11px; font-weight: 600;
+  color: var(--emphasis); background: var(--tint); }
+.aip-badge.remote, .aip-badge.experimental { color: var(--dark-amber-text, #714914); border-color: var(--dark-amber-edge, #a77a33);
+  background: var(--dark-amber-surface, #fff7e8); }
+.aip-ok { font-size: 12px; }
+.aip-dialog .aip-warn { color: var(--dark-amber-text, #714914); font-size: 12px; }
+.aip-form { border-top: 1px solid var(--line); padding-top: 10px; }
+.aip-form h3 { font-size: 15px; margin: 4px 0 6px; }
+.aip-form label { display: block; margin: 10px 0 4px; color: var(--sub); font-weight: 600; }
+.aip-form input, .aip-form select { display: block; width: 100%; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 4px;
+  background: var(--paper); color: var(--ink); font: inherit; }
+.aip-form .aip-help { font-size: 12px; }
+.aip-model { display: flex; gap: 8px; }
+.aip-model select { flex: 1; }
+.aip-status { min-height: 1.2em; font-size: 12px; }
+.aip-dialog .ai-actions { margin-top: 8px; }

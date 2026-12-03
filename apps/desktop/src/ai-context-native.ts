@@ -12,7 +12,8 @@ function ensure(condition: unknown): asserts condition {
 }
 
 function sameRecipient(a: AiRecipient, b: AiRecipient) {
-  return a.id === b.id && a.endpoint === b.endpoint && a.label === b.label && a.model === b.model && a.local === b.local;
+  return a.id === b.id && a.endpoint === b.endpoint && a.label === b.label && a.model === b.model && a.local === b.local &&
+    a.kind === b.kind && a.experimental === b.experimental;
 }
 
 export function releaseContext(sessionId: string, contextId: string) {
@@ -24,7 +25,8 @@ export async function openContext(sessionId: string, schema: string, table: stri
   ensure(entry.id && entry.role && Array.isArray(entry.columns) && Array.isArray(entry.recipients));
   ensure(entry.columns.every(c => c.name && c.nativeType && typeof c.nullable === "boolean"));
   ensure(new Set(entry.columns.map(c => c.name)).size === entry.columns.length);
-  ensure(entry.recipients.every(r => r.id && r.label && r.model && r.endpoint && typeof r.local === "boolean"));
+  ensure(entry.recipients.every(r => r.id && r.label && r.model && r.endpoint && typeof r.local === "boolean" &&
+    ["ollama", "openAiCompatible", "anthropic", "codex"].includes(r.kind) && typeof r.experimental === "boolean" && (!r.experimental || !r.local)));
   ensure(new Set(entry.recipients.map(r => r.id)).size === entry.recipients.length);
   return entry;
 }

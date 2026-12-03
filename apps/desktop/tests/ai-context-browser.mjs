@@ -8,10 +8,10 @@ export function aiContextBridge() {
     environment:"Development", environmentLaunched:false, host:"pg.invalid", port:5432, engine:"PostgreSQL 16", transaction:"Idle" };
   const columns = ["id","customer_id","placed_at","total"].map((name,i) => ({name, nativeType:["bigint","bigint","timestamp with time zone","numeric"][i], nullable:false}));
   const recipients = [
-    {id:"local", label:"Local Ollama", endpoint:"http://127.0.0.1:11434/api/chat", model:"fixture-tools", local:true},
-    {id:"remote", label:"Team endpoint", endpoint:"https://team.invalid/api/chat", model:"team-tools", local:false}
+    {id:"local", label:"Local Ollama", endpoint:"http://127.0.0.1:11434/api/chat", model:"fixture-tools", local:true, kind:"ollama", experimental:false},
+    {id:"remote", label:"Team endpoint", endpoint:"https://team.invalid/api/chat", model:"team-tools", local:false, kind:"ollama", experimental:false}
   ];
-  const f = window.aiFixture = { calls:[], mode:"normal", offline:false, contexts:0, request:0, released:[], source:target };
+  const f = window.aiFixture = { calls:[], mode:"normal", offline:false, contexts:0, request:0, released:[], source:target, recipients };
   const turns = new Map(), contexts = new Map(), proposals = new Map();
   f.proposals = proposals;
   const body = (id, value) => { const raw = JSON.stringify(value); return {id, body:raw, bytes:new TextEncoder().encode(raw).length}; };
