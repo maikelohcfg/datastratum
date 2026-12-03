@@ -25,6 +25,17 @@ The Vite development server binds to the loopback address on port 1420. The pack
 
 **Open native entry** opens the operating system’s protected password field for the displayed database target. Choose device storage or **This session only**. A new or edited draft shows **Credential ready for this target** until you save it. An unchanged saved profile can receive an immediate credential update or a session-only override that expires when the app exits. When the profile reports **Credential outcome unconfirmed**, choose **Check status** to reconcile the original native item. [Native credential approval](../../docs/design/native-credential-v1/review.md) · [Platform verification](../../docs/verification/m0.md)
 
+## Route a MySQL, MariaDB, MongoDB, Redis or Valkey profile through SSH
+
+Saved MySQL, MariaDB, MongoDB, Redis and Valkey profiles can use the same bastion settings and host-key trust as PostgreSQL. SQLite and DuckDB open local files and have no SSH option.
+
+1. Create or open the profile and enter the database **hostname as the bastion resolves it**, its port and the database credentials as usual. Choose the CA in **Transport & trust** when the server uses a private one.
+2. In **Transport & trust**, turn on **Use bastion** and enter the bastion host, SSH port and SSH user. Load the SSH login key into your local SSH agent. DataStratum asks the agent for a public-key login only. It does not take SSH passwords or key files.
+3. Choose **Test connection**. On first use, the receipt shows the bastion’s ED25519 fingerprint. Compare it with one obtained independently from the bastion administrator, enter it and choose **Compare and trust this host**. The pin covers that bastion host and port on this device, for every profile that uses it.
+4. Test again, then save. **Connect** opens the workspace through the bastion.
+
+Each database session opens its own private OpenSSH channel: MySQL and MariaDB query tabs, Data tabs and their control connections, MongoDB’s monitoring and pooled connections, and every Redis or Valkey socket. TLS still verifies the certificate against the profile’s database hostname and CA, never against the tunnel. MongoDB connects to the one saved server only, so topology discovery cannot reach other hosts through the bastion. A changed bastion key blocks every new session with **SSH host key changed** until you review the profile. If the bastion drops, the affected session reports a connection failure. Nothing is resent automatically. Disconnecting or quitting closes the session’s channels and its private loopback listener. [Verification](../../docs/verification/ssh-all-engines.md)
+
 ## Use the SQL workspace
 
 Connect to PostgreSQL 16 and choose **New SQL** in the tab strip. Every new SQL tab opens a separate session on that connection. Changing tabs preserves its transaction, temporary tables, draft and most recent run while the tab is open. The footer and execution toolbar identify the active target.

@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -210,7 +211,67 @@ def verify_network():
         client.sendall(request)
         if client.recv(1) not in (b"S", b"N"):
             raise ValueError("The Toxiproxy fixture did not forward the PostgreSQL handshake.")
+    forwarded = verify_routed_services(ssh[:-3])
     print("Verified PostgreSQL handshakes through strict-host-key SSH and through Toxiproxy.")
+    if forwarded:
+        print("Verified unauthenticated protocol greetings through the same bastion for "
+              + ", ".join(forwarded) + ".")
+
+
+def mongo_hello():
+    # OP_MSG {hello: 1, $db: "admin"}; hello needs no authentication.
+    body = (b"\x10hello\x00" + struct.pack("<i", 1)
+            + b"\x02$db\x00" + struct.pack("<i", 6) + b"admin\x00")
+    document = struct.pack("<i", len(body) + 5) + body + b"\x00"
+    message = struct.pack("<I", 0) + b"\x00" + document
+    return struct.pack("<iiii", 16 + len(message), 1, 0, 2013) + message
+
+
+def through_bastion(ssh, target, request, size):
+    import selectors
+    tunnel = subprocess.Popen([*ssh, "-W", target, "dsfixture@127.0.0.1"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        if request:
+            tunnel.stdin.write(request)
+            tunnel.stdin.flush()
+        reply = b""
+        with selectors.DefaultSelector() as wait:
+            wait.register(tunnel.stdout, selectors.EVENT_READ)
+            deadline = time.monotonic() + 15
+            while len(reply) < size and time.monotonic() < deadline:
+                if not wait.select(max(0.0, deadline - time.monotonic())):
+                    break
+                chunk = os.read(tunnel.stdout.fileno(), size - len(reply))
+                if not chunk:
+                    break
+                reply += chunk
+        return reply
+    finally:
+        tunnel.kill()
+        tunnel.wait(timeout=5)
+
+
+def verify_routed_services(ssh):
+    # The fixture services speak their native protocols without TLS. Each check
+    # proves only that the bastion forwards to the service; no credential is sent.
+    running = set(compose("ps", "--status", "running", "--services", capture=True).split())
+    checks = {
+        "mysql": ("mysql:3306", b"", 5, lambda r: r[4:5] == b"\x0a"),
+        "mariadb": ("mariadb:3306", b"", 5, lambda r: r[4:5] == b"\x0a"),
+        "mongo": ("mongo:27017", mongo_hello(), 16,
+                  lambda r: len(r) == 16 and struct.unpack("<i", r[12:16])[0] == 2013),
+        "redis": ("redis:6379", b"PING\r\n", 7, lambda r: r.startswith((b"-NOAUTH", b"+PONG"))),
+        "valkey": ("valkey:6379", b"PING\r\n", 7, lambda r: r.startswith((b"-NOAUTH", b"+PONG"))),
+    }
+    verified = []
+    for service, (target, request, size, accepted) in checks.items():
+        if service not in running:
+            continue
+        if not accepted(through_bastion(ssh, target, request, size)):
+            raise ValueError(f"The fixture bastion did not forward the {service} protocol greeting.")
+        verified.append(service)
+    return verified
 
 
 def up_profile(args):
