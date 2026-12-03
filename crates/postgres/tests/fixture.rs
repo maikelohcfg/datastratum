@@ -775,17 +775,24 @@ async fn cancellation_wakes_blocked_prepare_and_pre_dispatch_sink() {
     observer.close().await.unwrap();
 }
 
-/// R16: only a FATAL end the server reports to a running statement settles a retired
-/// session's end. A user's `RAISE` with the same SQLSTATE is an ordinary error: its
-/// SQLSTATE still retires the session locally, but the transaction was open, so the end
-/// is unconfirmed.
+/// R16: a user's `RAISE` with an administrator-shutdown SQLSTATE is not the server's end.
+/// Its SQLSTATE retires the session; the settle then reads the server's answer, rolls the
+/// open transaction back and confirms the close. A FATAL end the server reports to a
+/// running statement leaves nothing to answer and is confirmed on its own.
 #[tokio::test]
 #[ignore = "requires a DataStratum PostgreSQL fixture"]
 async fn only_a_fatal_server_end_confirms_a_retired_session() {
     let mut raised = session().await;
+    let mut observer = session().await;
     collect(&mut raised, "BEGIN", &[], PageLimits::default())
         .await
         .unwrap();
+    rows(
+        &mut raised,
+        "SELECT pg_catalog.pg_advisory_xact_lock(42016)::text",
+        &[],
+    )
+    .await;
     let error = collect(
         &mut raised,
         "DO $$ BEGIN RAISE EXCEPTION 'not an end' USING ERRCODE = '57P01'; END $$",
@@ -796,7 +803,19 @@ async fn only_a_fatal_server_end_confirms_a_retired_session() {
     .unwrap_err();
     assert!(matches!(&error, Error::Database { sqlstate, .. } if sqlstate == "57P01"));
     assert!(matches!(raised.operation(), Err(Error::SessionClosed)));
-    assert!(matches!(raised.close().await, Err(Error::EndUnconfirmed)));
+    raised.close().await.unwrap();
+    let free = rows(
+        &mut observer,
+        "SELECT pg_catalog.pg_try_advisory_lock(42016)",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        free,
+        [vec![Value::Bool(true)]],
+        "the transaction stayed open"
+    );
+    observer.close().await.unwrap();
 
     let mut ended = session().await;
     let mut observer = session().await;

@@ -43,7 +43,7 @@ impl Target {
         .unwrap_or(Err(TableError::QueryLimit))
     }
     async fn inspect_session(session: &mut Session, table: &Table) -> Result<Self, TableError> {
-        let mut read = ReadTransaction::begin(session).await?;
+        let mut read = ReadTransaction::begin_for_import(session).await?;
         let result = async {
             command(read.session, "SET LOCAL search_path TO pg_catalog, pg_temp").await?;
             let current = catalog::describe(read.session, &table.schema, &table.name).await?;

@@ -132,6 +132,30 @@ One integration run on the final tree passed:
 - `cargo test --locked -p datastratum-desktop`: 135 passed, 37 ignored. The same with `--features fixtures`: 135 passed, 103 ignored.
 - Both bindings checks, `pnpm desktop:build` and the `multi-connection` and `multi-connection-review` browser groups.
 
+## Fifth pass
+
+A fifth review found that two `table_browse` tests in the repository's own CI step had failed since the third-pass fixes (R18). It also found that three ordinary closes on a working route were still reported unconfirmed (R19): Stop on a streaming result, a row over the SQL tab's 1 MiB page budget, and the query builder's metadata read. And it found that the README claimed a rollback for a refused autocommit write (R20). It added nine tests, three of which failed. The fixes were checked on macOS arm64 against PostgreSQL 16.16 on loopback.
+
+- **One mechanism.** `Session::retire` is now the one place a session is retired, and it settles the session. Within two seconds it reads the rest of every reply to ReadyForQuery, sends `ROLLBACK` if a transaction is open, never `COMMIT`, and sends Terminate. The close reports from that outcome. A Data tab read in a read-only transaction that is abandoned also gets a cancel request. A Stop, a deadline and a close send their own cancel. A result refused here and every writer get no cancel.
+- **R18.** `byte_bounded_continuation_and_dropped_read_retires_its_session` and `read_only_connection_preserves_role_search_path_and_reports_oversized_values` pass unchanged.
+- **R19.** Each close on a working route was confirmed:
+  - Stop while rows stream, then Close: in 1.7 ms, in autocommit and inside `BEGIN`.
+  - A row over the page budget, then Close: in 1.5 ms.
+  - Close while the query builder loads metadata: in 1.9 to 4.7 ms, at six delays.
+  - A reply that keeps coming past the bound still ends unconfirmed after 1.99 seconds.
+- **R20.** A reply refused here used to close the socket mid-reply, so a write in autocommit might have been aborted by the disconnect. It is now read to the end, so such a write completes. `fifth::a_refused_write_in_autocommit_commits_and_is_recorded_as_outcome_unknown` pins the commit, the `outcome_unknown` record and the confirmed close. A transaction that was open is rolled back.
+
+One integration run on the final tree passed:
+- Rust formatting and both Clippy commands.
+- `cargo test --locked --workspace --exclude datastratum-desktop`: 348 passed, 116 ignored.
+- Every command of the "Run real engine checks" step in `.github/workflows/checks.yml`, with the role each names, including the engine probes for MongoDB, Redis and Valkey.
+- The postgres crate's `migration_apply`, `table_import`, `restricted_read`, `schema_snapshot` and `import_capacity` targets, and the designer fixture script.
+- The application crate's fixture tests: 27 passed.
+- The 25 `review::stalled` tests, each under the role it names: 19 with the reader role, 5 with the writer role and 1 with the owner role. All passed.
+- The desktop `table_lifecycle` tests: 5 passed.
+- `cargo test --locked -p datastratum-desktop`: 135 passed, 37 ignored. With `--features fixtures`: 135 passed, 112 ignored. Two earlier runs each failed one `mcp_clients` test at `Registry::open`, which matches the store-lock flake fixed on `main`, and passed when run again.
+- Both bindings checks, `pnpm desktop:build` and the `multi-connection` and `multi-connection-review` browser groups.
+
 ## Earlier integration run
 
 - After rebasing onto `integration`, one integration run on the final tree passed. It covered Rust formatting, both generated contract checks, the CI Clippy command, and desktop Clippy with and without `--features fixtures --tests`. It ran `cargo test --locked --workspace --exclude datastratum-desktop`, then `cargo test --locked -p datastratum-desktop` (120 passed, 36 opt-in skipped) and the same suite with `--features fixtures` (120 passed, 86 opt-in skipped). It also ran `pnpm desktop:build` and all 59 desktop browser groups on Chromium 149.0.7827.55. In an earlier run before the rebase, two existing timing-sensitive tests failed once under parallel load. They passed in three isolated reruns and in both integration runs.

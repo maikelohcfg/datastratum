@@ -200,11 +200,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncRead for LimitedSt
             buf.set_filled(start);
             // The driver stops at this error. The rest of the server's reply goes to a
             // drain instead, so the session can still end with the server's answer.
-            if let (Some((body, read)), Some(stream), Ok(runtime)) = (
-                this.header.refused.take(),
-                this.stream.take(),
-                tokio::runtime::Handle::try_current(),
-            ) {
+            // Only a refusal hands the stream off, and only where a runtime can drain it.
+            if let Some((body, read)) = this.header.refused.take()
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+                && let Some(stream) = this.stream.take()
+            {
                 let (sent, outcome) = oneshot::channel();
                 *this.wire.drained.lock().expect("drain outcome") = Some(outcome);
                 runtime.spawn(async move {
@@ -222,8 +222,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncRead for LimitedSt
 }
 
 /// Read and discard the rest of the server's reply after a refused frame, without
-/// buffering it, until ReadyForQuery. With a transaction open, ask for `ROLLBACK`, never
-/// `COMMIT`, and wait for the next ReadyForQuery. Then send Terminate. Returns whether the
+/// buffering it, until ReadyForQuery. With a transaction open, ask for `ROLLBACK` once,
+/// never `COMMIT`, and read on until a ReadyForQuery shows none open. Then send Terminate. Returns whether the
 /// server answered with no transaction open.
 async fn drain<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
@@ -249,12 +249,19 @@ async fn drain<S: AsyncRead + AsyncWrite + Unpin>(
                         return stream.write_all(TERMINATE).await.is_ok()
                             && stream.flush().await.is_ok();
                     }
-                    if rolled_back || !matches!(state, b'T' | b'E') {
+                    if !matches!(state, b'T' | b'E') {
                         return false;
                     }
-                    rolled_back = true;
-                    if stream.write_all(ROLLBACK).await.is_err() || stream.flush().await.is_err() {
-                        return false;
+                    // More than one reply may be outstanding (a settle's Sync, a request
+                    // queued behind the refused reply). `ROLLBACK` is sent once; later
+                    // replies are read until the one that shows no transaction open.
+                    if !rolled_back {
+                        rolled_back = true;
+                        if stream.write_all(ROLLBACK).await.is_err()
+                            || stream.flush().await.is_err()
+                        {
+                            return false;
+                        }
                     }
                 }
                 skip -= used;

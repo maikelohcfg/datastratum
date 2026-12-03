@@ -423,18 +423,47 @@ struct ReadTransaction<'a> {
 }
 
 impl<'a> ReadTransaction<'a> {
+    /// A Data tab read. A statement of it that is abandoned also gets a cancel request
+    /// before the session settles (see `Session::settle`).
     async fn begin(session: &'a mut Session) -> Result<Self, TableError> {
-        Self::start(session, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY").await
+        Self::start(
+            session,
+            "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY",
+            true,
+        )
+        .await
     }
 
+    /// A read that is part of an import, which never gets a cancel it does not send
+    /// itself. An abandoned statement of it gets the settle only.
+    async fn begin_for_import(session: &'a mut Session) -> Result<Self, TableError> {
+        Self::start(
+            session,
+            "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY",
+            false,
+        )
+        .await
+    }
+
+    /// The snapshot of an export or import: settle only, as for [`Self::begin_for_import`].
     async fn snapshot(session: &'a mut Session) -> Result<Self, TableError> {
-        Self::start(session, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await
+        Self::start(
+            session,
+            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            false,
+        )
+        .await
     }
 
-    async fn start(session: &'a mut Session, begin: &'static str) -> Result<Self, TableError> {
+    async fn start(
+        session: &'a mut Session,
+        begin: &'static str,
+        cancel: bool,
+    ) -> Result<Self, TableError> {
         if session.transaction_status() != TransactionStatus::Idle {
             return Err(TableError::Busy);
         }
+        session.cancel_abandoned = cancel;
         let read = Self {
             session,
             armed: true,
@@ -455,6 +484,7 @@ impl<'a> ReadTransaction<'a> {
                 .ok_or(TableError::Busy)
         });
         self.armed = cleanup.is_err();
+        self.session.cancel_abandoned = false;
         // A closed connection cannot acknowledge rollback. Preserve a specific
         // primary read failure such as an oversized cell, then retire on Drop.
         result.and_then(|value| cleanup.map(|()| value))
@@ -463,8 +493,11 @@ impl<'a> ReadTransaction<'a> {
 
 impl Drop for ReadTransaction<'_> {
     fn drop(&mut self) {
+        // An operation abandoned inside the read has settled the session already, with
+        // its cancel. Dropped between statements, nothing runs that a cancel could stop.
         if self.armed {
             self.session.retire();
         }
+        self.session.cancel_abandoned = false;
     }
 }

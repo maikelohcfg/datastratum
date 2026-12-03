@@ -190,12 +190,12 @@ pub struct Session {
     connection: JoinHandle<Result<(), NativeError>>,
     transport: Transport,
     wire: Arc<transport::WireState>,
-    /// Whether the server's last answer before this session was retired settles how it
-    /// ended: it was idle outside a transaction.
-    known_end: bool,
-    /// A ROLLBACK sent when the session was retired right after an answer with a
-    /// transaction open. It yields whether the server acknowledged it.
+    /// The settle of a session retired before its close (see [`Self::retire`]). It yields
+    /// whether the server answered it, which is how the session ended.
     ending: Option<JoinHandle<bool>>,
+    /// Set while a read-only transaction of a Data tab read is open: an operation abandoned
+    /// in it also gets a cancel request before its settle.
+    pub(crate) cancel_abandoned: bool,
 }
 
 // The upstream Connection future logs unsanitized asynchronous notices at
@@ -320,8 +320,8 @@ impl Session {
             connection,
             transport,
             wire,
-            known_end: false,
             ending: None,
+            cancel_abandoned: false,
         })
     }
 
@@ -365,8 +365,8 @@ impl Session {
             connection: tokio::spawn(drive_connection(connection)),
             transport: Transport::Fixture(address),
             wire,
-            known_end: false,
             ending: None,
+            cancel_abandoned: false,
         })
     }
 
@@ -397,6 +397,7 @@ impl Session {
             session: self,
             cancel,
             retire_on_drop: false,
+            returned: false,
             expected_relation: None,
         })
     }
@@ -464,41 +465,75 @@ impl Session {
         Ok(result)
     }
 
-    /// Drop the connection without an answer from the server, so how the session ended is
-    /// unknown and its close is never confirmed.
-    fn retire(&mut self) {
-        self.client.take();
-        self.connection.abort();
-    }
-
-    /// Stop using the connection right after the server answered, only so that a cancel
-    /// request still on its way can never reach a later statement. With no transaction
-    /// open the server's state is known, so a later close reports a confirmed end. With
-    /// one open, the session ends now with `ROLLBACK`, never `COMMIT`, and a later close
-    /// is confirmed only if the server acknowledged it within [`ROLLBACK_WAIT`]. A
-    /// delayed cancel can reach that `ROLLBACK`; it then fails, and the end is reported
-    /// as unconfirmed.
-    fn retire_answered(&mut self) {
-        if self.wire.transaction.load(Ordering::Acquire) == b'I' {
-            self.known_end = true;
-            self.retire();
-            return;
-        }
-        let (Some(client), Ok(runtime)) =
-            (self.client.take(), tokio::runtime::Handle::try_current())
-        else {
-            self.retire();
+    /// Stop using this session before the server answered all that was sent on it: an
+    /// operation was dropped before ReadyForQuery, or a guard of a multi-statement read or
+    /// write was dropped unfinished. This is the one place a session is retired.
+    ///
+    /// The session runs no further statement. A task settles it within [`ROLLBACK_WAIT`]:
+    /// it reads and discards the rest of every reply to ReadyForQuery (tokio-postgres keeps
+    /// reading the replies of dropped requests; a protocol Sync, which runs no SQL, marks
+    /// the end of them), sends `ROLLBACK` if the status is then `T` or `E`, never `COMMIT`,
+    /// and then Terminate. If the transport refused an oversized frame meanwhile, its own
+    /// drain does the same and its outcome is used. [`Self::close`] reports from the
+    /// settle: confirmed only if the server answered within the bound.
+    ///
+    /// `cancel` also asks the server to cancel the statement first. Only an abandoned read
+    /// inside a read-only transaction asks for it here; a Stop or a close sends its own
+    /// cancel, and a writer never gets one it did not send itself.
+    pub(crate) fn settle(&mut self, cancel: bool) {
+        let Some(client) = self.client.take() else {
             return;
         };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            drop(client);
+            self.connection.abort();
+            return;
+        };
+        let cancel = cancel.then(|| BackendCancel {
+            token: client.cancel_token(),
+            transport: self.transport.clone(),
+        });
+        let wire = self.wire.clone();
+        let connection = self.connection.abort_handle();
         self.ending = Some(runtime.spawn(async move {
-            let answered = matches!(
-                tokio::time::timeout(ROLLBACK_WAIT, client.batch_execute("ROLLBACK")).await,
-                Ok(Ok(()))
-            );
+            let answered = tokio::time::timeout(ROLLBACK_WAIT, async {
+                if let Some(cancel) = &cancel {
+                    cancel.request().await.ok()?;
+                }
+                client.check_connection().await.ok()?;
+                if wire.transaction.load(Ordering::Acquire) != b'I' {
+                    client.batch_execute("ROLLBACK").await.ok()?;
+                }
+                (wire.transaction.load(Ordering::Acquire) == b'I').then_some(())
+            })
+            .await
+            .is_ok_and(|answered| answered.is_some());
             // Dropping the last client sends Terminate.
             drop(client);
-            answered
+            if answered {
+                return true;
+            }
+            let drained = wire.drained.lock().expect("drain outcome").take();
+            if let Some(drained) = drained
+                && matches!(
+                    tokio::time::timeout(ROLLBACK_WAIT, drained).await,
+                    Ok(Ok(true))
+                )
+            {
+                return true;
+            }
+            if wire.server_ended.load(Ordering::Acquire) {
+                return true;
+            }
+            connection.abort();
+            false
         }));
+    }
+
+    /// Retire this session with a settle and no cancel request. Retiring a session that
+    /// is already retired changes nothing.
+    pub fn retire(&mut self) {
+        self.settle(false);
     }
 
     // ErrorResponse can arrive in a separate packet before ReadyForQuery.
@@ -557,33 +592,22 @@ impl Session {
     /// statement or read was abandoned without an answer is never confirmed.
     pub async fn close(mut self) -> Result<(), Error> {
         let Some(client) = self.client.take() else {
-            if let Some(ending) = self.ending.take() {
-                if !ending.await.unwrap_or(false) {
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(1), &mut self.connection).await;
-                    self.connection.abort();
-                    return Err(Error::RollbackUnconfirmed);
-                }
-                return match tokio::time::timeout(Duration::from_secs(5), &mut self.connection)
-                    .await
-                {
-                    Ok(Ok(Ok(()))) => Ok(()),
-                    _ => Err(Error::Connection),
-                };
-            }
-            if self.known_end || self.wire.server_ended.load(Ordering::Acquire) {
+            let settled = match self.ending.take() {
+                Some(ending) => ending.await.unwrap_or(false),
+                // Retired with no runtime to settle it: only a FATAL end the server
+                // reported to a running statement settles it.
+                None => self.wire.server_ended.load(Ordering::Acquire),
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(1), &mut self.connection).await;
+            self.connection.abort();
+            if settled {
                 return Ok(());
             }
-            let drained = self.wire.drained.lock().expect("drain outcome").take();
-            if let Some(drained) = drained
-                && matches!(
-                    tokio::time::timeout(ROLLBACK_WAIT, drained).await,
-                    Ok(Ok(true))
-                )
-            {
-                return Ok(());
-            }
-            return Err(Error::EndUnconfirmed);
+            return Err(if self.wire.transaction.load(Ordering::Acquire) == b'I' {
+                Error::EndUnconfirmed
+            } else {
+                Error::RollbackUnconfirmed
+            });
         };
         let open = self.wire.transaction.load(Ordering::Acquire) != b'I';
         let answered = client.is_closed()
@@ -752,6 +776,8 @@ pub struct Operation<'s> {
     session: &'s mut Session,
     cancel: Cancellation,
     retire_on_drop: bool,
+    /// Whether the operation returned. One dropped before that was abandoned.
+    returned: bool,
     expected_relation: Option<(u32, usize, u32)>,
 }
 
@@ -811,6 +837,22 @@ impl Operation<'_> {
 
     async fn execute<F, Fut>(
         mut self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+        limits: PageLimits,
+        sink: F,
+    ) -> Result<Completion, Error>
+    where
+        F: FnMut(Event) -> Fut,
+        Fut: Future<Output = Result<(), Error>>,
+    {
+        let result = self.execute_answered(sql, params, limits, sink).await;
+        self.returned = true;
+        result
+    }
+
+    async fn execute_answered<F, Fut>(
+        &mut self,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
         limits: PageLimits,
@@ -946,7 +988,7 @@ impl Operation<'_> {
         // ReadyForQuery has been consumed. Local delivery has its own outcome
         // and cannot revoke a committed write or implicitly end an open transaction.
         if self.cancel.state.swap(DELIVERING, Ordering::AcqRel) == REQUESTED {
-            self.session.retire_answered();
+            self.session.retire();
         }
         self.retire_on_drop = false;
         if completion.command_tag.as_deref() == Some("ROLLBACK") && !explicit_rollback(sql) {
@@ -1038,9 +1080,13 @@ impl Drop for Operation<'_> {
         // cancel packet can then never hit a subsequent editor statement.
         let previous = self.cancel.state.swap(TERMINAL, Ordering::AcqRel);
         if self.retire_on_drop {
-            self.session.retire();
+            // Abandoned, not answered: a Data tab read in a read-only transaction also
+            // asks the server to cancel it. A Stop, a deadline and a close have already
+            // sent their own cancel; a local refusal of a result sends none.
+            let cancel = !self.returned && self.session.cancel_abandoned;
+            self.session.settle(cancel);
         } else if previous == REQUESTED {
-            self.session.retire_answered();
+            self.session.retire();
         }
     }
 }

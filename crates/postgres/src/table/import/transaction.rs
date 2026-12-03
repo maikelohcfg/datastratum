@@ -291,7 +291,9 @@ pub async fn verify(
     // PostgreSQL chooses a repeatable-read snapshot on the first query. Prove
     // the writer ended before opening the snapshot that will compare its rows.
     {
-        let mut probe = ReadTransaction::begin(fresh).await.map_err(table_problem)?;
+        let mut probe = ReadTransaction::begin_for_import(fresh)
+            .await
+            .map_err(table_problem)?;
         let active = async {
             command(
                 probe.session,
