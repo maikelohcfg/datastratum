@@ -27,3 +27,6 @@
 .connection-new .icon { width: 14px; height: 14px; }
 .connection-new:disabled { opacity: .5; color: inherit; }
 .connection-notice { align-self: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.connection-more { flex: none; align-self: center; height: 24px; padding: 0 7px; border-radius: 4px; color: inherit; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.connection-more:hover { background: var(--rail-select); color: #fff; }
+.connection-more:focus-visible { outline-color: var(--rail-focus); }

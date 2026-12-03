@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useOnScreen } from "./native";
 import type { McpClientsState } from "../../../packages/contracts/src/index";
 import { Configuration, Identity, Pair, RevokeDialog, Session, statusName } from "./mcp-client-panels";
 import { McpChangeWorkspace, ChangeHistory } from "./mcp-change-workspace";
@@ -46,14 +47,15 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
       if (mounted.current && id === sequence.current) {setUnavailable(true); setConfirmRevoke(false); setReview(false);}
     } finally {reading.current = false;}
   }, []);
+  const onScreen = useOnScreen();
   useEffect(() => {
     mounted.current = true;
-    if (!props.active) return;
+    if (!props.active || !onScreen) return;
     void refresh();
     const timer = window.setInterval(() => {if (document.visibilityState === "visible") void refresh();}, 1000);
     window.addEventListener("focus",refresh);
     return () => {mounted.current = false; ++sequence.current; clearInterval(timer); window.removeEventListener("focus",refresh);};
-  }, [refresh,props.active]);
+  }, [refresh,props.active,onScreen]);
 
   const run: Run = async (action, success) => {
     if (mutating.current || unavailable) return;

@@ -268,7 +268,7 @@ pub async fn profile_connect(
             .keys
             .connect_saved(client, owner, fields, profiles.inner().clone())
             .await?;
-        workbench.close().await;
+        let _ = workbench.close().await;
         mongo.selected_other().await;
         Ok(result)
     } else if fields.mongo.is_some() {
@@ -279,7 +279,7 @@ pub async fn profile_connect(
         let result = mongo
             .connect_saved(client, owner, fields, profiles.inner().clone())
             .await?;
-        workbench.close().await;
+        let _ = workbench.close().await;
         workbench.keys.selected_other().await;
         Ok(result)
     } else {

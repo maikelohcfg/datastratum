@@ -80,7 +80,7 @@ struct Source {
     target: WorkbenchTarget,
     origin: snapshot::CatalogOrigin,
     connector: EditorSource,
-    catalog: Arc<Mutex<State>>,
+    catalog: super::state_cell::StateCell,
     activity: Activity,
 }
 

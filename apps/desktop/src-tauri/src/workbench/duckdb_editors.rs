@@ -41,7 +41,7 @@ struct Tab {
     opening: Uuid,
     retiring: AtomicBool,
     revoked: Arc<AtomicBool>,
-    owner: std::sync::Weak<AsyncMutex<State>>,
+    owner: super::state_cell::WeakStateCell,
     native: Arc<Mutex<Option<Editor>>>,
     parsing: Arc<AsyncMutex<()>>,
     audit: AsyncMutex<ReadActivity>,
@@ -218,7 +218,7 @@ pub(crate) async fn duckdb_editor_open(
 }
 
 async fn open_tab(
-    owner: Arc<AsyncMutex<State>>,
+    owner: super::state_cell::StateCell,
     directory: std::path::PathBuf,
     session_id: String,
     request_id: String,
@@ -277,7 +277,7 @@ async fn open_tab(
         opening,
         retiring: Default::default(),
         revoked: session.revoked.clone(),
-        owner: Arc::downgrade(&owner),
+        owner: owner.downgrade(),
         native: Arc::new(Mutex::new(Some(editor))),
         parsing: Default::default(),
         audit: AsyncMutex::new(audit),

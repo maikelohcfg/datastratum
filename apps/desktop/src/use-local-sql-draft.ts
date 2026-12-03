@@ -3,6 +3,7 @@ import type {EditorScope,EditorRange} from "../../../packages/contracts/src/inde
 import {blankDraft,createEditor,isSameDraft,markEditorScope,readDraft,replaceWithFormat,type Draft} from "./sql-editor";
 import {nativeMessage,rangeLabel,type EditorKey} from "./sql-native";
 import type {LocalSqlInput} from "./local-sql-native";
+import {useOnScreen} from "./native";
 
 type Scope = {ranges:EditorRange[];message:string};
 type Preview = {draft:Draft;all:Scope;statement:Scope;selection:Scope};
@@ -112,10 +113,11 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
     if(!canUndo || !previous || !view) return;
     view.trigger("format-toolbar","undo",null);view.setSelection(previous.before);view.focus();setNote("Formatting undone.");
   }
+  const onScreen=useOnScreen();
   const shortcuts=useRef({context,execute,format});
   shortcuts.current={context,execute,format};
   useEffect(()=>{
-    if(!visible) return;
+    if(!visible || !onScreen) return;
     function key(event:KeyboardEvent) {
       if(event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
       if(event.key==="F6") {
@@ -132,7 +134,7 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
       else if(!(event.altKey && event.shiftKey)) shortcuts.current.execute(event.shiftKey?"all":event.altKey?"statement":shortcuts.current.context);
     }
     window.addEventListener("keydown",key,true);return ()=>window.removeEventListener("keydown",key,true);
-  },[visible,queryId,tabId]);
+  },[visible,onScreen,queryId,tabId]);
   const range=scope?.ranges[0], ordinal=exact?.all.ranges.findIndex(r=>r.from===range?.from && r.to===range.to) ?? -1;
   const scopeNote=oversized ? "SQL exceeds the "+maxKiB+" KiB editor limit." : scope?.message ? scope.message :
     range ? (selected ? "Selected "+rangeLabel(range.startLine,scope!.ranges.at(-1)!.endLine) : ordinal>=0 ? "Statement "+(ordinal+1)+" of "+exact!.all.ranges.length : "Current "+rangeLabel(range.startLine,range.endLine))

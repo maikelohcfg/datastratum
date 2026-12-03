@@ -2,6 +2,7 @@ pub mod aggregation;
 pub mod editing;
 use crate::activity::journal;
 use crate::profiles::Profiles;
+use crate::workspaces::held::{Held, Ledger};
 use datastratum_activity::Actor;
 use datastratum_application::{
     Activity,
@@ -473,12 +474,67 @@ enum Status {
 pub struct MongoBrowser {
     launch: Option<(ConnectionMode, PathBuf)>,
     state: Mutex<Status>,
+    /// What the browser held when its state lock was last released.
+    held: Ledger,
     recovery: Arc<Mutex<editing::Recovery>>,
     /// Serialize a window's engine selection with a lazy launcher connection or retry.
     pub route: Mutex<()>,
 }
 
+/// The document browser's state lock. Releasing it publishes what the browser holds.
+struct MongoGuard<'a> {
+    guard: tokio::sync::MutexGuard<'a, Status>,
+    browser: &'a MongoBrowser,
+}
+
+impl Drop for MongoGuard<'_> {
+    fn drop(&mut self) {
+        self.browser.held.set(match &*self.guard {
+            Status::Connected(c) | Status::Closing { connection: c, .. } => Held::connection(
+                c.target.connection_id.clone(),
+                c.target.connection_revision,
+                c.target.session_id.clone(),
+                !c.target.environment_launched,
+            ),
+            Status::Pending if self.browser.launch.is_some() => Held::launching(),
+            _ => Held::default(),
+        });
+    }
+}
+
+impl std::ops::Deref for MongoGuard<'_> {
+    type Target = Status;
+    fn deref(&self) -> &Status {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for MongoGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Status {
+        &mut self.guard
+    }
+}
+
 impl MongoBrowser {
+    async fn lock(&self) -> MongoGuard<'_> {
+        MongoGuard {
+            guard: self.state.lock().await,
+            browser: self,
+        }
+    }
+
+    /// What this browser held when its state lock was last released. Reading it never
+    /// waits on the document server.
+    pub(crate) fn held(&self) -> Held {
+        self.held.get()
+    }
+
+    /// Publish a record as if a connection had committed it, for registry tests.
+    #[cfg(test)]
+    pub(crate) fn publish_for_test(&self, held: Held) {
+        self.held.set(held);
+    }
+
     async fn finish_close(state: &mut Status) -> Result<(), String> {
         if let Status::Closing {
             connection,
@@ -495,16 +551,21 @@ impl MongoBrowser {
         Ok(())
     }
     pub fn new(launch: Option<(ConnectionMode, PathBuf)>) -> Self {
+        let held = Ledger::default();
+        if launch.is_some() {
+            held.set(Held::launching());
+        }
         Self {
             launch,
             state: Mutex::new(Status::Pending),
+            held,
             recovery: Arc::default(),
             route: Mutex::new(()),
         }
     }
 
     pub async fn context(&self, retry: bool) -> Result<Option<WorkbenchContext>, String> {
-        let mut state = self.state.lock().await;
+        let mut state = self.lock().await;
         Self::finish_close(&mut state).await?;
         let connected = match &*state {
             Status::Connected(current) => current.clone(),
@@ -535,13 +596,11 @@ impl MongoBrowser {
             if fault.kind != MongoErrorKind::Stale {
                 return Err(fault.message);
             }
-            return Ok(
-                if matches!(*self.state.lock().await, Status::ProfileChanged) {
-                    Some(WorkbenchContext::ProfileClosed { changed: true })
-                } else {
-                    None
-                },
-            );
+            return Ok(if matches!(*self.lock().await, Status::ProfileChanged) {
+                Some(WorkbenchContext::ProfileClosed { changed: true })
+            } else {
+                None
+            });
         }
         Ok(Some(WorkbenchContext::Connected {
             target: Box::new(connected.target.clone()),
@@ -550,7 +609,7 @@ impl MongoBrowser {
 
     async fn validate(&self, connection: &Arc<Connected>) -> Result<(), MongoDesktopError> {
         if !connection.current_revision().await? {
-            let mut state = self.state.lock().await;
+            let mut state = self.lock().await;
             if matches!(&*state, Status::Connected(open) if Arc::ptr_eq(open, connection)) {
                 connection.closed.store(true, Ordering::Release);
                 *state = Status::Closing {
@@ -567,7 +626,7 @@ impl MongoBrowser {
     }
 
     async fn connection(&self, session_id: &str) -> Result<Arc<Connected>, MongoDesktopError> {
-        let current = match &*self.state.lock().await {
+        let current = match &*self.lock().await {
             Status::Connected(current) if current.target.session_id == session_id => {
                 current.clone()
             }
@@ -577,23 +636,10 @@ impl MongoBrowser {
         Ok(current)
     }
 
+    /// Whether a connection (with `None`) or this saved profile is open, as of the last
+    /// committed state. It never waits on the document server.
     pub async fn has_active(&self, profile: Option<Uuid>) -> bool {
-        let connection = match &*self.state.lock().await {
-            Status::Connected(current) => current.clone(),
-            Status::Closing { connection, .. } => {
-                return profile.is_none_or(|id| connection.target.connection_id == id.to_string());
-            }
-            Status::Pending => return self.launch.is_some() && profile.is_none(),
-            _ => return false,
-        };
-        if self
-            .validate(&connection)
-            .await
-            .is_err_and(|fault| fault.kind == MongoErrorKind::Stale)
-        {
-            return false;
-        }
-        profile.is_none_or(|id| connection.target.connection_id == id.to_string())
+        self.held().has_active(profile)
     }
 
     pub async fn connect_saved(
@@ -603,7 +649,7 @@ impl MongoBrowser {
         fields: ProfileFields,
         profiles: Profiles,
     ) -> Result<WorkbenchContext, String> {
-        let mut state = self.state.lock().await;
+        let mut state = self.lock().await;
         if matches!(
             *state,
             Status::Connected(_) | Status::Closing { .. } | Status::ShutDown
@@ -644,7 +690,7 @@ impl MongoBrowser {
     }
 
     pub async fn disconnect(&self, profile: Uuid, session: Uuid) -> Result<(), String> {
-        let mut state = self.state.lock().await;
+        let mut state = self.lock().await;
         let current = match &*state {
             Status::Connected(current)
             | Status::Closing {
@@ -670,7 +716,7 @@ impl MongoBrowser {
     }
 
     pub async fn selected_other(&self) {
-        let mut state = self.state.lock().await;
+        let mut state = self.lock().await;
         if !matches!(
             *state,
             Status::Connected(_) | Status::Closing { .. } | Status::ShutDown
@@ -783,23 +829,25 @@ impl MongoBrowser {
         matches!(page.map(|p| &p.receipt.data), Some(MongoDesktopData::Catalog { collections, .. }) if collections.iter().any(|name| name == collection))
     }
 
-    pub async fn shutdown(&self) {
-        let connection = {
-            let mut state = self.state.lock().await;
-            let current = match std::mem::replace(&mut *state, Status::ShutDown) {
-                Status::Connected(current)
-                | Status::Closing {
-                    connection: current,
-                    ..
-                } => current,
-                _ => return,
-            };
-            current.closed.store(true, Ordering::Release);
-            current
+    /// Close the open connection for good. An error says what did not confirm it closed.
+    pub async fn shutdown(&self) -> Result<(), String> {
+        let mut state = self.lock().await;
+        let current = match &*state {
+            Status::Connected(current)
+            | Status::Closing {
+                connection: current,
+                ..
+            } => current.clone(),
+            _ => {
+                *state = Status::ShutDown;
+                return Ok(());
+            }
         };
-        if let Err(message) = connection.close().await {
-            eprintln!("{message}");
-        }
+        current.closed.store(true, Ordering::Release);
+        // The connection stays held until its close has finished.
+        let closed = current.close().await;
+        *state = Status::ShutDown;
+        closed
     }
 }
 

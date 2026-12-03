@@ -35,28 +35,29 @@ function admitted(context: WorkbenchContext, selected: FileSelection, access: Fi
     && receipt.created === (selected.intent === "create") && !!receipt.sessionId && !!receipt.sqliteVersion
     && /^\d+$/.test(receipt.sizeBytes) ? receipt : null;
 }
-const read = () => invoke<WorkbenchContext>("workbench_context", { retry: false });
+/** Read one workspace's status. A pane names its own workspace, never the one on screen. */
+const read = (workspace?: string | null) => invoke<WorkbenchContext>("workbench_context", { retry: false }, { workspace });
 export const sqliteApi = {
-  async pick(intent: FileIntent) {
-    const selected = await invoke<FileSelection | null>("sqlite_file_pick", { intent });
+  async pick(intent: FileIntent, workspace?: string | null) {
+    const selected = await invoke<FileSelection | null>("sqlite_file_pick", { intent }, { workspace });
     if (!selected) return null;
     if (selected.intent !== intent || !selected.selectionId || !selected.name || !selected.path) {
-      if (selected.selectionId) await sqliteApi.discard(selected.selectionId);
+      if (selected.selectionId) await sqliteApi.discard(selected.selectionId, workspace);
       throw new Error("File selection unavailable");
     }
     return selected;
   },
-  discard: (selectionId: string) => invoke<void>("sqlite_file_forget", { selectionId }),
-  async open(selected: FileSelection, access: FileAccess) {
+  discard: (selectionId: string, workspace?: string | null) => invoke<void>("sqlite_file_forget", { selectionId }, { workspace }),
+  async open(selected: FileSelection, access: FileAccess, workspace?: string | null) {
     const requestId = crypto.randomUUID();
     try {
-      const result = await invoke<WorkbenchContext>("sqlite_file_admit", { selectionId: selected.selectionId, access, requestId });
+      const result = await invoke<WorkbenchContext>("sqlite_file_admit", { selectionId: selected.selectionId, access, requestId }, { workspace });
       const receipt = admitted(result, selected, access, requestId);
       if (receipt) return receipt;
       throw new Error("File admission unconfirmed");
     } catch (error) {
       if (!nativeProblem(error) || error.kind === "uncertain") {
-        const current = await read().catch(() => null);
+        const current = await read(workspace).catch(() => null);
         const receipt = current && admitted(current, selected, access, requestId);
         if (receipt) return receipt;
       }

@@ -27,29 +27,30 @@ export function sameSource(receipt: DuckdbSourceReceipt, expected: DuckdbSourceC
     && (expected.kind === "database" || receipt.tables.length === 0);
 }
 export const duckdbSource = {
-  async pick(kind: DuckdbSourceKind) {
-    const next = await invoke<DuckdbSourceChoice | null>("duckdb_source_select", { kind });
+  async pick(kind: DuckdbSourceKind, workspace?: string | null) {
+    const next = await invoke<DuckdbSourceChoice | null>("duckdb_source_select", { kind }, { workspace });
     if (next && (!next.selectionId || next.kind !== kind || !next.name || !next.path)) {
-      if (next.selectionId) await duckdbSource.release(next.selectionId);
+      if (next.selectionId) await duckdbSource.release(next.selectionId, workspace);
       throw new Error("Unconfirmed selection");
     }
     return next;
   },
-  release: (selectionId: string) => invoke<void>("duckdb_source_release", { selectionId }),
-  async open(selected: DuckdbSourceChoice, requestId: string) {
+  release: (selectionId: string, workspace?: string | null) => invoke<void>("duckdb_source_release", { selectionId }, { workspace }),
+  async open(selected: DuckdbSourceChoice, requestId: string, workspace?: string | null) {
     let result: WorkbenchContext;
     try {
-      result = await invoke<WorkbenchContext>("duckdb_source_open", { selectionId: selected.selectionId, requestId });
+      result = await invoke<WorkbenchContext>("duckdb_source_open", { selectionId: selected.selectionId, requestId }, { workspace });
       if (result.state === "duckdb" && sameSource(result.receipt, selected, requestId)) return result.receipt;
     } catch (reason) {
       if (typeof reason === "object" && reason && "kind" in reason) throw reason;
     }
-    result = await duckdbSource.read();
+    result = await duckdbSource.read(workspace);
     if (result.state === "duckdb" && sameSource(result.receipt, selected, requestId)) return result.receipt;
     throw new Error("Unconfirmed source open");
   },
   status: (sessionId: string) => invoke<WorkbenchContext>("duckdb_source_status", { sessionId }),
-  read: () => invoke<WorkbenchContext>("workbench_context", { retry: false }),
+  /** Read one workspace's status. A pane names its own workspace, never the one on screen. */
+  read: (workspace?: string | null) => invoke<WorkbenchContext>("workbench_context", { retry: false }, { workspace }),
   disconnect: (sessionId: string) => invoke<WorkbenchContext>("workbench_disconnect", { sessionId }),
   async preview(sessionId: string, tableId: string | null) {
     const result = await invoke<DuckdbSourcePreview>("duckdb_source_preview", { sessionId, tableId });

@@ -3,6 +3,7 @@ import type {KeyboardEvent as ReactKey} from "react";
 import {AppearanceButton} from "./appearance";
 import {Icon} from "./icons";
 import {TableDialog} from "./table-forms";
+import {useOnScreen} from "./native";
 
 const commands={palette:"Find a command",side:"Toggle side panel",results:"Toggle results or background jobs"} as const;
 type Command=keyof typeof commands;
@@ -44,7 +45,10 @@ function pressed(event:KeyboardEvent){
 }
 export function useWorkbenchShortcuts(actions:Partial<Record<Command,()=>void>>){
   const bindings=useShortcutBindings(),current=useRef(actions);current.current=actions;
+  // Only the connection pane on screen handles window shortcuts; hidden panes stay mounted.
+  const onScreen=useOnScreen();
   useEffect(()=>{
+    if(!onScreen)return;
     const keydown=(e:KeyboardEvent)=>{
       if(e.defaultPrevented)return;
       const key=pressed(e);if(!key)return;
@@ -55,7 +59,7 @@ export function useWorkbenchShortcuts(actions:Partial<Record<Command,()=>void>>)
       e.preventDefault();action();
     };
     window.addEventListener("keydown",keydown);return ()=>window.removeEventListener("keydown",keydown);
-  },[bindings]);
+  },[bindings,onScreen]);
   return bindings;
 }
 export function ShortcutPreferences(){

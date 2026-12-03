@@ -13,9 +13,10 @@ export function analyticsError(error: unknown) {
 }
 
 export const analytics = {
-  context: () => invoke<WorkbenchContext>("workbench_context", {retry:false}),
-  open: (requestId: string, definitionId: string|null) =>
-    invoke<AnalyticsSnapshot>("analytics_open", {requestId,definitionId}),
+  /** Read one workspace's status. A pane names its own workspace, never the one on screen. */
+  context: (workspace?: string | null) => invoke<WorkbenchContext>("workbench_context", {retry:false}, {workspace}),
+  open: (requestId: string, definitionId: string|null, workspace?: string|null) =>
+    invoke<AnalyticsSnapshot>("analytics_open", {requestId,definitionId}, {workspace}),
   status: (workspaceId: string) => invoke<AnalyticsSnapshot>("analytics_status", {workspaceId}),
   select: (workspaceId: string, kind: DuckdbSourceKind) =>
     invoke<AnalyticsSelection|null>("analytics_select", {workspaceId,kind}),

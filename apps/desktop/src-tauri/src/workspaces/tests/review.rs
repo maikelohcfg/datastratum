@@ -564,4 +564,78 @@ mod stalled {
             seen.read_pending_at_close
         );
     }
+
+    /// Added with the fix for M1: a catalog read on a route that stops delivering ends at
+    /// the client deadline, the connection is closed and reported as such, and the
+    /// workspace stops holding the session, so closing it afterwards is not delayed.
+    #[test]
+    #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+    fn a_stalled_catalog_read_ends_at_its_deadline() {
+        let direct: u16 = std::env::var("PGPORT").unwrap().parse().unwrap();
+        let (through, paused) = relay(direct);
+        // SAFETY: these ignored tests run one at a time (`--test-threads=1`).
+        unsafe {
+            std::env::set_var("DATASTRATUM_FIXTURE_TARGET", "development");
+            std::env::set_var("PGPORT", through.to_string());
+        }
+        let private = tempfile::tempdir().unwrap();
+        let shared = Shared::default();
+        let first = launch_pair(
+            &shared,
+            Some((
+                ConnectionMode::LoopbackFixture,
+                private.path().join("development"),
+            )),
+            None,
+        );
+        let app = mock_builder()
+            .manage(Profiles::new(private.path().join("profiles")))
+            .manage(Workspaces::new(shared, first))
+            .invoke_handler(tauri::generate_handler![
+                crate::workbench_context,
+                crate::schema_columns,
+                workspaces_list,
+                workspace_open,
+                workspace_close,
+            ])
+            .build(desktop_context())
+            .unwrap();
+        let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let desktop = Desktop { private, app, main };
+        let a = desktop.keys().remove(0);
+        let target = desktop.context(&a).unwrap()["target"].clone();
+        unsafe { std::env::set_var("PGPORT", direct.to_string()) };
+        let session = target["sessionId"].as_str().unwrap().to_owned();
+        let schema = target["schema"].as_str().unwrap().to_owned();
+
+        paused.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let read = call(
+            &desktop.main,
+            Some(&a),
+            "schema_columns",
+            json!({"sessionId": session, "schema": schema, "table": "orders"}),
+        );
+        let took = started.elapsed();
+        eprintln!("stalled catalog read -> {read:?} after {took:?}");
+        let refused = read.unwrap_err();
+        assert!(
+            refused.to_string().contains("stopped answering"),
+            "{refused}"
+        );
+        assert!(took >= Duration::from_secs(14), "ended early: {took:?}");
+        assert!(
+            took < Duration::from_secs(30),
+            "no client deadline: {took:?}"
+        );
+
+        let registry = desktop.app.state::<Workspaces>();
+        let resolved = tauri::async_runtime::block_on(registry.for_session(&session));
+        assert!(resolved.key().is_nil(), "the closed session still resolves");
+        let closed = call(&desktop.main, Some(&a), "workspace_close", json!({}));
+        paused.store(false, Ordering::SeqCst);
+        assert!(closed.is_ok(), "{closed:?}");
+    }
 }

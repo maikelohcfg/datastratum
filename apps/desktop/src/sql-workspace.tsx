@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import type { EditorParameterStatement, EditorScope, EditorSnapshot } from "../../../packages/contracts/src/index";
 import type { CatalogRead } from "./catalog";
 import { Icon } from "./icons";
-import {schemaColumns,type Target} from "./native";
+import {schemaColumns,useOnScreen,type Target} from "./native";
 import { blankDraft, createEditor, createSqlModel, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, scopeInput, type Draft } from "./sql-editor";
 import {readEditorFile} from "./sql-original-source";
 import { editorApi, nativeMessage, rangeLabel, transactionNames } from "./sql-native";
@@ -206,10 +206,11 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
     editor.setSelection(saved.before); editor.focus();
     setFormatNote("Formatting undone.");
   }
+  const onScreen = useOnScreen();
   const shortcuts = useRef({ execute, format, closeParameters, panelOpen: parameters.open, menu });
   shortcuts.current = { execute, format, closeParameters, panelOpen: parameters.open, menu };
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !onScreen) return;
     function handle(event: globalThis.KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
       const current = shortcuts.current;
@@ -235,7 +236,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
     }
     window.addEventListener("keydown", handle, true);
     return () => window.removeEventListener("keydown", handle, true);
-  }, [visible]);
+  }, [visible, onScreen]);
 
   const visibleScope = parameters.open ? parameters.scope : scope;
   const scopeError = parameters.open ? parameters.error : exact?.error;

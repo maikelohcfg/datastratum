@@ -430,7 +430,7 @@ mod fixture {
         assert_ne!(changed["fingerprint"], first["fingerprint"]);
         assert_eq!(changed["sequence"], 3);
         let original_session = desktop.target.session_id.clone();
-        block_on(
+        let _ = block_on(
             desktop
                 .app
                 .state::<crate::workspaces::Workspaces>()
@@ -481,7 +481,7 @@ mod fixture {
             .unwrap();
         assert_eq!(detail["reference"]["column"]["defaultExpression"], "1");
         assert_eq!(detail["target"]["column"]["defaultExpression"], "2");
-        block_on(
+        let _ = block_on(
             reopened
                 .app
                 .state::<crate::workspaces::Workspaces>()

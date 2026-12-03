@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { WorkspaceList } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 import { navigateTabs } from "./layout";
 import { forgetWorkspace, invoke, keyFamily, setForegroundWorkspace, WorkspaceKey, type SessionContext } from "./native";
@@ -23,9 +24,10 @@ export type PaneProps = {
   request: ProfileRequest | null;
   /** Open a profile in another workspace. False keeps it in the asking workspace. */
   routeProfile: (profile: string | null) => boolean;
+  /** Register what must finish before this connection closes, such as saving private drafts. */
+  prepareClose: (prepare: (() => Promise<void>) | null) => void;
 };
 
-const MAX_WORKSPACES = 16;
 const empty: ConnectionSummary = { label: "New connection", engine: "", environment: "", state: "Not connected", live: false, profileId: null, production: false };
 
 function engineName(engine: string) {
@@ -71,6 +73,8 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   const [requests, setRequests] = useState<Record<string, ProfileRequest>>({});
   const [closing, setClosing] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  // Rust owns the bound; the renderer only mirrors it for the open button.
+  const [limit, setLimit] = useState(0);
   const serial = useRef(0);
   const latest = useRef({ keys, summaries });
   latest.current = { keys, summaries };
@@ -80,11 +84,13 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   useEffect(() => {
     if (solo) return;
     let live = true;
-    invoke<string[]>("workspaces_list").then(list => {
+    invoke<WorkspaceList>("workspaces_list").then(list => {
       if (!live) return;
-      if (!Array.isArray(list) || !list.length || !list.every(k => typeof k === "string")) { setSolo(true); return; }
-      setKeys(list);
-      setActive(list[0]);
+      const open = list?.keys;
+      if (!Array.isArray(open) || !open.length || !open.every(k => typeof k === "string") || !Number.isInteger(list.limit)) { setSolo(true); return; }
+      setKeys(open);
+      setLimit(list.limit);
+      setActive(open[0]);
     }, () => { if (live) setSolo(true); });
     return () => { live = false; };
   }, [solo]);
@@ -132,37 +138,100 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     return route;
   };
 
+  const preparers = useRef(new Map<string, () => Promise<void>>());
+  const preparing = useRef(new Map<string, (prepare: (() => Promise<void>) | null) => void>());
+  const preparer = (key: string) => {
+    let register = preparing.current.get(key);
+    if (!register) {
+      register = prepare => { if (prepare) preparers.current.set(key, prepare); else preparers.current.delete(key); };
+      preparing.current.set(key, register);
+    }
+    return register;
+  };
+
+  function drop(key: string, list: string[], index: number) {
+    forgetWorkspace(key);
+    reporters.current.delete(key);
+    routers.current.delete(key);
+    preparers.current.delete(key);
+    preparing.current.delete(key);
+    setSummaries(({ [key]: _, ...rest }) => rest);
+    setRequests(({ [key]: _, ...rest }) => rest);
+    setKeys(list);
+    setActive(current => current && current !== key && list.includes(current) ? current : list[Math.min(Math.max(index, 0), list.length - 1)] ?? null);
+  }
+
   async function close(key: string) {
     setClosing(null);
+    // Save what Disconnect would save before anything is torn down.
+    try { await preparers.current.get(key)?.(); }
+    catch (reason) {
+      setNotice(nativeMessage(reason, "Private drafts could not be saved, so the connection stays open."));
+      return;
+    }
     const before = latest.current.keys ?? [];
     const index = before.indexOf(key);
     // Unmount first so each document releases its native editors through its own workspace.
     setKeys(before.filter(k => k !== key));
     await new Promise(resolve => setTimeout(resolve, 0));
     try {
-      const list = await invoke<string[]>("workspace_close", {}, { workspace: key });
-      forgetWorkspace(key);
-      reporters.current.delete(key);
-      routers.current.delete(key);
-      setSummaries(({ [key]: _, ...rest }) => rest);
-      setRequests(({ [key]: _, ...rest }) => rest);
-      setKeys(list);
-      setActive(current => current && current !== key && list.includes(current) ? current : list[Math.min(Math.max(index, 0), list.length - 1)] ?? null);
+      drop(key, await invoke<string[]>("workspace_close", {}, { workspace: key }), index);
     } catch (reason) {
-      setKeys(before);
-      setNotice(nativeMessage(reason, "The connection did not confirm that it closed. Verify outstanding work before retrying."));
+      const message = nativeMessage(reason, "The connection did not confirm that it closed. Verify outstanding work before retrying.");
+      // The registry says whether the workspace is still open. A removed workspace never gets its pane back.
+      const open = await invoke<WorkspaceList>("workspaces_list").then(list => list.keys, () => null);
+      if (open && !open.includes(key)) drop(key, open, index);
+      else {
+        // Still open: its close is running, or its state is unknown. Show it again so it can be retried.
+        setKeys(current => open ?? (current?.includes(key) ? current : [...(current ?? []).slice(0, index), key, ...(current ?? []).slice(index)]));
+        setActive(key);
+      }
+      setNotice(message);
     }
   }
+
+  // Keep the selected connection's tab in view and say how many tabs the strip hides.
+  const strip = useRef<HTMLDivElement>(null);
+  const [hidden, setHidden] = useState({ before: 0, after: 0 });
+  const measure = useCallback(() => {
+    const element = strip.current;
+    if (!element) return;
+    const box = element.getBoundingClientRect();
+    let before = 0, after = 0;
+    for (const tab of element.children) {
+      const edge = tab.getBoundingClientRect();
+      if (edge.left < box.left - 1) before++;
+      else if (edge.right > box.right + 1) after++;
+    }
+    setHidden(old => old.before === before && old.after === after ? old : { before, after });
+  }, []);
+  useLayoutEffect(() => {
+    if (active) document.getElementById("connection-tab-" + active)?.parentElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    measure();
+  }, [active, keys, summaries, measure]);
+  useEffect(() => {
+    const element = strip.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [measure, keys === null]);
+  const reveal = (direction: -1 | 1) => strip.current?.scrollBy({ left: direction * strip.current.clientWidth * 0.8, behavior: "smooth" });
 
   if (solo) return <>{single}</>;
   if (!keys) return <div className="empty-workspace" role="status">Opening workbench…</div>;
   const closingSummary = closing ? summaries[closing] ?? empty : null;
   return <div className="connection-shell">
     <nav className="connection-strip" aria-label="Connections">
-      <div className="connection-tabs" role="tablist" aria-label="Open connections" onKeyDown={navigateTabs}>
+      {hidden.before > 0 && <button className="connection-more" onClick={() => reveal(-1)}
+        aria-label={`Show ${hidden.before} more ${hidden.before === 1 ? "connection" : "connections"} to the left`}>
+        <span aria-hidden="true">‹ {hidden.before}</span></button>}
+      <div ref={strip} className="connection-tabs" role="tablist" aria-label="Open connections" onKeyDown={navigateTabs} onScroll={measure}>
         {keys.map(key => {
           const s = summaries[key] ?? { ...empty, label: "Connection", state: "Checking" };
           const selected = key === active;
+          // Closing asks first unless the connection is known to hold nothing.
+          const review = s.live || s.state === "Checking";
           return <div key={key} role="presentation" className={"connection-tab" + (s.production ? " production" : "") + (s.live ? " live" : "")}>
             <button role="tab" id={"connection-tab-" + key} aria-selected={selected} aria-controls={"connection-pane-" + key}
               tabIndex={selected ? 0 : -1} onClick={() => setActive(key)}>
@@ -172,22 +241,26 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
               <span className="connection-tab-state">{s.state}</span>
             </button>
             <button className="connection-tab-close" aria-label={"Close connection " + s.label} title="Close connection"
-              onClick={() => s.live ? setClosing(key) : void close(key)}><Icon name="close"/></button>
+              onClick={() => review ? setClosing(key) : void close(key)}><Icon name="close"/></button>
           </div>;
         })}
       </div>
-      <button className="connection-new" aria-label="Open another connection" title="Open another connection"
-        disabled={keys.length >= MAX_WORKSPACES} onClick={() => openWorkspace(null)}><Icon name="plus"/></button>
+      {hidden.after > 0 && <button className="connection-more" onClick={() => reveal(1)}
+        aria-label={`Show ${hidden.after} more ${hidden.after === 1 ? "connection" : "connections"} to the right`}>
+        <span aria-hidden="true">{hidden.after} ›</span></button>}
+      <button className="connection-new" aria-label="Open another connection" title={keys.length >= limit ? limit + " connections are open, the most one window holds" : "Open another connection"}
+        disabled={keys.length >= limit} onClick={() => openWorkspace(null)}><Icon name="plus"/></button>
       {notice && <p className="connection-notice" role="status">{notice}</p>}
     </nav>
     {keys.map(key => <WorkspaceKey.Provider key={key} value={key}>
       <div className="connection-pane" id={"connection-pane-" + key} role="tabpanel" aria-labelledby={"connection-tab-" + key}
         hidden={key !== active} inert={key !== active}>
-        {pane({ workspace: key, report: reporter(key), request: requests[key] ?? null, routeProfile: router(key) })}
+        {pane({ workspace: key, report: reporter(key), request: requests[key] ?? null, routeProfile: router(key), prepareClose: preparer(key) })}
       </div>
     </WorkspaceKey.Provider>)}
     {closing && closingSummary && <CloseReview title={"Close " + closingSummary.label + "?"} action="Close connection"
-      body={"Closing ends this connection’s sessions and discards its unsent SQL, results and staged edits. An open transaction rolls back. Other connections stay open. Verify any write whose acknowledgement is unavailable."}
+      body={closingSummary.state === "Checking" ? "This connection has not confirmed its state, so it may still hold a session or an open transaction. Closing ends what it holds and discards its unsent SQL, results and staged edits. Other connections stay open. Verify any write whose acknowledgement is unavailable."
+        : "Closing ends this connection’s sessions and discards its unsent SQL, results and staged edits. An open transaction rolls back. Other connections stay open. Verify any write whose acknowledgement is unavailable."}
       dismiss={() => setClosing(null)} apply={() => void close(closing)}/>}
   </div>;
 }

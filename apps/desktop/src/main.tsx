@@ -30,7 +30,7 @@ const MysqlWorkbench = lazy(() => import("./mysql-workbench"));
 
 type Pane = Partial<PaneProps>;
 
-function Desktop({ workspace, report, request = null, routeProfile }: Pane) {
+function Desktop({ workspace, report, request = null, routeProfile, prepareClose }: Pane) {
   const workbench = useWorkbenchContext(workspace ?? null);
   useEffect(() => { report?.(summarize(workbench.context)); }, [report, workbench.context]);
   const [analyticsLobby,setAnalyticsLobby]=useState(false);
@@ -72,10 +72,10 @@ function Desktop({ workspace, report, request = null, routeProfile }: Pane) {
     </main>;
   }
   if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastMongo.current = null;
-  return <ProfileDesktop workbench={workbench} openAnalytics={()=>setAnalyticsLobby(true)} request={request} routeProfile={routeProfile}/>;
+  return <ProfileDesktop workbench={workbench} openAnalytics={()=>setAnalyticsLobby(true)} request={request} routeProfile={routeProfile} prepareClose={prepareClose}/>;
 }
 
-function ProfileDesktop({ workbench,openAnalytics,request,routeProfile }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void } & Pick<Pane,"request"|"routeProfile">) {
+function ProfileDesktop({ workbench,openAnalytics,request,routeProfile,prepareClose }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void } & Pick<Pane,"request"|"routeProfile"|"prepareClose">) {
   const { context, refresh, checkCurrent, accept } = workbench;
   const profiles = useProfileList();
   const jobs = useExportJobs();
@@ -87,6 +87,12 @@ function ProfileDesktop({ workbench,openAnalytics,request,routeProfile }: { work
   const designerTab = useRef<HeldDesigner|null>(null);
   const administrationTab = useRef<{ target: Target; active: boolean } | null>(null);
   const flushDrafts = useRef<(() => Promise<void>) | null>(null);
+  // Closing the connection saves private drafts as Disconnect does.
+  useEffect(() => {
+    if (!prepareClose) return;
+    prepareClose(async () => { await flushDrafts.current?.(); });
+    return () => prepareClose(null);
+  }, [prepareClose]);
   const disconnecting = useRef(false);
   const currentTarget = useRef<Target | null>(null);
   const lastFile = useRef<FileReceipt | null>(null);

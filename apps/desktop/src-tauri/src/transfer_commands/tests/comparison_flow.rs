@@ -137,7 +137,7 @@ fn saved_customer_comparison_pins_both_reads() {
         d.call("customer_compare_status", partial_query.clone()),
         denied
     );
-    block_on(
+    let _ = block_on(
         d.app
             .state::<crate::workspaces::Workspaces>()
             .sole()

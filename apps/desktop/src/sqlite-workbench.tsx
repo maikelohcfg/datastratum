@@ -1,5 +1,6 @@
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
+import { WorkspaceKey } from "./native";
 import type { SqliteFileError, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { CommandPalette, navigateTabs } from "./layout";
 import { SqliteCatalog } from "./sqlite-catalog";
@@ -22,6 +23,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   receipt: FileReceipt; retired: SqliteFileError | null; confirmed: boolean; profiles: ExplorerProfiles;
   accept: (value: WorkbenchContext) => void; checkCurrent: () => void; reselect: () => void;
 }) {
+  const workspace = useContext(WorkspaceKey);
   const [side, setSide] = useState(() => !window.matchMedia("(max-width:680px)").matches);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -75,7 +77,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
     try {
       let result: WorkbenchContext;
       try { result = await sqliteApi.disconnect(receipt.sessionId); }
-      catch { result = await sqliteApi.read(); }
+      catch { result = await sqliteApi.read(workspace); }
       if (!mounted.current) return;
       if (result.state === "sqlite" && result.receipt.sessionId === receipt.sessionId) {
         setError("The file session is still open.");

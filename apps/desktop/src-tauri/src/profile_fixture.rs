@@ -42,7 +42,7 @@ async fn live_profile(path: &Path, ssh: bool) {
     let host = Workbench::new(Some((ConnectionMode::VerifiedTls, path.into())));
     // Closing the launcher session explicitly allows this window to select a
     // saved profile. A later Retry must never switch back to the launcher.
-    host.close().await;
+    let _ = host.close().await;
     let draft = profiles.run(|r| r.open(None)).await.unwrap();
     let draft = id(&draft.draft_id).unwrap();
     let fields = fields(ssh);

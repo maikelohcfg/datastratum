@@ -107,7 +107,7 @@ fn stock_client_compares_and_opens() {
         }
     };
     let reference = capture("orders_dev");
-    block_on(app.state::<crate::workspaces::Workspaces>().sole().close());
+    let _ = block_on(app.state::<crate::workspaces::Workspaces>().sole().close());
     let target = capture("orders_staging");
     start_mcp_host(app.handle().clone());
     let config = desktop("mcp_clients_state", json!({}));

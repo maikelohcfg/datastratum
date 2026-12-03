@@ -1,5 +1,5 @@
 import { invoke as nativeInvoke, isTauri, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
-import { createContext, useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MetadataColumns, MetadataPage, WorkbenchContext } from "../../../packages/contracts/src/index";
 
 // Each open connection lives in its own native workspace. Every command names
@@ -11,9 +11,28 @@ const held = new Map<string, string[]>();
 /** The workspace key of the connection pane a component renders in, or null in a single-connection shell. */
 export const WorkspaceKey = createContext<string | null>(null);
 
-export function setForegroundWorkspace(key: string | null) { foreground = key; }
+const foregroundListeners = new Set<() => void>();
+export function setForegroundWorkspace(key: string | null) {
+  if (foreground === key) return;
+  foreground = key;
+  // Called while the shell renders; tell subscribers afterwards.
+  queueMicrotask(() => { for (const listener of foregroundListeners) listener(); });
+}
+function subscribeForeground(listener: () => void) {
+  foregroundListeners.add(listener);
+  return () => { foregroundListeners.delete(listener); };
+}
 /** Global native events (MCP hand-offs) are taken only by the connection on screen. */
 export function isForegroundWorkspace(key: string | null) { return key === null || foreground === null || key === foreground; }
+/**
+ * Whether the connection pane this component renders in is on screen. Window-level
+ * shortcuts and polling timers act only then; a hidden pane stays mounted but idle.
+ * Always true in a single-connection shell.
+ */
+export function useOnScreen() {
+  const key = useContext(WorkspaceKey);
+  return useSyncExternalStore(subscribeForeground, () => isForegroundWorkspace(key));
+}
 /** Record which session and analytics ids a workspace has confirmed, replacing its earlier ones. */
 export function bindWorkspace(key: string, ids: string[]) {
   for (const id of held.get(key) ?? []) if (owners.get(id) === key) owners.delete(id);

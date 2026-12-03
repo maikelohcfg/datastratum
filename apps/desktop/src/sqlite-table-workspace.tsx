@@ -2,7 +2,7 @@ import {useEffect,useLayoutEffect,useRef,useState} from "react";
 import type {SqliteTableDirection,SqliteTableResolution,SqliteTableSnapshot} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {Icon} from "./icons";
-import {sqliteSessionChecks} from "./native";
+import {sqliteSessionChecks,useOnScreen} from "./native";
 import {sqliteDiagnostic} from "./sqlite-editor-native";
 import {rowIdentity,SqliteTableGrid} from "./sqlite-table-grid";
 import {cellText,checkedData,isDraftRow,sameCell,sqliteTable,tableError} from "./sqlite-table-native";
@@ -116,8 +116,9 @@ export default function SqliteTableWorkspace({initial,fileName,visible,available
       if(keyboard)requestAnimationFrame(()=>[...(root.current?.querySelectorAll<HTMLElement>('[role=gridcell][tabindex="0"],.mt-field[aria-pressed=true]')??[])].find(el=>el.getClientRects().length)?.focus());
     });
   }
+  const onScreen=useOnScreen();
   useEffect(()=>{
-    if(!visible)return;
+    if(!visible || !onScreen)return;
     function shortcut(e:KeyboardEvent){
       if(e.defaultPrevented || e.repeat || document.querySelector("dialog[open]"))return;
       if(e.altKey && !e.metaKey && !e.ctrlKey && e.key.toLowerCase()==="r"){e.preventDefault();review();}

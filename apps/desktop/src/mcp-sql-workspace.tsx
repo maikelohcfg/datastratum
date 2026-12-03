@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useOnScreen } from "./native";
 import type { McpClient, McpSqlConnection, McpSqlGrant, McpSqlResult, McpSqlReview, McpSqlState, RestrictedReadCaps, Value } from "../../../packages/contracts/src/index";
 import { ExactDisclosureBody } from "./exact-disclosure-body";
 import { RevokeDialog } from "./mcp-client-panels";
@@ -148,11 +149,14 @@ export function McpSqlWorkspace({ client, back }: {client: McpClient; back: () =
     try {const next = await sqlNative.state(); if (mounted.current && id === sequence.current) {setView(next); setUnavailable(false);}}
     catch {if (mounted.current && id === sequence.current) setUnavailable(true);}
   }, []);
+  const onScreen = useOnScreen();
   useEffect(() => {
-    mounted.current = true; void refresh();
+    mounted.current = true;
+    if (!onScreen) return;
+    void refresh();
     const timer = window.setInterval(() => {if (document.visibilityState === "visible") void refresh();}, 1000);
     return () => {mounted.current = false; ++sequence.current; clearInterval(timer);};
-  }, [refresh]);
+  }, [refresh, onScreen]);
   const act: Act = async (action, done) => {
     if (mutating.current) return;
     ++sequence.current; mutating.current = true; setBusy(true); setNotice("");

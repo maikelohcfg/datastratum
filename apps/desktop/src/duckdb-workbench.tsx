@@ -1,5 +1,6 @@
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { WorkspaceKey } from "./native";
 import type { DuckdbSourceError, DuckdbSourceReceipt, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
 import { catalogText } from "./catalog-identifier";
@@ -18,6 +19,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   receipt: DuckdbSourceReceipt; confirmed: boolean; retired: DuckdbSourceError | null;
   accept: (next: WorkbenchContext) => void; reselect: () => void;
 }) {
+  const workspace = useContext(WorkspaceKey);
   const [side, setSide] = useState(() => !window.matchMedia("(max-width:680px)").matches);
   const [checking, setChecking] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -58,7 +60,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
         }
       } catch {
         if (!mounted.current || issued !== checkGeneration.current) return;
-        result = await duckdbSource.read();
+        result = await duckdbSource.read(workspace);
       }
       if (!mounted.current || issued !== checkGeneration.current) return;
       if ((result.state === "duckdb" || result.state === "duckdb_closed") && result.receipt.sessionId === receipt.sessionId
@@ -93,7 +95,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     try {
       let next: WorkbenchContext;
       try { next = await duckdbSource.disconnect(receipt.sessionId); }
-      catch { next = await duckdbSource.read(); }
+      catch { next = await duckdbSource.read(workspace); }
       if (!mounted.current) return;
       if (next.state === "duckdb" && next.receipt.sessionId === receipt.sessionId) setMessage("The source session is still open.");
       else accept(next);

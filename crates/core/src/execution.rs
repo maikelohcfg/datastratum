@@ -76,6 +76,15 @@ pub struct WorkbenchTarget {
     pub transaction: String,
 }
 
+/// The open connection workspaces of one window, in the order they were opened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceList {
+    pub keys: Vec<String>,
+    /// How many workspaces may be open at once.
+    pub limit: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum WorkbenchContext {

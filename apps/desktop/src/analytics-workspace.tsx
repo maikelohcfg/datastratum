@@ -1,5 +1,6 @@
 import {ShortcutPreferences,shortcutAria,useWorkbenchShortcuts} from "./workbench-shortcuts";
-import {useCallback,useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from "react";
+import {useCallback,useContext,useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from "react";
+import { WorkspaceKey } from "./native";
 import {analytics,analyticsError,type AnalyticsConfig,type AnalyticsDataset,type AnalyticsDefinition,type AnalyticsReview,
   type AnalyticsSelection,type AnalyticsSnapshot,type DuckdbSourceKind} from "./analytics-native";
 import {AnalyticsDialog,CopyReview,DatasetDetails,SaveDefinition} from "./analytics-dialogs";
@@ -17,6 +18,7 @@ const isCompact=()=>window.matchMedia("(max-width:760px)").matches;
 type Dialog={kind:"copy";selection:AnalyticsSelection}|{kind:"detail";dataset:AnalyticsDataset}|{kind:"save"}|{kind:"close"};
 
 export default function AnalyticsWorkbench({workspaceId,opened,closed,exit}:Props) {
+  const workspace = useContext(WorkspaceKey);
   const [definitions,setDefinitions]=useState<AnalyticsDefinition[]>([]),[listError,setListError]=useState("");
   const [dialog,setDialog]=useState<Dialog|null>(null),[side,setSide]=useState(()=>!isCompact());
   const [pending,setPending]=useState(false),[message,setMessage]=useState(""),[modalError,setModalError]=useState("");
@@ -60,13 +62,13 @@ export default function AnalyticsWorkbench({workspaceId,opened,closed,exit}:Prop
       const request=openAttempt.current?.definitionId===definitionId?openAttempt.current.id:crypto.randomUUID();
       openAttempt.current={id:request,definitionId};
       let s:AnalyticsSnapshot;
-      try {s=await analytics.open(request,definitionId);}
+      try {s=await analytics.open(request,definitionId,workspace);}
       catch(error) {
         if (error && typeof error === "object" && "kind" in error) throw error;
-        const current = await analytics.context();
+        const current = await analytics.context(workspace);
         if (current.state !== "analytics") throw error;
         // Replay the same admission so the host verifies both the request and the definition.
-        s = await analytics.open(request, definitionId);
+        s = await analytics.open(request, definitionId, workspace);
         if (s.workspaceId !== current.workspaceId) throw Error("The open analytics workspace changed.");
       }
       if(!s.workspaceId || !live.current)return;
@@ -127,7 +129,7 @@ export default function AnalyticsWorkbench({workspaceId,opened,closed,exit}:Prop
     const id=workspaceId;
     void operate(async()=>{
       try {await analytics.close(id);}
-      catch(e){const native=await analytics.context();if(native.state!=="disconnected")throw e;}
+      catch(e){const native=await analytics.context(workspace);if(native.state!=="disconnected")throw e;}
       if(matches(id))closed();
     });
   }

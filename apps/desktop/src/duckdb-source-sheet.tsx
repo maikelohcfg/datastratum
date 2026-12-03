@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { WorkspaceKey } from "./native";
 import type { DuckdbSourceChoice } from "../../../packages/contracts/src/index";
 import { duckdbSource, sourceLabel, sourceProblem, type DuckdbSourceKind, type DuckdbSourceReceipt } from "./duckdb-source-native";
 import { Icon } from "./icons";
@@ -8,6 +9,7 @@ import "./duckdb-source.css";
 export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: {
   startKind: DuckdbSourceKind; occupied: boolean; opened: (receipt: DuckdbSourceReceipt) => void; close: () => void; back: () => void;
 }) {
+  const workspace = useContext(WorkspaceKey);
   const [kind, setKind] = useState(startKind);
   const [selection, setSelection] = useState<DuckdbSourceChoice | null>(null);
   const [issue, setIssue] = useState<ReturnType<typeof sourceProblem> | null>(null);
@@ -21,7 +23,7 @@ export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: 
   function release() {
     const previous = lease.current;
     lease.current = null;
-    if (previous) void duckdbSource.release(previous.selectionId).catch(() => {});
+    if (previous) void duckdbSource.release(previous.selectionId, workspace).catch(() => {});
   }
   useLayoutEffect(() => {
     mounted.current = true;
@@ -38,9 +40,9 @@ export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: 
     working.current = true; setPending(true); setMessage("");
     let picked = false;
     try {
-      const next = await duckdbSource.pick(kind);
+      const next = await duckdbSource.pick(kind, workspace);
       if (!mounted.current) {
-        if (next) await duckdbSource.release(next.selectionId);
+        if (next) await duckdbSource.release(next.selectionId, workspace);
         return;
       }
       if (!next) { setMessage("File selection cancelled."); return; }
@@ -60,7 +62,7 @@ export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: 
     if (!selection || occupied || working.current || issue && issue.kind !== "busy") return;
     working.current = true; setPending(true); setIssue(null); setMessage("");
     try {
-      const receipt = await duckdbSource.open(selection, crypto.randomUUID());
+      const receipt = await duckdbSource.open(selection, crypto.randomUUID(), workspace);
       lease.current = null;
       if (mounted.current) opened(receipt);
       else await duckdbSource.disconnect(receipt.sessionId);

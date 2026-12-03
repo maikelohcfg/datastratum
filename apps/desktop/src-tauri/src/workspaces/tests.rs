@@ -82,8 +82,9 @@ impl Desktop {
     }
 
     fn keys(&self) -> Vec<String> {
-        serde_json::from_value(call(&self.main, None, "workspaces_list", json!({})).unwrap())
-            .unwrap()
+        let list = call(&self.main, None, "workspaces_list", json!({})).unwrap();
+        assert_eq!(list["limit"], MAX_WORKSPACES);
+        serde_json::from_value(list["keys"].clone()).unwrap()
     }
 
     fn open(&self) -> String {
@@ -210,7 +211,10 @@ async fn the_registry_is_bounded_and_always_keeps_a_place_to_connect() {
         .collect();
     assert_eq!(registry.keys().len(), MAX_WORKSPACES);
     assert_eq!(registry.open().err(), Some(FULL));
-    assert_eq!(registry.close(Uuid::new_v4()).await.err(), Some(CLOSED));
+    assert_eq!(
+        registry.close(Uuid::new_v4()).await.err().as_deref(),
+        Some(CLOSED)
+    );
     for key in &opened {
         let remaining = registry.close(*key).await.unwrap();
         assert!(!remaining.contains(key));
@@ -261,8 +265,56 @@ async fn work_bound_to_a_closed_session_resolves_to_no_connection() {
     assert_eq!(detached.key(), Uuid::nil());
     assert!(registry.for_session("").await.key().is_nil());
     assert!(detached.saved_postgres_target().await.is_none());
-    assert!(!detached.owns_session("").await);
+    assert!(!detached.owns_session(""));
     assert!(registry.saved_postgres_profile("any").await.is_none());
+}
+
+#[tokio::test]
+async fn key_value_and_document_sessions_resolve_to_their_own_workspace() {
+    use crate::workspaces::held::Held;
+    let registry = Workspaces::single(Workbench::new(None));
+    let redis = registry.keys()[0];
+    let mongo = registry.open().unwrap().key();
+    let (redis_profile, mongo_profile) = (Uuid::new_v4(), Uuid::new_v4());
+    registry
+        .get(redis)
+        .unwrap()
+        .workbench
+        .keys
+        .publish_for_test(Held::connection(
+            redis_profile.to_string(),
+            2,
+            "redis-session".into(),
+            true,
+        ));
+    registry
+        .get(mongo)
+        .unwrap()
+        .mongo
+        .publish_for_test(Held::connection(
+            mongo_profile.to_string(),
+            5,
+            "mongo-session".into(),
+            true,
+        ));
+
+    assert_eq!(registry.for_session("redis-session").await.key(), redis);
+    assert_eq!(registry.for_session("mongo-session").await.key(), mongo);
+    assert!(!registry.get(redis).unwrap().owns_session("mongo-session"));
+    assert!(registry.has_active(Some(redis_profile)).await);
+    assert!(registry.open_elsewhere(mongo_profile, redis).await);
+    assert!(!registry.open_elsewhere(mongo_profile, mongo).await);
+    // MCP SQL grants name a relational profile; a key-value or document profile never
+    // satisfies one.
+    assert!(registry.holding_profile(mongo_profile, 5).await.is_none());
+
+    registry
+        .get(mongo)
+        .unwrap()
+        .mongo
+        .publish_for_test(Held::default());
+    assert!(registry.for_session("mongo-session").await.key().is_nil());
+    assert!(!registry.has_active(Some(mongo_profile)).await);
 }
 
 #[test]
@@ -370,9 +422,7 @@ fn a_grant_bound_to_one_connection_never_resolves_to_another() {
     call(&desktop.main, Some(&a), "workspace_close", json!({})).unwrap();
     let detached = tauri::async_runtime::block_on(registry.for_session(&first));
     assert!(detached.key().is_nil());
-    assert!(!tauri::async_runtime::block_on(
-        detached.owns_session(&second)
-    ));
+    assert!(!detached.owns_session(&second));
     assert!(tauri::async_runtime::block_on(detached.saved_postgres_target()).is_none());
     assert_eq!(resolve(&second), b);
     // Work resolved for A cannot run B's session either.

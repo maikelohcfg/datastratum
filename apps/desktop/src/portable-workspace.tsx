@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import type {PortableDraft,PortableWorkspaceView} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {ExactDisclosureBody} from "./exact-disclosure-body";
-import type {Target} from "./native";
+import {useOnScreen,type Target} from "./native";
 import {compatible,onMapping,portableApi,type WorkspaceReference} from "./portable-workspace-native";
 import type {PortableController} from "./use-portable-workspace";
 import "./portable-workspace.css";
@@ -32,13 +32,14 @@ export default function PortableWorkspace({store,target,active,accept,disconnect
   const [binding,setBinding]=useState(""),[choice,choose]=useState(""),[consent,allow]=useState(false);
   const title=useRef<HTMLHeadingElement>(null),entered=useRef(false);
   const id=v?.id,review=v?.fingerprint;
+  const onScreen=useOnScreen();
   useEffect(()=>{
-    if(!active || !id)return;
+    if(!active || !id || !onScreen)return;
     void store.refresh();
     const check=()=>{if(document.visibilityState==="visible")void store.refresh();};
     const timer=setInterval(check,3000);window.addEventListener("focus",check);
     return ()=>{clearInterval(timer);window.removeEventListener("focus",check);};
-  },[id,active,store.refresh]);
+  },[id,active,onScreen,store.refresh]);
   useEffect(()=>{setStep("overview");allow(false);choose("");setBinding("");},[id,review]);
   useEffect(()=>{if(entered.current)title.current?.focus();},[step]);
   const go=(s:typeof step)=>{entered.current=true;setStep(s);allow(false);choose("");};

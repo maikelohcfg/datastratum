@@ -997,6 +997,12 @@ environmentLaunched: boolean, keyUsername?: string | null, mysqlIdentity?: Mysql
 
 export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile_closed", changed: boolean, } | { "state": "analytics", workspaceId: string, } | { "state": "duckdb", receipt: DuckdbSourceReceipt, } | { "state": "duckdb_closed", receipt: DuckdbSourceReceipt, error: DuckdbSourceError, } | { "state": "sqlite", receipt: SqliteFileReceipt, } | { "state": "sqlite_closed", receipt: SqliteFileReceipt, error: SqliteFileError, } | { "state": "connected", target: WorkbenchTarget, };
 
+export type WorkspaceList = { keys: Array<string>,
+/**
+ * How many workspaces may be open at once.
+ */
+limit: number, };
+
 export type ProfileEnvironment = "development" | "staging" | "production";
 
 export type ProfileEngine = "postgresql" | "mysql" | "mariadb" | "mongodb" | "redis" | "valkey";

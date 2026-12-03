@@ -274,7 +274,7 @@ fn live_cursor_ownership() {
     .unwrap();
     stale(invoke(&main, "mongo_inspect", inspect(2, &fresh)));
     stale(invoke(&main, "mongo_open", open(2, "activity")));
-    tauri::async_runtime::block_on(
+    let _ = tauri::async_runtime::block_on(
         app.state::<crate::workspaces::Workspaces>()
             .sole()
             .mongo

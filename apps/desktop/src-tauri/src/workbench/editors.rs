@@ -277,7 +277,7 @@ impl Workbench {
             .slots
             .clone()
             .try_acquire_owned()
-            .map_err(|_| "Close an existing SQL or Data tab before opening another.")?;
+            .map_err(|_| "All 20 PostgreSQL SQL and Data tabs, shared by every open connection, are in use. Close one in any connection before opening another.")?;
         Ok(OpeningTab {
             source: registry.source.clone(),
             connection: registry.connection,

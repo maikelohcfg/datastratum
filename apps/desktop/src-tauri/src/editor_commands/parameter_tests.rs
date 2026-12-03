@@ -230,5 +230,6 @@ fn scoped_values(mode: datastratum_application::connection::ConnectionMode) {
     .unwrap();
     assert_eq!(finished()["batch"]["statements"][0]["sqlstate"], "42P18");
     invoke(&window, "editor_close", key).unwrap();
-    tauri::async_runtime::block_on(app.state::<crate::workspaces::Workspaces>().sole().close());
+    let _ =
+        tauri::async_runtime::block_on(app.state::<crate::workspaces::Workspaces>().sole().close());
 }

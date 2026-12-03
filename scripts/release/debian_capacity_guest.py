@@ -114,7 +114,7 @@ def run():
             ),
         )
         data["catalogConnections"] = observe("catalog")
-        budget = "Close an existing SQL or Data tab before opening another."
+        budget = "All 20 PostgreSQL SQL and Data tabs, shared by every open connection, are in use. Close one in any connection before opening another."
 
         def editor(i, panel=None):
             name = f"query-{i}.sql"

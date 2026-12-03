@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { WorkspaceKey } from "./native";
 import { Icon } from "./icons";
 import { sqliteApi, fileProblem, type FileAccess, type FileIntent, type FileSelection, type FileReceipt } from "./sqlite-file-native";
 import "./sqlite-file.css";
@@ -6,6 +7,7 @@ import "./sqlite-file.css";
 export function SqliteFileSheet({ close, back, opened, occupied }: {
   close: () => void; back: () => void; opened: (receipt: FileReceipt) => void; occupied: boolean;
 }) {
+  const workspace = useContext(WorkspaceKey);
   const [intent, setIntent] = useState<FileIntent>("open");
   const [access, setAccess] = useState<FileAccess>("read_only");
   const [selection, setSelection] = useState<FileSelection | null>(null);
@@ -21,7 +23,7 @@ export function SqliteFileSheet({ close, back, opened, occupied }: {
   function release() {
     const previous = lease.current;
     lease.current = null;
-    if (previous) void sqliteApi.discard(previous.selectionId).catch(() => {});
+    if (previous) void sqliteApi.discard(previous.selectionId, workspace).catch(() => {});
   }
   useLayoutEffect(() => { picker.current?.focus(); }, []);
   useEffect(() => {
@@ -38,9 +40,9 @@ export function SqliteFileSheet({ close, back, opened, occupied }: {
     if (working.current) return;
     working.current = true; setPending(true); setAnnouncement("");
     try {
-      const next = await sqliteApi.pick(intent);
+      const next = await sqliteApi.pick(intent, workspace);
       if (!next) { if (live.current) setAnnouncement("File selection cancelled."); return; }
-      if (!live.current) { void sqliteApi.discard(next.selectionId).catch(() => {}); return; }
+      if (!live.current) { void sqliteApi.discard(next.selectionId, workspace).catch(() => {}); return; }
       release(); lease.current = next; setSelection(next); setIssue(null);
     } catch (error) {
       if (live.current) { release(); setSelection(null); setIssue(fileProblem(error, false)); }
@@ -53,7 +55,7 @@ export function SqliteFileSheet({ close, back, opened, occupied }: {
     if (!selection || occupied || working.current || issue) return;
     working.current = true; setPending(true); setAnnouncement("");
     try {
-      const receipt = await sqliteApi.open(selection, creating ? "read_write" : access);
+      const receipt = await sqliteApi.open(selection, creating ? "read_write" : access, workspace);
       lease.current = null;
       if (live.current) opened(receipt);
     } catch (error) {

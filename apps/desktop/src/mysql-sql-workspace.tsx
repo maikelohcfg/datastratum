@@ -7,7 +7,7 @@ import { clamp, usePaneSize } from "./layout";
 import type { SourceStatus } from "./mysql-catalog-data";
 import { mysqlEditor, mysqlSessionStatus, mysqlTransaction, type MysqlSqlInput } from "./mysql-sql-native";
 import { MysqlSqlResults } from "./mysql-sql-results";
-import type { Target } from "./native";
+import { useOnScreen, type Target } from "./native";
 import { blankDraft, createEditor, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, type Draft } from "./sql-editor";
 import { nativeMessage, rangeLabel } from "./sql-native";
 import { useMysqlEditorRun } from "./use-mysql-editor-run";
@@ -124,10 +124,11 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
     if(!canUndo || !previous || !view) return;
     view.trigger("format-toolbar","undo",null);view.setSelection(previous.before);view.focus();setNote("Formatting undone.");
   }
+  const onScreen=useOnScreen();
   const shortcuts=useRef({context,execute,format});
   shortcuts.current={context,execute,format};
   useEffect(()=>{
-    if(!visible) return;
+    if(!visible || !onScreen) return;
     function key(event:KeyboardEvent) {
       if(event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
       if(event.key==="F6") {
@@ -144,7 +145,7 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
       else if(!(event.altKey && event.shiftKey)) shortcuts.current.execute(event.shiftKey?"all":event.altKey?"statement":shortcuts.current.context);
     }
     window.addEventListener("keydown",key,true);return ()=>window.removeEventListener("keydown",key,true);
-  },[visible,id]);
+  },[visible,onScreen,id]);
   const range=scope?.ranges[0], ordinal=exact?.all.ranges.findIndex(r=>r.from===range?.from && r.to===range.to) ?? -1;
   const scopeNote=oversized ? "SQL exceeds the 512 KiB editor limit." : mode===null ? "SQL mode unavailable" : scope?.message ? scope.message :
     range ? (selected ? "Selected "+rangeLabel(range.startLine,scope!.ranges.at(-1)!.endLine) : ordinal>=0 ? "Statement "+(ordinal+1)+" of "+exact!.all.ranges.length : "Current "+rangeLabel(range.startLine,range.endLine))

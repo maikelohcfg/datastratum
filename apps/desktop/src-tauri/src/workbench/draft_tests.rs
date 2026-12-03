@@ -144,7 +144,7 @@ fn a_launcher_editor_cannot_persist_or_recover_private_sql() {
         );
     }
     assert!(!dir.path().join(DRAFT_FILE).exists());
-    block_on(app.state::<crate::workspaces::Workspaces>().sole().close());
+    let _ = block_on(app.state::<crate::workspaces::Workspaces>().sole().close());
 }
 
 struct Session {
@@ -241,7 +241,7 @@ impl Session {
     }
 
     fn close(self) {
-        block_on(
+        let _ = block_on(
             self.app
                 .state::<crate::workspaces::Workspaces>()
                 .sole()

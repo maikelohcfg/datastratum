@@ -237,7 +237,7 @@ fn saved_profile_private_fixture_workflow() {
         json!({"sessionId":session,"previewId":run}),
     );
     assert_eq!(fs::read(&path).unwrap(), original_bytes);
-    block_on(
+    let _ = block_on(
         d.app
             .state::<crate::workspaces::Workspaces>()
             .sole()

@@ -1,4 +1,5 @@
 import {useCallback,useEffect,useRef,useState} from "react";
+import {useOnScreen} from "./native";
 import type {InstalledPlugin,PluginInfo,PluginReview,PluginRun} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {plugins,runningPlugin,usePluginRuns} from "./export-plugin-native";
@@ -16,13 +17,14 @@ export function PluginIdentity({info:p}:{info:PluginInfo}){
 }
 export function PluginRunStatus({run:r}:{run:PluginRun}){
   const [issue,setIssue]=useState(""),[pending,setPending]=useState(false),busy=useRef(false);
+  const onScreen=useOnScreen();
   useEffect(()=>{
-    if(!runningPlugin(r))return;
+    if(!runningPlugin(r) || !onScreen)return;
     let live=true,reading=false;
     const read=async()=>{if(reading || document.visibilityState!=="visible")return;reading=true;
       try{await plugins.status(r.id);if(live)setIssue("");}catch{if(live)setIssue("Run status unavailable. Check the output before starting another export.");}finally{reading=false;}};
     void read();const timer=setInterval(read,800);return ()=>{live=false;clearInterval(timer);};
-  },[r.id,r.phase]);
+  },[r.id,r.phase,onScreen]);
   const states:Record<string,string>={published:"File published",running:"Formatter running",queued:"Queued",cancelling:"Cancelling",cancelled:"Cancelled",failed:"Formatter failed"};
   return <div className="plugin-run"><strong>{states[r.phase] ?? safeLabel(r.phase)}</strong>
     <p>{safeLabel(r.pluginId)} · {r.rows} rows · {r.bytes} bytes published</p>

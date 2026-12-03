@@ -20,6 +20,7 @@ pub(crate) mod sqlite_catalog;
 pub(crate) mod sqlite_editors;
 pub(crate) mod sqlite_files;
 pub(crate) mod sqlite_tables;
+mod state_cell;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;
 #[cfg(all(test, feature = "fixtures"))]
@@ -30,6 +31,7 @@ pub(crate) use tables::TableExportSource;
 use self::editors::{EditorHandles, EditorRegistry, EditorSource};
 use crate::profile_network::LiveDatabase;
 use crate::profiles::Profiles;
+use crate::workspaces::held::Held;
 use datastratum_activity::{Actor, Journal};
 use datastratum_application::connection::{ConnectionMode, LauncherConnection};
 use datastratum_application::{Activity, MetadataSession};
@@ -37,15 +39,21 @@ use datastratum_core::{
     MetadataPage, ProfileEnvironment, ProfileFields, Value, WorkbenchContext, WorkbenchTarget,
 };
 use datastratum_postgres::{Event, PageLimits, Session, TransactionStatus};
-use std::{collections::HashSet, fs, future::ready, path::PathBuf, sync::Arc};
+use state_cell::StateCell;
+use std::{collections::HashSet, fs, future::ready, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+/// A catalog read or liveness check that has not answered by then is treated as a lost
+/// connection, so one unreachable server cannot hold this workspace's state indefinitely.
+const CATALOG_DEADLINE: Duration = Duration::from_secs(15);
+const STOPPED_ANSWERING: &str = "The database stopped answering within 15 seconds, so this connection was closed. The server may keep its sessions, and any open transaction, until it notices the connection ended. Verify outstanding work before retrying it.";
 
 pub struct Workbench {
     pub(crate) jobs: crate::background_jobs::Jobs,
     pub(crate) keys: crate::key_browser::KeyBrowser,
     launch: Option<(ConnectionMode, PathBuf)>,
-    state: Arc<Mutex<State>>,
+    state: StateCell,
     file_choices: Mutex<sqlite_files::Choices>,
     duck_choices: Mutex<duckdb_sources::Choices>,
     analytics_opens: Mutex<HashSet<Uuid>>,
@@ -77,6 +85,29 @@ enum State {
     ProfileClosed {
         changed: bool,
     },
+}
+
+/// What a committed workbench state holds, for registry-wide lookups.
+fn held(state: &State) -> Held {
+    match state {
+        State::Pending => Held::launching(),
+        State::Connected(c) => Held::connection(
+            c.target.connection_id.clone(),
+            c.target.connection_revision,
+            c.target.session_id.clone(),
+            !c.target.environment_launched,
+        ),
+        State::Mysql(c) => Held::connection(
+            c.owner.0.to_string(),
+            c.owner.1,
+            c.target.session_id.clone(),
+            true,
+        ),
+        State::Analytics(local) => Held::local(local.id().to_owned()),
+        State::Duckdb(c) => Held::local(c.receipt.session_id.clone()),
+        State::Sqlite(c) => Held::local(c.receipt.session_id.clone()),
+        _ => Held::default(),
+    }
 }
 
 struct Connected {
@@ -125,7 +156,7 @@ impl Workbench {
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
             draft_handoffs: builder::Handoffs::default(),
-            state: Arc::new(Mutex::new(state)),
+            state: StateCell::new(state),
         }
     }
 
@@ -144,7 +175,10 @@ impl Workbench {
             self.end_closed_session(&mut state, false).await;
         }
         if let State::Mysql(connection) = &mut *state {
-            let closed = connection.client.ping().await.is_err();
+            let closed = !matches!(
+                tokio::time::timeout(CATALOG_DEADLINE, connection.client.ping()).await,
+                Ok(Ok(_))
+            );
             self.check_saved_source(&mut state).await?;
             if closed && matches!(*state, State::Mysql(_)) {
                 self.end_closed_session(&mut state, false).await;
@@ -197,7 +231,13 @@ impl Workbench {
         if id != connection.target.session_id || schema != connection.target.schema {
             return Err("The catalog session or selected schema changed.".into());
         }
-        let result = connection.metadata.columns(schema, table).await;
+        let Ok(result) =
+            tokio::time::timeout(CATALOG_DEADLINE, connection.metadata.columns(schema, table))
+                .await
+        else {
+            self.end_closed_session(&mut state, false).await;
+            return Err(STOPPED_ANSWERING.into());
+        };
         self.finish_metadata_read(&mut state).await?;
         result.map_err(|e| e.to_string())
     }
@@ -221,10 +261,17 @@ impl Workbench {
         if !(1..=500).contains(&limit) || after.is_some_and(|s| s.len() > 63) {
             return Err("Invalid metadata page request.".into());
         }
-        let result = connection
-            .metadata
-            .list(Actor::Desktop, schema, after, limit)
-            .await;
+        let Ok(result) = tokio::time::timeout(
+            CATALOG_DEADLINE,
+            connection
+                .metadata
+                .list(Actor::Desktop, schema, after, limit),
+        )
+        .await
+        else {
+            self.end_closed_session(&mut state, false).await;
+            return Err(STOPPED_ANSWERING.into());
+        };
         if let Ok(page) = &result
             && smoke
             && after.is_none()
@@ -370,31 +417,11 @@ impl Workbench {
         }
     }
 
-    /// Report whether a native session identifier belongs to this workspace's current
-    /// relational, file or analytical connection. Key-value and document sessions live in
-    /// their own browsers and are checked by the registry.
-    pub(crate) async fn owns_session(&self, session: &str) -> bool {
-        let state = self.state.lock().await;
-        match &*state {
-            State::Connected(c) => c.target.session_id == session,
-            State::Mysql(c) => c.target.session_id == session,
-            State::Analytics(local) => local.id() == session,
-            State::Duckdb(c) => c.receipt.session_id == session,
-            State::Sqlite(c) => c.receipt.session_id == session,
-            _ => false,
-        }
-    }
-
-    /// Whether this workspace holds this saved PostgreSQL, MySQL or MariaDB profile at
-    /// exactly this revision. Launcher connections never match a saved profile.
-    pub(crate) async fn holds_profile(&self, profile: Uuid, revision: u32) -> bool {
-        let state = self.state.lock().await;
-        let target = match &*state {
-            State::Connected(c) if !c.target.environment_launched => &c.target,
-            State::Mysql(c) => &c.target,
-            _ => return false,
-        };
-        target.connection_id == profile.to_string() && target.connection_revision == revision
+    /// What this workspace's relational, file or analytical state machine held when its
+    /// state lock was last released. Reading it never waits on that state machine's I/O.
+    /// Key-value and document sessions are published by their own browsers.
+    pub(crate) fn held(&self) -> Held {
+        self.state.held()
     }
 
     /// The saved PostgreSQL target this workspace holds, if its catalog session is idle.
@@ -404,48 +431,36 @@ impl Workbench {
             .filter(|target| target.connection_id == profile)
     }
 
-    pub async fn close(&self) {
+    /// Close every session this workbench holds. An error lists what did not confirm
+    /// that it closed; the workbench is disconnected either way.
+    pub async fn close(&self) -> Result<(), String> {
         let mut state = self.state.lock().await;
-        match std::mem::replace(&mut *state, State::Disconnected) {
-            State::Analytics(mut local) => {
-                let _ = local.close().await;
-            }
-            State::Duckdb(c) => {
-                let _ = c.close().await;
-            }
-            State::Sqlite(c) => {
-                let _ = c.close().await;
-            }
-            State::Connected(c) => {
-                let _ = c.close(&self.handles, &self.tables).await;
-            }
-            State::Mysql(c) => {
-                let _ = c.close().await;
-            }
-            _ => {}
-        }
+        let closed = match std::mem::replace(&mut *state, State::Disconnected) {
+            State::Analytics(mut local) => local.close().await.map_err(|e| e.message),
+            State::Duckdb(c) => c.close().await.map_err(|e| e.message),
+            State::Sqlite(c) => c.close().await.map_err(|e| e.message),
+            State::Connected(c) => c.close(&self.handles, &self.tables).await,
+            State::Mysql(c) => c.close().await,
+            _ => Ok(()),
+        };
         self.duck_choices.lock().await.reset();
-        let _ = self.tables.close_all(None).await;
+        let tables = self.tables.close_all(None).await;
+        let errors: Vec<String> = [closed, tables]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(" "))
+        }
     }
 
+    /// Whether a connection (with `None`) or this saved profile is open here, as of the
+    /// last committed state. It never waits on this workspace's network I/O, so callers
+    /// holding a desktop-wide lock cannot be stalled by an unreachable server.
     pub async fn has_active(&self, profile: Option<Uuid>) -> bool {
-        if self.keys.has_active(profile).await {
-            return true;
-        }
-        let mut state = self.state.lock().await;
-        if matches!(*state, State::Mysql(_)) && self.check_saved_source(&mut state).await.is_err() {
-            return true;
-        }
-        match &*state {
-            State::Mysql(c) => profile.is_none_or(|id| c.owner.0 == id),
-            State::Connected(c) => {
-                profile.is_none_or(|id| c.target.connection_id == id.to_string())
-            }
-            State::Pending | State::Sqlite(_) | State::Duckdb(_) | State::Analytics(_) => {
-                profile.is_none()
-            }
-            _ => false,
-        }
+        self.keys.has_active(profile).await || self.held().has_active(profile)
     }
 
     pub async fn disconnect(&self, profile: Uuid, session: Uuid) -> Result<(), String> {
@@ -832,7 +847,7 @@ mod tests {
             .unwrap();
         assert!(host.attached_editor(catalog, id).is_err());
         drop(catalog_guard);
-        host.close().await;
+        let _ = host.close().await;
     }
 
     #[cfg(unix)]
@@ -905,7 +920,7 @@ mod tests {
             host.confirms_rendered_object(&target.session_id, &first.objects[0].name)
                 .await
         );
-        host.close().await;
+        let _ = host.close().await;
         assert_eq!(
             host.context(false).await.unwrap(),
             WorkbenchContext::Disconnected

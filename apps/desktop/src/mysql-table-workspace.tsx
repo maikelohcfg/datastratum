@@ -6,7 +6,7 @@ import type { SourceStatus } from "./mysql-catalog-data";
 import { draftRow, MysqlTableGrid, type Position } from "./mysql-table-grid";
 import { checkedTable, dataError, dataValue, mysqlTable } from "./mysql-table-native";
 import { MysqlTableSheet, rowTitle, type Sheet } from "./mysql-table-sheets";
-import type { Target } from "./native";
+import { useOnScreen, type Target } from "./native";
 import "./table-workspace.css";
 import "./mysql-table.css";
 
@@ -104,8 +104,9 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
       if (value.receipt && !["committed","archived"].includes(value.receipt.state) && value.draft) setSheet({kind:"outcome"});
     });
   }
+  const onScreen=useOnScreen();
   useEffect(()=>{
-    if (!visible) return;
+    if (!visible || !onScreen) return;
     function shortcut(event:KeyboardEvent) {
       if (event.defaultPrevented || event.repeat || document.querySelector("dialog[open]")) return;
       if(event.altKey && event.key.toLowerCase()==="r" && !event.ctrlKey && !event.metaKey) {

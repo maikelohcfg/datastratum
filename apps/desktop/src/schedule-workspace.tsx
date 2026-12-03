@@ -1,4 +1,4 @@
-import { invoke } from "./native";
+import { invoke, useOnScreen } from "./native";
 import {useCallback,useEffect,useRef,useState} from "react";
 import type {PortableJob,PortableWorkspaceView,ScheduleReview,ScheduleRun,ScheduleView} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
@@ -60,11 +60,12 @@ function Job({workspace,jobId,active}:{workspace:PortableWorkspaceView;jobId:str
     catch(e){if(live.current && seq===generation.current){setData(null);setError(nativeMessage(e,"Could not read this schedule."));}}
     finally{reading.current=false;}
   },[obtain]);
-  useEffect(()=>{live.current=true;if(active)void refresh();
+  const onScreen=useOnScreen();
+  useEffect(()=>{live.current=true;if(!onScreen)return;if(active)void refresh();
     const check=()=>{if(active && document.visibilityState==="visible")void refresh();};
     const timer=setInterval(check,1500);window.addEventListener("focus",check);
     return ()=>{live.current=false;generation.current++;clearInterval(timer);window.removeEventListener("focus",check);};
-  },[active,refresh]);
+  },[active,onScreen,refresh]);
   const apply=async(cmd:string,args:Record<string,unknown>,success?:()=>void)=>{
     if(pending.current)return;pending.current=true;generation.current++;setBusy(true);setError("");allow("");
     try{const next=await obtain(cmd,args);if(live.current && next){setData(next);success?.();}}

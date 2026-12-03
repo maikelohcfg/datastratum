@@ -5,7 +5,7 @@ import {catalogApi} from "./mcp-catalog-native";
 import {RevokeDialog} from "./mcp-client-panels";
 import {objectName,text,type CatalogProps} from "./mcp-grant-review";
 import {Heading} from "./mcp-table-scope";
-import type {Target} from "./native";
+import {useOnScreen,type Target} from "./native";
 
 type Preview=Awaited<ReturnType<typeof catalogApi.review>>;
 function EdgeFacts({preview}:{preview:Preview}){
@@ -94,12 +94,15 @@ export function McpCatalogWorkspace({client,target,preferred,back}:{client:McpCl
     }catch{if(alive.current && serial===sequence.current){setGrant(undefined);retain(null);confirm(false);}}
     finally{reading.current=false;}
   },[client.id]);
+  const onScreen=useOnScreen();
   useEffect(()=>{
-    alive.current=true;void refresh();
+    alive.current=true;
+    if(!onScreen)return;
+    void refresh();
     const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void refresh();},1000);
     window.addEventListener("focus",refresh);
     return ()=>{alive.current=false;++sequence.current;clearInterval(timer);window.removeEventListener("focus",refresh);};
-  },[refresh]);
+  },[refresh,onScreen]);
   async function mutate(action:()=>Promise<McpCatalogGrant>,approved?:Preview){
     if(lock.current)return;
     ++sequence.current;lock.current=true;working(true);setIssue("");

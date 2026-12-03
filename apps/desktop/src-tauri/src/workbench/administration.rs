@@ -8,7 +8,6 @@ use datastratum_core::{
 };
 use datastratum_postgres::administration::{self, Identity};
 use std::time::Duration;
-use tokio::sync::MutexGuard;
 use uuid::Uuid;
 
 /// The connection retains only a refresh receipt. Session and privilege data stays transient.
@@ -69,7 +68,7 @@ fn checked_connection<'a>(
 async fn authority<'a>(
     workbench: &'a Workbench,
     source: &AdminSource,
-) -> Result<(MutexGuard<'a, State>, Identity), AdminError> {
+) -> Result<(super::state_cell::StateGuard<'a>, Identity), AdminError> {
     let mut state = workbench.state.lock().await;
     workbench
         .check_saved_source(&mut state)

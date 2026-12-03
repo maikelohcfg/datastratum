@@ -29,7 +29,7 @@ use datastratum_core::{
 use datastratum_core::{
     CapabilityStatus, Column, Document, KeyExpiry, KeyMetadata, MetadataColumns, MetadataPage,
     ObjectSummary, OperationContext, OperationState, ResultPage, Value, WIRE_VERSION,
-    WorkbenchContext, WorkbenchTarget,
+    WorkbenchContext, WorkbenchTarget, WorkspaceList,
 };
 use datastratum_core::{
     ComparisonClass, ComparisonCounts, ComparisonDetail, ComparisonEvidence, ComparisonKind,
@@ -495,6 +495,7 @@ fn main() -> io::Result<()> {
         MysqlTableResolution::decl(&config),
         WorkbenchTarget::decl(&config),
         WorkbenchContext::decl(&config),
+        WorkspaceList::decl(&config),
         ProfileEnvironment::decl(&config),
         ProfileEngine::decl(&config),
         KeyProfileEngine::decl(&config),

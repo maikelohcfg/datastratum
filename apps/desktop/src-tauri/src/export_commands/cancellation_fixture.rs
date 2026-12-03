@@ -315,7 +315,7 @@ async fn exercise(observer: &mut Session, schema: &str, owner: i32, block: Block
         page.rows[0].values,
         [Value::Int64("1".into()), Value::Int64("1".into())]
     );
-    host.close().await;
+    let _ = host.close().await;
     if matches!(block, Block::LostCancel) {
         let warning =
             datastratum_postgres::table::TableError::ExportStopUnconfirmed(None).to_string();

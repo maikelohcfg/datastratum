@@ -15,17 +15,20 @@ use crate::background_jobs::Jobs;
 use crate::mongo_browser::MongoBrowser;
 use crate::workbench::Workbench;
 use datastratum_application::connection::ConnectionMode;
+use datastratum_core::WorkspaceList;
+use held::Held;
 use std::{
     marker::PhantomData,
     ops::Deref,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tauri::{
     Manager, Runtime,
     ipc::{CommandArg, CommandItem, InvokeError},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use uuid::Uuid;
 
 /// The invoke header that carries the target workspace key.
@@ -33,12 +36,22 @@ pub(crate) const HEADER: &str = "datastratum-workspace";
 /// Live PostgreSQL editor sessions across every open workspace.
 pub(crate) const EDITOR_SLOTS: usize = 20;
 /// Open connection workspaces in one window.
+///
+/// Not a measured ceiling: memory, lookups and shutdown stay small well beyond it. The
+/// bound keeps the number of PostgreSQL connections below the 20 shared editor sessions,
+/// so every one of them can open a SQL or Data tab, and it limits how many mounted panes
+/// and held server sessions one window carries (ADR-022, "Why 16 open connections").
 pub(crate) const MAX_WORKSPACES: usize = 16;
+/// How long `workspace_close` waits for a workspace's sessions to end before it reports
+/// the close as unconfirmed. The close keeps running after that.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 const UNNAMED: &str = "This request does not identify an open connection.";
 const CLOSED: &str = "That connection workspace is no longer open.";
 const FULL: &str =
     "Sixteen connections are open. Close a connection before opening another workspace.";
+const CLOSING: &str = "This connection is closing. Wait until its close is confirmed.";
+const STILL_CLOSING: &str = "The connection did not confirm that it closed within 2 seconds. It stays open here, and its profile stays reserved, until its sessions end. An open transaction remains on the server until then. Try closing it again.";
 
 /// Limits shared by every connection workspace.
 #[derive(Clone)]
@@ -56,36 +69,100 @@ impl Default for Shared {
     }
 }
 
+/// The outcome of a workspace's close, once it has finished.
+type Outcome = Option<Result<(), String>>;
+
 /// One connection workspace: its own relational/key-value and document state machines.
 pub(crate) struct Workspace {
     key: Uuid,
     pub(crate) workbench: Workbench,
     pub(crate) mongo: MongoBrowser,
+    /// Set once a close starts. Commands are refused from then on; the workspace keeps
+    /// its sessions and profile until the close has finished.
+    closing: Mutex<Option<watch::Receiver<Outcome>>>,
 }
 
 impl Workspace {
+    fn new(workbench: Workbench, mongo: MongoBrowser) -> Self {
+        Self {
+            key: Uuid::new_v4(),
+            workbench,
+            mongo,
+            closing: Mutex::default(),
+        }
+    }
+
     pub(crate) fn key(&self) -> Uuid {
         self.key
     }
 
-    /// Report whether a native session identifier belongs to this workspace.
-    pub(crate) async fn owns_session(&self, session: &str) -> bool {
-        !session.is_empty() && self.workbench.owns_session(session).await
+    /// What each state machine held when its state lock was last released.
+    fn held(&self) -> [Held; 3] {
+        [
+            self.workbench.held(),
+            self.workbench.keys.held(),
+            self.mongo.held(),
+        ]
     }
 
-    async fn close(&self) {
+    fn is_closing(&self) -> bool {
+        self.closing.lock().expect("workspace close").is_some()
+    }
+
+    /// Report whether a native session identifier belongs to this workspace's relational,
+    /// file, analytical, key-value or document connection. Never waits on their I/O.
+    pub(crate) fn owns_session(&self, session: &str) -> bool {
+        self.held().iter().any(|held| held.owns(session))
+    }
+
+    /// Whether a connection (with `None`) or this saved profile is held here.
+    fn holds_active(&self, profile: Option<Uuid>) -> bool {
+        self.held().iter().any(|held| held.has_active(profile))
+    }
+
+    /// Start closing this workspace once, and return the receiver of its outcome.
+    fn begin_close(self: &Arc<Self>) -> watch::Receiver<Outcome> {
+        let mut closing = self.closing.lock().expect("workspace close");
+        if let Some(outcome) = &*closing {
+            return outcome.clone();
+        }
+        let (sender, receiver) = watch::channel(None);
+        let workspace = self.clone();
+        tokio::spawn(async move {
+            let outcome = workspace.shutdown().await;
+            let _ = sender.send(Some(outcome));
+        });
+        *closing = Some(receiver.clone());
+        receiver
+    }
+
+    /// Close every connection this workspace holds. An error names what did not confirm
+    /// that it closed.
+    async fn shutdown(&self) -> Result<(), String> {
+        let mut unconfirmed = Vec::new();
         let keys = &self.workbench.keys;
         if keys.shutdown().await.is_err() {
             // Keep the observed outcome and lease for a second attempt if another
             // process briefly owns SQLite.
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            if keys.shutdown().await.is_err() {
-                eprintln!("The key browser could not finish recording its local activity.");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Err(error) = keys.shutdown().await {
+                unconfirmed.push(format!(
+                    "The key browser could not record its local activity: {}",
+                    error.message
+                ));
             }
         }
-        let _ =
-            tokio::time::timeout(std::time::Duration::from_secs(2), self.workbench.close()).await;
-        self.mongo.shutdown().await;
+        if let Err(error) = self.workbench.close().await {
+            unconfirmed.push(error);
+        }
+        if let Err(error) = self.mongo.shutdown().await {
+            unconfirmed.push(error);
+        }
+        if unconfirmed.is_empty() {
+            Ok(())
+        } else {
+            Err(unconfirmed.join(" "))
+        }
     }
 }
 
@@ -112,8 +189,10 @@ impl Workspaces {
         let registry = Self {
             detached: Arc::new(Workspace {
                 key: Uuid::nil(),
-                workbench: Workbench::with_shared(None, &shared),
-                mongo: MongoBrowser::new(None),
+                ..Workspace::new(
+                    Workbench::with_shared(None, &shared),
+                    MongoBrowser::new(None),
+                )
             }),
             shared,
             entries: Mutex::default(),
@@ -152,11 +231,7 @@ impl Workspaces {
     }
 
     fn insert(&self, workbench: Workbench, mongo: MongoBrowser) -> Arc<Workspace> {
-        let workspace = Arc::new(Workspace {
-            key: Uuid::new_v4(),
-            workbench,
-            mongo,
-        });
+        let workspace = Arc::new(Workspace::new(workbench, mongo));
         self.entries
             .lock()
             .expect("workspace registry")
@@ -170,11 +245,7 @@ impl Workspaces {
         if entries.len() >= MAX_WORKSPACES {
             return Err(FULL);
         }
-        let workspace = Arc::new(Workspace {
-            key: Uuid::new_v4(),
-            workbench: Workbench::with_shared(None, &self.shared),
-            mongo: MongoBrowser::new(None),
-        });
+        let workspace = self.empty();
         entries.push(workspace.clone());
         Ok(workspace)
     }
@@ -201,86 +272,94 @@ impl Workspaces {
         self.entries.lock().expect("workspace registry").clone()
     }
 
-    /// Close one workspace's connections and remove it. The last workspace is replaced
-    /// by an empty one so the window always has a place to connect from.
-    pub(crate) async fn close(&self, key: Uuid) -> Result<Vec<Uuid>, &'static str> {
-        let removed = {
-            let mut entries = self.entries.lock().expect("workspace registry");
-            let index = entries.iter().position(|w| w.key == key).ok_or(CLOSED)?;
-            entries.remove(index)
-        };
-        removed.close().await;
-        let mut entries = self.entries.lock().expect("workspace registry");
-        if entries.is_empty() {
-            entries.push(Arc::new(Workspace {
-                key: Uuid::new_v4(),
-                workbench: Workbench::with_shared(None, &self.shared),
-                mongo: MongoBrowser::new(None),
-            }));
-        }
-        Ok(entries.iter().map(|w| w.key).collect())
+    fn empty(&self) -> Arc<Workspace> {
+        Arc::new(Workspace::new(
+            Workbench::with_shared(None, &self.shared),
+            MongoBrowser::new(None),
+        ))
     }
 
-    /// Close every workspace concurrently when the desktop exits.
+    /// Close one workspace's connections. It leaves the registry only once its close has
+    /// finished, so its sessions and saved profile stay held while they may be alive.
+    /// The last workspace is replaced by an empty one so the window always has a place
+    /// to connect from.
+    ///
+    /// An error means the close was not confirmed: either it is still running and the
+    /// workspace stays open, or it finished without every session confirming its end
+    /// and the workspace has left the registry. The registry's key list tells them apart.
+    pub(crate) async fn close(&self, key: Uuid) -> Result<Vec<Uuid>, String> {
+        let workspace = self.get(key).ok_or(CLOSED)?;
+        let mut outcome = workspace.begin_close();
+        let finished = tokio::time::timeout(CLOSE_WAIT, outcome.wait_for(Option::is_some))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|done| done.clone());
+        let result = finished.ok_or(STILL_CLOSING)?;
+        let remaining = {
+            let mut entries = self.entries.lock().expect("workspace registry");
+            entries.retain(|w| w.key != key);
+            if entries.is_empty() {
+                entries.push(self.empty());
+            }
+            entries.iter().map(|w| w.key).collect()
+        };
+        result.map_err(|error| {
+            format!(
+                "The connection closed here, but not every session confirmed that it ended. {error} The server keeps such a session, and any open transaction, until it notices the connection ended. Verify outstanding work before retrying it."
+            )
+        })?;
+        Ok(remaining)
+    }
+
+    /// Close every workspace concurrently when the desktop exits, waiting a bounded time.
     pub(crate) async fn close_all(&self) {
         let all = std::mem::take(&mut *self.entries.lock().expect("workspace registry"));
         let mut closing = tokio::task::JoinSet::new();
         for workspace in all {
-            closing.spawn(async move { workspace.close().await });
+            let mut outcome = workspace.begin_close();
+            closing.spawn(async move {
+                let _ = tokio::time::timeout(CLOSE_WAIT, outcome.wait_for(Option::is_some)).await;
+            });
         }
         while closing.join_next().await.is_some() {}
     }
 
-    /// Whether a saved profile (or, with `None`, any connection) is open in any workspace.
+    /// Whether a saved profile (or, with `None`, any connection) is open in any workspace,
+    /// including one that is still closing. Never waits on a connection's I/O.
     pub(crate) async fn has_active(&self, profile: Option<Uuid>) -> bool {
-        for workspace in self.all() {
-            if workspace.workbench.has_active(profile).await
-                || workspace.mongo.has_active(profile).await
-            {
-                return true;
-            }
-        }
-        false
+        self.all().iter().any(|w| w.holds_active(profile))
     }
 
-    /// Whether a saved profile is open in a workspace other than `except`.
+    /// Whether a saved profile is open in a workspace other than `except`, including one
+    /// that is still closing. Never waits on a connection's I/O.
     pub(crate) async fn open_elsewhere(&self, profile: Uuid, except: Uuid) -> bool {
-        for workspace in self.all() {
-            if workspace.key != except
-                && (workspace.workbench.has_active(Some(profile)).await
-                    || workspace.mongo.has_active(Some(profile)).await)
-            {
-                return true;
-            }
-        }
-        false
+        self.all()
+            .iter()
+            .any(|w| w.key != except && w.holds_active(Some(profile)))
     }
 
     /// The workspace whose current connection issued this native session. Work bound to
-    /// a session that is no longer open resolves to a detached workspace that never
-    /// connects, so its binding checks fail rather than reach another connection.
+    /// a session that is no longer open, or whose workspace is closing, resolves to a
+    /// detached workspace that never connects, so its binding checks fail rather than
+    /// reach another connection. Never waits on a connection's I/O.
     pub(crate) async fn for_session(&self, session: &str) -> Arc<Workspace> {
-        for workspace in self.all() {
-            if workspace.owns_session(session).await {
-                return workspace;
-            }
-        }
-        self.detached.clone()
+        self.all()
+            .into_iter()
+            .find(|w| !w.is_closing() && w.owns_session(session))
+            .unwrap_or_else(|| self.detached.clone())
     }
 
-    /// The workspace holding this saved relational profile at this revision, if any.
+    /// The open workspace holding this saved relational profile at this revision, if any.
     /// Grants that name a saved connection rather than a session resolve through this.
     pub(crate) async fn holding_profile(
         &self,
         profile: Uuid,
         revision: u32,
     ) -> Option<Arc<Workspace>> {
-        for workspace in self.all() {
-            if workspace.workbench.holds_profile(profile, revision).await {
-                return Some(workspace);
-            }
-        }
-        None
+        self.all()
+            .into_iter()
+            .find(|w| !w.is_closing() && w.workbench.held().holds(profile, revision))
     }
 
     /// The workspace and idle saved PostgreSQL target of one saved profile, if open.
@@ -288,12 +367,19 @@ impl Workspaces {
         &self,
         profile: &str,
     ) -> Option<(Arc<Workspace>, datastratum_core::WorkbenchTarget)> {
-        for workspace in self.all() {
-            if let Some(target) = workspace.workbench.saved_postgres_profile(profile).await {
-                return Some((workspace, target));
-            }
-        }
-        None
+        // Only the workspace that holds this profile is asked, so another connection's
+        // network I/O cannot delay the answer.
+        let workspace = self.all().into_iter().find(|w| {
+            !w.is_closing()
+                && w.workbench.held().saved
+                && w.workbench
+                    .held()
+                    .profile
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == profile)
+        })?;
+        let target = workspace.workbench.saved_postgres_profile(profile).await?;
+        Some((workspace, target))
     }
 
     /// Whether any workspace's current catalog confirms the smoke test's rendered object.
@@ -411,6 +497,10 @@ pub(crate) fn resolve(
     registry.get(key).ok_or(CLOSED)
 }
 
+/// Commands that may still reach a workspace whose close has started: retrying the close
+/// and reading its status.
+const WHILE_CLOSING: [&str; 2] = ["workspace_close", "workbench_context"];
+
 impl<'de, R: Runtime, T: Part> CommandArg<'de, R> for Scoped<T> {
     fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
         let registry = command
@@ -424,6 +514,9 @@ impl<'de, R: Runtime, T: Part> CommandArg<'de, R> for Scoped<T> {
             .get(HEADER)
             .map(|value| value.as_bytes());
         let workspace = resolve(&registry, header).map_err(InvokeError::from)?;
+        if workspace.is_closing() && !WHILE_CLOSING.contains(&command.name) {
+            return Err(InvokeError::from(CLOSING));
+        }
         Ok(Self {
             workspace,
             part: PhantomData,
@@ -431,10 +524,13 @@ impl<'de, R: Runtime, T: Part> CommandArg<'de, R> for Scoped<T> {
     }
 }
 
-/// List the open workspaces, in the order they were opened.
+/// List the open workspaces, in the order they were opened, and how many may be open.
 #[tauri::command]
-pub(crate) fn workspaces_list(workspaces: tauri::State<'_, Workspaces>) -> Vec<String> {
-    workspaces.keys().iter().map(Uuid::to_string).collect()
+pub(crate) fn workspaces_list(workspaces: tauri::State<'_, Workspaces>) -> WorkspaceList {
+    WorkspaceList {
+        keys: workspaces.keys().iter().map(Uuid::to_string).collect(),
+        limit: MAX_WORKSPACES as u16,
+    }
 }
 
 /// Open an empty workspace for another connection.
@@ -443,7 +539,9 @@ pub(crate) fn workspace_open(workspaces: tauri::State<'_, Workspaces>) -> Result
     Ok(workspaces.open()?.key.to_string())
 }
 
-/// Close every connection a workspace holds and remove it. Returns the remaining keys.
+/// Close every connection a workspace holds. Returns the remaining keys once every
+/// session confirmed that it ended. An error reports a close that was not confirmed;
+/// `workspaces_list` then says whether the workspace is still open.
 #[tauri::command]
 pub(crate) async fn workspace_close(
     workspaces: tauri::State<'_, Workspaces>,
@@ -481,6 +579,7 @@ impl Workspaces {
     }
 }
 
+pub(crate) mod held;
 #[cfg(all(test, feature = "fixtures"))]
 mod live_proof;
 #[cfg(test)]

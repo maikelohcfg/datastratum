@@ -1,9 +1,11 @@
-import {useCallback,useEffect,useRef,useState} from "react";
+import {useCallback,useContext,useEffect,useRef,useState} from "react";
+import { WorkspaceKey } from "./native";
 import {analytics,analyticsError,type AnalyticsSnapshot} from "./analytics-native";
 
 export const running = (s:AnalyticsSnapshot|null) => s?.job?.state==="running" || s?.job?.state==="cancelling";
 
 export function useAnalyticsWorkspace(id:string|null,onClosed:()=>void) {
+  const workspace = useContext(WorkspaceKey);
   const [snapshot,setSnapshot]=useState<AnalyticsSnapshot|null>(null);
   const [unconfirmed,setUnconfirmed]=useState("");
   const currentId=useRef(id),closed=useRef(onClosed),live=useRef(true),reading=useRef<Promise<AnalyticsSnapshot|null>|null>(null);
@@ -26,7 +28,7 @@ export function useAnalyticsWorkspace(id:string|null,onClosed:()=>void) {
       if(!matches(id) || reading.current!==read)return null;
       setUnconfirmed(analyticsError(error));
       if(error && typeof error==="object" && error.kind==="stale") {
-        try {const native=await analytics.context();if(matches(id) && native.state==="disconnected")closed.current();} catch { /* Retry status manually. */ }
+        try {const native=await analytics.context(workspace);if(matches(id) && native.state==="disconnected")closed.current();} catch { /* Retry status manually. */ }
       }
       return null;
     });

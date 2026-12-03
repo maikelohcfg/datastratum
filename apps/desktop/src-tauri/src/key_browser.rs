@@ -1,5 +1,6 @@
 pub(crate) mod editing;
 pub(crate) mod hash;
+use crate::workspaces::held::{Held, Ledger};
 use crate::{activity::journal, profiles::Profiles, workbench::Workbench};
 use datastratum_activity::Action;
 use datastratum_application::{connection::ConnectionMode, read_activity::ReadActivity};
@@ -358,10 +359,49 @@ struct Launcher {
 pub(crate) struct KeyBrowser {
     launch: Option<Launcher>,
     state: Arc<Mutex<State>>,
+    /// What the browser held when its state lock was last released.
+    held: Arc<Ledger>,
+}
+
+/// The key browser's state lock. Releasing it publishes what the browser holds.
+struct KeyGuard<'a> {
+    guard: Option<tokio::sync::MutexGuard<'a, State>>,
+    browser: &'a KeyBrowser,
+}
+
+impl<'a> KeyGuard<'a> {
+    fn into_inner(mut self) -> tokio::sync::MutexGuard<'a, State> {
+        let guard = self.guard.take().expect("key browser state");
+        self.browser.publish(&guard);
+        guard
+    }
+}
+
+impl Drop for KeyGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(guard) = &self.guard {
+            self.browser.publish(guard);
+        }
+    }
+}
+
+impl std::ops::Deref for KeyGuard<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        self.guard.as_ref().expect("key browser state")
+    }
+}
+
+impl std::ops::DerefMut for KeyGuard<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        self.guard.as_mut().expect("key browser state")
+    }
 }
 
 impl KeyBrowser {
     pub(crate) fn new(engine: KeyEngine, mode: ConnectionMode, directory: PathBuf) -> Self {
+        let held = Ledger::default();
+        held.set(Held::launching());
         Self {
             launch: Some(Launcher {
                 engine,
@@ -370,7 +410,40 @@ impl KeyBrowser {
                 id: Uuid::new_v4(),
             }),
             state: Arc::default(),
+            held: Arc::new(held),
         }
+    }
+
+    async fn lock(&self) -> KeyGuard<'_> {
+        KeyGuard {
+            guard: Some(self.state.lock().await),
+            browser: self,
+        }
+    }
+
+    fn publish(&self, state: &State) {
+        self.held.set(match &state.session {
+            Some(session) => Held::connection(
+                session.source.owner.0.to_string(),
+                session.source.owner.1,
+                session.target.session_id.clone(),
+                session.source.profiles.is_some(),
+            ),
+            None if self.launch.is_some() && state.retirement.is_none() => Held::launching(),
+            None => Held::default(),
+        });
+    }
+
+    /// What this browser held when its state lock was last released. Reading it never
+    /// waits on the key-value server.
+    pub(crate) fn held(&self) -> Held {
+        self.held.get()
+    }
+
+    /// Publish a record as if a connection had committed it, for registry tests.
+    #[cfg(test)]
+    pub(crate) fn publish_for_test(&self, held: Held) {
+        self.held.set(held);
     }
 
     pub(crate) fn launch_engine(&self) -> Option<&'static str> {
@@ -462,7 +535,7 @@ impl KeyBrowser {
     }
 
     pub(crate) async fn context(&self, retry: bool) -> Result<Option<WorkbenchContext>, String> {
-        let mut state = self.state.lock().await;
+        let mut state = self.lock().await;
         state.validate().await.map_err(|e| e.message)?;
         if let Some(reason) = state.retirement {
             return Ok((reason == Retirement::Changed)
@@ -491,14 +564,10 @@ impl KeyBrowser {
         }))
     }
 
+    /// Whether a connection (with `None`) or this saved profile is open, as of the last
+    /// committed state. It never waits on the key-value server.
     pub(crate) async fn has_active(&self, profile: Option<Uuid>) -> bool {
-        let mut state = self.state.lock().await;
-        // If storage is temporarily unavailable, keep ownership until it can be checked.
-        let _ = state.validate().await;
-        if let Some(session) = &state.session {
-            return profile.is_none_or(|id| session.source.owner.0 == id);
-        }
-        self.launch.is_some() && state.retirement.is_none() && profile.is_none()
+        self.held().has_active(profile)
     }
 
     pub(crate) async fn connect_saved(
@@ -508,7 +577,7 @@ impl KeyBrowser {
         fields: ProfileFields,
         profiles: Profiles,
     ) -> Result<WorkbenchContext, String> {
-        let mut state = self.state.lock().await;
+        let mut state = self.lock().await;
         state.validate().await.map_err(|e| e.message)?;
         if state.session.is_some()
             || state.retirement == Some(Retirement::Shutdown)
@@ -544,7 +613,7 @@ impl KeyBrowser {
     }
 
     pub(crate) async fn disconnect(&self, profile: Uuid, id: Uuid) -> Result<(), String> {
-        let mut state = self.state.lock().await;
+        let mut state = self.lock().await;
         if !state.session.as_ref().is_some_and(|s| {
             s.source.profiles.is_some() && s.source.owner.0 == profile && s.audit.session_id() == id
         }) {
@@ -555,7 +624,7 @@ impl KeyBrowser {
     }
 
     pub(crate) async fn selected_other(&self) {
-        let mut state = self.state.lock().await;
+        let mut state = self.lock().await;
         if state.session.is_none() && state.retirement != Some(Retirement::Shutdown) {
             state.retirement = Some(Retirement::Disconnected);
         }
@@ -565,9 +634,9 @@ impl KeyBrowser {
         &self,
         id: &str,
     ) -> Result<tokio::sync::MappedMutexGuard<'_, Session>, KeyBrowserError> {
-        let mut guard = self.state.lock().await;
+        let mut guard = self.lock().await;
         guard.validate().await?;
-        let mut session = tokio::sync::MutexGuard::try_map(guard, |state| {
+        let mut session = tokio::sync::MutexGuard::try_map(guard.into_inner(), |state| {
             state.session.as_mut().filter(|s| s.target.session_id == id)
         })
         .map_err(|_| ended())?;
@@ -579,7 +648,7 @@ impl KeyBrowser {
     }
 
     async fn reopen(&self, id: String) -> Result<WorkbenchTarget, KeyBrowserError> {
-        let mut state = self.state.lock().await;
+        let mut state = self.lock().await;
         if state.retirement.is_some() {
             return Err(ended());
         }
@@ -644,7 +713,7 @@ impl KeyBrowser {
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), KeyBrowserError> {
-        let mut state = self.state.lock().await;
+        let mut state = self.lock().await;
         state.retirement = Some(Retirement::Shutdown);
         state.finish_retirement().await
     }

@@ -137,7 +137,7 @@ fn live_aggregation_ownership_and_audit() {
     assert!(invoke(&main, "mongo_aggregate_run", request("activity", &spec)).is_err());
     assert_eq!(registered(), 4);
     audit.execute_batch("DROP TRIGGER reject_terminal").unwrap();
-    tauri::async_runtime::block_on(
+    let _ = tauri::async_runtime::block_on(
         app.state::<crate::workspaces::Workspaces>()
             .sole()
             .mongo

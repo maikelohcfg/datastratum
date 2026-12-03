@@ -16,8 +16,12 @@ export function multiHost() {
   window.__TAURI_INTERNALS__ = { async invoke(cmd, args = {}, options) {
     const key = options?.headers?.["datastratum-workspace"] ?? null;
     host.calls.push({ cmd, args: structuredClone(args), key });
-    if (cmd === "workspaces_list") return [...host.order];
-    if (cmd === "workspace_open") return create(host.next ?? { state: "disconnected" });
+    if (cmd === "workspaces_list") return { keys: [...host.order], limit: window.hostLimit ?? 16 };
+    if (cmd === "workspace_open") {
+      const key = create(host.next ?? { state: "disconnected" });
+      host.spaces.get(key).slow = host.slow ?? 0; host.slow = 0;
+      return key;
+    }
     // Window-level commands that belong to no connection.
     if (cmd === "sqlserver_launcher") return false;
     const space = key && host.spaces.get(key);
@@ -27,11 +31,26 @@ export function multiHost() {
     switch (cmd) {
       case "shell_ready": return;
       case "profiles_list": case "export_list": return [];
-      case "workbench_context": return structuredClone(space.current);
-      case "workspace_close":
+      // A connection that never answers its status read stays "Checking".
+      case "workbench_context":
+        if (space.current.state === "hang") return new Promise(() => {});
+        // A slow first answer lets a test move away before this pane confirms its session.
+        if (space.slow) { const wait = space.slow; space.slow = 0; await new Promise(resolve => setTimeout(resolve, wait)); }
+        return structuredClone(space.current);
+      case "workspace_close": {
+        // "running": the close has not finished, so the workspace stays open. "unconfirmed": it
+        // finished without every session confirming its end, and the workspace is removed.
+        const outcome = host.closeOutcome; host.closeOutcome = null;
+        if (outcome === "running") throw "The connection did not confirm that it closed within 2 seconds. It stays open here, and its profile stays reserved, until its sessions end.";
         host.spaces.delete(key); host.order = host.order.filter(k => k !== key);
         if (!host.order.length) create({ state: "disconnected" });
+        if (outcome === "unconfirmed") throw "The connection closed here, but not every session confirmed that it ended.";
         return [...host.order];
+      }
+      case "sqlite_catalog_objects": case "sqlite_catalog_validate":
+        if (args.sessionId !== session) throw { kind: "closed", message: "This session is not open in this workspace.", code: null, symbol: null };
+        return cmd === "sqlite_catalog_validate" ? 1 : { sessionId: session, pageId: "page-" + session, schemaVersion: 1, offset: 0, hasPrevious: false, hasNext: false,
+          objects: [{ objectId: "object-1", name: "marker", kind: "table", strict: false, withoutRowid: false, columnCount: 1 }] };
       case "schema_objects":
         if (args.sessionId !== session) throw "This session is not open in this workspace.";
         return { context: { connectionId: space.current.target.connectionId, connectionRevision: 1, sessionId: session, operationId: "op-" + ++host.serial },
@@ -61,6 +80,8 @@ export async function verifyMultiConnection(browser, origin, watch) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(page);
   try {
+    // The renderer takes the bound from the host; a small one keeps this group short.
+    await page.addInitScript(() => { window.hostLimit = 6; });
     await page.addInitScript(multiHost);
     await page.goto(origin);
     const strip = page.getByRole("tablist", { name: "Open connections" });
@@ -100,6 +121,20 @@ export async function verifyMultiConnection(browser, origin, watch) {
     const environment = strip.locator(".connection-tab.production .connection-tab-environment");
     assert.equal(await environment.textContent(), "production");
     assert.equal(await environment.evaluate(el => getComputedStyle(el).textTransform), "uppercase");
+    const prodKey = (await host()).order[2];
+
+    // Hidden panes keep checking their own connections, each naming its own workspace.
+    const focused = (await host()).calls.length;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.waitForFunction(([n, keys]) => keys.every(key => window.host.calls.slice(n).some(c => c.cmd === "workbench_context" && c.key === key)), [focused, [dev, local, prodKey]]);
+    assert.equal(await strip.getByRole("tab", { selected: true }).getAttribute("aria-controls"), "connection-pane-" + prodKey);
+
+    // Window shortcuts act only in the pane on screen.
+    await page.keyboard.press((process.platform === "darwin" ? "Meta" : "Control") + "+k");
+    const palettes = page.locator("dialog.command-palette[open]");
+    await palettes.first().waitFor();
+    assert.deepEqual(await palettes.evaluateAll(list => list.map(d => d.closest(".connection-pane")?.id)), ["connection-pane-" + prodKey]);
+    await page.keyboard.press("Escape");
 
     // Switching back keeps the dev document as it was; nothing reconnects.
     const before = (await host()).calls.filter(c => c.cmd === "workbench_context" && c.key === dev).length;
@@ -133,13 +168,86 @@ export async function verifyMultiConnection(browser, origin, watch) {
     for (const c of calls.filter(c => c.cmd.startsWith("sqlite_file_"))) assert.equal(c.key, local);
     assert.deepEqual(calls.filter(c => c.cmd === "workspace_close").map(c => c.key), [local]);
 
-    // Closing the last connection leaves an empty place to connect.
-    for (const name of ["Orders prod", "Orders dev"]) {
-      await page.getByRole("button", { name: "Close connection " + name }).click();
+    // A pane that confirms its session while hidden routes that session's commands to its own
+    // workspace, not to the connection on screen: the host refuses a session sent through
+    // another workspace's key.
+    await page.evaluate(() => { window.host.next = { state: "connected", target: window.host.target(3, "staging", "Orders late") }; window.host.slow = 600; });
+    await page.getByRole("button", { name: "Open another connection" }).click();
+    await page.waitForFunction(() => window.host.order.length === 3);
+    const late = (await host()).order[2];
+    await strip.getByRole("tab", { name: /Orders dev/ }).click();
+    await page.waitForFunction(() => window.host.calls.some(c => c.cmd === "schema_objects" && c.args.sessionId === "session-3"));
+    assert.equal(await strip.getByRole("tab", { selected: true }).getAttribute("aria-controls"), "connection-pane-" + dev);
+    assert.equal(await page.locator("#connection-pane-" + late).getAttribute("hidden"), "");
+    const lateCalls = (await host()).calls.filter(c => c.args.sessionId === "session-3");
+    assert.ok(lateCalls.length > 0);
+    for (const c of lateCalls) assert.equal(c.key, late, c.cmd + " from the hidden pane named another workspace");
+    // Its Explorer loaded while hidden.
+    await page.locator("#connection-pane-" + late + " button", { hasText: /^orders_late$/ }).waitFor({ state: "attached" });
+
+    const closeReviewed = async name => {
+      await page.getByRole("button", { name: "Close connection " + name }).first().click();
       await page.getByRole("dialog", { name: "Close " + name + "?" }).getByRole("button", { name: "Close connection" }).click();
-    }
-    await strip.getByRole("tab", { name: /New connection Not connected/ }).waitFor();
+    };
+    const notice = page.locator(".connection-notice");
+
+    await closeReviewed("Orders late");
+    await page.waitForFunction(() => window.host.order.length === 2);
+    await strip.getByRole("tab", { name: /Orders prod/ }).click();
+
+    // A close that has not finished keeps the connection open, says so, and can be retried.
+    await page.evaluate(() => { window.host.closeOutcome = "running"; });
+    await closeReviewed("Orders prod");
+    await notice.filter({ hasText: "did not confirm that it closed" }).waitFor();
+    assert.equal(await tabs.count(), 2);
+    assert.equal(await strip.getByRole("tab", { selected: true }).getAttribute("aria-controls"), "connection-pane-" + prodKey);
+    await visible.getByRole("button", { name: "orders_prod", exact: true }).waitFor();
+    // A close that finished without every session confirming removes the connection and says so.
+    // The registry no longer holds it, so its pane never comes back.
+    await page.evaluate(() => { window.host.closeOutcome = "unconfirmed"; });
+    await closeReviewed("Orders prod");
+    await notice.filter({ hasText: "not every session confirmed" }).waitFor();
     assert.equal(await tabs.count(), 1);
+    assert.equal(await page.locator("#connection-pane-" + prodKey).count(), 0);
+    assert.equal((await host()).calls.filter(c => c.cmd === "workspace_close" && c.key === prodKey).length, 2);
+
+    // A connection that has not confirmed its state may hold a session, so closing it asks first.
+    await page.evaluate(() => { window.host.next = { state: "hang" }; });
+    await page.getByRole("button", { name: "Open another connection" }).click();
+    await strip.getByRole("tab", { name: /Connection Checking/ }).waitFor();
+    await page.getByRole("button", { name: "Close connection Connection" }).click();
+    const checking = page.getByRole("dialog", { name: "Close Connection?" });
+    await checking.getByText("has not confirmed its state").waitFor();
+    await checking.getByRole("button", { name: "Close connection" }).click();
+    await page.waitForFunction(() => window.host.order.length === 1);
+
+    // The strip shows how many connections it hides and keeps the selected one in view.
+    // The host allows six, so the open button disables at six.
+    const open = page.getByRole("button", { name: "Open another connection" });
+    for (let n = 3; n < 8; n++) {
+      await page.evaluate(n => { window.host.next = { state: "connected", target: window.host.target(n, "staging", "Orders replica " + n) }; }, n);
+      await open.click();
+      await strip.getByRole("tab", { name: new RegExp("Orders replica " + n + " staging Connected") }).waitFor();
+    }
+    assert.equal(await tabs.count(), 6);
+    assert.equal(await open.isDisabled(), true);
+    const selected = strip.getByRole("tab", { selected: true });
+    const [box, tab] = await Promise.all([strip.boundingBox(), selected.boundingBox()]);
+    assert.ok(tab.x >= box.x - 1 && tab.x + tab.width <= box.x + box.width + 1, "the selected connection is scrolled into view");
+    const more = page.getByRole("button", { name: /^Show \d+ more connections? to the left$/ });
+    await more.waitFor();
+    await more.click();
+    await page.getByRole("button", { name: /^Show \d+ more connections? to the right$/ }).waitFor();
+
+    // Closing the last connection leaves an empty place to connect.
+    while (await tabs.count() > 1 || !await strip.getByRole("tab", { name: /New connection Not connected/ }).count()) {
+      const label = (await page.locator(".connection-tab-close").first().getAttribute("aria-label")).slice("Close connection ".length);
+      if (label === "New connection") { await page.locator(".connection-tab-close").first().click(); }
+      else await closeReviewed(label);
+      await page.waitForTimeout(50);
+    }
+    assert.equal(await tabs.count(), 1);
+    assert.equal(await open.isDisabled(), false);
   } finally {
     await page.close();
   }
