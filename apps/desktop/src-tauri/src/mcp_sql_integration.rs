@@ -1,6 +1,7 @@
 //! Client-submitted SQL through the real `datastratum-mcp` companion, the
-//! desktop's real commands, saved TLS profiles and a disposable PostgreSQL.
-//! Run by `scripts/mcp_sql_acceptance.py`.
+//! desktop's real commands and saved TLS profiles, against a disposable
+//! PostgreSQL (`scripts/mcp_sql_acceptance.py`) and disposable MySQL 8.4 and
+//! MariaDB 11.4 servers (`scripts/mcp_sql_acceptance_mysql.py`).
 use crate::{
     editor_commands::test_invoke,
     mcp_clients::*,
@@ -9,17 +10,25 @@ use crate::{
     profiles::{Profiles, id},
     workbench::Workbench,
 };
-use datastratum_core::{ProfileEnvironment, ProfileFields, ProfileStorage, WorkbenchContext};
+use datastratum_core::{
+    ProfileEngine, ProfileEnvironment, ProfileFields, ProfileStorage, WorkbenchContext,
+};
 use datastratum_credentials::SecretValue;
+use datastratum_profiles::SelectedCa;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     env, fs,
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     time::{Duration, Instant},
 };
-use tauri::{Manager, WebviewWindowBuilder, async_runtime::block_on, test::mock_builder};
+use tauri::{
+    App, Manager, WebviewWindow, WebviewWindowBuilder,
+    async_runtime::block_on,
+    test::{MockRuntime, mock_builder},
+};
 use uuid::Uuid;
 
 struct Companion {
@@ -87,24 +96,24 @@ async fn save_profile(p: &Profiles, fields: ProfileFields, secret: String) -> Uu
     .unwrap()
 }
 
-#[test]
-#[ignore = "Run scripts/mcp_sql_acceptance.py with the disposable TLS PostgreSQL fixture"]
-fn external_client_sql_is_reviewed_and_natively_restricted() {
-    let root = PathBuf::from(env::var_os("DS_MCP_ACCEPTANCE_ROOT").unwrap());
-    let directory = root.join("state");
-    fs::create_dir(&directory).unwrap();
-    let binary = env::current_exe()
+fn companion_binary() -> PathBuf {
+    env::current_exe()
         .unwrap()
         .parent()
         .unwrap()
         .parent()
         .unwrap()
-        .join("datastratum-mcp");
+        .join("datastratum-mcp")
+}
+
+/// The desktop's real SQL grant commands over a mock runtime with the companion host.
+fn host(
+    directory: &Path,
+    binary: &Path,
+    profiles: Profiles,
+) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
     let app = mock_builder()
-        .manage(Profiles::with_fixture_ca(
-            directory.clone(),
-            fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
-        ))
+        .manage(profiles)
         .manage(crate::LaunchMode {
             smoke_test: false,
             connected_smoke: false,
@@ -113,7 +122,10 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
             Workbench::new(None),
             crate::mongo_browser::MongoBrowser::new(None),
         ))
-        .manage(McpClients::with_bridge(directory.clone(), binary.clone()))
+        .manage(McpClients::with_bridge(
+            directory.to_owned(),
+            binary.to_owned(),
+        ))
         .invoke_handler(tauri::generate_handler![
             mcp_clients_state,
             mcp_clients_confirm,
@@ -132,6 +144,64 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .unwrap();
+    (app, window)
+}
+
+/// Pair the real companion. The native code window is the operator's copy;
+/// the test reads the same pending code from the desktop registry.
+fn pair(
+    app: &App<MockRuntime>,
+    window: &WebviewWindow<MockRuntime>,
+    binary: &Path,
+    directory: &Path,
+) -> (Companion, String) {
+    let mut child = Command::new(binary)
+        .args(["serve", "--transport", "stdio", "--state-dir"])
+        .arg(directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut mcp = Companion {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+        next: 1,
+    };
+    mcp.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-11-25","clientInfo":{"name":"SQL acceptance","version":"1"},"capabilities":{}}}));
+    assert!(mcp.read()["result"].is_object());
+    mcp.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let (request, code) = app
+        .state::<McpClients>()
+        .fixture_pairing_code()
+        .expect("pending pairing");
+    assert_eq!(mcp.tool("list_sql_grants", json!({}))["isError"], true);
+    test_invoke(
+        window,
+        "mcp_clients_confirm",
+        json!({"requestId":request,"code":code}),
+    )
+    .unwrap();
+    (mcp, request)
+}
+
+#[test]
+#[ignore = "Run scripts/mcp_sql_acceptance.py with the disposable TLS PostgreSQL fixture"]
+fn external_client_sql_is_reviewed_and_natively_restricted() {
+    let root = PathBuf::from(env::var_os("DS_MCP_ACCEPTANCE_ROOT").unwrap());
+    let directory = root.join("state");
+    fs::create_dir(&directory).unwrap();
+    let binary = companion_binary();
+    let (app, window) = host(
+        &directory,
+        &binary,
+        Profiles::with_fixture_ca(
+            directory.clone(),
+            fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
+        ),
+    );
     let desktop = |name: &str, args: Value| {
         test_invoke(&window, name, args).unwrap_or_else(|e| panic!("{name} failed: {e}"))
     };
@@ -170,36 +240,7 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         reader_secret,
     ));
 
-    // Pair the real companion. The native code window is the operator's copy;
-    // the test reads the same pending code from the desktop registry.
-    let mut child = Command::new(&binary)
-        .args(["serve", "--transport", "stdio", "--state-dir"])
-        .arg(&directory)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut mcp = Companion {
-        input: child.stdin.take().unwrap(),
-        output: BufReader::new(child.stdout.take().unwrap()),
-        child,
-        next: 1,
-    };
-    mcp.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-        "protocolVersion":"2025-11-25","clientInfo":{"name":"SQL acceptance","version":"1"},"capabilities":{}}}));
-    assert!(mcp.read()["result"].is_object());
-    mcp.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
-    let (request, code) = app
-        .state::<McpClients>()
-        .fixture_pairing_code()
-        .expect("pending pairing");
-    assert_eq!(mcp.tool("list_sql_grants", json!({}))["isError"], true);
-    desktop(
-        "mcp_clients_confirm",
-        json!({"requestId":request,"code":code}),
-    );
-    let client = request;
+    let (mut mcp, client) = pair(&app, &window, &binary, &directory);
 
     let state = desktop("mcp_sql_state", json!({}));
     let listed = state["connections"].as_array().unwrap();
@@ -727,6 +768,538 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         .join("\n");
     assert!(journal.contains("sha256:"));
     assert!(journal.contains("SQLSTATE 25006"));
+    assert!(!journal.contains("SELECT") && !journal.contains("sentinel"));
+
+    drop(mcp.input);
+    assert!(mcp.child.wait().unwrap().success());
+    fs::write(root.join("refusals.txt"), refusals.join("\n")).unwrap();
+    fs::write(root.join("passed"), []).unwrap();
+}
+
+/// Save a MySQL or MariaDB profile that trusts the disposable fixture's CA.
+async fn save_mysql(
+    p: &Profiles,
+    root: &Path,
+    engine: ProfileEngine,
+    name: &str,
+    username: &str,
+    environment: ProfileEnvironment,
+) -> Uuid {
+    let (root, name, username) = (root.to_owned(), name.to_owned(), username.to_owned());
+    p.run(move |r| {
+        let draft = r.open_engine(None, Some(engine))?;
+        let draft_id = id(&draft.draft_id)?;
+        let mut fields = draft.fields;
+        fields.name = name;
+        fields.environment = environment;
+        fields.host = "127.0.0.1".into();
+        fields.port = fs::read_to_string(root.join("port"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        fields.username = username;
+        fields.database = "datastratum_fixture".into();
+        fields.storage = ProfileStorage::Session;
+        let fields = r
+            .select_ca(
+                draft_id,
+                fields,
+                SelectedCa::read(&root.join("ca.crt")).unwrap(),
+            )?
+            .fields;
+        let mut secret = fs::read(root.join("reader")).unwrap();
+        assert_eq!(secret.pop(), Some(b'\n'));
+        r.accept_entry(
+            draft_id,
+            fields.clone(),
+            Some(EntryChoice {
+                storage: ProfileStorage::Session,
+                secret: SecretValue::new(secret),
+            }),
+        )?;
+        let saved = r.save(draft_id, fields)?;
+        id(saved.profile_id.as_deref().unwrap())
+    })
+    .await
+    .unwrap()
+}
+
+#[test]
+#[ignore = "Run scripts/mcp_sql_acceptance_mysql.py with the disposable TLS MySQL and MariaDB fixtures"]
+fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
+    let root = PathBuf::from(env::var_os("DS_MCP_ACCEPTANCE_ROOT").unwrap());
+    let mariadb = fs::read_to_string(root.join("family")).unwrap() == "mariadb";
+    let engine = if mariadb {
+        ProfileEngine::Mariadb
+    } else {
+        ProfileEngine::Mysql
+    };
+    let directory = root.join("state");
+    fs::create_dir(&directory).unwrap();
+    let binary = companion_binary();
+    let (app, window) = host(&directory, &binary, Profiles::new(directory.clone()));
+    let desktop = |name: &str, args: Value| {
+        test_invoke(&window, name, args).unwrap_or_else(|e| panic!("{name} failed: {e}"))
+    };
+    let profiles = app.state::<Profiles>();
+    let save = |name: &str, user: &str, environment: ProfileEnvironment| {
+        block_on(save_mysql(
+            &profiles,
+            &root,
+            engine,
+            name,
+            user,
+            environment,
+        ))
+    };
+    let reader = save(
+        "Fixture reader",
+        "ds_acc_reader",
+        ProfileEnvironment::Staging,
+    );
+    let writer = save(
+        "Fixture writer",
+        "ds_acc_writer",
+        ProfileEnvironment::Staging,
+    );
+    let admin = save(
+        "Fixture administrator",
+        "ds_acc_super",
+        ProfileEnvironment::Staging,
+    );
+    let production = save(
+        "Production reader",
+        "ds_acc_reader",
+        ProfileEnvironment::Production,
+    );
+    let (mut mcp, client) = pair(&app, &window, &binary, &directory);
+
+    // Each grant runs only while a desktop workspace holds its connection revision.
+    let registry = app.state::<crate::workspaces::Workspaces>();
+    let connect = |profile: Uuid, workspace: &std::sync::Arc<crate::workspaces::Workspace>| {
+        let (revision, ..) = block_on(profiles.run(move |r| r.migration_profile(profile))).unwrap();
+        let owner = (profile, revision);
+        let material = block_on(profiles.run(move |r| r.saved_material(owner))).unwrap();
+        let fields = material.fields.clone();
+        let live = block_on(material.connect_mysql())
+            .unwrap_or_else(|c| panic!("connect {profile}: {}", c.message));
+        let opened = block_on(workspace.workbench.connect_mysql(
+            live,
+            owner,
+            fields,
+            profiles.inner(),
+        ))
+        .unwrap_or_else(|e| panic!("connect {profile}: {e}"));
+        let WorkbenchContext::Connected { target } = opened else {
+            panic!("{opened:?}")
+        };
+        target.session_id
+    };
+    let reader_space = registry.sole();
+    let reader_session = connect(reader, &reader_space);
+    for profile in [writer, admin, production] {
+        connect(profile, &registry.open().unwrap());
+    }
+
+    // The review states the native account and refuses administrative ones.
+    let review = |connection: Uuid| {
+        desktop(
+            "mcp_sql_inspect",
+            json!({"clientId":client,"connectionId":connection.to_string()}),
+        )
+    };
+    let caps = json!({"maxRows":200,"maxBytes":8192,"timeoutSeconds":3});
+    let grant_args = |review: &Value, automatic: bool, ack: bool| {
+        json!({"clientId":client,"reviewId":review["id"],"minutes":15,"caps":caps,
+               "automaticRelease":automatic,"consent":true,"acknowledgeWrite":ack})
+    };
+    // The one active grant on a connection.
+    let newest = |state: &Value, connection: Uuid| {
+        state["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["status"] == "active" && g["connectionId"] == connection.to_string())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let admin_review = review(admin);
+    assert_eq!(
+        admin_review["identity"]["superuser"], true,
+        "{admin_review}"
+    );
+    assert_eq!(admin_review["grantable"], false);
+    assert!(
+        test_invoke(
+            &window,
+            "mcp_sql_grant",
+            grant_args(&admin_review, false, true)
+        )
+        .is_err()
+    );
+    let writer_review = review(writer);
+    assert_eq!(
+        writer_review["identity"]["canWrite"], true,
+        "{writer_review}"
+    );
+    assert!(
+        test_invoke(
+            &window,
+            "mcp_sql_grant",
+            grant_args(&writer_review, false, false)
+        )
+        .is_err()
+    );
+    let reader_review = review(reader);
+    let identity = &reader_review["identity"];
+    assert_eq!(
+        identity["engine"],
+        if mariadb { "mariadb" } else { "mysql" }
+    );
+    assert!(
+        identity["login"]
+            .as_str()
+            .unwrap()
+            .starts_with("ds_acc_reader@"),
+        "{reader_review}"
+    );
+    assert_eq!(identity["superuser"], false);
+    assert_eq!(identity["canWrite"], false, "{reader_review}");
+    let grant = newest(
+        &desktop("mcp_sql_grant", grant_args(&reader_review, false, false)),
+        reader,
+    );
+
+    // Per-result review: nothing reaches the client before release.
+    let run = |mcp: &mut Companion, grant: &str, sql: &str| {
+        payload(&mcp.tool("execute_read_query", json!({"grant":grant,"sql":sql})))
+    };
+    let fetch = |mcp: &mut Companion, id: &str| {
+        payload(&mcp.tool("get_query_result", json!({"result":id})))
+    };
+    let pending = run(
+        &mut mcp,
+        &grant,
+        "SELECT id, label, amount FROM acc_orders ORDER BY id DESC",
+    );
+    assert_eq!(pending["status"], "pending_review", "{pending}");
+    assert!(!pending.to_string().contains("sql-shared-sentinel"));
+    let result = pending["result"].as_str().unwrap().to_owned();
+    assert_eq!(fetch(&mut mcp, &result)["status"], "pending_review");
+    desktop("mcp_sql_release", json!({"resultId":result}));
+    let released = fetch(&mut mcp, &result);
+    assert_eq!(released["status"], "released", "{released}");
+    assert_eq!(
+        released["rows"][0][0],
+        json!({"kind":"uint64","value":"18446744073709551615"})
+    );
+    assert_eq!(
+        released["rows"][0][2],
+        json!({"kind":"decimal","value":"12345678901234567890.0123456789"})
+    );
+    assert_eq!(released["rows"][0][1]["value"], "sql-shared-sentinel");
+    assert!(
+        released["statement"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    assert_eq!(fetch(&mut mcp, &result)["status"], "delivered");
+
+    // Failures return one generic code until the operator releases the native
+    // codes, and a review-mode grant suspends after its budget until resumed.
+    let mut failures: HashMap<String, u32> = HashMap::new();
+    let mut held = |mcp: &mut Companion, grant: &str, sql: &str| {
+        let generic = run(mcp, grant, sql);
+        assert_eq!(generic["status"], "failed", "{sql}: {generic}");
+        assert_eq!(
+            generic["error"]["code"], "held_for_review",
+            "{sql}: {generic}"
+        );
+        assert_eq!(generic["error"]["nativeCode"], Value::Null, "{sql}");
+        let id = generic["result"].as_str().unwrap().to_owned();
+        let count = failures.entry(grant.to_owned()).or_default();
+        *count += 1;
+        desktop("mcp_sql_release", json!({"resultId":id}));
+        if count.is_multiple_of(8) {
+            let state = desktop("mcp_sql_state", json!({}));
+            let g = state["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["id"] == grant)
+                .unwrap();
+            assert_eq!(g["status"], "suspended", "{state}");
+            assert_eq!(
+                mcp.tool(
+                    "execute_read_query",
+                    json!({"grant":grant,"sql":"SELECT 1"})
+                )["isError"],
+                true
+            );
+            desktop("mcp_sql_resume", json!({"grantId":grant}));
+        }
+        fetch(mcp, &id)
+    };
+    let mut refusals = Vec::new();
+    let mut native = |mcp: &mut Companion, grant: &str, sql: &str, codes: &[i64]| {
+        let failed = held(mcp, grant, sql);
+        // MAX_EXECUTION_TIME (3024) and max_statement_time (1969) are timeouts.
+        let kind = if sql.contains("information_schema.COLUMNS c") {
+            "timeout"
+        } else {
+            "native_refusal"
+        };
+        assert_eq!(failed["error"]["code"], kind, "{sql}: {failed}");
+        assert!(
+            codes.contains(&failed["error"]["nativeCode"].as_i64().unwrap()),
+            "{sql}: {failed}"
+        );
+        refusals.push(format!("{sql} -> {}", failed["error"]));
+    };
+    // The writer holds INSERT, UPDATE, DELETE, CREATE and EXECUTE. Statements
+    // that pass the keyword screen are refused by the read-only transaction
+    // rather than by missing privileges; the rest never reach the server.
+    let writer_grant = newest(
+        &desktop("mcp_sql_grant", grant_args(&review(writer), false, true)),
+        writer,
+    );
+    for sql in ["SELECT id FROM acc_orders FOR UPDATE", "SELECT acc_stamp()"] {
+        native(&mut mcp, &writer_grant, sql, &[1792]);
+    }
+    native(&mut mcp, &grant, "SELECT secret FROM acc_private", &[1142]);
+    native(
+        &mut mcp,
+        &grant,
+        "SELECT label FROM acc_orders INTO OUTFILE '/tmp/acc-out'",
+        &[1045, 1227, 1290],
+    );
+    native(
+        &mut mcp,
+        &grant,
+        "SELECT COUNT(*) FROM information_schema.COLUMNS a, information_schema.COLUMNS b, information_schema.COLUMNS c",
+        if mariadb { &[1969] } else { &[3024] },
+    );
+    let mut coded = |mcp: &mut Companion, grant: &str, sql: &str, code: &str| {
+        let failed = held(mcp, grant, sql);
+        assert_eq!(failed["error"]["code"], code, "{sql}: {failed}");
+        refusals.push(format!("{sql} -> {}", failed["error"]));
+    };
+    for sql in [
+        "INSERT INTO acc_orders(id) VALUES (7)",
+        "UPDATE acc_orders SET label = 'changed'",
+        "DELETE FROM acc_orders",
+        "CREATE TABLE acc_made(x INT)",
+        "CALL acc_commit()",
+    ] {
+        coded(&mut mcp, &writer_grant, sql, "unsupported");
+    }
+    desktop("mcp_sql_revoke", json!({"grantId":writer_grant}));
+    for sql in [
+        "COMMIT",
+        "SET STATEMENT max_statement_time = 0 FOR SELECT SLEEP(5)",
+        "EXPLAIN FOR CONNECTION 1",
+        "EXPLAIN FORMAT=JSON FOR CONNECTION 1",
+        "SHOW EXPLAIN FOR 1",
+        "SHOW ANALYZE FOR 1",
+    ] {
+        coded(&mut mcp, &grant, sql, "unsupported");
+    }
+    // Admission's MySQL segmenter refuses hints and executable comments first.
+    for sql in [
+        "SELECT /*+ MAX_EXECUTION_TIME(60000) */ SLEEP(5)",
+        "SELECT /*+ SET_VAR(sql_select_limit = 100000) */ id FROM acc_orders",
+        "SELECT 1 /*!80000 , SLEEP(5) */",
+    ] {
+        coded(&mut mcp, &grant, sql, "invalid_request");
+    }
+    coded(
+        &mut mcp,
+        &grant,
+        "SELECT 1; SELECT 2",
+        "multiple_statements",
+    );
+    coded(&mut mcp, &grant, "SELECT ?", "parameters_unsupported");
+
+    // Row and byte caps hold, with explicit truncation markers.
+    let released = |mcp: &mut Companion, sql: &str| {
+        let pending = run(mcp, &grant, sql);
+        assert_eq!(pending["status"], "pending_review", "{sql}: {pending}");
+        desktop("mcp_sql_release", json!({"resultId":pending["result"]}));
+        fetch(mcp, pending["result"].as_str().unwrap())
+    };
+    let rows = released(
+        &mut mcp,
+        "SELECT 1 FROM information_schema.COLUMNS a, information_schema.COLUMNS b",
+    );
+    assert_eq!(
+        (rows["truncated"].clone(), rows["rowCount"].clone()),
+        (json!("rows"), json!(200))
+    );
+    let bytes = released(
+        &mut mcp,
+        "SELECT REPEAT('x', 1000) FROM information_schema.COLUMNS LIMIT 10",
+    );
+    assert_eq!(bytes["truncated"], "bytes", "{bytes}");
+    assert_eq!(bytes["rowCount"], 7, "{bytes}");
+
+    // explain_query plans without executing.
+    let plan = payload(&mcp.tool(
+        "explain_query",
+        json!({"grant":grant,"sql":"SELECT label FROM acc_orders WHERE id > 1"}),
+    ));
+    assert_eq!(plan["status"], "pending_review", "{plan}");
+    desktop("mcp_sql_release", json!({"resultId":plan["result"]}));
+    let plan = fetch(&mut mcp, plan["result"].as_str().unwrap());
+    assert_eq!(plan["estimateOnly"], true);
+    assert!(plan["plan"]["query_block"].is_object(), "{plan}");
+    assert!(!plan.to_string().contains("sql-shared-sentinel"));
+
+    // Declined results never reach the client.
+    let declined = run(&mut mcp, &grant, "SELECT label FROM acc_orders");
+    desktop("mcp_sql_decline", json!({"resultId":declined["result"]}));
+    let declined = fetch(&mut mcp, declined["result"].as_str().unwrap());
+    assert_eq!(declined["status"], "declined");
+    assert!(!declined.to_string().contains("sql-shared-sentinel"));
+
+    // A closed desktop connection is an infrastructure failure: held, but it
+    // never spends the client's failure budget.
+    let spent = |state: &Value| {
+        state["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == grant.as_str())
+            .unwrap()["failures"]
+            .clone()
+    };
+    let before = spent(&desktop("mcp_sql_state", json!({})));
+    block_on(crate::profile_commands::profile_disconnect(
+        app.state(),
+        crate::workspaces::Scoped::of(reader_space.clone()),
+        crate::workspaces::Scoped::of(reader_space.clone()),
+        reader.to_string(),
+        reader_session,
+    ))
+    .unwrap();
+    for _ in 0..10 {
+        let closed = run(&mut mcp, &grant, "SELECT 1");
+        assert_eq!(closed["error"]["code"], "held_for_review", "{closed}");
+        desktop("mcp_sql_decline", json!({"resultId":closed["result"]}));
+    }
+    let state = desktop("mcp_sql_state", json!({}));
+    assert_eq!(spent(&state), before, "{state}");
+    let unavailable = state["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["error"]["kind"] == "unavailable")
+        .count();
+    assert_eq!(unavailable, 10, "{state}");
+    connect(reader, &reader_space);
+    refusals.push(format!(
+        "10 calls with the connection closed -> held as unavailable; failures stayed at {before}"
+    ));
+
+    // Revocation cancels a running statement and stops its delivery.
+    let started = Instant::now();
+    let call = mcp.request(
+        "execute_read_query",
+        json!({"grant":grant,"sql":"SELECT SLEEP(2.5), label FROM acc_orders"}),
+    );
+    std::thread::sleep(Duration::from_millis(700));
+    desktop("mcp_sql_revoke", json!({"grantId":grant}));
+    let revoked = mcp.answer(call);
+    assert_eq!(revoked["isError"], true, "{revoked}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "revocation did not cancel"
+    );
+    assert_eq!(
+        mcp.tool(
+            "execute_read_query",
+            json!({"grant":grant,"sql":"SELECT 1"})
+        )["isError"],
+        true
+    );
+
+    // Automatic release within caps.
+    let auto_grant = newest(
+        &desktop("mcp_sql_grant", grant_args(&review(reader), true, false)),
+        reader,
+    );
+    let direct = run(&mut mcp, &auto_grant, "SELECT COUNT(*) FROM acc_orders");
+    assert_eq!(direct["status"], "released", "{direct}");
+    assert_eq!(direct["rows"][0][0], json!({"kind":"int64","value":"2"}));
+
+    // A grant bound to a connection revision is refused after the profile changes.
+    block_on(profiles.run(move |r| {
+        let v = r.open(Some(reader))?;
+        let draft = id(&v.draft_id)?;
+        let mut changed = v.fields;
+        changed.name = "Renamed reader".into();
+        r.save(draft, changed).map(|_| ())
+    }))
+    .unwrap();
+    assert_eq!(
+        mcp.tool(
+            "execute_read_query",
+            json!({"grant":auto_grant,"sql":"SELECT 1"})
+        )["isError"],
+        true
+    );
+
+    // Production connections are excluded until enabled for this revision.
+    let prod_review = review(production);
+    assert_eq!(prod_review["grantable"], false);
+    let listed = desktop("mcp_sql_state", json!({}));
+    let prod = listed["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == production.to_string())
+        .unwrap()
+        .clone();
+    desktop(
+        "mcp_sql_production",
+        json!({"connectionId":production.to_string(),"revision":prod["revision"],"enabled":true}),
+    );
+    let prod_grant = newest(
+        &desktop(
+            "mcp_sql_grant",
+            grant_args(&review(production), true, false),
+        ),
+        production,
+    );
+    assert_eq!(
+        run(&mut mcp, &prod_grant, "SELECT 1 AS one")["status"],
+        "released"
+    );
+    desktop(
+        "mcp_sql_production",
+        json!({"connectionId":production.to_string(),"revision":prod["revision"],"enabled":false}),
+    );
+    assert_eq!(
+        mcp.tool(
+            "execute_read_query",
+            json!({"grant":prod_grant,"sql":"SELECT 1"})
+        )["isError"],
+        true
+    );
+
+    // The private journal holds digests and outcomes, never SQL text or values.
+    let state = desktop("mcp_sql_state", json!({}));
+    let journal = state["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(journal.contains("sha256:"));
     assert!(!journal.contains("SELECT") && !journal.contains("sentinel"));
 
     drop(mcp.input);
