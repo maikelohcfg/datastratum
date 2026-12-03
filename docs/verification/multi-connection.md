@@ -136,7 +136,7 @@ One integration run on the final tree passed:
 
 A fifth review found that two `table_browse` tests in the repository's own CI step had failed since the third-pass fixes (R18). It also found that three ordinary closes on a working route were still reported unconfirmed (R19): Stop on a streaming result, a row over the SQL tab's 1 MiB page budget, and the query builder's metadata read. And it found that the README claimed a rollback for a refused autocommit write (R20). It added nine tests, three of which failed. The fixes were checked on macOS arm64 against PostgreSQL 16.16 on loopback.
 
-- **One mechanism.** `Session::retire` is now the one place a session is retired, and it settles the session. Within two seconds it reads the rest of every reply to ReadyForQuery, sends `ROLLBACK` if a transaction is open, never `COMMIT`, and sends Terminate. The close reports from that outcome. A Data tab read in a read-only transaction that is abandoned also gets a cancel request. A Stop, a deadline and a close send their own cancel. A result refused here and every writer get no cancel.
+- **One mechanism.** `Session::retire` is now the one place a session is retired. When a close follows, the session is settled: within two seconds the rest of every reply is read to ReadyForQuery, `ROLLBACK` is sent if a transaction is open, never `COMMIT`, and then Terminate. The close reports from that outcome. A retired session that is dropped without a close is disconnected instead (see the sixth pass). A Data tab read in a read-only transaction that is abandoned also gets a cancel request. A Stop, a deadline and a close send their own cancel. A result refused here and every writer get no cancel.
 - **R18.** `byte_bounded_continuation_and_dropped_read_retires_its_session` and `read_only_connection_preserves_role_search_path_and_reports_oversized_values` pass unchanged.
 - **R19.** Each close on a working route was confirmed:
   - Stop while rows stream, then Close: in 1.7 ms, in autocommit and inside `BEGIN`.
@@ -155,6 +155,19 @@ One integration run on the final tree passed:
 - The desktop `table_lifecycle` tests: 5 passed.
 - `cargo test --locked -p datastratum-desktop`: 135 passed, 37 ignored. With `--features fixtures`: 135 passed, 112 ignored. Two earlier runs each failed one `mcp_clients` test at `Registry::open`, which matches the store-lock flake fixed on `main`, and passed when run again.
 - Both bindings checks, `pnpm desktop:build` and the `multi-connection` and `multi-connection-review` browser groups.
+
+## Sixth pass and follow-up
+
+A sixth review checked the settle by listing every place a PostgreSQL session is retired or a client dropped, and compared that list with the author's. It judged the branch mergeable, with no blocker or major finding, and added four passing tests.
+
+- **Call sites.** `settle` is called from two places, `Session::retire` and the drop of an `Operation`. A client leaves a session only in `settle` and in `close`.
+- **No cancel reaches a write nobody asked to stop.** The settle sends a cancel only while a Data tab read-only transaction holds the session, and that guard borrows the session exclusively. `an_abandoned_apply_gets_no_cancel_and_an_abandoned_page_read_gets_one` holds it: an abandoned Apply went on waiting on its lock for 0.9 seconds, and an abandoned page read was cancelled.
+- **Writers.** The settle's Sync is answered after everything the writer sent, so its `ROLLBACK` cannot follow a `COMMIT` that was sent. Nothing reads the settle's result as committed or rolled back. The lost-acknowledgement tests of staged edits, the designer, migration apply and import pass unchanged, and each still verifies from a fresh session.
+- **Memory.** A reply of about 8 GB abandoned at its second row was discarded with resident memory flat at 61 to 63 MiB, and ended unconfirmed at the two-second bound.
+- **A late cancel (N6).** The settle's own cancel could land on the settle's own `ROLLBACK` when the abandoned read had just finished. 4 of 240 closes during a query-builder metadata read then said "could not confirm" on a working route. The settle now sends `ROLLBACK` once more when the first is answered with SQLSTATE 57014. After the change the author measured 0 of 240 closes unconfirmed and 200 of 200 runs of the builder close test. The reviewer then measured 0 of 720 closes unconfirmed, with the repeat taken in 23 of them, and 120 of 120 runs of the test.
+- **A retired session that is dropped (N4).** It is not settled. It is cancelled if it was a Data tab read, then disconnected, and the server rolls back at the disconnect. The settle runs on the wire only when a close follows. `a_data_tab_read_stopped_outside_a_close_is_cancelled_and_dropped` pins this.
+
+The integrated tree was then checked once on macOS 27.2.1 arm64 against PostgreSQL 16.16 from a build folder that held nothing from another checkout. Rust formatting, both generated contract checks, both Clippy commands, the workspace tests, the desktop suite with and without `--features fixtures`, `pnpm desktop:build` and every browser group passed. So did every command of the "Run real engine checks" step with the engine probes, all 28 `review::stalled` tests under the owner role, the 5 `table_lifecycle` tests, and the postgres crate's `migration_apply`, `table_import`, `restricted_read` and `schema_snapshot` targets.
 
 ## Earlier integration run
 
@@ -185,5 +198,10 @@ python3 scripts/fixtures/manage.py down
 - An MCP SQL grant checks for an open workspace holding its revision when each call starts. A call already running when that workspace closes finishes on its own restricted connection, within its statement timeout and limits.
 - A Data tab Apply in flight on a stalled route is still waited for by Disconnect and Close, because abandoning it would lose its receipt. This was established by reading.
 - A stalled MySQL, MariaDB, Redis, Valkey or MongoDB server was not exercised. Their disconnects still hold the profile lock while they end their sessions. The 15-second deadline covers only PostgreSQL catalog reads. MySQL and MariaDB status reads rely on their driver's 10-second I/O timeout.
+- The settle was not exercised on an SSH route. The verified-TLS route was exercised for a refused frame only.
+- When a run deadline's cancel and the settle's own cancel both arrive late, one repeated `ROLLBACK` may not be enough. The close is then reported as unconfirmed on a read-only session. This was not produced.
+- A restricted (MCP) read that stops at its cap can have several requests outstanding when a frame is refused. That it then ends confirmed or unconfirmed, never wrongly, was established by reading.
+- `backup_restore` did not run in the review: the reviewing machine has no PostgreSQL 16 client tools. `ai_context` reads were not exercised against the settle.
+- Memory with 32 connections that are all running statements was not measured.
 - Closing a Data tab whose rollback the server did not confirm still reports the generic "Could not confirm shutdown" message, not the open-transaction wording SQL tabs use.
 - The bounded draft save before a close was checked by reading and type checking, not by a browser test. Disconnecting a saved profile while its workspace waits on the database was checked by reading; the file-open path has a test.
