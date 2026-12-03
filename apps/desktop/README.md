@@ -390,6 +390,19 @@ Choose **Verify in fresh session** to check the index definition. If the connect
 
 This workflow uses the `ds_ai_meta` privileges above. A database administrator also provisions `ds_plan_reader` with schema usage and `SELECT` on the three selected columns, and `ds_index_writer` as the staging table owner with schema usage and creation rights. Both are restricted `NOLOGIN` roles that the saved login can assume. The initial scope covers ordinary PostgreSQL heap tables with supported built-in types and index definitions. The application generates a quoted B-tree statement from the two selected keys. [Index review verification](../../docs/verification/postgres-ai-index-review.md)
 
+### Configure AI providers
+
+In the assistant, choose **AI providers…** to add the services that may receive reviewed requests. Choose **Add provider…**, pick a type and enter its base URL. DataStratum never assumes a model: after adding the provider, choose **Load models** to list the models it offers and pick one, then **Save provider**.
+
+- **OpenAI-compatible** covers OpenAI (`https://api.openai.com/v1`), OpenRouter, LM Studio and Ollama's `/v1` endpoint. Remote services need HTTPS and an API key. A literal loopback address such as `http://127.0.0.1:1234/v1` stays on this device and takes an optional key.
+- **Anthropic** uses the Messages API at `https://api.anthropic.com` with an API key.
+- **Codex app server** (experimental) starts your installed Codex CLI with your existing Codex login. DataStratum reads no Codex credential files. Codex runs in a read-only sandbox in an empty temporary folder, with its shell, file, web, plugin and MCP tools turned off, and every command or file-change request is declined. Codex adds its own instructions and sends the request to OpenAI under your Codex account. It requires Codex CLI 0.159 or later.
+- **Ollama** uses the native chat API, as the built-in local route does.
+
+**Enter API key…** opens a native window. The key goes straight to the operating system's credential store (or is held in memory for this session) and never passes through the workbench page, the settings file or the activity journal. **Remove key** deletes it and disables a provider that requires one. Saving a different type or base URL deletes the stored key, so a key is never sent to another service. Listing models sends only the key.
+
+Every provider that sends data off this device is labelled **Leaves this device** in the provider list, the recipient menu and each review; Codex is also labelled **Experimental**. **Local providers only** hides every off-device provider wherever a request is reviewed. Each turn still starts with **Local endpoints only** selected, and sending to an off-device provider requires enabling remote selection and reviewing its exact request. [Verification](../../docs/verification/ai-providers.md)
+
 ### Create a private customer and order fixture
 
 From a saved PostgreSQL connection, select the database in Explorer and choose **Create private fixture…**. Select the sample size and a device key, or create a key in the system credential vault. Choose an unused local SQLite destination, then **Preview transformed rows**. The reader needs access to `public.customers.id`, `public.orders.id` and `public.orders.customer_id`.
