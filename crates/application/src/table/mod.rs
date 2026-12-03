@@ -34,6 +34,10 @@ use thiserror::Error;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard};
 use uuid::Uuid;
 
+/// How long a close waits for the server's answer to a page read it cancels: the same
+/// bound as a SQL tab statement at close.
+const CLOSE_READ_WAIT: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Error)]
 pub enum TableDataError {
     #[error("This table session is closed. Open a fresh Data tab.")]
@@ -106,12 +110,14 @@ struct Inner {
     uncertain_write: bool,
 }
 impl Inner {
-    /// Drop a session that cannot be reused. Dropping it ends it without an answer from
-    /// PostgreSQL. A request that ended this way on its own reported that to its caller;
-    /// one ended by the tab's close makes that close unconfirmed.
+    /// Stop using a session that cannot be reused. A request that ended this way on its
+    /// own reported that to its caller, and the session is dropped. During the tab's close
+    /// it is kept for that close, which confirms the end only from the server's answer on
+    /// it: `ROLLBACK` for an open transaction, never `COMMIT`, and none for a session
+    /// whose statement was abandoned.
     fn retire_native(&mut self, closing: bool) {
-        if self.native.take().is_some() && closing {
-            self.disconnect_failed = true;
+        if !closing {
+            self.native = None;
         }
     }
 }
@@ -343,10 +349,38 @@ impl TableTab {
             })
             .transpose()?;
         self.audit_start(active.id, Action::TableBrowse).await?;
-        let result = tokio::select! { biased;
-            _ = active.stop.wait_for(|v| *v) => Err(TableDataError::Interrupted),
-            page = tokio::time::timeout(Duration::from_secs(60), self.table.page(native, &query, cursor)) => match page {
-                Ok(result) => result.map_err(TableDataError::from), Err(_) => Err(TableDataError::Interrupted) },
+        let cancel = native.backend_cancel();
+        let result = {
+            let read = tokio::time::timeout(
+                Duration::from_secs(60),
+                self.table.page(native, &query, cursor),
+            );
+            tokio::pin!(read);
+            let page = tokio::select! { biased;
+                _ = active.stop.wait_for(|v| *v) => None,
+                page = &mut read => Some(page),
+            };
+            let page = match (page, cancel) {
+                (Some(page), _) => Some(page),
+                // A close stops the read on the server and waits, within the close's bound,
+                // for its answer, which ends the read transaction with ROLLBACK and leaves the
+                // session idle for the close to confirm. A plain Stop drops the read at once.
+                (None, Some(cancel)) if self.closing() => {
+                    tokio::time::timeout(CLOSE_READ_WAIT, async {
+                        cancel.request().await.ok()?;
+                        Some((&mut read).await)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                }
+                (None, _) => None,
+            };
+            match page {
+                Some(Ok(Ok(page))) => Ok(page),
+                Some(Ok(Err(error))) if !self.closing() => Err(TableDataError::from(error)),
+                _ => Err(TableDataError::Interrupted),
+            }
         };
         let state = match &result {
             Ok(_) => OperationState::Completed,

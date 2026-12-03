@@ -104,11 +104,11 @@ pub enum Error {
     #[error("the metadata page size must be between 1 and 1000")]
     InvalidMetadataLimit,
     #[error(
-        "PostgreSQL did not confirm that it rolled back the open transaction before the session closed"
+        "PostgreSQL did not confirm that it rolled back the open transaction before the session closed."
     )]
     RollbackUnconfirmed,
     #[error(
-        "PostgreSQL did not answer before the session closed, so it is not confirmed that the session ended"
+        "PostgreSQL did not answer before the session closed, so it is not confirmed that the session ended."
     )]
     EndUnconfirmed,
 }
@@ -191,8 +191,11 @@ pub struct Session {
     transport: Transport,
     wire: Arc<transport::WireState>,
     /// Whether the server's last answer before this session was retired settles how it
-    /// ended: it was idle outside a transaction, or the server itself ended the backend.
+    /// ended: it was idle outside a transaction.
     known_end: bool,
+    /// A ROLLBACK sent when the session was retired right after an answer with a
+    /// transaction open. It yields whether the server acknowledged it.
+    ending: Option<JoinHandle<bool>>,
 }
 
 // The upstream Connection future logs unsanitized asynchronous notices at
@@ -318,6 +321,7 @@ impl Session {
             transport,
             wire,
             known_end: false,
+            ending: None,
         })
     }
 
@@ -362,6 +366,18 @@ impl Session {
             transport: Transport::Fixture(address),
             wire,
             known_end: false,
+            ending: None,
+        })
+    }
+
+    /// A cancel request for whatever statement this session is running when it reaches
+    /// the server. The caller keeps waiting for that statement's own answer; a session
+    /// whose answer is lost is retired by the abandoned operation.
+    pub fn backend_cancel(&self) -> Option<BackendCancel> {
+        let client = self.client.as_ref().filter(|client| !client.is_closed())?;
+        Some(BackendCancel {
+            token: client.cancel_token(),
+            transport: self.transport.clone(),
         })
     }
 
@@ -455,21 +471,34 @@ impl Session {
         self.connection.abort();
     }
 
-    /// Drop the connection right after the server answered, only so that a cancel request
-    /// still on its way can never reach a later statement. With no transaction open the
-    /// server's state is known, so a later close reports a confirmed end.
+    /// Stop using the connection right after the server answered, only so that a cancel
+    /// request still on its way can never reach a later statement. With no transaction
+    /// open the server's state is known, so a later close reports a confirmed end. With
+    /// one open, the session ends now with `ROLLBACK`, never `COMMIT`, and a later close
+    /// is confirmed only if the server acknowledged it within [`ROLLBACK_WAIT`]. A
+    /// delayed cancel can reach that `ROLLBACK`; it then fails, and the end is reported
+    /// as unconfirmed.
     fn retire_answered(&mut self) {
-        self.known_end |= self.wire.transaction.load(Ordering::Acquire) == b'I';
-        self.retire();
-    }
-
-    /// Note an error with which the server ended this backend itself (administrator
-    /// command, crash shutdown, dropped database). Any transaction ended with it.
-    fn note_server_end(&mut self, error: &Error) {
-        if matches!(error, Error::Database { sqlstate, .. } if matches!(sqlstate.as_str(), "57P01" | "57P02" | "57P04"))
-        {
+        if self.wire.transaction.load(Ordering::Acquire) == b'I' {
             self.known_end = true;
+            self.retire();
+            return;
         }
+        let (Some(client), Ok(runtime)) =
+            (self.client.take(), tokio::runtime::Handle::try_current())
+        else {
+            self.retire();
+            return;
+        };
+        self.ending = Some(runtime.spawn(async move {
+            let answered = matches!(
+                tokio::time::timeout(ROLLBACK_WAIT, client.batch_execute("ROLLBACK")).await,
+                Ok(Ok(()))
+            );
+            // Dropping the last client sends Terminate.
+            drop(client);
+            answered
+        }));
     }
 
     // ErrorResponse can arrive in a separate packet before ReadyForQuery.
@@ -488,6 +517,20 @@ impl Session {
     }
 
     fn error(&self, error: NativeError, dispatched: bool) -> Error {
+        // The server ended this backend itself (administrator command, crash shutdown,
+        // dropped database) and said so to the statement that was running. Any transaction
+        // ended with it. A user's RAISE of the same SQLSTATE is not FATAL and does not count.
+        if let Some(db) = error.as_db_error()
+            && matches!(db.code().code(), "57P01" | "57P02" | "57P04")
+            && matches!(
+                db.parsed_severity(),
+                Some(
+                    tokio_postgres::error::Severity::Fatal | tokio_postgres::error::Severity::Panic
+                )
+            )
+        {
+            self.wire.server_ended.store(true, Ordering::Release);
+        }
         if self.wire.exceeded.load(Ordering::Acquire) {
             Error::FrameTooLarge
         } else {
@@ -498,21 +541,49 @@ impl Session {
     /// Close the session. Writing Terminate is local and gets no answer, so the close
     /// first makes one round trip within [`ROLLBACK_WAIT`]: `ROLLBACK` for a session that
     /// may hold a transaction, and a protocol Sync, which runs no SQL, for one that does
-    /// not. Only that answer confirms the close.
+    /// not. Only that answer confirms the close. `COMMIT` is never sent.
     ///
     /// Without it the close fails: [`Error::RollbackUnconfirmed`] when a transaction may be
-    /// open, which then stays open on the server, holding its locks, until the server
-    /// notices the disconnect, and is never committed; [`Error::EndUnconfirmed`] otherwise,
-    /// when session state such as advisory locks or temporary tables lives on as long. A
-    /// session already retired locally, because a statement or read was abandoned without
-    /// an answer, is never confirmed.
+    /// open, [`Error::EndUnconfirmed`] otherwise. Nothing more is sent on such a session,
+    /// so a transaction that was open and idle will not be committed: it stays open on
+    /// the server, holding its locks, until the server notices the disconnect. Session
+    /// state such as advisory locks or temporary tables lives on as long. A statement that
+    /// was already sent, `COMMIT` included, may have completed; its own outcome is unknown.
+    ///
+    /// A session retired earlier is confirmed only from the server's last answer on it:
+    /// an idle status, the acknowledged `ROLLBACK` sent after an answered cancel, a FATAL end
+    /// the server reported to a running statement, or the ReadyForQuery that the
+    /// transport read after refusing an oversized frame. A session retired because a
+    /// statement or read was abandoned without an answer is never confirmed.
     pub async fn close(mut self) -> Result<(), Error> {
         let Some(client) = self.client.take() else {
-            return if self.known_end {
-                Ok(())
-            } else {
-                Err(Error::EndUnconfirmed)
-            };
+            if let Some(ending) = self.ending.take() {
+                if !ending.await.unwrap_or(false) {
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(1), &mut self.connection).await;
+                    self.connection.abort();
+                    return Err(Error::RollbackUnconfirmed);
+                }
+                return match tokio::time::timeout(Duration::from_secs(5), &mut self.connection)
+                    .await
+                {
+                    Ok(Ok(Ok(()))) => Ok(()),
+                    _ => Err(Error::Connection),
+                };
+            }
+            if self.known_end || self.wire.server_ended.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let drained = self.wire.drained.lock().expect("drain outcome").take();
+            if let Some(drained) = drained
+                && matches!(
+                    tokio::time::timeout(ROLLBACK_WAIT, drained).await,
+                    Ok(Ok(true))
+                )
+            {
+                return Ok(());
+            }
+            return Err(Error::EndUnconfirmed);
         };
         let open = self.wire.transaction.load(Ordering::Acquire) != b'I';
         let answered = client.is_closed()
@@ -619,6 +690,18 @@ impl Cancellation {
         } else {
             CancelDispatch::Requested
         })
+    }
+}
+
+#[derive(Clone)]
+pub struct BackendCancel {
+    token: CancelToken,
+    transport: Transport,
+}
+
+impl BackendCancel {
+    pub async fn request(&self) -> Result<(), Error> {
+        cancel_backend(&self.token, &self.transport).await
     }
 }
 
@@ -765,7 +848,6 @@ impl Operation<'_> {
         let statement = match statement {
             Ok(statement) => statement,
             Err(error) => {
-                self.session.note_server_end(&error);
                 self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown
                     || !self.session.settle_error(&error).await;
                 return Err(error);
@@ -856,7 +938,6 @@ impl Operation<'_> {
                         Ordering::Acquire,
                     );
                 }
-                self.session.note_server_end(&error);
                 self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown
                     || !self.session.settle_error(&error).await;
                 return Err(error);

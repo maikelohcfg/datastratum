@@ -490,9 +490,13 @@ impl Workbench {
     /// Another command of this workspace can still take the state lock between the check
     /// and the command's own use of it. Closing that gap would mean handing the state
     /// guard to every command body. It is left open because the state lock is held across
-    /// network I/O only for bounded waits: a catalog read until its 15-second deadline, a
-    /// catalog reopen until its connect timeout, a MySQL ping until its 10-second I/O
-    /// timeout, and a close until the waits in `Session::close` and the SQL tab's close.
+    /// network I/O mostly for bounded waits: a catalog read until its 15-second deadline,
+    /// a catalog reopen until its connect timeout, a MySQL ping until its 10-second I/O
+    /// timeout, and a close until the waits in `Session::close`, the SQL tab's close and a
+    /// Data tab read stopped by the close. One wait at close is not bounded: a Data tab
+    /// Apply in flight is waited for until it ends, because abandoning it would lose its
+    /// receipt. A command that lands in the gap behind such a close holds this lock, and
+    /// delays other workspaces' profile actions, for as long as that Apply runs.
     pub(crate) async fn profile_action(
         &self,
         actions: &Arc<Mutex<()>>,

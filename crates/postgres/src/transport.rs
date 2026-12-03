@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::sync::oneshot;
 use tokio_postgres::Socket;
 use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
 
@@ -19,6 +20,11 @@ pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct WireState {
     pub exceeded: AtomicBool,
+    /// The server reported, as FATAL to a running statement, that it ended this backend.
+    pub server_ended: AtomicBool,
+    /// After an oversized frame was refused, whether the server then answered with
+    /// ReadyForQuery and the session ended without a transaction open.
+    pub drained: Mutex<Option<oneshot::Receiver<bool>>>,
     pub transaction: AtomicU8,
     pub command: Mutex<Option<String>>,
     dialect: Mutex<Dialect>,
@@ -79,6 +85,8 @@ struct FrameHeader {
     header_bytes: usize,
     remaining_body: usize,
     control_body: Vec<u8>,
+    /// The refused frame's body length and the bytes of this read that followed its header.
+    refused: Option<(usize, Vec<u8>)>,
 }
 
 impl FrameHeader {
@@ -115,6 +123,7 @@ impl FrameHeader {
                 let length = u32::from_be_bytes([a, b, c, d]) as usize;
                 if length >= MAX_FRAME_BYTES {
                     wire.exceeded.store(true, Ordering::Release);
+                    self.refused = Some((length - 4, input.to_vec()));
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "PostgreSQL frame exceeded budget",
@@ -156,7 +165,8 @@ impl FrameHeader {
 }
 
 pub(crate) struct LimitedStream<S> {
-    stream: S,
+    /// Taken by the drain after an oversized frame was refused.
+    stream: Option<S>,
     header: FrameHeader,
     wire: Arc<WireState>,
 }
@@ -164,14 +174,20 @@ pub(crate) struct LimitedStream<S> {
 impl<S> LimitedStream<S> {
     pub fn new(stream: S, wire: Arc<WireState>) -> Self {
         Self {
-            stream,
+            stream: Some(stream),
             wire,
             header: FrameHeader::default(),
         }
     }
+
+    fn stream(&mut self) -> io::Result<&mut S> {
+        self.stream
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "PostgreSQL frame refused"))
+    }
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for LimitedStream<S> {
+impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncRead for LimitedStream<S> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -179,12 +195,96 @@ impl<S: AsyncRead + Unpin> AsyncRead for LimitedStream<S> {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let start = buf.filled().len();
-        ready!(Pin::new(&mut this.stream).poll_read(cx, buf))?;
+        ready!(Pin::new(this.stream()?).poll_read(cx, buf))?;
         if let Err(error) = this.header.check(&buf.filled()[start..], &this.wire) {
             buf.set_filled(start);
+            // The driver stops at this error. The rest of the server's reply goes to a
+            // drain instead, so the session can still end with the server's answer.
+            if let (Some((body, read)), Some(stream), Ok(runtime)) = (
+                this.header.refused.take(),
+                this.stream.take(),
+                tokio::runtime::Handle::try_current(),
+            ) {
+                let (sent, outcome) = oneshot::channel();
+                *this.wire.drained.lock().expect("drain outcome") = Some(outcome);
+                runtime.spawn(async move {
+                    let answered =
+                        tokio::time::timeout(crate::ROLLBACK_WAIT, drain(stream, body, read))
+                            .await
+                            .is_ok_and(|answered| answered);
+                    let _ = sent.send(answered);
+                });
+            }
             return Poll::Ready(Err(error));
         }
         Poll::Ready(Ok(()))
+    }
+}
+
+/// Read and discard the rest of the server's reply after a refused frame, without
+/// buffering it, until ReadyForQuery. With a transaction open, ask for `ROLLBACK`, never
+/// `COMMIT`, and wait for the next ReadyForQuery. Then send Terminate. Returns whether the
+/// server answered with no transaction open.
+async fn drain<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    mut skip: usize,
+    mut read: Vec<u8>,
+) -> bool {
+    const ROLLBACK: &[u8] = b"Q\0\0\0\x0dROLLBACK\0";
+    const TERMINATE: &[u8] = b"X\0\0\0\x04";
+    let mut header = [0u8; 5];
+    let mut have = 0;
+    let mut status = false;
+    let mut rolled_back = false;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let mut input = read.as_slice();
+        while !input.is_empty() {
+            if skip > 0 {
+                let used = skip.min(input.len());
+                if status {
+                    let state = input[0];
+                    status = false;
+                    if state == b'I' {
+                        return stream.write_all(TERMINATE).await.is_ok()
+                            && stream.flush().await.is_ok();
+                    }
+                    if rolled_back || !matches!(state, b'T' | b'E') {
+                        return false;
+                    }
+                    rolled_back = true;
+                    if stream.write_all(ROLLBACK).await.is_err() || stream.flush().await.is_err() {
+                        return false;
+                    }
+                }
+                skip -= used;
+                input = &input[used..];
+                continue;
+            }
+            let used = (5 - have).min(input.len());
+            header[have..have + used].copy_from_slice(&input[..used]);
+            have += used;
+            input = &input[used..];
+            if have == 5 {
+                have = 0;
+                let length = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+                let Some(body) = (length as usize).checked_sub(4) else {
+                    return false;
+                };
+                if header[0] == b'Z' && body != 1 {
+                    return false;
+                }
+                status = header[0] == b'Z';
+                skip = body;
+            }
+        }
+        let Ok(count) = stream.read(&mut chunk).await else {
+            return false;
+        };
+        if count == 0 {
+            return false;
+        }
+        read = chunk[..count].to_vec();
     }
 }
 
@@ -194,19 +294,24 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for LimitedStream<S> {
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, bytes)
+        Pin::new(self.stream()?).poll_write(cx, bytes)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(cx)
+        Pin::new(self.stream()?).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
+        match self.stream.as_mut() {
+            Some(stream) => Pin::new(stream).poll_shutdown(cx),
+            None => Poll::Ready(Ok(())),
+        }
     }
 }
 
-impl<S: TlsStream + Unpin> TlsStream for LimitedStream<S> {
+impl<S: TlsStream + Unpin + Send + 'static> TlsStream for LimitedStream<S> {
     fn channel_binding(&self) -> ChannelBinding {
-        self.stream.channel_binding()
+        self.stream
+            .as_ref()
+            .map_or_else(ChannelBinding::none, TlsStream::channel_binding)
     }
 }
 

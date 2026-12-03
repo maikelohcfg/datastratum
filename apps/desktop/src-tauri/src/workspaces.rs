@@ -63,7 +63,7 @@ fn empty(shared: &Shared) -> Arc<Workspace> {
 /// How a close that finished without every session confirming its end is reported.
 fn unconfirmed(error: String) -> String {
     format!(
-        "The connection closed here, but not every session confirmed that it ended. {error} A transaction such a session held stays open on the server, holding its locks, until the server notices the disconnect; it is never committed. Verify outstanding work before retrying it."
+        "The connection closed here, but not every session confirmed that it ended. {error} Nothing more is sent on such a session, so a transaction that was open and idle will not be committed: it stays open on the server, holding its locks, until the server notices the disconnect. A statement that was already sent, COMMIT included, may have completed; its own record says outcome unknown. Verify outstanding work before retrying it."
     )
 }
 
@@ -367,12 +367,15 @@ impl Workspaces {
     /// and the workspace has left the registry. The registry's key list tells them apart.
     pub(crate) async fn close(&self, key: Uuid) -> Result<Vec<Uuid>, String> {
         let Some(workspace) = self.get(key) else {
-            // A close that finished on its own after an earlier call stopped waiting.
+            // A close that finished on its own after an earlier call stopped waiting. An
+            // outcome older than KEPT_OUTCOME is no longer reported, whether or not a later
+            // close has pruned it yet.
             let outcome = self
                 .finished
                 .lock()
                 .expect("finished closes")
                 .remove(&key)
+                .filter(|(at, _)| at.elapsed() < KEPT_OUTCOME)
                 .map(|(_, outcome)| outcome)
                 .ok_or(CLOSED)?;
             return outcome.map(|()| self.keys()).map_err(unconfirmed);

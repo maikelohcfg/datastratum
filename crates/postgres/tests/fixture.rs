@@ -774,3 +774,78 @@ async fn cancellation_wakes_blocked_prepare_and_pre_dispatch_sink() {
     locker.close().await.unwrap();
     observer.close().await.unwrap();
 }
+
+/// R16: only a FATAL end the server reports to a running statement settles a retired
+/// session's end. A user's `RAISE` with the same SQLSTATE is an ordinary error: its
+/// SQLSTATE still retires the session locally, but the transaction was open, so the end
+/// is unconfirmed.
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL fixture"]
+async fn only_a_fatal_server_end_confirms_a_retired_session() {
+    let mut raised = session().await;
+    collect(&mut raised, "BEGIN", &[], PageLimits::default())
+        .await
+        .unwrap();
+    let error = collect(
+        &mut raised,
+        "DO $$ BEGIN RAISE EXCEPTION 'not an end' USING ERRCODE = '57P01'; END $$",
+        &[],
+        PageLimits::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(&error, Error::Database { sqlstate, .. } if sqlstate == "57P01"));
+    assert!(matches!(raised.operation(), Err(Error::SessionClosed)));
+    assert!(matches!(raised.close().await, Err(Error::EndUnconfirmed)));
+
+    let mut ended = session().await;
+    let mut observer = session().await;
+    let first = rows(&mut ended, "SELECT pg_backend_pid()", &[]).await;
+    let [Value::Int64(pid)] = first[0].as_slice() else {
+        panic!("backend pid");
+    };
+    let pid: i32 = pid.parse().unwrap();
+    collect(&mut ended, "BEGIN", &[], PageLimits::default())
+        .await
+        .unwrap();
+    let terminate = async {
+        loop {
+            let state = rows(
+                &mut observer,
+                "SELECT EXISTS(SELECT FROM pg_catalog.pg_stat_activity
+                WHERE pid=$1 AND state='active' AND wait_event='PgSleep')",
+                &[&pid],
+            )
+            .await;
+            if state == [vec![Value::Bool(true)]] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        rows(
+            &mut observer,
+            "SELECT pg_catalog.pg_terminate_backend($1)",
+            &[&pid],
+        )
+        .await;
+    };
+    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(
+            collect(
+                &mut ended,
+                "SELECT pg_sleep(15)",
+                &[],
+                PageLimits::default()
+            ),
+            terminate
+        )
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(&outcome, Err(Error::Database { sqlstate, .. }) if sqlstate == "57P01"),
+        "{outcome:?}"
+    );
+    ended.close().await.unwrap();
+    observer.close().await.unwrap();
+}

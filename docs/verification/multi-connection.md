@@ -107,6 +107,31 @@ One integration run on the final tree passed:
 - The ten stalled tests through `manage.py exec --target development --role reader … --ignored --test-threads=1`: 10 passed.
 - `pnpm desktop:build` and the `multi-connection` and `multi-connection-review` browser groups.
 
+## Fourth pass
+
+A fourth review found that an unconfirmed close said a transaction "is never committed" when a write already sent had committed (R14), and that ordinary closes on a working route were reported unconfirmed (R15). It added six tests, five of which failed. It also found two minor issues. The fixes were checked on macOS arm64 against PostgreSQL 16.16 on loopback.
+
+- **R14.** The unconfirmed-close message, the README, ADR-022 and `Session::close` now say that nothing more is sent on such a session, so a transaction that was open and idle will not be committed, and that a statement already sent, `COMMIT` included, may have completed; its own record says outcome unknown. `stalled::third::fourth::a_close_that_abandons_a_write_in_flight_does_not_say_it_was_never_committed` passes with the writer role: the row version changed during the stall, the journal says `outcome_unknown`, and the close was unconfirmed after 9.3 seconds.
+- **R15.** On a working route the server's answer now confirms the close. Each case is measured from the test's own `workspace_close` call:
+  - `BEGIN` and a running statement, then Close: the cancel is answered, the session sends `ROLLBACK` and waits for it, then Terminate. Confirmed in 4.2 ms.
+  - Stop inside a transaction, then Close, tab close or Disconnect: the same `ROLLBACK` is sent right after the Stop is answered; each close is confirmed within 0.1 seconds.
+  - A Data tab page read waiting on a lock, then Close or tab close: the close cancels the read on the server and waits up to two seconds for its answer; the read transaction ends with `ROLLBACK` and the close's own round trip confirms the session. Confirmed in 18.2 ms.
+  - A result refused here (over 8 MiB), then Close: the transport reads the rest of the reply without keeping it, sends Terminate at ReadyForQuery (after `ROLLBACK` if a transaction is open), and the close is confirmed from that answer in 1.6 ms.
+  - `COMMIT` is never sent. A statement abandoned at the bound on a stalled route still leaves its session unconfirmed.
+- **R16.** Only a FATAL or PANIC 57P01, 57P02 or 57P04 reported to a running statement counts as the server's own end. `only_a_fatal_server_end_confirms_a_retired_session` in the postgres `fixture` target checks both sides: a user's `RAISE` of 57P01 in a transaction leaves an unconfirmed end, and `pg_terminate_backend` during `pg_sleep` in a transaction gives a confirmed one.
+- **R17.**
+  - Both close errors end with a full stop.
+  - An outcome kept past ten minutes is no longer reported, even before a later close prunes it.
+  - The comment on `profile_action` names the unbounded wait for a Data tab Apply at close.
+
+One integration run on the final tree passed:
+- Rust formatting, the workspace Clippy command with all features and desktop Clippy without features. The first workspace Clippy run found a `let` returned from a block; it was fixed and both commands were run again.
+- `cargo test --locked -p datastratum-postgres -p datastratum-application`: 40 passed.
+- With the development fixture owner, the postgres crate's `fixture` target: 15 passed; the application crate's fixture tests: 27 passed; the desktop Data tab lifecycle tests: 5 passed.
+- The sixteen stalled and fourth-pass tests with `--ignored --test-threads=1`: 14 passed with the reader role and the two writer tests passed with the writer role.
+- `cargo test --locked -p datastratum-desktop`: 135 passed, 37 ignored. The same with `--features fixtures`: 135 passed, 103 ignored.
+- Both bindings checks, `pnpm desktop:build` and the `multi-connection` and `multi-connection-review` browser groups.
+
 ## Earlier integration run
 
 - After rebasing onto `integration`, one integration run on the final tree passed. It covered Rust formatting, both generated contract checks, the CI Clippy command, and desktop Clippy with and without `--features fixtures --tests`. It ran `cargo test --locked --workspace --exclude datastratum-desktop`, then `cargo test --locked -p datastratum-desktop` (120 passed, 36 opt-in skipped) and the same suite with `--features fixtures` (120 passed, 86 opt-in skipped). It also ran `pnpm desktop:build` and all 59 desktop browser groups on Chromium 149.0.7827.55. In an earlier run before the rebase, two existing timing-sensitive tests failed once under parallel load. They passed in three isolated reruns and in both integration runs.
