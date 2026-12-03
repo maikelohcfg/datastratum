@@ -1,3 +1,42 @@
+# cargo deny check advisories licenses sources
+# Run from the repository root. CI runs the same command in checks.yml.
+
+[graph]
+# The installer targets. Platform-only crates for other targets are not shipped.
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+# Vulnerabilities fail for every crate. Unmaintained and unsound advisories
+# fail for crates DataStratum depends on directly, where the project can act.
+# Transitive ones (the GTK 0.18 stack under Tauri, zbus internals, the libyaml
+# port under serde_yaml) are listed in RELEASING.md and reviewed before each
+# release.
+# Yanked versions warn: the fix is a lockfile update, applied by the coordinator
+# to the integrated Cargo.lock.
+unmaintained = "workspace"
+unsound = "workspace"
+yanked = "warn"
+# Each exception names why the advisory cannot affect the shipped binaries, and
+# the change that removes the exception.
+ignore = [
+  # rmcp 3.1.2 is pinned in crates/mcp-bridge with only the "server" and
+  # "transport-io" features (STDIO). The three advisories affect the OAuth
+  # client and the Streamable HTTP server and client transports, which are not
+  # compiled. Remove these entries when rmcp is upgraded to 3.9.0 or later.
+  { id = "RUSTSEC-2026-0457", reason = "rmcp OAuth client is not compiled; only server + transport-io features are enabled" },
+  { id = "RUSTSEC-2026-0461", reason = "rmcp Streamable HTTP server transport is not compiled; the MCP companion uses STDIO" },
+  { id = "RUSTSEC-2026-0462", reason = "rmcp Streamable HTTP clients are not compiled; the MCP companion uses STDIO" },
+  # chrono is unmaintained with no successor release. It is used directly by
+  # datastratum-export for Parquet timestamps and transitively by parquet and
+  # arrow. Replacing it is a code change tracked for the export crate.
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no maintained drop-in release exists for parquet's dependency" },
+]
+
 [licenses]
 confidence-threshold = 0.9
 allow = [
