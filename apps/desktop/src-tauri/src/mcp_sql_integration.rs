@@ -222,14 +222,19 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
     );
     let registry = app.state::<crate::workspaces::Workspaces>();
     let connect = |profile: Uuid, workspace: &std::sync::Arc<crate::workspaces::Workspace>| {
-        let draft = block_on(profiles.run(move |r| r.open(Some(profile)))).unwrap();
-        let opened = block_on(crate::profile_commands::profile_connect(
-            app.state(),
-            app.state(),
-            crate::workspaces::Scoped::of(workspace.clone()),
-            crate::workspaces::Scoped::of(workspace.clone()),
-            draft.draft_id,
-            draft.fields,
+        // `profile_connect` trusts only the platform roots; the fixture CA is
+        // test-only, so the saved material connects as the fixture helpers do.
+        let (revision, ..) = block_on(profiles.run(move |r| r.migration_profile(profile))).unwrap();
+        let owner = (profile, revision);
+        let material = block_on(profiles.run(move |r| r.saved_material(owner))).unwrap();
+        let fields = material.fields.clone();
+        let live = block_on(material.connect(profiles.fixture_ca()))
+            .unwrap_or_else(|_| panic!("connect {profile}"));
+        let opened = block_on(workspace.workbench.connect_saved(
+            live,
+            owner,
+            fields,
+            profiles.inner(),
         ))
         .unwrap_or_else(|e| panic!("connect {profile}: {e}"));
         let WorkbenchContext::Connected { target } = opened else {
@@ -555,14 +560,27 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         reader_session.clone(),
     ))
     .unwrap();
-    let refused = mcp.tool(
+    // The client receives only the error kind; the explanation stays with the operator.
+    let refused = payload(&mcp.tool(
         "execute_read_query",
         json!({"grant":auto_grant,"sql":"SELECT current_user"}),
-    );
-    assert_eq!(refused["isError"], true, "{refused}");
+    ));
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert_eq!(refused["error"]["code"], "unavailable", "{refused}");
+    assert!(!refused.to_string().contains("Open this saved connection"));
+    let state = desktop("mcp_sql_state", json!({}));
+    let closed = state["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == refused["result"])
+        .unwrap();
     assert!(
-        text(&refused).contains("Open this saved connection"),
-        "{refused}"
+        closed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Open this saved connection"),
+        "{closed}"
     );
     assert!(matches!(
         block_on(writer_space.workbench.context(false)),
