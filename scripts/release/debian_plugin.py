@@ -48,7 +48,11 @@ def guest():
     out = Path.home() / "result.md"
     try:
         app.open_connection()
-        app.press("Export plugins")
+        # The launch option connects asynchronously after the first workbench render.
+        # Wait for the selected target before navigating away from its initial tab.
+        app.enabled("New SQL editor", True)
+        app.key_action("Export plugins")
+        app.label("No local export plugins installed.")
         pick(
             "Choose plugin package…",
             "Choose formatter plugin",

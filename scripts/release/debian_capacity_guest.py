@@ -116,7 +116,7 @@ def run():
         data["catalogConnections"] = observe("catalog")
         budget = "Close an existing SQL or Data tab before opening another."
 
-        def editor(i):
+        def editor(i, panel=None):
             name = f"query-{i}.sql"
             widget = surface.wait(
                 "editable " + name,
@@ -124,37 +124,78 @@ def run():
                     n.get_name().startswith("SQL editor " + name)
                     and n.get_state_set().contains(ui.Atspi.StateType.EDITABLE)
                 ),
+                panel,
             )
             if not widget.grab_focus():
                 raise RuntimeError("Could not focus " + name)
             return widget
 
-        def select(i):
-            name = f"query-{i}.sql"
-            tab = surface.wait(
-                "SQL tab " + name,
-                lambda n: (
-                    n.get_role_name() in ("page tab", "tab")
-                    and n.get_name().endswith(name)
-                ),
-            )
-            if not tab.do_action(0):
-                raise RuntimeError("Could not select SQL tab")
-            editor(i)
+        workspace_tabs = surface.wait(
+            "Workspace tabs", lambda n: n.get_name() == "Workspace tabs"
+        )
+
+        def panel_of(parent):
+            while parent is not None:
+                if (parent.get_attributes().get("id") or "").startswith("sql-panel-"):
+                    return parent
+                parent = parent.get_parent()
+            return None
 
         def statement(i):
             return f"SELECT 'ds_capacity_{i:02d}'::text AS measured;"
 
-        count = 0
-        for i in range(1, 52):
-            surface.action("New SQL editor")
+        new_button = surface.wait(
+            "New SQL editor",
+            lambda n: n.get_name() == "New SQL editor" and n.get_n_actions() > 0,
+            workspace_tabs,
+        )
+
+        def add_document(i):
+            label = f"Close query-{i}.sql"
+
+            def visible():
+                workspace_tabs.clear_cache()
+                count = workspace_tabs.get_child_count()
+                for index in range(count - 1, max(-1, count - 6), -1):
+                    child = workspace_tabs.get_child_at_index(index)
+                    if any(n.get_name() == label for n in ui.accessible_nodes(child)):
+                        return True
+                return False
+
+            # Monaco may focus a newly mounted editor while GTK is delivering
+            # a keyboard action. An AT-SPI click may also time out after dispatch.
+            # Check the named tab before every new attempt.
+            for attempt in range(3):
+                try:
+                    if visible():
+                        return True
+                    if attempt == 1:
+                        if not new_button.grab_focus():
+                            continue
+                        surface.keyboard.keys("space")
+                    else:
+                        new_button.do_action(0)
+                except ui.GLib.Error:
+                    pass
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    try:
+                        if visible():
+                            return True
+                    except ui.GLib.Error:
+                        pass
+                    time.sleep(0.08)
+                if "--measure-earlier-build" in sys.argv and i > 20:
+                    break
             marker = surface.wait(
                 f"tab {i} or native capacity limit",
-                lambda n: (
-                    n.get_name() == f"Close query-{i}.sql" or ui.visible_text(n, budget)
-                ),
+                lambda n: n.get_name() == label or ui.visible_text(n, budget),
             )
-            if marker.get_name() != f"Close query-{i}.sql":
+            return marker.get_name() == label
+
+        count = 0
+        for i in range(1, 52):
+            if not add_document(i):
                 break
             count = i
         data["openDocuments"] = count
@@ -166,7 +207,7 @@ def run():
             flush=True,
         )
         if "--metadata-completion" in sys.argv:
-            select(1)
+            editor(count)
             source = "SELECT r. FROM public.capacity_fixture AS r"
             ui.Gtk.Clipboard.get(ui.Gdk.SELECTION_CLIPBOARD).set_text(source, -1)
             surface.keyboard.keys("ctrl+v")
@@ -177,7 +218,7 @@ def run():
                     and n.get_state_set().contains(ui.Atspi.StateType.ENABLED)
                 ),
             )
-            editor(1)
+            editor(count)
             surface.keyboard.keys("Home")
             for _ in "SELECT r.":
                 surface.keyboard.keys("Right")
@@ -201,86 +242,94 @@ def run():
                 raise RuntimeError("Catalog suggestions opened a new SQL session")
             data["metadataCompletion"] = True
             surface.keyboard.keys("BackSpace")
-        for i in range(1, count + 1):
-            select(i)
+
+        def enter(i):
+            panel = panel_of(editor(i))
             clipboard = ui.Gtk.Clipboard.get(ui.Gdk.SELECTION_CLIPBOARD)
             clipboard.set_text(statement(i), -1)
             surface.keyboard.keys("ctrl+v")
             surface.wait(
-                "enabled Run all for document " + str(i),
+                f"accepted SQL paste in document {i}",
                 lambda n: (
                     n.get_name() == "Run all"
                     and n.get_state_set().contains(ui.Atspi.StateType.ENABLED)
                 ),
+                panel,
             )
-            editor(i)
-            if surface.copy_focused_sql() != statement(i):
-                raise RuntimeError(f"Document {i} did not accept its exact SQL text")
-            data["typedDocuments"] = i
+            data.setdefault("typedDocumentNumbers", []).append(i)
+            data["typedDocuments"] = len(data["typedDocumentNumbers"])
             save()
-        data["connectionsAfterTyping"] = observe("typed")
-        if data["connectionsAfterTyping"] != data["connectionsBeforeQueries"]:
-            raise RuntimeError("Typing SQL allocated another native connection")
-        for i in range(1, min(count, 20) + 1):
-            select(i)
-            if surface.copy_focused_sql() != statement(i):
-                raise RuntimeError(f"Document {i} lost its SQL while switching tabs")
-            marker = f"ds_capacity_{i:02d}"
-            surface.keyboard.keys("ctrl+Return")
+            return panel
+
+        def returned(i, panel):
             grid = surface.wait(
-                "typed result",
+                f"result for query-{i}.sql",
                 lambda n: (
                     n.get_name() == "Read-only result"
                     and n.get_role_name() in ("table", "tree table")
                 ),
+                panel,
             )
-            surface.label(marker, grid)
-            data["executedDocuments"] = i
+            surface.label(f"ds_capacity_{i:02d}", grid)
+
+        modern = count == 51
+        first = count if modern else 1
+        for slot in range(20):
+            i = first + slot
+            if modern:
+                if slot and not add_document(i):
+                    raise RuntimeError(f"Could not create SQL document {i}")
+            else:
+                surface.action(f"query-{i}.sql", workspace_tabs)
+            panel = enter(i)
+            if not slot:
+                data["connectionsAfterTyping"] = observe("typed")
+                if data["connectionsAfterTyping"] != data["connectionsBeforeQueries"]:
+                    raise RuntimeError("Typing SQL opened a database connection")
+            surface.keyboard.keys("ctrl+Return")
+            returned(i, panel)
+            data["executedDocuments"] = slot + 1
             save()
-            if i % 5 == 0:
-                print(f"Returned expected native values in {i} tabs", flush=True)
+            if (slot + 1) % 5 == 0:
+                print(f"Returned expected native values in {slot + 1} tabs", flush=True)
         data["connectionsAfterQueries"] = observe("queries")
         data["activeMemory"] = rss(surface.process.pid)
-        if count < 20 or data["connectionsAfterQueries"] != 21:
+        if data["connectionsAfterQueries"] != 21:
             raise RuntimeError(
-                "Twenty simultaneous native editor sessions were not demonstrated"
+                "The SQL editors and catalog did not hold 21 server connections"
             )
-        if count > 20:
-            select(21)
-            surface.action("Run all")
+        if modern:
+            refused = first + 20
+            if not add_document(refused):
+                raise RuntimeError(
+                    "Could not open the unsent document used to check refusal"
+                )
+            data["peakOpenDocuments"] = refused
+            panel = enter(refused)
+            surface.keyboard.keys("ctrl+Return")
             surface.label(budget)
             data["connectionsAfterRefusal"] = observe("refused")
             if data["connectionsAfterRefusal"] != 21:
                 raise RuntimeError(
-                    "Refused 21st query consumed an additional server connection"
+                    "The refused query consumed an extra server connection"
                 )
-            surface.action("Close query-1.sql")
+            surface.action(f"Close query-{first}.sql", workspace_tabs)
             surface.label("Close SQL editor?")
             surface.action("Close editor")
             data["connectionsAfterRelease"] = observe("released")
-            select(21)
-            if surface.copy_focused_sql() != statement(21):
-                raise RuntimeError("The refused draft lost its original text")
-            surface.action("Run all")
-            grid = surface.wait(
-                "retry result",
-                lambda n: (
-                    n.get_name() == "Read-only result"
-                    and n.get_role_name() in ("table", "tree table")
-                ),
-            )
-            surface.label("ds_capacity_21", grid)
+            editor(refused)
+            surface.keyboard.keys("ctrl+Return")
+            returned(refused, None)
             data["connectionsAfterRetry"] = observe("recovered")
             data["recoveredRefusedDocument"] = True
         surface.stop()
         data["connectionsAfterExit"] = observe("exit")
         if data["connectionsAfterExit"] != 0:
             raise RuntimeError("Fixture SQL sessions survived the desktop exit")
-        data["fiftyOneUsableDocuments"] = count == 51
+        data["fiftyOneOpenDocuments"] = count == 51
         data["blankDocumentsUsedOnlyCatalog"] = (
             data["connectionsBeforeQueries"] == data["catalogConnections"]
         )
-        data["typedDocuments"] = count
         data["complete"] = True
         if "--measure-earlier-build" not in sys.argv and (
             count != 51

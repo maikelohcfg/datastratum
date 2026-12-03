@@ -35,7 +35,7 @@ CHECKS = (
     script(
         "01",
         "postgres-sql",
-        "installed Debian workbench",
+        "desktop launched from extracted Debian package",
         "scripts/check-postgres-tls.py",
         "--linux-deb",
         DEB,
@@ -43,7 +43,7 @@ CHECKS = (
     script(
         "01",
         "mysql-catalog",
-        "installed Debian workbench",
+        "desktop launched from extracted Debian package",
         "scripts/mysql_catalog_acceptance.py",
         DEB,
         "--engine",
@@ -52,7 +52,7 @@ CHECKS = (
     script(
         "01",
         "mariadb-catalog",
-        "installed Debian workbench",
+        "desktop launched from extracted Debian package",
         "scripts/mysql_catalog_acceptance.py",
         DEB,
         "--engine",
@@ -61,7 +61,7 @@ CHECKS = (
     script(
         "01",
         "mongodb-catalog",
-        "installed Debian workbench",
+        "desktop launched from extracted Debian package",
         "scripts/linux_mongo_acceptance.py",
         DEB,
     ),
@@ -104,7 +104,7 @@ CHECKS = (
     script(
         "02",
         "million-orders",
-        "installed Debian workbench",
+        "desktop launched from extracted Debian package",
         "scripts/check-postgres-tls.py",
         "--linux-scale-deb",
         DEB,
@@ -146,7 +146,7 @@ CHECKS = (
         "--ollama",
         "http://127.0.0.1:11434",
         "--model",
-        "qwen2.5:1.5b",
+        "qwen2.5:7b",
     ),
     script(
         "05",
@@ -155,6 +155,18 @@ CHECKS = (
         "scripts/ai_context_desktop.py",
         DEB,
         "--index",
+    ),
+    script(
+        "05",
+        "installed-model-index",
+        "installed Debian workbench with local Ollama and live PostgreSQL",
+        "scripts/ai_context_desktop.py",
+        DEB,
+        "--index",
+        "--ollama",
+        "http://127.0.0.1:11434",
+        "--model",
+        "qwen2.5:7b",
     ),
     script(
         "06",

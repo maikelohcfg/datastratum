@@ -37,7 +37,9 @@ def main():
         info["cliVersion"] = subprocess.check_output(
             [cli, "--version"], text=True
         ).strip()
-        if not info["cliVersion"].lower().startswith("datastratum "):
+        if not re.fullmatch(
+            r"datastratum(?:-cli)? \d+\.\d+\.\d+(?:[-+][\w.+-]+)?", info["cliVersion"]
+        ):
             raise RuntimeError("The installed CLI did not identify DataStratum")
     elif "--desktop-only" not in sys.argv:
         raise RuntimeError("The release package did not install the CLI on PATH")

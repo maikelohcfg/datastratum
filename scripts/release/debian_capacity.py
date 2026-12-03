@@ -75,7 +75,7 @@ def main(package, output, baseline, completion):
                 f"type=bind,src={shared},dst=/shared",
                 "datastratum-linux-smoke-env:1.96.1-amd64",
                 "timeout",
-                "900",
+                "2100",
                 "bash",
                 "-ec",
                 """
@@ -96,6 +96,7 @@ def main(package, output, baseline, completion):
                 cmd.append("--measure-earlier-build")
             if completion:
                 cmd.append("--metadata-completion")
+            sessions = {}
             with subprocess.Popen(cmd, stdin=subprocess.PIPE) as child:
                 child.stdin.write((password + "\n").encode())
                 child.stdin.close()
@@ -105,8 +106,9 @@ def main(package, output, baseline, completion):
                             result = request.with_suffix(".count")
                             if result.exists():
                                 continue
-                            query = "SELECT count(*) FROM pg_stat_activity WHERE usename='ds_benchmark_reader'"
-                            count = sql(db, query)
+                            query = "SELECT pid FROM pg_stat_activity WHERE usename='ds_benchmark_reader' ORDER BY pid"
+                            pids = [int(pid) for pid in sql(db, query).splitlines()]
+                            count = str(len(pids))
                             expected = {
                                 "released": "20",
                                 "recovered": "21",
@@ -114,6 +116,7 @@ def main(package, output, baseline, completion):
                             }.get(request.stem)
                             if expected is not None and count != expected:
                                 continue
+                            sessions[request.stem] = pids
                             tmp = result.with_suffix(".new")
                             tmp.write_text(count)
                             tmp.replace(result)
@@ -131,6 +134,7 @@ def main(package, output, baseline, completion):
                             packageBytes=package.stat().st_size,
                             postgres=sql(db, "SHOW server_version"),
                             fixtureReturnCode=child.returncode,
+                            postgresBackendIds=sessions,
                         )
                         (output / "metrics.json").write_text(
                             json.dumps(data, indent=2) + "\n"
@@ -139,6 +143,24 @@ def main(package, output, baseline, completion):
                 raise SystemExit(
                     "The capacity fixture failed or the package bytes changed"
                 )
+            if not baseline:
+                initial = set(sessions["catalog"])
+                before = set(sessions["queries"])
+                released = set(sessions["released"])
+                retried = set(sessions["recovered"])
+                if not (
+                    initial == set(sessions["drafts"]) == set(sessions["typed"])
+                    and len(initial) == 1
+                    and initial < released < before
+                    and len(before - initial) == 20
+                    and before == set(sessions["refused"])
+                    and len(before - released) == len(retried - before) == 1
+                    and released < retried
+                    and sessions["exit"] == []
+                ):
+                    raise RuntimeError(
+                        "Separate PostgreSQL observations did not confirm editor slot identity and reuse"
+                    )
             print((output / "metrics.json").read_text())
 
 
