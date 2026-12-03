@@ -42,7 +42,10 @@ mod native {
         })?;
         let entry = unsafe { info.assume_init() };
         let meta = file.metadata()?;
-        Ok(entry.st_ino == meta.ino() && entry.st_dev as u64 == meta.dev())
+        // `st_dev` is 32 bits wide on macOS and already 64 bits wide on Linux.
+        #[allow(clippy::unnecessary_cast)]
+        let device = entry.st_dev as u64;
+        Ok(entry.st_ino == meta.ino() && device == meta.dev())
     }
     impl Drop for Scratch {
         fn drop(&mut self) {

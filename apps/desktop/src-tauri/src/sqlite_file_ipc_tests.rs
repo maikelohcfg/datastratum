@@ -3,6 +3,7 @@ use crate::{
     profiles::Profiles, workbench::sqlite_files,
 };
 use datastratum_core::SqliteFileIntent as Intent;
+#[cfg(unix)]
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{fs, path::Path};

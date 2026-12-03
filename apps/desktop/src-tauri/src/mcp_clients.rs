@@ -15,7 +15,7 @@ mod tests;
 pub(crate) use changes::commands::*;
 pub(crate) use commands::*;
 pub(crate) use comparison::commands::*;
-#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+#[cfg(all(test, feature = "fixtures"))]
 pub(crate) use host::hold_metadata;
 pub(crate) use host::start_mcp_host;
 pub(crate) use queries::commands::*;

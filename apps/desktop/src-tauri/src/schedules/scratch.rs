@@ -31,6 +31,8 @@ impl Area {
         let dir = root(state);
         check_output_dir(&dir)?;
         let path = dir.join(format!("worker-{}", id()));
+        // Only Unix sets a mode on the builder.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
