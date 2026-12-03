@@ -478,3 +478,50 @@ fn a_detected_codex_that_others_can_replace_is_refused_with_a_reason() {
             .is_err()
     );
 }
+
+/// Run inside a private D-Bus session with an unlocked GNOME Keyring; see
+/// `docs/verification/ai-providers.md`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "stores, reads and deletes one AI provider key in a private Secret Service collection"]
+fn provider_keys_round_trip_through_the_secret_service() {
+    let key = "sk-ant-secret-service-fixture";
+    let vault = CredentialVault::open_accessible_native().expect("an unlocked Secret Service");
+    let directory = tempfile::tempdir().unwrap();
+    let r = AiProviders::with_test_vault(directory.path(), Some(vault));
+    let settings = r
+        .save_draft(draft(
+            Anthropic,
+            "https://api.anthropic.com",
+            "claude-fixture",
+        ))
+        .unwrap();
+    let id = settings.providers[0].id.clone();
+    let settings = r.store_test_key(&id, key, ProfileStorage::Native).unwrap();
+    assert_eq!(settings.providers[0].key, AiKeyStatus::Stored);
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.path().join(FILE)).unwrap()).unwrap();
+    let reference: CredentialRef = file["providers"][0]["credential"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(!file.to_string().contains(key));
+    // The Secret Service item holds the endpoint binding ahead of the key.
+    let reader = CredentialVault::native().unwrap();
+    let item = reader.resolve(reference).unwrap();
+    assert_eq!(item.expose().len(), 32 + key.len());
+    assert!(item.expose().ends_with(key.as_bytes()));
+    // A new registry, with nothing cached, reads the key back from the Secret Service.
+    let r =
+        AiProviders::with_test_vault(directory.path(), Some(CredentialVault::native().unwrap()));
+    let (_, usable) = r.usable();
+    assert_eq!(usable.len(), 1);
+    assert_eq!(usable[0].secret.as_ref().unwrap().expose(), key.as_bytes());
+    // Removing the key deletes the Secret Service item.
+    assert_eq!(
+        r.remove_key(&id).unwrap().providers[0].key,
+        AiKeyStatus::Missing
+    );
+    assert!(reader.resolve(reference).is_err());
+}

@@ -57,14 +57,52 @@ python3 scripts/fixtures/manage.py down
 
 - OpenAI, OpenRouter, LM Studio and Anthropic were not contacted. Their wire formats were checked against the official API references and exercised only against scripted servers. The Anthropic adapter sends `anthropic-version: 2023-06-01`.
 - Codex is experimental. The app-server protocol is generated from the installed CLI and can change between releases; versions before 0.159 are refused. The review is exact for what DataStratum sends to Codex. Codex adds its own instructions and sends the request to OpenAI under the user's Codex account. DataStratum cannot observe that request. Codex's model wording for a declined command can mention an "automatic approval review"; the decline came from DataStratum's client.
-- The native key sheet was changed for macOS, Linux and Windows. The macOS build was compiled and tested here. The Windows dialog changes passed `cargo xwin check --target x86_64-pc-windows-msvc -p datastratum-desktop --all-targets` but were not run. The Linux GTK changes were not compiled in this checkout. Nobody opened the native sheet by hand during this run.
+- The native key sheet was changed for macOS, Linux and Windows. The macOS build was compiled and tested here. The Linux GTK sheet was compiled and linted for `x86_64-unknown-linux-gnu`, and Linux key storage ran against GNOME Keyring (see [Platform follow-up](#platform-follow-up)), but the GTK sheet itself was not opened. The Windows dialog was compiled and linted with `cargo xwin` only. Nobody opened the native sheet by hand.
 - On Windows the Codex working directory is created in the user's temporary directory with inherited permissions. The 0700 mode applies only on Unix.
 - The adapters connect directly. They do not use HTTP proxies, follow redirects or pool connections.
 - A key read from the OS vault stays in process memory, zeroized when dropped, for the life of the application or until it is removed or its provider's endpoint changes. Each request copies it into the route that sends it.
 - Codex's `read-only` sandbox blocks writes but does not confine reads; Codex runs as the user. DataStratum disables every Codex tool that can read files and declines every command or file-change request. The test-only denial session leaves the shell enabled, and its `untrusted` approval policy lets Codex auto-approve commands it considers safe there; the product configuration has no shell.
-- The Codex executable must be the one DataStratum detects itself (`~/.local/bin`, `~/.cargo/bin`, Homebrew and system locations, or the application's PATH), named `codex` (`codex.exe` on Windows), a regular file and, on Unix, executable. A path from the WebView or an edited settings file is neither saved nor started. A user whose Codex lives elsewhere must put it on PATH.
-- On Windows, Codex is assigned to its kill-on-close job object just after it starts, so a process it started within that first instant could escape the job. The Windows path was compiled but not run.
+- The Codex executable is one DataStratum detects itself (`~/.local/bin`, `~/.cargo/bin`, `%APPDATA%\npm` on Windows, Homebrew and system locations, or the application's PATH) or one the operator picks with **Choose Codex executable…** in the native file dialog. It must be named `codex` (`codex.exe` on Windows, or npm's `codex.cmd`, which is resolved to the `codex.exe` it runs), be a regular file and, on Unix, be executable. A path from the WebView is never saved or started. The operator's choice is kept in the private settings file; like a detected executable it is started only while it passes the location check, so an edit to that file can name only a file that would also pass if it were found on PATH.
+- The location check refuses an executable that another account could replace. On Unix the file, its folder and every folder above them must belong to the user or root and be writable by no one else. Group write is accepted only for a user private group (named after the user, with no other members), and a sticky shared folder such as `/tmp` only above the executable's own folder. On Windows the file and its folder may grant no write, add-file, delete, owner or DACL rights, and the folders above them no replacement rights, to anyone but the user, Administrators, SYSTEM or TrustedInstaller. A group-writable Homebrew `/usr/local/bin` on an Intel Mac is therefore refused; the message names the folder.
+- Only the npm 10 `codex.cmd` layout (`node_modules\@openai\codex` beside the launcher) is resolved. pnpm, Bun and other launchers are refused with a message asking for `codex.exe`. Windows resolution and quoting were unit-tested on macOS against the same file layout and the C runtime splitting rules; they were not run on Windows.
+- On Windows, Codex starts suspended, is placed in its kill-on-close job object and is then resumed, so everything it starts is in the job. If the job cannot be assigned or the thread cannot be resumed, the suspended process is killed and Codex is reported unavailable. This was compiled and linted with `cargo xwin`, not run.
 - The full desktop flow through a configured OpenAI-compatible or Anthropic provider was exercised through the native registry and adapter, and in the browser with an instrumented bridge. No installed-package walkthrough was made.
+
+## Platform follow-up
+
+Branch `gaps/ai-providers`, checked on 3 December 2026.
+
+| Platform | Ran | Only compiled |
+| --- | --- | --- |
+| macOS 27.2.1 arm64 | Whole workspace: fmt, both bindings checks, clippy with all features, tests excluding the desktop (350 passed, 115 ignored), desktop tests (137 passed, 37 ignored). New tests for npm `codex.cmd` resolution, Unix location refusal (file, folder, ancestors, sticky folders, symbolic links), the native Codex choice, and Windows command-line quoting checked against the C runtime splitting rules. `pnpm desktop:build` and the `ai-providers`, `ai-context` and `index-proposal` browser groups, including **Choose Codex executable…**. | — |
+| Linux x86_64 (Debian 12.14 amd64 under Docker emulation on Apple Silicon, image `datastratum-linux-smoke-env:1.96.1-amd64`, GTK 3.24.38, GNOME Keyring 42.1) | Clippy for `datastratum-credentials`, `datastratum-ai-provider` and `datastratum-desktop` (default features), including the GTK key sheet. `datastratum-credentials` and `datastratum-ai-provider` tests, including the Codex process-group tests; the desktop `ai_providers` tests. In a private D-Bus session with a fresh unlocked GNOME Keyring collection: an AI provider key stored through the registry, read back by a new registry from the Secret Service, checked to carry its endpoint binding, and deleted (`provider_keys_round_trip_through_the_secret_service`); the credential vault lifecycle; locked, missing and unresponsive Secret Service states; and session-only mode with no Secret Service. | The GTK key sheet was not opened. |
+| Windows x86_64 | — | `cargo xwin clippy --target x86_64-pc-windows-msvc --no-deps -p datastratum-ai-provider -p datastratum-desktop --all-targets --all-features -D warnings`: the new Windows code is clean (suspended start, job assignment and thread resume, raw command line, the ACL location check, the Codex file dialog). |
+
+Two Linux Codex process tests first failed in the container because its PID 1 (`sleep infinity`) never reaps orphans, so a killed grandchild stayed a zombie. The tests now count a zombie as stopped.
+
+The Linux container build and the Secret Service checks were run with:
+
+```sh
+docker run -d --name datastratum-gaps-linux-amd64 --platform linux/amd64 --cpus=8 --memory=9g \
+    --mount type=bind,src=$SCRATCH,dst=/input,readonly \
+    --mount type=bind,src=$PWD/target/duckdb-native/linux-amd64/libduckdb-linux-amd64.zip,dst=/work/target/duckdb-native/linux-amd64/libduckdb-linux-amd64.zip,readonly \
+    --mount type=volume,src=datastratum-gaps-ai-amd64-target,dst=/work/target \
+    datastratum-linux-smoke-env:1.96.1-amd64 sleep infinity
+# $SCRATCH holds source.tar from `git ls-files -co --exclude-standard`, and the check and keyring scripts:
+#   cargo clippy --locked --no-deps -p datastratum-credentials -p datastratum-ai-provider -p datastratum-desktop --all-targets -- -D warnings
+#   cargo test --locked -p datastratum-credentials -p datastratum-ai-provider
+#   cargo test --locked -p datastratum-desktop ai_providers
+#   dbus-run-session: gnome-keyring-daemon --unlock (random password), then --start --components=secrets, then
+#     <desktop test binary> --ignored --exact ai_providers::tests::provider_keys_round_trip_through_the_secret_service
+#     <lifecycle test binary> --ignored --exact native_lifecycle
+#   <lifecycle test binary> --ignored --exact isolated_secret_service_access
+#   <lifecycle test binary> --ignored --exact unavailable_secret_service_offers_explicit_session_mode
+```
+
+Pre-existing failures that this branch does not change:
+- Off macOS, `--all-features` desktop test builds fail: `mcp_clients.rs` imports `hold_metadata` only on macOS, but the fixtures-gated test that calls it is compiled everywhere. Linux was therefore linted with default features.
+- On Windows, clippy stops on the same `hold_metadata` import, an unused `mut` in `schedules/scratch.rs`, an unused import in `sqlite_file_ipc_tests.rs` and an unused fixtures function in `workspaces.rs`. For the Windows evidence above, the first three were silenced locally for one run and restored, so the rest of the desktop crate could be linted.
+- On Linux, clippy flags an unnecessary cast in `crates/sqlite/src/private_fixture/stage.rs:45`.
 
 ## Review fixes
 
