@@ -63,7 +63,16 @@ python3 scripts/fixtures/manage.py down
 - A key read from the OS vault stays in process memory, zeroized when dropped, for the life of the application or until it is removed or its provider's endpoint changes. Each request copies it into the route that sends it.
 - Codex's `read-only` sandbox blocks writes but does not confine reads; Codex runs as the user. DataStratum disables every Codex tool that can read files and declines every command or file-change request. The test-only denial session leaves the shell enabled, and its `untrusted` approval policy lets Codex auto-approve commands it considers safe there; the product configuration has no shell.
 - The Codex executable is one DataStratum detects itself (`~/.local/bin`, `~/.cargo/bin`, `%APPDATA%\npm` on Windows, Homebrew and system locations, or the application's PATH) or one the operator picks with **Choose Codex executable…** in the native file dialog. It must be named `codex` (`codex.exe` on Windows, or npm's `codex.cmd`, which is resolved to the `codex.exe` it runs), be a regular file and, on Unix, be executable. A path from the WebView is never saved or started. The operator's choice is kept in the private settings file; like a detected executable it is started only while it passes the location check, so an edit to that file can name only a file that would also pass if it were found on PATH.
-- The location check refuses an executable that another account could replace. On Unix the file, its folder and every folder above them must belong to the user or root and be writable by no one else. Group write is accepted only for a user private group (named after the user, with no other members), and a sticky shared folder such as `/tmp` only above the executable's own folder. On Windows the file and its folder may grant no write, add-file, delete, owner or DACL rights, and the folders above them no replacement rights, to anyone but the user, Administrators, SYSTEM or TrustedInstaller. A group-writable Homebrew `/usr/local/bin` on an Intel Mac is therefore refused; the message names the folder.
+- The location check refuses an executable whose file or folders another account could change.
+  - **What is started.** Symbolic links are resolved first, and the canonical file that was checked is what is started. Swapping a link on the way afterwards cannot change it. A saved provider keeps naming the path as found, so an update that moves the release a link points to does not invalidate it.
+  - **Unix.** The check reads mode bits and ownership only; access control lists are not read. A macOS extended ACL, or a Linux POSIX ACL entry on a folder whose group bits show only the ACL mask, can grant write that the check does not see. The file, its folder and every folder above them must belong to the user or root.
+  - **Unix exceptions.** None of them may be writable by others, with three exceptions:
+    - Group write is accepted for root's group (gid 0) and, on macOS, `admin` (gid 80). Those members can already replace the root-owned files the check trusts, and Homebrew's folders on Apple Silicon are `admin`-writable.
+    - Group write is also accepted for a user private group: one named after the user, with no other listed members. Accounts whose primary group it is are not checked.
+    - A sticky shared folder such as `/tmp` is accepted, but only above the executable's own folder.
+  - **Windows.** The file and its folder may grant no write, add-file, delete, owner or DACL rights to anyone but the user, Administrators, SYSTEM or TrustedInstaller. The folders above them may grant no replacement rights to anyone else.
+  - **Refusal.** The message names the folder at fault.
+- Starting npm's `codex.exe` directly skips what npm's `codex.js` sets up: `CODEX_MANAGED_BY_NPM` and the vendored `rg` prepended to PATH. That affects only Codex's update hints and tools that DataStratum disables.
 - Only the npm 10 `codex.cmd` layout (`node_modules\@openai\codex` beside the launcher) is resolved. pnpm, Bun and other launchers are refused with a message asking for `codex.exe`. Windows resolution and quoting were unit-tested on macOS against the same file layout and the C runtime splitting rules; they were not run on Windows.
 - On Windows, Codex starts suspended, is placed in its kill-on-close job object and is then resumed, so everything it starts is in the job. If the job cannot be assigned or the thread cannot be resumed, the suspended process is killed and Codex is reported unavailable. This was compiled and linted with `cargo xwin`, not run.
 - The full desktop flow through a configured OpenAI-compatible or Anthropic provider was exercised through the native registry and adapter, and in the browser with an instrumented bridge. No installed-package walkthrough was made.
@@ -98,6 +107,27 @@ docker run -d --name datastratum-gaps-linux-amd64 --platform linux/amd64 --cpus=
 #   <lifecycle test binary> --ignored --exact isolated_secret_service_access
 #   <lifecycle test binary> --ignored --exact unavailable_secret_service_offers_explicit_session_mode
 ```
+
+### Review A fixes
+
+An independent review found one major regression and six minor points. Each was handled in a new commit on `gaps/ai-providers`:
+- **Homebrew refused on Apple Silicon (major).** A Homebrew-installed Codex was refused because Homebrew's folders are group-writable by `admin`. Group write by gid 0, and by `admin` (gid 80) on macOS, is now accepted. Test: `folders_writable_by_root_or_administrator_groups_are_accepted`, which runs `chown` to `admin` on macOS and to gid 0 on Linux and checks that `staff`/`daemon` group write is still refused.
+- **Links swapped after the check.** The canonical file that was checked is started. Test: `the_checked_canonical_file_is_started_not_a_link_on_the_way` covers a folder link inside a world-writable folder and a `safe/codex -> open/hop -> real/codex` chain. The registry test checks that the route's endpoint is the canonical file.
+- **Batch-file deny-list in the adapter.** The guard now requires the name to end in `.exe` once trailing dots and spaces are removed. Test: `only_exe_files_are_started_on_windows` covers `codex.cmd.`, `codex.cmd `, `codex.exe:stream` and others; it checks the name on every platform and runs `Live::start` with them only on Windows.
+- **Lookup repeated per provider.** The Codex lookup now runs once per settings or route call, and route calls skip it when no Codex provider is configured.
+- **Points recorded as limitations.** Unix ACLs (narrowed above), private-group primary members, and the npm `codex.js` environment.
+
+What ran for these fixes:
+- **macOS arm64:**
+  - `datastratum-ai-provider` tests.
+  - Desktop `ai_providers` tests: 19 passed. The `chown` to `admin` succeeded, so the case was not skipped.
+  - Clippy `-D warnings` for both crates with all features.
+- **Windows:** `cargo xwin clippy` for both crates. Only the pre-existing errors listed below remain; the same three were silenced for that run.
+- **Linux x86_64:** in the same Debian 12 amd64 container, all of these passed:
+  - Clippy for the credentials, provider and desktop crates.
+  - The credentials and provider crate tests.
+  - The desktop `ai_providers` tests: 19 passed. Both new tests ran unskipped as root, including the `chown` to gids 0 and 1.
+  - The full Secret Service set again: provider key round trip, vault lifecycle, the isolated access states and session-only mode.
 
 Pre-existing failures that this branch does not change:
 - Off macOS, `--all-features` desktop test builds fail: `mcp_clients.rs` imports `hold_metadata` only on macOS, but the fixtures-gated test that calls it is compiled everywhere. Linux was therefore linted with default features.
