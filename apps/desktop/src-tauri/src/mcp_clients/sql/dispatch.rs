@@ -119,6 +119,21 @@ async fn execute<R: Runtime>(
     clients.access(|r, now| r.finish_sql(session, &a, outcome, &clients.clock, now))
 }
 
+pub(super) const CLOSED: &str =
+    "Open this saved connection in the desktop to review or run SQL for this grant.";
+
+/// Whether an open desktop workspace holds this saved connection at this revision.
+pub(super) async fn connection_open<R: Runtime>(
+    app: &AppHandle<R>,
+    owner: Uuid,
+    revision: u32,
+) -> bool {
+    match app.try_state::<crate::workspaces::Workspaces>() {
+        Some(registry) => registry.holding_profile(owner, revision).await.is_some(),
+        None => false,
+    }
+}
+
 /// Open a fresh, dedicated connection from the exact reviewed saved profile.
 pub(super) async fn connect<R: Runtime>(
     app: &AppHandle<R>,
@@ -134,6 +149,11 @@ pub(super) async fn connect<R: Runtime>(
             native_code: code,
             message,
         };
+    // The grant names a saved connection. It runs only while a desktop workspace holds
+    // that exact revision, and fails closed once the connection is closed.
+    if !connection_open(app, owner, revision).await {
+        return Err(unavailable(CLOSED.into(), None, None));
+    }
     let p = app.state::<Profiles>();
     p.check_migration_profile((owner, revision), authority)
         .map_err(|_| changed())?;

@@ -385,6 +385,18 @@ impl Workbench {
         }
     }
 
+    /// Whether this workspace holds this saved PostgreSQL, MySQL or MariaDB profile at
+    /// exactly this revision. Launcher connections never match a saved profile.
+    pub(crate) async fn holds_profile(&self, profile: Uuid, revision: u32) -> bool {
+        let state = self.state.lock().await;
+        let target = match &*state {
+            State::Connected(c) if !c.target.environment_launched => &c.target,
+            State::Mysql(c) => &c.target,
+            _ => return false,
+        };
+        target.connection_id == profile.to_string() && target.connection_revision == revision
+    }
+
     /// The saved PostgreSQL target this workspace holds, if its catalog session is idle.
     pub(crate) async fn saved_postgres_profile(&self, profile: &str) -> Option<WorkbenchTarget> {
         self.saved_postgres_target()

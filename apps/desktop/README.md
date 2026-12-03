@@ -45,7 +45,7 @@ The strip above the workbench lists every open connection with its engine, name,
 3. Select a connection in the strip, or use the arrow keys there. The status bar shows the active tab's environment, connection and transaction state.
 4. **Disconnect** affects only the connection on screen. **Close connection** (**×**) asks first when the connection has an open session. It then ends that connection's sessions, rolls back its open transactions and discards its unsent work, and leaves the others open. Closing the last connection leaves an empty one. Quitting closes every connection.
 
-Every native command names exactly one open connection, and Rust refuses any other. MCP, AI, background jobs and schedules stay bound to the session they were granted for. If that session ends, they stop rather than reach another connection. Three background job slots are shared by all connections. An external MCP hand-off opens only in the connection on screen. The SQL Server workbench still uses its own launch mode. [Sessions and transactions](../../docs/adr/0022-sessions-and-transactions.md) · [Verification](../../docs/verification/multi-connection.md)
+Every native command names exactly one open connection, and Rust refuses any other. MCP, AI, background jobs and schedules stay bound to the session they were granted for. If that session ends, they stop rather than reach another connection. An MCP SQL grant runs only while its saved connection is open. Three background job slots are shared by all connections. An external MCP hand-off opens only in the connection on screen. The SQL Server workbench still uses its own launch mode. [Sessions and transactions](../../docs/adr/0022-sessions-and-transactions.md) · [Verification](../../docs/verification/multi-connection.md)
 
 ## Use the SQL workspace
 
@@ -527,6 +527,7 @@ This revision supports one non-null PostgreSQL `text` field of up to 256 UTF-8 b
 
 Save a PostgreSQL, MySQL or MariaDB connection whose login holds only the reads you intend to share, for example a role with `SELECT` on specific tables. Under **External clients**, choose the paired client and **Review SQL query grants**. Choose **Inspect role** next to the connection. DataStratum connects natively and shows the login and effective role. It also reports whether the role is a superuser, any privileges that could change data or schema, and the roles the login can assume.
 
+- The connection must be open in the desktop. Inspection, the grant and every query need a connection tab that holds this revision of the profile. While it is closed, the client's queries are refused, and they work again when you reopen the same revision.
 - A superuser login, or one that can become a superuser, cannot receive a grant.
 - A login with write privileges needs a separate acknowledgement. Statements still run in a read-only transaction.
 - Production connections are excluded until you select **Allow SQL grants on** that connection. The setting covers this revision of the profile until the desktop restarts. Clearing it revokes that connection's grants.

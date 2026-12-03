@@ -143,6 +143,9 @@ pub(crate) async fn mcp_sql_grant<R: Runtime>(
     app.state::<Profiles>()
         .check_migration_profile((owner, revision), &authority)
         .map_err(|_| CHANGED)?;
+    if !dispatch::connection_open(&app, owner, revision).await {
+        return Err(dispatch::CLOSED.into());
+    }
     clients.access(|r, now| {
         r.grant_sql(
             &client_id,

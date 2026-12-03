@@ -9,7 +9,7 @@ use crate::{
     profiles::{Profiles, id},
     workbench::Workbench,
 };
-use datastratum_core::{ProfileEnvironment, ProfileFields, ProfileStorage};
+use datastratum_core::{ProfileEnvironment, ProfileFields, ProfileStorage, WorkbenchContext};
 use datastratum_credentials::SecretValue;
 use serde_json::{Value, json};
 use std::{
@@ -109,7 +109,10 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
             smoke_test: false,
             connected_smoke: false,
         })
-        .manage(Workbench::new(None))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::mongo_browser::MongoBrowser::new(None),
+        ))
         .manage(McpClients::with_bridge(directory.clone(), binary.clone()))
         .invoke_handler(tauri::generate_handler![
             mcp_clients_state,
@@ -204,6 +207,43 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
             .iter()
             .any(|c| c["id"] == reader.to_string() && c["supported"] == true)
     );
+
+    // A SQL grant names a saved connection and runs only while a desktop workspace holds
+    // that exact revision. Nothing is reviewed for a connection that is not open.
+    let closed = test_invoke(
+        &window,
+        "mcp_sql_inspect",
+        json!({"clientId":client,"connectionId":reader.to_string()}),
+    )
+    .unwrap_err();
+    assert!(
+        closed.to_string().contains("Open this saved connection"),
+        "{closed}"
+    );
+    let registry = app.state::<crate::workspaces::Workspaces>();
+    let connect = |profile: Uuid, workspace: &std::sync::Arc<crate::workspaces::Workspace>| {
+        let draft = block_on(profiles.run(move |r| r.open(Some(profile)))).unwrap();
+        let opened = block_on(crate::profile_commands::profile_connect(
+            app.state(),
+            app.state(),
+            crate::workspaces::Scoped::of(workspace.clone()),
+            crate::workspaces::Scoped::of(workspace.clone()),
+            draft.draft_id,
+            draft.fields,
+        ))
+        .unwrap_or_else(|e| panic!("connect {profile}: {e}"));
+        let WorkbenchContext::Connected { target } = opened else {
+            panic!("{opened:?}")
+        };
+        target.session_id
+    };
+    let reader_space = registry.sole();
+    let mut reader_session = connect(reader, &reader_space);
+    let writer_space = registry.open().unwrap();
+    connect(writer, &writer_space);
+    for profile in [owner, production] {
+        connect(profile, &registry.open().unwrap());
+    }
 
     // The review states the native login and refuses superusers.
     let review = |connection: Uuid| {
@@ -504,6 +544,38 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
     ));
     assert_eq!(direct["status"], "released");
     assert_eq!(direct["rows"][0][0], json!({"kind":"int64","value":"2"}));
+
+    // Connection A (reader) closes while B (writer) stays open: A's grant fails closed
+    // and never reaches B. Reopening the same revision makes it usable again.
+    block_on(crate::profile_commands::profile_disconnect(
+        app.state(),
+        crate::workspaces::Scoped::of(reader_space.clone()),
+        crate::workspaces::Scoped::of(reader_space.clone()),
+        reader.to_string(),
+        reader_session.clone(),
+    ))
+    .unwrap();
+    let refused = mcp.tool(
+        "execute_read_query",
+        json!({"grant":auto_grant,"sql":"SELECT current_user"}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        text(&refused).contains("Open this saved connection"),
+        "{refused}"
+    );
+    assert!(matches!(
+        block_on(writer_space.workbench.context(false)),
+        Ok(WorkbenchContext::Connected { .. })
+    ));
+    reader_session = connect(reader, &reader_space);
+    assert!(!reader_session.is_empty());
+    let reopened = payload(&mcp.tool(
+        "execute_read_query",
+        json!({"grant":auto_grant,"sql":"SELECT current_user"}),
+    ));
+    assert_eq!(reopened["status"], "released");
+    assert_eq!(reopened["rows"][0][0]["value"], "ds_shell_reader");
 
     // A grant bound to a connection revision is refused after the profile changes.
     block_on(profiles.run(move |r| {

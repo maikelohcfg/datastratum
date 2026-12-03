@@ -268,6 +268,21 @@ impl Workspaces {
         self.detached.clone()
     }
 
+    /// The workspace holding this saved relational profile at this revision, if any.
+    /// Grants that name a saved connection rather than a session resolve through this.
+    pub(crate) async fn holding_profile(
+        &self,
+        profile: Uuid,
+        revision: u32,
+    ) -> Option<Arc<Workspace>> {
+        for workspace in self.all() {
+            if workspace.workbench.holds_profile(profile, revision).await {
+                return Some(workspace);
+            }
+        }
+        None
+    }
+
     /// The workspace and idle saved PostgreSQL target of one saved profile, if open.
     pub(crate) async fn saved_postgres_profile(
         &self,
@@ -348,6 +363,15 @@ impl<T: Part> Scoped<T> {
 
     pub(crate) fn key(&self) -> Uuid {
         self.workspace.key
+    }
+
+    /// One workspace's part, for tests that call a command function directly.
+    #[cfg(test)]
+    pub(crate) fn of(workspace: Arc<Workspace>) -> Self {
+        Self {
+            workspace,
+            part: PhantomData,
+        }
     }
 
     /// The only workspace of a single-workspace test registry, for tests that call a

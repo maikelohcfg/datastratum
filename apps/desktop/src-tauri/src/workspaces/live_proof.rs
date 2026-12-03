@@ -238,6 +238,18 @@ fn several_connections_stay_open_isolated_and_close_cleanly() {
     .unwrap();
     let mysql_target = connected["target"].clone();
     let mysql_session = mysql_target["sessionId"].as_str().unwrap().to_owned();
+    // MCP SQL grants name a saved connection and revision, not a session. They resolve
+    // only to the workspace holding exactly that revision, never to another connection.
+    let mysql_profile = Uuid::parse_str(mysql_target["connectionId"].as_str().unwrap()).unwrap();
+    let mysql_revision = mysql_target["connectionRevision"].as_u64().unwrap() as u32;
+    let sql_grant_target = |revision: u32| {
+        tauri::async_runtime::block_on(registry.holding_profile(mysql_profile, revision))
+            .map(|w| w.key().to_string())
+    };
+    assert_eq!(sql_grant_target(mysql_revision), Some(mysql.clone()));
+    assert_eq!(sql_grant_target(mysql_revision + 1), None);
+    let launcher = Uuid::parse_str(dev_target["connectionId"].as_str().unwrap()).unwrap();
+    assert!(tauri::async_runtime::block_on(registry.holding_profile(launcher, 1)).is_none());
     assert!(
         mysql_target["engine"]
             .as_str()
@@ -391,6 +403,12 @@ fn several_connections_stay_open_isolated_and_close_cleanly() {
     assert_ne!(context(&main, &mysql)["state"], "connected");
     tauri::async_runtime::block_on(async {
         assert!(registry.for_session(&mysql_session).await.key().is_nil());
+        assert!(
+            registry
+                .holding_profile(mysql_profile, mysql_revision)
+                .await
+                .is_none()
+        );
     });
     let still = call(
         &main,
