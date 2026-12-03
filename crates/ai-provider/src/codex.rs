@@ -245,7 +245,11 @@ mod group {
     pub(super) fn configure(command: &mut tokio::process::Command) {
         #[cfg(unix)]
         command.process_group(0);
-        #[cfg(not(unix))]
+        // Codex starts suspended and runs only after it is inside its job, so nothing it starts
+        // can be created outside the job.
+        #[cfg(windows)]
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+        #[cfg(not(any(unix, windows)))]
         let _ = command;
     }
 
@@ -256,7 +260,15 @@ mod group {
             #[cfg(unix)]
             let raw = i32::try_from(child.id()?).ok()?;
             #[cfg(windows)]
-            let raw = windows::job(child.raw_handle()?)?;
+            let raw = {
+                let pid = child.id()?;
+                let job = windows::job(child.raw_handle()?)?;
+                if !windows::resume(pid) {
+                    kill(job);
+                    return None;
+                }
+                job
+            };
             #[cfg(not(any(unix, windows)))]
             let raw = {
                 let _ = child;
@@ -353,25 +365,135 @@ mod group {
                 Some(job as usize)
             }
         }
+
+        /// Resume the threads of a process started suspended. True when every thread resumed.
+        pub(super) fn resume(pid: u32) -> bool {
+            use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+            use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            };
+            use windows_sys::Win32::System::Threading::{
+                OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+            };
+            // SAFETY: plain Win32 calls; every handle opened here is closed here.
+            unsafe {
+                let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+                if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+                    return false;
+                }
+                let mut entry: THREADENTRY32 = std::mem::zeroed();
+                entry.dwSize = size_of::<THREADENTRY32>() as u32;
+                let (mut resumed, mut failed) = (0, false);
+                let mut more = Thread32First(snapshot, &mut entry) != 0;
+                while more {
+                    if entry.th32OwnerProcessID == pid {
+                        let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                        if thread.is_null() {
+                            failed = true;
+                        } else {
+                            if ResumeThread(thread) == u32::MAX {
+                                failed = true;
+                            } else {
+                                resumed += 1;
+                            }
+                            CloseHandle(thread);
+                        }
+                    }
+                    more = Thread32Next(snapshot, &mut entry) != 0;
+                }
+                CloseHandle(snapshot);
+                resumed > 0 && !failed
+            }
+        }
     }
 }
 
 pub use group::terminate_all as terminate_codex_processes;
 
+/// The app-server arguments, after the executable name.
+fn arguments(shell_for_test: bool) -> Vec<String> {
+    let mut arguments: Vec<String> = ["app-server", "--listen", "stdio://"]
+        .map(String::from)
+        .into();
+    for feature in DISABLED_FEATURES {
+        if shell_for_test && matches!(*feature, "shell_tool" | "unified_exec") {
+            continue;
+        }
+        arguments.extend(["--disable".into(), (*feature).to_owned()]);
+    }
+    for value in CONFIG_OVERRIDES {
+        arguments.extend(["-c".into(), (*value).to_owned()]);
+    }
+    arguments
+}
+
+/// A `.cmd` or `.bat` file, which Windows starts through `cmd.exe`.
+fn batch_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
+
+/// Arguments joined into a Windows command line, quoted by the Microsoft C runtime rules that Rust
+/// programs such as Codex use to split it again. Codex is started directly, never through
+/// `cmd.exe`, so no other character has a meaning. `None` for an argument containing NUL.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn windows_command_line(arguments: &[String]) -> Option<String> {
+    let mut line = String::new();
+    for argument in arguments {
+        if argument.contains('\0') {
+            return None;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        if !argument.is_empty() && !argument.contains([' ', '\t', '\n', '\x0b', '"']) {
+            line.push_str(argument);
+            continue;
+        }
+        line.push('"');
+        let mut backslashes = 0;
+        for c in argument.chars() {
+            match c {
+                '\\' => backslashes += 1,
+                '"' => {
+                    // Backslashes before a quote are doubled and the quote itself escaped.
+                    line.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                    line.push('"');
+                    backslashes = 0;
+                }
+                c => {
+                    line.extend(std::iter::repeat_n('\\', backslashes));
+                    line.push(c);
+                    backslashes = 0;
+                }
+            }
+        }
+        // Backslashes before the closing quote are doubled so the quote still closes.
+        line.extend(std::iter::repeat_n('\\', backslashes * 2));
+        line.push('"');
+    }
+    Some(line)
+}
+
 impl Live {
     async fn start(binary: &Path, shell_for_test: bool) -> Result<Self, ProviderError> {
+        // Windows would run a batch file through `cmd.exe`; Codex is only ever an executable.
+        if batch_file(binary) {
+            return Err(config_error());
+        }
+        let arguments = arguments(shell_for_test);
+        #[cfg(windows)]
+        let line = windows_command_line(&arguments).ok_or_else(config_error)?;
         let directory = private_directory()?;
         let mut command = Command::new(binary);
-        command.args(["app-server", "--listen", "stdio://"]);
-        for feature in DISABLED_FEATURES {
-            if shell_for_test && matches!(*feature, "shell_tool" | "unified_exec") {
-                continue;
-            }
-            command.args(["--disable", feature]);
-        }
-        for value in CONFIG_OVERRIDES {
-            command.args(["-c", value]);
-        }
+        // The command line is quoted here rather than by the standard library so that the exact
+        // text Codex receives is fixed and tested on every platform.
+        #[cfg(windows)]
+        command.raw_arg(line);
+        #[cfg(not(windows))]
+        command.args(&arguments);
         command.env_clear();
         for name in ENVIRONMENT {
             if let Some(value) = std::env::var_os(name) {
@@ -1057,6 +1179,108 @@ mod tests {
         item_text(&mut vec![], &long[1..]).unwrap();
     }
 
+    /// The command-line splitting rules of the Microsoft C runtime (2008 and later), which Rust's
+    /// `std::env::args` follows on Windows, for everything after the program name.
+    fn split_windows(line: &str) -> Vec<String> {
+        let chars: Vec<char> = line.chars().collect();
+        let (mut arguments, mut i) = (vec![], 0);
+        loop {
+            while i < chars.len() && matches!(chars[i], ' ' | '\t') {
+                i += 1;
+            }
+            if i == chars.len() {
+                return arguments;
+            }
+            let (mut argument, mut quoted) = (String::new(), false);
+            while i < chars.len() {
+                match chars[i] {
+                    '\\' => {
+                        let run = chars[i..].iter().take_while(|c| **c == '\\').count();
+                        i += run;
+                        if chars.get(i) == Some(&'"') {
+                            argument.extend(std::iter::repeat_n('\\', run / 2));
+                            if run % 2 == 1 {
+                                argument.push('"');
+                                i += 1;
+                            }
+                        } else {
+                            argument.extend(std::iter::repeat_n('\\', run));
+                        }
+                    }
+                    '"' if quoted && chars.get(i + 1) == Some(&'"') => {
+                        argument.push('"');
+                        i += 2;
+                    }
+                    '"' => {
+                        quoted = !quoted;
+                        i += 1;
+                    }
+                    ' ' | '\t' if !quoted => break,
+                    c => {
+                        argument.push(c);
+                        i += 1;
+                    }
+                }
+            }
+            arguments.push(argument);
+        }
+    }
+
+    #[test]
+    fn windows_command_lines_split_back_into_the_same_arguments() {
+        let hostile = [
+            "",
+            "plain",
+            "two words",
+            "tab\there",
+            "new\nline",
+            "\"",
+            "\"\"",
+            "a\"b",
+            "a\\\"b",
+            "a\\\\\"b",
+            "trailing\\",
+            "trailing space\\",
+            "trailing spaces\\\\",
+            "\\\\server\\share\\codex.exe",
+            "C:\\Program Files\\codex",
+            "web_search=\"disabled\"",
+            "%PATH% & calc.exe | more ^ <in >out",
+            "\" & calc.exe & \"",
+            "ünïcödé ✓",
+        ];
+        for argument in hostile {
+            let arguments = vec![argument.to_owned(), "after".to_owned()];
+            let line = windows_command_line(&arguments).unwrap();
+            assert_eq!(split_windows(&line), arguments, "{line}");
+        }
+        let all: Vec<String> = hostile.map(String::from).into();
+        assert_eq!(split_windows(&windows_command_line(&all).unwrap()), all);
+        assert_eq!(windows_command_line(&["a\0b".into()]), None);
+        // The real arguments: unquoted words except the config value with its own quotes.
+        for shell in [false, true] {
+            let arguments = arguments(shell);
+            let line = windows_command_line(&arguments).unwrap();
+            assert_eq!(split_windows(&line), arguments);
+            assert!(line.starts_with("app-server --listen stdio:// --disable "));
+            assert!(line.contains(r#" -c "web_search=\"disabled\"" "#));
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_files_are_never_started() {
+        for name in ["codex.cmd", "codex.CMD", "codex.bat"] {
+            assert!(batch_file(Path::new(name)));
+            let error = Live::start(&std::env::temp_dir().join(name), false)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(error.code(), config_error().code());
+        }
+        assert!(!batch_file(Path::new("codex.exe")));
+        assert!(!batch_file(Path::new("codex")));
+    }
+
     #[test]
     fn user_agent_versions_gate_the_protocol() {
         assert_eq!(
@@ -1122,6 +1346,16 @@ mod tests {
 
     #[cfg(unix)]
     fn running(pid: i32) -> bool {
+        // A killed process whose parent has gone waits as a zombie until PID 1 reaps it, which
+        // a container's PID 1 may never do. A zombie runs nothing.
+        #[cfg(target_os = "linux")]
+        if std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| s.rsplit_once(") ").map(|(_, rest)| rest.starts_with('Z')))
+            .unwrap_or(false)
+        {
+            return false;
+        }
         // SAFETY: signal 0 only checks that the process exists.
         unsafe { libc::kill(pid, 0) == 0 }
     }
