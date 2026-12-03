@@ -82,9 +82,27 @@ pub struct MigrationStep {
     pub effect: String,
     pub lock: String,
     pub preconditions: Vec<String>,
+    // Plans recorded before risk labels decode with the conservative risk of
+    // the only steps they could hold: additions and default changes.
+    #[serde(default = "recorded_without_risk")]
     pub risk: MigrationRisk,
     /// 1 for the main transaction. 2 for validation that runs after its commit.
+    // Plans recorded before validation transactions ran every step in the first.
+    #[serde(default = "recorded_without_transaction")]
     pub transaction: u32,
+}
+
+// Used only to decode stored plans. New plans always set both fields. These
+// are plain comments so the generated contract keeps both fields required.
+fn recorded_without_risk() -> MigrationRisk {
+    MigrationRisk {
+        blocking: MigrationBlocking::ReadsAndWrites,
+        data: MigrationDataAccess::None,
+        destructive: false,
+    }
+}
+fn recorded_without_transaction() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -131,4 +149,38 @@ pub struct MigrationSqlPage {
     pub offset: u32,
     pub text: String,
     pub next_offset: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_recorded_before_risk_labels_decode_conservatively() {
+        // The exact shape earlier builds stored: no `risk` and no `transaction`.
+        let recorded = r#"{"number":2,"kind":"create_index","object":{"table":"orders","kind":"index","name":"orders_lookup"},"dependsOn":[1],"sql":"CREATE INDEX \"orders_lookup\"\n  ON \"public\".\"orders\" USING btree (\"customer_id\");","effect":"Adds the index.","lock":"SHARE on \"orders\" blocks writes.","preconditions":["The index name is unused."]}"#;
+        let step: MigrationStep = serde_json::from_str(recorded).unwrap();
+        assert_eq!(step.kind, MigrationStepKind::CreateIndex);
+        assert_eq!(step.depends_on, [1]);
+        assert_eq!(step.transaction, 1);
+        assert_eq!(
+            step.risk,
+            MigrationRisk {
+                blocking: MigrationBlocking::ReadsAndWrites,
+                data: MigrationDataAccess::None,
+                destructive: false,
+            }
+        );
+        // New plans always write both fields, and stored values are kept.
+        let mut current = serde_json::to_value(&step).unwrap();
+        assert_eq!(current["transaction"], 1);
+        assert_eq!(current["risk"]["blocking"], "reads_and_writes");
+        current["transaction"] = 2.into();
+        current["risk"]["data"] = "validates".into();
+        let step: MigrationStep = serde_json::from_value(current).unwrap();
+        assert_eq!(
+            (step.transaction, step.risk.data),
+            (2, MigrationDataAccess::Validates)
+        );
+    }
 }

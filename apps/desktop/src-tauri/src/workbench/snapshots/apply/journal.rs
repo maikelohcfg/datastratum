@@ -249,3 +249,70 @@ pub(super) async fn sql_page(
         })
         .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datastratum_core::{MigrationBlocking, MigrationDataAccess, MigrationStepKind};
+
+    /// A run stored by an earlier build must still decode, or its plan can no
+    /// longer be verified and its open scope blocks later runs on the target.
+    #[test]
+    fn plans_and_writers_recorded_by_earlier_builds_still_decode() {
+        let receipt = |id: &str| {
+            serde_json::json!({
+                "id": id, "connectionId": "00000000-0000-4000-8000-000000000001",
+                "connectionRevision": 3, "connectionName": "Staging", "database": "app",
+                "schema": "public", "role": "owner", "server": "db.internal:5432",
+                "capturedAt": "2026-11-30T10:00:00Z", "formatVersion": 1,
+                "fingerprint": "sha256:a", "coverage": "captured_scope", "tableCount": 1,
+                "definitionCount": 3, "sequence": 1, "previousSequence": null,
+                "previousFingerprint": null
+            })
+        };
+        let step = |number: u32, kind: &str, name: &str, depends: &[u32]| {
+            serde_json::json!({
+                "number": number, "kind": kind,
+                "object": {"table": "orders", "kind": "column", "name": name},
+                "dependsOn": depends, "sql": "ALTER TABLE ONLY \"public\".\"orders\" ...",
+                "effect": "Changes the column.", "lock": "ACCESS EXCLUSIVE on \"orders\".",
+                "preconditions": []
+            })
+        };
+        let plan = serde_json::json!({
+            "reference": receipt("r"), "target": receipt("t"), "fingerprint": "sha256:plan",
+            "host": "db.internal", "port": 5432,
+            "native": {"database": "app", "schema": "public", "role": "owner",
+                "server": "db.internal:5432", "database_oid": 16384, "schema_oid": 2200,
+                "fingerprint": "sha256:native"},
+            "route": null, "authority": null,
+            "steps": [step(1, "add_column", "note", &[]), step(2, "set_default", "note", &[1])],
+            "omissions": []
+        })
+        .to_string();
+        let writer = serde_json::json!({"pid": 4242, "backend_start": "2026-11-30 10:00:01+00",
+            "schema_oid": 2200, "object_fingerprint": "sha256:objects"})
+        .to_string();
+        let reviewed: Reviewed = decode(plan).unwrap();
+        let writer: Writer = decode(writer).unwrap();
+        assert_eq!(writer.pid, 4242);
+        assert_eq!(reviewed.target.table_constraints, None);
+        let kinds: Vec<_> = reviewed.steps.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            [MigrationStepKind::AddColumn, MigrationStepKind::SetDefault]
+        );
+        for s in &reviewed.steps {
+            assert_eq!(s.transaction, 1);
+            assert_eq!(s.risk.blocking, MigrationBlocking::ReadsAndWrites);
+            assert_eq!(s.risk.data, MigrationDataAccess::None);
+            assert!(!s.risk.destructive);
+        }
+        // The decoded plan is stored again in the current shape and reads back unchanged.
+        let again: Reviewed = decode(encode(&reviewed).unwrap()).unwrap();
+        assert_eq!(again.steps, reviewed.steps);
+        assert_eq!(again.fingerprint, "sha256:plan");
+        assert_eq!(again.native, reviewed.native);
+        assert!(comparison::migration::destructive_steps(&again.steps).is_empty());
+    }
+}
