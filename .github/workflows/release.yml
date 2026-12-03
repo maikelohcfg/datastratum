@@ -1,0 +1,252 @@
+name: Release draft
+
+# A maintainer pushes a version tag such as v0.1.0 or v0.1.0-preview.1. The
+# workflow builds every installer, writes checksums and SPDX inventories, and
+# creates a draft prerelease. It never publishes: a maintainer reviews the
+# draft and publishes it by hand. See RELEASING.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gates:
+    name: Check the tag and the licence bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Match the tag to the application version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("apps/desktop/src-tauri/tauri.conf.json"))["version"])')
+          case "$TAG" in
+            "v$version" | "v$version"-*) ;;
+            *) echo "::error::Tag $TAG does not name application version $version"; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Check the Rust licence bundle is current
+        run: |
+          cargo install --locked cargo-about@0.9.3 --features cli
+          python3 scripts/release/licenses.py --check
+
+  build:
+    name: Build on ${{ matrix.os }}
+    needs: gates
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            bundles: deb,rpm
+          - os: macos-15
+            bundles: app,dmg
+          - os: macos-15-intel
+            bundles: app,dmg
+          - os: windows-2025
+            bundles: nsis
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Install pnpm
+        run: npm install --global pnpm@9.15.0
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev \
+            librsvg2-dev libarchive-tools
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Record platform, toolchain and WebView versions
+        run: |
+          rustc --version --verbose
+          pnpm tauri info
+
+      # Signing is optional. Each secret reaches only the step that uses it, and
+      # a step that finds no secret leaves the package unsigned.
+      - name: Prepare Windows code signing when configured
+        id: windows-signing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE -or -not $env:WINDOWS_CERTIFICATE_PASSWORD) {
+            "status=unsigned" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $certificate = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item $pfx
+          $timestamp = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+          $config = Join-Path $env:RUNNER_TEMP 'windows-signing.json'
+          @{ bundle = @{ windows = @{ certificateThumbprint = $certificate.Thumbprint; digestAlgorithm = 'sha256'; timestampUrl = $timestamp } } } |
+            ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 $config
+          "config=$config" >> $env:GITHUB_OUTPUT
+          "status=signed" >> $env:GITHUB_OUTPUT
+
+      - name: Build the installers
+        shell: bash
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+          WINDOWS_SIGNING_CONFIG: ${{ steps.windows-signing.outputs.config }}
+          # Tauri signs and notarizes the macOS app when these are present.
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          # Tauri treats a variable that is set but empty as configured, so
+          # unset every incomplete group before building.
+          status=unsigned
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            status=signed
+            if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+              status="signed and notarized"
+            else
+              unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            fi
+          else
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          extra=()
+          if [ -n "$WINDOWS_SIGNING_CONFIG" ]; then
+            extra=(--config "$WINDOWS_SIGNING_CONFIG")
+            status=signed
+          fi
+          pnpm tauri build --ci --bundles "$BUNDLES" "${extra[@]}" -- --locked
+          mkdir -p target/release-candidate
+          printf '%s\n' "$status" > "target/release-candidate/$RUNNER_OS-$RUNNER_ARCH.signing"
+
+      - name: Check licence notices, write checksums and SPDX inventories
+        shell: bash
+        env:
+          SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          target_triple=$(rustc -vV | awk '$1 == "host:" {print $2}')
+          cargo fetch --locked --target "$target_triple"
+          shopt -s nullglob
+          installers=(target/release/bundle/{deb/*.deb,rpm/*.rpm,dmg/*.dmg,nsis/*.exe})
+          test "${#installers[@]}" -gt 0
+          python scripts/release/notices.py "${installers[@]}"
+          for installer in "${installers[@]}"; do
+            python scripts/package-evidence.py "$installer" --target "$target_triple" --source-revision "$SOURCE_REVISION" --output-dir target/release-candidate
+            cp "$installer" target/release-candidate/
+          done
+          cd target/release-candidate
+          for file in *.sha256; do
+            if command -v sha256sum > /dev/null; then sha256sum -c "$file"; else shasum -a 256 -c "$file"; fi
+          done
+      - name: Retain the installers and their evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.os }}
+          path: |
+            target/release-candidate/*.deb
+            target/release-candidate/*.rpm
+            target/release-candidate/*.dmg
+            target/release-candidate/*.exe
+            target/release-candidate/*.sha256
+            target/release-candidate/*.spdx.json
+            target/release-candidate/*.signing
+          if-no-files-found: error
+          retention-days: 30
+
+  draft:
+    name: Create the draft prerelease
+    needs: [gates, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read   # download this run's artifacts
+      contents: write # create the draft release
+    steps:
+      - name: Download this run's installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run download "$RUN_ID" --dir dist --pattern 'release-*'
+      - name: Verify every installer and write SHA256SUMS
+        run: |
+          mkdir release
+          # Each runner's files are in dist/<artifact>/. Refuse a name clash
+          # rather than let one runner's file replace another's.
+          while read -r file; do
+            test ! -e "release/${file##*/}" || { echo "::error::Duplicate file ${file##*/}"; exit 1; }
+            mv "$file" release/
+          done < <(find dist -type f)
+          cd release
+          shopt -s nullglob
+          sums=(*.sha256)
+          test "${#sums[@]}" -ge 5
+          sha256sum -c "${sums[@]}"
+          cat "${sums[@]}" | sort -k 2 > SHA256SUMS
+          for inventory in *.spdx.json; do jq -e '.spdxVersion == "SPDX-2.3"' "$inventory" > /dev/null; done
+      - name: Write the release notes
+        env:
+          VERSION: ${{ needs.gates.outputs.version }}
+          SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          cd release
+          {
+            echo "DataStratum $VERSION is a technical preview for evaluation. It is not a stable release."
+            echo
+            echo "Built from \`$SOURCE_REVISION\` by the [release workflow](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            echo
+            echo "| Runner | Signing |"
+            echo "| --- | --- |"
+            for marker in *.signing; do echo "| ${marker%.signing} | $(cat "$marker") |"; done
+            echo
+            # Linux packages are never signed, so every preview carries the warning.
+            echo "> [!WARNING]"
+            echo "> **Unsigned technical preview.** Installers marked unsigned above are not code-signed, and the macOS application is not notarized by Apple unless the table says so. macOS Gatekeeper and Windows SmartScreen will warn that the publisher cannot be verified. Install only if you accept that risk. Before opening a download, compare its SHA-256 with \`SHA256SUMS\` from this release, and build from source if you need a verified chain from the code to the binary. This preview has no automatic updates. See [RELEASING.md](https://github.com/$GITHUB_REPOSITORY/blob/$SOURCE_REVISION/RELEASING.md) for what this build has and has not been verified on."
+            echo
+            echo "Each installer has a \`.sha256\` file and an SPDX 2.3 build inventory (\`.spdx.json\`). Licence texts for bundled third-party software are installed next to the application (\`THIRD-PARTY-RUST.txt\`, \`DuckDB-NOTICES.txt\`, \`third-party-licenses.md\`)."
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } > ../notes.md
+          rm -f *.signing
+      - name: Create the draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.gates.outputs.version }}
+        # --draft keeps the release private to maintainers. Nothing in this
+        # workflow publishes it.
+        run: |
+          gh release create "$TAG" --draft --prerelease --verify-tag \
+            --title "DataStratum $VERSION technical preview" --notes-file notes.md release/*
