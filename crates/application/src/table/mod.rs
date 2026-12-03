@@ -105,6 +105,16 @@ struct Inner {
     disconnect_failed: bool,
     uncertain_write: bool,
 }
+impl Inner {
+    /// Drop a session that cannot be reused. Dropping it ends it without an answer from
+    /// PostgreSQL. A request that ended this way on its own reported that to its caller;
+    /// one ended by the tab's close makes that close unconfirmed.
+    fn retire_native(&mut self, closing: bool) {
+        if self.native.take().is_some() && closing {
+            self.disconnect_failed = true;
+        }
+    }
+}
 struct Review {
     id: Uuid,
     view: TableChangeReview,
@@ -347,7 +357,7 @@ impl TableTab {
         if matches!(result, Err(TableDataError::Interrupted))
             || native.transaction_status() != TransactionStatus::Idle
         {
-            inner.native.take();
+            inner.retire_native(self.closing());
             inner.review = None;
             inner.cursors.clear();
             inner.rows.clear();

@@ -107,6 +107,10 @@ pub enum Error {
         "PostgreSQL did not confirm that it rolled back the open transaction before the session closed"
     )]
     RollbackUnconfirmed,
+    #[error(
+        "PostgreSQL did not answer before the session closed, so it is not confirmed that the session ended"
+    )]
+    EndUnconfirmed,
 }
 
 // Debug and Display are safe for normal logs. Explicit access to the native
@@ -186,6 +190,9 @@ pub struct Session {
     connection: JoinHandle<Result<(), NativeError>>,
     transport: Transport,
     wire: Arc<transport::WireState>,
+    /// Whether the server's last answer before this session was retired settles how it
+    /// ended: it was idle outside a transaction, or the server itself ended the backend.
+    known_end: bool,
 }
 
 // The upstream Connection future logs unsanitized asynchronous notices at
@@ -310,6 +317,7 @@ impl Session {
             connection,
             transport,
             wire,
+            known_end: false,
         })
     }
 
@@ -353,6 +361,7 @@ impl Session {
             connection: tokio::spawn(drive_connection(connection)),
             transport: Transport::Fixture(address),
             wire,
+            known_end: false,
         })
     }
 
@@ -439,9 +448,28 @@ impl Session {
         Ok(result)
     }
 
+    /// Drop the connection without an answer from the server, so how the session ended is
+    /// unknown and its close is never confirmed.
     fn retire(&mut self) {
         self.client.take();
         self.connection.abort();
+    }
+
+    /// Drop the connection right after the server answered, only so that a cancel request
+    /// still on its way can never reach a later statement. With no transaction open the
+    /// server's state is known, so a later close reports a confirmed end.
+    fn retire_answered(&mut self) {
+        self.known_end |= self.wire.transaction.load(Ordering::Acquire) == b'I';
+        self.retire();
+    }
+
+    /// Note an error with which the server ended this backend itself (administrator
+    /// command, crash shutdown, dropped database). Any transaction ended with it.
+    fn note_server_end(&mut self, error: &Error) {
+        if matches!(error, Error::Database { sqlstate, .. } if matches!(sqlstate.as_str(), "57P01" | "57P02" | "57P04"))
+        {
+            self.known_end = true;
+        }
     }
 
     // ErrorResponse can arrive in a separate packet before ReadyForQuery.
@@ -467,27 +495,48 @@ impl Session {
         }
     }
 
-    /// Close the session. Writing Terminate is local and says nothing about the server,
-    /// so a session that may hold a transaction first asks the server to roll it back.
-    /// If the server does not confirm that within [`ROLLBACK_WAIT`], the close fails with
-    /// [`Error::RollbackUnconfirmed`]: the transaction stays open on the server, holding
-    /// its locks, until the server notices the disconnect. It is never committed.
+    /// Close the session. Writing Terminate is local and gets no answer, so the close
+    /// first makes one round trip within [`ROLLBACK_WAIT`]: `ROLLBACK` for a session that
+    /// may hold a transaction, and a protocol Sync, which runs no SQL, for one that does
+    /// not. Only that answer confirms the close.
+    ///
+    /// Without it the close fails: [`Error::RollbackUnconfirmed`] when a transaction may be
+    /// open, which then stays open on the server, holding its locks, until the server
+    /// notices the disconnect, and is never committed; [`Error::EndUnconfirmed`] otherwise,
+    /// when session state such as advisory locks or temporary tables lives on as long. A
+    /// session already retired locally, because a statement or read was abandoned without
+    /// an answer, is never confirmed.
     pub async fn close(mut self) -> Result<(), Error> {
         let Some(client) = self.client.take() else {
-            return Ok(());
+            return if self.known_end {
+                Ok(())
+            } else {
+                Err(Error::EndUnconfirmed)
+            };
         };
-        let open = !client.is_closed() && self.wire.transaction.load(Ordering::Acquire) != b'I';
-        let rolled_back = !open
+        let open = self.wire.transaction.load(Ordering::Acquire) != b'I';
+        let answered = client.is_closed()
             || matches!(
-                tokio::time::timeout(ROLLBACK_WAIT, client.batch_execute("ROLLBACK")).await,
+                tokio::time::timeout(ROLLBACK_WAIT, async {
+                    if open {
+                        client.batch_execute("ROLLBACK").await
+                    } else {
+                        client.check_connection().await
+                    }
+                })
+                .await,
                 Ok(Ok(()))
             );
         drop(client);
-        if !rolled_back {
+        if !answered {
             // Let Terminate leave if the route allows, then stop waiting on it.
             let _ = tokio::time::timeout(Duration::from_secs(1), &mut self.connection).await;
             self.connection.abort();
-            return Err(Error::RollbackUnconfirmed);
+            return Err(if open {
+                Error::RollbackUnconfirmed
+            } else {
+                Error::EndUnconfirmed
+            });
         }
         let result = tokio::time::timeout(Duration::from_secs(5), &mut self.connection).await;
         match result {
@@ -716,6 +765,7 @@ impl Operation<'_> {
         let statement = match statement {
             Ok(statement) => statement,
             Err(error) => {
+                self.session.note_server_end(&error);
                 self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown
                     || !self.session.settle_error(&error).await;
                 return Err(error);
@@ -806,6 +856,7 @@ impl Operation<'_> {
                         Ordering::Acquire,
                     );
                 }
+                self.session.note_server_end(&error);
                 self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown
                     || !self.session.settle_error(&error).await;
                 return Err(error);
@@ -814,7 +865,7 @@ impl Operation<'_> {
         // ReadyForQuery has been consumed. Local delivery has its own outcome
         // and cannot revoke a committed write or implicitly end an open transaction.
         if self.cancel.state.swap(DELIVERING, Ordering::AcqRel) == REQUESTED {
-            self.session.retire();
+            self.session.retire_answered();
         }
         self.retire_on_drop = false;
         if completion.command_tag.as_deref() == Some("ROLLBACK") && !explicit_rollback(sql) {
@@ -905,8 +956,10 @@ impl Drop for Operation<'_> {
         // Retire this physical session if a cancel raced completion. A delayed
         // cancel packet can then never hit a subsequent editor statement.
         let previous = self.cancel.state.swap(TERMINAL, Ordering::AcqRel);
-        if self.retire_on_drop || previous == REQUESTED {
+        if self.retire_on_drop {
             self.session.retire();
+        } else if previous == REQUESTED {
+            self.session.retire_answered();
         }
     }
 }

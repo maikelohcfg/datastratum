@@ -312,7 +312,14 @@ impl MetadataSession {
     }
 
     pub async fn close(self) -> Result<(), Error> {
-        let native = self.native.close().await;
+        // A connection retired at the read deadline was reported as ended without an
+        // answer when that read failed, so its close is not reported a second time.
+        let native = if self.expired {
+            drop(self.native);
+            Ok(())
+        } else {
+            self.native.close().await
+        };
         let audit = self
             .activity
             .record(move |log| {

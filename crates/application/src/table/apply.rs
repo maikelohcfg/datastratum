@@ -170,7 +170,7 @@ impl TableTab {
                 .as_ref()
                 .is_some_and(|s| s.transaction_status() != TransactionStatus::Idle)
             {
-                inner.native.take();
+                inner.retire_native(self.closing());
             }
             inner.uncertain_write = receipt.state == TableApplyState::CommitUnknown;
         }

@@ -122,7 +122,7 @@ impl TableTab {
             && (matches!(result, Err(TableDataError::Interrupted))
                 || session.transaction_status() != TransactionStatus::Idle)
         {
-            inner.native.take();
+            inner.retire_native(self.closing());
             inner.builder_catalogs.clear();
         }
         inner.pending = Some(ObservedTerminal {

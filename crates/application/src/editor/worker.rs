@@ -79,6 +79,30 @@ async fn release_outputs(shared: &Shared, previous: Option<Batch>) {
         .await;
 }
 
+/// How long a statement may keep running after its tab asked to close and requested its
+/// cancellation. On a route that stopped delivering, neither the cancel nor the
+/// statement's end can arrive, and the close would otherwise wait for as long.
+pub const CLOSE_STATEMENT_WAIT: Duration = Duration::from_secs(2);
+
+/// Run `work` to its end, unless the tab asks to close and `work` has not ended within
+/// [`CLOSE_STATEMENT_WAIT`] after that. Then `work` is dropped, which retires a session
+/// with a statement in flight, so its close is reported as unconfirmed. Returns whether
+/// `work` ended.
+async fn until_close(work: impl Future<Output = ()>, closed: &mut watch::Receiver<bool>) -> bool {
+    let abandon = async {
+        if closed.wait_for(|closed| *closed).await.is_ok() {
+            tokio::time::sleep(CLOSE_STATEMENT_WAIT).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = work => true,
+        () = abandon => false,
+    }
+}
+
 pub(super) async fn serve(
     mut session: Session,
     shared: Arc<Shared>,
@@ -88,6 +112,10 @@ pub(super) async fn serve(
 ) {
     let mut pending = Vec::new();
     loop {
+        // A close seen while a statement ran is already marked as seen.
+        if *closed.borrow() {
+            break;
+        }
         let request = tokio::select! {
             biased;
             _ = closed.changed() => break,
@@ -104,15 +132,17 @@ pub(super) async fn serve(
                 fingerprint,
                 response,
             } => {
-                estimate::process(
+                let estimate = estimate::process(
                     &mut session,
                     &shared,
                     submission,
                     fingerprint,
                     response,
                     &mut pending,
-                )
-                .await;
+                );
+                if !until_close(estimate, &mut closed).await {
+                    break;
+                }
                 continue;
             }
         };
@@ -121,7 +151,11 @@ pub(super) async fn serve(
         match accepted {
             Ok(Some((statements, bindings))) => {
                 let _ = response.send(Ok(shared.snapshot(&shared.lock())));
-                execute_batch(&mut session, &shared, &statements, &bindings, &mut pending).await;
+                let batch =
+                    execute_batch(&mut session, &shared, &statements, &bindings, &mut pending);
+                if !until_close(batch, &mut closed).await {
+                    break;
+                }
             }
             Ok(None) => {
                 let _ = response.send(Ok(shared.snapshot(&shared.lock())));
