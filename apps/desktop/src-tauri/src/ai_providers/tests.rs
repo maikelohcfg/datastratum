@@ -364,3 +364,24 @@ fn only_the_natively_detected_codex_can_be_configured_or_started() {
         CODEX_NOT_DETECTED
     );
 }
+
+#[test]
+fn local_only_blocks_model_listing_for_off_device_providers() {
+    let directory = tempfile::tempdir().unwrap();
+    let r = registry(directory.path());
+    let settings = r
+        .save_draft(draft(Anthropic, "https://api.anthropic.com", ""))
+        .unwrap();
+    let remote = settings.providers[0].id.clone();
+    r.store_test_key(&remote, "sk-ant-fixture-key", ProfileStorage::Session)
+        .unwrap();
+    // Nothing listens here; a loopback listing fails only when it connects.
+    let settings = r
+        .save_draft(draft(OpenAiCompatible, "http://127.0.0.1:9/v1", ""))
+        .unwrap();
+    let local = settings.providers[1].id.clone();
+    r.set_local_only(true).unwrap();
+    let list = |id: &str| tauri::async_runtime::block_on(r.models(id));
+    assert_eq!(list(&remote).unwrap_err(), LISTING_LOCAL_ONLY);
+    assert_ne!(list(&local).unwrap_err(), LISTING_LOCAL_ONLY);
+}

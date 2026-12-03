@@ -120,6 +120,8 @@ export async function verifyAiProviders(browser, origin, watch) {
     await status().getByText("Providers that leave this device are hidden.").waitFor();
     await item("Fixture OpenAI").getByText("Hidden by local-only mode.").waitFor();
     await codex.getByText("Hidden by local-only mode.").waitFor();
+    await b("Edit Fixture OpenAI").click(); assert(await b("Load models").isDisabled());
+    await dialog.getByText(/Turn it off to list models/).waitFor(); await b("Done").click();
     await dialog.getByRole("checkbox", {name:/Local providers only/}).uncheck();
     await item("Fixture OpenAI").getByText("Available for review").waitFor();
 

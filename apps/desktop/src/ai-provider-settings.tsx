@@ -132,9 +132,9 @@ export default function AiProviderSettingsDialog({ close }: { close: () => void 
         <div className="aip-model"><select id={id + "-model"} value={form.model} disabled={!!busy || !options.length} onChange={e => setForm(f => f && ({ ...f, model: e.target.value }))}>
           {!options.length && <option value="">{form.id ? "Load models from the provider" : "Add the provider first"}</option>}
           {options.map(m => <option key={m.id} value={m.id}>{text(m.displayName ? m.displayName + " · " + m.id : m.id)}{m.default ? " (default)" : ""}</option>)}</select>
-          <button type="button" disabled={!!busy || !current || current.endpoint !== form.endpoint.trim() || current.kind !== form.kind || current.key === "missing"}
+          <button type="button" disabled={!!busy || !current || current.endpoint !== form.endpoint.trim() || current.kind !== form.kind || current.key === "missing" || (settings?.localOnly && !current.local)}
             onClick={() => void loadModels()}>Load models</button></div>
-        <p className="aip-help">{current?.key === "missing" ? "Enter the API key before listing models." : "The list comes from the provider. Listing sends only the key, never database content."}</p>
+        <p className="aip-help">{current?.key === "missing" ? "Enter the API key before listing models." : settings?.localOnly && current && !current.local ? "Local providers only is on. Turn it off to list models from a provider that leaves this device." : "The list comes from the provider. Listing sends only the key, never database content."}</p>
         <div className="ai-actions"><button className="ai-primary" disabled={!!busy || !dirty || !form.label.trim() || !form.endpoint.trim()}>{form.id ? "Save provider" : "Add provider"}</button>
           <button type="button" disabled={!!busy} onClick={() => { setForm(null); setModels(null); }}>{form.id && !dirty ? "Done" : "Cancel"}</button></div>
       </form>}

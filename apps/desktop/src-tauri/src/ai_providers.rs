@@ -145,6 +145,7 @@ fn valid_label(label: &str) -> bool {
         })
 }
 
+const LISTING_LOCAL_ONLY: &str = "Local providers only is on. Turn it off to list models from a provider that leaves this device.";
 const CODEX_NAME: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
 const CODEX_NOT_DETECTED: &str = "DataStratum starts only the Codex CLI it finds itself, in a standard installation location or on its PATH. Install Codex there, then add the provider with the detected path.";
 
@@ -666,6 +667,10 @@ impl AiProviders {
                 .map_err(|_| "Correct the provider endpoint first.")?;
             if stored.kind == AiProviderKind::Codex && !self.native_codex(&stored.endpoint) {
                 return Err(CODEX_NOT_DETECTED.into());
+            }
+            // Listing sends the key (or starts Codex), so it leaves the device like a request.
+            if file.local_only && !target.on_device() {
+                return Err(LISTING_LOCAL_ONLY.into());
             }
             let status = self.key_status(stored, target.on_device());
             if status == AiKeyStatus::Missing {
