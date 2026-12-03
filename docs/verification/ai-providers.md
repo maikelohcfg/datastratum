@@ -60,4 +60,18 @@ python3 scripts/fixtures/manage.py down
 - The native key sheet was changed for macOS, Linux and Windows. The macOS build was compiled and tested here. The Windows dialog changes passed `cargo xwin check --target x86_64-pc-windows-msvc -p datastratum-desktop --all-targets` but were not run. The Linux GTK changes were not compiled in this checkout. Nobody opened the native sheet by hand during this run.
 - On Windows the Codex working directory is created in the user's temporary directory with inherited permissions. The 0700 mode applies only on Unix.
 - The adapters connect directly. They do not use HTTP proxies, follow redirects or pool connections.
+- A key read from the OS vault stays in process memory, zeroized when dropped, for the life of the application or until it is removed or its provider's endpoint changes. Each request copies it into the route that sends it.
+- Codex's `read-only` sandbox blocks writes but does not confine reads; Codex runs as the user. DataStratum disables every Codex tool that can read files and declines every command or file-change request. The test-only denial session leaves the shell enabled, and its `untrusted` approval policy lets Codex auto-approve commands it considers safe there; the product configuration has no shell.
+- The Codex executable must be the one DataStratum detects itself (`~/.local/bin`, `~/.cargo/bin`, Homebrew and system locations, or the application's PATH), named `codex` (`codex.exe` on Windows), a regular file and, on Unix, executable. A path from the WebView or an edited settings file is neither saved nor started. A user whose Codex lives elsewhere must put it on PATH.
+- On Windows, Codex is assigned to its kill-on-close job object just after it starts, so a process it started within that first instant could escape the job. The Windows path was compiled but not run.
 - The full desktop flow through a configured OpenAI-compatible or Anthropic provider was exercised through the native registry and adapter, and in the browser with an instrumented bridge. No installed-package walkthrough was made.
+
+## Review fixes
+
+An independent review found two major issues, which the reviewer fixed (`d510984`, `7cf787b`), and several minor ones fixed on `ai-review-fixes`:
+
+- Codex's unrequested-message backlog is capped at 4 MiB in total, as well as 4,096 messages. A scripted child that sent ten 512 KiB notifications failed with `codex_backlog_exceeded` (`codex::tests::unrequested_messages_are_bounded_by_bytes`).
+- Codex runs in its own process group (a job object on Windows). On macOS, a scripted child left a `sleep` running. Dropping the session, and separately `terminate_codex_processes()` (called on `RunEvent::Exit`), stopped that grandchild and the group, and removed the working directory.
+- Only the natively detected Codex executable can be saved, listed or started; another file named `codex`, the test binary, or an edited settings file is refused.
+- **Local providers only** refuses model listing for off-device providers before any connection or key use; loopback listing is unaffected.
+- Provider display names lose control, zero-width, line-separator and bidirectional formatting characters. The key sheet's Host line comes from the parsed connection URL, so it matches the Endpoint line (lower case, default port omitted; Unicode and percent-encoded hosts are refused at save).

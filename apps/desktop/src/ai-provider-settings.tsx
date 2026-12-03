@@ -13,7 +13,7 @@ const kindOrder: AiProviderKind[] = ["openAiCompatible", "anthropic", "codex", "
 const kindHelp: Record<AiProviderKind, string> = {
   openAiCompatible: "OpenAI, OpenRouter, LM Studio or Ollama's /v1 endpoint. Use HTTPS, or HTTP with a literal loopback address such as http://127.0.0.1:1234/v1.",
   anthropic: "Anthropic Messages API. Requests use a separately billed API key.",
-  codex: "Experimental. DataStratum starts your installed Codex CLI with your existing Codex login, in a read-only sandbox and an empty temporary folder. Its shell, file, web, plugin and MCP tools are disabled and every command or file-change request is declined. Codex adds its own instructions and sends requests to OpenAI under your Codex account.",
+  codex: "Experimental. DataStratum starts your installed Codex CLI with your existing Codex login, in an empty temporary folder. Its shell, file, web, plugin and MCP tools are disabled and every command or file-change request is declined. Codex's read-only sandbox prevents writes but does not hide files you can read; DataStratum leaves Codex no tool to read them. Codex adds its own instructions and sends requests to OpenAI under your Codex account.",
   ollama: "Ollama's native chat API. A loopback endpoint must report a locally installed tool-capable model.",
 };
 
