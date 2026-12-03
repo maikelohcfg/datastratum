@@ -6,7 +6,7 @@ import { Icon } from "./icons";
 import { nativeMessage } from "./sql-native";
 import { TableDialog } from "./table-forms";
 
-const formatOrder: ExportFormat[] = ["csv", "json", "parquet"];
+const formatOrder: ExportFormat[] = ["spreadsheet_csv", "csv", "json", "parquet"];
 const basename = (path: string) => path.split(/[\\/]/).at(-1) ?? "";
 function suggestedName(table: string, filtered: boolean, format: ExportFormat, previous: string | null) {
   const stem = previous || table + (filtered ? "-filtered" : "");
@@ -30,7 +30,7 @@ export function ExportSetup({
   const { target, table, query } = source;
   const [caps, setCaps] = useState<ExportCapability[] | null>(null),
     [attempt, setAttempt] = useState(0);
-  const [format, setFormat] = useState<ExportFormat>("csv"),
+  const [format, setFormat] = useState<ExportFormat>("spreadsheet_csv"),
     [filtered, setFiltered] = useState(!!query.filters.length);
   const [file, setFile] = useState<ExportDestination | null>(null),
     [picking, setPicking] = useState(false);

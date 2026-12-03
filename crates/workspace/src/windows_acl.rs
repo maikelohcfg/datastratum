@@ -1,4 +1,6 @@
-//! Validate an existing local state location before trusting its registration database.
+//! Validate local state locations and create private files on Windows.
+mod private_file;
+pub use private_file::{create_private_file, create_private_file_at};
 const PRIVATE: &str = "Choose a location with private access for the current account.";
 type Result<T> = std::result::Result<T, String>;
 use std::{

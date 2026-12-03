@@ -152,6 +152,67 @@ fn csv_and_json_keep_exact_values_names_and_null_distinctions() {
 }
 
 #[test]
+fn spreadsheet_csv_protects_headers_and_text_and_preserves_typed_numbers() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("sheet.csv");
+    let inputs = [
+        ("=label", "'=label"),
+        ("  +label", "'  +label"),
+        ("-123", "'-123"),
+        ("@label,\"part\"", "'@label,\"part\""),
+        ("\tlabel", "'\tlabel"),
+        ("\r\nlabel", "'\r\nlabel"),
+        ("\u{feff}＝label", "'\u{feff}＝label"),
+        ("sep=;", "'sep=;"),
+        (
+            "ordinary, \"text\"\nnext line",
+            "ordinary, \"text\"\nnext line",
+        ),
+    ];
+    let rows: Vec<_> = inputs
+        .iter()
+        .map(|(text, _)| {
+            vec![
+                Value::Text((*text).into()),
+                Value::Int64("-9007199254740993".into()),
+                Value::Decimal("-12.3400".into()),
+                Value::Null,
+                Value::Text(String::new()),
+            ]
+        })
+        .collect();
+    let columns = || {
+        vec![
+            column("=heading,\"quoted\"", 25, false),
+            column("integer", 20, false),
+            numeric("decimal", 12, 4),
+            column("missing", 25, true),
+            column("empty", 25, false),
+        ]
+    };
+    for format in [ExportFormat::SpreadsheetCsv, ExportFormat::Csv] {
+        write(&path, format, columns(), &[&rows]);
+        let safe = format == ExportFormat::SpreadsheetCsv;
+        let mut reader = csv::Reader::from_path(&path).unwrap();
+        assert_eq!(
+            &reader.headers().unwrap()[0],
+            if safe {
+                "'=heading,\"quoted\""
+            } else {
+                "=heading,\"quoted\""
+            }
+        );
+        for (row, (original, literal)) in reader.records().zip(inputs) {
+            let row = row.unwrap();
+            assert_eq!(&row[0], if safe { literal } else { original });
+            assert_eq!(&row[1], "-9007199254740993");
+            assert_eq!(&row[2], "-12.3400");
+        }
+        assert!(fs::read_to_string(&path).unwrap().ends_with(",,\"\"\r\n"));
+    }
+}
+
+#[test]
 fn empty_files_have_headers_or_typed_schema_and_zero_rows() {
     let temp = tempfile::tempdir().unwrap();
     for format in ExportFormat::ALL {
@@ -164,6 +225,7 @@ fn empty_files_have_headers_or_typed_schema_and_zero_rows() {
         );
         match format {
             ExportFormat::Csv => assert_eq!(fs::read(path).unwrap(), b"a,b\r\n"),
+            ExportFormat::SpreadsheetCsv => assert_eq!(fs::read(path).unwrap(), b"\"a\",\"b\"\r\n"),
             ExportFormat::Json => assert_eq!(fs::read(path).unwrap(), b"[]"),
             ExportFormat::Parquet => {
                 let file = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
@@ -364,7 +426,7 @@ fn text_formats_retain_unbounded_decimal_and_postgres_json_lexemes() {
 fn independent_pyarrow_reads_and_casts_all_three_exports() {
     let temp = tempfile::tempdir().unwrap();
     let source = rows();
-    for format in ExportFormat::ALL {
+    for format in [ExportFormat::Csv, ExportFormat::Json, ExportFormat::Parquet] {
         write(
             &temp.path().join(format!("records.{}", format.extension())),
             format,

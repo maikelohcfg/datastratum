@@ -5,16 +5,17 @@ use ts_rs::TS;
 #[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
     Csv,
+    SpreadsheetCsv,
     Json,
     Parquet,
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 3] = [Self::Csv, Self::Json, Self::Parquet];
+    pub const ALL: [Self; 4] = [Self::Csv, Self::SpreadsheetCsv, Self::Json, Self::Parquet];
 
     pub fn extension(self) -> &'static str {
         match self {
-            Self::Csv => "csv",
+            Self::Csv | Self::SpreadsheetCsv => "csv",
             Self::Json => "json",
             Self::Parquet => "parquet",
         }

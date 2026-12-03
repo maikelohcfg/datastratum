@@ -1,4 +1,4 @@
-use crate::{private, state_digest};
+use crate::{invalid, private};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions, Permissions},
     io,
@@ -12,6 +12,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 pub(crate) type ServerSocket = UnixStream;
 pub(crate) type ClientSocket = UnixStream;
+const SOCKET: &str = "ipc";
 #[derive(Clone)]
 pub struct Endpoint(PathBuf);
 fn uid() -> u32 {
@@ -19,29 +20,81 @@ fn uid() -> u32 {
 }
 impl Endpoint {
     pub fn for_state(state: &Path) -> io::Result<Self> {
-        // A fixed short directory also fits Darwin's 104-byte sockaddr_un.sun_path.
-        Ok(Self(PathBuf::from("/tmp").join(format!(
-            "datastratum-mcp-{}-{}",
-            uid(),
-            state_digest(state)?
-        ))))
+        if !state.is_absolute() {
+            return Err(invalid());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Both processes get the same short per-user directory from Darwin,
+            // including when a client launches its companion without TMPDIR.
+            use std::os::unix::ffi::OsStrExt;
+            let mut bytes = [0u8; libc::PATH_MAX as usize];
+            let n = unsafe {
+                libc::confstr(
+                    libc::_CS_DARWIN_USER_TEMP_DIR,
+                    bytes.as_mut_ptr().cast(),
+                    bytes.len(),
+                )
+            };
+            if n <= 1 || n > bytes.len() {
+                return Err(private());
+            }
+            let root = Path::new(std::ffi::OsStr::from_bytes(&bytes[..n - 1]));
+            let directory = root.join(format!("ds-mcp-{}", crate::state_digest(state)?));
+            Ok(Self(directory))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(Self(state.join("external-mcp")))
+        }
     }
-    fn directory(&self, create: bool) -> io::Result<()> {
+    fn directory(&self, create: bool) -> io::Result<(File, PathBuf)> {
+        let parent = self.0.parent().ok_or_else(private)?;
+        #[cfg(not(target_os = "macos"))]
         if create {
-            match DirBuilder::new().mode(0o700).create(&self.0) {
+            DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(parent)?;
+        }
+        let parent = parent.canonicalize()?;
+        let user = uid();
+        let m = fs::metadata(&parent)?;
+        if m.uid() != user || m.mode() & 0o022 != 0 {
+            return Err(private());
+        }
+        for ancestor in parent.ancestors().skip(1) {
+            let m = fs::metadata(ancestor)?;
+            if (m.uid() != user && m.uid() != 0)
+                || (m.mode() & 0o022 != 0 && !(m.uid() == 0 && m.mode() & 0o1000 != 0))
+            {
+                return Err(private());
+            }
+        }
+        let path = parent.join(self.0.file_name().ok_or_else(private)?);
+        if create {
+            match DirBuilder::new().mode(0o700).create(&path) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
                 other => other?,
             }
         }
-        let m = fs::symlink_metadata(&self.0)?;
-        if !m.is_dir() || m.uid() != uid() || m.mode() & 0o777 != 0o700 {
+        let dir = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&path)?;
+        let m = dir.metadata()?;
+        if m.uid() != user || m.mode() & 0o777 != 0o700 {
             return Err(private());
         }
-        Ok(())
+        // A saved state directory can exceed sun_path. Linux resolves this
+        // short name through the inspected directory descriptor in each process.
+        #[cfg(target_os = "linux")]
+        let path = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+        Ok((dir, path))
     }
     pub(crate) async fn connect(&self) -> io::Result<ClientSocket> {
-        self.directory(false)?;
-        let path = self.0.join("desktop.sock");
+        let (_directory, path) = self.directory(false)?;
+        let path = path.join(SOCKET);
         let m = fs::symlink_metadata(&path)?;
         if !m.file_type().is_socket() || m.uid() != uid() || m.mode() & 0o777 != 0o600 {
             return Err(private());
@@ -63,10 +116,11 @@ pub(crate) struct Listener {
     socket: UnixListener,
     path: PathBuf,
     _lock: File,
+    _directory: File,
 }
 impl Listener {
     pub(crate) fn bind(endpoint: &Endpoint) -> io::Result<Self> {
-        endpoint.directory(true)?;
+        let (directory, base) = endpoint.directory(true)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -74,11 +128,11 @@ impl Listener {
             .truncate(false)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(endpoint.0.join("listener.lock"))?;
+            .open(base.join("listener.lock"))?;
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let path = endpoint.0.join("desktop.sock");
+        let path = base.join(SOCKET);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.file_type().is_socket() && m.uid() == uid() => fs::remove_file(&path)?,
             Ok(_) => return Err(private()),
@@ -91,6 +145,7 @@ impl Listener {
             socket,
             path,
             _lock: lock,
+            _directory: directory,
         })
     }
     pub(crate) async fn accept(&mut self) -> io::Result<ServerSocket> {
@@ -102,5 +157,42 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn private_listener_isolates_states_and_recovers_an_abandoned_socket() {
+        let root = std::env::temp_dir().join(format!(
+            "ds-mcp-test-{}",
+            crate::crypto::nonce::<16>().unwrap()
+        ));
+        let long = "long-test-state-".repeat(8);
+        let first = Endpoint::for_state(&root.join(&long).join("first")).unwrap();
+        let second = Endpoint::for_state(&root.join(long).join("second")).unwrap();
+        assert!(first.connect().await.is_err());
+        assert!(second.connect().await.is_err());
+        let (handle, path) = first.directory(true).unwrap();
+        assert_eq!(handle.metadata().unwrap().mode() & 0o777, 0o700);
+        std::os::unix::net::UnixListener::bind(path.join(SOCKET)).unwrap();
+        let mut active = Listener::bind(&first).unwrap();
+        assert!(Listener::bind(&first).is_err());
+        assert!(second.connect().await.is_err());
+        let _client = first.connect().await.unwrap();
+        active.accept().await.unwrap();
+        drop(active);
+        assert!(first.connect().await.is_err());
+        let mut restarted = Listener::bind(&first).unwrap();
+        let _client = first.connect().await.unwrap();
+        restarted.accept().await.unwrap();
+        drop(restarted);
+        drop(handle);
+        #[cfg(target_os = "macos")]
+        fs::remove_dir_all(&first.0).unwrap();
+        #[cfg(not(target_os = "macos"))]
+        fs::remove_dir_all(&root).unwrap();
     }
 }

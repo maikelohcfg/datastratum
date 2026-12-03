@@ -185,11 +185,16 @@ fn live_backup_commands_verify_archived_baseline() {
         test_invoke(
             &app.window,
             "backup_restore",
-            json!({"id":id,"approvalId":Uuid::new_v4().to_string()})
+            json!({"id":id,"approvalId":Uuid::new_v4().to_string(),"trustedArchiveHash":review["archiveHash"]})
         )
         .is_err()
     );
-    let approve = json!({"id":id,"approvalId":review["approvalId"]});
+    let decision = json!({"id":id,"approvalId":review["approvalId"]});
+    assert!(test_invoke(&app.window, "backup_restore", decision.clone()).is_err());
+    let mut approve = decision;
+    approve["trustedArchiveHash"] = json!("unreviewed archive");
+    assert!(test_invoke(&app.window, "backup_restore", approve.clone()).is_err());
+    approve["trustedArchiveHash"] = review["archiveHash"].clone();
     app.call("backup_restore", approve.clone());
     let restored = app.done(id);
     assert_eq!(restored["phase"], "restored", "{restored}");

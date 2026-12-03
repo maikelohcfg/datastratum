@@ -845,7 +845,7 @@ export type TableObservation = { changeId: string, keyDescription: string, check
 
 export type TableVerification = { reviewId: string, sessionId: string, observations: Array<TableObservation>, };
 
-export type ExportFormat = "csv" | "json" | "parquet";
+export type ExportFormat = "csv" | "spreadsheet_csv" | "json" | "parquet";
 
 export type ExportCapability = { format: ExportFormat, reason: string | null, };
 

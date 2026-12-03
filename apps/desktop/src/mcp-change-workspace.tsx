@@ -87,6 +87,7 @@ export function ChangeHistory({items,busy,run}:{items:McpChangeReceipt[]}&Props)
 function Grant({grant:g,client,receipts,reviewFresh,...props}:Props & {grant:McpChangeGrant;client:McpClient;receipts:McpChangeReceipt[];reviewFresh:(()=>void)|null}){
   const [dialog,show]=useState<"approve"|"revoke"|null>(null),deadline=Date.parse(g.decisionExpiresAt ?? g.expiresAt);
   const decision=g.canRevoke && g.phase==="review" && !!g.approvalId && !!g.digest && Date.now()<deadline;
+  const sameValue=g.replacement===g.scope.expected;
   const pending=["granted","proposed","review"].includes(g.phase);
   const receipt=receipts.find(r=>r.jobId===g.jobId);
   const [title,description]=headings[g.phase];
@@ -99,10 +100,10 @@ function Grant({grant:g,client,receipts,reviewFresh,...props}:Props & {grant:Mcp
       {observation && <div className="mcp-section"><h3>{observations[observation]}</h3>{observation!=="oversized" && g.observed!==null && <CellValue value={g.observed}/>}
         {g.phase==="unknown" && <p>The original commit remains unconfirmed.</p>}</div>}
     </section><section className="mcp-card"><header><h2>{g.phase==="review" ? "Desktop decision" : "Request receipt"}</h2><p>{text(client.label)} · Staging</p></header>
-      <div className="mcp-section"><p>One guarded UPDATE holds the row lock until commit or rollback.</p>
+      <div className="mcp-section"><p>{g.phase==="review" && sameValue ? "The proposed text matches the current value. Decline this request." : "One guarded UPDATE holds the row lock until commit or rollback."}</p>
         {pending && <p>{g.phase==="review" ? "Decision expires" : "Scope expires"} · {new Date(deadline).toLocaleString()}</p>}
         {g.jobId && <p>Job <code>{text(g.jobId)}</code></p>}{receipt?.sqlstate && <p>PostgreSQL · SQLSTATE <code>{text(receipt.sqlstate)}</code></p>}</div>
-      <div className="mcp-actions">{g.phase==="review" && <><button className="mcp-primary" disabled={props.busy || !decision} onClick={()=>show("approve")}>Review approval…</button>
+      <div className="mcp-actions">{g.phase==="review" && <><button className="mcp-primary" disabled={props.busy || !decision || sameValue} onClick={()=>show("approve")}>Review approval…</button>
         <button disabled={props.busy || !decision} onClick={()=>decide(false)}>Decline</button></>}
         {g.canRevoke && <button disabled={props.busy} onClick={()=>show("revoke")}>Revoke scope…</button>}
         {receipt?.canVerify && g.jobId && <button disabled={props.busy} onClick={()=>void props.run(()=>mcpNative.verifyChange(g.jobId!))}>Verify on fresh session</button>}

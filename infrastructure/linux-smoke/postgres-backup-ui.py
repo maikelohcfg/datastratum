@@ -165,6 +165,7 @@ class BackupSurface(snapshot.SnapshotSurface):
             checkpoint("review")
             if scenario == "interrupted":
                 checkpoint("arm")
+            self.press("I trust the creators of this archive’s database objects.")
             self.press("Restore to orders_recovery")
             if scenario == "interrupted":
                 checkpoint("waiting")

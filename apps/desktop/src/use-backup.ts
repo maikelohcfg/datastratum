@@ -47,11 +47,11 @@ export function useBackup(target: Target, opened: boolean, active: boolean) {
     setSelecting(next.operation === "restore" && ["ready","blocked"].includes(next.phase));
     setTargetId(next.target?.profileId ?? "");
   };
-  const act = useCallback((prior: BackupStatus, action: BackupAction) => {
+  const act = useCallback((prior: BackupStatus, action: BackupAction, trustedArchiveHash?: string) => {
     if (!active || lock.current || (uncertain && action !== "status")) return;
     if (["start","restore","stop"].includes(action)) setUncertain(true);
     void run(action === "verify" ? "Checking fresh connection" : action === "status" ? "Reading utility receipt" : "Sending decision",
-      () => backupAction(prior,action), publish);
+      () => backupAction(prior,action,trustedArchiveHash), publish);
   }, [active,uncertain,run]);
   useEffect(() => {
     if (!active || !s || !inProgress(s) || error || busy || uncertain) return;

@@ -14,12 +14,16 @@ impl TextWriter {
     pub fn new(file: File, format: ExportFormat, columns: &[Column]) -> Result<Self, ExportError> {
         let mut out = BufWriter::with_capacity(64 * 1024, file);
         match format {
-            ExportFormat::Csv => {
+            ExportFormat::Csv | ExportFormat::SpreadsheetCsv => {
                 for (i, column) in columns.iter().enumerate() {
                     if i > 0 {
                         bytes(&mut out, b",")?;
                     }
-                    csv_field(&mut out, &column.name)?;
+                    csv_field(
+                        &mut out,
+                        &column.name,
+                        format == ExportFormat::SpreadsheetCsv,
+                    )?;
                 }
                 bytes(&mut out, b"\r\n")?;
             }
@@ -59,8 +63,12 @@ impl TextWriter {
                 if i > 0 {
                     bytes(&mut self.out, b",")?;
                 }
-                if self.format == ExportFormat::Csv {
-                    csv_value(&mut self.out, value)?;
+                if self.format != ExportFormat::Json {
+                    csv_value(
+                        &mut self.out,
+                        value,
+                        self.format == ExportFormat::SpreadsheetCsv,
+                    )?;
                 } else {
                     json_string(&mut self.out, &column.name)?;
                     bytes(&mut self.out, b":")?;
@@ -69,7 +77,7 @@ impl TextWriter {
             }
             bytes(
                 &mut self.out,
-                if self.format == ExportFormat::Csv {
+                if self.format != ExportFormat::Json {
                     b"\r\n"
                 } else {
                     b"}"
@@ -102,11 +110,30 @@ fn json_string(out: &mut impl Write, s: &str) -> Result<(), ExportError> {
     serde_json::to_writer(out, s).map_err(|_| ExportError::Write)
 }
 
-fn csv_field(out: &mut impl Write, s: &str) -> Result<(), ExportError> {
-    if !s.is_empty() && s != "\\." && !s.bytes().any(|b| matches!(b, b',' | b'"' | b'\n' | b'\r')) {
+// Some spreadsheet importers trim leading whitespace, controls or a byte-order
+// mark before detecting a formula. Protect the original field before CSV escaping.
+fn spreadsheet_prefix(s: &str) -> bool {
+    let trimmed =
+        s.trim_start_matches(|c: char| c.is_whitespace() || c.is_control() || c == '\u{feff}');
+    s.starts_with(['\t', '\r', '\n'])
+        || trimmed
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("sep="))
+        || trimmed.starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
+}
+
+fn csv_field(out: &mut impl Write, s: &str, spreadsheet_text: bool) -> Result<(), ExportError> {
+    if !spreadsheet_text
+        && !s.is_empty()
+        && s != "\\."
+        && !s.bytes().any(|b| matches!(b, b',' | b'"' | b'\n' | b'\r'))
+    {
         return bytes(out, s.as_bytes());
     }
     bytes(out, b"\"")?;
+    if spreadsheet_text && spreadsheet_prefix(s) {
+        bytes(out, b"'")?;
+    }
     for (i, part) in s.split('"').enumerate() {
         if i > 0 {
             bytes(out, b"\"\"")?;
@@ -129,7 +156,7 @@ fn hex(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn csv_value(out: &mut impl Write, value: &Value) -> Result<(), ExportError> {
+fn csv_value(out: &mut impl Write, value: &Value, spreadsheet: bool) -> Result<(), ExportError> {
     match value {
         Value::Null => Ok(()),
         Value::Bool(b) => bytes(out, if *b { b"true" } else { b"false" }),
@@ -137,14 +164,12 @@ fn csv_value(out: &mut impl Write, value: &Value) -> Result<(), ExportError> {
             bytes(out, b"\\x")?;
             hex(out, data).map_err(|_| ExportError::Write)
         }
-        Value::Int64(s)
-        | Value::UInt64(s)
-        | Value::Decimal(s)
-        | Value::Float(s)
-        | Value::Text(s)
-        | Value::Temporal(s)
-        | Value::Uuid(s)
-        | Value::Json(s) => csv_field(out, s),
+        Value::Int64(s) | Value::UInt64(s) | Value::Decimal(s) | Value::Float(s) => {
+            csv_field(out, s, false)
+        }
+        Value::Text(s) | Value::Temporal(s) | Value::Uuid(s) | Value::Json(s) => {
+            csv_field(out, s, spreadsheet)
+        }
         Value::NativeBinary(_) | Value::NativeText(_) => Err(ExportError::RowShape),
     }
 }

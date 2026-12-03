@@ -49,6 +49,9 @@ pub struct Export {
     /// New .csv, .json or .parquet output file.
     #[arg(long)]
     output: PathBuf,
+    /// Prefix formula-like headers and text with an apostrophe in a .csv file.
+    #[arg(long)]
+    spreadsheet_safe: bool,
 }
 
 pub(super) fn print(data: &impl Serialize) -> Result<()> {
@@ -66,7 +69,13 @@ fn temporary(path: &Path) -> Result<NamedTempFile> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    Ok(NamedTempFile::new_in(parent)?)
+    #[cfg(unix)]
+    let file = NamedTempFile::new_in(parent)?;
+    #[cfg(windows)]
+    let file = tempfile::Builder::new().make_in(parent, |path| {
+        datastratum_workspace::windows_acl::create_private_file(path, false)
+    })?;
+    Ok(file)
 }
 
 fn publish(temp: NamedTempFile, path: &Path) -> Result<()> {
@@ -157,7 +166,7 @@ pub fn diff(args: Diff) -> Result<()> {
 }
 
 pub async fn export(args: Export, mode: ConnectionMode) -> Result<()> {
-    let format = ExportFormat::ALL
+    let format = [ExportFormat::Csv, ExportFormat::Json, ExportFormat::Parquet]
         .into_iter()
         .find(|f| {
             args.output
@@ -166,6 +175,11 @@ pub async fn export(args: Export, mode: ConnectionMode) -> Result<()> {
                 .is_some_and(|x| x.eq_ignore_ascii_case(f.extension()))
         })
         .ok_or("Choose a .csv, .json or .parquet output file.")?;
+    let format = match (format, args.spreadsheet_safe) {
+        (ExportFormat::Csv, true) => ExportFormat::SpreadsheetCsv,
+        (_, true) => return Err("--spreadsheet-safe requires a .csv output file.".into()),
+        (format, false) => format,
+    };
     let destination = temporary(&args.output)?;
     let source = LauncherConnection::from_environment(mode)?;
     let mut metadata = source.connect().await?;

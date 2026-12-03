@@ -57,7 +57,7 @@ function backupBridge() {
         exitCode:null,approvalId:blocked?null:crypto.randomUUID(),checks:[row("Separate database","Distinct identity"),row("Empty restore target","Empty")]});
     }
     if (cmd==="backup_restore") {
-      if (prior.phase!=="ready" || prior.approvalId!==args.approvalId || !args.approvalId) throw Error("Wrong approval");
+      if (prior.phase!=="ready" || prior.approvalId!==args.approvalId || !args.approvalId || prior.archiveHash!==args.trustedArchiveHash) throw Error("Wrong approval");
       if (state.lose) {state.lose=false;update(args.id,"unknown",{unknownOutcome:true,exitCode:0,approvalId:null});throw Error("Native reply interrupted");}
       return update(args.id,"restoring",{exitCode:0,approvalId:null});
     }
@@ -78,7 +78,13 @@ export async function verifyPostgresBackup(browser, origin, watch) {
   const calls=name=>page.evaluate(name=>window.backupFixture.calls.filter(x=>x.cmd===name).length,name);
   async function enter(database="orders_dev") {await button(database).click();await button("Back up database…").click();await panel.waitFor();}
   async function choose(id) {await select.selectOption(id);await button("Check target").click();}
-  async function submit() {await button("Review restore…").click();await button("Restore to orders_recovery").click();}
+  async function submit() {
+    await button("Review restore…").click();
+    const restore = button("Restore to orders_recovery");
+    assert.equal(await restore.isDisabled(),true);
+    await page.getByRole("checkbox",{name:"I trust the creators of this archive’s database objects."}).check();
+    await restore.click();
+  }
   try {
     await page.goto(origin);
     await page.getByRole("button",{name:"Collapse database",exact:true}).click();

@@ -29,11 +29,14 @@ datastratum snapshot --schema public --output before.json
 datastratum snapshot --schema public --output after.json
 datastratum diff --reference before.json --target after.json
 datastratum export --schema public --table orders --output orders.csv
+datastratum export --schema public --table orders --output orders-sheet.csv --spreadsheet-safe
 datastratum export --schema public --table orders --output orders.json
 datastratum export --schema public --table orders --output orders.parquet
 ```
 
 Exports use a dedicated PostgreSQL read snapshot and the desktop format writers. Ctrl+C cancels the read. An output file becomes visible only after the encoder finishes.
+
+CSV preserves exact database text by default. Use `--spreadsheet-safe` when the file will be opened in a spreadsheet. The writer prefixes formula-like headers and text with an apostrophe and keeps numeric columns in their original export representation.
 
 ## Run a workspace job once
 

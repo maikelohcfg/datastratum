@@ -440,6 +440,7 @@ pub(crate) async fn backup_restore(
     profiles: State<'_, Profiles>,
     id: String,
     approval_id: String,
+    trusted_archive_hash: String,
 ) -> Result<BackupStatus> {
     let id = uuid(&id)?;
     let lease = app.ledger()?.existing_lease(id)?;
@@ -449,6 +450,7 @@ pub(crate) async fn backup_restore(
         || r.owner != app.instance.to_string()
         || !current(&r.status)
         || r.status.approval_id.as_deref() != Some(&approval_id)
+        || r.status.archive_hash.as_deref() != Some(trusted_archive_hash.as_str())
     {
         return Err(STALE.into());
     }

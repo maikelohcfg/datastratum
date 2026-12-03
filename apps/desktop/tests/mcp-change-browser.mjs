@@ -15,7 +15,7 @@ function changeBridge(sql) {
   const scope={id:"scope",connectionId:"pg",connectionName:"Staging",connectionRevision:3,database:"postgres",schema:"public",table:"orders",keyColumn:"id",keyValue:key,
     column:"status",expected:old,writer:"ds_mcp_row_writer",relationOid:"16388",xmin:"740",wrapBoundary:"4294968036",sql};
   const f=window.changeTest={view,user,scope,calls:[],result:"committed",nextObservation:"intended",scopeReads:0,
-    phase(phase){const g=user.change;Object.assign(g,{phase,canRevoke:true,replacement,proposalId:"p",approvalId:"a",digest:"d".repeat(64),decisionExpiresAt:g.expiresAt});
+    phase(phase,value=replacement){const g=user.change;Object.assign(g,{phase,canRevoke:true,replacement:value,proposalId:"p",approvalId:"a",digest:"d".repeat(64),decisionExpiresAt:g.expiresAt});
       window.dispatchEvent(new Event("focus"));},
     finish(status){const g=user.change;g.phase=status;g.jobId="j";Object.assign(g,status==="conflict"?{observation:"different",observed:"shipped"}:{});
       view.changeReceipts=[{jobId:"j",approvalId:"a",status,...(status==="failed"?{sqlstate:"42501"}:{}),canVerify:["unknown","conflict"].includes(status),observation:g.observation}];
@@ -91,7 +91,10 @@ export async function verifyMcpChange(browser,origin,watch){
     await modal.getByText(/A commit already sent to PostgreSQL can finish/).waitFor();await b("Revoke scope").click();await h("Applying approved change").waitFor();
     assert.equal(await b("Revoke scope…").count(),0);
     await p.evaluate(()=>window.changeTest.finish("failed"));await h("Staging change rolled back").waitFor();await p.getByText("42501",{exact:true}).waitFor();
-    await phase("review");await b("Decline").click();await h("Request declined").waitFor();assert.equal((await calls("mcp_change_decide")).at(-1).approve,false);
+    await p.evaluate(()=>{const f=window.changeTest;f.phase("review",f.scope.expected);});
+    await p.getByText("The proposed text matches the current value. Decline this request.").waitFor();
+    assert(await b("Review approval…").isDisabled());
+    await b("Decline").click();await h("Request declined").waitFor();assert.equal((await calls("mcp_change_decide")).at(-1).approve,false);
     await phase("granted");await b("Revoke scope…").click();await b("Revoke scope").click();await h("Proposal scope revoked").waitFor();assert.equal(await b("Review selected cell").count(),0);
     await p.setViewportSize({width:1440,height:900});await phase("review");await p.evaluate(()=>window.emitMcpFixture("mcp-change-request",{clientId:"c1"}));
     await b("Review staging row change").click();await h("Review staging row change").waitFor();

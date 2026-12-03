@@ -51,9 +51,9 @@ export async function openBackupReceipt(id: string, source: BackupEndpoint) {
   return s;
 }
 export type BackupAction = "status" | "start" | "restore" | "stop" | "verify";
-export async function backupAction(prior: BackupStatus, action: BackupAction) {
-  if (action === "restore" && (prior.phase !== "ready" || !prior.approvalId)) throw Error(mismatch);
-  const args = action === "restore" ? { id: prior.id, approvalId: prior.approvalId } : { id: prior.id };
+export async function backupAction(prior: BackupStatus, action: BackupAction, trustedArchiveHash?: string) {
+  if (action === "restore" && (prior.phase !== "ready" || !prior.approvalId || !trustedArchiveHash || trustedArchiveHash !== prior.archiveHash)) throw Error(mismatch);
+  const args = action === "restore" ? { id: prior.id, approvalId: prior.approvalId, trustedArchiveHash } : { id: prior.id };
   const s = checked(await invoke<BackupStatus>("backup_" + action, args));
   if (s.id !== prior.id || s.operation !== prior.operation || s.archiveId !== prior.archiveId || !sameEndpoint(s.source, prior.source)
     || (prior.target && (!s.target || !sameEndpoint(s.target, prior.target))) || (prior.archiveHash && s.archiveHash !== prior.archiveHash)

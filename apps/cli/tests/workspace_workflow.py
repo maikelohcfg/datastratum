@@ -73,7 +73,12 @@ def exercise(binary):
             captured = call("snapshot", "--output", left)
             assert captured["tables"] == 1
             call("snapshot", "--output", left, ok=False)
-            sql(db, "ALTER TABLE orders ADD COLUMN shipping_date date", "cli_fixture")
+            sql(
+                db,
+                """ALTER TABLE orders ADD COLUMN shipping_date date,
+                   ADD COLUMN "=heading" text DEFAULT '@fixture label'""",
+                "cli_fixture",
+            )
             call("snapshot", "--output", right)
             difference = call("diff", "--reference", left, "--target", right)
             assert any("shipping_date" in json.dumps(i) for i in difference["items"])
@@ -86,7 +91,9 @@ def exercise(binary):
                 )
                 if suffix == "csv":
                     with dest.open(newline="") as src:
-                        assert sorted(r["amount"] for r in csv.DictReader(src)) == [
+                        rows = list(csv.DictReader(src))
+                        assert all(r["=heading"] == "@fixture label" for r in rows)
+                        assert sorted(r["amount"] for r in rows) == [
                             "1.0000",
                             "35.0700",
                         ]
@@ -97,6 +104,17 @@ def exercise(binary):
                     )
                 if suffix == "parquet":
                     assert dest.read_bytes()[:4] == dest.read_bytes()[-4:] == b"PAR1"
+            sheet = work / "orders-sheet.csv"
+            exported = call(
+                "export", "--table", "orders", "--output", sheet, "--spreadsheet-safe"
+            )
+            assert exported["format"] == "spreadsheet_csv" and exported["rows"] == 2
+            with sheet.open(newline="") as src:
+                rows = list(csv.DictReader(src))
+                assert len(rows) == 2 and all(
+                    r["'=heading"] == "'@fixture label" for r in rows
+                )
+                assert sorted(r["amount"] for r in rows) == ["1.0000", "35.0700"]
             workspace = ROOT / "docs/design/workspace-schedules-v1/example"
             (shared_query,) = (workspace / "queries").glob("*.sql")
             monthly = call("query", "--file", shared_query)

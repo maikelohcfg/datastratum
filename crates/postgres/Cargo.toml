@@ -35,6 +35,10 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22"
+datastratum-workspace = { path = "../workspace" }
+
 [dev-dependencies]
 log = "0.4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

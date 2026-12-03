@@ -7,7 +7,7 @@ mod wire;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, task::JoinSet, time::timeout};
 use wire::*;
 
@@ -392,7 +392,8 @@ fn private() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "unverified_peer")
 }
 
-pub(crate) fn state_digest(path: &Path) -> io::Result<String> {
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn state_digest(path: &std::path::Path) -> io::Result<String> {
     if !path.is_absolute() {
         return Err(invalid());
     }

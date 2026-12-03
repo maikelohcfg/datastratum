@@ -149,8 +149,8 @@ export default function BackupWorkspace({target, overview, opened, active, open,
     {body}
     {s && !setup && <div className="bk-return">{action("Back to backups",model.reset,false)}</div>}
     {busy && <p role="status" className="bk-working">{busy}…</p>}
-    {validDecision && decision && <Approval s={decision} dismiss={dismiss} confirm={() => {
-      setDecision(null); if (visible.current) model.act(decision,"restore");
+    {validDecision && decision && <Approval key={decision.approvalId} s={decision} dismiss={dismiss} confirm={trustedArchiveHash => {
+      setDecision(null); if (visible.current) model.act(decision,"restore",trustedArchiveHash);
     }}/>}
   </Frame>;
 }

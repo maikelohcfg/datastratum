@@ -93,15 +93,17 @@ fn stamp(file: &File) -> io::Result<Stamp> {
     })
 }
 
+#[cfg(unix)]
 pub(crate) fn private_file(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
+    options.read(true).write(true).create_new(true).mode(0o600);
     options.open(path)
+}
+
+#[cfg(windows)]
+pub(crate) fn private_file(path: &Path) -> io::Result<File> {
+    datastratum_workspace::windows_acl::create_private_file(path, false)
 }
 
 fn open_existing(path: &Path, directory: bool) -> io::Result<File> {

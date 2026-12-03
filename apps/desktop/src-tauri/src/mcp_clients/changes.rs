@@ -229,16 +229,8 @@ impl Registry {
                 if g.view.phase != "granted" {
                     return Err(CHANGED.into());
                 }
-                if replacement.value == g.view.scope.expected {
-                    g.enabled = false;
-                    g.view.phase = "denied".into();
-                    self.store.scoped(
-                        &g.audit(None, "propose_data_changes"),
-                        "Staging proposal refused",
-                        0,
-                    )?;
-                    return Err(CHANGED.into());
-                }
+                // Proposal-only consent keeps the original private. Every valid
+                // replacement takes the same path to a trusted desktop decision.
                 let proposal = new_id();
                 self.store.scoped(
                     &g.audit(Some(&proposal), "propose_data_changes"),

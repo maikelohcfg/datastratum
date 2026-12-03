@@ -104,7 +104,8 @@ Open a PostgreSQL table or view and choose **Export…** on its Data toolbar. Se
 
 | Format | File representation |
 | --- | --- |
-| CSV | UTF-8 column headers and CRLF records. SQL NULL is an unquoted empty field. Empty text is a quoted empty field. |
+| Spreadsheet CSV (default) | Adds a leading apostrophe to formula-like headers and text for opening in a spreadsheet. Numeric database columns retain their exact export representation. |
+| CSV | Preserves the original headers and text for data exchange. A spreadsheet may evaluate formula-like content. Both CSV options use UTF-8 and CRLF records. SQL NULL is an unquoted empty field. Empty text is a quoted empty field. |
 | JSON | A UTF-8 array of row objects. PostgreSQL bigint and exact numeric values use strings. SQL NULL is JSON null. |
 | Parquet | Typed columnar row groups. Fixed-scale PostgreSQL numeric values with a representable precision up to 38 use DECIMAL. Timestamps with a time zone use UTC-adjusted microseconds. |
 
@@ -426,7 +427,7 @@ Open the source table from a saved PostgreSQL connection and choose **Transfer t
 
 In Explorer, select the database under a saved PostgreSQL connection and choose **Back up database…**. The workspace shows the source, read role, estimated relation size and detected tools. Choose an unused local filename, then **Create archive**. The receipt records the archive size, SHA-256 and verification baseline from the same PostgreSQL snapshot.
 
-From the completed receipt, choose **Restore to another database…**, select a saved PostgreSQL target and choose **Check target**. Review the archive, database and role, then confirm the button naming that database. The selected restore role owns the new objects. **Verify restored database** compares the target through a fresh connection. If the app exits during commit, reopen the receipt from the recovery database and choose **Check on fresh connection**. The original transaction outcome remains visible alongside the later observation. [Approved design](../../docs/design/postgres-backup-restore-v1/review.md) · [Verification and supported scope](../../docs/verification/postgres-backup-restore.md)
+From the completed receipt, choose **Restore to another database…**, select a saved PostgreSQL target and choose **Check target**. Review the archive, database and role. Restore can execute functions and expressions supplied by the source database using the target role’s permissions. Confirm that you trust the creators of those objects, then choose the button naming the destination. Each restore requires its own decision. The selected restore role owns the new objects. **Verify restored database** compares the target through a fresh connection. If the app exits during commit, reopen the receipt from the recovery database and choose **Check on fresh connection**. The original transaction outcome remains visible alongside the later observation. [Approved design](../../docs/design/postgres-backup-restore-v1/review.md) · [Verification and supported scope](../../docs/verification/postgres-backup-restore.md)
 
 ## Inspect PostgreSQL administration
 
@@ -481,7 +482,7 @@ For 15 minutes, the paired session can discover the opaque handle with `list_que
 
 1. Connect to a saved PostgreSQL profile classified as **Staging**. Pair the MCP client in **External clients**. In **Table Data**, select a text cell and choose **Allow a row change proposal…**. Check the client, original value and row key before allowing one proposal. The scope lasts up to 15 minutes on that paired session.
 2. The client calls `list_change_grants`, submits one typed replacement with `propose_data_changes` and queues its proposal with `request_execution`. You can continue working while the proposal waits. The desktop shows the expected and proposed values, saved connection, restricted writer, exact statement and six typed parameters.
-3. Choose **Review approval…**. **Approve and apply once** admits one transaction on the reviewed staging connection. **Decline** ends the request. The decision expires after five minutes or when its parent scope expires, whichever comes first. The client can read its own approval and job status while its pairing and grant are valid.
+3. Choose **Review approval…**. **Approve and apply once** admits one transaction on the reviewed staging connection. If the proposed text already matches the current value, the desktop offers **Decline** and keeps the request pending until you decide or it expires. **Decline** ends the request. The decision expires after five minutes or when its parent scope expires, whichever comes first. The client can read its own approval and job status while its pairing and grant are valid.
 4. If someone changed the row, inspect the conflict and use **Keep database value**. If the commit acknowledgement was lost, choose **Verify on fresh session**. Verification records what another connection sees once the original writer has ended. The original commit receipt remains uncertain.
 
 This revision supports one non-null PostgreSQL `text` field of up to 256 UTF-8 bytes on an ordinary table with a single `bigint` primary key. Empty text is valid. The native writer requires a restricted `ds_mcp_row_writer` role and checks the table for additional effects, including triggers, rules and dependent constraints. The client receives opaque handles and status. The current database value, row identity, SQL and credentials stay local. [Implementation and verification](../../docs/verification/mcp-postgres-row-proposal.md)

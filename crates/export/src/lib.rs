@@ -100,7 +100,7 @@ impl ExportWriter {
                 let progress = writer.progress();
                 (Output::Parquet(Box::new(writer)), progress)
             }
-            ExportFormat::Csv | ExportFormat::Json => {
+            ExportFormat::Csv | ExportFormat::SpreadsheetCsv | ExportFormat::Json => {
                 let writer = text::TextWriter::new(file, format, &columns)?;
                 let progress = writer.progress()?;
                 (Output::Text(writer), progress)

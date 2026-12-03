@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { BackupEndpoint, BackupStatus, BackupTableSample, BackupUtilities } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
 import { Icon } from "./icons";
@@ -82,10 +82,11 @@ export function Proof({s, action}: {s: BackupStatus; action: ReactNode}) {
       <Fact name="Reference">Manifest from the archived source snapshot</Fact><Detail title="Fingerprint details">
         Backup baseline SHA-256 · <code>{s.baselineHash}</code></Detail><div className="bk-pad">{action}</div></Panel></div>;
 }
-export function Approval({s, dismiss, confirm}: {s:BackupStatus; dismiss:()=>void; confirm:()=>void}) {
+export function Approval({s, dismiss, confirm}: {s:BackupStatus; dismiss:()=>void; confirm:(trustedArchiveHash:string)=>void}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const sent = useRef(false);
+  const [trustedArchiveHash, setTrustedArchiveHash] = useState<string | null>(null);
   const title = useId();
   useLayoutEffect(() => {
     const el = dialog.current!, opener = document.activeElement;
@@ -100,9 +101,17 @@ export function Approval({s, dismiss, confirm}: {s:BackupStatus; dismiss:()=>voi
     <Fact name="Restore target">{label(target.database)} · {label(target.name)} · Revision {target.revision}</Fact>
     <Fact name="Target endpoint"><code>{label(target.host)} · {target.port}</code></Fact>
     <Fact name="PostgreSQL role"><code>{label(target.role)}</code></Fact>
-    <Fact name="Effect">Create schema objects and load the archived data in one transaction. Existing objects are kept.</Fact>
+    <Fact name="Effect">PostgreSQL creates objects and loads the archived data. Functions and expressions from the source can run with the target role’s permissions during or after restore.</Fact>
+    <label><input type="checkbox" checked={!!trustedArchiveHash && trustedArchiveHash === s.archiveHash}
+      onChange={event => setTrustedArchiveHash(event.target.checked ? s.archiveHash : null)}/>
+      I trust the creators of this archive’s database objects.</label>
     <Detail title="Archive fingerprint"><code>{s.archiveHash}</code></Detail>
     <footer><button className="snap-button" ref={cancel} autoFocus onClick={dismiss}>Cancel</button>
-      <Button primary run={() => { if (!sent.current) { sent.current = true; confirm(); } }}>Restore to {label(target.database)}</Button></footer>
+      <Button primary disabled={!trustedArchiveHash || trustedArchiveHash !== s.archiveHash} run={() => {
+        if (!sent.current && trustedArchiveHash && trustedArchiveHash === s.archiveHash) {
+          sent.current = true;
+          confirm(trustedArchiveHash);
+        }
+      }}>Restore to {label(target.database)}</Button></footer>
   </dialog>;
 }

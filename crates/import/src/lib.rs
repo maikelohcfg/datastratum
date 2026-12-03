@@ -130,7 +130,7 @@ pub fn decode(format: ExportFormat, bytes: &[u8]) -> Result<Input> {
         return Err(Problem::new("The selected source exceeds 32 MiB."));
     }
     match format {
-        ExportFormat::Csv => csv::decode(bytes),
+        ExportFormat::Csv | ExportFormat::SpreadsheetCsv => csv::decode(bytes, format),
         ExportFormat::Json => json::decode(bytes),
         ExportFormat::Parquet => Err(Problem::new("Choose the local Parquet file again.")),
     }

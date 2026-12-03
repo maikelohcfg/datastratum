@@ -208,6 +208,11 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
         if g.view.digest.as_ref() != Some(&digest) {
             return Err(CHANGED.into());
         }
+        if approve && g.view.replacement.as_ref() == Some(&g.view.scope.expected) {
+            return Err(
+                "The proposed text matches the current value. Decline this request.".into(),
+            );
+        }
         Ok((g.view.id.clone(), g.source.clone()))
     })?;
     if approve {

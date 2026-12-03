@@ -82,59 +82,125 @@ fn proposal(grant: &str, value: &str) -> ChangeTool {
 }
 
 #[test]
-fn original_cell_never_leaves_native_memory_and_one_guess_consumes_scope() {
+fn proposal_review_keeps_the_same_client_contract_for_every_valid_text() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = Registry::open(dir.path()).unwrap();
     let c = Clock::new();
-    let now = c.now().unwrap();
     let owner = new_id();
-    let id = add(&mut r, &c, "first", &owner);
     r.sessions.insert("second".into(), owner.clone());
-    assert!(
-        r.change_response(&c, now, "second", &proposal(&id, "wrong"))
-            .is_err()
-    );
-    assert!(
-        r.change_response(&c, now, "first", &proposal(&id, "original marker 678"))
-            .is_err()
-    );
-    assert!(
-        r.change_response(&c, now, "first", &proposal(&id, "again"))
-            .is_err()
-    );
-    let id = add(&mut r, &c, "first", &owner);
-    let (reply, _) = r
-        .change_response(&c, now, "first", &proposal(&id, ""))
+    for value in ["original marker 678", ""] {
+        let id = add(&mut r, &c, "first", &owner);
+        let now = c.now().unwrap();
+        assert!(
+            r.change_response(&c, now, "second", &proposal(&id, value))
+                .is_err()
+        );
+        let (reply, notify) = r
+            .change_response(&c, now, "first", &proposal(&id, value))
+            .unwrap();
+        assert!(notify.is_none());
+        let proposal_id = reply["proposal"].as_str().unwrap();
+        assert!(Uuid::parse_str(proposal_id).is_ok());
+        assert_eq!(reply, json!({"proposal":proposal_id,"status":"proposed"}));
+        assert!(
+            r.change_response(&c, now, "first", &proposal(&id, "again"))
+                .is_err()
+        );
+        let queued = ChangeTool::Request {
+            proposal: proposal_id.into(),
+        };
+        let (request, notify) = r.change_response(&c, now, "first", &queued).unwrap();
+        assert_eq!(notify.as_ref(), Some(&owner));
+        let approval_id = request["approval"].as_str().unwrap();
+        assert!(Uuid::parse_str(approval_id).is_ok());
+        assert_eq!(request, json!({"approval":approval_id,"status":"pending"}));
+        assert_eq!(
+            r.change_response(&c, now, "first", &queued).unwrap().0,
+            request
+        );
+        assert!(r.change_response(&c, now, "second", &queued).is_err());
+        let approval = ChangeTool::Approval {
+            approval: approval_id.into(),
+        };
+        assert_eq!(
+            r.change_response(&c, now, "first", &approval).unwrap().0,
+            json!({"status":"pending"})
+        );
+        let after = Now {
+            wall: now.wall + 300_010,
+            ticks: now.ticks + 300_010,
+        };
+        r.prune_changes(&c, after).unwrap();
+        assert_eq!(
+            r.change_response(&c, after, "first", &approval).unwrap().0,
+            json!({"status":"denied"})
+        );
+        r.close_change("first");
+        assert!(r.change_response(&c, after, "second", &approval).is_err());
+    }
+}
+
+#[tokio::test]
+async fn desktop_refuses_an_unchanged_write_and_can_decline_the_pending_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = tauri::test::mock_app();
+    app.manage(McpClients::new(dir.path().into()));
+    let clients = app.state::<McpClients>();
+    let owner = new_id();
+    let (approval, digest) = clients
+        .access(|r, _| {
+            let id = add(r, &clients.clock, "desktop-test", &owner);
+            let now = clients.clock.now()?;
+            let (reply, _) = r.change_response(
+                &clients.clock,
+                now,
+                "desktop-test",
+                &proposal(&id, "original marker 678"),
+            )?;
+            let queued = ChangeTool::Request {
+                proposal: reply["proposal"].as_str().unwrap().into(),
+            };
+            r.change_response(&clients.clock, now, "desktop-test", &queued)?;
+            let g = r.change("desktop-test", &id)?;
+            Ok((
+                g.view.approval_id.clone().unwrap(),
+                g.view.digest.clone().unwrap(),
+            ))
+        })
         .unwrap();
-    let queued = ChangeTool::Request {
-        proposal: reply["proposal"].as_str().unwrap().into(),
+    let decide = |approve| {
+        commands::mcp_change_decide(
+            app.handle().clone(),
+            owner.clone(),
+            approval.clone(),
+            digest.clone(),
+            approve,
+        )
     };
-    let (request, notify) = r.change_response(&c, now, "first", &queued).unwrap();
-    assert_eq!(notify, Some(owner));
-    assert_eq!(
-        r.change_response(&c, now, "first", &queued).unwrap().0,
-        request
-    );
-    assert_eq!(request.as_object().unwrap().len(), 2);
-    assert!(r.change_response(&c, now, "second", &queued).is_err());
-    let approval = ChangeTool::Approval {
-        approval: request["approval"].as_str().unwrap().into(),
+    let error = decide(true)
+        .await
+        .err()
+        .expect("unchanged proposal cannot be applied");
+    assert!(error.contains("matches the current value"), "{error}");
+    let status = || {
+        clients
+            .access(|r, now| {
+                r.change_response(
+                    &clients.clock,
+                    now,
+                    "desktop-test",
+                    &ChangeTool::Approval {
+                        approval: approval.clone(),
+                    },
+                )
+                .map(|(value, _)| value)
+            })
+            .unwrap()
     };
-    assert_eq!(
-        r.change_response(&c, now, "first", &approval).unwrap().0,
-        json!({"status":"pending"})
-    );
-    let after = Now {
-        wall: now.wall + 300_010,
-        ticks: now.ticks + 300_010,
-    };
-    r.prune_changes(&c, after).unwrap();
-    assert_eq!(
-        r.change_response(&c, after, "first", &approval).unwrap().0,
-        json!({"status":"denied"})
-    );
-    r.close_change("first");
-    assert!(r.change_response(&c, after, "second", &approval).is_err());
+    assert_eq!(status(), json!({"status":"pending"}));
+    assert!(decide(false).await.unwrap().change_receipts.is_empty());
+    assert_eq!(status(), json!({"status":"declined"}));
+    assert!(decide(false).await.is_err());
 }
 
 #[test]

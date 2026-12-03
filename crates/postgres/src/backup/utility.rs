@@ -273,18 +273,46 @@ fn attach(c: &mut Command, key: &str, data: &[u8]) -> Result<File> {
 }
 #[cfg(windows)]
 fn attach(c: &mut Command, key: &str, data: &[u8]) -> Result<NamedTempFile> {
-    use std::os::windows::fs::OpenOptionsExt;
-    // Keep a delete-on-close handle open until the utility exits, including if
-    // Windows closes our handles after an unexpected parent process exit.
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true)
-        .write(true)
-        .create_new(true)
-        .custom_flags(0x04000000);
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use datastratum_workspace::windows_acl;
+    // libpq's password reader shares DELETE, so the OS can clean up on a crash.
+    // OpenSSL's CA reader uses ordinary CRT sharing and requires a handle
+    // without DELETE access. NamedTempFile removes that file on normal exit.
+    let passfile = match key {
+        "PGPASSFILE" => true,
+        "PGSSLROOTCERT" => false,
+        _ => return Err(Error::new("Unsupported PostgreSQL utility input.")),
+    };
+    let dir = std::env::temp_dir().canonicalize().map_err(io)?;
+    windows_acl::check(&dir, true)
+        .map_err(|_| Error::new("Use a private temporary directory for PostgreSQL credentials."))?;
     let mut f = tempfile::Builder::new()
-        .make(|path| opts.open(path))
+        .make_in(&dir, |path| {
+            windows_acl::create_private_file(path, passfile)
+        })
         .map_err(io)?;
-    f.write_all(data).map_err(io)?;
+    if passfile {
+        f.write_all(data).map_err(io)?;
+    } else {
+        // The environment launcher may supply a mixed PEM. Only public X.509
+        // certificates may be present in a CA file left after a process crash.
+        let invalid_ca = || Error::new("The PostgreSQL utility requires PEM root certificates.");
+        // The Schannel stack parser expects valid UTF-8 PEM text.
+        std::str::from_utf8(data).map_err(|_| invalid_ca())?;
+        let certs = native_tls::Certificate::stack_from_pem(data).map_err(|_| invalid_ca())?;
+        if certs.is_empty() {
+            return Err(invalid_ca());
+        }
+        for cert in certs {
+            let der = cert.to_der().map_err(|_| invalid_ca())?;
+            f.write_all(b"-----BEGIN CERTIFICATE-----\n").map_err(io)?;
+            for line in STANDARD.encode(der).as_bytes().chunks(64) {
+                f.write_all(line).map_err(io)?;
+                f.write_all(b"\n").map_err(io)?;
+            }
+            f.write_all(b"-----END CERTIFICATE-----\n").map_err(io)?;
+        }
+    }
     f.flush().map_err(io)?;
     c.env(key, f.path());
     Ok(f)
@@ -370,11 +398,17 @@ pub(super) async fn create(
     if path.symlink_metadata().is_ok() {
         return Err(Error::new("A file already exists at this archive path."));
     }
-    let mut file = NamedTempFile::new_in(
-        path.parent()
-            .ok_or_else(|| Error::new("Choose a folder for the archive."))?,
-    )
-    .map_err(io)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::new("Choose a folder for the archive."))?;
+    #[cfg(unix)]
+    let mut file = NamedTempFile::new_in(parent).map_err(io)?;
+    #[cfg(windows)]
+    let mut file = tempfile::Builder::new()
+        .make_in(parent, |path| {
+            datastratum_workspace::windows_acl::create_private_file(path, false)
+        })
+        .map_err(io)?;
     let mut c = command(&tools.dump);
     connection(&mut c, access)?;
     let tag = format!("ds_backup_{}", Uuid::new_v4().simple());
@@ -558,6 +592,36 @@ mod tests {
         let mut cmd = Command::new("pg_dump");
         let file = attach(&mut cmd, "PGPASSFILE", b"fixture").unwrap();
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn utility_root_certificate_allows_crt_read_sharing_and_is_removed_on_drop() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut cmd = Command::new("pg_dump");
+        let fixture = include_bytes!("../../../profiles/tests/fixtures/mongo-ca.pem");
+        let attached = attach(&mut cmd, "PGSSLROOTCERT", fixture).unwrap();
+        let path = attached.path().to_path_buf();
+        let mut bytes = Vec::new();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, the sharing used by a CRT reader.
+        File::options()
+            .read(true)
+            .share_mode(3)
+            .open(&path)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(
+            native_tls::Certificate::from_pem(&bytes)
+                .unwrap()
+                .to_der()
+                .unwrap(),
+            native_tls::Certificate::from_pem(fixture)
+                .unwrap()
+                .to_der()
+                .unwrap()
+        );
+        drop(attached);
+        assert!(!path.exists());
     }
     #[tokio::test]
     async fn decoder_limit_includes_every_byte_and_never_writes_an_overflow() {

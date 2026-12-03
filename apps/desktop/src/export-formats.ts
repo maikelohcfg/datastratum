@@ -20,13 +20,26 @@ type FormatGuide = {
 };
 
 export const formatGuides: Record<ExportFormat, FormatGuide> = {
+  spreadsheet_csv: {
+    name: "Spreadsheet CSV",
+    extension: ".csv",
+    icon: "table",
+    subtitle: "For spreadsheets",
+    heading: "UTF-8 · Comma separated · Column headers",
+    fields: [
+      ["Formula protection", "Formula-like headers and text start with an added apostrophe."],
+      ["Numbers", "Numeric columns retain their exact exported values."],
+      ["NULL / empty text", 'Unquoted empty field / quoted empty field ("").'],
+    ],
+  },
   csv: {
     name: "CSV",
     extension: ".csv",
     icon: "table",
-    subtitle: "Delimited text",
+    subtitle: "Exact data exchange",
     heading: "UTF-8 · Comma separated · Column headers",
     fields: [
+      ["Text", "Keeps original headers and values. Spreadsheet apps may evaluate them as formulas."],
       ["NULL / empty text", 'Unquoted empty field / quoted empty field ("").'],
       ["Numbers", "Integers and exact decimals use text."],
       ["Timestamps", "Timestamps with a time zone are written in UTC."],

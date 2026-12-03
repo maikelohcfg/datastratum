@@ -1337,6 +1337,7 @@ version = "0.1.0"
 dependencies = [
  "caseless",
  "datastratum-core",
+ "datastratum-workspace",
  "libc",
  "rusqlite",
  "serde",
@@ -1440,10 +1441,12 @@ dependencies = [
 name = "datastratum-postgres"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "datastratum-core",
  "datastratum-import",
  "datastratum-sql-text",
+ "datastratum-workspace",
  "futures-util",
  "hex",
  "hmac",

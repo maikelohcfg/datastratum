@@ -55,6 +55,7 @@ export function ImportSourcePanel({
 }
 
 const guidance: Record<ExportFormat, string> = {
+  spreadsheet_csv: "Spreadsheet CSV uses regular CSV fields. Added apostrophes are part of the imported text.",
   csv: "UTF-8 with a header and comma separators. An unquoted empty field is SQL NULL. A quoted empty field is empty text.",
   json: "An array of row objects. Bigint and exact numeric values use strings. JSON null and empty strings remain distinct.",
   parquet:

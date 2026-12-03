@@ -129,7 +129,7 @@ export async function verifyExports(browser, origin, watch) {
             nextCursor: null,
           };
         if (command === "export_formats")
-          return ["csv", "json", "parquet"].map(format => ({
+          return ["spreadsheet_csv", "csv", "json", "parquet"].map(format => ({
             format,
             reason: test.unsupported === format ? "Fixture type has no writer mapping." : null,
           }));
@@ -254,6 +254,7 @@ export async function verifyExports(browser, origin, watch) {
     assert.ok(scopeRadio.width >= 12 && scopeRadio.width <= 22 && scopeRadio.height <= 22);
     await choose();
     await setup().getByText("Exports/orders-filtered.csv", { exact: true }).waitFor();
+    assert.equal((await calls("export_pick_destination"))[0].args.format, "spreadsheet_csv");
     await pick("JSON");
     assert.equal(await setup().getByRole("button", { name: "Start export" }).isEnabled(), false);
     await page.waitForFunction(() =>
@@ -336,6 +337,7 @@ export async function verifyExports(browser, origin, watch) {
     await dock().getByRole("button", { name: "Check start status" }).click();
     await dock().getByRole("heading", { name: "orders-filtered.csv" }).waitFor();
     assert.equal((await calls("export_start")).length, 4);
+    assert.equal((await calls("export_start"))[3].args.format, "csv");
     await page.evaluate(() => {
       window.exportFixture.lateCancel = true;
     });

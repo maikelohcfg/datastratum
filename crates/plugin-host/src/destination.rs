@@ -60,14 +60,18 @@ impl Destination {
             return Err(FILE);
         }
         let temp = PathBuf::from(format!(".datastratum-plugin-{}.partial", Uuid::new_v4()));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
         #[cfg(unix)]
-        {
+        let mut f = {
             use cap_primitives::fs::OpenOptionsExt;
-            options.mode(0o600);
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true).mode(0o600);
+            fs::open(&self.dir, &temp, &options)
         }
-        let mut f = fs::open(&self.dir, &temp, &options).map_err(|_| FILE)?;
+        .map_err(|_| FILE)?;
+        #[cfg(windows)]
+        let mut f =
+            datastratum_workspace::windows_acl::create_private_file_at(&self.dir, &temp, false)
+                .map_err(|_| FILE)?;
         let result = (|| {
             f.write_all(bytes)
                 .and_then(|()| f.sync_all())

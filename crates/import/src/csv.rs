@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn decode(bytes: &[u8]) -> Result<Input> {
+pub(super) fn decode(bytes: &[u8], format: ExportFormat) -> Result<Input> {
     let text = std::str::from_utf8(bytes).map_err(|_| Problem::new("CSV must be UTF-8."))?;
     let data = text.strip_prefix('\u{feff}').unwrap_or(text).as_bytes();
     let mut pos = 0;
@@ -86,7 +86,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Input> {
                     native_type: "CSV field".into(),
                 })
                 .collect();
-            output = Some(Input::new(ExportFormat::Csv, fields)?);
+            output = Some(Input::new(format, fields)?);
         }
     }
     output.ok_or_else(|| Problem::new("CSV requires a header row."))
