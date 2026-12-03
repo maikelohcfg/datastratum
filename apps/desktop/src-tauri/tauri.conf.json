@@ -120,6 +120,7 @@
             "allow-ai-context-send",
             "allow-ai-context-allow",
             "allow-ai-context-followup",
+            "allow-ai-context-tables",
             "allow-ai-context-stop",
             "allow-ai-context-status",
             "allow-ai-context-release",

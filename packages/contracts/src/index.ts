@@ -282,14 +282,23 @@ experimental: boolean, };
 
 export type AiContextEntry = { id: string, role: string, columns: Array<AiColumn>, recipients: Array<AiRecipient>,
 /**
- * Name of the opened table, which is one of `tables` when that list could be read.
+ * Name of the opened table.
  */
-table: string,
+table: string, };
+
+export type AiTableList = {
 /**
- * Tables of the opened table's schema that the metadata role can describe. Empty when the
- * list could not be read; a multi-step turn is then unavailable.
+ * At most 256 tables of the opened table's schema that the metadata role can describe.
  */
-tables: Array<string>, };
+tables: Array<string>,
+/**
+ * Further such tables that are not named.
+ */
+more: number,
+/**
+ * States, before the first request, that the provider may ask for this whole list.
+ */
+notice: string, };
 
 export type AiDisclosure = { id: string, body: string, bytes: number, };
 
@@ -352,7 +361,11 @@ offset: number, text: string, };
 
 export type AiTool = "listTables" | "describeTable" | "listForeignKeys";
 
-export type AiToolRequest = { tool: AiTool, target: string, };
+export type AiToolRequest = { tool: AiTool, target: string,
+/**
+ * What allowing this read would read, including what lies outside the approved tables.
+ */
+detail: string, };
 
 export type AiRead = { tool: AiTool, target: string,
 /**
@@ -392,7 +405,12 @@ disclosedBytes: number,
 /**
  * The turn's one follow-up question has been asked.
  */
-followed: boolean, };
+followed: boolean,
+/**
+ * States that the provider may ask for the schema's table list and how many of its tables
+ * were not approved when the scope was chosen.
+ */
+listNotice: string, };
 
 export type AiPhase = "firstReview" | "firstSending" | "toolRequested" | "metadataReview" | "metadataSending" | "answered" | "followupReview" | "followupSending" | "completed" | "declined" | "kept" | "denied" | "stale" | "unavailable" | "uncertain" | "withheld" | "stopped";
 

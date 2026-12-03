@@ -491,6 +491,7 @@ mod tests {
                 requests: 2,
                 disclosed_bytes: 9,
                 followed: false,
+                list_notice: "sensitive".into(),
             }),
             message: "sensitive".into(),
             events: vec!["completed".into()],

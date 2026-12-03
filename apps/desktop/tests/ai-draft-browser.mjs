@@ -29,7 +29,7 @@ export async function verifyAiDraft(browser, origin, watch) {
   try {
     await b("orders").click();await b("Configure one turn").click();await h("Prepare an assistant turn").waitFor();
     assert.deepEqual(await p.getByLabel("Assistant task").locator("option").allInnerTexts(),
-      ["Explain column metadata","Draft a query","Investigate a query for an index","Explore related tables · table list unavailable"]);
+      ["Explain column metadata","Draft a query","Investigate a query for an index","Explore related tables"]);
     await prepare();
     const reviewed = (await calls("review")).at(-1);
     assert.equal(reviewed.task,"draft");assert.equal(reviewed.indexQuery,null);assert.equal(reviewed.localOnly,true);

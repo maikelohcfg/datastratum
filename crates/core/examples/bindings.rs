@@ -1,10 +1,10 @@
 use datastratum_core::{
     AI_STREAM_EVENT, AiColumn, AiContextEntry, AiDisclosure, AiExplore, AiFailure, AiIndexQuery,
     AiKeyStatus, AiModelEntry, AiPhase, AiProviderDraft, AiProviderEntry, AiProviderKind,
-    AiProviderSettings, AiRateLimit, AiRead, AiRecipient, AiStreamEvent, AiTask, AiTool,
-    AiToolRequest, AiTurn, AiUsage, IndexPhase, IndexPlanNode, IndexProposal, MAX_AI_EXPLORE_BYTES,
-    MAX_AI_EXPLORE_READS, MAX_AI_EXPLORE_REQUESTS, MAX_AI_EXPLORE_TABLES, MAX_AI_REPLY_BYTES,
-    MAX_AI_SQL_DRAFT_BYTES,
+    AiProviderSettings, AiRateLimit, AiRead, AiRecipient, AiStreamEvent, AiTableList, AiTask,
+    AiTool, AiToolRequest, AiTurn, AiUsage, IndexPhase, IndexPlanNode, IndexProposal,
+    MAX_AI_EXPLORE_BYTES, MAX_AI_EXPLORE_READS, MAX_AI_EXPLORE_REQUESTS, MAX_AI_EXPLORE_TABLES,
+    MAX_AI_REPLY_BYTES, MAX_AI_SQL_DRAFT_BYTES,
 };
 use datastratum_core::{
     AdminData, AdminError, AdminErrorKind, AdminObservation, AdminPrivilege, AdminReadError,
@@ -241,6 +241,7 @@ fn main() -> io::Result<()> {
         AiModelEntry::decl(&config),
         AiRecipient::decl(&config),
         AiContextEntry::decl(&config),
+        AiTableList::decl(&config),
         AiDisclosure::decl(&config),
         AiTurn::decl(&config),
         AiTask::decl(&config),

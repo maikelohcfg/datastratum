@@ -11,7 +11,7 @@ export async function verifyAiStream(browser, origin, watch) {
   const h = n => p.getByRole("heading",{name:n,exact:true});
   const mode = v => p.evaluate(v => window.aiFixture.mode=v,v);
   const resume = () => p.evaluate(() => window.aiFixture.resume());
-  const so = p.getByLabel("Reply so far",{exact:true});
+  const so = p.getByLabel("Received so far, not yet checked",{exact:true});
   const report = p.getByLabel("Provider report",{exact:true});
   const toMetadata = async () => {
     await b("Review first request").click();await h("Review first request").waitFor();
@@ -19,6 +19,9 @@ export async function verifyAiStream(browser, origin, watch) {
     await b("Allow one metadata read").click();await h("Review metadata disclosure").waitFor();
   };
   const fresh = async () => {await b("Prepare new turn").click();await h("Prepare an assistant turn").waitFor();};
+  // The workbench sizes its panes after a resize, so the panel is measured once that has settled.
+  const fitted = what => p.waitForFunction(() => { const s = document.querySelector(".ai-scroll"); return s.scrollWidth <= s.clientWidth+1; },null,{timeout:3000})
+    .catch(() => assert.fail(what));
   try {
     await p.goto(origin);await b("orders").click();await b("Configure one turn").click();await h("Prepare an assistant turn").waitFor();
     await toMetadata();
@@ -28,11 +31,12 @@ export async function verifyAiStream(browser, origin, watch) {
     await mode("stream");await b("Send metadata once").click();
     await h("Waiting for the provider").waitFor();await so.waitFor();
     assert.equal(await so.innerText(),"The selected columns are ");
-    await p.getByText("Incomplete. The desktop checks the complete reply before the turn continues.").waitFor();
+    await p.getByText("Received so far · not yet checked",{exact:true}).waitFor();
+    await p.getByText("Incomplete text from the provider, shown as it arrives. The desktop checks the complete reply before the turn continues, and may refuse it.").waitFor();
     assert(await b("Stop waiting").isEnabled());
     for (const [width,height] of [[1440,900],[820,680],[390,740],[360,640]]) {
       await p.setViewportSize({width,height});
-      assert(await p.locator(".ai-scroll").evaluate(s => s.scrollWidth <= s.clientWidth+1),"Reply stream overflow at " + width);
+      await fitted("Reply stream overflow at " + width);
     }
     await p.setViewportSize({width:1440,height:900});
 
@@ -45,7 +49,7 @@ export async function verifyAiStream(browser, origin, watch) {
       ["Tokens 412 input · 1,087 output · 2 requests","Rate limit 59 requests remaining · 149,000 tokens remaining · resets 6m0s"]);
     for (const [width,height] of [[820,680],[360,640]]) {
       await p.setViewportSize({width,height});
-      assert(await p.locator(".ai-scroll").evaluate(s => s.scrollWidth <= s.clientWidth+1),"Provider report overflow at " + width);
+      await fitted("Provider report overflow at " + width);
     }
     await p.setViewportSize({width:1440,height:900});
 

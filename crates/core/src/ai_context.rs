@@ -30,13 +30,21 @@ pub struct AiContextEntry {
     pub role: String,
     pub columns: Vec<AiColumn>,
     pub recipients: Vec<AiRecipient>,
-    /// Name of the opened table, which is one of `tables` when that list could be read.
+    /// Name of the opened table.
     #[serde(default)]
     pub table: String,
-    /// Tables of the opened table's schema that the metadata role can describe. Empty when the
-    /// list could not be read; a multi-step turn is then unavailable.
-    #[serde(default)]
+}
+
+/// Tables a multi-step turn can approve. Read only when the operator picks that task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTableList {
+    /// At most 256 tables of the opened table's schema that the metadata role can describe.
     pub tables: Vec<String>,
+    /// Further such tables that are not named.
+    pub more: u32,
+    /// States, before the first request, that the provider may ask for this whole list.
+    pub notice: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -163,6 +171,9 @@ pub enum AiTool {
 pub struct AiToolRequest {
     pub tool: AiTool,
     pub target: String,
+    /// What allowing this read would read, including what lies outside the approved tables.
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// One read whose result was placed in a reviewed request.
@@ -196,6 +207,10 @@ pub struct AiExplore {
     pub disclosed_bytes: u32,
     /// The turn's one follow-up question has been asked.
     pub followed: bool,
+    /// States that the provider may ask for the schema's table list and how many of its tables
+    /// were not approved when the scope was chosen.
+    #[serde(default)]
+    pub list_notice: String,
 }
 
 /// Provider requests in one multi-step turn, the follow-up question's included.

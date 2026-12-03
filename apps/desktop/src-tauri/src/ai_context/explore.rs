@@ -8,8 +8,8 @@ use datastratum_ai_provider::explore::{
     self as provider, Ask, Exchange, ForeignKey, Grant, Observation, ObservedColumn, Turned,
 };
 use datastratum_core::{
-    AiExplore, AiRead, AiTool, AiToolRequest, MAX_AI_EXPLORE_BYTES, MAX_AI_EXPLORE_READS,
-    MAX_AI_EXPLORE_REQUESTS, MAX_AI_EXPLORE_TABLES,
+    AiExplore, AiRead, AiTableList, AiTool, AiToolRequest, MAX_AI_EXPLORE_BYTES,
+    MAX_AI_EXPLORE_READS, MAX_AI_EXPLORE_REQUESTS, MAX_AI_EXPLORE_TABLES,
 };
 
 // The renderer states the bounds that the provider layer enforces.
@@ -28,6 +28,74 @@ const CHANGED: &str = "The reviewed metadata changed. Start a fresh turn.";
 pub(super) struct Approved {
     schema: String,
     tables: Vec<String>,
+    /// Listed tables the operator did not approve, from the list the scope was chosen from.
+    unapproved: u32,
+    /// Tables beyond the 256 that list named.
+    more: u32,
+}
+
+/// The table list the operator chose the scope from.
+pub(super) type Listing = catalog::explore::Tables;
+
+fn count(n: u32) -> String {
+    format!("{n} table{}", if n == 1 { "" } else { "s" })
+}
+
+/// What a `list_tables` read covers, for the operator who decides on it. The provider already has
+/// the approved names, so this read exists to add the names that were not approved.
+fn every_table(schema: &str, unapproved: u32, more: u32) -> String {
+    let counted = if more == 0 {
+        String::new()
+    } else {
+        format!("; {more} more would be counted, not named")
+    };
+    if unapproved == 0 {
+        format!(
+            "every table of schema {schema} that the metadata role can describe (at most 256 names{counted}). You approved every table in the list you chose from; a table added since then would also be named."
+        )
+    } else {
+        format!(
+            "every table of schema {schema} that the metadata role can describe, including {} you did not approve (at most 256 names{counted}). That count is from the list you chose from; a table added since then would also be named.",
+            count(unapproved)
+        )
+    }
+}
+
+/// The scope picker's notice, shown before any table is approved.
+pub(super) fn picker(schema: &str, listing: &Listing) -> AiTableList {
+    let total = listing.names.len() as u32 + listing.more;
+    let named = if listing.more == 0 {
+        String::new()
+    } else {
+        " (at most 256 names; the rest are counted)".to_owned()
+    };
+    AiTableList {
+        tables: listing.names.clone(),
+        more: listing.more,
+        notice: format!(
+            "During the turn the provider may ask for the names of every table of schema {} that the metadata role can describe: {}{named}, including any you do not select here. It receives them only if you allow that request and then send its result.",
+            display_ident(schema),
+            count(total)
+        ),
+    }
+}
+
+/// What allowing one read would read.
+fn detail(grant: &Grant, approved: &Approved, ask: Ask) -> String {
+    match ask {
+        Ask::ListTables => format!(
+            "List {}",
+            every_table(&grant.schema, approved.unapproved, approved.more)
+        ),
+        Ask::DescribeTable(i) => format!(
+            "Read the column names, types and nullability of {}.",
+            grant.tables[i]
+        ),
+        Ask::ListForeignKeys(i) => format!(
+            "List the validated foreign keys between {} and the other tables you approved. Keys to other tables are counted, not named.",
+            grant.tables[i]
+        ),
+    }
 }
 
 /// A reviewed read, kept to confirm it again immediately before its result is sent.
@@ -52,15 +120,19 @@ fn target(grant: &Grant, ask: Ask) -> String {
     }
 }
 
-/// Tables of the opened table's schema, for the scope picker. An unreadable list is empty.
+const UNLISTED: &str =
+    "This schema's tables could not be listed, so a multi-step turn is unavailable.";
+
+/// Tables of the opened table's schema, for the scope picker. Read only when the operator picks
+/// the multi-step task.
 pub(super) async fn listed(
     source: &Source,
     live: &mut LiveDatabase,
     table: &catalog::Table,
-) -> Vec<String> {
+) -> Result<Listing> {
     match catalog::explore::tables(&mut live.session, &source.native, &table.schema).await {
-        Ok(found) if found.names.contains(&table.name) => found.names,
-        _ => vec![],
+        Ok(found) if found.names.contains(&table.name) => Ok(found),
+        _ => Err(UNLISTED.into()),
     }
 }
 
@@ -74,16 +146,15 @@ pub(super) fn first(
     if recipient.kind() == ProviderKind::Codex {
         return Err("A multi-step turn has not been exercised with Codex and is unavailable for it. Choose another provider.".into());
     }
-    if context.tables.is_empty() {
-        return Err(
-            "This schema's tables could not be listed, so a multi-step turn is unavailable.".into(),
-        );
-    }
+    // The scope is chosen from the list the operator asked for, and from no other.
+    let Some(listing) = lock(&context.listing).clone() else {
+        return Err("Choose the multi-step task again to list this schema's tables.".into());
+    };
     if !(1..=MAX_AI_EXPLORE_TABLES).contains(&tables.len())
         || tables
             .iter()
             .enumerate()
-            .any(|(i, name)| !context.tables.contains(name) || tables[..i].contains(name))
+            .any(|(i, name)| !listing.names.contains(name) || tables[..i].contains(name))
     {
         return Err(format!(
             "Choose one to {MAX_AI_EXPLORE_TABLES} listed tables for this turn."
@@ -95,7 +166,12 @@ pub(super) fn first(
         tables: tables.iter().map(|t| qualified(schema, t)).collect(),
     };
     let exchange = Exchange::first(recipient, prompt, grant.clone()).map_err(|e| e.to_string())?;
+    let unapproved = (listing.names.len() - tables.len()) as u32;
     let view = AiExplore {
+        list_notice: format!(
+            "The provider may ask to list {} That request needs your decision when it arrives.",
+            every_table(&grant.schema, unapproved, listing.more)
+        ),
         schema: grant.schema,
         tables: grant.tables,
         request: None,
@@ -111,6 +187,8 @@ pub(super) fn first(
         Approved {
             schema: schema.clone(),
             tables: tables.to_vec(),
+            unapproved,
+            more: listing.more,
         },
         view,
     ))
@@ -216,13 +294,17 @@ pub(super) async fn received(
             if s.view.phase != phase {
                 return Ok(s.view.clone());
             }
+            let Some(approved) = t.approved.as_ref() else {
+                return Err(STALE.into());
+            };
             let request = AiToolRequest {
                 tool: tool(step.ask()),
                 target: target(exchange.grant(), step.ask()),
+                detail: detail(exchange.grant(), approved, step.ask()),
             };
             s.view.message = match request.tool {
                 AiTool::ListTables => {
-                    "The provider asked to list the tables of the approved schema."
+                    "The provider asked to list the tables of the approved schema, including tables you did not approve."
                 }
                 AiTool::DescribeTable => {
                     "The provider asked for the column definitions of one approved table."
@@ -317,7 +399,19 @@ pub(super) async fn allow(t: &Turn, w: &Workbench, p: &Profiles) -> Result<AiTur
     }
     s.reading = false;
     s.view.phase = AiPhase::MetadataReview;
-    s.view.message = "Review the exact request that carries this result before sending it.".into();
+    s.view.message = match &observed {
+        // The result is what was read now, which can differ from the list the scope was chosen from.
+        Observation::Tables { tables, .. } => format!(
+            "This result names {} you did not approve. Review the exact request that carries it before sending it, or keep it on this device.",
+            count(
+                tables
+                    .iter()
+                    .filter(|name| !exchange.grant().tables.contains(name))
+                    .count() as u32
+            )
+        ),
+        _ => "Review the exact request that carries this result before sending it.".into(),
+    };
     if let Some(explore) = s.view.explore.as_mut() {
         explore.request = None;
         explore.reads.push(AiRead {
@@ -378,4 +472,75 @@ pub(super) async fn follow_up(
     s.set_disclosure(Request::Explore(next));
     s.note("followup_reviewed");
     Ok(s.view.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approved(unapproved: u32, more: u32) -> Approved {
+        Approved {
+            schema: "public".into(),
+            tables: vec!["orders".into(), "customers".into()],
+            unapproved,
+            more,
+        }
+    }
+
+    #[test]
+    fn a_table_list_read_states_what_lies_outside_the_approved_tables() {
+        let grant = Grant {
+            schema: "public".into(),
+            tables: vec!["public.orders".into(), "public.customers".into()],
+        };
+        assert_eq!(
+            detail(&grant, &approved(1, 0), Ask::ListTables),
+            "List every table of schema public that the metadata role can describe, including 1 table you did not approve (at most 256 names). That count is from the list you chose from; a table added since then would also be named."
+        );
+        assert_eq!(
+            detail(&grant, &approved(0, 0), Ask::ListTables),
+            "List every table of schema public that the metadata role can describe (at most 256 names). You approved every table in the list you chose from; a table added since then would also be named."
+        );
+        assert_eq!(
+            detail(&grant, &approved(254, 44), Ask::ListTables),
+            "List every table of schema public that the metadata role can describe, including 254 tables you did not approve (at most 256 names; 44 more would be counted, not named). That count is from the list you chose from; a table added since then would also be named."
+        );
+        assert_eq!(
+            detail(&grant, &approved(1, 0), Ask::DescribeTable(1)),
+            "Read the column names, types and nullability of public.customers."
+        );
+        assert_eq!(
+            detail(&grant, &approved(1, 0), Ask::ListForeignKeys(0)),
+            "List the validated foreign keys between public.orders and the other tables you approved. Keys to other tables are counted, not named."
+        );
+    }
+
+    #[test]
+    fn the_scope_picker_says_the_whole_list_can_be_asked_for() {
+        let names = |n: usize| (0..n).map(|i| format!("t{i}")).collect::<Vec<_>>();
+        let one = picker(
+            "public",
+            &Listing {
+                names: names(1),
+                more: 0,
+            },
+        );
+        assert_eq!(
+            one.notice,
+            "During the turn the provider may ask for the names of every table of schema public that the metadata role can describe: 1 table, including any you do not select here. It receives them only if you allow that request and then send its result."
+        );
+        assert_eq!((one.tables, one.more), (names(1), 0));
+        let wide = picker(
+            "Sales Data",
+            &Listing {
+                names: names(256),
+                more: 4,
+            },
+        );
+        assert_eq!(
+            wide.notice,
+            "During the turn the provider may ask for the names of every table of schema \"Sales Data\" that the metadata role can describe: 260 tables (at most 256 names; the rest are counted), including any you do not select here. It receives them only if you allow that request and then send its result."
+        );
+        assert_eq!((wide.tables.len(), wide.more), (256, 4));
+    }
 }

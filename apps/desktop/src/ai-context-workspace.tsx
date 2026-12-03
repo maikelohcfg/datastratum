@@ -32,7 +32,6 @@ const exploreEvents: Record<string, string> = {
   followup_authorized: "Follow-up authorized", followup_dispatched: "Follow-up dispatched", kept: "Latest result kept locally",
 };
 const toolNames: Record<AiTool, string> = { listTables: "list_tables", describeTable: "describe_table", listForeignKeys: "list_foreign_keys" };
-const toolAsks: Record<AiTool, string> = { listTables: "List the tables of schema", describeTable: "Read the column definitions of", listForeignKeys: "List the foreign keys of" };
 const indexTitles: Partial<Record<AiPhase,string>> = {
   declined: "Estimated plan declined", kept: "Plan kept on this device", withheld: "Plan withheld",
 };
@@ -83,7 +82,8 @@ function Budget({ explore }: { explore: AiExplore }) {
     {explore.reads.length > 0 && <ol aria-label="Reads in this turn">{explore.reads.map((r, i) => <li key={i}><code>{toolNames[r.tool]}</code> · {text(r.target)} · {amount(r.bytes)} bytes</li>)}</ol>}</div>;
 }
 function Scope({ explore }: { explore: AiExplore }) {
-  return <><p><b>Schema that may be listed</b> · {text(explore.schema)}</p><p><b>Tables that may be described</b> · {explore.tables.map(text).join(", ")}</p></>;
+  return <><p><b>Tables that may be described</b> · {explore.tables.map(text).join(", ")}</p>
+    <p className="ai-note"><b>Table list of schema {text(explore.schema)}</b> · {text(explore.listNotice)}</p></>;
 }
 // One further question can follow the answer. It is rendered for review before anything is sent.
 function FollowUp({ busy, ask, close }: { busy: boolean; ask: (prompt: string) => void; close: () => void }) {
@@ -137,7 +137,8 @@ export default function AiContextWorkspace({ target, schema, table, active, open
   const indexMode = task === "index", exploreMode = task === "explore";
   // A multi-step turn starts from the opened table. Further tables are the operator's choice.
   const [approved, setApproved] = useState<string[] | null>(null);
-  const tables = (approved ?? [table]).filter(name => entry?.tables.includes(name));
+  const listed = m.tables?.tables ?? [];
+  const tables = (approved ?? [table]).filter(name => listed.includes(name));
   const explore = turn?.explore;
   const [prompt, setPrompt] = useState(defaultPrompt);
   const [columns, setColumns] = useState<string[] | null>(null);
@@ -180,10 +181,12 @@ export default function AiContextWorkspace({ target, schema, table, active, open
     const included = new Set(tables);
     if (included.has(name)) included.delete(name);
     else if (included.size < MAX_AI_EXPLORE_TABLES) included.add(name);
-    setApproved(entry!.tables.filter(t => included.has(t)));
+    setApproved(listed.filter(t => included.has(t)));
   }
   function changeTask(next: AiTask) {
     setTask(next);
+    // Picking the multi-step task is what asks for the schema's table list.
+    if (next === "explore" && !m.tables) void m.list();
     setPrompt(next === "index" ? "Inspect the estimated plan for the selected query on " + object + " and propose an index if appropriate."
       : next === "draft" ? "Write a query that lists the selected columns of " + object + ", newest first."
       : next === "explore" ? "How is " + object + " related to the other approved tables?" : defaultPrompt);
@@ -216,8 +219,8 @@ export default function AiContextWorkspace({ target, schema, table, active, open
             <button disabled={busy} onClick={newTurn}>Start a new turn</button></div></Panel>
         : sending ? <Panel title="Waiting for the provider" body="The desktop is processing the reviewed request. After dispatch the recipient may already have received its contents.">
             <progress aria-label="Waiting for reply"/>
-            {m.stream && <div className="ai-stream"><b>Reply so far</b><p className="ai-plain" aria-label="Reply so far">{m.stream}</p>
-              <small>Incomplete. The desktop checks the complete reply before the turn continues.</small></div>}
+            {m.stream && <div className="ai-stream"><b>Received so far · not yet checked</b><p className="ai-plain" aria-label="Received so far, not yet checked">{m.stream}</p>
+              <small>Incomplete text from the provider, shown as it arrives. The desktop checks the complete reply before the turn continues, and may refuse it.</small></div>}
             <div className="ai-actions"><button disabled={busy && m.busy !== "Waiting for the provider"} onClick={() => void m.action("stop")}>Stop waiting</button>
             {!busy && <button onClick={() => void m.action("status")}>Check turn status</button>}</div></Panel>
         : !turn ? <Panel title="Prepare an assistant turn" body="Choose the recipient and context for this turn.">
@@ -232,12 +235,16 @@ export default function AiContextWorkspace({ target, schema, table, active, open
                 {entry.recipients.map(r => <option key={r.id} value={r.id} disabled={localOnly && !r.local}>{text(r.label)} · {text(r.model)}{r.local ? "" : " · leaves this device"}{r.experimental ? " · experimental" : ""}</option>)}</select>
               <label htmlFor={formId + "-task"}>Assistant task</label><select id={formId + "-task"} value={task} disabled={busy} onChange={e=>changeTask(e.target.value as AiTask)}>
                 <option value="explain">Explain column metadata</option><option value="draft">Draft a query</option><option value="index">Investigate a query for an index</option>
-                <option value="explore" disabled={!entry.tables.length}>Explore related tables{entry.tables.length ? "" : " · table list unavailable"}</option></select>
+                <option value="explore">Explore related tables</option></select>
               <label htmlFor={formId + "-prompt"}>Prompt</label><textarea id={formId + "-prompt"} maxLength={500} value={prompt} disabled={busy} onChange={e => setPrompt(e.target.value)} />
-              {exploreMode ? <><fieldset disabled={busy}><legend>Tables the assistant may describe in schema {text(displayPgIdentifier(schema))}</legend><div className="ai-choices ai-tables">
-                {entry.tables.map(name => <label className="ai-check" key={name}><input type="checkbox" checked={tables.includes(name)}
+              {exploreMode && !m.tables ? <div className="ai-note" role="status"><p>{m.busy === "Listing tables" ? "Listing the tables of schema " + text(displayPgIdentifier(schema)) + " under " + role + "…"
+                  : m.unlisted ? "This schema's tables could not be listed, so a multi-step turn is unavailable." : "The tables of this schema have not been listed for this context."}</p>
+                {!busy && <button type="button" onClick={() => void m.list()}>{m.unlisted ? "List tables again" : "List tables"}</button>}</div>
+              : exploreMode ? <><fieldset disabled={busy}><legend>Tables the assistant may describe in schema {text(displayPgIdentifier(schema))}</legend><div className="ai-choices ai-tables">
+                {listed.map(name => <label className="ai-check" key={name}><input type="checkbox" checked={tables.includes(name)}
                   disabled={!tables.includes(name) && tables.length >= MAX_AI_EXPLORE_TABLES} onChange={() => toggleTable(name)}/>{text(name)}</label>)}</div></fieldset>
-              <p>Choose up to {MAX_AI_EXPLORE_TABLES} tables. The assistant can ask to list the tables of this schema, to describe an approved table or to list the foreign keys between approved tables: at most {MAX_AI_EXPLORE_READS} reads and {MAX_AI_EXPLORE_REQUESTS} requests in the turn, 4 KiB per result and {amount(MAX_AI_EXPLORE_BYTES)} bytes of results in all. You decide on every read and review every request before it is sent. Row access is off.</p></>
+              <p className="ai-note" aria-label="Table list notice">{text(m.tables!.notice)}</p>
+              <p>Choose up to {MAX_AI_EXPLORE_TABLES} tables. The assistant can ask to list every table of this schema that the metadata role can describe, to describe an approved table or to list the foreign keys between approved tables: at most {MAX_AI_EXPLORE_READS} reads and {MAX_AI_EXPLORE_REQUESTS} requests in the turn, 4 KiB per result and {amount(MAX_AI_EXPLORE_BYTES)} bytes of results in all. You decide on every read and review every request before it is sent. Row access is off.</p></>
               : indexMode ? <IndexFields columns={entry.columns} query={indexQuery} change={setIndexQuery} busy={busy}/> : <><fieldset disabled={busy}><legend>Selected columns from {object}</legend><div className="ai-choices">
                 {entry.columns.map(c => <label className="ai-check" key={c.name}><input type="checkbox" checked={chosen.includes(c.name)}
                   disabled={!chosen.includes(c.name) && chosen.length >= 3} onChange={() => toggleColumn(c.name)}/>{text(c.name)}</label>)}</div>
@@ -251,12 +258,13 @@ export default function AiContextWorkspace({ target, schema, table, active, open
             <Payload disclosure={turn.disclosure}/><div className="ai-actions"><button className="ai-primary" disabled={busy} onClick={() => void m.action("send")}>Send first request once</button>
               <button disabled={busy} onClick={() => void m.restart()}>Edit context</button><button disabled={busy} onClick={() => void m.action("stop")}>Cancel turn</button></div></Panel>
         : explore && phase === "toolRequested" && explore.request ? <Panel title="Allow this metadata read?" body={"The provider requested one structured tool. The catalog read runs in the desktop under " + role + "."}>
-            <code className="ai-tag">{toolNames[explore.request.tool]}</code><p><b>{toolAsks[explore.request.tool]}</b> · {text(explore.request.target)}</p>
+            <code className="ai-tag">{toolNames[explore.request.tool]}</code><p className="ai-note" aria-label="What this read covers">{text(explore.request.detail)}</p>
             <p>Read {explore.reads.length + 1} of {MAX_AI_EXPLORE_READS} · 4 KiB result at most · 8 seconds · 0 data rows</p><Budget explore={explore}/><div className="ai-actions">
               <button className="ai-primary" disabled={busy} onClick={() => void m.action("allow")}>Allow one metadata read</button>
               <button disabled={busy} onClick={() => void m.action("stop")}>Decline and end turn</button></div></Panel>
         : explore && phase === "metadataReview" && turn.disclosure && explore.result != null ? <><Panel title="Review metadata disclosure" body="The requested result is held on this device. Review exactly what the provider would receive.">
             <div className="ai-tools"><code className="ai-tag">{toolNames[explore.reads.at(-1)!.tool]}</code><span>{text(explore.reads.at(-1)!.target)} · {amount(explore.reads.at(-1)!.bytes)} bytes · 0 data rows</span></div>
+            <p aria-label="Result notice">{text(turn.message)}</p>
             <pre className="ai-result" dir="ltr" tabIndex={0} aria-label="Tool result"><code>{explore.result}</code></pre>
             <p>The next request includes the earlier prompt, every earlier call and result of this turn, and this result.</p><Budget explore={explore}/>
             <Payload disclosure={turn.disclosure}/><div className="ai-actions"><button className="ai-primary" disabled={busy} onClick={() => void m.action("send")}>Send metadata once</button>

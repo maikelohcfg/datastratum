@@ -34,6 +34,7 @@ fn saved_profile_two_disclosures() {
             ai_context_send,
             ai_context_allow,
             ai_context_followup,
+            ai_context_tables,
             ai_context_stop,
             ai_context_status,
             ai_context_release
@@ -433,10 +434,8 @@ fn saved_profile_two_disclosures() {
         fixture_action("regrant");
     }
     assert_eq!(entry["table"], "orders");
-    assert_eq!(
-        entry["tables"],
-        json!(["customers", "order_notes", "orders"])
-    );
+    // Opening the assistant lists no tables.
+    assert!(entry.get("tables").is_none());
     let explore_args = |text: &str, tables: Value| {
         let mut args = review_args(text, json!([]));
         args["task"] = json!("explore");
@@ -444,6 +443,40 @@ fn saved_profile_two_disclosures() {
         args
     };
     let approved = json!(["orders", "customers"]);
+    // A scope can be approved only from a list the operator asked for by picking this task.
+    let unlisted = invoke(
+        "ai_context_review",
+        explore_args("explore", approved.clone()),
+    );
+    assert!(
+        unlisted
+            .unwrap_err()
+            .to_string()
+            .contains("list this schema's tables")
+    );
+    let context_args = json!({"sessionId":session,"contextId":entry["id"]});
+    let listed = call("ai_context_tables", context_args.clone());
+    assert_eq!(
+        listed,
+        json!({"tables":["customers","order_notes","orders"],"more":0,
+            "notice":"During the turn the provider may ask for the names of every table of schema public that the metadata role can describe: 3 tables, including any you do not select here. It receives them only if you allow that request and then send its result."})
+    );
+    let mut foreign = context_args;
+    foreign["sessionId"] = json!("another-session");
+    assert!(invoke("ai_context_tables", foreign).is_err());
+    // With every listed table approved, the review says the list would add no other name.
+    let whole = call(
+        "ai_context_review",
+        explore_args("explore", json!(["orders", "customers", "order_notes"])),
+    );
+    assert_eq!(
+        whole["explore"]["listNotice"],
+        "The provider may ask to list every table of schema public that the metadata role can describe (at most 256 names). You approved every table in the list you chose from; a table added since then would also be named. That request needs your decision when it arrives."
+    );
+    assert_eq!(
+        call("ai_context_stop", turn_args(&whole))["phase"],
+        "withheld"
+    );
     for refused in [
         explore_args("explore", json!([])),
         explore_args("explore", json!(["payments"])),
@@ -478,9 +511,29 @@ fn saved_profile_two_disclosures() {
             if view["phase"] != "toolRequested" {
                 break (reviewed, view);
             }
+            // The decision on a read is asked in native words. A table list says what it adds.
+            let asked = &view["explore"]["request"];
+            let detail = asked["detail"].as_str().unwrap();
+            assert!(
+                detail.contains(asked["target"].as_str().unwrap()),
+                "{detail}"
+            );
+            let listing = asked["tool"] == "listTables";
+            if listing {
+                assert_eq!(
+                    detail,
+                    "List every table of schema public that the metadata role can describe, including 1 table you did not approve (at most 256 names). That count is from the list you chose from; a table added since then would also be named."
+                );
+            }
             view = call("ai_context_allow", turn_args(start));
             if view["phase"] != "metadataReview" {
                 break (reviewed, view);
+            }
+            if listing {
+                assert_eq!(
+                    view["message"],
+                    "This result names 1 table you did not approve. Review the exact request that carries it before sending it, or keep it on this device."
+                );
             }
         }
     };
@@ -499,7 +552,8 @@ fn saved_profile_two_disclosures() {
     assert_eq!(
         exploring["explore"],
         json!({"schema":"public","tables":["public.orders","public.customers"],"request":null,
-            "result":null,"answer":null,"reads":[],"requests":1,"disclosedBytes":0,"followed":false})
+            "result":null,"answer":null,"reads":[],"requests":1,"disclosedBytes":0,"followed":false,
+            "listNotice":"The provider may ask to list every table of schema public that the metadata role can describe, including 1 table you did not approve (at most 256 names). That count is from the list you chose from; a table added since then would also be named. That request needs your decision when it arrives."})
     );
     let first_body = parsed(&exploring["disclosure"]["body"]);
     assert_eq!(
@@ -610,10 +664,11 @@ fn saved_profile_two_disclosures() {
             results,
             [
                 json!({"schema":"public","tables":["public.customers","public.order_notes","public.orders"],"not_shown":0}),
-                // order_notes also references orders. It is outside the approved tables, so only its count shows.
+                // order_notes also references orders. It is outside the approved tables, so only its
+                // count shows. payments does too, and is not counted: the metadata role cannot see it.
                 json!({"table":"public.orders","references":[{"constraint":"orders_customer_id_fkey",
                     "columns":["customer_id"],"table":"public.customers","referenced_columns":["id"]}],
-                    "referenced_by":[],"not_shown":2}),
+                    "referenced_by":[],"not_shown":1}),
                 json!({"table":"public.customers","columns":[{"name":"id","type":"bigint","nullable":false}],"not_shown":0}),
                 json!({"table":"public.orders","columns":[
                     {"name":"id","type":"bigint","nullable":false},

@@ -63,8 +63,9 @@ struct Context {
     released: AtomicBool,
     source: Source,
     table: catalog::Table,
-    // Tables of the same schema that the metadata role could describe when the context opened.
-    tables: Vec<String>,
+    // Tables of the same schema that the metadata role could describe when the operator last
+    // picked the multi-step task. Nothing is listed before that.
+    listing: Mutex<Option<explore::Listing>>,
     recipients: Vec<AiRecipient>,
 }
 impl Context {
@@ -481,8 +482,6 @@ pub(crate) async fn ai_context_open(
     let source = Source::capture(&workbench, &profiles, &session_id).await?;
     let mut live = source.connect(&profiles).await?;
     let table = source.observe(&mut live, &schema, &table, None).await?;
-    // The table list only offers the multi-step task. Without it the other tasks still work.
-    let tables = explore::listed(&source, &mut live, &table).await;
     drop(live);
     source.check(&workbench, &profiles).await?;
     let routes = routes::configured()?;
@@ -492,7 +491,7 @@ pub(crate) async fn ai_context_open(
         released: AtomicBool::new(false),
         source,
         table,
-        tables,
+        listing: Mutex::default(),
         recipients: routes.into_iter().map(|r| r.descriptor).collect(),
     });
     let entry = AiContextEntry {
@@ -501,10 +500,35 @@ pub(crate) async fn ai_context_open(
         columns: context.table.columns.clone(),
         recipients: context.recipients.clone(),
         table: context.table.name.clone(),
-        tables: context.tables.clone(),
     };
     state.add(context)?;
     Ok(entry)
+}
+
+/// List the tables a multi-step turn can approve. The operator asks for this by picking that
+/// task; opening the assistant does not read it.
+#[tauri::command]
+pub(crate) async fn ai_context_tables(
+    state: State<'_, AiContexts>,
+    workbench: crate::workspaces::Scoped<Workbench>,
+    profiles: State<'_, Profiles>,
+    session_id: String,
+    context_id: String,
+) -> Result<datastratum_core::AiTableList> {
+    let _reader = state
+        .readers
+        .try_acquire()
+        .map_err(|_| "Other AI metadata reads are in progress.")?;
+    let context = state.slot(uuid(&context_id)?, &session_id)?;
+    context.source.check(&workbench, &profiles).await?;
+    let mut live = context.source.connect(&profiles).await?;
+    let found = explore::listed(&context.source, &mut live, &context.table).await;
+    drop(live);
+    context.source.check(&workbench, &profiles).await?;
+    let found = found?;
+    let list = explore::picker(&context.table.schema, &found);
+    *lock(&context.listing) = Some(found);
+    Ok(list)
 }
 
 #[tauri::command]

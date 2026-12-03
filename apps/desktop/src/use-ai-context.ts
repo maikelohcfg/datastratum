@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { AiContextEntry, AiTurn } from "../../../packages/contracts/src/index";
-import { followUp, issue, openContext, releaseContext, reviewContext, streamed, takeAction, watchReplyStream, type Choice, type ReplyStream } from "./ai-context-native";
+import type { AiContextEntry, AiTableList, AiTurn } from "../../../packages/contracts/src/index";
+import { followUp, issue, listTables, openContext, releaseContext, reviewContext, streamed, takeAction, watchReplyStream, type Choice, type ReplyStream } from "./ai-context-native";
 
 export function useAiContext(sessionId: string, schema: string, table: string) {
   const [entry, setEntry] = useState<AiContextEntry | null>(null);
@@ -15,12 +15,15 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
   // Reply text of the request in flight. The settled turn replaces it.
   const [stream, setStream] = useState<ReplyStream | null>(null);
   const waiting = useRef<string | null>(null);
+  // The tables a multi-step turn can approve. Not read until the operator picks that task.
+  const [tables, setTables] = useState<AiTableList | null>(null);
+  const [unlisted, setUnlisted] = useState(false);
   useEffect(() => watchReplyStream(event => setStream(shown => streamed(shown, event, waiting.current))), []);
   useEffect(() => {
     let current = true;
     let contextId: string | undefined;
     setBusy("Opening context"); pending.current = "Opening context";
-    setError(""); setEntry(null); setTurn(null); setUnknown(false); setStream(null); waiting.current = null;
+    setError(""); setEntry(null); setTurn(null); setUnknown(false); setStream(null); waiting.current = null; setTables(null); setUnlisted(false);
     void openContext(sessionId, schema, table).then(next => {
       contextId = next.id;
       if (current) { owned.current = next.id; setEntry(next); }
@@ -47,7 +50,7 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
     if (!entry || pending.current || turn) return;
     const request = begin("Preparing disclosure");
     try {
-      const next = await reviewContext(sessionId, entry, choice, localOnly, prompt);
+      const next = await reviewContext(sessionId, entry, choice, localOnly, prompt, tables?.tables);
       if (request === epoch.current) setTurn(next);
     } catch (e) {
       if (request === epoch.current) {
@@ -77,6 +80,17 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
       }
     } finally { if (request === epoch.current) finish(); }
   }
+  async function list() {
+    if (!entry || pending.current || turn) return;
+    const request = begin("Listing tables");
+    setUnlisted(false);
+    try {
+      const next = await listTables(sessionId, entry);
+      if (request === epoch.current) setTables(next);
+    } catch (e) {
+      if (request === epoch.current) { setTables(null); setUnlisted(true); setError(issue(e, "This schema's tables could not be listed.")); }
+    } finally { if (request === epoch.current) finish(); }
+  }
   // The one follow-up question of an answered multi-step turn. It is only prepared for review here.
   async function ask(prompt: string) {
     if (!entry || !turn || pending.current) return;
@@ -104,5 +118,5 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
     }
     setAttempt(x => x + 1);
   }
-  return {entry, turn, error, busy, unknown, stream: stream && stream.turnId === turn?.id ? stream.text : "", review, action, ask, restart};
+  return {entry, turn, error, busy, unknown, stream: stream && stream.turnId === turn?.id ? stream.text : "", tables, unlisted, list, review, action, ask, restart};
 }

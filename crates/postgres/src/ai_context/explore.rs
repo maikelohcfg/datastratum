@@ -1,5 +1,6 @@
 //! Fixed catalog reads for a bounded exploration: the tables of one schema and the validated
-//! foreign keys among explicitly approved tables. Names are bound as parameters. Every read runs
+//! foreign keys among explicitly approved tables. Nothing is named or counted that the saved login
+//! and the metadata role could not both see. Names are bound as parameters. Every read runs
 //! as `ds_ai_meta` in a read-only transaction that is rolled back.
 use super::{BEGIN, STALE, UNAVAILABLE, diagnostic};
 use crate::{
@@ -33,15 +34,11 @@ pub struct Key {
 pub struct Keys {
     /// At most 32 validated foreign keys that involve the table and stay within the approved set.
     pub keys: Vec<Key>,
-    /// Foreign keys of the table that are not in `keys`.
+    /// Further validated foreign keys of the table that are not in `keys`: those to or from a
+    /// table of the same schema outside the approved set, on columns both roles may know about,
+    /// and any beyond the 32 named. Keys the roles cannot see are not counted.
     pub outside: u32,
 }
-
-const TOUCHING: &str = "SELECT count(*)::int4 FROM pg_catalog.pg_constraint k
-    WHERE k.contype='f' AND k.conparentid=0 AND EXISTS (
-        SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-        WHERE n.nspname::text COLLATE pg_catalog.\"C\"=$1 AND c.relname::text COLLATE pg_catalog.\"C\"=$2
-          AND c.oid IN (k.conrelid,k.confrelid))";
 
 fn named(names: &[&str]) -> bool {
     names
@@ -155,8 +152,10 @@ pub async fn keys(
             )
             .await
             .map_err(diagnostic)?;
-        let mut keys = Vec::with_capacity(rows.len());
-        for row in rows {
+        let total = rows.first().map_or(0, |r| r.get::<_, i32>(6)).max(0) as u32;
+        let mut keys = Vec::new();
+        // Keys that reach outside the approved set are counted and never named.
+        for row in rows.iter().filter(|r| r.get::<_, bool>(5)) {
             let key = Key {
                 constraint: row.get(0),
                 from: row.get(1),
@@ -173,18 +172,15 @@ pub async fn keys(
             if !named(&parts)
                 || key.columns.len() != key.referenced.len()
                 || !(1..=8).contains(&key.columns.len())
+                || !names.contains(&key.from.as_str())
+                || !names.contains(&key.to.as_str())
             {
                 return Err(STALE.into());
             }
             keys.push(key);
         }
-        let touching: i32 = c
-            .query_one(TOUCHING, &[&schema, &table])
-            .await
-            .map_err(diagnostic)?
-            .get(0);
         Ok(Keys {
-            outside: (touching.max(0) as u32).saturating_sub(keys.len() as u32),
+            outside: total.saturating_sub(keys.len() as u32),
             keys,
         })
     })

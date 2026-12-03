@@ -1,7 +1,7 @@
 import { invoke } from "./native";
 import { listen } from "@tauri-apps/api/event";
 import { AI_STREAM_EVENT, MAX_AI_EXPLORE_BYTES, MAX_AI_EXPLORE_READS, MAX_AI_EXPLORE_REQUESTS, MAX_AI_EXPLORE_TABLES, MAX_AI_REPLY_BYTES, MAX_AI_SQL_DRAFT_BYTES } from "../../../packages/contracts/src/index";
-import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiStreamEvent, AiTask, AiTool, AiTurn } from "../../../packages/contracts/src/index";
+import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiStreamEvent, AiTableList, AiTask, AiTool, AiTurn } from "../../../packages/contracts/src/index";
 
 import { validIndexPlan } from "./index-proposal-native";
 
@@ -32,11 +32,21 @@ export async function openContext(sessionId: string, schema: string, table: stri
   ensure(entry.recipients.every(r => r.id && r.label && r.model && r.endpoint && typeof r.local === "boolean" &&
     ["ollama", "openAiCompatible", "anthropic", "codex"].includes(r.kind) && typeof r.experimental === "boolean" && (!r.experimental || !r.local)));
   ensure(new Set(entry.recipients.map(r => r.id)).size === entry.recipients.length);
-  // Older native builds send no table list. A multi-step turn is then not offered.
-  entry.tables ??= []; entry.table ??= table;
-  ensure(Array.isArray(entry.tables) && entry.tables.length <= 256 && entry.tables.every(t => typeof t === "string" && t.length > 0) &&
-    new Set(entry.tables).size === entry.tables.length && (entry.tables.length === 0 || entry.tables.includes(entry.table)));
+  entry.table ??= table;
+  ensure(entry.table === table);
   return entry;
+}
+
+// A sentence the native side wrote for the operator. It is shown as text.
+const sentence = (s: unknown): s is string => typeof s === "string" && s.trim().length > 0 && s.length <= 1000;
+
+/** List the tables a multi-step turn can approve. Asked for only when the operator picks that task. */
+export async function listTables(sessionId: string, entry: AiContextEntry) {
+  const list = await invoke<AiTableList>("ai_context_tables", { sessionId, contextId: entry.id });
+  ensure(Array.isArray(list.tables) && list.tables.length >= 1 && list.tables.length <= 256 && list.tables.every(t => typeof t === "string" && t.length > 0) &&
+    new Set(list.tables).size === list.tables.length && list.tables.includes(entry.table));
+  ensure(Number.isSafeInteger(list.more) && list.more >= 0 && sentence(list.notice));
+  return list;
 }
 
 /** `tables` are the tables a multi-step turn may describe; such a turn selects no columns. */
@@ -49,7 +59,8 @@ function exploring(t: AiTurn, count: number) {
   ensure(typeof e.schema === "string" && e.schema && Array.isArray(e.tables) && e.tables.length === count && count <= MAX_AI_EXPLORE_TABLES &&
     e.tables.every(n => typeof n === "string" && n) && new Set(e.tables).size === count && typeof e.followed === "boolean");
   const named = (tool: unknown, target: unknown) => tools.includes(tool as AiTool) && (tool === "listTables" ? target === e.schema : e.tables.includes(target as string));
-  ensure(e.request == null || named(e.request.tool, e.request.target));
+  // What a read covers, and what the schema's table list would add, are stated by the native side.
+  ensure(sentence(e.listNotice) && (e.request == null || (named(e.request.tool, e.request.target) && sentence(e.request.detail))));
   ensure((t.phase === "toolRequested") === (e.request != null));
   ensure(Array.isArray(e.reads) && e.reads.length <= MAX_AI_EXPLORE_READS &&
     e.reads.every(r => named(r.tool, r.target) && Number.isSafeInteger(r.bytes) && r.bytes > 0 && r.bytes <= 4096));
@@ -104,11 +115,11 @@ function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) 
   return t;
 }
 
-export async function reviewContext(sessionId: string, entry: AiContextEntry, choice: Choice, localOnly: boolean, prompt: string) {
+export async function reviewContext(sessionId: string, entry: AiContextEntry, choice: Choice, localOnly: boolean, prompt: string, listed: string[] = []) {
   ensure((!localOnly || choice.recipient.local) && entry.recipients.some(r => sameRecipient(r, choice.recipient)));
   const tables = choice.task === "explore" ? choice.tables ?? [] : null;
   if (tables) ensure(choice.columns.length === 0 && tables.length >= 1 && tables.length <= MAX_AI_EXPLORE_TABLES &&
-    new Set(tables).size === tables.length && tables.every(t => entry.tables.includes(t)));
+    new Set(tables).size === tables.length && tables.every(t => listed.includes(t)));
   else ensure(!choice.tables && choice.columns.length >= 1 && choice.columns.length <= 3 && choice.columns.every(c => entry.columns.some(v => v.name === c)));
   ensure((choice.task === "index") === !!choice.indexQuery);
   const turn = await invoke<AiTurn>("ai_context_review", { sessionId, contextId: entry.id, recipientId: choice.recipient.id,

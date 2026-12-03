@@ -60,6 +60,8 @@
 .ai-catalog li { padding: 3px 0; }
 .ai-catalog li code { font-family: var(--mono); }
 .ai-tables { max-height: 190px; }
+.ai-note { margin: 8px 0; padding: 2px 0 2px 10px; border-left: 2px solid var(--line); overflow-wrap: anywhere; }
+.ai-note p { margin: 0 0 6px; }
 .ai-result { margin: 0 0 8px; padding: 9px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 4px; background: var(--side); color: var(--ink);
   font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; unicode-bidi: isolate; }
 .ai-budget { margin: 8px 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--side); font-size: 12px; font-variant-numeric: tabular-nums; }
