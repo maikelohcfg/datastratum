@@ -141,19 +141,29 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
   </>;
 }
 
-export function TransportPanel({ fields, change, locked, invalidField, reject, pinned, check, expected, setExpected, pin }: SharedFields & {
+type RouteProps = SharedFields & {
   pinned: string | null; check: ProfileCheck | null; expected: string; setExpected: (value: string) => void; pin: () => void;
-}) {
-  const ssh = fields.ssh;
-  const changed = check?.status === "changed_host_key";
-  const first = check?.status === "needs_host_key" && !!check.presentedFingerprint;
-  const entry = { disabled: locked, invalidField, reject };
+};
+
+export function TransportPanel(props: RouteProps) {
+  const { fields } = props;
   return <>
     <div className="section-title"><h2>Database TLS</h2><span className="plain-status"><Icon name="lock" />Full verification</span></div>
     <p className="section-copy">Verify the server certificate chain and the logical database hostname on every connection.</p>
     <div className="info-list"><div><span>Certificate hostname</span><strong className="mono">{fields.host || "Enter database host"}</strong></div>
       <div><span>Trusted authorities</span><strong>System trust store</strong></div></div>
     <p className="helper">An SSH tunnel changes the route. The certificate must still match the database host.</p>
+    <SshRoutePanel {...props} />
+  </>;
+}
+
+/** The pinned bastion route shared by every saved network engine. */
+export function SshRoutePanel({ fields, change, locked, invalidField, reject, pinned, check, expected, setExpected, pin }: RouteProps) {
+  const ssh = fields.ssh;
+  const changed = check?.status === "changed_host_key";
+  const first = check?.status === "needs_host_key" && !!check.presentedFingerprint;
+  const entry = { disabled: locked, invalidField, reject };
+  return <>
     <div className="section-title ruled"><h2>SSH tunnel</h2>
       <label className="route-switch"><input type="checkbox" checked={!!ssh} disabled={locked}
         onChange={event => change({ ...fields, ssh: event.target.checked ? { host: "", port: 22, username: "" } : null })} />
@@ -179,6 +189,7 @@ export function TransportPanel({ fields, change, locked, invalidField, reject, p
             maxLength={120} placeholder="SHA256:…" onChange={event => setExpected(event.target.value)} />
           <button className="btn small" disabled={locked || !expected.trim()} onClick={pin}>Compare and trust this host</button></div>}
       </div>
+      {(fields.key || fields.mysql || fields.mongo) && <p className="helper">Every session this profile opens, including query and data tabs, uses its own channel through this bastion.</p>}
     </> : <p className="helper direct-note">Traffic goes directly to the database endpoint using verified TLS.</p>}
   </>;
 }
@@ -200,7 +211,7 @@ export function ConnectionPath({ fields, active, activeTarget, anotherRevision, 
         <code>{fields.ssh.host || "Enter bastion host"}</code><small>{check?.status === "changed_host_key" ? "Host key mismatch"
           : pinned ? "Pinned SSH host key" : "Host key trust required"}</small></div></li>}
       <li><span className="route-point end"><Icon name={fields.key ? "stack" : fields.mongo ? "collection" : "database"} /></span><div><strong>{engineLabels[profileEngine(fields)]}</strong>
-        <code>{fields.host ? address + ":" + (fields.port || "…") : "Enter database host"}</code><small>{fields.key || fields.mongo || fields.mysql ? "Direct · Verified TLS" : "Verify certificate & hostname"}</small></div></li>
+        <code>{fields.host ? address + ":" + (fields.port || "…") : "Enter database host"}</code><small>{fields.key || fields.mongo || fields.mysql ? (fields.ssh ? "Through bastion · Verified TLS" : "Direct · Verified TLS") : "Verify certificate & hostname"}</small></div></li>
     </ol>
     {fields.mongo && <dl className="mongo-target-summary">
       <dt>Database</dt><dd><bdi>{fields.database || "—"}</bdi></dd>

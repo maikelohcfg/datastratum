@@ -57,7 +57,7 @@ export async function verifyMongoProfile(page) {
 
   await profile.focus(); await page.keyboard.press("ArrowRight");
   await trust.getAttribute("aria-selected").then(value => assert.equal(value, "true"));
-  assert.equal(await sheet.getByLabel("Use bastion").count(), 0);
+  assert.equal(await sheet.getByLabel("Use bastion").isChecked(), false);
   await sheet.getByText("Default trusted roots", { exact: true }).waitFor();
   await action("Choose CA file…").click();
   await sheet.getByText("project-ca.pem", { exact: true }).waitFor();

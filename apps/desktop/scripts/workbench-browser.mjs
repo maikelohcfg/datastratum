@@ -58,6 +58,7 @@ import { verifyMysqlSql } from "../tests/mysql-sql-browser.mjs";
 import { verifyKeyEditing } from "../tests/key-edit-browser.mjs";
 import { verifyHashBrowser } from "../tests/hash-browser.mjs";
 import { verifyProfiles } from "./connection-profile-browser.mjs";
+import { verifySshRoutes } from "../tests/ssh-route-browser.mjs";
 
 // Each group opens its own synthetic workbench while sharing one preview server and browser.
 const suites = [
@@ -74,7 +75,7 @@ const suites = [
   verifyPortableWorkspace, verifyM6Extensions, verifyPgCompletion, verifyMcpCatalog,
   verifyAppearance, verifyDeferredEditors, verifySqlserver, verifyWorkbenchShortcuts,
   verifyLargeResult, verifyTableDesigner, verifySchemaComparison, verifyMigrationPlan,
-  verifyMigrationApply, verifyExports, verifyQueryBuilder,
+  verifyMigrationApply, verifyExports, verifyQueryBuilder, verifySshRoutes,
 ];
 const byName = new Map(suites.map(suite => [
   suite.name.slice("verify".length).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase(), suite,

@@ -154,7 +154,7 @@ export async function verifyMysqlProfiles(browser, origin, watch) {
     await test.click();await note("Credential required");assert.equal(await count("profile_test"),0);
     await profile.press("End");await expectFocus("tab-trust");await sheet.getByText("Public certificate authorities",{exact:true}).waitFor();
     assert.equal(await sheet.locator('input[type="file"],input[type="password"]').count(),0);
-    assert.equal(await sheet.getByRole("checkbox").count(),0);
+    assert.equal(await sheet.getByRole("checkbox").count(),1);assert.equal(await sheet.getByLabel("Use bastion").isChecked(),false);
     await set({cancelPicker:true});await action("Choose CA file…").click();await sheet.getByText("Public certificate authorities",{exact:true}).waitFor();
     await set({cancelPicker:false});await action("Choose CA file…").click();await sheet.getByText("commerce-roots.pem",{exact:true}).waitFor();
     await sheet.getByText("Certificate authority details",{exact:true}).click();await text("ca-fingerprint","e1f20000".repeat(8));

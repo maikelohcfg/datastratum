@@ -23,9 +23,10 @@ export function DirectTransportPanel({ fields, locked, pick, reset }: {
   const ca = fields.key?.ca ?? fields.mysql?.ca ?? fields.mongo?.ca;
   const publicRoots = !!(fields.key || fields.mysql);
   return <>
-    <div className="section-title"><h2>Direct connection</h2></div>
+    <div className="section-title"><h2>{fields.ssh ? "Database TLS" : "Direct connection"}</h2></div>
     <div className="trust-box"><span className="credential-icon"><Icon name="shield" /></span>
-      <div><strong>Verified TLS</strong><p>The driver verifies the certificate chain and the database hostname before authentication.</p></div></div>
+      <div><strong>Verified TLS</strong><p>The driver verifies the certificate chain and the database hostname before authentication.
+        {fields.ssh && " Through the bastion, the certificate must still match this database host."}</p></div></div>
     <div className="field-readonly mongo-host"><span>Certificate hostname</span>
       <div className="static-value mono"><bdi>{fields.host || "Enter a database host"}</bdi></div></div>
     <div className="section-title ruled"><h2>Certificate authority</h2></div>

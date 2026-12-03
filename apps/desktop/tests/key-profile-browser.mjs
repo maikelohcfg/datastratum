@@ -125,7 +125,7 @@ export async function verifyKeyProfiles(browser, origin, watch) {
     await db.fill("0000"); await test.click(); await note("Credential required"); assert.equal(await db.inputValue(),"0");
     assert.equal(await db.getAttribute("aria-describedby"),"db-help"); assert.equal(await count("profile_test"),0);
     await profile.press("ArrowRight"); await trust.waitFor(); await sheet.getByText("Public certificate authorities",{exact:true}).waitFor();
-    assert.equal(await sheet.getByRole("checkbox").count(),0); assert.equal(await sheet.locator('input[type="password"],input[type="file"]').count(),0);
+    assert.equal(await sheet.getByRole("checkbox").count(),1); assert.equal(await sheet.getByLabel("Use bastion").isChecked(),false); assert.equal(await sheet.locator('input[type="password"],input[type="file"]').count(),0);
     await act("Choose CA file…").click(); await sheet.getByText("commerce-dev-ca.pem",{exact:true}).waitFor();
     await sheet.getByText("Certificate authority details").click(); await see("ca-fingerprint","1234abcd".repeat(8));
     await setup({cancelPicker:true}); await act("Choose CA file…").click(); await see("ca-fingerprint","1234abcd".repeat(8));

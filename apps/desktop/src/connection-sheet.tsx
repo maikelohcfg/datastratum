@@ -1,7 +1,7 @@
 import {hostIdentity} from "./profile-host";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ProfileCaIdentity, ProfileCheck, ProfileDraft, ProfileEngine, ProfileFields, WorkbenchContext } from "../../../packages/contracts/src/index";
-import { ConnectionPath, ProfilePanel, TransportPanel, validateFields, type SettingsTab } from "./connection-fields";
+import { ConnectionPath, ProfilePanel, SshRoutePanel, TransportPanel, validateFields, type SettingsTab } from "./connection-fields";
 import { DirectTransportPanel } from "./direct-profile-fields";
 import { keyFailure, keyTestNote, type ProfileNote as Note } from "./key-profile";
 import { admittedMysqlIdentity, isMysqlDiagnostic, mysqlFamily, mysqlNote, showMysqlIdentity } from "./mysql-profile";
@@ -65,6 +65,16 @@ function checkNote(result: ProfileCheck, pin: boolean): Note {
   }
 }
 
+const hostKeyStatus = (value: unknown): value is ProfileCheck => typeof value === "object" && value !== null
+  && ((value as ProfileCheck).status === "needs_host_key" || (value as ProfileCheck).status === "changed_host_key");
+// Engines whose connect command reports only text still name the blocked route.
+function routeFailure(message: string): Note | null {
+  if (message.startsWith("Compare the presented host fingerprint")) return { title: "SSH host trust required",
+    message: "Test the connection to inspect the bastion key, then compare it with an independent source.", tone: "warn", action: "trust" };
+  if (message.startsWith("The bastion host key changed.")) return { title: "Connection blocked · SSH host key changed", message, tone: "error", action: "trust" };
+  return null;
+}
+
 export function ConnectionSheet({ profileId, startSqlite = false, startDuckdb, close, ...props }: SheetProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const lease = useRef<string | null>(null);
@@ -95,7 +105,7 @@ export function ConnectionSheet({ profileId, startSqlite = false, startDuckdb, c
     void profileApi.open(selection.id, selection.engine).then(value => {
       if (!current) { void profileApi.discard(value.draftId).catch(() => {}); return; }
       if (value.profileId !== selection.id || [value.fields.key, value.fields.mongo, value.fields.mysql].filter(Boolean).length > 1
-        || (value.fields.mysql && value.fields.ssh) || (selection.engine && profileEngine(value.fields) !== selection.engine)) {
+        || (selection.engine && profileEngine(value.fields) !== selection.engine)) {
         void profileApi.discard(value.draftId).catch(() => {});
         setError("The native draft belongs to a different profile.");
         return;
@@ -266,6 +276,10 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
       const message = safeMessage(reason);
       if (draft.profileId && /profile changed|profile revision changed/i.test(message)) {
         setStale(true); setCheck(null); setNote(null);
+      } else if ((label === "Connect" || label === "Test connection") && hostKeyStatus(reason)) {
+        setCheck(reason); rememberCheck(reason); setNote(checkNote(reason, false));
+      } else if ((label === "Connect" || label === "Test connection") && fields.ssh && routeFailure(message)) {
+        setNote(routeFailure(message));
       } else if (mysql && (label === "Connect" || label === "Test connection") && isMysqlDiagnostic(reason)) {
         setCheck(reason); setNote(mysqlNote(reason, mysql.engine, fields.database));
       } else if (keyProfile && (label === "Connect" || label === "Test connection")) {
@@ -290,7 +304,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
     void perform("Test connection", async () => {
       const result = await profileApi.test(draft.draftId, fields);
       setCheck(result); rememberCheck(result);
-      setNote(mysql ? mysqlNote(result, mysql.engine, fields.database) : keyProfile ? keyTestNote(result, fields) : checkNote(result, false));
+      setNote(hostKeyStatus(result) ? checkNote(result, false) : mysql ? mysqlNote(result, mysql.engine, fields.database) : keyProfile ? keyTestNote(result, fields) : checkNote(result, false));
     });
   }
   function requireCredential() {
@@ -454,7 +468,8 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
           sessionOverride={sessionOverride} unconfirmed={unconfirmed} storageOpen={storageOpen}
           toggleStorage={() => setStorageOpen(open => !open)} credential={() => credential()} /></section>
       <section id="panel-trust" role="tabpanel" aria-labelledby="tab-trust" hidden={tab !== "trust"}>
-        {direct ? <DirectTransportPanel fields={fields} locked={locked} pick={selectCa} reset={() => change(withCa(fields, null))} />
+        {direct ? <><DirectTransportPanel fields={fields} locked={locked} pick={selectCa} reset={() => change(withCa(fields, null))} />
+          <SshRoutePanel {...shared} pinned={pinned} check={observation} expected={expected} setExpected={setExpected} pin={pin} /></>
           : <TransportPanel {...shared} pinned={pinned} check={observation} expected={expected} setExpected={setExpected} pin={pin} />}</section>
     </div><ConnectionPath fields={fields} active={active} activeTarget={activeTarget} anotherRevision={anotherRevision}
       unknown={unknown} tested={check?.status === "ok"} pinned={pinned} check={freshConnect ? stale ? null : check : observation} /></div>
