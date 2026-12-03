@@ -391,7 +391,7 @@ GRANT ds_ai_meta TO workbench_login WITH INHERIT FALSE, SET TRUE;
 
 DataStratum checks the effective PostgreSQL permissions for each turn. The metadata role needs zero row-reading and write privileges on the chosen table. Changes to its selected scope invalidate pending consent. After an interrupted send, read the turn status. A new send requires a fresh review. [Verification](../../docs/verification/postgres-ai-context.md)
 
-While a reviewed request is in flight, **Reply so far** shows the reply text as it arrives. That text is incomplete and unchecked: the desktop validates the complete reply before the turn continues, and the settled turn replaces it. **Stop waiting** discards it and, after dispatch, still ends the turn as delivery unconfirmed. Under the panel, the provider report shows what the provider stated about this turn: input and output tokens, remaining requests and tokens with their reset time where the provider reports rate limits, and after a failed request its HTTP status, the wait it asked for and a fixed error code. Provider error text is never shown. Ollama requests now ask for a streamed reply, which you can read in the reviewed body as `"stream":true`. [Verification](../../docs/verification/ai-reply-stream.md)
+While a reviewed request is in flight, **Received so far · not yet checked** shows the reply text as it arrives. That text is incomplete and unchecked: the desktop validates the complete reply before the turn continues, and the settled turn replaces it. **Stop waiting** discards it and, after dispatch, still ends the turn as delivery unconfirmed. Under the panel, the provider report shows what the provider stated about this turn: input and output tokens, remaining requests and tokens with their reset time where the provider reports rate limits, and after a failed request its HTTP status, the wait it asked for and a fixed error code. Provider error text is never shown. Ollama requests now ask for a streamed reply, which you can read in the reviewed body as `"stream":true`. [Verification](../../docs/verification/ai-reply-stream.md)
 
 ### Review a proposed PostgreSQL index
 
@@ -413,13 +413,13 @@ DataStratum checks the reply's form, not its meaning. It offers the editor only 
 
 ### Explore related tables with the assistant
 
-Select a base table in a saved PostgreSQL connection and open **Configure one turn**. Set **Assistant task** to **Explore related tables**. Choose up to eight tables of the same schema that the assistant may describe; the opened table is selected to begin with. The list holds the tables that both your login and `ds_ai_meta` can see. **Review first request** shows the exact body: your question, the schema name, the approved table names and three tools.
+Select a base table in a saved PostgreSQL connection and open **Configure one turn**. Set **Assistant task** to **Explore related tables**. Picking this task is what lists the tables of the opened table's schema: opening the assistant does not read that list. It holds the tables that both your login and `ds_ai_meta` can see. Choose up to eight of them that the assistant may describe; the opened table is selected to begin with. Under the list, the form says how many tables the schema has and that the provider may ask for all of their names during the turn, including tables you do not select. **Review first request** shows the exact body: your question, the schema name, the approved table names and three tools.
 
 The provider can then ask for one read per reply, and nothing is read until you choose **Allow one metadata read**:
 
-- `list_tables` lists the tables of that schema that `ds_ai_meta` can describe.
+- `list_tables` lists every table of that schema that `ds_ai_meta` can describe, including tables you did not approve. The provider already has the approved names, so this read is how it learns the others. The decision says so and states how many such tables there were in the list you chose from, at most 256 names; the result review then states how many the result actually names.
 - `describe_table` returns the columns of one approved table that `ds_ai_meta` holds `REFERENCES` on, with their types and nullability.
-- `list_foreign_keys` returns the validated foreign keys between one approved table and the other approved tables. Keys to tables you did not approve are counted, not named.
+- `list_foreign_keys` returns the validated foreign keys between one approved table and the other approved tables. Keys to other tables of the same schema that both roles can see are counted, not named. Keys from other schemas, and from tables your login or `ds_ai_meta` cannot see, are neither named nor counted.
 
 After each read, **Review metadata disclosure** shows the tool result and the exact next request, which carries the whole turn so far. **Send metadata once** sends it; **Keep result local** ends the turn with that result unsent. A request for any other tool, schema or table ends the turn as **Tool request denied**. The desktop reads the reviewed result again immediately before sending it and withholds it if it changed.
 
