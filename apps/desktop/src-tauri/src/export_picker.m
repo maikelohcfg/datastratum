@@ -58,6 +58,12 @@ bool ds_schedule_folder(void *owner, void *ctx, void (*finish)(void *, const cha
     return ds_open_location(owner, @"Choose schedule output folder", @"Select a private folder for snapshots and backups.", nil, YES, ctx, finish);
 }
 
+bool ds_codex_file(void *owner, void *ctx, void (*finish)(void *, const char *)) {
+    return ds_open_location(owner, @"Choose Codex executable",
+                            @"Choose the codex executable DataStratum should start. Its folder must not be writable by other users.",
+                            nil, NO, ctx, finish);
+}
+
 bool ds_plugin_file(void *owner, void *ctx, void (*finish)(void *, const char *)) {
     return ds_open_location(owner, @"Choose formatter plugin", @"Select a DataStratum plugin package to review.", @"dsplugin", NO, ctx, finish);
 }

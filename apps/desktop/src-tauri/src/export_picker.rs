@@ -9,6 +9,7 @@ const UNAVAILABLE: &str = "The system file dialog could not be opened.";
 enum Purpose {
     Export(String, String, bool),
     Plugin,
+    Codex,
     ScheduleFolder,
     Import(ExportFormat),
     Certificate,
@@ -98,6 +99,10 @@ pub async fn choose_plugin_output(
     choose_for(window, Purpose::Export(name, extension, true)).await
 }
 
+pub async fn choose_codex(window: tauri::WebviewWindow) -> Choice {
+    choose_for(window, Purpose::Codex).await
+}
+
 pub async fn choose_workspace(window: tauri::WebviewWindow) -> Choice {
     choose_for(window, Purpose::Workspace).await
 }
@@ -144,6 +149,11 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             callback: unsafe extern "C" fn(*mut c_void, *const c_char),
         ) -> bool;
         fn ds_plugin_file(
+            owner: *mut c_void,
+            ctx: *mut c_void,
+            callback: unsafe extern "C" fn(*mut c_void, *const c_char),
+        ) -> bool;
+        fn ds_codex_file(
             owner: *mut c_void,
             ctx: *mut c_void,
             callback: unsafe extern "C" fn(*mut c_void, *const c_char),
@@ -198,6 +208,7 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             ds_sqlite_file(owner, intent == SqliteFileIntent::Create, ctx, finish)
         },
         Purpose::Plugin => unsafe { ds_plugin_file(owner, ctx, finish) },
+        Purpose::Codex => unsafe { ds_codex_file(owner, ctx, finish) },
         Purpose::ScheduleFolder => unsafe { ds_schedule_folder(owner, ctx, finish) },
         Purpose::Workspace => unsafe { ds_workspace_folder(owner, ctx, finish) },
         Purpose::Backup => unsafe { ds_backup_file(owner, ctx, finish) },
@@ -230,6 +241,7 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             "Choose",
         ),
         Purpose::Plugin => ("Choose formatter plugin", FileChooserAction::Open, "Open"),
+        Purpose::Codex => ("Choose Codex executable", FileChooserAction::Open, "Choose"),
         Purpose::Export(_, _, true) => ("Export result page", FileChooserAction::Save, "Choose"),
         Purpose::Import(_) => ("Choose import file", FileChooserAction::Open, "Open"),
         Purpose::Duckdb(DuckdbSourceKind::Database) => {
@@ -318,6 +330,7 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         purpose,
         Purpose::Certificate
             | Purpose::Plugin
+            | Purpose::Codex
             | Purpose::Import(_)
             | Purpose::Duckdb(_)
             | Purpose::Sqlite(SqliteFileIntent::Open)
@@ -329,6 +342,13 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             "dsplugin",
             "DataStratum plugin\0*.dsplugin\0\0".into(),
             "Choose formatter plugin",
+            OFN_FILEMUSTEXIST,
+        ),
+        Purpose::Codex => (
+            String::new(),
+            "",
+            "Codex\0codex.exe;codex.cmd\0\0".into(),
+            "Choose Codex executable",
             OFN_FILEMUSTEXIST,
         ),
         Purpose::Workspace | Purpose::ScheduleFolder => {

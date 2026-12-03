@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tauri::State;
 use uuid::Uuid;
 
+mod codex_location;
+
 type Result<T> = std::result::Result<T, String>;
 const FILE: &str = "ai-providers.json";
 const MAX_PROVIDERS: usize = 32;
@@ -49,6 +51,10 @@ struct File {
     local_only: bool,
     #[serde(default)]
     providers: Vec<Stored>,
+    /// A Codex executable the operator chose in the native file dialog. It is started only while
+    /// it passes the same checks as a detected one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex_executable: Option<String>,
 }
 
 /// A configured provider that can receive requests now.
@@ -146,49 +152,7 @@ fn valid_label(label: &str) -> bool {
 }
 
 const LISTING_LOCAL_ONLY: &str = "Local providers only is on. Turn it off to list models from a provider that leaves this device.";
-const CODEX_NAME: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
-const CODEX_NOT_DETECTED: &str = "DataStratum starts only the Codex CLI it finds itself, in a standard installation location or on its PATH. Install Codex there, then add the provider with the detected path.";
-
-/// A Codex executable in a standard installation location or on the application's PATH. The
-/// executable is chosen natively: a path from the WebView or the settings file is started only
-/// when it is this one. Only metadata is read.
-fn detect_codex() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut candidates: Vec<PathBuf> = vec![];
-    if let Some(home) = &home {
-        candidates.push(home.join(".local/bin").join(CODEX_NAME));
-        candidates.push(home.join(".cargo/bin").join(CODEX_NAME));
-    }
-    #[cfg(unix)]
-    candidates.extend(
-        [
-            "/opt/homebrew/bin/codex",
-            "/usr/local/bin/codex",
-            "/usr/bin/codex",
-        ]
-        .map(PathBuf::from),
-    );
-    if let Some(path) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&path).map(|p| p.join(CODEX_NAME)));
-    }
-    candidates.into_iter().find(|p| runnable(p))
-}
-
-/// An absolute path to a regular file named `codex` (`codex.exe` on Windows) that the user may
-/// execute.
-fn runnable(path: &Path) -> bool {
-    if !path.is_absolute() || path.file_name() != Some(std::ffi::OsStr::new(CODEX_NAME)) {
-        return false;
-    }
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    let executable = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0;
-    #[cfg(not(unix))]
-    let executable = true;
-    metadata.is_file() && executable
-}
+const CODEX_NOT_DETECTED: &str = "DataStratum starts only the Codex CLI it finds itself, in a standard installation location or on its PATH, or one you choose with Choose Codex executable. Add the provider with that path.";
 
 impl AiProviders {
     pub(crate) fn new(directory: PathBuf) -> Self {
@@ -205,17 +169,54 @@ impl AiProviders {
         }
     }
 
-    fn codex_path(&self) -> Option<PathBuf> {
-        #[cfg(test)]
-        if let Some(path) = &self.test_codex {
-            return runnable(path).then(|| path.clone());
+    /// The Codex executable DataStratum will start: the operator's choice while it still passes
+    /// the checks, otherwise the one found natively. The WebView cannot name it.
+    fn codex(&self, file: &File) -> codex_location::Found {
+        if let Some(chosen) = &file.codex_executable {
+            match codex_location::launchable(Path::new(chosen)) {
+                Ok(executable) => {
+                    return codex_location::Found {
+                        executable: Some(executable),
+                        refusal: None,
+                    };
+                }
+                Err(problem) => {
+                    let found = self.detected_codex();
+                    return codex_location::Found {
+                        refusal: Some(problem.message()).or(found.refusal),
+                        ..found
+                    };
+                }
+            }
         }
-        detect_codex()
+        self.detected_codex()
     }
 
-    /// Whether this is the Codex executable DataStratum detected itself.
-    fn native_codex(&self, endpoint: &str) -> bool {
-        self.codex_path()
+    fn detected_codex(&self) -> codex_location::Found {
+        #[cfg(test)]
+        if let Some(path) = &self.test_codex {
+            return match codex_location::launchable(path) {
+                Ok(executable) => codex_location::Found {
+                    executable: Some(executable),
+                    refusal: None,
+                },
+                Err(codex_location::Problem::Absent) => codex_location::Found {
+                    executable: None,
+                    refusal: None,
+                },
+                Err(problem) => codex_location::Found {
+                    executable: None,
+                    refusal: Some(problem.message()),
+                },
+            };
+        }
+        codex_location::find(&codex_location::Places::current())
+    }
+
+    /// Whether this is the Codex executable DataStratum will start.
+    fn native_codex(&self, file: &File, endpoint: &str) -> bool {
+        self.codex(file)
+            .executable
             .is_some_and(|path| path.as_os_str() == std::ffi::OsStr::new(endpoint))
     }
 
@@ -310,7 +311,8 @@ impl AiProviders {
     }
 
     /// Build the WebView entry and, when available, the native route.
-    fn entry(&self, stored: &Stored, local_only: bool) -> (AiProviderEntry, Option<Usable>) {
+    fn entry(&self, file: &File, stored: &Stored) -> (AiProviderEntry, Option<Usable>) {
+        let local_only = file.local_only;
         let target = Target::new(stored.kind, &stored.endpoint, false);
         let local = target.as_ref().is_ok_and(Target::on_device);
         let key = self.key_status(stored, local);
@@ -325,8 +327,9 @@ impl AiProviders {
             } else {
                 "The endpoint is invalid."
             }
-        } else if stored.kind == AiProviderKind::Codex && !self.native_codex(&stored.endpoint) {
-            "This is not the Codex CLI DataStratum detected. Edit the provider to use the detected path."
+        } else if stored.kind == AiProviderKind::Codex && !self.native_codex(file, &stored.endpoint)
+        {
+            "This is not the Codex CLI DataStratum will start. Edit the provider to use that path."
         } else if stored.model.is_empty() {
             "Choose a model."
         } else if recipient.is_none() {
@@ -372,14 +375,16 @@ impl AiProviders {
     }
 
     fn settings(&self, file: &File) -> AiProviderSettings {
+        let codex = self.codex(file);
         AiProviderSettings {
             local_only: file.local_only,
             providers: file
                 .providers
                 .iter()
-                .map(|p| self.entry(p, file.local_only).0)
+                .map(|p| self.entry(file, p).0)
                 .collect(),
-            codex_path: self.codex_path().map(|p| p.display().to_string()),
+            codex_path: codex.executable.map(|p| p.display().to_string()),
+            codex_refusal: codex.refusal,
         }
     }
 
@@ -393,7 +398,7 @@ impl AiProviders {
             file.local_only,
             file.providers
                 .iter()
-                .filter_map(|p| self.entry(p, file.local_only).1)
+                .filter_map(|p| self.entry(file, p).1)
                 .collect(),
         )
     }
@@ -442,14 +447,14 @@ impl AiProviders {
             AiProviderKind::Codex => "Enter the absolute path of the installed Codex executable.",
             _ => "Enter an HTTPS base URL, or an HTTP URL with a literal loopback address such as http://127.0.0.1:1234/v1.",
         })?;
-        if draft.kind == AiProviderKind::Codex && !self.native_codex(&draft.endpoint) {
-            return Err(CODEX_NOT_DETECTED.into());
-        }
         if !draft.model.is_empty() && Recipient::with_model(target, &draft.model).is_err() {
             return Err("The model name is not valid for this endpoint.".into());
         }
         let mut guard = self.load()?;
         let file = guard.as_mut().expect("loaded");
+        if draft.kind == AiProviderKind::Codex && !self.native_codex(file, &draft.endpoint) {
+            return Err(CODEX_NOT_DETECTED.into());
+        }
         let index = match &draft.id {
             Some(id) => {
                 let id = Uuid::parse_str(id).map_err(|_| UNKNOWN)?;
@@ -494,6 +499,7 @@ impl AiProviders {
         }
         let next = File {
             version: 1,
+            codex_executable: file.codex_executable.clone(),
             local_only: file.local_only,
             providers: changed,
         };
@@ -517,6 +523,7 @@ impl AiProviders {
         providers.remove(index);
         let next = File {
             version: 1,
+            codex_executable: file.codex_executable.clone(),
             local_only: file.local_only,
             providers,
         };
@@ -539,8 +546,31 @@ impl AiProviders {
         providers[index].revision += 1;
         let next = File {
             version: 1,
+            codex_executable: file.codex_executable.clone(),
             local_only: file.local_only,
             providers,
+        };
+        self.save(&next)?;
+        *file = next;
+        Ok(self.settings(file))
+    }
+
+    /// Record the Codex executable the operator chose in the native file dialog, after the same
+    /// checks a detected one passes. An npm launcher is recorded as the executable it runs.
+    pub(crate) fn choose_codex(&self, chosen: &Path) -> Result<AiProviderSettings> {
+        let executable = codex_location::launchable(chosen).map_err(|p| p.message())?;
+        let executable = executable
+            .to_str()
+            .filter(|p| p.len() <= 1024 && !p.chars().any(char::is_control))
+            .ok_or("Choose a Codex executable whose path is plain text of up to 1,024 characters.")?
+            .to_owned();
+        let mut guard = self.load()?;
+        let file = guard.as_mut().expect("loaded");
+        let next = File {
+            version: 1,
+            local_only: file.local_only,
+            providers: file.providers.clone(),
+            codex_executable: Some(executable),
         };
         self.save(&next)?;
         *file = next;
@@ -552,6 +582,7 @@ impl AiProviders {
         let file = guard.as_mut().expect("loaded");
         let next = File {
             version: 1,
+            codex_executable: file.codex_executable.clone(),
             local_only: enabled,
             providers: file.providers.clone(),
         };
@@ -637,6 +668,7 @@ impl AiProviders {
         providers[index].revision += 1;
         let next = File {
             version: 1,
+            codex_executable: file.codex_executable.clone(),
             local_only: file.local_only,
             providers,
         };
@@ -660,7 +692,7 @@ impl AiProviders {
             let stored = file.providers.iter().find(|p| p.id == id).ok_or(UNKNOWN)?;
             let target = Target::new(stored.kind, &stored.endpoint, false)
                 .map_err(|_| "Correct the provider endpoint first.")?;
-            if stored.kind == AiProviderKind::Codex && !self.native_codex(&stored.endpoint) {
+            if stored.kind == AiProviderKind::Codex && !self.native_codex(file, &stored.endpoint) {
                 return Err(CODEX_NOT_DETECTED.into());
             }
             // Listing sends the key (or starts Codex), so it leaves the device like a request.
@@ -783,6 +815,22 @@ pub(crate) async fn ai_provider_key(
     blocking(&registry, move |r| r.store_key(uuid, shown, choice)).await
 }
 
+/// Let the operator choose the Codex executable in the native file dialog. The WebView only asks
+/// for the dialog; the path never comes from it.
+#[tauri::command]
+pub(crate) async fn ai_provider_codex_choose(
+    registry: Registry<'_>,
+    window: tauri::WebviewWindow,
+) -> Result<AiProviderSettings> {
+    if window.label() != "main" {
+        return Err("Choose the Codex executable in the main desktop window.".into());
+    }
+    match crate::export_picker::choose_codex(window).await? {
+        Some(path) => blocking(&registry, move |r| r.choose_codex(&path)).await,
+        None => blocking(&registry, |r| r.list()).await,
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn ai_provider_models(
     registry: Registry<'_>,
@@ -800,7 +848,7 @@ impl AiProviders {
     pub(crate) fn with_test_vault(directory: &Path, vault: Option<CredentialVault>) -> Self {
         Self {
             test_native: vault.map(Arc::new),
-            test_codex: Some(directory.join(CODEX_NAME)),
+            test_codex: Some(directory.join(codex_location::EXECUTABLE)),
             ..Self::new(directory.to_owned())
         }
     }

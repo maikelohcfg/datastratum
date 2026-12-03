@@ -245,9 +245,15 @@ export type AiProviderSettings = {
  */
 localOnly: boolean, providers: Array<AiProviderEntry>,
 /**
- * A Codex executable found in a standard location, offered as the default path.
+ * The Codex executable DataStratum will start: one the operator chose in the native file
+ * dialog, or one found in a standard location or on the PATH. Offered as the default path.
  */
-codexPath: string | null, };
+codexPath: string | null,
+/**
+ * Why a Codex executable that was found or chosen is not used, such as a folder that other
+ * accounts can change.
+ */
+codexRefusal: string | null, };
 
 export type AiModelEntry = { id: string, displayName: string | null, default: boolean, };
 

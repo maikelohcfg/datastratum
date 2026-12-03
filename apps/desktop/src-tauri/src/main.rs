@@ -478,6 +478,7 @@ fn main() {
             ai_providers::ai_provider_key,
             ai_providers::ai_provider_key_remove,
             ai_providers::ai_provider_models,
+            ai_providers::ai_provider_codex_choose,
             ai_providers::ai_providers_local_only,
             private_fixture::private_fixture_open,
             private_fixture::private_fixture_key,

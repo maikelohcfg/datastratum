@@ -5,7 +5,7 @@ import { aiContextBridge } from "./ai-context-browser.mjs";
 // keeps keys on the native side: the WebView only ever sees a key status.
 function providerBridge() {
   const f = window.aiFixture, inner = window.__TAURI_INTERNALS__.invoke;
-  const r = window.providerFixture = { calls:[], localOnly:false, codexPath:"/opt/codex/bin/codex", providers:[], next:0, keys:new Set(), failModels:false };
+  const r = window.providerFixture = { calls:[], localOnly:false, codexPath:"/opt/codex/bin/codex", codexRefusal:null, choice:null, providers:[], next:0, keys:new Set(), failModels:false };
   const local = p => p.kind === "codex" ? false : /^http:\/\/(127\.0\.0\.1|\[::1\])/.test(p.endpoint);
   const need = p => p.kind === "anthropic" || (p.kind === "openAiCompatible" && !local(p)) ? "required" : p.kind === "ollama" && !local(p) ? "optional" : "none";
   const entry = p => {
@@ -19,7 +19,7 @@ function providerBridge() {
     // Mirror the native route list so a closed dialog's restart sees the change.
     f.recipients.splice(2, Infinity, ...r.providers.map(entry).filter(e => e.available)
       .map(e => ({id:"provider:" + e.id, label:e.label, endpoint:e.endpoint, model:e.model, local:e.local, kind:e.kind, experimental:e.experimental})));
-    return structuredClone({localOnly:r.localOnly, providers:r.providers.map(entry), codexPath:r.codexPath});
+    return structuredClone({localOnly:r.localOnly, providers:r.providers.map(entry), codexPath:r.codexPath, codexRefusal:r.codexRefusal});
   };
   window.__TAURI_INTERNALS__.invoke = async (cmd, a = {}) => {
     if (!cmd.startsWith("ai_provider")) return inner(cmd, a);
@@ -39,6 +39,13 @@ function providerBridge() {
     }
     if (cmd === "ai_provider_remove") { find(); r.keys.delete(a.id); r.providers = r.providers.filter(p => p.id !== a.id); return settings(); }
     if (cmd === "ai_provider_key") { const p = find(); if (need(p) === "none") throw "This provider does not take a DataStratum key."; r.keys.add(p.id); return settings(); }
+    if (cmd === "ai_provider_codex_choose") {
+      // The native file dialog: a refused choice is an error, a cancelled one changes nothing.
+      const c = r.choice; r.choice = null;
+      if (c?.refusal) throw c.refusal;
+      if (c?.path) { r.codexPath = c.path; r.codexRefusal = null; }
+      return settings();
+    }
     if (cmd === "ai_provider_key_remove") { find(); r.keys.delete(a.id); return settings(); }
     if (cmd === "ai_provider_models") {
       const p = find();
@@ -107,7 +114,20 @@ export async function verifyAiProviders(browser, origin, watch) {
     await dialog.getByText(/Experimental\. DataStratum starts your installed Codex CLI/).waitFor();
     assert.equal(await dialog.getByLabel("Codex executable").inputValue(), "/opt/codex/bin/codex");
     assert.equal(await dialog.getByLabel("Codex executable").getAttribute("readonly"), "");
-    await dialog.getByText(/starts only the Codex CLI it found itself/).waitFor();
+    await dialog.getByText(/starts only this Codex CLI/).waitFor();
+    // Another Codex is chosen in the native file dialog; the WebView never sends a path.
+    await p.evaluate(() => { const r = window.providerFixture; r.choice = {refusal:"DataStratum did not use the Codex CLI at /srv/shared/codex because another account can change /srv/shared."};
+      r.codexRefusal = "DataStratum did not use the Codex CLI at /usr/local/bin/codex because another account can change /usr/local/bin."; });
+    await b("Choose Codex executable…").click();
+    assert.match(await dialog.getByRole("alert").innerText(), /another account can change \/srv\/shared/);
+    await b("Choose Codex executable…").click();
+    await dialog.getByText(/another account can change \/usr\/local\/bin/).waitFor();
+    assert.equal(await dialog.getByLabel("Codex executable").inputValue(), "/opt/codex/bin/codex");
+    await p.evaluate(() => { window.providerFixture.choice = {path:"/home/fixture/.local/bin/codex"}; });
+    await b("Choose Codex executable…").click();
+    await p.waitForFunction(() => document.querySelector("#" + CSS.escape(document.querySelector("label[for$='-endpoint']").htmlFor)).value === "/home/fixture/.local/bin/codex");
+    assert.equal(await dialog.getByText(/another account can change/).count(), 0);
+    assert.deepEqual((await calls("ai_provider_codex_choose")).map(c => c[1]), [{}, {}, {}]);
     await b("Add provider").click(); await dialog.getByRole("heading", {name:"Edit provider"}).waitFor();
     const codex = item("Codex app server");
     await codex.getByText("Experimental").waitFor(); await codex.getByText("No DataStratum key").waitFor();
@@ -162,5 +182,5 @@ export async function verifyAiProviders(browser, origin, watch) {
     assert.equal(await item("Codex app server").count(), 0);
     await b("Close").click(); await dialog.waitFor({state:"detached"});
   } finally { await p.close(); }
-  console.log("AI provider settings passed: native key reference only, provider model listing, endpoint-change key deletion, local-only hiding, experimental Codex labelling and reviewed-route badges.");
+  console.log("AI provider settings passed: native key reference only, provider model listing, endpoint-change key deletion, local-only hiding, experimental Codex labelling, the native Codex executable choice and reviewed-route badges.");
 }

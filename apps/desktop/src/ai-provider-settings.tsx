@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { AiKeyStatus, AiModelEntry, AiProviderEntry, AiProviderKind, AiProviderSettings } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
-import { defaultEndpoints, enterKey, kindLabels, listModels, listProviders, problem, removeKey, removeProvider, saveProvider, setLocalOnly } from "./ai-provider-native";
+import { chooseCodex, defaultEndpoints, enterKey, kindLabels, listModels, listProviders, problem, removeKey, removeProvider, saveProvider, setLocalOnly } from "./ai-provider-native";
 import "./ai-provider-settings.css";
 
 const text = (s: string) => catalogText(s).text;
@@ -124,9 +124,15 @@ export default function AiProviderSettingsDialog({ close }: { close: () => void 
         <input id={id + "-endpoint"} value={form.endpoint} spellCheck={false} disabled={!!busy} readOnly={form.kind === "codex"}
           placeholder={form.kind === "codex" ? "/absolute/path/to/codex" : defaultEndpoints[form.kind]}
           onChange={e => { setForm(f => f && ({ ...f, endpoint: e.target.value, model: "" })); setModels(null); }}/>
-        {form.kind === "codex" && <p className="aip-help">{settings?.codexPath
-          ? "DataStratum starts only the Codex CLI it found itself, in a standard installation location or on its PATH."
-          : "Codex was not found in a standard installation location or on DataStratum's PATH. Install it there, then reopen this window."}</p>}
+        {form.kind === "codex" && <>
+          <p className="aip-help">{settings?.codexPath
+            ? "DataStratum starts only this Codex CLI: one it found in a standard installation location or on its PATH, or one you chose. Its folders must not be writable by other users."
+            : "Codex was not found in a standard installation location or on DataStratum's PATH. Choose the codex executable, or install it there and reopen this window."}</p>
+          {settings?.codexRefusal && <p className="aip-warn">{text(settings.codexRefusal)}</p>}
+          <div className="ai-actions"><button type="button" disabled={!!busy} onClick={() => void run("Waiting for the native file dialog", chooseCodex).then(next => {
+            if (next?.codexPath) setForm(f => f && f.kind === "codex" ? { ...f, endpoint: next.codexPath ?? "", model: f.endpoint === next.codexPath ? f.model : "" } : f);
+          })}>Choose Codex executable…</button></div>
+        </>}
         {moves && <p className="aip-warn">Saving a new endpoint or type deletes this provider's stored key, so a key is never sent to a different service.</p>}
         <label htmlFor={id + "-model"}>Model</label>
         <div className="aip-model"><select id={id + "-model"} value={form.model} disabled={!!busy || !options.length} onChange={e => setForm(f => f && ({ ...f, model: e.target.value }))}>

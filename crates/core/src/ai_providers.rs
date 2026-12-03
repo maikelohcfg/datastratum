@@ -72,8 +72,12 @@ pub struct AiProviderSettings {
     /// When set, providers that send data off this device are hidden everywhere a request is reviewed.
     pub local_only: bool,
     pub providers: Vec<AiProviderEntry>,
-    /// A Codex executable found in a standard location, offered as the default path.
+    /// The Codex executable DataStratum will start: one the operator chose in the native file
+    /// dialog, or one found in a standard location or on the PATH. Offered as the default path.
     pub codex_path: Option<String>,
+    /// Why a Codex executable that was found or chosen is not used, such as a folder that other
+    /// accounts can change.
+    pub codex_refusal: Option<String>,
 }
 
 /// A model reported by the provider's own listing endpoint.

@@ -13,7 +13,7 @@ fn draft(kind: AiProviderKind, endpoint: &str, model: &str) -> AiProviderDraft {
 
 /// An executable file where the test registry detects Codex.
 fn fake_codex(directory: &Path) -> PathBuf {
-    let path = directory.join(CODEX_NAME);
+    let path = directory.join(codex_location::EXECUTABLE);
     std::fs::write(&path, b"#!/bin/sh\nexit 1\n").unwrap();
     #[cfg(unix)]
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -324,7 +324,7 @@ fn only_the_natively_detected_codex_can_be_configured_or_started() {
     let directory = tempfile::tempdir().unwrap();
     let r = registry(directory.path());
     // Not yet installed where DataStratum looks.
-    let detected = directory.path().join(CODEX_NAME);
+    let detected = directory.path().join(codex_location::EXECUTABLE);
     assert!(
         r.save_draft(draft(Codex, detected.to_str().unwrap(), ""))
             .is_err()
@@ -404,4 +404,77 @@ fn the_key_sheet_shows_the_host_the_connection_uses() {
     );
     assert!(text.contains("Host    api.fixture.example\n"), "{text}");
     assert!(!text.contains("Example") && !text.contains(":443"));
+}
+
+#[test]
+fn an_explicitly_chosen_codex_is_checked_like_a_detected_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let r = registry(directory.path());
+    let elsewhere = tempfile::tempdir().unwrap();
+    let chosen = fake_codex(elsewhere.path());
+    // Only a regular executable named like Codex is accepted.
+    for path in [
+        std::env::current_exe().unwrap(),
+        elsewhere.path().to_owned(),
+    ] {
+        assert!(r.choose_codex(&path).is_err());
+    }
+    assert_eq!(r.list().unwrap().codex_path, None);
+    let settings = r.choose_codex(&chosen).unwrap();
+    assert_eq!(settings.codex_path.as_deref(), chosen.to_str());
+    assert_eq!(settings.codex_refusal, None);
+    let settings = r
+        .save_draft(draft(Codex, chosen.to_str().unwrap(), "gpt-fixture"))
+        .unwrap();
+    assert!(settings.providers[0].available);
+    // The choice is kept natively across restarts.
+    let r = registry(directory.path());
+    assert!(r.list().unwrap().providers[0].available);
+    assert_eq!(r.usable().1.len(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let set = |mode| {
+            std::fs::set_permissions(elsewhere.path(), std::fs::Permissions::from_mode(mode))
+                .unwrap()
+        };
+        // Once another account could replace it, it is neither listed nor started.
+        set(0o777);
+        let settings = r.list().unwrap();
+        assert!(!settings.providers[0].available);
+        assert_eq!(settings.codex_path, None);
+        assert!(
+            settings
+                .codex_refusal
+                .unwrap()
+                .contains("another account can change")
+        );
+        assert!(r.usable().1.is_empty());
+        assert!(
+            r.choose_codex(&chosen)
+                .unwrap_err()
+                .contains("another account can change")
+        );
+        set(0o700);
+        assert!(r.list().unwrap().providers[0].available);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_detected_codex_that_others_can_replace_is_refused_with_a_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let r = registry(directory.path());
+    let detected = fake_codex(directory.path());
+    assert_eq!(r.list().unwrap().codex_path.as_deref(), detected.to_str());
+    std::fs::set_permissions(&detected, std::fs::Permissions::from_mode(0o722)).unwrap();
+    let settings = r.list().unwrap();
+    assert_eq!(settings.codex_path, None);
+    let reason = settings.codex_refusal.unwrap();
+    assert!(reason.contains(detected.to_str().unwrap()), "{reason}");
+    assert!(
+        r.save_draft(draft(Codex, detected.to_str().unwrap(), ""))
+            .is_err()
+    );
 }
