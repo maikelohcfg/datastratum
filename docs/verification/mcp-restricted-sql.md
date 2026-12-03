@@ -133,6 +133,47 @@ An independent review of `gaps/mcp-sql` at `6a2cf3b` found three issues, all con
 
 **Not covered.** As before, only macOS arm64 ran. No Linux or Windows evidence exists, and no CI job has run these fixture tests. The PostgreSQL refused-name screen remains a safeguard that a determined client can get around, for example through a function that runs dynamic SQL.
 
+### Fifth run: delta-check follow-ups (2026-12-03)
+
+The delta check of `ad488d7` and `aae94e4` found one major issue, D1, plus D2 and D3. These ran afterwards on the same branch with `CARGO_PROFILE_DEV_DEBUG=0`, on macOS 27.2.1 arm64, on the same fixtures and ports as the fourth run.
+
+| Command | What ran | Result |
+|---|---|---|
+| `cargo test -p datastratum-postgres --features fixtures --test restricted_read -- --ignored --nocapture` | PostgreSQL 16.16 engine cases | 4 passed |
+| `python3 crates/mysql/tests/restricted_read_fixture.py` | MySQL 8.4.13 and MariaDB 11.4.8 engine cases, then the independent check | 2 passed on each engine. The fixture was unchanged. |
+| `python3 scripts/mcp_sql_acceptance.py --port 23030` | PostgreSQL end to end | Passed. Checksum unchanged, no reader session left. |
+| `python3 scripts/mcp_sql_acceptance_mysql.py` | MySQL and MariaDB end to end | Passed on both engines. Checksum unchanged, no fixture session left. |
+| `cargo test -p datastratum-mysql --lib restricted_read`, `cargo test -p datastratum-postgres --lib restricted_read` | Privilege rule and name-screen unit tests | Passed |
+| `cargo fmt --all --check`, both `bindings -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace`, `cargo test --locked -p datastratum-desktop --features fixtures` | Repository checks | All clean or passed. The workspace passed 481 tests with 153 ignored. The desktop with `fixtures` passed 132, with 88 ignored. |
+| `pnpm desktop:build`, then `pnpm desktop:test mcp-sql mcp-clients` | Renderer groups | Both passed. Chromium 149.0.7827.55. |
+
+**D1, global SELECT on MySQL/MariaDB.** A login with only `GRANT SELECT ON *.*` was eligible. Through `sys.x$session` it read other accounts' running statements, and it could read the `mysql.user` password hashes. The rule is now based on privilege, not on names.
+- **Rule:** an account is `readsOtherSessions`, and therefore ineligible, if it holds SELECT on all databases or SELECT anywhere in `mysql`, `sys` or `performance_schema`. "Anywhere" covers a whole-schema grant, a table grant and a column grant. Schema grants are matched as MySQL wildcard patterns, so `%`, `m%` and `s_s` count, while an escaped `s\_s` does not.
+- **Wording:** the review warning and the grant refusal name the account table.
+- **Routines:** before settling the rule, a live query of `information_schema` on both engines found no `DEFINER` routine and no `DEFINER` view in these schemas, apart from MariaDB's `mysql.user` view, which needs SELECT on `mysql`. EXECUTE without SELECT therefore reaches nothing.
+- **Engine cases, both engines:** `ds_rr_global` (`SELECT ON *.*`), `ds_rr_sys` (`SELECT ON sys.*`) and `ds_rr_accounts` (`SELECT ON mysql.user`) report `readsOtherSessions` and are refused as ineligible, marked infrastructure, before `SELECT … FROM sys.x$session` reaches the server.
+- **Unit test:** the privilege rule, including the wildcard and escaped forms.
+- **End to end:** `ds_acc_global` (`SELECT ON *.*`) was not grantable on MySQL or MariaDB, and its grant was refused with the account-table reason.
+- **Not run here:** MariaDB with `performance_schema` enabled. It is off by default, so its `sys` views were empty for the reviewer too.
+
+**The corresponding PostgreSQL case, verified live.**
+- **Rule:** a login is ineligible if it, or any role it can assume through membership (even NOINHERIT with SET), can SELECT any column of `pg_authid`, `pg_shadow` or `pg_user_mapping`. This sits beside the existing `pg_read_all_stats`/`pg_monitor` rule.
+- **Ineligible, each one:**
+  - `pg_read_all_data`, which grants SELECT on the catalogs;
+  - a direct `GRANT SELECT ON pg_catalog.pg_authid`;
+  - a column grant on `pg_authid (rolname, rolpassword)`;
+  - a login that reaches `pg_read_all_data` only through a NOINHERIT, SET TRUE intermediate role;
+  - `pg_read_all_stats` and `pg_monitor`, as before.
+- **Already ineligible:** superusers, logins that can assume one, and the server file and program roles.
+- **Still eligible:** `ds_reader`, the fixture's table-SELECT login.
+
+**D2, `_to_xml`.** Unscreened, the reviewer's reproduction, `SELECT x::text FROM unnest(xpath('//query/text()', table_to_xml(('pg_stat_' || 'activity')::regclass, true, false, ''))) x`, returned the marker statement of the login's other session.
+- **Fix:** the refused name `query_to_xml`/`cursor_to_xml` is now the substring `_to_xml`.
+- **Refused:** that statement, `table_to_xml_and_xmlschema(to_regclass(…))` and `schema_to_xml('pg_catalog', …)` are all `unsupported`. Unit cases cover `table_to_xmlschema` and `database_to_xml_and_xmlschema`.
+- **Not refused:** `::regclass` and `to_regclass`, because casts such as `relid::regclass` are ordinary catalog reads, which a unit case keeps allowed. With the `…_to_xml` family, query-text functions and `dblink` refused, no built-in reads a relation's rows from a `regclass`. ADR-021 records this. The name screen is still not a boundary.
+
+**D3.** ADR-021 and the desktop guide now say that a refusal by the name screens counts toward the failure budget, even when the name appears only in a string literal or a column alias.
+
 ## Review fixes (second run, 2026-12-03)
 
 An independent review found five issues. Each fix has a regression test. The cases below ran live on the same fixtures.
