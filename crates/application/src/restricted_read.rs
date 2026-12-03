@@ -132,7 +132,7 @@ pub struct RestrictedReadAudit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditUnavailable;
 
-pub trait RestrictedReadAuditSink {
+pub trait RestrictedReadAuditSink: Sync {
     fn record(&self, event: &RestrictedReadAudit) -> Result<(), AuditUnavailable>;
 }
 

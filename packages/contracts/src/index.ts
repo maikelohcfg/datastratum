@@ -60,6 +60,102 @@ export type McpChangeGrant = { id: string, canRevoke: boolean, scope: McpChangeS
 
 export type McpChangeReceipt = { jobId: string, approvalId: string, status: string, observation: string | null, canVerify: boolean, sqlstate?: string, };
 
+export type RestrictedEngine = "postgresql" | "mysql" | "mariadb" | "sqlite";
+
+export type RestrictedReadCaps = { maxRows: number,
+/**
+ * Compact JSON of the returned rows array, including delimiters.
+ */
+maxBytes: number, timeoutSeconds: number, };
+
+export type RestrictedTruncation = "rows" | "bytes";
+
+export type RestrictedIdentity = { engine: RestrictedEngine, serverVersion: string, database: string,
+/**
+ * The authenticated login (PostgreSQL `session_user`, MySQL `CURRENT_USER()`).
+ */
+login: string,
+/**
+ * The privilege identity a statement runs with (PostgreSQL `current_user`).
+ */
+role: string, superuser: boolean,
+/**
+ * The role holds at least one privilege that could change data or schema
+ * outside the read-only transaction (bounded sample in `write_privileges`).
+ */
+canWrite: boolean, writePrivileges: Array<string>,
+/**
+ * Other roles this login may assume. A statement can switch to them, so
+ * their privileges are part of the effective authority.
+ */
+assumableRoles: Array<string>, };
+
+export type RestrictedReadResult = { columns: Array<Column>, rows: Array<Array<Value>>, rowCount: number, truncated: RestrictedTruncation | null,
+/**
+ * Compact JSON size of `rows`.
+ */
+encodedBytes: number, elapsedMs: number, };
+
+export type RestrictedExplain = {
+/**
+ * Native estimated plan (PostgreSQL/MySQL JSON format, SQLite query plan rows as JSON).
+ */
+planJson: string, elapsedMs: number, };
+
+export type RestrictedReadErrorKind = "invalid_request" | "multiple_statements" | "parameters" | "too_large" | "refused" | "ineligible" | "session_changed" | "timeout" | "cancelled" | "unavailable" | "unsupported";
+
+export type RestrictedReadError = { kind: RestrictedReadErrorKind, sqlstate: string | null, nativeCode: number | null, message: string, };
+
+export type McpSqlConnection = { id: string, revision: number, name: string, engine: string, environment: ProfileEnvironment, database: string,
+/**
+ * Production is excluded until the operator enables this connection revision.
+ */
+productionEnabled: boolean,
+/**
+ * MongoDB, Redis and Valkey keep structured reads only.
+ */
+supported: boolean, };
+
+export type McpSqlReview = { id: string, clientId: string, connectionId: string, connectionRevision: number, connectionName: string, environment: ProfileEnvironment, identity: RestrictedIdentity, warnings: Array<string>,
+/**
+ * A superuser or another ineligible role cannot receive an SQL grant.
+ */
+grantable: boolean, };
+
+export type McpSqlGrant = { id: string, clientId: string, clientLabel: string, connectionId: string, connectionRevision: number, connectionName: string, engine: RestrictedEngine, environment: ProfileEnvironment, database: string, login: string, role: string, caps: RestrictedReadCaps,
+/**
+ * Release results inside the caps without a per-result desktop review.
+ */
+automaticRelease: boolean, expiresAt: string,
+/**
+ * active, expired, revoked, ended or stale
+ */
+status: string, warnings: Array<string>, };
+
+export type McpSqlResult = { id: string, grantId: string, clientLabel: string, connectionName: string,
+/**
+ * execute or explain
+ */
+operation: string, sql: string, statementDigest: string,
+/**
+ * pendingReview, released, declined, dispatched, delivered, uncertain, withdrawn
+ */
+status: string,
+/**
+ * The exact UTF-8 JSON the client receives when released.
+ */
+payloadJson: string, rowCount: number, truncated: RestrictedTruncation | null, result: RestrictedReadResult | null, planJson: string | null,
+/**
+ * Native diagnostic for the operator. The client receives only its codes.
+ */
+error: RestrictedReadError | null, };
+
+export type McpSqlState = { connections: Array<McpSqlConnection>, grants: Array<McpSqlGrant>, results: Array<McpSqlResult>,
+/**
+ * One line per restricted read call: digest, rows and outcome, never SQL text.
+ */
+activity: Array<string>, };
+
 export type PortableFile = { path: string, kind: string, contents: string, };
 
 export type PortableProfile = { id: string, name: string, revision: number, database: string, environment: string, driver: string, };

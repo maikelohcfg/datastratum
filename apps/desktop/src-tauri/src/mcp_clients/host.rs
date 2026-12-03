@@ -253,6 +253,18 @@ impl<R: Runtime> Broker for Host<R> {
             .await
             .map_err(|_| denied())
     }
+    async fn sql(
+        &self,
+        session: &str,
+        request: datastratum_mcp_bridge::SqlTool,
+    ) -> std::result::Result<String, Denial> {
+        sql::invoke(&self.0, session, request)
+            .await
+            .map_err(|_| denied())
+    }
+    fn sql_flushed(&self, session: &str, result: &str) -> std::result::Result<(), Denial> {
+        sql::flushed(&self.0.state::<McpClients>(), session, result).map_err(|_| denied())
+    }
     fn row_flushed(&self, session: &str, grant: &str) -> std::result::Result<(), Denial> {
         self.0
             .state::<McpClients>()

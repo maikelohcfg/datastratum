@@ -92,4 +92,6 @@ pub struct McpSqlState {
     pub connections: Vec<McpSqlConnection>,
     pub grants: Vec<McpSqlGrant>,
     pub results: Vec<McpSqlResult>,
+    /// One line per restricted read call: digest, rows and outcome, never SQL text.
+    pub activity: Vec<String>,
 }

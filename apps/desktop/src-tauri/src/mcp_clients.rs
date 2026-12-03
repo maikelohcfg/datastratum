@@ -7,6 +7,7 @@ mod comparison;
 mod host;
 mod queries;
 mod rows;
+mod sql;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -19,6 +20,7 @@ pub(crate) use host::hold_metadata;
 pub(crate) use host::start_mcp_host;
 pub(crate) use queries::commands::*;
 pub(crate) use rows::commands::*;
+pub(crate) use sql::commands::*;
 
 use crate::{ai_context::source::Source, profiles::Profiles, workbench::Workbench};
 use clock::{Clock, Deadline, Now};
@@ -97,6 +99,7 @@ struct Registry {
     rows: HashMap<String, rows::Slot>,
     catalogs: HashMap<String, catalog::Slot>,
     queries: HashMap<String, queries::Slot>,
+    sql: sql::Sql,
     query_stdout: HashMap<String, HashMap<(String, bool), Audit>>,
     row_stdout: HashMap<String, HashMap<String, store::RowAudit>>,
     clients: HashMap<String, Client>,
@@ -244,6 +247,7 @@ impl Registry {
             rows: HashMap::new(),
             catalogs: HashMap::new(),
             queries: HashMap::new(),
+            sql: sql::Sql::default(),
             query_stdout: HashMap::new(),
             row_stdout: HashMap::new(),
             clients,
@@ -284,6 +288,7 @@ impl Registry {
                         .get(&session)
                         .is_some_and(|pending| !pending.is_empty())
                     || self.changes.current(&session)
+                    || self.sql.current(&session)
                     || self
                         .catalogs
                         .get(&session)
@@ -301,6 +306,7 @@ impl Registry {
                 self.close_catalog(&session);
                 self.close_query(&session);
                 self.close_change(&session);
+                self.close_sql(&session);
                 self.comparisons.remove(&session);
                 self.peers.remove(&session);
                 self.sessions.remove(&session);
@@ -334,6 +340,7 @@ impl Registry {
         self.settle_retirements()?;
         self.prune_changes(clock, now)?;
         self.prune_queries(clock, now)?;
+        self.prune_sql(clock, now)?;
         self.prune_rows(clock, now)?;
         self.prune_catalog(clock, now)?;
         self.prune_comparisons(clock, now)?;
@@ -492,6 +499,7 @@ impl Registry {
         }
     }
     fn close(&mut self, session: &str) -> Result<()> {
+        self.close_sql(session);
         self.peers.remove(session);
         self.close_row(session);
         self.close_catalog(session);

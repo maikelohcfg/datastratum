@@ -179,8 +179,7 @@ async fn desktop_refuses_an_unchanged_write_and_can_decline_the_pending_proposal
     };
     let error = decide(true)
         .await
-        .err()
-        .expect("unchanged proposal cannot be applied");
+        .expect_err("unchanged proposal cannot be applied");
     assert!(error.contains("matches the current value"), "{error}");
     let status = || {
         clients

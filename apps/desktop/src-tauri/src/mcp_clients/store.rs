@@ -1,5 +1,6 @@
 use super::{Grant, Result};
 pub(super) mod jobs;
+mod sql;
 use crate::private_state::open_authority_store;
 use rusqlite::{Connection, params};
 use std::path::Path;
@@ -110,6 +111,7 @@ impl Store {
             .map_err(|_| PRIVATE)?;
         }
         Self::init_jobs(&db)?;
+        Self::init_sql(&db)?;
         Ok(Self {
             db,
             _owner: lock,
