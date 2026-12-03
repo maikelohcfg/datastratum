@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useSt
 import type { IndexProposal } from "../../../packages/contracts/src/index";
 import { catalogText, displayPgIdentifier } from "./catalog-identifier";
 import { decideIndexProposal, readIndexProposal } from "./index-proposal-native";
+import { useOnScreen } from "./native";
 import { IndexPlan } from "./index-plan";
 
 const text = (s: string) => catalogText(s).text;
@@ -89,11 +90,15 @@ export default function IndexProposalWorkspace({proposalId, sessionId, connected
     window.addEventListener("focus",refresh);
     return () => window.removeEventListener("focus",refresh);
   }, [connected,refresh]);
+  // A running build is followed in any pane; a proposal waiting for review only while its
+  // connection is on screen.
+  const onScreen = useOnScreen();
   useEffect(() => {
     if (!receipt || !["review","running"].includes(receipt.phase)) return;
+    if (receipt.phase === "review" && !onScreen) return;
     const timer = window.setInterval(() => {if (!document.hidden) void refresh();}, receipt.phase === "running" ? 700 : 3000);
     return () => window.clearInterval(timer);
-  }, [sessionId,receipt?.phase,refresh]);
+  }, [sessionId,receipt?.phase,refresh,onScreen]);
   useEffect(() => {
     if (receipt?.phase !== "review") return;
     const t = window.setInterval(() => {

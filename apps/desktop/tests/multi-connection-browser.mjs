@@ -27,6 +27,8 @@ export function multiHost() {
     const space = key && host.spaces.get(key);
     if (!key) throw "This request does not identify an open connection.";
     if (!space) throw "That connection workspace is no longer open.";
+    // A workspace whose close is still running answers only its status and another close.
+    if (space.closing && cmd !== "workbench_context" && cmd !== "workspace_close") throw "This connection is closing. Wait until its close is confirmed.";
     const session = space.current.target?.sessionId ?? space.current.receipt?.sessionId;
     switch (cmd) {
       case "shell_ready": return;
@@ -40,8 +42,12 @@ export function multiHost() {
       case "workspace_close": {
         // "running": the close has not finished, so the workspace stays open. "unconfirmed": it
         // finished without every session confirming its end, and the workspace is removed.
-        const outcome = host.closeOutcome; host.closeOutcome = null;
-        if (outcome === "running") throw "The connection did not confirm that it closed within 2 seconds. It stays open here, and its profile stays reserved, until its sessions end.";
+        // `closeOutcomes` answers successive calls; a still-running close reads as disconnected.
+        const outcome = host.closeOutcomes?.length ? host.closeOutcomes.shift() : (host.closeOutcome ?? null); host.closeOutcome = null;
+        if (outcome === "running") {
+          space.closing = true; space.current = { state: "disconnected" };
+          throw "The connection did not confirm that it closed within 2 seconds. It stays open here, and its profile stays reserved, until its sessions end.";
+        }
         host.spaces.delete(key); host.order = host.order.filter(k => k !== key);
         if (!host.order.length) create({ state: "disconnected" });
         if (outcome === "unconfirmed") throw "The connection closed here, but not every session confirmed that it ended.";
@@ -195,21 +201,30 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await page.waitForFunction(() => window.host.order.length === 2);
     await strip.getByRole("tab", { name: /Orders prod/ }).click();
 
-    // A close that has not finished keeps the connection open, says so, and can be retried.
-    await page.evaluate(() => { window.host.closeOutcome = "running"; });
+    // A close that has not finished keeps the tab, marked as closing, and says so. Natively
+    // the workspace then reads as disconnected, but the next connection never reuses it.
+    await page.evaluate(() => { window.host.closeOutcomes = ["running", "running", "running", "unconfirmed"]; });
     await closeReviewed("Orders prod");
     await notice.filter({ hasText: "did not confirm that it closed" }).waitFor();
     assert.equal(await tabs.count(), 2);
-    assert.equal(await strip.getByRole("tab", { selected: true }).getAttribute("aria-controls"), "connection-pane-" + prodKey);
-    await visible.getByRole("button", { name: "orders_prod", exact: true }).waitFor();
-    // A close that finished without every session confirming removes the connection and says so.
-    // The registry no longer holds it, so its pane never comes back.
-    await page.evaluate(() => { window.host.closeOutcome = "unconfirmed"; });
-    await closeReviewed("Orders prod");
-    await notice.filter({ hasText: "not every session confirmed" }).waitFor();
-    assert.equal(await tabs.count(), 1);
+    const prodTab = strip.getByRole("tab", { name: /Orders prod production Closing/ });
+    await prodTab.waitFor();
+    assert.equal(await prodTab.getAttribute("aria-selected"), "true");
+    const opened = (await host()).order.length;
+    await page.evaluate(() => { window.host.next = { state: "disconnected" }; });
+    await page.getByRole("button", { name: "Open another connection" }).click();
+    await page.waitForFunction(n => window.host.order.length === n + 1, opened);
+    await strip.getByRole("tab", { name: /New connection Not connected/ }).waitFor();
+    assert.equal(await prodTab.count(), 1, "the closing connection was not reused");
+    // The tab follows the close on its own. It finished without every session confirming,
+    // so the connection leaves with that report and its pane never comes back.
+    await notice.filter({ hasText: "not every session confirmed" }).waitFor({ timeout: 15000 });
+    assert.equal(await strip.getByRole("tab", { name: /Orders prod/ }).count(), 0);
     assert.equal(await page.locator("#connection-pane-" + prodKey).count(), 0);
-    assert.equal((await host()).calls.filter(c => c.cmd === "workspace_close" && c.key === prodKey).length, 2);
+    assert.equal((await host()).calls.filter(c => c.cmd === "workspace_close" && c.key === prodKey).length, 4);
+    // Close the empty connection opened meanwhile; it holds nothing, so it closes at once.
+    await page.getByRole("button", { name: "Close connection New connection" }).click();
+    await page.waitForFunction(() => window.host.order.length === 1);
 
     // A connection that has not confirmed its state may hold a session, so closing it asks first.
     await page.evaluate(() => { window.host.next = { state: "hang" }; });

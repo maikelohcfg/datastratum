@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { MigrationApplyStatus } from "../../../packages/contracts/src/index";
 import { applyAction, getApplyStatus, type ApplyAction, type ApplyChoice, type ApplyPair } from "./migration-apply-native";
 import { captureError } from "./schema-snapshot-native";
+import { useOnScreen } from "./native";
 
 function problem(error: unknown) {
   const native = captureError(error);
@@ -40,6 +41,7 @@ export function useMigrationApply(pair: ApplyPair) {
     return () => { alive.current = false; ++epoch.current; };
   }, [read]);
   const refresh = useCallback(() => { void read(true); }, [read]);
+  const onScreen = useOnScreen();
   useEffect(() => {
     // Check open approvals on focus and in-flight transactions until the host
     // has recorded an outcome. Never poll a command that sends SQL.
@@ -51,11 +53,13 @@ export function useMigrationApply(pair: ApplyPair) {
       try { await read(false); } finally { checking = false; }
     };
     const active = ["running", "cancelling", "committing", "validating"].includes(status.phase);
-    const timer = (active || status.phase === "ready") ? setInterval(poll, active ? 450 : 3000) : undefined;
+    // A transaction in flight is followed in any pane; an approval waiting to start only
+    // while its connection is on screen.
+    const timer = active || (status.phase === "ready" && onScreen) ? setInterval(poll, active ? 450 : 3000) : undefined;
     window.addEventListener("focus", poll);
     document.addEventListener("visibilitychange", poll);
     return () => { clearInterval(timer); window.removeEventListener("focus", poll); document.removeEventListener("visibilitychange", poll); };
-  }, [status?.phase, !!status, !!error, read]);
+  }, [status?.phase, !!status, !!error, read, onScreen]);
   const run = async (action: ApplyAction, approved?: MigrationApplyStatus, choice?: ApplyChoice) => {
     if (!alive.current || issuing.current || error) return;
     if (action === "start" && (!approved?.approvalId || approved.approvalId !== current.current?.approvalId || approved.sqlHash !== current.current.sqlHash || current.current.phase !== "ready")) return;

@@ -57,6 +57,11 @@ export function summarize(context: SessionContext): ConnectionSummary {
   }
 }
 
+/** How long Close waits for a pane's private drafts to be saved before it reports why it stopped. */
+const DRAFT_FLUSH_WAIT = 3000;
+/** How often a tab whose close is still running asks whether it has finished. */
+const CLOSE_FOLLOW = 1500;
+
 function same(a: ConnectionSummary | undefined, b: ConnectionSummary) {
   return !!a && (Object.keys(b) as (keyof ConnectionSummary)[]).every(k => a[k] === b[k]);
 }
@@ -75,9 +80,12 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   const [notice, setNotice] = useState("");
   // Rust owns the bound; the renderer only mirrors it for the open button.
   const [limit, setLimit] = useState(0);
+  // Connections whose close is still running natively, with how they looked when it started.
+  // Such a tab is never reused for another connection and leaves when its close finishes.
+  const [ending, setEnding] = useState<ReadonlyMap<string, ConnectionSummary>>(new Map());
   const serial = useRef(0);
-  const latest = useRef({ keys, summaries });
-  latest.current = { keys, summaries };
+  const latest = useRef({ keys, summaries, ending });
+  latest.current = { keys, summaries, ending };
   // Session-less commands a person starts (connect, pick a file) go to the pane on screen.
   setForegroundWorkspace(solo ? null : active);
 
@@ -113,8 +121,8 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   }, []);
 
   const openWorkspace = useCallback((from: string | null, profile?: string | null) => {
-    const { keys: open, summaries: seen } = latest.current;
-    const idle = open?.find(k => k !== from && seen[k] && !seen[k].live && seen[k].state === "Not connected");
+    const { keys: open, summaries: seen, ending: closingNow } = latest.current;
+    const idle = open?.find(k => k !== from && !closingNow.has(k) && seen[k] && !seen[k].live && seen[k].state === "Not connected");
     if (idle) { place(idle, profile); return; }
     invoke<string>("workspace_open").then(key => place(key, profile),
       reason => setNotice(nativeMessage(reason, "Another connection could not be opened.")));
@@ -150,6 +158,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   };
 
   function drop(key: string, list: string[], index: number) {
+    setEnding(old => { if (!old.has(key)) return old; const next = new Map(old); next.delete(key); return next; });
     forgetWorkspace(key);
     reporters.current.delete(key);
     routers.current.delete(key);
@@ -163,14 +172,31 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
 
   async function close(key: string) {
     setClosing(null);
-    // Save what Disconnect would save before anything is torn down.
-    try { await preparers.current.get(key)?.(); }
-    catch (reason) {
-      setNotice(nativeMessage(reason, "Private drafts could not be saved, so the connection stays open."));
-      return;
+    // Save what Disconnect would save before anything is torn down. Saving waits on the
+    // connection, so a connection that stopped answering is reported at once, not after
+    // its own catalog deadline.
+    const prepare = preparers.current.get(key);
+    if (prepare) {
+      setNotice("Saving private drafts before closing…");
+      let late: ReturnType<typeof setTimeout> | undefined;
+      const saved = await Promise.race([
+        prepare().then(() => "saved" as const, (reason: unknown) => reason),
+        new Promise<"late">(resolve => { late = setTimeout(() => resolve("late"), DRAFT_FLUSH_WAIT); }),
+      ]);
+      clearTimeout(late);
+      if (saved === "late") {
+        setNotice("Private drafts could not be saved within 3 seconds because the connection is waiting on the database, so it stays open. Try again once it answers, or copy the SQL you want to keep.");
+        return;
+      }
+      if (saved !== "saved") {
+        setNotice(nativeMessage(saved, "Private drafts could not be saved, so the connection stays open."));
+        return;
+      }
+      setNotice("");
     }
     const before = latest.current.keys ?? [];
     const index = before.indexOf(key);
+    const look = latest.current.ending.get(key) ?? latest.current.summaries[key];
     // Unmount first so each document releases its native editors through its own workspace.
     setKeys(before.filter(k => k !== key));
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -182,11 +208,39 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
       const open = await invoke<WorkspaceList>("workspaces_list").then(list => list.keys, () => null);
       if (open && !open.includes(key)) drop(key, open, index);
       else {
-        // Still open: its close is running, or its state is unknown. Show it again so it can be retried.
+        // Still open: its close is running, or its state is unknown. Show it again, marked
+        // as closing, and wait for the close to finish.
         setKeys(current => open ?? (current?.includes(key) ? current : [...(current ?? []).slice(0, index), key, ...(current ?? []).slice(index)]));
         setActive(key);
+        if (look && open) {
+          setEnding(old => new Map(old).set(key, look));
+          void finish(key);
+        }
       }
       setNotice(message);
+    }
+  }
+
+  // Follow a close that is still running until it finishes, then report how it ended.
+  async function finish(key: string) {
+    for (;;) {
+      await new Promise(resolve => setTimeout(resolve, CLOSE_FOLLOW));
+      const look = latest.current.ending.get(key);
+      // Closed meanwhile by another press of Close.
+      if (!look) return;
+      const index = (latest.current.keys ?? []).indexOf(key);
+      try {
+        drop(key, await invoke<string[]>("workspace_close", {}, { workspace: key }), index);
+        setNotice(look.label + " finished closing.");
+        return;
+      } catch (reason) {
+        const open = await invoke<WorkspaceList>("workspaces_list").then(list => list.keys, () => null);
+        if (open && !open.includes(key)) {
+          drop(key, open, index);
+          setNotice(nativeMessage(reason, "The connection closed, but not every session confirmed that it ended. Verify outstanding work before retrying it."));
+          return;
+        }
+      }
     }
   }
 
@@ -232,7 +286,8 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
         <span aria-hidden="true">‹ {hidden.before}</span></button>}
       <div ref={strip} className="connection-tabs" role="tablist" aria-label="Open connections" onKeyDown={navigateTabs} onScroll={measure}>
         {keys.map(key => {
-          const s = summaries[key] ?? { ...empty, label: "Connection", state: "Checking" };
+          const look = ending.get(key);
+          const s = look ? { ...look, state: "Closing" } : summaries[key] ?? { ...empty, label: "Connection", state: "Checking" };
           const selected = key === active;
           // Closing asks first unless the connection is known to hold nothing.
           const review = s.live || s.state === "Checking";
@@ -264,7 +319,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     </WorkspaceKey.Provider>)}
     {closing && closingSummary && <CloseReview title={"Close " + closingSummary.label + "?"} action="Close connection"
       body={closingSummary.state === "Checking" ? "This connection has not confirmed its state, so it may still hold a session or an open transaction. Closing ends what it holds and discards its unsent SQL, results and staged edits. Other connections stay open. Verify any write whose acknowledgement is unavailable."
-        : "Closing ends this connection’s sessions and discards its unsent SQL, results and staged edits. An open transaction rolls back. Other connections stay open. Verify any write whose acknowledgement is unavailable."}
+        : "Closing ends this connection’s sessions and discards its unsent SQL, results and staged edits. DataStratum asks the database to roll back an open transaction and tells you if the database does not confirm it. Other connections stay open. Verify any write whose acknowledgement is unavailable."}
       dismiss={() => setClosing(null)} apply={() => void close(closing)}/>}
   </div>;
 }
