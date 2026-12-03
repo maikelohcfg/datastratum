@@ -42,10 +42,16 @@ fn fenced(reply: &str) -> Option<Vec<String>> {
     open.is_none().then_some(blocks)
 }
 
+/// Characters the panel shows as an escape, so the text shown is the text opened: C0 and C1
+/// controls other than newline and tab, and the format (Cf), line separator (Zl) and paragraph
+/// separator (Zp) categories of Unicode 16.0, with their blocks' unassigned neighbours.
 fn hidden(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
-        || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+        || matches!(c, '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
+            | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}')
 }
 
 fn writes(sql: &str) -> bool {
@@ -100,6 +106,9 @@ mod tests {
         ] {
             assert_eq!(extract(&reply).as_deref(), Some(QUERY), "{reply}");
         }
+        // Visible text outside ASCII is not refused, nor is a tab.
+        let visible = "SELECT\t'Zoë · 北京 · \u{1F600}' AS \"名\"";
+        assert_eq!(extract(visible).as_deref(), Some(visible));
         let cte = "WITH recent AS (SELECT id FROM public.orders) SELECT id FROM recent";
         assert_eq!(
             extract(&format!("```sql\n{cte}\n```")).as_deref(),
@@ -134,6 +143,16 @@ mod tests {
             "\\copy public.orders to 'out.csv'",
             "SELECT 1 -- \u{202E}",
             "SELECT 1 \u{0007}",
+            // Invisible in an editor: soft hyphen, tag characters and the Mongolian vowel separator.
+            "SELECT 'a\u{00AD}b'",
+            "SELECT 1 -- \u{E0020}\u{E0064}\u{E007F}",
+            "SELECT 1 /* \u{E0001} */",
+            "SELECT 'a\u{180E}b'",
+            "SELECT '\u{0600}'",
+            "SELECT '\u{1D173}'",
+            "SELECT 1 -- \u{2028}x",
+            "SELECT 1 -- \u{0085}x",
+            "SELECT 1\r-- x",
             long.as_str(),
             "",
         ] {
