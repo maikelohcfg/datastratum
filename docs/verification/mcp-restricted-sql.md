@@ -20,17 +20,33 @@ Every port is inside the workstream's block, 23000–23099. Fixture state, passw
 
 | Command | What ran | Result |
 |---|---|---|
-| `cargo test -p datastratum-postgres --features fixtures --test restricted_read -- --ignored --nocapture` | Native engine cases against PostgreSQL 16.16 | 1 test passed (7.0 s) |
-| `python3 crates/mysql/tests/restricted_read_fixture.py` | The same cases against MySQL 8.4.13 and MariaDB 11.4.8, followed by an independent check that the fixture is unchanged | Passed on both engines |
+| `cargo test -p datastratum-postgres --features fixtures --test restricted_read -- --ignored --nocapture` | Native engine cases against PostgreSQL 16.16, including the review fixes below | 3 tests passed (7.0 s) |
+| `python3 crates/mysql/tests/restricted_read_fixture.py` | The same cases against MySQL 8.4.13 and MariaDB 11.4.8 (cargo with `--features fixtures`), followed by an independent check that the fixture is unchanged | Passed on both engines |
 | `cargo test -p datastratum-sqlite --test restricted_read` | SQLite enforcement layers | 4 tests passed |
 | `cargo test -p datastratum-application restricted_read` | Admission, digest and one audit event per call (SQLite end to end) | 4 tests passed |
 | `cargo test -p datastratum-mcp-bridge --test stdio` | Real companion process with large frames, SQL tools and credential requests | 11 tests passed |
-| `cargo test -p datastratum-desktop --features fixtures mcp_clients` | Grant registry, review, release, expiry, revocation and decision authorization | 21 passed, 1 ignored (a separate held-privilege script) |
-| `cd scripts && python3 mcp_sql_acceptance.py --port 23030` | Full end-to-end path | Passed (desktop test 6.3 s) |
+| `cargo test -p datastratum-desktop --features fixtures mcp` | Grant registry, review, release, held failures, suspension, expiry, revocation and decision authorization | 25 passed, 9 ignored (fixture suites run by their own scripts) |
+| `python3 scripts/mcp_sql_acceptance.py --port 23030` | Full end-to-end path, including held failure codes, suspension and resume | Passed (desktop test 7.1 s) |
 | `cargo clippy --workspace --exclude datastratum-desktop --all-targets --all-features -- -D warnings`, desktop clippy with `fixtures`, both `bindings -- --check`, `cargo test --workspace --exclude datastratum-desktop`, `cargo test -p datastratum-desktop --features fixtures` | Repository checks | Clean. All suites passed. The desktop crate passed 109 tests, with 84 fixture tests ignored. |
-| `pnpm desktop:build`, then `pnpm desktop:test mcp-clients mcp-comparison mcp-rows mcp-query mcp-change mcp-sql mcp-catalog` | Renderer groups | All 7 passed |
+| Second run: `cargo fmt --all --check`, both clippy commands, both `bindings -- --check`, and `cargo test` for `datastratum-core`, `-postgres`, `-mysql`, `-sqlite`, `-application`, `-mcp-bridge` and `-desktop mcp` (with and without `fixtures`) | Repository checks for the review fixes | Clean. All suites passed. The full workspace test run was not repeated. |
+| `pnpm desktop:build`, then `pnpm desktop:test mcp-clients mcp-comparison mcp-rows mcp-query mcp-change mcp-sql mcp-catalog` | Renderer groups. `mcp-sql` now covers held failure codes, suspension and resume | All 7 passed |
 
 The end-to-end path starts with the real `datastratum-mcp` companion over STDIO. The client pairs, and the desktop's Tauri commands carry out inspection, granting, release, decline, revocation and production enablement. The statements run against TLS PostgreSQL 16.16.
+
+## Review fixes (second run, 2026-12-03)
+
+An independent review found five issues. Each fix has a regression test. The cases below ran live on the same fixtures.
+
+- **MySQL/MariaDB stored procedures could commit writes.** Keyword admission now refuses everything except `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE`/`DESC`, `TABLE` and `VALUES`. On both engines these were refused as `unsupported` before reaching the server: `CALL rr_commit()`, the same call behind a comment, `/*!50000 CALL rr_commit() */`, `KILL QUERY`, `SET GLOBAL`, `DO`, `HANDLER`, `PREPARE`, `INSERT` and `COMMIT`. The independent check found none of the procedure's rows. The native cases now run without the screen (`execute_unscreened`, fixture builds only), so they still prove the read-only transaction on its own. A procedure that opens a read-write transaction and returns more rows than the cap was withheld as `session_changed`; the truncated path used to skip this check. The reader's EXECUTE on the fixture schema is reported as write-capable.
+- **Other sessions of the same login could be signalled.** On PostgreSQL the review reports this capability and warns (`signalsSessions`). These statements were refused, and a separate `ds_reader` session still answered afterwards:
+  - `pg_terminate_backend(<victim>)`, the same name in upper case, and the call inside `query_to_xml`;
+  - `pg_cancel_backend` and `pg_reload_conf`.
+- **Error codes leaked unreleased data.** Under per-result review the client received only `held_for_review` for each of the 19 end-to-end refusals and the `EXPLAIN INSERT` refusal. The SQLSTATE arrived only after the operator released the codes. After the 8th and 16th failures the grant was `suspended`. A call was refused, the held item stayed releasable, and **Resume** restored the grant. Timing is not hidden; see ADR-021.
+- **PostgreSQL buffered up to 201 rows before the byte cap.** The portal now runs in 16-row batches. The regression case `SELECT repeat('x', 1000) || (1 / (40 - g))::text FROM generate_series(1, 250) g` with a 4096-byte cap returned 3 rows marked `bytes`. With the previous code it failed with 22012, because the server computed row 40. Batches of 32 and 33 rows were complete at the row cap and truncated just past it.
+- **Smaller issues:**
+  - `PREPARE TRANSACTION` is refused. `COMMIT PREPARED` and `ROLLBACK PREPARED` fail natively with 25001, and `pg_prepared_xacts` stayed empty.
+  - With the `dblink` extension installed in a temporary schema, `dblink_exec` and `DBLINK(…)` were refused. The schema was dropped afterwards.
+  - A response over the 512 KiB delivery limit now fails as `result_too_large`, and a repeated fetch returns the same payload. That case is a unit test.
 
 ### PostgreSQL 16.16 engine cases
 
@@ -120,7 +136,7 @@ The test is `mcp_sql_integration::external_client_sql_is_reviewed_and_natively_r
 | `multiple_statements` | `SELECT 1; INSERT …` and `COMMIT; INSERT …` |
 | `parameters_unsupported` | `SELECT $1` |
 
-No native message reached the client.
+Each of these first reached the client as `held_for_review` with null codes. The codes above arrived only after the operator released them. No native message reached the client.
 
 **Caps, explain and decline**
 
@@ -131,6 +147,7 @@ No native message reached the client.
 
 **Grant lifecycle**
 
+- With connection A closed and B open, a call under A's grant failed as `unavailable`. The explanation stayed in the desktop's result view. After A reopened at the same revision, the call succeeded.
 - Revoking during `pg_sleep(2.5)` cancelled it in under 2 s and returned an error to the waiting call.
 - Listing showed no grants afterwards, and the revoked handle and an unknown handle were refused.
 - An automatic-release grant returned rows directly.
@@ -165,7 +182,9 @@ No native message reached the client.
 - **Unsupported engines:** SQLite has no MCP SQL grant, because it has no saved profile. SQL Server, MongoDB, Redis and Valkey get no SQL grants.
 - **What remains in place:**
   - Production enablement is in memory.
-  - Refusal codes go to the client without per-result review. Native messages stay local.
+  - Automatic-release grants send refusal codes without review. Under per-result review the codes are held. Native messages stay local in both cases.
+  - Timing and pass/fail remain observable to the client. See ADR-021.
+  - PostgreSQL receives one row whole before checking its size.
   - A result that has been dispatched cannot be recalled.
   - MySQL admission splits text using the default `sql_mode`. Native prepare remains the boundary.
   - MySQL/MariaDB allow temporary tables, `GET_LOCK()` and locking reads in read-only transactions. These end with the discarded session.

@@ -21,15 +21,28 @@ Foundation §16.2 allows an AI client to run read SQL only when the engine itsel
 
 | Engine | Enforcement |
 |---|---|
-| PostgreSQL | `BEGIN … READ ONLY` with a snapshot taken first, so writes, DDL, `nextval`/`setval`, locking clauses, data-modifying CTEs and `SECURITY DEFINER` writers fail with 25006, and `SET TRANSACTION READ WRITE` or `set_config('transaction_read_only', …)` fail with 25001. The extended protocol prepares one statement (42601 for more). `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` and `client_connection_check_interval` are set locally. A client deadline sends a native cancel when a statement resets its own timeout. After the statement, the transaction start time, the read-only flag and both identities must be unchanged, so `COMMIT`, `ROLLBACK`, `COMMIT AND CHAIN`, `END` and role switches withhold the result. The login must run as itself (`current_user = session_user`) and must not be a superuser or able to become one. |
-| MySQL 8.4 / MariaDB 11.4 | `SET SESSION TRANSACTION READ ONLY` plus `START TRANSACTION READ ONLY` (1792/25006 for writes, DDL and modifying routines). Server-side prepare accepts one statement. `MAX_EXECUTION_TIME` on MySQL and `max_statement_time` on MariaDB bound execution. Cancellation uses `KILL QUERY` on a separate verified connection. `sql_select_limit` stops the server one row past the cap. The server status flags after the statement must still report a read-only transaction. |
+| PostgreSQL | `BEGIN … READ ONLY` with a snapshot taken first, so writes, DDL, `nextval`/`setval`, locking clauses, data-modifying CTEs and `SECURITY DEFINER` writers fail with 25006, and `SET TRANSACTION READ WRITE` or `set_config('transaction_read_only', …)` fail with 25001. The extended protocol prepares one statement (42601 for more). `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` and `client_connection_check_interval` are set locally. A client deadline sends a native cancel when a statement resets its own timeout. After the statement, the transaction start time, the read-only flag and both identities must be unchanged, so `COMMIT`, `ROLLBACK`, `COMMIT AND CHAIN`, `END` and role switches withhold the result. `COMMIT PREPARED` and `ROLLBACK PREPARED` fail natively with 25001 inside the transaction. The login must run as itself (`current_user = session_user`) and must not be a superuser or able to become one. A login that can use the server file and program roles is ineligible too. |
+| MySQL 8.4 / MariaDB 11.4 | `SET SESSION TRANSACTION READ ONLY` plus `START TRANSACTION READ ONLY` (1792/25006 for writes, DDL and modifying routines). Server-side prepare accepts one statement. `MAX_EXECUTION_TIME` on MySQL and `max_statement_time` on MariaDB bound execution. Cancellation uses `KILL QUERY` on a separate verified connection. `sql_select_limit` stops the server one row past the cap. On every path, including a result truncated by a cap, the session is checked after the statement: the server status flags and `@@session.transaction_read_only` must still report a read-only transaction on the same thread. Otherwise the result is withheld. EXECUTE on a routine counts as a write-capable privilege in the review, because a stored procedure can end the read-only transaction and commit its own. |
 | SQLite | A read-only file handle and `PRAGMA query_only`. An authorizer allows only SELECT, READ, FUNCTION and RECURSIVE and denies `load_extension`. The prepared statement must be `readonly()`. A progress handler interrupts at the deadline or on cancellation. No ATTACH. |
 | MongoDB, Redis, Valkey | No SQL. Structured reads only, through their existing typed tools. |
 | SQL Server | Not supported by this service. |
 
+### Defence in depth, not the boundary
+
+These checks refuse statements before they reach the engine. They narrow what a client can try, but the guarantee is still the engine's.
+
+- **MySQL/MariaDB keyword admission.** Only statements whose first keyword, after comments, whitespace and opening parentheses, is `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE`/`DESC`, `TABLE` or `VALUES` are admitted. Executable comments (`/*!`, `/*M!`), optimizer hints before the keyword (`/*+`) and unterminated comments are refused. This stops `CALL`. A stored procedure may end the read-only transaction and commit its own read-write transaction, and the post-statement check detects that only after the commit. Stored functions reachable from `SELECT` cannot commit, so the read-only transaction still decides for admitted statements. For `CALL`, the screen and the review are the controls: a login with EXECUTE is reported as write-capable, and a login without EXECUTE removes the path.
+- **PostgreSQL refused names.** These statements are refused:
+  - statements naming `pg_terminate_backend`, `pg_cancel_backend`, `pg_reload_conf`, `pg_rotate_logfile` or `pg_promote`;
+  - statements naming `query_to_xml…`, which runs SQL text;
+  - statements naming `dblink…`, which opens another connection that is not read-only;
+  - `PREPARE`, including `PREPARE TRANSACTION`.
+
+  The match is a case-insensitive substring of the statement text. Dynamic SQL inside a function the login can already call is not screened.
+
 ### Limits
 
-Each statement is capped at 200 rows (lower if the grant asks), a byte cap between 1 KiB and 256 KiB (64 KiB by default) and 1–30 seconds. Truncation is reported explicitly as `rows` or `bytes`. Values use the shared typed, lossless `Value` encoding: 64-bit integers and decimals travel as strings. An estimated plan is limited to 64 KiB and never executes the statement.
+Each statement is capped at 200 rows (lower if the grant asks), a byte cap between 1 KiB and 256 KiB (64 KiB by default) and 1–30 seconds. Truncation is reported explicitly as `rows` or `bytes`. Every engine decodes rows as they arrive and stops at either cap. PostgreSQL executes the portal in 16-row batches, so the server stops within one batch of the byte cap. MySQL/MariaDB kill the statement once a cap is reached. SQLite stops stepping. One row is still received whole before its size is checked. Values use the shared typed, lossless `Value` encoding: 64-bit integers and decimals travel as strings. An estimated plan is limited to 64 KiB and never executes the statement.
 
 ### MCP grants
 
@@ -42,11 +55,16 @@ Each statement is capped at 200 rows (lower if the grant asks), a byte cap betwe
   - By default each result waits for the operator to release or decline it. The client receives only a pending receipt with the statement digest.
   - A grant may opt in to automatic release within its caps.
   - Refusals cross to the client as error kind, SQLSTATE and native code, never the native message.
+  - **Held failure codes.** Error codes can carry data: a statement can choose to fail, or which error to raise, from a value the operator has not released. Under per-result review, a failed statement therefore returns only `held_for_review`. Its codes wait with the pending item, and the operator releases or declines them like a result. Held failures count toward the four undecided results per grant.
+  - **Failure budget.** After eight failures a review-mode grant is suspended. Calls are refused, the client no longer lists it, and its pending items stay reviewable. Only the operator can resume it, with a fresh budget, or revoke it. Automatic-release grants return codes directly, because their rows already leave without review.
+  - **Too-large results.** A result whose response would exceed the 512 KiB delivery limit fails with a stable `result_too_large` payload, never an empty one.
 - **Delivery.** A released result is marked delivered only after the companion flushes it to STDOUT. Revocation, expiry, disabling production access or a closed session cancels a running statement and withdraws pending and released-but-unsent results. A changed connection profile makes the grant stale at its next call. A dispatched result whose flush receipt is lost becomes `uncertain`.
 - **Writes are unchanged.** They remain limited to the reviewed staging-cell proposal flow.
 
 ## Consequences
 
+- **Other sessions of the same login can be signalled.** PostgreSQL lets every login cancel or terminate its own other sessions. Read-only transactions do not prevent this. Those sessions include the operator's editor sessions on the same saved connection. The review detects the capability natively (`has_function_privilege` on `pg_terminate_backend` and `pg_cancel_backend`) and warns. Only revoking EXECUTE on those functions, or a dedicated low-privilege login, prevents it. The refused names above are a safeguard.
+- **Timing remains a residual channel.** A held failure hides its code, not how long the statement took or whether it failed. A client can still encode a bit or two per statement in elapsed time or in pass/fail. The pending limit, the failure budget, the time cap and the operator's review bound the rate. They do not close the channel.
 - **Grants survive role changes on purpose.** PostgreSQL submitted SQL runs as the saved login, not under `SET ROLE`, because a statement could reset the role. The operator therefore saves a least-privilege login for SQL grants.
 - **The operator decides on exposure.** A non-superuser login with broad `SELECT` can read everything it is granted. Review shows the role so the operator can decide before granting.
 - **Some side effects are bounded rather than refused.**
