@@ -34,11 +34,14 @@ These checks refuse statements before they reach the engine. They narrow what a 
 - **MySQL/MariaDB keyword admission.** Only statements whose first keyword, after comments, whitespace and opening parentheses, is `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE`/`DESC`, `TABLE` or `VALUES` are admitted. Executable comments (`/*!`, `/*M!`), optimizer hints before the keyword (`/*+`) and unterminated comments are refused. This stops `CALL`. A stored procedure may end the read-only transaction and commit its own read-write transaction, and the post-statement check detects that only after the commit. Stored functions reachable from `SELECT` cannot commit, so the read-only transaction still decides for admitted statements. For `CALL`, the screen and the review are the controls: a login with EXECUTE is reported as write-capable, and a login without EXECUTE removes the path.
 - **PostgreSQL refused names.** These statements are refused:
   - statements naming `pg_terminate_backend`, `pg_cancel_backend`, `pg_reload_conf`, `pg_rotate_logfile` or `pg_promote`;
-  - statements naming `query_to_xml…`, which runs SQL text;
+  - statements naming a built-in that runs a query passed as text: `ts_stat`, `ts_rewrite`, `query_to_xml…` and `cursor_to_xml…`, plus `xpath_table` from the xml2 extension;
   - statements naming `dblink…`, which opens another connection that is not read-only;
+  - statements containing a Unicode-escape identifier or string (`U&"…"`, `U&'…'`), which can spell any name without containing it;
   - `PREPARE`, including `PREPARE TRANSACTION`.
 
-  The match is a case-insensitive substring of the statement text. Dynamic SQL inside a function the login can already call is not screened.
+  The match is a case-insensitive substring of the statement text. `E'…'` strings are not refused. Their escapes only produce values, and a value runs as SQL only through a function that runs query text. Such a function would accept a name built by concatenation anyway.
+
+  **This screen is a safeguard that a determined caller can still get around.** An extension, or a function the login can already call that runs dynamic SQL (a PL/pgSQL `EXECUTE`, for example), reaches the same functions. Before the Unicode-escape and query-text checks were added, a reviewer ended another session of the same login with `U&"pg_terminate_backen\0064"(pid)` and with `ts_stat('SELECT … pg_terminate_' || 'backend(pid) …')`. The real control is the review warning together with revoking EXECUTE on `pg_terminate_backend` and `pg_cancel_backend`. See Consequences.
 
 ### Limits
 
@@ -63,7 +66,7 @@ Each statement is capped at 200 rows (lower if the grant asks), a byte cap betwe
 
 ## Consequences
 
-- **Other sessions of the same login can be signalled.** PostgreSQL lets every login cancel or terminate its own other sessions. Read-only transactions do not prevent this. Those sessions include the operator's editor sessions on the same saved connection. The review detects the capability natively (`has_function_privilege` on `pg_terminate_backend` and `pg_cancel_backend`) and warns. Only revoking EXECUTE on those functions, or a dedicated low-privilege login, prevents it. The refused names above are a safeguard.
+- **Other sessions of the same login can be signalled.** PostgreSQL lets every login cancel or terminate its own other sessions. Read-only transactions do not prevent this. Those sessions include the operator's editor sessions on the same saved connection. The review detects the capability natively (`has_function_privilege` on `pg_terminate_backend` and `pg_cancel_backend`) and warns. Revoking EXECUTE on those functions prevents it, and the review warning then disappears. A separate low-privilege login also keeps the operator's editor sessions out of reach. The refused names above are a safeguard that determined callers can still get around, not a control to rely on.
 - **Timing remains a residual channel.** A held failure hides its code, not how long the statement took or whether it failed. A client can still encode a bit or two per statement in elapsed time or in pass/fail. The pending limit, the failure budget, the time cap and the operator's review bound the rate. They do not close the channel.
 - **Grants survive role changes on purpose.** PostgreSQL submitted SQL runs as the saved login, not under `SET ROLE`, because a statement could reset the role. The operator therefore saves a least-privilege login for SQL grants.
 - **The operator decides on exposure.** A non-superuser login with broad `SELECT` can read everything it is granted. Review shows the role so the operator can decide before granting.

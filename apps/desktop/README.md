@@ -530,7 +530,14 @@ Save a PostgreSQL, MySQL or MariaDB connection whose login holds only the reads 
 - The connection must be open in the desktop. Inspection, the grant and every query need a connection tab that holds this revision of the profile. While it is closed, the client's queries are refused, and they work again when you reopen the same revision.
 - A superuser login, or one that can become a superuser, cannot receive a grant.
 - A login with write privileges needs a separate acknowledgement. Statements still run in a read-only transaction. On MySQL and MariaDB, EXECUTE on routines counts as a write privilege, because a stored procedure can commit its own changes. Only statements that start with `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE`, `TABLE` or `VALUES` are accepted there, so `CALL` is refused.
-- On PostgreSQL, a client can cancel or end other sessions of the same login, including DataStratum's own editor sessions on that connection. Statements that name `pg_terminate_backend`, `pg_cancel_backend` and similar functions are refused, but that is a safeguard, not a guarantee. Grant a dedicated low-privilege login, or have an administrator revoke EXECUTE on those functions from it; the review then stops showing this warning.
+- On PostgreSQL, a client can cancel or end other sessions of the same login, including DataStratum's own editor sessions on that connection. The review warns when this is possible. DataStratum refuses statements that name `pg_terminate_backend`, `pg_cancel_backend` and similar functions, or that spell names with `U&` escapes, but a determined client can still get around that. To prevent it, have an administrator revoke EXECUTE in each database the login uses, then grant it back only to roles that need it:
+
+  ```sql
+  REVOKE EXECUTE ON FUNCTION pg_catalog.pg_terminate_backend(integer, bigint),
+                             pg_catalog.pg_cancel_backend(integer) FROM PUBLIC;
+  ```
+
+  Inspect the connection again; the warning disappears once the login can no longer call these functions. A dedicated low-privilege login for SQL grants also keeps your editor sessions on a different login.
 - Production connections are excluded until you select **Allow SQL grants on** that connection. The setting covers this revision of the profile until the desktop restarts. Clearing it revokes that connection's grants.
 
 Set the duration to 15 or 60 minutes. Set limits on rows (up to 200), result size (8–256 KiB) and time (1–30 seconds). Choose how results are released. By default each result waits for you. **Release results automatically within the limits** sends rows without a review. Confirm and choose **Grant SQL access**.
