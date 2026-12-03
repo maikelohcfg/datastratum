@@ -365,8 +365,8 @@ impl<T: Part> Scoped<T> {
         self.workspace.key
     }
 
-    /// One workspace's part, for tests that call a command function directly.
-    #[cfg(test)]
+    /// One workspace's part, for fixture tests that call a command function directly.
+    #[cfg(all(test, feature = "fixtures"))]
     pub(crate) fn of(workspace: Arc<Workspace>) -> Self {
         Self {
             workspace,
