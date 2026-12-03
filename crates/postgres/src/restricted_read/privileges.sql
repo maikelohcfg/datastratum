@@ -1,0 +1,41 @@
+-- Observe the authenticated login and what it could change outside a
+-- read-only transaction. Lists are bounded samples for the operator's review.
+WITH me AS (
+  SELECT r.oid, r.rolname, r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolreplication, r.rolbypassrls
+  FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
+), assumable AS (
+  SELECT r.rolname, r.rolsuper
+  FROM pg_catalog.pg_roles r
+  WHERE r.rolname <> session_user
+    AND pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER')
+), writes AS (
+  SELECT 1 AS o, 'SUPERUSER' AS label FROM me WHERE rolsuper
+  UNION ALL SELECT 2, 'CREATEROLE' FROM me WHERE rolcreaterole
+  UNION ALL SELECT 3, 'CREATEDB' FROM me WHERE rolcreatedb
+  UNION ALL SELECT 4, 'REPLICATION' FROM me WHERE rolreplication
+  UNION ALL SELECT 5, 'CREATE on database ' || pg_catalog.quote_ident(pg_catalog.current_database())
+    WHERE pg_catalog.has_database_privilege(pg_catalog.current_database(), 'CREATE')
+  UNION ALL (
+    SELECT 6, 'CREATE on schema ' || pg_catalog.quote_ident(n.nspname)
+    FROM pg_catalog.pg_namespace n
+    WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+      AND pg_catalog.has_schema_privilege(n.oid, 'CREATE')
+    ORDER BY 2 LIMIT 4)
+  UNION ALL (
+    SELECT 7, CASE WHEN pg_catalog.pg_has_role(c.relowner, 'USAGE') THEN 'owns ' ELSE 'can modify ' END
+             || pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname)
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+      AND (pg_catalog.pg_has_role(c.relowner, 'USAGE')
+           OR pg_catalog.has_table_privilege(c.oid, 'DELETE,TRUNCATE,TRIGGER')
+           OR pg_catalog.has_any_column_privilege(c.oid, 'INSERT,UPDATE'))
+    ORDER BY 2 LIMIT 6)
+)
+SELECT current_user::text,
+       session_user::text,
+       pg_catalog.current_setting('server_version'),
+       pg_catalog.current_database()::text,
+       COALESCE((SELECT rolsuper FROM me), false) OR EXISTS (SELECT 1 FROM assumable WHERE rolsuper),
+       COALESCE((SELECT pg_catalog.array_agg(rolname::text ORDER BY rolname) FROM (SELECT rolname FROM assumable ORDER BY rolname LIMIT 8) a), '{}'),
+       COALESCE((SELECT pg_catalog.array_agg(label ORDER BY o, label) FROM writes), '{}')

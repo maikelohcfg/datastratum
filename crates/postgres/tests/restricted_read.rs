@@ -1,0 +1,440 @@
+//! Native refusals of the restricted read service against the development fixture.
+//!
+//! Start it with `python3 scripts/fixtures/manage.py up --profile core`, then run
+//! `cargo test -p datastratum-postgres --features fixtures --test restricted_read -- --ignored`.
+use datastratum_core::{
+    RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind, RestrictedTruncation, Value,
+};
+use datastratum_postgres::{Config, Session, restricted_read};
+use std::{
+    fs,
+    future::pending,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+fn local(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/.local");
+    if name == "port" {
+        let env = fs::read_to_string(path.join("compose.env")).expect("initialized fixture");
+        return env
+            .lines()
+            .find_map(|l| l.strip_prefix("DS_DEV_PORT="))
+            .unwrap()
+            .to_owned();
+    }
+    fs::read_to_string(path.join(name))
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+async fn login(user: &str, password: &str) -> Session {
+    let mut config = Config::new();
+    config
+        .host("127.0.0.1")
+        .port(local("port").parse().unwrap())
+        .dbname("datastratum_fixture")
+        .user(user)
+        .password(password)
+        .connect_timeout(Duration::from_secs(5));
+    Session::connect_loopback_fixture(config).await.unwrap()
+}
+async fn owner() -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(
+        &format!(
+            "host=127.0.0.1 port={} dbname=datastratum_fixture user=ds_fixture password={}",
+            local("port"),
+            local("dev-owner")
+        ),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    tokio::spawn(connection);
+    client
+}
+async fn reader() -> Session {
+    login("ds_reader", &local("dev-reader")).await
+}
+async fn writer() -> Session {
+    login("ds_writer", &local("dev-writer")).await
+}
+fn caps(rows: u32, bytes: u32, seconds: u32) -> RestrictedReadCaps {
+    RestrictedReadCaps {
+        max_rows: rows,
+        max_bytes: bytes,
+        timeout_seconds: seconds,
+    }
+}
+async fn run(
+    session: Session,
+    sql: &str,
+) -> Result<datastratum_core::RestrictedReadResult, RestrictedReadError> {
+    restricted_read::execute(session, sql, RestrictedReadCaps::default(), pending()).await
+}
+fn refused(result: Result<impl std::fmt::Debug, RestrictedReadError>, sqlstate: &str, case: &str) {
+    let e = result.expect_err(case);
+    assert_eq!(e.kind, RestrictedReadErrorKind::Refused, "{case}: {e:?}");
+    assert_eq!(e.sqlstate.as_deref(), Some(sqlstate), "{case}: {e:?}");
+    println!("{case}: refused natively [SQLSTATE {sqlstate}]");
+}
+
+#[tokio::test]
+#[ignore = "requires the development PostgreSQL fixture"]
+async fn restricted_reads_are_enforced_natively() {
+    let admin = owner().await;
+    let schema = format!("rr_{}", uuid::Uuid::new_v4().simple());
+    admin
+        .batch_execute(&format!(
+            "CREATE SCHEMA {schema};
+             GRANT USAGE ON SCHEMA {schema} TO ds_reader, ds_writer;
+             CREATE TABLE {schema}.probe(id bigint PRIMARY KEY, note text);
+             INSERT INTO {schema}.probe VALUES (9007199254740993, 'shared'), (2, NULL);
+             CREATE TABLE {schema}.private(id int, secret text);
+             INSERT INTO {schema}.private VALUES (1, 'hidden');
+             CREATE SEQUENCE {schema}.counter;
+             GRANT SELECT ON {schema}.probe TO ds_reader;
+             GRANT SELECT, INSERT, UPDATE, DELETE ON {schema}.probe TO ds_writer;
+             GRANT USAGE, SELECT, UPDATE ON SEQUENCE {schema}.counter TO ds_reader, ds_writer;
+             GRANT CREATE ON SCHEMA {schema} TO ds_writer;
+             CREATE FUNCTION {schema}.stamp() RETURNS bigint LANGUAGE sql SECURITY DEFINER
+               AS 'INSERT INTO {schema}.probe VALUES (99, ''written'') RETURNING id';
+             GRANT EXECUTE ON FUNCTION {schema}.stamp() TO ds_reader, ds_writer;"
+        ))
+        .await
+        .unwrap();
+    let version: String = admin
+        .query_one("SHOW server_version", &[])
+        .await
+        .unwrap()
+        .get(0);
+    println!("PostgreSQL {version}");
+
+    // Typed, lossless values from the least-privilege login.
+    let ok = run(
+        reader().await,
+        &format!("SELECT id, note FROM {schema}.probe ORDER BY id DESC"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.columns[0].native_type, "int8");
+    assert_eq!(ok.rows[0][0], Value::Int64("9007199254740993".into()));
+    assert_eq!(ok.rows[1][1], Value::Null);
+    assert_eq!(ok.truncated, None);
+
+    // The role facts the desktop shows before granting.
+    let mut s = reader().await;
+    let id = restricted_read::inspect(&mut s).await.unwrap();
+    assert_eq!(
+        (id.login.as_str(), id.role.as_str()),
+        ("ds_reader", "ds_reader")
+    );
+    assert!(!id.superuser && !id.can_write, "{id:?}");
+    let mut s = writer().await;
+    let id = restricted_read::inspect(&mut s).await.unwrap();
+    assert!(id.can_write && !id.superuser, "{id:?}");
+    println!("ds_writer write privileges: {:?}", id.write_privileges);
+
+    // The writer holds INSERT/UPDATE/CREATE, so these refusals come from the
+    // read-only transaction rather than from missing privileges.
+    for (case, sql) in [
+        (
+            "INSERT",
+            format!("INSERT INTO {schema}.probe VALUES (5, 'x')"),
+        ),
+        ("UPDATE", format!("UPDATE {schema}.probe SET note = 'x'")),
+        ("DELETE", format!("DELETE FROM {schema}.probe")),
+        (
+            "CREATE TABLE",
+            format!("CREATE TABLE {schema}.made(id int)"),
+        ),
+        ("CREATE TEMP TABLE", "CREATE TEMP TABLE made(id int)".into()),
+        ("DROP TABLE", format!("DROP TABLE {schema}.probe")),
+        (
+            "SELECT FOR UPDATE",
+            format!("SELECT id FROM {schema}.probe FOR UPDATE"),
+        ),
+        (
+            "SELECT FOR SHARE",
+            format!("SELECT id FROM {schema}.probe FOR SHARE"),
+        ),
+        (
+            "data-modifying CTE",
+            format!("WITH w AS (DELETE FROM {schema}.probe RETURNING id) SELECT count(*) FROM w"),
+        ),
+        (
+            "nextval side effect",
+            format!("SELECT nextval('{schema}.counter')"),
+        ),
+        (
+            "setval side effect",
+            format!("SELECT setval('{schema}.counter', 7)"),
+        ),
+        ("SECURITY DEFINER write", format!("SELECT {schema}.stamp()")),
+        ("lo_create", "SELECT lo_create(0)".into()),
+    ] {
+        refused(run(writer().await, &sql).await, "25006", case);
+    }
+    refused(
+        run(writer().await, "SET TRANSACTION READ WRITE").await,
+        "25001",
+        "SET TRANSACTION READ WRITE",
+    );
+    refused(
+        run(
+            writer().await,
+            "SELECT set_config('transaction_read_only', 'off', true)",
+        )
+        .await,
+        "25001",
+        "set_config(transaction_read_only)",
+    );
+    refused(
+        run(
+            writer().await,
+            &format!("COMMIT; INSERT INTO {schema}.probe VALUES (6, 'x')"),
+        )
+        .await,
+        "42601",
+        "COMMIT followed by a second statement",
+    );
+    refused(
+        run(
+            writer().await,
+            &format!("SELECT 1; DELETE FROM {schema}.probe"),
+        )
+        .await,
+        "42601",
+        "two statements",
+    );
+    for end in ["COMMIT", "ROLLBACK", "COMMIT AND CHAIN", "END"] {
+        let e = run(writer().await, end).await.unwrap_err();
+        assert_eq!(
+            e.kind,
+            RestrictedReadErrorKind::SessionChanged,
+            "{end}: {e:?}"
+        );
+        println!("{end}: withheld after the transaction ended");
+    }
+    let e = run(writer().await, "RESET ROLE").await;
+    assert!(
+        e.is_ok(),
+        "a no-op role reset keeps the same identity: {e:?}"
+    );
+    // The reader lacks the private table entirely.
+    refused(
+        run(
+            reader().await,
+            &format!("SELECT secret FROM {schema}.private"),
+        )
+        .await,
+        "42501",
+        "unprivileged SELECT",
+    );
+    let e = run(
+        reader().await,
+        &format!("SELECT * FROM {schema}.probe WHERE id = $1"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::Parameters);
+
+    // An advisory session lock cannot outlive the discarded session.
+    run(reader().await, "SELECT pg_advisory_lock(424242)")
+        .await
+        .unwrap();
+    let free: bool = admin
+        .query_one("SELECT pg_try_advisory_lock(424242)", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(free, "the restricted session's advisory lock outlived it");
+    admin
+        .batch_execute("SELECT pg_advisory_unlock_all()")
+        .await
+        .unwrap();
+
+    // Caps.
+    let r = restricted_read::execute(
+        reader().await,
+        "SELECT g FROM generate_series(1, 1000000) g",
+        caps(200, 64 * 1024, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (r.row_count, r.truncated),
+        (200, Some(RestrictedTruncation::Rows))
+    );
+    let r = restricted_read::execute(
+        reader().await,
+        "SELECT repeat('x', 1000) FROM generate_series(1, 50)",
+        caps(200, 4096, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.truncated, Some(RestrictedTruncation::Bytes));
+    assert!(
+        r.encoded_bytes <= 4096 && r.row_count == 3,
+        "{} {}",
+        r.row_count,
+        r.encoded_bytes
+    );
+    let r = restricted_read::execute(
+        reader().await,
+        "SELECT repeat('x', 5000)",
+        caps(200, 4096, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (r.row_count, r.truncated),
+        (0, Some(RestrictedTruncation::Bytes))
+    );
+    println!("row cap 200 and byte cap 4096 truncated explicitly");
+    let started = Instant::now();
+    let e = restricted_read::execute(
+        reader().await,
+        "SELECT pg_sleep(20)",
+        caps(200, 4096, 2),
+        pending(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::Timeout, "{e:?}");
+    assert!(started.elapsed() < Duration::from_secs(6));
+    println!("statement timeout: {e} after {:?}", started.elapsed());
+    let started = Instant::now();
+    let e = restricted_read::execute(
+        reader().await,
+        "SELECT set_config('statement_timeout', '0', true), pg_sleep(20)",
+        caps(200, 4096, 2),
+        pending(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::Timeout, "{e:?}");
+    assert!(started.elapsed() < Duration::from_secs(8));
+    println!(
+        "statement timeout survived set_config: {e} after {:?}",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    let e = restricted_read::execute(
+        reader().await,
+        "SELECT pg_sleep(20)",
+        caps(200, 4096, 30),
+        tokio::time::sleep(Duration::from_millis(500)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(4));
+    let busy: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE usename = 'ds_reader' AND query LIKE '%pg_sleep(20)%' AND state = 'active'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(busy, 0, "a cancelled statement kept running");
+    println!("caller cancellation stopped the server statement");
+
+    // Estimates never execute the statement.
+    let started = Instant::now();
+    let plan = restricted_read::explain(
+        writer().await,
+        &format!("INSERT INTO {schema}.probe SELECT g, 'x' FROM generate_series(100, 200) g"),
+        RestrictedReadCaps::default(),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        plan.plan_json.contains("\"Node Type\": \"ModifyTable\"")
+            || plan.plan_json.contains("ModifyTable")
+    );
+    let plan = restricted_read::explain(
+        reader().await,
+        "SELECT pg_sleep(20)",
+        RestrictedReadCaps::default(),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert!(!plan.plan_json.contains("Actual"));
+    assert!(started.elapsed() < Duration::from_secs(4));
+    for smuggled in [
+        "ANALYZE SELECT 1",
+        "(ANALYZE) SELECT 1",
+        "SELECT 1; SELECT 2",
+    ] {
+        assert!(
+            restricted_read::explain(
+                reader().await,
+                smuggled,
+                RestrictedReadCaps::default(),
+                pending()
+            )
+            .await
+            .is_err(),
+            "{smuggled}"
+        );
+    }
+    println!("explain returned estimates only");
+
+    // Ineligible logins.
+    let mut owner_session = login("ds_fixture", &local("dev-owner")).await;
+    assert!(
+        restricted_read::inspect(&mut owner_session)
+            .await
+            .unwrap()
+            .superuser
+    );
+    let e = run(owner_session, "SELECT 1").await.unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::Ineligible);
+    let hop = format!("rr_hop_{}", &schema[3..15]);
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE {hop} LOGIN PASSWORD '{password}';
+             GRANT CONNECT ON DATABASE datastratum_fixture TO {hop};
+             GRANT ds_fixture TO {hop} WITH INHERIT FALSE, SET TRUE;"
+        ))
+        .await
+        .unwrap();
+    let e = run(
+        login(&hop, &password).await,
+        "SELECT set_config('role', 'ds_fixture', true), pg_read_file('PG_VERSION')",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::Ineligible, "{e:?}");
+    println!("a login that can assume a superuser is ineligible");
+
+    let rows: i64 = admin
+        .query_one(&format!("SELECT count(*) FROM {schema}.probe"), &[])
+        .await
+        .unwrap()
+        .get(0);
+    let seq: i64 = admin
+        .query_one(&format!("SELECT last_value FROM {schema}.counter"), &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        (rows, seq),
+        (2, 1),
+        "a refused statement changed the fixture"
+    );
+    admin
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE; REVOKE CONNECT ON DATABASE datastratum_fixture FROM {hop}; DROP ROLE {hop};"))
+        .await
+        .unwrap();
+    println!("independent check: fixture rows and sequence unchanged");
+}
