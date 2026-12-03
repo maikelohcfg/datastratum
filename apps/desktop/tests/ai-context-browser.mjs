@@ -12,8 +12,9 @@ export function aiContextBridge() {
     {id:"remote", label:"Team endpoint", endpoint:"https://team.invalid/api/chat", model:"team-tools", local:false, kind:"ollama", experimental:false}
   ];
   const f = window.aiFixture = { calls:[], mode:"normal", offline:false, contexts:0, request:0, released:[], source:target, recipients };
-  const turns = new Map(), contexts = new Map(), proposals = new Map();
+  const turns = new Map(), contexts = new Map(), proposals = new Map(), editors = new Map();
   f.proposals = proposals;
+  f.draft = 'SELECT "id", "placed_at"\nFROM public.orders\nWHERE "customer_id" = $1\nORDER BY "placed_at" DESC\nLIMIT 20;';
   const body = (id, value) => { const raw = JSON.stringify(value); return {id, body:raw, bytes:new TextEncoder().encode(raw).length}; };
   window.__TAURI_INTERNALS__ = {async invoke(cmd, a = {}) {
     if (cmd === "workbench_context") return f.offline ? {state:"unavailable"} : {state:"connected", target};
@@ -45,6 +46,21 @@ export function aiContextBridge() {
       p.message = "Native proposal is " + p.phase + ".";
       return structuredClone(p);
     }
+    // A minimal SQL editor host, enough to open an assistant draft as unsent text.
+    if (cmd.startsWith("editor_") && a.sessionId === target.sessionId) {
+      f.calls.push([cmd,a]);
+      if (cmd === "editor_open") {
+        if (f.mode === "no-editor") throw "Editor unavailable";
+        const snapshot = {editorId:"editor-" + (editors.size + 1),connectionId:"pg",connectionRevision:3,transaction:"idle",batch:null};
+        editors.set(snapshot.editorId,snapshot);
+        return structuredClone(snapshot);
+      }
+      if (cmd === "editor_attached") return editors.has(a.editorId);
+      if (cmd === "editor_close") { editors.delete(a.editorId); return; }
+      if (cmd === "editor_peek" && editors.has(a.editorId)) return structuredClone(editors.get(a.editorId));
+      if (cmd === "editor_estimate_status") return null;
+      if (["editor_preview","editor_describe_parameters"].includes(cmd)) return [];
+    }
     if (!cmd.startsWith("ai_context_") || a.sessionId !== target.sessionId) throw Error("Unexpected command " + cmd);
     const action = cmd.slice("ai_context_".length);
     f.calls.push([action,a]);
@@ -58,8 +74,9 @@ export function aiContextBridge() {
       const context = contexts.get(a.contextId);
       if (!context || (a.localOnly && a.recipientId !== "local") || a.columns.length > 3) throw "Invalid fixture review";
       const id = "turn-" + ++f.request;
+      if ((a.task === "index") !== !!a.indexQuery) throw "Invalid fixture task";
       const t = {id,contextId:a.contextId,recipient:recipients.find(r => r.id===a.recipientId),columns:a.columns,message:"",events:[],metadata:[],
-        indexQuery:a.indexQuery,proposalId:null,plan:[],phase:"firstReview",disclosure:body(id+"-1",{prompt:a.prompt,schema:context.schema,table:context.table,columns:a.columns,...(a.indexQuery && {query:a.indexQuery})})};
+        task:a.task,sqlDraft:null,indexQuery:a.indexQuery,proposalId:null,plan:[],phase:"firstReview",disclosure:body(id+"-1",{prompt:a.prompt,schema:context.schema,table:context.table,columns:a.columns,...(a.indexQuery && {query:a.indexQuery})})};
       turns.set(id,t);
       return structuredClone(t);
     }
@@ -68,7 +85,7 @@ export function aiContextBridge() {
     if (action === "status") { if (f.mode === "lost-all") throw "Status unavailable"; return structuredClone(t); }
     if (action === "stop") {
       t.phase = ({metadataReview:"kept",toolRequested:"declined",firstReview:"stopped",firstSending:"uncertain",metadataSending:"uncertain"})[t.phase] ?? t.phase;
-      t.disclosure = null; t.columns = []; t.metadata = []; t.message = "Turn closed.";
+      t.disclosure = null; t.columns = []; t.metadata = []; t.sqlDraft = null; t.message = "Turn closed.";
     } else if (action === "allow") {
       if(t.phase !== "toolRequested") throw "Invalid tool grant";
       t.metadata = columns.filter(c => t.columns.includes(c.name));
@@ -85,7 +102,8 @@ export function aiContextBridge() {
         await new Promise(r => {f.resume = r;});
         if (t.phase !== prior) return structuredClone(t);
       }
-      t.phase = f.mode === "denied" ? "denied" : first ? "toolRequested" : "completed";
+      // Mode "direct": the provider answers a draft turn without asking for the metadata read.
+      t.phase = f.mode === "denied" ? "denied" : first && !(f.mode === "direct" && t.task === "draft") ? "toolRequested" : "completed";
       if (!first && t.phase === "completed" && t.indexQuery) {
         const id = t.id + "-proposal";
         t.proposalId = id;
@@ -96,7 +114,13 @@ export function aiContextBridge() {
           parameterType:"bigint",parameterValue:t.indexQuery.value,plan:t.plan,events:["Proposed"],phase:"review",remainingSeconds:300,message:"Review the staging target."});
       }
       t.message = "A literal <img src=x> provider reply.";
-      t.events.push("Reviewed content dispatched");
+      if (t.task === "draft" && t.phase === "completed") {
+        const statement = f.mode === "write" ? "DELETE FROM public.orders;" : f.draft;
+        t.message = "```sql\n" + statement + "\n```\n" + t.message;
+        t.sqlDraft = f.mode === "write" ? null : statement;
+      }
+      // Draft turns report the native event codes, which the drafted-query panel reads.
+      t.events.push(t.task !== "draft" ? "Reviewed content dispatched" : first ? "first_dispatched" : "metadata_dispatched");
       if (f.mode.startsWith("lost")) throw "Reply lost";
     }
     return structuredClone(t);

@@ -28,7 +28,7 @@ export async function verifyIndexProposal(browser, origin, watch) {
     await button("orders").click();
     await button("Configure one turn").click();
     await heading("Prepare an assistant turn").waitFor();
-    assert.equal(await page.getByLabel("Assistant task").inputValue(),"metadata");
+    assert.equal(await page.getByLabel("Assistant task").inputValue(),"explain");
     await page.getByLabel("Assistant task").selectOption("index");
     await page.getByLabel("Return column").selectOption("id");
     await page.getByLabel("Equality column").selectOption("customer_id");

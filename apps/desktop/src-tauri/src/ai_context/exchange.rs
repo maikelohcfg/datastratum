@@ -194,7 +194,7 @@ pub(super) async fn send(
     }
     match reply {
         Reply::IndexRequested => index::register(t, w, p, proposals).await,
-        Reply::Answer(answer) => t.end(AiPhase::Completed, &answer).await,
+        Reply::Answer(answer) => t.answer(&answer).await,
         Reply::Tool(call) => {
             if plan.phase != AiPhase::FirstSending {
                 return t
@@ -363,6 +363,8 @@ mod tests {
             plan: vec![],
             index_query: None,
             proposal_id: None,
+            task: datastratum_core::AiTask::Draft,
+            sql_draft: Some("SELECT hidden".into()),
             message: "sensitive".into(),
             events: vec!["completed".into()],
         };
@@ -373,6 +375,7 @@ mod tests {
             receipt.columns.is_empty()
                 && receipt.metadata.is_empty()
                 && receipt.disclosure.is_none()
+                && receipt.sql_draft.is_none()
         );
         assert_eq!(receipt.events, ["completed"]);
     }

@@ -151,9 +151,105 @@ fn saved_profile_two_disclosures() {
         call("ai_context_status", turn_args(&first))["phase"],
         "completed"
     );
+    assert_eq!(done["task"], "explain");
+    assert!(done["sqlDraft"].is_null());
+
+    // A draft turn sends the same two reviewed requests. Its reply is offered to an SQL editor
+    // only when it is exactly one SELECT statement. Nothing in this path runs the statement.
+    let draft_args = |text: &str, task: &str| {
+        let mut args = review_args(text, json!(names));
+        args["task"] = json!(task);
+        args
+    };
+    assert!(invoke("ai_context_review", draft_args("draft", "index")).is_err());
+    let mut mixed = draft_args("draft", "draft");
+    mixed["indexQuery"] =
+        json!({"projection":"id","equality":"customer_id","ordering":"placed_at","value":"1"});
+    assert!(invoke("ai_context_review", mixed).is_err());
+    let scripted = env::var_os("DS_AI_SCRIPTED").is_some();
+    let draft_turn = |text: &str, record_as: Option<&str>| {
+        let start = call("ai_context_review", draft_args(text, "draft"));
+        assert_eq!(start["task"], "draft");
+        assert!(
+            start["disclosure"]["body"]
+                .as_str()
+                .unwrap()
+                .contains("write one PostgreSQL SELECT statement")
+        );
+        if let Some(name) = record_as {
+            record(&format!("{name}-first-reviewed.json"), &start);
+        }
+        let mut reply = call("ai_context_send", dispatch(&start));
+        if reply["phase"] == "toolRequested" {
+            let metadata = call("ai_context_allow", turn_args(&start));
+            assert_eq!(metadata["phase"], "metadataReview");
+            assert!(metadata["sqlDraft"].is_null());
+            if let Some(name) = record_as {
+                record(&format!("{name}-second-reviewed.json"), &metadata);
+            }
+            reply = call("ai_context_send", dispatch(&metadata));
+        }
+        (start, reply)
+    };
+    let request = if scripted {
+        "draft"
+    } else {
+        "Write a query that returns id and placed_at of the 20 most recent orders of one customer."
+    };
+    let (drafting, drafted) = draft_turn(request, Some("draft"));
+    fs::write(
+        root.join("draft-outcome.json"),
+        json!({"turnId":drafting["id"],"phase":drafted["phase"],"sqlDraft":drafted["sqlDraft"],"message":drafted["message"]})
+            .to_string(),
+    )
+    .unwrap();
+    if scripted {
+        let expected = "SELECT \"id\", \"placed_at\" FROM public.orders WHERE \"customer_id\" = $1 ORDER BY \"placed_at\" DESC LIMIT 20;";
+        assert_eq!(drafted["phase"], "completed", "{}", drafted["message"]);
+        assert_eq!(drafted["sqlDraft"], expected);
+        assert!(drafted["message"].as_str().unwrap().contains("```sql"));
+        assert_eq!(
+            call("ai_context_status", turn_args(&drafting))["sqlDraft"],
+            expected
+        );
+        let closed = call("ai_context_stop", turn_args(&drafting));
+        assert_eq!(closed["phase"], "completed");
+        assert!(closed["sqlDraft"].is_null());
+        // A reply that would change data stays text: no statement is offered to an editor.
+        let (_, refused) = draft_turn("draft-write", None);
+        assert_eq!(refused["phase"], "completed", "{}", refused["message"]);
+        assert!(refused["sqlDraft"].is_null());
+        assert!(refused["message"].as_str().unwrap().contains("DELETE FROM"));
+        // A provider can answer the first request without asking for the metadata read. The
+        // turn then ends after one reviewed request and no read, and the same check applies.
+        let (direct, answered) = draft_turn("draft-direct", None);
+        assert_eq!(answered["phase"], "completed", "{}", answered["message"]);
+        assert_eq!(
+            answered["sqlDraft"],
+            "SELECT id, placed_at FROM public.orders ORDER BY placed_at DESC LIMIT 20;"
+        );
+        assert_eq!(
+            answered["events"],
+            json!([
+                "first_reviewed",
+                "first_authorized",
+                "first_dispatched",
+                "completed"
+            ])
+        );
+        assert_eq!(answered["id"], direct["id"]);
+        // An explain turn never yields a draft, whatever the reply contains.
+        let plain = review("draft");
+        call("ai_context_send", dispatch(&plain));
+        let metadata = call("ai_context_allow", turn_args(&plain));
+        let answered = call("ai_context_send", dispatch(&metadata));
+        assert_eq!(answered["phase"], "completed");
+        assert!(answered["sqlDraft"].is_null());
+        assert!(answered["message"].as_str().unwrap().contains("```sql"));
+    }
 
     // The deterministic transport fixture also exercises withheld metadata and lost acknowledgements.
-    if env::var_os("DS_AI_SCRIPTED").is_some() {
+    if scripted {
         let fixture_action = |action: &str| {
             fs::write(root.join(format!("{action}-requested")), []).unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);

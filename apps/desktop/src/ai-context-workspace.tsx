@@ -1,6 +1,6 @@
 import { ExactDisclosureBody } from "./exact-disclosure-body";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { AiColumn, AiDisclosure, AiPhase, AiRecipient } from "../../../packages/contracts/src/index";
+import type { AiColumn, AiDisclosure, AiPhase, AiRecipient, AiTask } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import { catalogText, displayPgIdentifier } from "./catalog-identifier";
 import { useAiContext } from "./use-ai-context";
@@ -67,12 +67,30 @@ function RemoteChoice({ close }: { close: (allow: boolean) => void }) {
       <button className="ai-primary" onClick={() => close(true)}>Enable remote selection</button></div></dialog>;
 }
 
-export default function AiContextWorkspace({ target, schema, table, active, openProposal }: {target: Target; schema: string; table: string; active: boolean; openProposal: (id:string)=>void}) {
+// The statement is model text. It is shown escaped and handed to an ordinary SQL editor as unsent text.
+function DraftedQuery({ sql, reply, connection, open }: { sql: string; reply: string; connection: string; open: (sql: string) => Promise<boolean> }) {
+  const [state, setState] = useState<"" | "opening" | "opened" | "failed">("");
+  async function send() {
+    setState("opening");
+    setState(await open(sql).catch(() => false) ? "opened" : "failed");
+  }
+  // The native check already refuses invisible characters. Escape any here too, so the text shown is the text opened.
+  const shown = sql.replace(/[\p{Cf}\p{Zl}\p{Zp}\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, c => "\\u{" + c.codePointAt(0)!.toString(16).toUpperCase() + "}");
+  return <><pre className="ai-sql" dir="ltr" tabIndex={0} aria-label="Drafted SQL"><code>{shown}</code></pre>
+    <p>DataStratum has not run or checked this statement against the database. Opening it places this text in a new SQL editor on {connection}. Review it there and run it yourself. A SELECT can still call functions that change data.</p>
+    <div className="ai-actions"><button className="ai-primary" disabled={state === "opening"} onClick={() => void send()}>Open in SQL editor</button></div>
+    {state === "opened" && <p role="status">Opened as unsent text in a new SQL editor.</p>}
+    {state === "failed" && <p role="alert" className="ai-alert">An SQL editor could not be opened on this connection. Check the connection and try again.</p>}
+    <details className="ai-payload"><summary>Complete provider reply</summary><p className="ai-plain">{reply}</p></details></>;
+}
+
+export default function AiContextWorkspace({ target, schema, table, active, openProposal, openSql }: {target: Target; schema: string; table: string; active: boolean; openProposal: (id:string)=>void; openSql: (sql:string)=>Promise<boolean>}) {
   const m = useAiContext(target.sessionId, schema, table);
   const { turn, entry } = m;
   const object = displayPgIdentifier(schema) + "." + displayPgIdentifier(table);
   const defaultPrompt = "Explain the selected columns of " + object + ".";
-  const [indexMode,setIndexMode] = useState(false), [indexQuery,setIndexQuery] = useState(emptyIndexQuery);
+  const [task,setTask] = useState<AiTask>("explain"), [indexQuery,setIndexQuery] = useState(emptyIndexQuery);
+  const indexMode = task === "index";
   const [prompt, setPrompt] = useState(defaultPrompt);
   const [columns, setColumns] = useState<string[] | null>(null);
   const [recipientId, setRecipientId] = useState("");
@@ -110,12 +128,13 @@ export default function AiContextWorkspace({ target, schema, table, active, open
     else if (included.size < 3) included.add(name);
     setColumns(entry!.columns.filter(c => included.has(c.name)).map(c => c.name));
   }
-  function changeTask(index: boolean) {
-    setIndexMode(index);
-    setPrompt(index ? "Inspect the estimated plan for the selected query on " + object + " and propose an index if appropriate." : defaultPrompt);
+  function changeTask(next: AiTask) {
+    setTask(next);
+    setPrompt(next === "index" ? "Inspect the estimated plan for the selected query on " + object + " and propose an index if appropriate."
+      : next === "draft" ? "Write a query that lists the selected columns of " + object + ", newest first." : defaultPrompt);
   }
   function newTurn() {
-    setIndexMode(false); setIndexQuery(emptyIndexQuery);
+    setTask("explain"); setIndexQuery(emptyIndexQuery);
     setLocalOnly(true); setRecipientId(""); setPrompt(defaultPrompt); setColumns(null); setConfirmRemote(false);
     void m.restart();
   }
@@ -142,21 +161,21 @@ export default function AiContextWorkspace({ target, schema, table, active, open
             <progress aria-label="Waiting for reply"/><div className="ai-actions"><button disabled={busy && m.busy !== "Waiting for the provider"} onClick={() => void m.action("stop")}>Stop waiting</button>
             {!busy && <button onClick={() => void m.action("status")}>Check turn status</button>}</div></Panel>
         : !turn ? <Panel title="Prepare an assistant turn" body="Choose the recipient and context for this turn.">
-            <form onSubmit={e => { e.preventDefault(); if (recipient && !busy && prompt.trim() && chosen.length && (!indexMode || validIndexQuery(indexQuery))) void m.review({ recipient, columns: chosen, indexQuery: indexMode ? indexQuery : null }, localOnly, prompt); }}>
+            <form onSubmit={e => { e.preventDefault(); if (recipient && !busy && prompt.trim() && chosen.length && (!indexMode || validIndexQuery(indexQuery))) void m.review({ recipient, columns: chosen, indexQuery: indexMode ? indexQuery : null, task }, localOnly, prompt); }}>
               <label className="ai-check"><input type="checkbox" checked={localOnly} disabled={busy || !entry.recipients.some(r => !r.local)}
                 onChange={e => { if (!e.target.checked) setConfirmRemote(true); else { setLocalOnly(true); setRecipientId(""); } }}/>Local endpoints only</label>
               <label htmlFor={formId + "-provider"}>Provider and model</label>
               <select id={formId + "-provider"} value={recipient?.id ?? ""} disabled={busy} onChange={e => setRecipientId(e.target.value)}>
                 {!recipient && <option value="">Select a recipient</option>}
                 {entry.recipients.map(r => <option key={r.id} value={r.id} disabled={localOnly && !r.local}>{text(r.label)} · {text(r.model)}{r.local ? "" : " · leaves this device"}{r.experimental ? " · experimental" : ""}</option>)}</select>
-              <label htmlFor={formId + "-task"}>Assistant task</label><select id={formId + "-task"} value={indexMode ? "index" : "metadata"} disabled={busy} onChange={e=>changeTask(e.target.value === "index")}>
-                <option value="metadata">Explain column metadata</option><option value="index">Investigate a query for an index</option></select>
+              <label htmlFor={formId + "-task"}>Assistant task</label><select id={formId + "-task"} value={task} disabled={busy} onChange={e=>changeTask(e.target.value as AiTask)}>
+                <option value="explain">Explain column metadata</option><option value="draft">Draft a query</option><option value="index">Investigate a query for an index</option></select>
               <label htmlFor={formId + "-prompt"}>Prompt</label><textarea id={formId + "-prompt"} maxLength={500} value={prompt} disabled={busy} onChange={e => setPrompt(e.target.value)} />
               {indexMode ? <IndexFields columns={entry.columns} query={indexQuery} change={setIndexQuery} busy={busy}/> : <><fieldset disabled={busy}><legend>Selected columns from {object}</legend><div className="ai-choices">
                 {entry.columns.map(c => <label className="ai-check" key={c.name}><input type="checkbox" checked={chosen.includes(c.name)}
                   disabled={!chosen.includes(c.name) && chosen.length >= 3} onChange={() => toggleColumn(c.name)}/>{text(c.name)}</label>)}</div>
                 {!entry.columns.length && <p>The metadata role has no visible columns on this table.</p>}</fieldset>
-              <p>Choose up to three columns. Row access is off. The desktop asks before reading or sharing metadata.</p></>}
+              <p>Choose up to three columns. Row access is off. The desktop asks before reading or sharing metadata.{task === "draft" && " The reply can be opened as unsent text in an SQL editor. The assistant runs nothing."}</p></>}
               <button className="ai-primary" disabled={!recipient || busy || !prompt.trim() || !chosen.length || (indexMode && !validIndexQuery(indexQuery))}>Review first request</button>
             </form><SavedProposals sessionId={target.sessionId} schema={schema} table={table} active={active} open={openProposal}/></Panel>
         : phase === "firstReview" && turn.disclosure ? <Panel title="Review first request" body={route}>
@@ -176,7 +195,12 @@ export default function AiContextWorkspace({ target, schema, table, active, open
             <Payload disclosure={turn.disclosure}/><div className="ai-actions"><button className="ai-primary" disabled={busy} onClick={() => void m.action("send")}>{estimating ? "Send plan once" : "Send metadata once"}</button>
               <button disabled={busy} onClick={() => void m.action("stop")}>Keep result local</button></div></Panel>
             <div className={"ai-callout" + (recipient?.local ? "" : " remote")}><b>{recipient?.local ? "Local recipient" : "Remote disclosure"}</b><p>{route}</p></div></>
+        : turn.sqlDraft ? <Panel title="Drafted query" body={turn.events.includes("metadata_dispatched") ? "The provider replied with one SELECT statement. The turn is closed."
+            : "The provider replied with one SELECT statement without asking for the column definitions. It had only the selected names. The turn is closed."}>
+            <DraftedQuery key={turn.id} sql={turn.sqlDraft} reply={turn.message} connection={text(target.connectionName)} open={openSql}/>
+            <div className="ai-actions"><button disabled={busy} onClick={newTurn}>Prepare new turn</button></div></Panel>
         : <Panel title={turn.proposalId ? "Proposed index" : title ?? "Turn ended"}><p className="ai-plain">{turn.message}</p>
+            {turn.task === "draft" && phase === "completed" && <p>This reply is not exactly one SELECT statement, so it cannot be opened in an SQL editor. Nothing was run.</p>}
             {turn.proposalId && <button className="ai-primary" disabled={busy} onClick={()=>openProposal(turn.proposalId!)}>Open index proposal</button>}
             <button className={turn.proposalId ? undefined : "ai-primary"} disabled={busy} onClick={newTurn}>Prepare new turn</button></Panel>}
       {m.error && <p role="alert" className="ai-alert">{m.error}</p>}

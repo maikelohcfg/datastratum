@@ -89,6 +89,14 @@ class Handler(BaseHTTPRequestHandler):
                 if tool == "propose_index":
                     scope["columns"] = scope["columns"][1:]
                 assistant["tool_calls"] = [{"function":{"name":tool,"arguments":scope}}]
+            elif prompt == "draft-direct":
+                # Some models answer from the selected names without asking for the metadata read.
+                assistant["content"] = "```sql\nSELECT id, placed_at FROM public.orders ORDER BY placed_at DESC LIMIT 20;\n```"
+            elif request["messages"][-1]["role"] == "tool" and prompt == "draft":
+                assistant["content"] = ("```sql\nSELECT \"id\", \"placed_at\" FROM public.orders WHERE \"customer_id\" = $1 "
+                                        "ORDER BY \"placed_at\" DESC LIMIT 20;\n```\nIt lists one customer's latest orders.")
+            elif request["messages"][-1]["role"] == "tool" and prompt == "draft-write":
+                assistant["content"] = "```sql\nDELETE FROM public.orders;\n```"
             elif request["messages"][-1]["role"] == "tool":
                 assistant["content"] = "The selected PostgreSQL columns are required. The two identifiers are bigint."
             else:

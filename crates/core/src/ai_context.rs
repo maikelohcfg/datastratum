@@ -56,9 +56,28 @@ pub struct AiTurn {
     pub plan: Vec<IndexPlanNode>,
     #[serde(default)]
     pub proposal_id: Option<String>,
+    #[serde(default)]
+    pub task: AiTask,
+    /// One SELECT statement taken from a completed draft turn's reply. It is text for an SQL
+    /// editor. DataStratum has neither run nor verified it.
+    #[serde(default)]
+    pub sql_draft: Option<String>,
     pub message: String,
     pub events: Vec<String>,
 }
+
+/// What the operator asked the assistant to do in one turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AiTask {
+    #[default]
+    Explain,
+    Index,
+    Draft,
+}
+
+/// Upper bound of a statement offered to an SQL editor from an assistant reply.
+pub const MAX_AI_SQL_DRAFT_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

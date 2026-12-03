@@ -1,5 +1,6 @@
 //! Single-turn, native PostgreSQL metadata disclosures from the primary desktop window.
 mod audit;
+mod draft;
 mod exchange;
 mod index;
 mod routes;
@@ -8,7 +9,7 @@ pub(crate) mod source;
 use crate::{profile_network::LiveDatabase, profiles::Profiles, workbench::Workbench};
 use audit::Audit;
 use datastratum_ai_provider::{Envelope, Scope, ToolCall};
-use datastratum_core::{AiContextEntry, AiDisclosure, AiPhase, AiRecipient, AiTurn};
+use datastratum_core::{AiContextEntry, AiDisclosure, AiPhase, AiRecipient, AiTask, AiTurn};
 use datastratum_postgres::ai_context as catalog;
 use routes::Route;
 use source::Source;
@@ -217,6 +218,7 @@ impl Turn {
             s.view.columns.clear();
             s.view.index_query = None;
             s.view.proposal_id = None;
+            s.view.sql_draft = None;
         }
         s.envelope = None;
         s.request = None;
@@ -230,9 +232,22 @@ impl Turn {
         }
     }
     async fn end(&self, phase: AiPhase, message: &str) -> Result<AiTurn> {
+        self.settle(phase, message, None).await
+    }
+    /// Close a draft turn with the provider's reply. The statement, when the reply holds exactly
+    /// one SELECT, becomes visible in the same transition that completes the turn.
+    async fn answer(&self, reply: &str) -> Result<AiTurn> {
+        let drafting = lock(&self.state).view.task == AiTask::Draft;
+        let sql = drafting.then(|| draft::extract(reply)).flatten();
+        self.settle(AiPhase::Completed, reply, sql).await
+    }
+    async fn settle(&self, phase: AiPhase, message: &str, sql: Option<String>) -> Result<AiTurn> {
         let (view, changed) = {
             let mut s = lock(&self.state);
             let changed = !s.terminal();
+            if changed {
+                s.view.sql_draft = sql;
+            }
             self.end_locked(&mut s, phase, message);
             (s.view.clone(), changed)
         };
@@ -295,6 +310,7 @@ fn redact(mut view: AiTurn, detail: &str) -> AiTurn {
     view.plan.clear();
     view.index_query = None;
     view.proposal_id = None;
+    view.sql_draft = None;
     view.metadata.clear();
     view.disclosure = None;
     view
@@ -382,7 +398,17 @@ pub(crate) async fn ai_context_review(
     prompt: String,
     columns: Vec<String>,
     index_query: Option<datastratum_core::AiIndexQuery>,
+    task: Option<AiTask>,
 ) -> Result<AiTurn> {
+    // Callers that predate the task argument describe an index turn by its query alone.
+    let task = task.unwrap_or(if index_query.is_some() {
+        AiTask::Index
+    } else {
+        AiTask::Explain
+    });
+    if (task == AiTask::Index) != index_query.is_some() {
+        return Err("Choose one assistant task for this turn.".into());
+    }
     let _reader = state
         .readers
         .try_acquire()
@@ -408,9 +434,10 @@ pub(crate) async fn ai_context_review(
         object,
         columns: columns.clone(),
     };
-    let envelope = match &index_query {
-        Some(query) => Envelope::index(&route.recipient, &prompt, scope, query.clone()),
-        None => Envelope::first(&route.recipient, &prompt, scope),
+    let envelope = match (&index_query, task) {
+        (Some(query), _) => Envelope::index(&route.recipient, &prompt, scope, query.clone()),
+        (None, AiTask::Draft) => Envelope::draft(&route.recipient, &prompt, scope),
+        (None, _) => Envelope::first(&route.recipient, &prompt, scope),
     }
     .map_err(|e| e.to_string())?;
     context.source.check(&workbench, &profiles).await?;
@@ -441,6 +468,8 @@ pub(crate) async fn ai_context_review(
             metadata: vec![],
             index_query,
             proposal_id: None,
+            task,
+            sql_draft: None,
             plan: vec![],
             message: "Review the exact first request before sending it.".into(),
             events: vec!["first_reviewed".into()],
@@ -524,6 +553,7 @@ pub(crate) async fn ai_context_stop(
     view.plan.clear();
     view.index_query = None;
     view.proposal_id = None;
+    view.sql_draft = None;
     Ok(view)
 }
 

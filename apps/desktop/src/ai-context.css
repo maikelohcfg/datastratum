@@ -37,6 +37,8 @@
 .ai-payload { margin: 8px 0; padding: 9px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .ai-payload pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; padding: 9px; background: var(--side); user-select: text; unicode-bidi: isolate; }
 .ai-payload p { font-size: 12px; }
+.ai-sql { margin: 0 0 8px; padding: 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--side); color: var(--ink);
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; unicode-bidi: isolate; }
 .ai-assistant form > label:not(.ai-check), .ai-assistant legend { display: block; margin: 12px 0 5px; color: var(--sub); font-weight: 600; }
 .ai-check { display: inline-flex; align-items: center; gap: 6px; }
 .ai-check input { margin: 0; accent-color: var(--action); }

@@ -1,5 +1,6 @@
 import { invoke } from "./native";
-import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiTurn } from "../../../packages/contracts/src/index";
+import { MAX_AI_SQL_DRAFT_BYTES } from "../../../packages/contracts/src/index";
+import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiTask, AiTurn } from "../../../packages/contracts/src/index";
 
 import { validIndexPlan } from "./index-proposal-native";
 
@@ -31,7 +32,7 @@ export async function openContext(sessionId: string, schema: string, table: stri
   return entry;
 }
 
-export type Choice = { recipient: AiRecipient; columns: string[]; indexQuery?: AiIndexQuery | null };
+export type Choice = { recipient: AiRecipient; columns: string[]; indexQuery?: AiIndexQuery | null; task: AiTask };
 function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) {
   ensure(t.id && t.contextId === entry.id && (!id || t.id === id) && phases.includes(t.phase));
   ensure(sameRecipient(t.recipient, choice.recipient) && Array.isArray(t.columns));
@@ -48,6 +49,10 @@ function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) 
       q.ordering === choice.indexQuery.ordering && q.value === choice.indexQuery.value);
   } else if (!choice.indexQuery) ensure(!t.indexQuery && !t.proposalId);
   ensure(!t.proposalId || (t.phase === "completed" && typeof t.proposalId === "string"));
+  // The task is fixed at review. Only a completed draft turn can carry a statement for an editor.
+  ensure(t.task === choice.task);
+  ensure(t.sqlDraft == null || (t.task === "draft" && t.phase === "completed" && typeof t.sqlDraft === "string" &&
+    t.sqlDraft.trim() === t.sqlDraft && t.sqlDraft.length > 0 && encoder.encode(t.sqlDraft).byteLength <= MAX_AI_SQL_DRAFT_BYTES));
   ensure(!t.plan || validIndexPlan(t.plan));
   if (t.phase === "metadataReview") {
     ensure(t.metadata.length === t.columns.length);
@@ -64,8 +69,9 @@ function checked(t: AiTurn, entry: AiContextEntry, choice: Choice, id?: string) 
 export async function reviewContext(sessionId: string, entry: AiContextEntry, choice: Choice, localOnly: boolean, prompt: string) {
   ensure((!localOnly || choice.recipient.local) && entry.recipients.some(r => sameRecipient(r, choice.recipient)));
   ensure(choice.columns.length >= 1 && choice.columns.length <= 3 && choice.columns.every(c => entry.columns.some(v => v.name === c)));
+  ensure((choice.task === "index") === !!choice.indexQuery);
   const turn = await invoke<AiTurn>("ai_context_review", { sessionId, contextId: entry.id, recipientId: choice.recipient.id,
-    columns: choice.columns, localOnly, prompt, indexQuery: choice.indexQuery ?? null });
+    columns: choice.columns, localOnly, prompt, indexQuery: choice.indexQuery ?? null, task: choice.task });
   return checked(turn, entry, choice);
 }
 

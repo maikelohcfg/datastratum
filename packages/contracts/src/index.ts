@@ -5,6 +5,7 @@ export const MAX_EDITOR_BINDINGS = 128 as const;
 export const MAX_EDITOR_BINDING_BYTES = 65536 as const;
 export const MAX_EDITOR_BINDINGS_BYTES = 262144 as const;
 export const MAX_PRIVATE_DRAFT_BYTES = 524288 as const;
+export const MAX_AI_SQL_DRAFT_BYTES = 4096 as const;
 export const MONGO_MAX_PAGE_ROWS = 100 as const;
 export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
@@ -277,7 +278,14 @@ export type AiContextEntry = { id: string, role: string, columns: Array<AiColumn
 
 export type AiDisclosure = { id: string, body: string, bytes: number, };
 
-export type AiTurn = { id: string, contextId: string, phase: AiPhase, recipient: AiRecipient, columns: Array<string>, disclosure: AiDisclosure | null, metadata: Array<AiColumn>, indexQuery: AiIndexQuery | null, plan: Array<IndexPlanNode>, proposalId: string | null, message: string, events: Array<string>, };
+export type AiTurn = { id: string, contextId: string, phase: AiPhase, recipient: AiRecipient, columns: Array<string>, disclosure: AiDisclosure | null, metadata: Array<AiColumn>, indexQuery: AiIndexQuery | null, plan: Array<IndexPlanNode>, proposalId: string | null, task: AiTask,
+/**
+ * One SELECT statement taken from a completed draft turn's reply. It is text for an SQL
+ * editor. DataStratum has neither run nor verified it.
+ */
+sqlDraft: string | null, message: string, events: Array<string>, };
+
+export type AiTask = "explain" | "index" | "draft";
 
 export type AiPhase = "firstReview" | "firstSending" | "toolRequested" | "metadataReview" | "metadataSending" | "completed" | "declined" | "kept" | "denied" | "stale" | "unavailable" | "uncertain" | "withheld" | "stopped";
 

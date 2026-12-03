@@ -107,9 +107,21 @@ def run(upstream, model):
             print(result.stdout, end="", flush=True)
             result.check_returncode()
             assert "1 passed" in result.stdout
-            assert len(observer.chat) == (2 if upstream else 9)
-            for name, sent in zip(("first", "second"), observer.chat[:2]):
+            draft = json.loads((root / "draft-outcome.json").read_text())
+            reviewed = [name for name in ("first", "second", "draft-first", "draft-second")
+                        if (root / f"{name}-reviewed.json").exists()]
+            # The scripted run adds a draft turn, a refused write draft and an explain turn at two requests
+            # each, and a draft answered without the metadata read at one. A real model may skip the read too.
+            assert len(observer.chat) == (len(reviewed) if upstream else 16)
+            assert reviewed[:3] == ["first", "second", "draft-first"]
+            for name, sent in zip(reviewed, observer.chat):
                 assert (root / f"{name}-reviewed.json").read_bytes() == sent
+            system = json.loads(observer.chat[2])["messages"][0]["content"]
+            assert "write one PostgreSQL SELECT statement" in system
+            assert system != json.loads(observer.chat[0])["messages"][0]["content"]
+            if not upstream:
+                assert draft["phase"] == "completed" and draft["sqlDraft"].startswith('SELECT "id"')
+                assert "tools" not in json.loads(observer.chat[3]) or not json.loads(observer.chat[3])["tools"]
             for sent in observer.chat:
                 assert all(marker.encode() not in sent for marker in (COMMENT, SOURCE_MARKER, password))
             assert all(m["role"] != "tool" for m in json.loads(observer.chat[0])["messages"])
@@ -120,6 +132,14 @@ def run(upstream, model):
             with sqlite3.connect((state / "activity.sqlite").as_uri()+"?mode=ro", uri=True) as journal:
                 events = {r[0] for r in journal.execute("SELECT event FROM ai_turn_event")}
                 assert {"first_authorized", "tool_authorized", "metadata_authorized", "completed"} <= events
+                # The draft turn leaves the same receipts as any reviewed turn, and no others.
+                drafted = [r[0] for r in journal.execute(
+                    "SELECT event FROM ai_turn_event WHERE turn_id=? ORDER BY seq", (draft["turnId"],))]
+                if not upstream:
+                    assert drafted == ["first_reviewed", "first_authorized", "first_dispatched", "tool_requested",
+                                       "tool_authorized", "metadata_reviewed", "metadata_authorized",
+                                       "metadata_dispatched", "completed"], drafted
+                print("Draft turn activity: " + ", ".join(drafted) + ".")
                 endpoint = f"http://127.0.0.1:{observer.server_port}/api/chat"
                 digest = hashlib.sha256(endpoint.encode() + b"\0" + model.encode()).digest()
                 recipients = journal.execute(
@@ -132,6 +152,11 @@ def run(upstream, model):
                 if file.is_file():
                     assert all(x.encode() not in file.read_bytes() for x in
                                [password, COMMENT, SOURCE_MARKER, "Explain their native types", "assistant\",\"content"])
+            print(f"Draft turn: {draft['phase']}. "
+                  + (f"Statement offered to an SQL editor ({len(draft['sqlDraft'].encode())} bytes): {draft['sqlDraft']!r}. "
+                     if draft["sqlDraft"] else f"No statement offered. Reply: {draft['message']!r}. ")
+                  + "Draft bodies reviewed and received: "
+                  + ", ".join(str(len(observer.chat[i])) for i in range(2, len(reviewed))) + " UTF-8 bytes.")
             print(f"PostgreSQL {sql(db, 'SHOW server_version')}. "
                   f"Reviewed and received bodies matched at {len(observer.chat[0])} and {len(observer.chat[1])} UTF-8 bytes. "
                   f"{len(observer.chat)} total chat requests. Both source tables retained their original rows. "

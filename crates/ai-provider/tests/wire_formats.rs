@@ -638,3 +638,145 @@ async fn generic_tool_specs_render_for_each_wire_format() {
     bad.tools[0].name = "shell; rm".into();
     assert!(self::openai(1).prepare(bad, &Session::new()).is_err());
 }
+
+/// One scripted exchange: check the reviewed bytes arrived, then stream `events` back.
+async fn serve(listener: TcpListener, expected: Vec<u8>, events: Vec<String>) -> TcpListener {
+    let (mut s, _) = listener.accept().await.unwrap();
+    assert_eq!(read_request(&mut s).await.body, expected);
+    let parts: Vec<&str> = events.iter().map(String::as_str).collect();
+    respond(
+        &mut s,
+        "200 OK",
+        &[("Content-Type", "text/event-stream")],
+        &parts,
+    )
+    .await;
+    listener
+}
+
+#[tokio::test]
+async fn a_draft_turn_sends_its_reviewed_bytes_on_both_http_wire_formats() {
+    const SQL: &str =
+        "```sql\nSELECT \"id\" FROM public.orders ORDER BY \"placed_at\" DESC LIMIT 20;\n```";
+    let (head, tail) = SQL.split_at(31);
+    let openai_call = {
+        let mut events = sse(&[
+            json!({"id":"d1","choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_draft1","type":"function","function":{"name":"describe_object","arguments":serde_json::to_string(&scope()).unwrap()}}]},"finish_reason":null}]}),
+            json!({"id":"d1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        ]);
+        events.push("data: [DONE]\n\n".into());
+        events
+    };
+    let openai_answer = {
+        let mut events = sse(&[
+            json!({"id":"d2","choices":[{"index":0,"delta":{"role":"assistant","content":head},"finish_reason":null}]}),
+            json!({"id":"d2","choices":[{"index":0,"delta":{"content":tail},"finish_reason":"stop"}]}),
+        ]);
+        events.push("data: [DONE]\n\n".into());
+        events
+    };
+    let anthropic_call = named_sse(&[
+        (
+            "message_start",
+            json!({"type":"message_start","message":{"id":"msg_d1","type":"message","role":"assistant","content":[],"model":"claude-fixture","stop_reason":null,"usage":{"input_tokens":200,"output_tokens":1}}}),
+        ),
+        (
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_draft1","name":"describe_object","input":{}}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":serde_json::to_string(&scope()).unwrap()}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":0}),
+        ),
+        (
+            "message_delta",
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}),
+        ),
+        ("message_stop", json!({"type":"message_stop"})),
+    ]);
+    let anthropic_answer = named_sse(&[
+        (
+            "message_start",
+            json!({"type":"message_start","message":{"id":"msg_d2","type":"message","role":"assistant","content":[],"model":"claude-fixture","stop_reason":null,"usage":{"input_tokens":260,"output_tokens":1}}}),
+        ),
+        (
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":head}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":tail}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":0}),
+        ),
+        (
+            "message_delta",
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":40}}),
+        ),
+        ("message_stop", json!({"type":"message_stop"})),
+    ]);
+    for (kind, call, answer) in [
+        (ProviderKind::OpenAiCompatible, openai_call, openai_answer),
+        (ProviderKind::Anthropic, anthropic_call, anthropic_answer),
+    ] {
+        let (listener, port) = listener().await;
+        let recipient = if kind == ProviderKind::Anthropic {
+            anthropic(port)
+        } else {
+            openai(port)
+        };
+        let prompt = "List the latest orders.";
+        let first = Envelope::draft(&recipient, prompt, scope()).unwrap();
+        let system = |body: &Value| {
+            if kind == ProviderKind::Anthropic {
+                body["system"].clone()
+            } else {
+                body["messages"][0]["content"].clone()
+            }
+        };
+        // Only the system text separates a draft request from an explain request.
+        let mut body: Value = serde_json::from_str(first.json()).unwrap();
+        let explain: Value =
+            serde_json::from_str(Envelope::first(&recipient, prompt, scope()).unwrap().json())
+                .unwrap();
+        let instruction = system(&body);
+        assert!(
+            instruction
+                .as_str()
+                .unwrap()
+                .contains("write one PostgreSQL SELECT statement")
+        );
+        if kind == ProviderKind::Anthropic {
+            body["system"] = system(&explain);
+        } else {
+            body["messages"][0]["content"] = system(&explain);
+        }
+        assert_eq!(body, explain);
+
+        let server = tokio::spawn(serve(listener, first.json().as_bytes().to_vec(), call));
+        let Reply::Tool(described) = dispatch(&first, Some(KEY)).await.unwrap() else {
+            panic!("expected the metadata tool")
+        };
+        let listener = server.await.unwrap();
+        let second = first.followup(&described, &columns()).unwrap();
+        let body: Value = serde_json::from_str(second.json()).unwrap();
+        assert_eq!(system(&body), instruction);
+        assert!(body.get("tools").is_none());
+        let server = tokio::spawn(serve(listener, second.json().as_bytes().to_vec(), answer));
+        let Reply::Answer(reply) = dispatch(&second, Some(KEY)).await.unwrap() else {
+            panic!("expected text")
+        };
+        assert_eq!(reply, SQL);
+        server.await.unwrap();
+    }
+}

@@ -6,8 +6,8 @@ use datastratum_core::{
 };
 use datastratum_core::{
     AiColumn, AiContextEntry, AiDisclosure, AiIndexQuery, AiKeyStatus, AiModelEntry, AiPhase,
-    AiProviderDraft, AiProviderEntry, AiProviderKind, AiProviderSettings, AiRecipient, AiTurn,
-    IndexPhase, IndexPlanNode, IndexProposal,
+    AiProviderDraft, AiProviderEntry, AiProviderKind, AiProviderSettings, AiRecipient, AiTask,
+    AiTurn, IndexPhase, IndexPlanNode, IndexProposal, MAX_AI_SQL_DRAFT_BYTES,
 };
 use datastratum_core::{
     AnalyticsConfig, AnalyticsDataset, AnalyticsDefinition, AnalyticsInput, AnalyticsJob,
@@ -240,6 +240,7 @@ fn main() -> io::Result<()> {
         AiContextEntry::decl(&config),
         AiDisclosure::decl(&config),
         AiTurn::decl(&config),
+        AiTask::decl(&config),
         AiPhase::decl(&config),
         BackupOperation::decl(&config),
         BackupPhase::decl(&config),
@@ -587,6 +588,7 @@ fn main() -> io::Result<()> {
          export const MAX_EDITOR_BINDING_BYTES = {MAX_EDITOR_BINDING_BYTES} as const;\n\
          export const MAX_EDITOR_BINDINGS_BYTES = {MAX_EDITOR_BINDINGS_BYTES} as const;\n\
          export const MAX_PRIVATE_DRAFT_BYTES = {MAX_PRIVATE_DRAFT_BYTES} as const;\n\
+         export const MAX_AI_SQL_DRAFT_BYTES = {MAX_AI_SQL_DRAFT_BYTES} as const;\n\
          export const MONGO_MAX_PAGE_ROWS = {MONGO_MAX_PAGE_ROWS} as const;\n\
          export const MONGO_MAX_PAGE_BYTES = {MONGO_MAX_PAGE_BYTES} as const;\n\
          export const MONGO_MAX_DOCUMENT_BYTES = {MONGO_MAX_DOCUMENT_BYTES} as const;\n\

@@ -623,6 +623,19 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     } catch (error) { if (live.current) setSqlError(nativeMessage(error, "Couldn’t open an SQL editor on this target.")); }
     finally { openingNow.current = false; if (live.current) setOpening(false); }
   }
+  // An assistant draft is model text. It opens as unsent text in an ordinary editor on the same
+  // connection, exactly as if it had been typed there. Nothing is run.
+  async function openAiDraft(doc: TableDocument, sql: string) {
+    if (!importAvailable(doc) || openingNow.current) return false;
+    openingNow.current = true; setOpening(true); setSqlError("");
+    try {
+      const initial = checkEditor(await editorApi.open(doc.target.sessionId), doc.target);
+      if (addEditor(doc.target, initial, sql)) return true;
+      await editorApi.close({ sessionId: doc.target.sessionId, editorId: initial.editorId });
+      return false;
+    } catch { return false; }
+    finally { openingNow.current = false; if (live.current) setOpening(false); }
+  }
   async function checkHandoff(tab: QueryTab) {
     try{
       const state=await editorAdoption(tab.target.sessionId,tab.id);
@@ -1099,7 +1112,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         {objectTabs.map(doc => doc.aiOpen && <div className="workspace-dock" key={aiContextKey(doc.key)} id={"panel-" + aiContextKey(doc.key)}
           role="tabpanel" aria-labelledby={"tab-" + aiContextKey(doc.key)} hidden={activeAi?.key !== doc.key}>
           {target && importAvailable(doc) ? <Suspense fallback={<p className="side-note" role="status">Opening assistant context…</p>}>
-            <AiContextWorkspace target={doc.target} schema={doc.schema} table={doc.name} active={activeAi?.key === doc.key} openProposal={id => openIndex(doc,id)}/>
+            <AiContextWorkspace target={doc.target} schema={doc.schema} table={doc.name} active={activeAi?.key === doc.key} openProposal={id => openIndex(doc,id)} openSql={sql => openAiDraft(doc,sql)}/>
           </Suspense> : <p className="side-note" role="status">The connection changed. This turn’s context has expired.</p>}</div>)}
         {objectTabs.map(doc => doc.table && doc.compareOpen && <div className="workspace-dock" key={customerCompareKey(doc.key)} id={"panel-" + customerCompareKey(doc.key)}
           role="tabpanel" aria-labelledby={"tab-" + customerCompareKey(doc.key)} hidden={activeCustomerCompare?.key !== doc.key}>
