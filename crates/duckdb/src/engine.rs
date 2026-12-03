@@ -86,6 +86,12 @@ impl Drop for Chunk {
 }
 pub type Strings = Vec<Vec<Option<String>>>;
 impl Engine {
+    pub(super) fn restrict_to_parquet(&self, path: &str) -> Result<()> {
+        self.execute("LOAD parquet")?;
+        self.execute(&format!("SET allowed_paths=[{}]", crate::literal(path)))?;
+        self.execute("SET enable_external_access=false")
+    }
+
     pub fn open(path: Option<&str>) -> Result<Self> {
         datastratum_duckdb_native_sys::ensure_linked();
         let mut config = Config(ptr::null_mut());

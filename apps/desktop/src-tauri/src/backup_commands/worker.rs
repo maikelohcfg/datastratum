@@ -150,11 +150,10 @@ async fn run(
             "pg_restore decoded the archive and PostgreSQL acknowledged the transaction. Verify the result through a fresh connection.",
         );
     } else {
-        let port = db.live.tunnel.as_ref().map_or(db.endpoint.port, |t| t.port);
         let access = pg::Access {
             host: &db.host,
-            hostaddr: db.live.tunnel.as_ref().map(|_| "127.0.0.1"),
-            port,
+            hostaddr: None,
+            port: db.endpoint.port,
             database: &db.endpoint.database,
             user: &db.endpoint.role,
             password: db.secret.as_ref().map(|s| s.expose()).unwrap_or_default(),

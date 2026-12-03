@@ -105,6 +105,9 @@ pub(super) struct Slot {
     grant: Option<Grant>,
 }
 impl Slot {
+    pub(super) fn current(&self) -> bool {
+        self.scope.is_some() || self.review.is_some() || self.in_use()
+    }
     pub(super) fn in_use(&self) -> bool {
         self.grant.as_ref().is_some_and(|g| {
             matches!(

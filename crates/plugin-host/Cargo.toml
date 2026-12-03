@@ -8,6 +8,7 @@ description = "Trusted local formatter packages and bounded out-of-process calls
 
 [dependencies]
 datastratum-core.workspace = true
+datastratum-workspace = { path = "../workspace" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -24,5 +25,4 @@ tokio = { version = "1", features = ["process", "io-util", "time", "rt-multi-thr
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-datastratum-workspace = { path = "../workspace" }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61.2", features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem"] }

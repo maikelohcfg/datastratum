@@ -173,8 +173,42 @@ async fn live_profile(path: &Path, ssh: bool) {
             datastratum_core::Value::Bool(true)
         ]]
     );
+    if ssh {
+        if env::var_os("DS_TLS_SSH_BACKUP").is_some() {
+            use datastratum_postgres::backup;
+            let origin = backup::probe(&mut editor.session).await.unwrap();
+            let tools = backup::discover(origin.major).unwrap();
+            let access = backup::Access {
+                host: &fields.host,
+                hostaddr: None,
+                port: fields.port,
+                database: &fields.database,
+                user: &fields.username,
+                password: password.as_bytes(),
+                ca_pem: Some(&ca),
+            };
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let archive = backup::dump(
+                &mut editor.session,
+                &origin,
+                &access,
+                &tools,
+                &path.join("ssh-backup.dump"),
+                &stop,
+            )
+            .await
+            .unwrap();
+            assert_eq!(archive.baseline.tables, 1);
+            assert_eq!(archive.baseline.rows, 1);
+            backup::verify_archive_toc(&archive, &tools, &stop)
+                .await
+                .unwrap();
+        }
+        let mut observer = material().await.connect(Some(&ca)).await.unwrap();
+        check_ssh_cancellation(&mut editor.session, &mut observer.session).await;
+        observer.session.close().await.unwrap();
+    }
     editor.session.close().await.unwrap();
-    drop(editor.tunnel);
     host.disconnect(owner.0, id(&target.session_id).unwrap())
         .await
         .unwrap();
@@ -225,6 +259,45 @@ async fn live_profile(path: &Path, ssh: bool) {
                 .any(|s| s == password.as_bytes())
         );
     }
+}
+
+async fn check_ssh_cancellation(
+    session: &mut datastratum_postgres::Session,
+    observer: &mut datastratum_postgres::Session,
+) {
+    use datastratum_postgres::{CancelDispatch, Error, Event, PageLimits};
+    use std::{future::ready, time::Duration};
+    let op = session.operation().unwrap();
+    let cancel = op.cancellation();
+    let wait = async {
+        loop {
+            let mut active = false;
+            observer.operation().unwrap().run(
+                "SELECT EXISTS(SELECT FROM pg_catalog.pg_stat_activity WHERE query='SELECT pg_catalog.pg_sleep(15)' AND wait_event='PgSleep')",
+                &[], PageLimits::default(), |e| {
+                    if let Event::Page(page) = e {
+                        active = page.rows == [vec![datastratum_core::Value::Bool(true)]];
+                    }
+                    ready(Ok(()))
+                }).await.unwrap();
+            if active {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(cancel.request().await.unwrap(), CancelDispatch::Requested);
+    };
+    let run = op.run(
+        "SELECT pg_catalog.pg_sleep(15)",
+        &[],
+        PageLimits::default(),
+        |_| ready(Ok(())),
+    );
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(run, wait) })
+            .await
+            .unwrap();
+    assert!(matches!(result, Err(Error::Database { sqlstate, .. }) if sqlstate == "57014"));
 }
 
 #[tokio::test]

@@ -60,7 +60,7 @@ Progress reports the cumulative number of input rows processed. Send at most 128
 
 The host sends `{"jsonrpc":"2.0","method":"cancel","params":{"id":2}}` on cancellation when the pipe remains writable, then terminates the worker. A process group on Unix and a Job Object on Windows cover descendants that remain in the group. The overall protocol deadline is 20 seconds. Input is capped at 2 MiB of encoded column and row JSON, 256 columns and 1,024 rows. Output is capped at 4 MiB of decoded UTF-8 and 8 MiB plus framing for the encoded result. Existing editor page limits also apply.
 
-Only a successful handshake, valid result and clean worker exit permit the host to publish. The host uses a private temporary file in the selected directory and an atomic hard link to claim the unused output name. The destination filesystem must support hard links. The host retains up to 32 run receipts in the open desktop session. The installation and enabled state survive restart.
+Only a successful handshake, valid result and clean worker exit permit the host to publish. On Unix the host writes into a private staging directory on the destination filesystem and uses a hard link to claim the unused output name. Publication requires hard-link support and a staging directory whose permissions protect the output. On Windows the host uses the staged file and destination directory handles to rename the completed file. Both operations preserve any file already at the selected name. The host retains up to 32 run receipts in the open desktop session. The installation and enabled state survive restart.
 
 ## Reproduce verification
 

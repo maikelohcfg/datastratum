@@ -55,6 +55,9 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    pub(super) fn current(&self) -> bool {
+        self.scope.is_some() || self.review.is_some() || self.has_grant()
+    }
     pub(super) fn has_grant(&self) -> bool {
         self.grant.is_some()
     }
@@ -72,12 +75,6 @@ impl Registry {
                     .map(|g| g.view("active"))
                     .or_else(|| slot.receipt.clone())
             })
-    }
-    pub(super) fn has_row_session(&self, owner: &str) -> bool {
-        // A metadata deadline cannot end a row review or discard an outstanding STDIO receipt.
-        self.sessions
-            .iter()
-            .any(|(session, id)| id == owner && self.rows.contains_key(session))
     }
     fn row_grant(&self, session: &str, id: &str) -> Result<&Grant> {
         let owner = self.sessions.get(session).ok_or(UNPAIRED)?;

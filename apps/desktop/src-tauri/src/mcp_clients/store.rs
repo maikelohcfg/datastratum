@@ -70,7 +70,7 @@ impl Store {
                 PRAGMA user_version=1; COMMIT;",
                 )
                 .map_err(|_| PRIVATE)?,
-            1 | 2 => (),
+            1..=3 => (),
             _ => return Err(PRIVATE.into()),
         }
         if version < 2 {
@@ -80,6 +80,32 @@ impl Store {
                 ALTER TABLE events ADD COLUMN bytes_count INTEGER;
                 ALTER TABLE events ADD COLUMN row_review_id TEXT;
                 PRAGMA user_version=2; COMMIT;",
+            )
+            .map_err(|_| PRIVATE)?;
+        }
+        if version < 3 {
+            // These attempts can recur without a new disclosure or operator decision.
+            // Keep a small independent window, including when upgrading an earlier journal.
+            db.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE events ADD COLUMN routine INTEGER GENERATED ALWAYS AS (
+                    outcome IN ('Pairing expired', 'Verified client reconnected',
+                        'Tool request denied', 'Ungranted metadata request denied',
+                        'describe_object denied', 'describe_object admitted',
+                        'describe_object withheld', 'describe_object cancelled', 'describe_object timed out',
+                        'Row request denied', 'Row request withheld pending STDIO receipts',
+                        'Query request denied', 'Comparison request denied',
+                        'Comparison request admitted', 'Comparison request withheld or ended')
+                 ) VIRTUAL;
+                 CREATE INDEX events_retention ON events(routine,seq);
+                 DELETE FROM events WHERE seq IN (
+                    SELECT seq FROM events WHERE routine=1 ORDER BY seq DESC LIMIT -1 OFFSET 16);
+                 CREATE TRIGGER retain_mcp_activity AFTER INSERT ON events BEGIN
+                    DELETE FROM events WHERE seq IN (
+                        SELECT seq FROM events WHERE routine=NEW.routine ORDER BY seq DESC
+                        LIMIT -1 OFFSET CASE NEW.routine WHEN 1 THEN 16 ELSE 256 END);
+                 END;
+                 PRAGMA user_version=3; COMMIT;",
             )
             .map_err(|_| PRIVATE)?;
         }
@@ -165,11 +191,6 @@ impl Store {
             "INSERT INTO events(client,outcome,columns_count,utc,grant_id,profile_id,revision,operation_id,tool)
              VALUES(?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,?,?,?,?)",
             params![id,event,columns as i64,a.map(|v|v.grant.as_str()),a.map(|v|v.profile.as_str()),a.map(|v|v.revision),op,a.and_then(|v|v.tool)],
-        )
-        .map_err(|_| PRIVATE)?;
-        db.execute(
-            "DELETE FROM events WHERE seq <= (SELECT MAX(seq)-256 FROM events)",
-            [],
         )
         .map_err(|_| PRIVATE)?;
         Ok(())

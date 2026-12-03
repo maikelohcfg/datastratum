@@ -63,6 +63,7 @@ struct Client {
 }
 struct Review {
     view: McpScope,
+    bridge_session: String,
     source: Source,
     table: Table,
     opened: Instant,
@@ -70,6 +71,9 @@ struct Review {
 #[derive(Clone, Serialize, Deserialize)]
 struct Grant {
     id: String,
+    // Only reconnectable grants are persisted. Live socket identities never survive restart.
+    #[serde(skip)]
+    bridge_session: Option<String>,
     view: McpGrant,
     owner: String,
     revision: u32,
@@ -254,26 +258,52 @@ impl Registry {
     fn finish(&mut self, id: &str, status: &'static str, event: &'static str) -> Result<()> {
         // A metadata grant can expire or lose its own profile while a separately
         // approved comparison is still valid on the same live session.
-        let keep_session = matches!(status, "expired" | "stale")
-            && (self.comparison_view(id).is_some()
-                || self.has_row_session(id)
-                || self.sessions.iter().any(|(s, c)| {
-                    c == id
-                        && (self.queries.contains_key(s)
-                            || self.changes.slots.contains_key(s)
-                            || self.catalogs.get(s).is_some_and(catalog::Slot::current))
-                }));
-        if !keep_session {
-            for session in self
-                .sessions
-                .iter()
-                .filter_map(|(s, owner)| (owner == id).then_some(s.clone()))
-                .collect::<Vec<_>>()
-            {
+        let mut keep_connected = false;
+        for session in self
+            .sessions
+            .iter()
+            .filter_map(|(s, owner)| (owner == id).then_some(s.clone()))
+            .collect::<Vec<_>>()
+        {
+            let keep = matches!(status, "expired" | "stale")
+                && (self
+                    .comparisons
+                    .get(&session)
+                    .is_some_and(comparison::Slot::current)
+                    || self.rows.get(&session).is_some_and(rows::Slot::current)
+                    || self
+                        .row_stdout
+                        .get(&session)
+                        .is_some_and(|pending| !pending.is_empty())
+                    || self
+                        .queries
+                        .get(&session)
+                        .is_some_and(queries::Slot::current)
+                    || self
+                        .query_stdout
+                        .get(&session)
+                        .is_some_and(|pending| !pending.is_empty())
+                    || self.changes.current(&session)
+                    || self
+                        .catalogs
+                        .get(&session)
+                        .is_some_and(catalog::Slot::current));
+            if let Some(h) = self.held.remove(&session) {
+                self.receipt_warning |= self
+                    .store
+                    .scoped(&h.audit, "describe_object withheld", 0)
+                    .is_err();
+            }
+            if keep {
+                keep_connected = true;
+            } else {
                 self.close_row(&session);
                 self.close_catalog(&session);
                 self.close_query(&session);
                 self.close_change(&session);
+                self.comparisons.remove(&session);
+                self.peers.remove(&session);
+                self.sessions.remove(&session);
             }
         }
         let client = self.clients.get_mut(id).ok_or(UNPAIRED)?;
@@ -282,29 +312,10 @@ impl Registry {
         client.view.grant = None;
         client.view.status = "retiring".into();
         client.binding = None;
-        if !keep_session {
-            client.view.connected = false;
-        }
-        self.sessions.retain(|session, owner| {
-            if owner == id {
-                if !keep_session {
-                    self.comparisons.remove(session);
-                    self.peers.remove(session);
-                }
-                if let Some(h) = self.held.remove(session) {
-                    self.receipt_warning |= self
-                        .store
-                        .scoped(&h.audit, "describe_object withheld", 0)
-                        .is_err();
-                }
-                keep_session
-            } else {
-                true
-            }
-        });
+        client.view.connected = keep_connected;
         self.retiring.insert(
             id.into(),
-            (if keep_session { "paired" } else { status }, event, scope),
+            (if keep_connected { "paired" } else { status }, event, scope),
         );
         self.settle_retirements()
     }
@@ -364,6 +375,7 @@ impl Registry {
             .grant
             .as_ref()
             .filter(|_| c.view.status == "active" && c.view.connected)
+            .filter(|g| g.view.reconnect || g.bridge_session.as_deref() == Some(session))
             .ok_or(UNPAIRED)?;
         Ok((owner, c, grant))
     }

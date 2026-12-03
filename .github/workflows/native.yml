@@ -45,7 +45,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev \
-            librsvg2-dev openssh-client openssl xvfb xauth dbus-x11
+            librsvg2-dev openssh-client openssl postgresql-client-16 xvfb xauth dbus-x11
       - name: Install locked frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Record platform, toolchain and WebView versions
@@ -68,7 +68,7 @@ jobs:
           executable="$RUNNER_TEMP/datastratum-deb/usr/bin/datastratum-desktop"
           dpkg-deb --extract target/release/bundle/deb/*.deb "$RUNNER_TEMP/datastratum-deb"
           xvfb-run -a pnpm desktop:smoke "$executable"
-          xvfb-run -a python3 scripts/check-postgres-tls.py --ssh --profiles --desktop "$executable"
+          xvfb-run -a python3 scripts/check-postgres-tls.py --ssh --profiles --ssh-backup --desktop "$executable"
           xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement
       - name: Verify PostgreSQL Data tab ownership on disposable local fixtures
         if: runner.os == 'Linux'
@@ -107,6 +107,14 @@ jobs:
       - name: Exercise the Windows protected credential dialog
         if: runner.os == 'Windows'
         run: cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement
+      - name: Verify Windows profile permissions, output publication, and SSH ownership
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --release --locked -p datastratum-profiles -p datastratum-plugin-host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked -p datastratum-duckdb import_decodes_the_reviewed_snapshot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop tunnel::
       - name: Inventory the tested installers
         shell: bash
         run: |

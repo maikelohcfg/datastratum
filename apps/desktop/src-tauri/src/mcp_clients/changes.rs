@@ -20,6 +20,17 @@ pub(super) struct Changes {
     grants: HashMap<String, Change>,
     pub(super) finishing: HashMap<String, job::Finish>,
 }
+impl Changes {
+    pub(super) fn current(&self, session: &str) -> bool {
+        self.slots
+            .get(session)
+            .is_some_and(|slot| slot.pending.is_some())
+            || self
+                .grants
+                .values()
+                .any(|grant| grant.session == session && grant.enabled)
+    }
+}
 #[derive(Default)]
 pub(super) struct Slot {
     ticket: String,

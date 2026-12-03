@@ -30,7 +30,6 @@ pub(crate) use tables::TableExportSource;
 use self::editors::{EditorHandles, EditorRegistry, EditorSource};
 use crate::profile_network::LiveDatabase;
 use crate::profiles::Profiles;
-use crate::tunnel::Tunnel;
 use datastratum_activity::{Actor, Journal};
 use datastratum_application::connection::{ConnectionMode, LauncherConnection};
 use datastratum_application::{Activity, MetadataSession};
@@ -82,7 +81,6 @@ struct Connected {
     metadata: MetadataSession,
     administration: Arc<Mutex<Option<administration::Receipt>>>,
     smoke_objects: Vec<String>,
-    _tunnel: Option<Tunnel>,
     editors: EditorRegistry,
 }
 
@@ -560,15 +558,7 @@ impl Connected {
             port: source.endpoint.port,
             source: EditorSource::Launcher(source),
         };
-        Self::adopt(
-            LiveDatabase {
-                session: native,
-                tunnel: None,
-            },
-            origin,
-            directory,
-        )
-        .await
+        Self::adopt(LiveDatabase { session: native }, origin, directory).await
     }
 
     async fn adopt(live: LiveDatabase, origin: Origin, directory: PathBuf) -> Result<Self, String> {
@@ -623,7 +613,6 @@ impl Connected {
             metadata,
             administration: Default::default(),
             smoke_objects: Vec::new(),
-            _tunnel: live.tunnel,
             editors: EditorRegistry::new(
                 origin.source,
                 origin.id,

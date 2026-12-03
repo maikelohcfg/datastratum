@@ -85,7 +85,6 @@ async fn compare(job: &Job, w: &Workbench, p: &Profiles) -> Result<CustomerCompa
         .await
         .map_err(|e| connect_error(e, Engine::Postgresql))?;
     // An SSH tunnel, if present, outlives the snapshot until the last read is closed.
-    let _tunnel = pg_live.tunnel;
     let table = &scope.table.table;
     let mut a = pg::Snapshot::begin(pg_live.session, &table.schema, &table.name, table.oid)
         .await

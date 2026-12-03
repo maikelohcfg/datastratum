@@ -18,6 +18,7 @@ pub mod private_fixture;
 pub mod row_proposal;
 pub mod row_read;
 pub mod snapshot;
+pub mod ssh;
 pub mod table;
 pub mod transfer;
 mod transport;
@@ -170,6 +171,7 @@ impl Error {
 #[derive(Clone)]
 enum Transport {
     Verified(transport::VerifiedTls),
+    Ssh(transport::VerifiedTls, String, Arc<dyn ssh::Route>),
     #[cfg(feature = "fixtures")]
     Fixture(std::net::SocketAddr),
 }
@@ -225,7 +227,23 @@ impl Session {
     }
     /// Validates the certificate chain and the target hostname using native
     /// trust roots, optionally adding a caller-supplied PEM CA certificate.
-    pub async fn connect(mut config: Config, ca_pem: Option<&[u8]>) -> Result<Self, Error> {
+    pub async fn connect(config: Config, ca_pem: Option<&[u8]>) -> Result<Self, Error> {
+        Self::open(config, ca_pem, None).await
+    }
+
+    pub async fn connect_ssh(
+        config: Config,
+        ca_pem: Option<&[u8]>,
+        route: Arc<dyn ssh::Route>,
+    ) -> Result<Self, Error> {
+        Self::open(config, ca_pem, Some(route)).await
+    }
+
+    async fn open(
+        mut config: Config,
+        ca_pem: Option<&[u8]>,
+        route: Option<Arc<dyn ssh::Route>>,
+    ) -> Result<Self, Error> {
         if config.get_hosts().is_empty()
             || !config
                 .get_hosts()
@@ -252,14 +270,40 @@ impl Session {
             .get_connect_timeout()
             .copied()
             .unwrap_or(Duration::from_secs(10));
-        let (client, connection) = tokio::time::timeout(timeout, config.connect(tls.clone()))
-            .await
-            .map_err(|_| Error::Connection)?
-            .map_err(|e| Error::native(e, false))?;
+        let (client, connection, transport) = if let Some(route) = route {
+            let [Host::Tcp(host)] = config.get_hosts() else {
+                return Err(Error::MissingTlsHost);
+            };
+            let handshake = tls.handshake(host);
+            let channel = route.open().map_err(|_| Error::Connection)?;
+            let (client, connection) =
+                tokio::time::timeout(timeout, config.connect_raw(channel.io, handshake))
+                    .await
+                    .map_err(|_| Error::Connection)?
+                    .map_err(|e| Error::native(e, false))?;
+            (
+                client,
+                tokio::spawn(async move {
+                    let _ssh = channel.child;
+                    drive_connection(connection).await
+                }),
+                Transport::Ssh(tls, host.clone(), route),
+            )
+        } else {
+            let (client, connection) = tokio::time::timeout(timeout, config.connect(tls.clone()))
+                .await
+                .map_err(|_| Error::Connection)?
+                .map_err(|e| Error::native(e, false))?;
+            (
+                client,
+                tokio::spawn(drive_connection(connection)),
+                Transport::Verified(tls),
+            )
+        };
         Ok(Self {
             client: Some(client),
-            connection: tokio::spawn(drive_connection(connection)),
-            transport: Transport::Verified(tls),
+            connection,
+            transport,
             wire,
         })
     }
@@ -506,6 +550,11 @@ impl Cancellation {
 async fn cancel_backend(token: &CancelToken, transport: &Transport) -> Result<(), Error> {
     tokio::time::timeout(Duration::from_secs(5), async {
         match transport {
+            Transport::Ssh(tls, host, route) => {
+                let handshake = tls.handshake(host);
+                let channel = route.open().map_err(|_| Error::OutcomeUnknown)?;
+                channel.cancel(token, handshake).await
+            }
             Transport::Verified(tls) => token
                 .cancel_query(tls.clone())
                 .await

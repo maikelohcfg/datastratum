@@ -110,6 +110,72 @@ fn native_open_and_exact_bounded_preview_in_both_contexts() {
         assert_eq!(fs::read(selection.path()).unwrap(), original);
     }
 }
+#[cfg(unix)]
+#[test]
+fn import_decodes_the_reviewed_snapshot_independently_of_the_picker_path() {
+    let fixture = Fixture::new();
+    let reviewed = fs::read(&fixture.pq).unwrap();
+    let engine = Engine::open(None).unwrap();
+    engine.execute("LOAD parquet").unwrap();
+    fs::remove_file(&fixture.pq).unwrap();
+    engine
+        .execute(&format!(
+            "COPY (SELECT 0::BIGINT AS replacement) TO {} (FORMAT PARQUET)",
+            literal(fixture.pq.to_str().unwrap())
+        ))
+        .unwrap();
+
+    let (fields, preview) = import::decode_snapshot(&reviewed).unwrap();
+    assert_eq!(fields[1].name, "n");
+    assert_eq!(preview.rows.len(), 2);
+    assert_eq!(preview.rows[0][1], Value::Int64("9007199254740993".into()));
+    let error = read_import_parquet(
+        &fixture.pq,
+        &fixture.root.path().join("state"),
+        &reviewed,
+        |_, _| -> std::result::Result<(), ()> { panic!("stale selection reached the importer") },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, Kind::Changed);
+}
+
+#[cfg(windows)]
+#[test]
+fn import_decodes_the_reviewed_snapshot_only_while_writers_are_excluded() {
+    let fixture = Fixture::new();
+    let reviewed = fs::read(&fixture.pq).unwrap();
+    let state = fixture.root.path().join("state");
+    let writer = fs::File::options().write(true).open(&fixture.pq).unwrap();
+    let error = read_import_parquet(&fixture.pq, &state, &reviewed, |_, _| -> Result<()> {
+        panic!("a writable source reached the importer")
+    })
+    .unwrap_err();
+    assert_eq!(error.kind, Kind::Locked);
+    assert_eq!(
+        error.native_type.as_deref(),
+        Some("ERROR_SHARING_VIOLATION")
+    );
+    drop(writer);
+
+    let selection = fixture.select(SourceKind::Parquet);
+    let guard = selection.file.lock_parquet_for_import().unwrap();
+    let write_error = fs::File::options()
+        .write(true)
+        .open(&fixture.pq)
+        .unwrap_err();
+    assert_eq!(write_error.raw_os_error(), Some(32)); // ERROR_SHARING_VIOLATION
+    drop(guard);
+    let mut rows = Vec::new();
+    read_import_parquet(&fixture.pq, &state, &reviewed, |_, row| {
+        rows.extend(row);
+        Ok::<(), ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][1], Value::Int64("9007199254740993".into()));
+}
+
 #[test]
 fn names_are_scoped_to_the_admitted_catalog_and_session() {
     let f = Fixture::new();

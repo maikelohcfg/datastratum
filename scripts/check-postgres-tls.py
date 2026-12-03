@@ -460,6 +460,7 @@ def verify_ssh(root, network, env, profiles=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ssh", action="store_true", help="also test TLS through a pinned, disposable SSH bastion")
+    parser.add_argument("--ssh-backup", action="store_true", help="also run pg_dump through the pinned bastion with matching utilities installed")
     parser.add_argument("--profiles", action="store_true", help="also exercise durable native profiles and verified session lifecycle")
     parser.add_argument("--desktop", type=Path, help="also launch this product executable with a verified TLS reader")
     parser.add_argument("--mac-sql-ui", action="store_true",
@@ -510,6 +511,8 @@ def main():
             parser.error("Linux screenshots require PNG paths and the session-only profile UI check")
     if len({p.resolve() for p in screenshots}) != len(screenshots):
         parser.error("Choose a separate PNG path for each requested screenshot")
+    if args.ssh_backup and not (args.ssh and args.profiles):
+        parser.error("--ssh-backup requires --ssh and --profiles")
     image = pinned_image("core", "postgres-dev", "postgres")
     with tempfile.TemporaryDirectory(prefix="datastratum-tls-") as work:
         root = Path(work)
@@ -553,6 +556,11 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                                                   "postgres-dev", args.scale_evidence)
                 if args.desktop or args.linux_deb or args.profiles:
                     reader_password = prepare_desktop_reader(database)
+                    if args.ssh_backup:
+                        run("docker", "exec", database, "psql", "-X", "-v", "ON_ERROR_STOP=1",
+                            "-U", "postgres", "-c", "GRANT EXECUTE ON FUNCTION pg_control_system() TO ds_shell_reader",
+                            stdout=subprocess.DEVNULL)
+                        env["DS_TLS_SSH_BACKUP"] = "1"
                     if args.profiles:
                         env["DS_PROFILE_READER_PASSWORD"] = reader_password
                         profile_test("profile_fixture::saved_direct_profile_connects_and_disconnects", env)

@@ -1,15 +1,18 @@
 use crate::{MAX_OUTPUT, Result};
 use cap_primitives::{
     ambient_authority,
-    fs::{self, FollowSymlinks, OpenOptions},
+    fs::{self, FollowSymlinks},
 };
 use same_file::Handle;
 use std::{
     fs::File,
-    io::{ErrorKind, Write},
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
-use uuid::Uuid;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
 const FILE: &str = "The selected output folder or file changed or is unavailable.";
 pub struct Destination {
@@ -48,10 +51,7 @@ impl Destination {
     pub fn path(&self) -> &Path {
         &self.path
     }
-    pub fn publish(&self, bytes: &[u8]) -> Result<()> {
-        if bytes.len() > MAX_OUTPUT {
-            return Err(FILE);
-        }
+    fn verify_parent(&self) -> Result<()> {
         let parent = self.path.parent().ok_or(FILE)?;
         let current = fs::open_ambient_dir(parent, ambient_authority())
             .and_then(Handle::from_file)
@@ -59,37 +59,18 @@ impl Destination {
         if current != self.id {
             return Err(FILE);
         }
-        let temp = PathBuf::from(format!(".datastratum-plugin-{}.partial", Uuid::new_v4()));
-        #[cfg(unix)]
-        let mut f = {
-            use cap_primitives::fs::OpenOptionsExt;
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true).mode(0o600);
-            fs::open(&self.dir, &temp, &options)
+        Ok(())
+    }
+    pub fn publish(&self, bytes: &[u8]) -> Result<()> {
+        if bytes.len() > MAX_OUTPUT {
+            return Err(FILE);
         }
-        .map_err(|_| FILE)?;
+        self.verify_parent()?;
+        let dest = Path::new(self.path.file_name().ok_or(FILE)?);
+        #[cfg(unix)]
+        unix::publish(&self.dir, dest, bytes).map_err(|_| FILE)?;
         #[cfg(windows)]
-        let mut f =
-            datastratum_workspace::windows_acl::create_private_file_at(&self.dir, &temp, false)
-                .map_err(|_| FILE)?;
-        let result = (|| {
-            f.write_all(bytes)
-                .and_then(|()| f.sync_all())
-                .map_err(|_| FILE)?;
-            let staged = Handle::from_file(f.try_clone().map_err(|_| FILE)?).map_err(|_| FILE)?;
-            let mut read = OpenOptions::new();
-            read.read(true);
-            let named = Handle::from_file(fs::open(&self.dir, &temp, &read).map_err(|_| FILE)?)
-                .map_err(|_| FILE)?;
-            if named != staged {
-                return Err(FILE);
-            }
-            let dest = Path::new(self.path.file_name().ok_or(FILE)?);
-            // link(2)/CreateHardLink fails atomically if the destination exists, even
-            // if another application creates it after the user's native Save As.
-            fs::hard_link(&self.dir, &temp, &self.dir, dest).map_err(|_| FILE)
-        })();
-        let _ = fs::remove_file(&self.dir, &temp);
-        result
+        windows::publish(&self.dir, dest, bytes).map_err(|_| FILE)?;
+        self.verify_parent()
     }
 }

@@ -135,7 +135,6 @@ async fn recheck(
     .await
     .map_err(|_| "The PostgreSQL source check timed out.")?
     .map_err(source::error)?;
-    drop(live.tunnel);
     if !review.source.matches_read(&observed) || review.shape != observed.identity {
         return Err(STALE.into());
     }

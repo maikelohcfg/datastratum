@@ -75,9 +75,14 @@ const SCHEMA: &str = "
 // Publish a fully identified empty store atomically. Existing empty/unrelated
 // files are never adopted, even when two processes open the same path at once.
 fn initialize(parent: &Path, path: &Path) -> Result<(), Error> {
-    let temporary = tempfile::Builder::new()
-        .prefix(".datastratum-profile-init-")
-        .tempfile_in(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".datastratum-profile-init-");
+    #[cfg(not(windows))]
+    let temporary = builder.tempfile_in(parent)?;
+    #[cfg(windows)]
+    let temporary = builder.make_in(parent, |path| {
+        datastratum_workspace::windows_acl::create_private_file(path, false)
+    })?;
     let mut db = Connection::open_with_flags(temporary.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(SCHEMA)?;
@@ -103,6 +108,44 @@ fn initialize(parent: &Path, path: &Path) -> Result<(), Error> {
     }
 }
 
+#[cfg(windows)]
+fn check_private_directory(parent: &Path) -> Result<(), Error> {
+    use datastratum_workspace::windows_acl;
+    // Inspect the supplied path before canonicalization can hide a junction.
+    windows_acl::check_private_file_directory(&std::path::absolute(parent)?)
+        .map_err(|_| Error::Storage)?;
+    // SQLite creates its own sidecars. If there are no inheritable permissions,
+    // Windows can use the creating token's default DACL. Check that result too.
+    let probe = tempfile::NamedTempFile::new_in(parent)?;
+    windows_acl::check(&std::path::absolute(probe.path())?, true).map_err(|_| Error::Storage)?;
+    probe.close()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_private_sidecars(path: &Path) -> Result<(), Error> {
+    use datastratum_workspace::windows_acl;
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let sidecar = Path::new(&name);
+        match fs::symlink_metadata(sidecar) {
+            Ok(meta) if meta.is_file() => {
+                // Another legitimate connection can finish and remove its journal.
+                if windows_acl::check(sidecar, true).is_err()
+                    && !fs::symlink_metadata(sidecar)
+                        .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+                {
+                    return Err(Error::Storage);
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(Error::Storage),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
     let name = path.file_name().ok_or(Error::WrongDatabase)?;
     let parent = path
@@ -117,14 +160,20 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
         builder.mode(0o700);
     }
     builder.create(parent)?;
+    #[cfg(windows)]
+    check_private_directory(parent)?;
     let parent = fs::canonicalize(parent)?;
     let path = parent.join(name);
+    #[cfg(windows)]
+    check_private_sidecars(&path)?;
     match fs::symlink_metadata(&path) {
         Ok(metadata) if !metadata.is_file() => return Err(Error::WrongDatabase),
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => initialize(&parent, &path)?,
         Err(_) => return Err(Error::Storage),
     }
+    #[cfg(windows)]
+    datastratum_workspace::windows_acl::check(&path, true).map_err(|_| Error::Storage)?;
     let flags = OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let check = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     check.busy_timeout(Duration::from_secs(3))?;

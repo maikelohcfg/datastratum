@@ -18,9 +18,10 @@ use windows_sys::Win32::{
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER,
         Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT},
-        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation, IsValidSid,
-        IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
-        WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation, INHERIT_ONLY_ACE,
+        IsValidSid, IsWellKnownSid, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSID,
+        TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerSid,
+        WinLocalSystemSid,
     },
     System::{
         SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
@@ -77,7 +78,7 @@ fn trusted(sid: PSID, user: PSID) -> bool {
                     || IsWellKnownSid(sid, WinLocalSystemSid) != 0)
         }
 }
-fn inspect(path: &Path, user: PSID, private: bool) -> Result<()> {
+fn inspect(path: &Path, user: PSID, private: bool, private_children: bool) -> Result<()> {
     // Follow no reparse points in the verified, canonical hierarchy.
     if std::fs::symlink_metadata(path)
         .map_err(|_| PRIVATE)?
@@ -118,7 +119,11 @@ fn inspect(path: &Path, user: PSID, private: bool) -> Result<()> {
             return Err(PRIVATE.into());
         }
         let header = unsafe { &*raw.cast::<ACE_HEADER>() };
-        if header.AceFlags & 0x08 != 0 || u32::from(header.AceType) == ACCESS_DENIED_ACE_TYPE {
+        let inherit_only = u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0;
+        let applies_to_child = u32::from(header.AceFlags) & OBJECT_INHERIT_ACE != 0;
+        if (inherit_only && !(private_children && applies_to_child))
+            || u32::from(header.AceType) == ACCESS_DENIED_ACE_TYPE
+        {
             continue;
         }
         if u32::from(header.AceType) != ACCESS_ALLOWED_ACE_TYPE {
@@ -126,6 +131,10 @@ fn inspect(path: &Path, user: PSID, private: bool) -> Result<()> {
         }
         let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
         let sid = addr_of!(ace.SidStart).cast_mut().cast();
+        // CREATOR OWNER resolves to the account creating the SQLite sidecar.
+        if inherit_only && unsafe { IsWellKnownSid(sid, WinCreatorOwnerSid) } != 0 {
+            continue;
+        }
         if (private || ace.Mask & REPLACE != 0)
             && !trusted(sid, user)
             && (private || !installer(sid))
@@ -135,14 +144,23 @@ fn inspect(path: &Path, user: PSID, private: bool) -> Result<()> {
     }
     Ok(())
 }
-pub fn check(path: &Path, private: bool) -> Result<()> {
+fn check_location(path: &Path, private: bool, private_children: bool) -> Result<()> {
     let token = token_user()?;
     let user = unsafe { (*token.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    inspect(path, user, private)?;
+    inspect(path, user, private, private_children)?;
     if private {
         for ancestor in path.ancestors().skip(1) {
-            inspect(ancestor, user, false)?;
+            inspect(ancestor, user, false, false)?;
         }
     }
     Ok(())
+}
+
+pub fn check(path: &Path, private: bool) -> Result<()> {
+    check_location(path, private, false)
+}
+
+/// Require private access to this directory and its newly inherited file permissions.
+pub fn check_private_file_directory(path: &Path) -> Result<()> {
+    check_location(path, true, true)
 }

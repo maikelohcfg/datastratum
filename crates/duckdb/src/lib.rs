@@ -51,10 +51,7 @@ impl Selection {
         let engine = Engine::open(data_source)?;
         let context = engine.timed(|| {
             if self.kind == SourceKind::Parquet {
-                // Only the statically bundled Parquet extension can be activated. No renderer SQL runs here.
-                engine.execute("LOAD parquet")?;
-                engine.execute(&format!("SET allowed_paths=[{}]", literal(path)))?;
-                engine.execute("SET enable_external_access=false")?;
+                engine.restrict_to_parquet(path)?;
             }
             engine.execute("SET lock_configuration=true")?;
             let (names, _) =

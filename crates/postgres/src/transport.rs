@@ -221,25 +221,31 @@ pub(crate) struct Handshake {
     wire: Arc<WireState>,
 }
 
+impl VerifiedTls {
+    pub fn handshake(&self, domain: &str) -> Handshake {
+        Handshake {
+            verifier: postgres_native_tls::TlsConnector::new(self.connector.clone(), domain),
+            wire: self.wire.clone(),
+        }
+    }
+}
+
 impl MakeTlsConnect<Socket> for VerifiedTls {
     type Stream = LimitedStream<postgres_native_tls::TlsStream<Socket>>;
     type TlsConnect = Handshake;
     type Error = native_tls::Error;
 
     fn make_tls_connect(&mut self, domain: &str) -> Result<Handshake, Self::Error> {
-        Ok(Handshake {
-            verifier: postgres_native_tls::TlsConnector::new(self.connector.clone(), domain),
-            wire: self.wire.clone(),
-        })
+        Ok(self.handshake(domain))
     }
 }
 
-impl TlsConnect<Socket> for Handshake {
-    type Stream = LimitedStream<postgres_native_tls::TlsStream<Socket>>;
+impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> TlsConnect<S> for Handshake {
+    type Stream = LimitedStream<postgres_native_tls::TlsStream<S>>;
     type Error = native_tls::Error;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Stream, Self::Error>> + Send>>;
 
-    fn connect(self, stream: Socket) -> Self::Future {
+    fn connect(self, stream: S) -> Self::Future {
         Box::pin(async move {
             Ok(LimitedStream::new(
                 self.verifier.connect(stream).await?,

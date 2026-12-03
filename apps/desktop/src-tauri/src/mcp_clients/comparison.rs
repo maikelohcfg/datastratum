@@ -43,6 +43,12 @@ pub(super) struct Slot {
     open: Option<Open>,
 }
 
+impl Slot {
+    pub(super) fn current(&self) -> bool {
+        self.review.is_some() || self.grant.is_some()
+    }
+}
+
 impl Registry {
     // A reconnectable identity can have two concurrent STDIO sessions. Only issue a fresh
     // grant when the displayed client identifies one unambiguous session.

@@ -154,7 +154,6 @@ async fn execute(
         cancel,
     } = admitted;
     let run = id.to_string();
-    let _tunnel = live.tunnel.take();
     let guard_cause = std::sync::Mutex::new(None::<Error>);
     let outcome = migration::apply(
         &mut live.session,

@@ -29,6 +29,14 @@ mod platform {
             .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
             .open(path)
     }
+    pub(crate) fn descriptor_path(pin: &File) -> PathBuf {
+        let dir = if cfg!(target_os = "linux") {
+            "/proc/self/fd"
+        } else {
+            "/dev/fd"
+        };
+        Path::new(dir).join(pin.as_raw_fd().to_string())
+    }
     pub struct EnginePath {
         pub path: PathBuf,
         _aliases: Option<tempfile::TempDir>,
@@ -36,12 +44,7 @@ mod platform {
     impl EnginePath {
         pub fn new(pin: &File, original: &Path, kind: SourceKind) -> Result<Self> {
             // Resolve via the held descriptor even if the directory entry is replaced mid-query.
-            let dir = if cfg!(target_os = "linux") {
-                "/proc/self/fd"
-            } else {
-                "/dev/fd"
-            };
-            let descriptor = Path::new(dir).join(pin.as_raw_fd().to_string());
+            let descriptor = descriptor_path(pin);
             if kind == SourceKind::Parquet {
                 return Ok(Self {
                     path: descriptor,
@@ -154,6 +157,8 @@ fn old_wal(path: &Path) -> Result<bool> {
 }
 
 pub(crate) use platform::EnginePath;
+#[cfg(unix)]
+pub(crate) use platform::descriptor_path;
 
 fn canonical_or_absent(path: &Path) -> io::Result<PathBuf> {
     match fs::canonicalize(path) {
@@ -337,27 +342,57 @@ impl Pinned {
         self.ready(kind)?;
         EnginePath::new(&self.pin, &self.resolved, kind)
     }
-    pub fn check_parquet(&self) -> Result<()> {
-        let len = self.pin.metadata()?.len();
-        if len < 12 {
-            return Err(Kind::Invalid.into());
+    #[cfg(windows)]
+    pub fn lock_parquet_for_import(&self) -> Result<(EnginePath, File)> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        // The engine reopens by name. Pin the directories and deny writes and
+        // replacement for the whole byte comparison and native decode.
+        let path = self.engine_path(SourceKind::Parquet)?;
+        let locked = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path.path)
+            .map_err(|error| {
+                if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
+                    Error {
+                        kind: Kind::Locked,
+                        native_type: Some("ERROR_SHARING_VIOLATION".into()),
+                    }
+                } else {
+                    error.into()
+                }
+            })?;
+        if platform::identity(&locked)? != (self.identity, 1) {
+            return Err(Kind::Changed.into());
         }
-        let mut first = [0u8; 4];
-        let mut tail = [0u8; 8];
-        read_at(&self.pin, &mut first, 0)?;
-        read_at(&self.pin, &mut tail, len - 8)?;
-        if &first != b"PAR1" || &tail[4..] != b"PAR1" {
-            return Err(Kind::Invalid.into());
-        }
-        let footer = u32::from_le_bytes(tail[..4].try_into().unwrap()) as u64;
-        if footer == 0 || footer > len - 12 {
-            return Err(Kind::Invalid.into());
-        }
-        if footer > 8 * 1024 * 1024 {
-            return Err(Kind::Limit.into());
-        }
-        Ok(())
+        Ok((path, locked))
     }
+    pub fn check_parquet(&self) -> Result<()> {
+        check_parquet(&self.pin)
+    }
+}
+pub(crate) fn check_parquet(file: &File) -> Result<()> {
+    let len = file.metadata()?.len();
+    if len < 12 {
+        return Err(Kind::Invalid.into());
+    }
+    let mut first = [0u8; 4];
+    let mut tail = [0u8; 8];
+    read_at(file, &mut first, 0)?;
+    read_at(file, &mut tail, len - 8)?;
+    if &first != b"PAR1" || &tail[4..] != b"PAR1" {
+        return Err(Kind::Invalid.into());
+    }
+    let footer = u32::from_le_bytes(tail[..4].try_into().unwrap()) as u64;
+    if footer == 0 || footer > len - 12 {
+        return Err(Kind::Invalid.into());
+    }
+    if footer > 8 * 1024 * 1024 {
+        return Err(Kind::Limit.into());
+    }
+    Ok(())
 }
 fn read_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> Result<()> {
     while !buf.is_empty() {

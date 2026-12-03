@@ -4,6 +4,8 @@ pub mod job;
 mod manifest;
 #[cfg(test)]
 mod tests;
+#[cfg(unix)]
+pub mod unix_permissions;
 #[cfg(windows)]
 pub mod windows_acl;
 use sha2::{Digest, Sha256};

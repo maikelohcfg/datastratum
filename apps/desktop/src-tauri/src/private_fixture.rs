@@ -326,7 +326,6 @@ pub(crate) async fn private_fixture_preview(
     .await
     .map_err(|_| "The PostgreSQL fixture read timed out.")?
     .map_err(source::error)?;
-    drop(live.tunnel);
     if !source.matches_read(&observed) {
         return Err(STALE.into());
     }

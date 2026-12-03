@@ -1,6 +1,6 @@
 mod lazy;
 use super::{State, Workbench, builder::LibraryStamp};
-use crate::{profile_network::LiveDatabase, profiles::Profiles, tunnel::Tunnel};
+use crate::{profile_network::LiveDatabase, profiles::Profiles};
 use datastratum_application::{
     Activity,
     connection::LauncherConnection,
@@ -54,7 +54,6 @@ impl EditorSource {
                     },
                     message: e.to_string(),
                 })?,
-                tunnel: None,
             }),
             Self::Saved(profiles, owner) => {
                 let owner = *owner;
@@ -102,7 +101,6 @@ struct OpenEditor {
     builder_catalog: Option<Arc<BuilderCatalog>>,
     adopted: AtomicBool,
     // These outlive the native session and every operation on it.
-    _tunnel: Option<Tunnel>,
     _slot: OwnedSemaphorePermit,
 }
 
@@ -377,7 +375,6 @@ impl Workbench {
                     Some(DraftSource::Builder(_, captured)) => Some(captured),
                     _ => None,
                 },
-                _tunnel: live.tunnel,
                 _slot: slot,
             }),
         );

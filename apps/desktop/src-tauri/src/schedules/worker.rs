@@ -285,11 +285,10 @@ async fn perform<R: Runtime>(
     eligible(app, c, run, stop)?;
     step(app, run, 1, "running", None, None)?;
     let private = scratch::Area::new(&app.state::<Schedules>().dir)?;
-    let port = db.live.tunnel.as_ref().map_or(db.endpoint.port, |t| t.port);
     let access = pg::Access {
         host: &db.host,
-        hostaddr: db.live.tunnel.as_ref().map(|_| "127.0.0.1"),
-        port,
+        hostaddr: None,
+        port: db.endpoint.port,
         database: &db.endpoint.database,
         user: &db.endpoint.role,
         password: db.secret.as_ref().map(|s| s.expose()).unwrap_or_default(),

@@ -5,6 +5,11 @@ fn main() {
     }
     if target_os == "macos" {
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+        let utility_peer = "src/tunnel/utility_peer.c";
+        println!("cargo:rerun-if-changed={utility_peer}");
+        cc::Build::new()
+            .file(utility_peer)
+            .compile("datastratum_utility_peer");
         let source = "src/native_entry/sheet.m";
         println!("cargo:rerun-if-changed={source}");
         cc::Build::new()

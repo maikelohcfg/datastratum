@@ -42,7 +42,7 @@ impl fmt::Display for Error {
             Kind::Missing => "The selected source is missing. Choose the file again.",
             Kind::Changed => "The selected source changed. Choose the file again.",
             Kind::Protected => "This file is protected or cannot be safely opened as a local source.",
-            Kind::Locked => "The database is locked or has an outstanding write-ahead log. Close the writer and try again.",
+            Kind::Locked => "The source is in use or has an outstanding write-ahead log. Close the writer and try again.",
             Kind::Invalid => "The selected file could not be read as the requested source type.",
             Kind::Permission => "Read access to the selected source was denied.",
             Kind::Limit => "The source exceeds this preview’s supported size, type or execution limits.",

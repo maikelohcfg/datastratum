@@ -3,7 +3,7 @@ use crate::tunnel::{self, Tunnel};
 use datastratum_core::{ProfileCheck, ProfileCheckStatus, ProfileFields};
 use datastratum_credentials::SecretValue;
 use datastratum_postgres::{Config, Error, Session};
-use std::{net::Ipv4Addr, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 pub struct Material {
     pub fields: ProfileFields,
@@ -14,7 +14,6 @@ pub struct Material {
 
 pub struct LiveDatabase {
     pub session: Session,
-    pub tunnel: Option<Tunnel>,
 }
 
 pub fn diagnostic(status: ProfileCheckStatus, message: &str) -> ProfileCheck {
@@ -142,12 +141,8 @@ impl Material {
                     .and_then(|k| datastratum_profiles::fingerprint(k).ok());
                 return Result::Err(check);
             }
-            let tunnel = Tunnel::open(&self.fields, bastion, &presented)
-                .await
+            let tunnel = Tunnel::new(&self.fields, bastion, &presented)
                 .map_err(|e| diagnostic(Unavailable, e))?;
-            config
-                .hostaddr(Ipv4Addr::LOCALHOST.into())
-                .port(tunnel.port);
             Some(tunnel)
         } else {
             config.port(self.fields.port);
@@ -156,8 +151,12 @@ impl Material {
         if let Some(secret) = &self.secret {
             config.password(secret.expose());
         }
-        let session = Session::connect(config, ca).await.map_err(pg_diagnostic)?;
-        Result::Ok(LiveDatabase { session, tunnel })
+        let session = match tunnel {
+            Some(route) => Session::connect_ssh(config, ca, Arc::new(route)).await,
+            None => Session::connect(config, ca).await,
+        }
+        .map_err(pg_diagnostic)?;
+        Result::Ok(LiveDatabase { session })
     }
 }
 

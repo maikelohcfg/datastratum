@@ -3,7 +3,6 @@ use super::{
     editors::{EditorSource, OpeningTab},
 };
 use crate::profile_network::LiveDatabase;
-use crate::tunnel::Tunnel;
 use datastratum_activity::Actor;
 use datastratum_application::table::{TableDataError, TableOwner, TableTab};
 use datastratum_core::{TableDataInfo, TableNavigation, TableQuery, TableVerification};
@@ -20,7 +19,6 @@ use uuid::Uuid;
 
 struct OpenTable {
     service: Arc<TableTab>,
-    _tunnel: Option<Tunnel>,
     _slot: OwnedSemaphorePermit,
 }
 
@@ -391,7 +389,6 @@ async fn connect_table(
         .map_err(|e| e.to_string())?;
     Ok(Arc::new(OpenTable {
         service,
-        _tunnel: live.tunnel,
         _slot: slot,
     }))
 }

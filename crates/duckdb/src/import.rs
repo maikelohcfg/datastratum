@@ -14,21 +14,62 @@ pub fn read_import_parquet<E>(
         return Err(Kind::Limit.into());
     }
     let selection = Selection::capture(path, state, SourceKind::Parquet)?;
+    #[cfg(windows)]
+    let (native_path, locked_file) = selection.file.lock_parquet_for_import()?;
     if !selection.matches_bytes(expected)? {
         return Err(Kind::Changed.into());
     }
-    let source = selection.open()?;
-    let (fields, data) = source.engine.read_for(Duration::from_secs(30), || {
-        let relation = source.resolve_relation(&source.engine, None)?;
-        if relation.limited {
+    #[cfg(unix)]
+    let (fields, data) = decode_snapshot(expected)?;
+    #[cfg(windows)]
+    let (fields, data) = decode(&locked_file, &native_path.path)?;
+    if !selection.matches_bytes(expected)? {
+        return Err(Kind::Changed.into());
+    }
+    if let Err(e) = accept(&fields, None) {
+        return Ok(Err(e));
+    }
+    for row in data.rows {
+        if let Err(e) = accept(&fields, Some(row)) {
+            return Ok(Err(e));
+        }
+    }
+    Ok(Ok(()))
+}
+
+#[cfg(unix)]
+pub(super) fn decode_snapshot(bytes: &[u8]) -> Result<(Vec<Column>, crate::Preview)> {
+    use std::{
+        io::Write,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+    let mut file = tempfile::tempfile()?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    if file.metadata()?.nlink() != 0 {
+        return Err(Kind::Protected.into());
+    }
+    datastratum_workspace::unix_permissions::check_private(&file).map_err(|_| Kind::Protected)?;
+    file.write_all(bytes)?;
+    decode(&file, &crate::source::descriptor_path(&file))
+}
+
+fn decode(file: &std::fs::File, path: &Path) -> Result<(Vec<Column>, crate::Preview)> {
+    crate::source::check_parquet(file)?;
+    let path = path.to_str().ok_or(Kind::Invalid)?;
+    let engine = Engine::open(None)?;
+    engine.timed(|| {
+        engine.restrict_to_parquet(path)?;
+        engine.execute("SET lock_configuration=true")
+    })?;
+    engine.read_for(Duration::from_secs(30), || {
+        let (mut fields, limited) = preview::parquet_columns(&engine, path)?;
+        if limited {
             return Err(Kind::Limit.into());
         }
-        let path = source.native_path.path.to_str().ok_or(Kind::Invalid)?;
-        let names = physical_names(&source.engine, path)?;
-        if names.len() != relation.columns.len() {
+        let names = physical_names(&engine, path)?;
+        if names.len() != fields.len() {
             return Err(Kind::Invalid.into());
         }
-        let mut fields = relation.columns;
         let mut projection = Vec::with_capacity(fields.len());
         let mut selected = Vec::with_capacity(fields.len());
         let mut aliases = Vec::with_capacity(fields.len());
@@ -53,33 +94,19 @@ pub fn read_import_parquet<E>(
         let sql = format!(
             "SELECT {} FROM {} AS src({})",
             projection.join(", "),
-            relation.from,
+            preview::parquet(path),
             aliases.join(", ")
         );
         let decoded_limit = 64 * 1024 * 1024;
         let row_overhead =
             std::mem::size_of::<Vec<Value>>() + selected.len() * std::mem::size_of::<Value>();
         let row_limit = (decoded_limit / row_overhead).min(100_000);
-        let data =
-            preview::bounded_projection(&source.engine, &sql, selected, row_limit, decoded_limit)?;
+        let data = preview::bounded_projection(&engine, &sql, selected, row_limit, decoded_limit)?;
         if data.limited {
             return Err(Kind::Limit.into());
         }
         Ok((fields, data))
-    })?;
-    source.status()?;
-    if !selection.matches_bytes(expected)? {
-        return Err(Kind::Changed.into());
-    }
-    if let Err(e) = accept(&fields, None) {
-        return Ok(Err(e));
-    }
-    for row in data.rows {
-        if let Err(e) = accept(&fields, Some(row)) {
-            return Ok(Err(e));
-        }
-    }
-    Ok(Ok(()))
+    })
 }
 
 // parquet_schema lists the root and all descendants in pre-order. The engine's

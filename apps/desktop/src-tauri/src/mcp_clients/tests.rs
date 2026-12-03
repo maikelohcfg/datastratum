@@ -63,6 +63,7 @@ fn grant(clock: &Clock, now: Now) -> Grant {
     let deadline = clock.deadline(now, Duration::from_secs(900));
     Grant {
         id: new_id(),
+        bridge_session: None,
         owner: new_id(),
         revision: 3,
         environment: "development".into(),
@@ -505,4 +506,109 @@ fn comparison_review_is_bound_to_one_paired_stdio_session() {
     assert!(!registry.comparisons.contains_key(&original));
     assert_eq!(registry.comparison_session(&owner).unwrap(), second.session);
     assert!(registry.admitted(&second.session).is_ok());
+}
+
+#[test]
+fn metadata_renewal_keeps_only_independently_authorized_bridge_sessions() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(directory.path()).unwrap();
+    let clock = Clock::new();
+    let now = clock.now().unwrap();
+    let first = peer(1, Some(22));
+    let (owner, code) = pair(&mut registry, &clock, now, &first);
+    registry.confirm(&owner, &code).unwrap();
+    let metadata = grant(&clock, now);
+    let pending = new_id();
+    let mut audit = Audit::grant(&owner, &metadata);
+    audit.grant = pending.clone();
+    audit.tool = Some("explain_query");
+    registry
+        .query_stdout
+        .entry(first.session.clone())
+        .or_default()
+        .insert((pending, false), audit);
+    let client = registry.clients.get_mut(&owner).unwrap();
+    client.grant = Some(metadata);
+    client.view.status = "active".into();
+    let second = peer(2, Some(22));
+    assert!(matches!(
+        registry.opened(&clock, now, &second).unwrap(),
+        Pairing::Resumed
+    ));
+    assert!(registry.admitted(&second.session).is_ok());
+    assert!(registry.comparison_session(&owner).is_err());
+
+    // Failed or expired reviews can leave empty slots without any remaining authority.
+    registry.rows.entry(second.session.clone()).or_default();
+    registry.queries.entry(second.session.clone()).or_default();
+    registry
+        .changes
+        .slots
+        .entry(second.session.clone())
+        .or_default();
+    registry.finish(&owner, "expired", "Grant expired").unwrap();
+    assert_eq!(registry.comparison_session(&owner).unwrap(), first.session);
+    assert!(!registry.sessions.contains_key(&second.session));
+    assert!(!registry.peers.contains_key(&second.session));
+    assert!(registry.query_stdout.contains_key(&first.session));
+
+    let mut renewed = grant(&clock, now);
+    renewed.view.reconnect = false;
+    renewed.bridge_session = Some(first.session.clone());
+    let client = registry.clients.get_mut(&owner).unwrap();
+    client.grant = Some(renewed);
+    client.view.status = "active".into();
+    assert!(registry.admitted(&first.session).is_ok());
+    assert!(registry.admitted(&second.session).is_err());
+    // Even another live mapping for this registration cannot consume a socket-bound grant.
+    registry.sessions.insert(second.session.clone(), owner);
+    assert!(registry.admitted(&second.session).is_err());
+    registry.close(&first.session).unwrap();
+    assert!(registry.admitted(&second.session).is_err());
+}
+
+#[test]
+fn routine_mcp_activity_has_separate_retention_across_upgrades_and_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let private = directory.path().join("external-mcp");
+    crate::private_state::private_dir(&private).unwrap();
+    let path = private.join("grants.sqlite");
+    crate::private_state::private_file(&path).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE events(seq INTEGER PRIMARY KEY,client TEXT NOT NULL,outcome TEXT NOT NULL,columns_count INTEGER NOT NULL);
+        INSERT INTO events VALUES(1,'legacy','Client access revoked',0);
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<48)
+        INSERT INTO events(client,outcome,columns_count) SELECT 'pending','Tool request denied',0 FROM n;").unwrap();
+    drop(db);
+
+    let store = Store::open(directory.path()).unwrap();
+    let clock = Clock::new();
+    let audit = Audit::describe("registered", &grant(&clock, clock.now().unwrap()));
+    store
+        .scoped(&audit, "describe_object delivered", 1)
+        .unwrap();
+    for _ in 0..52 {
+        store.event("pending", "Tool request denied", 0).unwrap();
+        store
+            .event("pending", "Ungranted metadata request denied", 0)
+            .unwrap();
+        store.event("pending", "Pairing expired", 0).unwrap();
+        store
+            .event("registered", "Verified client reconnected", 0)
+            .unwrap();
+        store.scoped(&audit, "describe_object denied", 0).unwrap();
+    }
+    drop(store);
+
+    let store = Store::open(directory.path()).unwrap();
+    let activity = store.activity().unwrap();
+    assert_eq!(activity.len(), 18);
+    assert!(activity[0].contains("Client access revoked"));
+    assert!(activity[1].contains("describe_object delivered"));
+    let db = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        18
+    );
 }

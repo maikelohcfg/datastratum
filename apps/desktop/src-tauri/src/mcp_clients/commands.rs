@@ -96,12 +96,13 @@ pub(crate) async fn mcp_clients_scope(
         return Err(STALE.into());
     }
     let review_id = new_id();
-    state.access(|r, _| {
+    let bridge_session = state.access(|r, _| {
         r.paired(&client_id)?;
+        let bridge_session = r.comparison_session(&client_id)?;
         let c = r.clients.get_mut(&client_id).ok_or(UNPAIRED)?;
         c.review = None;
         c.reviewing = Some(review_id.clone());
-        Ok(())
+        Ok(bridge_session)
     })?;
     let _permit = state
         .readers
@@ -124,12 +125,16 @@ pub(crate) async fn mcp_clients_scope(
     };
     let review = Arc::new(Review {
         view: view.clone(),
+        bridge_session,
         source,
         table: observed,
         opened: Instant::now(),
     });
     state.access(|r, _| {
         r.paired(&client_id)?;
+        if r.comparison_session(&client_id)? != review.bridge_session {
+            return Err(UNPAIRED.into());
+        }
         let c = r.clients.get_mut(&client_id).ok_or(UNPAIRED)?;
         if c.reviewing.as_deref() != Some(&review_id) {
             return Err(STALE.into());
@@ -187,6 +192,9 @@ pub(crate) async fn mcp_clients_grant(
         .with_authority(&workbench, &profiles, || {
             state.access(|r, now| {
                 let client = r.paired(&client_id)?;
+                if r.comparison_session(&client_id)? != review.bridge_session {
+                    return Err(UNPAIRED.into());
+                }
                 if client.review.as_ref().is_none_or(|v| {
                     v.view.id != scope_id || v.opened.elapsed() >= Duration::from_secs(300)
                 }) {
@@ -221,6 +229,7 @@ pub(crate) async fn mcp_clients_grant(
                 };
                 let grant = Grant {
                     id: new_id(),
+                    bridge_session: (!reconnect).then(|| review.bridge_session.clone()),
                     view: view.clone(),
                     owner: source.owner.to_string(),
                     revision: source.target.connection_revision,

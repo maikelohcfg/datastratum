@@ -1,4 +1,6 @@
 use super::*;
+use crate::ssh::Route;
+use std::sync::Arc;
 use std::{
     fs::File,
     io::{Read, Seek, Write},
@@ -7,6 +9,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -341,6 +344,7 @@ fn connection(c: &mut Command, a: &Access<'_>) -> Result<()> {
         .env("PGUSER", a.user)
         .env("PGDATABASE", a.database)
         .env("PGSSLMODE", "verify-full")
+        .env("PGSSLNEGOTIATION", "postgres")
         .env("PGGSSENCMODE", "disable")
         .env("PGCONNECT_TIMEOUT", "8")
         .env("PGCLIENTENCODING", "UTF8")
@@ -353,21 +357,79 @@ fn connection(c: &mut Command, a: &Access<'_>) -> Result<()> {
     }
     Ok(())
 }
+// libpq opens its own TCP socket. Keep its original TLS hostname and verify-full
+// handshake, and admit exactly the connecting socket of our live utility process.
+// The listener is dropped before opening the bastion channel.
+struct UtilityForward {
+    listener: TcpListener,
+    route: Arc<dyn Route>,
+}
+impl UtilityForward {
+    async fn relay(self, pid: u32) -> Result<()> {
+        let server = self.listener.local_addr().map_err(io)?;
+        let (mut socket, mut channel) = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let (mut socket, client) = self.listener.accept().await.map_err(io)?;
+                if client.ip() != std::net::Ipv4Addr::LOCALHOST {
+                    continue;
+                }
+                let route = self.route.clone();
+                let owns = tokio::task::spawn_blocking(move || {
+                    route.owns_utility_socket(pid, client.port(), server.port())
+                })
+                .await
+                .map_err(|_| Error::new("The backup utility socket could not be authenticated."))?;
+                if !owns { continue; }
+                // libpq waits for the server's response to this exact request.
+                // Reject closed or preloaded connections even if the kernel has
+                // already recycled their tuple for a new socket in the child.
+                const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+                let mut request = [0; 8];
+                if socket.read_exact(&mut request).await.is_err() || request != SSL_REQUEST
+                    || !matches!(socket.try_read(&mut [0]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock) {
+                    continue;
+                }
+                drop(self.listener);
+                let mut channel = self.route.open().map_err(io)?;
+                channel.io.write_all(&request).await.map_err(io)?;
+                return Ok::<_, Error>((socket, channel));
+            }
+        })
+        .await
+        .map_err(|_| Error::new("The private backup utility connection timed out."))??;
+        tokio::io::copy_bidirectional(&mut socket, &mut channel.io)
+            .await
+            .map_err(io)?;
+        Ok(())
+    }
+}
 async fn run<W: tokio::io::AsyncWrite + Unpin>(
     c: Command,
     w: &mut W,
     max: u64,
     stop: &AtomicBool,
     name: &str,
+    forward: Option<UtilityForward>,
 ) -> Result<(u64, String)> {
     check_stop(stop)?;
     let mut cmd = tokio::process::Command::from(c);
     cmd.kill_on_drop(true).stdout(Stdio::piped());
     let mut child = cmd.spawn().map_err(io)?;
+    let pid = child
+        .id()
+        .ok_or_else(|| Error::new("The native utility process is unavailable."))?;
     let mut stdout = child.stdout.take().expect("piped output");
+    let relay = async {
+        if let Some(forward) = forward {
+            forward.relay(pid).await?;
+        }
+        // A clean SSH EOF still requires the utility's exit status and full output.
+        std::future::pending::<Result<(u64, String)>>().await
+    };
     let r = tokio::select! {
         biased;
         _=stopped(stop)=>Err(Error::new("The local PostgreSQL utility was stopped.")),
+        failure=relay=>failure,
         _=tokio::time::sleep(UTILITY_DEADLINE)=>Err(Error::new("The PostgreSQL utility exceeded its time limit.")),
         res=async{
             let result=copy_bounded(&mut stdout,w,max).await?;
@@ -392,6 +454,7 @@ pub(super) async fn create(
     tools: &Utilities,
     access: &Access<'_>,
     stop: &AtomicBool,
+    route: Option<Arc<dyn Route>>,
 ) -> Result<(u64, String)> {
     check_tools(tools).await?;
     safe_path(path)?;
@@ -411,6 +474,18 @@ pub(super) async fn create(
         .map_err(io)?;
     let mut c = command(&tools.dump);
     connection(&mut c, access)?;
+    let forward = if let Some(route) = route {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(io)?;
+        c.env("PGHOSTADDR", "127.0.0.1").env(
+            "PGPORT",
+            listener.local_addr().map_err(io)?.port().to_string(),
+        );
+        Some(UtilityForward { listener, route })
+    } else {
+        None
+    };
     let tag = format!("ds_backup_{}", Uuid::new_v4().simple());
     c.env("PGAPPNAME", &tag);
     let _pass = attach(&mut c, "PGPASSFILE", &passline(access.password)?)?;
@@ -440,7 +515,7 @@ pub(super) async fn create(
         }
     };
     let result = {
-        let job = run(c, &mut out, ARCHIVE_LIMIT, stop, "pg_dump");
+        let job = run(c, &mut out, ARCHIVE_LIMIT, stop, "pg_dump", forward);
         tokio::pin!(job);
         tokio::select! {
             seen=reader_seen=>{seen?;job.await?}
@@ -494,6 +569,7 @@ pub async fn verify_archive_toc(
         16 * 1024 * 1024,
         stop,
         "pg_restore",
+        None,
     )
     .await?;
     if bytes == 0 {
@@ -509,7 +585,7 @@ async fn decode_sql(f: File, tools: &Utilities, stop: &AtomicBool) -> Result<Str
         .args(["--format=custom", "--file=-", "--restrict-key", &token])
         .stdin(Stdio::from(f));
     let mut decoded = Vec::new();
-    run(c, &mut decoded, DECODE_LIMIT, stop, "pg_restore").await?;
+    run(c, &mut decoded, DECODE_LIMIT, stop, "pg_restore", None).await?;
     let mut sql =
         String::from_utf8(decoded).map_err(|_| Error::new("The decoded archive is not UTF-8."))?;
     let open = format!("\\restrict {token}");
