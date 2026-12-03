@@ -1,0 +1,768 @@
+//! Typed column definitions and the reviewed `CREATE TABLE` statement for a new table.
+//!
+//! Every identifier is quoted here and every default is parsed for its column type, so
+//! the WebView supplies names, choices and literal text but never SQL.
+use super::*;
+use datastratum_core::{
+    DesignerColumnDraft, DesignerDefault, DesignerIdentity, DesignerKey, DesignerTableDraft,
+};
+
+pub(super) const MAX_COLUMNS: usize = 64;
+const MAX_KEYS: usize = 16;
+const MAX_KEY_COLUMNS: usize = 32;
+const MAX_LITERAL: usize = 4096;
+const MAX_COMMENT: usize = 1024;
+const MAX_CHARACTERS: u32 = 10_485_760;
+pub(super) const SYSTEM_COLUMNS: [&str; 6] = ["tableoid", "xmin", "xmax", "cmin", "cmax", "ctid"];
+
+fn invalid(message: &str) -> MigrationError {
+    error(Failure::Limit, message, None)
+}
+
+/// The canonical PostgreSQL type text, exactly as `format_type` reports it afterwards.
+pub(super) fn type_sql(
+    kind: DesignerType,
+    length: Option<u32>,
+    precision: Option<u32>,
+    scale: Option<u32>,
+) -> Result<String> {
+    use DesignerType as T;
+    let plain = |name: &str| {
+        if length.is_some() || precision.is_some() || scale.is_some() {
+            return Err(invalid(
+                "This PostgreSQL type takes no length, precision or scale.",
+            ));
+        }
+        Ok(name.to_owned())
+    };
+    match kind {
+        T::Text => plain("text"),
+        T::Bigint => plain("bigint"),
+        T::Integer => plain("integer"),
+        T::Smallint => plain("smallint"),
+        T::Boolean => plain("boolean"),
+        T::Real => plain("real"),
+        T::DoublePrecision => plain("double precision"),
+        T::Date => plain("date"),
+        T::Time => plain("time without time zone"),
+        T::Timestamp => plain("timestamp without time zone"),
+        T::Timestamptz => plain("timestamp with time zone"),
+        T::Uuid => plain("uuid"),
+        T::Json => plain("json"),
+        T::Jsonb => plain("jsonb"),
+        T::Bytea => plain("bytea"),
+        T::Numeric => {
+            if length.is_some() {
+                return Err(invalid("numeric takes a precision and scale, not a length."));
+            }
+            match (precision, scale) {
+                (None, None) => Ok("numeric".into()),
+                (Some(p), s) if (1..=1000).contains(&p) && s.unwrap_or(0) <= p => {
+                    Ok(format!("numeric({p},{})", s.unwrap_or(0)))
+                }
+                _ => Err(invalid(
+                    "Enter a numeric precision of 1–1000 and a scale from 0 to the precision.",
+                )),
+            }
+        }
+        T::Varchar | T::Char => {
+            if precision.is_some() || scale.is_some() {
+                return Err(invalid("Character types take a length only."));
+            }
+            match (kind, length) {
+                (T::Varchar, None) => Ok("character varying".into()),
+                (T::Char, None) => Ok("character(1)".into()),
+                (_, Some(n)) if (1..=MAX_CHARACTERS).contains(&n) => Ok(format!(
+                    "{}({n})",
+                    if kind == T::Varchar {
+                        "character varying"
+                    } else {
+                        "character"
+                    }
+                )),
+                _ => Err(invalid("Enter a character length of 1–10485760.")),
+            }
+        }
+    }
+}
+
+/// Quote arbitrary text as one string constant, independent of
+/// `standard_conforming_strings`.
+fn text_literal(value: &str) -> String {
+    let doubled = value.replace('\'', "''");
+    if value.contains('\\') {
+        format!("E'{}'", doubled.replace('\\', "\\\\"))
+    } else {
+        format!("'{doubled}'")
+    }
+}
+
+fn temporal(value: &str, date: bool, time: bool, zone: bool) -> bool {
+    let bytes = value.as_bytes();
+    let digits = |from: usize, len: usize| {
+        bytes.len() >= from + len && bytes[from..from + len].iter().all(u8::is_ascii_digit)
+    };
+    let number = |from: usize, len: usize| {
+        value[from..from + len].parse::<u32>().unwrap_or(u32::MAX)
+    };
+    let mut at = 0;
+    if date {
+        if !(digits(0, 4) && bytes.get(4) == Some(&b'-') && digits(5, 2))
+            || bytes.get(7) != Some(&b'-')
+            || !digits(8, 2)
+            || !(1..=12).contains(&number(5, 2))
+            || !(1..=31).contains(&number(8, 2))
+        {
+            return false;
+        }
+        at = 10;
+        if !time {
+            return bytes.len() == at;
+        }
+        if !matches!(bytes.get(at), Some(b' ' | b'T')) {
+            return false;
+        }
+        at += 1;
+    }
+    if !(digits(at, 2) && bytes.get(at + 2) == Some(&b':') && digits(at + 3, 2))
+        || number(at, 2) > 23
+        || number(at + 3, 2) > 59
+    {
+        return false;
+    }
+    at += 5;
+    if bytes.get(at) == Some(&b':') {
+        if !digits(at + 1, 2) || number(at + 1, 2) > 59 {
+            return false;
+        }
+        at += 3;
+        if bytes.get(at) == Some(&b'.') {
+            let fraction = bytes[at + 1..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if !(1..=6).contains(&fraction) {
+                return false;
+            }
+            at += 1 + fraction;
+        }
+    }
+    if zone && at < bytes.len() {
+        if bytes[at] == b'Z' {
+            at += 1;
+        } else if matches!(bytes[at], b'+' | b'-') {
+            if !digits(at + 1, 2) || number(at + 1, 2) > 15 {
+                return false;
+            }
+            at += 3;
+            if bytes.get(at) == Some(&b':') {
+                if !digits(at + 1, 2) || number(at + 1, 2) > 59 {
+                    return false;
+                }
+                at += 3;
+            }
+        }
+    }
+    at == bytes.len()
+}
+
+fn literal(kind: DesignerType, native: &str, value: &str) -> Result<String> {
+    use DesignerType as T;
+    if value.len() > MAX_LITERAL || value.contains('\0') {
+        return Err(invalid(
+            "A default literal can hold at most 4096 bytes and no NUL character.",
+        ));
+    }
+    let trimmed = value.trim();
+    let refused = |what: &str| invalid(&format!("Enter {what} for this column's default."));
+    let cast = |text: &str| format!("{}::{native}", text_literal(text));
+    Ok(match kind {
+        T::Text | T::Varchar | T::Char => text_literal(value),
+        T::Smallint => trimmed
+            .parse::<i16>()
+            .map_err(|_| refused("a whole number from -32768 to 32767"))?
+            .to_string(),
+        T::Integer => trimmed
+            .parse::<i32>()
+            .map_err(|_| refused("a whole number that fits integer"))?
+            .to_string(),
+        T::Bigint => trimmed
+            .parse::<i64>()
+            .map_err(|_| refused("a whole number that fits bigint"))?
+            .to_string(),
+        T::Numeric => {
+            let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
+            let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+            if whole.is_empty()
+                || fraction.is_empty()
+                || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+                || trimmed.len() > 1100
+            {
+                return Err(refused("a decimal number such as 12.50"));
+            }
+            trimmed.to_owned()
+        }
+        T::Real | T::DoublePrecision => {
+            if !trimmed.parse::<f64>().is_ok_and(f64::is_finite)
+                || !trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
+            {
+                return Err(refused("a finite number"));
+            }
+            cast(trimmed)
+        }
+        T::Boolean => match trimmed.to_ascii_lowercase().as_str() {
+            "true" => "true".into(),
+            "false" => "false".into(),
+            _ => return Err(refused("true or false")),
+        },
+        T::Date if temporal(trimmed, true, false, false) => cast(trimmed),
+        T::Date => return Err(refused("a date as YYYY-MM-DD")),
+        T::Time if temporal(trimmed, false, true, false) => cast(trimmed),
+        T::Time => return Err(refused("a time as HH:MM or HH:MM:SS")),
+        T::Timestamp if temporal(trimmed, true, true, false) => cast(trimmed),
+        T::Timestamp => return Err(refused("a timestamp as YYYY-MM-DD HH:MM:SS")),
+        T::Timestamptz if temporal(trimmed, true, true, true) => cast(trimmed),
+        T::Timestamptz => {
+            return Err(refused(
+                "a timestamp as YYYY-MM-DD HH:MM:SS with an optional Z or ±HH:MM offset",
+            ));
+        }
+        T::Uuid => cast(
+            &uuid::Uuid::try_parse(trimmed)
+                .map_err(|_| refused("a UUID"))?
+                .hyphenated()
+                .to_string(),
+        ),
+        T::Json | T::Jsonb => {
+            serde_json::from_str::<serde::de::IgnoredAny>(value)
+                .map_err(|_| refused("valid JSON"))?;
+            cast(value)
+        }
+        T::Bytea => {
+            if trimmed.len() % 2 != 0 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(refused("an even number of hexadecimal digits"));
+            }
+            format!("decode('{}','hex')", trimmed.to_ascii_lowercase())
+        }
+    })
+}
+
+/// The reviewed default expression, or `None` when PostgreSQL stores no default.
+pub(super) fn default_sql(
+    kind: DesignerType,
+    native: &str,
+    default: &DesignerDefault,
+) -> Result<String> {
+    use DesignerType as T;
+    let mismatch = || invalid("That default expression does not apply to this column type.");
+    match default {
+        DesignerDefault::Null => Ok("NULL".into()),
+        DesignerDefault::Now if matches!(kind, T::Timestamp | T::Timestamptz) => Ok("now()".into()),
+        DesignerDefault::CurrentDate if kind == T::Date => Ok("CURRENT_DATE".into()),
+        DesignerDefault::RandomUuid if kind == T::Uuid => Ok("gen_random_uuid()".into()),
+        DesignerDefault::Literal(value) => literal(kind, native, value),
+        _ => Err(mismatch()),
+    }
+}
+
+/// PostgreSQL keeps no catalog default for an explicit `DEFAULT NULL`.
+pub(super) fn stores_default(default: Option<&DesignerDefault>) -> bool {
+    default.is_some_and(|d| *d != DesignerDefault::Null)
+}
+
+pub(super) struct Column {
+    pub name: String,
+    pub native: String,
+    pub not_null: bool,
+    pub has_default: bool,
+    pub identity: &'static str,
+    sql: String,
+}
+
+pub(super) struct Constraint {
+    pub name: String,
+    pub primary: bool,
+    pub columns: Vec<String>,
+}
+
+/// A validated new table: what will be created and what the catalog must show afterwards.
+pub(super) struct Layout {
+    pub columns: Vec<Column>,
+    pub constraints: Vec<Constraint>,
+    pub comment: Option<String>,
+}
+
+fn column(draft: &DesignerColumnDraft, in_key: bool, max: u32) -> Result<Column> {
+    validate(&draft.name, max)?;
+    if SYSTEM_COLUMNS.contains(&draft.name.as_str()) {
+        return Err(invalid(
+            "PostgreSQL reserves that name for a system column. Choose another column name.",
+        ));
+    }
+    let native = type_sql(draft.data_type, draft.length, draft.precision, draft.scale)?;
+    let mut sql = format!("{} {native}", quote(&draft.name));
+    let mut identity = "";
+    if let Some(kind) = draft.identity {
+        if !matches!(
+            draft.data_type,
+            DesignerType::Smallint | DesignerType::Integer | DesignerType::Bigint
+        ) {
+            return Err(invalid(
+                "Only smallint, integer and bigint columns can be identity columns.",
+            ));
+        }
+        if draft.default.is_some() {
+            return Err(invalid(
+                "An identity column generates its own values and cannot also have a default.",
+            ));
+        }
+        if draft.nullable {
+            return Err(invalid("An identity column is always NOT NULL."));
+        }
+        identity = match kind {
+            DesignerIdentity::Always => "a",
+            DesignerIdentity::ByDefault => "d",
+        };
+        sql.push_str(match kind {
+            DesignerIdentity::Always => " GENERATED ALWAYS AS IDENTITY",
+            DesignerIdentity::ByDefault => " GENERATED BY DEFAULT AS IDENTITY",
+        });
+    }
+    let not_null = !draft.nullable || in_key;
+    if let Some(default) = &draft.default {
+        if not_null && *default == DesignerDefault::Null {
+            return Err(invalid("A NOT NULL column cannot default to NULL."));
+        }
+        sql.push_str(" DEFAULT ");
+        sql.push_str(&default_sql(draft.data_type, &native, default)?);
+    }
+    if not_null {
+        sql.push_str(" NOT NULL");
+    }
+    Ok(Column {
+        name: draft.name.clone(),
+        native,
+        not_null,
+        has_default: stores_default(draft.default.as_ref()),
+        identity,
+        sql,
+    })
+}
+
+fn key(
+    table: &str,
+    key: &DesignerKey,
+    primary: bool,
+    columns: &[DesignerColumnDraft],
+    max: u32,
+) -> Result<Constraint> {
+    if key.columns.is_empty() || key.columns.len() > MAX_KEY_COLUMNS {
+        return Err(invalid("A key needs 1–32 columns."));
+    }
+    for (index, name) in key.columns.iter().enumerate() {
+        if !columns.iter().any(|c| c.name == *name) {
+            return Err(invalid("A key names a column this table does not have."));
+        }
+        if key.columns[..index].contains(name) {
+            return Err(invalid("A key lists the same column twice."));
+        }
+    }
+    let name = key.name.clone().unwrap_or_else(|| {
+        if primary {
+            format!("{table}_pkey")
+        } else {
+            format!("{table}_{}_key", key.columns.join("_"))
+        }
+    });
+    if name.len() > max as usize {
+        return Err(invalid(&format!(
+            "The generated constraint name exceeds {max} bytes. Enter a shorter constraint name."
+        )));
+    }
+    validate(&name, max)?;
+    Ok(Constraint {
+        name,
+        primary,
+        columns: key.columns.clone(),
+    })
+}
+
+pub(super) fn layout(base: &Baseline, draft: &DesignerTableDraft) -> Result<Layout> {
+    let max = base.max_identifier_bytes;
+    for name in [&base.schema, &base.table] {
+        validate(name, max)?;
+    }
+    if draft.columns.is_empty() || draft.columns.len() > MAX_COLUMNS {
+        return Err(invalid("A new table needs 1–64 columns."));
+    }
+    if draft.uniques.len() > MAX_KEYS {
+        return Err(invalid("A new table can have at most 16 unique constraints."));
+    }
+    let mut constraints = Vec::new();
+    if let Some(primary) = &draft.primary_key {
+        constraints.push(key(&base.table, primary, true, &draft.columns, max)?);
+    }
+    for unique in &draft.uniques {
+        constraints.push(key(&base.table, unique, false, &draft.columns, max)?);
+    }
+    for (index, constraint) in constraints.iter().enumerate() {
+        if constraint.name == base.table
+            || constraints[..index].iter().any(|c| c.name == constraint.name)
+        {
+            return Err(collision());
+        }
+        let mut sorted = constraint.columns.clone();
+        sorted.sort();
+        if constraints[..index].iter().any(|c| {
+            let mut other = c.columns.clone();
+            other.sort();
+            other == sorted
+        }) {
+            return Err(invalid("Two keys cover the same columns."));
+        }
+    }
+    let mut columns = Vec::new();
+    for (index, draft_column) in draft.columns.iter().enumerate() {
+        if draft.columns[..index]
+            .iter()
+            .any(|c| c.name == draft_column.name)
+        {
+            return Err(duplicate());
+        }
+        let in_primary = draft
+            .primary_key
+            .as_ref()
+            .is_some_and(|k| k.columns.contains(&draft_column.name));
+        columns.push(column(draft_column, in_primary, max)?);
+    }
+    let comment = match draft.comment.as_deref() {
+        None | Some("") => None,
+        Some(text) if text.len() <= MAX_COMMENT && !text.contains('\0') => Some(text.to_owned()),
+        Some(_) => {
+            return Err(invalid(
+                "A table comment can hold at most 1024 bytes and no NUL character.",
+            ));
+        }
+    };
+    Ok(Layout {
+        columns,
+        constraints,
+        comment,
+    })
+}
+
+pub(super) fn statements(base: &Baseline, layout: &Layout) -> Vec<String> {
+    let table = qualified(&base.schema, &base.table);
+    let mut lines: Vec<String> = layout.columns.iter().map(|c| c.sql.clone()).collect();
+    for constraint in &layout.constraints {
+        lines.push(format!(
+            "CONSTRAINT {} {} ({})",
+            quote(&constraint.name),
+            if constraint.primary {
+                "PRIMARY KEY"
+            } else {
+                "UNIQUE"
+            },
+            constraint
+                .columns
+                .iter()
+                .map(|c| quote(c))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let mut sql = vec![format!("CREATE TABLE {table} (\n  {}\n);", lines.join(",\n  "))];
+    if let Some(comment) = &layout.comment {
+        sql.push(format!(
+            "COMMENT ON TABLE {table} IS {};",
+            text_literal(comment)
+        ));
+    }
+    sql
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use DesignerType as T;
+
+    fn vacant() -> Baseline {
+        Baseline {
+            database: "fixture_db".into(),
+            schema: "app".into(),
+            table: "Order \"items\"".into(),
+            login: "owner".into(),
+            role: "owner".into(),
+            server: "local socket".into(),
+            server_start: String::new(),
+            cluster: None,
+            server_version: "16.16".into(),
+            database_oid: 1,
+            schema_oid: 2,
+            table_oid: 0,
+            login_oid: 3,
+            role_oid: 3,
+            max_identifier_bytes: 63,
+            can_alter: true,
+            columns: Vec::new(),
+            definitions: Vec::new(),
+            fingerprint: ABSENT.into(),
+        }
+    }
+    fn col(name: &str, data_type: DesignerType) -> DesignerColumnDraft {
+        DesignerColumnDraft {
+            name: name.into(),
+            data_type,
+            length: None,
+            precision: None,
+            scale: None,
+            nullable: true,
+            default: None,
+            identity: None,
+        }
+    }
+    fn table(columns: Vec<DesignerColumnDraft>) -> DesignerTableDraft {
+        DesignerTableDraft {
+            columns,
+            primary_key: None,
+            uniques: Vec::new(),
+            comment: None,
+        }
+    }
+    fn sql(draft: &DesignerTableDraft) -> Result<Vec<String>> {
+        let base = vacant();
+        Ok(statements(&base, &layout(&base, draft)?))
+    }
+
+    #[test]
+    fn every_type_renders_its_canonical_name() {
+        let cases = [
+            (T::Smallint, None, None, None, "smallint"),
+            (T::Integer, None, None, None, "integer"),
+            (T::Bigint, None, None, None, "bigint"),
+            (T::Numeric, None, None, None, "numeric"),
+            (T::Numeric, None, Some(12), Some(2), "numeric(12,2)"),
+            (T::Numeric, None, Some(5), None, "numeric(5,0)"),
+            (T::Real, None, None, None, "real"),
+            (T::DoublePrecision, None, None, None, "double precision"),
+            (T::Boolean, None, None, None, "boolean"),
+            (T::Text, None, None, None, "text"),
+            (T::Varchar, None, None, None, "character varying"),
+            (T::Varchar, Some(80), None, None, "character varying(80)"),
+            (T::Char, None, None, None, "character(1)"),
+            (T::Char, Some(3), None, None, "character(3)"),
+            (T::Date, None, None, None, "date"),
+            (T::Time, None, None, None, "time without time zone"),
+            (T::Timestamp, None, None, None, "timestamp without time zone"),
+            (T::Timestamptz, None, None, None, "timestamp with time zone"),
+            (T::Uuid, None, None, None, "uuid"),
+            (T::Json, None, None, None, "json"),
+            (T::Jsonb, None, None, None, "jsonb"),
+            (T::Bytea, None, None, None, "bytea"),
+        ];
+        for (kind, length, precision, scale, expected) in cases {
+            assert_eq!(type_sql(kind, length, precision, scale).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn type_parameters_are_refused_where_they_do_not_apply() {
+        assert!(type_sql(T::Text, Some(5), None, None).is_err());
+        assert!(type_sql(T::Integer, None, Some(5), None).is_err());
+        assert!(type_sql(T::Numeric, Some(5), None, None).is_err());
+        assert!(type_sql(T::Numeric, None, None, Some(2)).is_err());
+        assert!(type_sql(T::Numeric, None, Some(4), Some(5)).is_err());
+        assert!(type_sql(T::Numeric, None, Some(0), None).is_err());
+        assert!(type_sql(T::Numeric, None, Some(1001), None).is_err());
+        assert!(type_sql(T::Varchar, Some(0), None, None).is_err());
+        assert!(type_sql(T::Char, Some(MAX_CHARACTERS + 1), None, None).is_err());
+        assert!(type_sql(T::Varchar, None, Some(3), None).is_err());
+    }
+
+    #[test]
+    fn a_table_with_keys_and_a_comment_is_rendered_with_quoted_identifiers() {
+        let mut id = col("id", T::Bigint);
+        id.nullable = false;
+        id.identity = Some(DesignerIdentity::Always);
+        let mut name = col("display \"name\"", T::Varchar);
+        name.length = Some(80);
+        name.nullable = false;
+        name.default = Some(DesignerDefault::Literal("it's \\ new".into()));
+        let mut created = col("created", T::Timestamptz);
+        created.default = Some(DesignerDefault::Now);
+        let mut draft = table(vec![id, name, created, col("region", T::Char)]);
+        draft.primary_key = Some(DesignerKey {
+            name: None,
+            columns: vec!["id".into()],
+        });
+        draft.uniques = vec![DesignerKey {
+            name: Some("one name per region".into()),
+            columns: vec!["region".into(), "display \"name\"".into()],
+        }];
+        draft.comment = Some("Customer's items".into());
+        assert_eq!(
+            sql(&draft).unwrap(),
+            vec![
+                "CREATE TABLE \"app\".\"Order \"\"items\"\"\" (\n  \"id\" bigint GENERATED ALWAYS AS IDENTITY NOT NULL,\n  \"display \"\"name\"\"\" character varying(80) DEFAULT E'it''s \\\\ new' NOT NULL,\n  \"created\" timestamp with time zone DEFAULT now(),\n  \"region\" character(1),\n  CONSTRAINT \"Order \"\"items\"\"_pkey\" PRIMARY KEY (\"id\"),\n  CONSTRAINT \"one name per region\" UNIQUE (\"region\", \"display \"\"name\"\"\")\n);".to_owned(),
+                "COMMENT ON TABLE \"app\".\"Order \"\"items\"\"\" IS 'Customer''s items';".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn primary_key_columns_become_not_null() {
+        let mut draft = table(vec![col("a", T::Integer), col("b", T::Text)]);
+        draft.primary_key = Some(DesignerKey {
+            name: Some("pk".into()),
+            columns: vec!["b".into(), "a".into()],
+        });
+        let base = vacant();
+        let layout = layout(&base, &draft).unwrap();
+        assert!(layout.columns.iter().all(|c| c.not_null));
+        assert_eq!(layout.constraints[0].columns, ["b", "a"]);
+    }
+
+    #[test]
+    fn typed_default_literals_are_parsed_and_quoted() {
+        let cases = [
+            (T::Smallint, " -12 ", "-12"),
+            (T::Bigint, "9223372036854775807", "9223372036854775807"),
+            (T::Numeric, "-12.50", "-12.50"),
+            (T::DoublePrecision, "1.5e3", "'1.5e3'::double precision"),
+            (T::Boolean, "TRUE", "true"),
+            (T::Text, "a'b", "'a''b'"),
+            (T::Date, "2026-12-03", "'2026-12-03'::date"),
+            (T::Time, "09:30", "'09:30'::time without time zone"),
+            (
+                T::Timestamp,
+                "2026-12-03 09:30:00.250",
+                "'2026-12-03 09:30:00.250'::timestamp without time zone",
+            ),
+            (
+                T::Timestamptz,
+                "2026-12-03T09:30:00+02:00",
+                "'2026-12-03T09:30:00+02:00'::timestamp with time zone",
+            ),
+            (
+                T::Uuid,
+                "6F1B6F2A-0000-4000-8000-000000000001",
+                "'6f1b6f2a-0000-4000-8000-000000000001'::uuid",
+            ),
+            (T::Jsonb, "{\"a\": [1, 'x']}", ""),
+            (T::Jsonb, "{\"a\":\"it's\"}", "'{\"a\":\"it''s\"}'::jsonb"),
+            (T::Bytea, "00FFab", "decode('00ffab','hex')"),
+        ];
+        for (kind, input, expected) in cases {
+            let native = type_sql(kind, None, None, None).unwrap();
+            let result = default_sql(kind, &native, &DesignerDefault::Literal(input.into()));
+            if expected.is_empty() {
+                assert!(result.is_err(), "{input}");
+            } else {
+                assert_eq!(result.unwrap(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn untyped_or_unsafe_defaults_are_refused() {
+        let refuse = |kind, default: DesignerDefault| {
+            let native = type_sql(kind, None, None, None).unwrap();
+            assert!(default_sql(kind, &native, &default).is_err(), "{default:?}");
+        };
+        let text = |v: &str| DesignerDefault::Literal(v.into());
+        refuse(T::Integer, text("1; DROP TABLE x"));
+        refuse(T::Integer, text("2147483648"));
+        refuse(T::Smallint, text("40000"));
+        refuse(T::Numeric, text("1e5"));
+        refuse(T::Numeric, text("."));
+        refuse(T::Real, text("NaN"));
+        refuse(T::DoublePrecision, text("infinity"));
+        refuse(T::Boolean, text("yes"));
+        refuse(T::Date, text("2026-13-01"));
+        refuse(T::Date, text("2026-12-03'::date; --"));
+        refuse(T::Time, text("25:00"));
+        refuse(T::Timestamp, text("2026-12-03"));
+        refuse(T::Timestamp, text("2026-12-03 09:30:00+02"));
+        refuse(T::Uuid, text("not-a-uuid"));
+        refuse(T::Json, text("{"));
+        refuse(T::Bytea, text("abc"));
+        refuse(T::Bytea, text("zz"));
+        refuse(T::Text, text("a\0b"));
+        refuse(T::Text, DesignerDefault::Now);
+        refuse(T::Timestamp, DesignerDefault::CurrentDate);
+        refuse(T::Text, DesignerDefault::RandomUuid);
+        refuse(T::Text, text(&"x".repeat(MAX_LITERAL + 1)));
+    }
+
+    #[test]
+    fn invalid_tables_are_refused() {
+        let refused = |draft: DesignerTableDraft| assert!(sql(&draft).is_err());
+        refused(table(Vec::new()));
+        refused(table((0..65).map(|i| col(&format!("c{i}"), T::Text)).collect()));
+        refused(table(vec![col("a", T::Text), col("a", T::Integer)]));
+        refused(table(vec![col("ctid", T::Text)]));
+        refused(table(vec![col("", T::Text)]));
+        refused(table(vec![col(&"n".repeat(64), T::Text)]));
+        let mut identity = col("id", T::Text);
+        identity.nullable = false;
+        identity.identity = Some(DesignerIdentity::Always);
+        refused(table(vec![identity]));
+        let mut nullable_identity = col("id", T::Integer);
+        nullable_identity.identity = Some(DesignerIdentity::ByDefault);
+        refused(table(vec![nullable_identity]));
+        let mut both = col("id", T::Integer);
+        both.nullable = false;
+        both.identity = Some(DesignerIdentity::Always);
+        both.default = Some(DesignerDefault::Literal("1".into()));
+        refused(table(vec![both]));
+        let mut null_default = col("a", T::Text);
+        null_default.nullable = false;
+        null_default.default = Some(DesignerDefault::Null);
+        refused(table(vec![null_default]));
+        let keyed = |key: DesignerKey| {
+            let mut draft = table(vec![col("a", T::Text), col("b", T::Text)]);
+            draft.primary_key = Some(key);
+            draft
+        };
+        refused(keyed(DesignerKey {
+            name: None,
+            columns: Vec::new(),
+        }));
+        refused(keyed(DesignerKey {
+            name: None,
+            columns: vec!["missing".into()],
+        }));
+        refused(keyed(DesignerKey {
+            name: None,
+            columns: vec!["a".into(), "a".into()],
+        }));
+        refused(keyed(DesignerKey {
+            name: Some("Order \"items\"".into()),
+            columns: vec!["a".into()],
+        }));
+        let mut same_columns = keyed(DesignerKey {
+            name: None,
+            columns: vec!["a".into(), "b".into()],
+        });
+        same_columns.uniques = vec![DesignerKey {
+            name: None,
+            columns: vec!["b".into(), "a".into()],
+        }];
+        refused(same_columns);
+        let mut long_comment = table(vec![col("a", T::Text)]);
+        long_comment.comment = Some("x".repeat(MAX_COMMENT + 1));
+        refused(long_comment);
+        let mut existing = vacant();
+        existing.table_oid = 7;
+        assert!(preview(
+            &existing,
+            &DesignerDraft {
+                create: Some(table(vec![col("a", T::Text)])),
+                ..DesignerDraft::add_column("", T::Text, None)
+            }
+        )
+        .is_err());
+    }
+}

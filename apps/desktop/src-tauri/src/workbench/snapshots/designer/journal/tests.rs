@@ -24,11 +24,7 @@ fn review(oid: u32) -> (Plan, DesignerView) {
         definitions: vec![],
         fingerprint: "before".into(),
     };
-    let draft = DesignerDraft {
-        column: "Carrier".into(),
-        data_type: DesignerType::Text,
-        unique_name: None,
-    };
+    let draft = DesignerDraft::add_column("Carrier", DesignerType::Text, None);
     let sql = designer::preview(&b, &draft).unwrap();
     let view = DesignerView {
         source: DesignerSource {

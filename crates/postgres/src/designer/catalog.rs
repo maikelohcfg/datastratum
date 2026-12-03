@@ -104,19 +104,7 @@ pub(super) async fn authority(c: &Client, schema: &str, table: &str) -> Result<B
             None,
         ));
     }
-    // PostgreSQL validates EXECUTE on function expressions even in an unchosen CASE arm.
-    let cluster = if r.try_get::<_, bool>(11)? {
-        Some(
-            c.query_one(
-                "SELECT system_identifier::text FROM pg_control_system()",
-                &[],
-            )
-            .await?
-            .try_get(0)?,
-        )
-    } else {
-        None
-    };
+    let cluster = cluster(c, r.try_get(11)?).await?;
     Ok(Baseline {
         database: r.try_get(0)?,
         schema: schema.into(),
@@ -141,6 +129,211 @@ pub(super) async fn authority(c: &Client, schema: &str, table: &str) -> Result<B
         definitions: Vec::new(),
         fingerprint: String::new(),
     })
+}
+
+// PostgreSQL validates EXECUTE on function expressions even in an unchosen CASE arm.
+async fn cluster(c: &Client, readable: bool) -> Result<Option<String>> {
+    if !readable {
+        return Ok(None);
+    }
+    Ok(Some(
+        c.query_one(
+            "SELECT system_identifier::text FROM pg_control_system()",
+            &[],
+        )
+        .await?
+        .try_get(0)?,
+    ))
+}
+
+const SCHEMA_ORIGIN: &str = r#"
+SELECT current_database()::text,session_user::text,current_user::text,
+       coalesce('['||host(inet_server_addr())||']:'||inet_server_port()::text,'local socket'),
+       current_setting('server_version'),d.oid,n.oid,l.oid,r.oid,
+       to_char(timezone('UTC',pg_postmaster_start_time()),'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+       has_function_privilege('pg_catalog.pg_control_system()','EXECUTE'),
+       current_setting('max_identifier_length')::int,
+       has_schema_privilege(n.oid,'CREATE') AND NOT pg_is_in_recovery()
+         AND current_setting('default_transaction_read_only')='off'
+FROM pg_database d,pg_roles l,pg_roles r,pg_namespace n
+WHERE d.datname=current_database() AND l.rolname=session_user AND r.rolname=current_user
+ AND n.nspname::text COLLATE "C"=$1 AND has_schema_privilege(n.oid,'USAGE')
+"#;
+
+/// The schema and role a new table would belong to. `can_alter` reports whether the
+/// role may create a table there; the table OID is zero and nothing is fingerprinted.
+pub(super) async fn schema_authority(c: &Client, schema: &str, table: &str) -> Result<Baseline> {
+    if schema.starts_with("pg_") || schema == "information_schema" {
+        return Err(error(
+            Failure::Denied,
+            "The table designer requires a user schema.",
+            None,
+        ));
+    }
+    let r = c
+        .query_opt(SCHEMA_ORIGIN, &[&schema])
+        .await?
+        .ok_or_else(stale)?;
+    Ok(Baseline {
+        database: r.try_get(0)?,
+        schema: schema.into(),
+        table: table.into(),
+        login: r.try_get(1)?,
+        role: r.try_get(2)?,
+        server: r.try_get(3)?,
+        server_version: r.try_get(4)?,
+        database_oid: r.try_get(5)?,
+        schema_oid: r.try_get(6)?,
+        table_oid: 0,
+        login_oid: r.try_get(7)?,
+        role_oid: r.try_get(8)?,
+        server_start: r.try_get(9)?,
+        cluster: cluster(c, r.try_get(10)?).await?,
+        max_identifier_bytes: r
+            .try_get::<_, i32>(11)?
+            .try_into()
+            .map_err(|_| malformed())?,
+        can_alter: r.try_get(12)?,
+        columns: Vec::new(),
+        definitions: Vec::new(),
+        fingerprint: String::new(),
+    })
+}
+
+/// Whether a relation or type in the schema already has this name. `CREATE TABLE` also
+/// creates a row type of the same name.
+pub(super) async fn occupied(c: &Client, schema_oid: u32, table: &str) -> Result<bool> {
+    let r = c
+        .query_one(
+            r#"SELECT EXISTS(SELECT FROM pg_class WHERE relnamespace=$1 AND relname::text COLLATE "C"=$2)
+                 OR EXISTS(SELECT FROM pg_type WHERE typnamespace=$1 AND typname::text COLLATE "C"=$2)"#,
+            &[&schema_oid, &table],
+        )
+        .await?;
+    Ok(r.try_get(0)?)
+}
+
+/// The reviewed starting point for a new table: its schema and role, with the name free.
+pub(super) async fn vacancy(c: &Client, schema: &str, table: &str) -> Result<Baseline> {
+    let mut base = schema_authority(c, schema, table).await?;
+    if occupied(c, base.schema_oid, table).await? {
+        return Err(occupied_name());
+    }
+    base.fingerprint = ABSENT.into();
+    Ok(base)
+}
+
+pub(super) async fn admission_create(
+    c: &Client,
+    b: &Baseline,
+    layout: &create::Layout,
+) -> Result<()> {
+    if !b.can_alter {
+        return Err(error(
+            Failure::Denied,
+            "This PostgreSQL role or database cannot create a table in the selected schema.",
+            None,
+        ));
+    }
+    let names: Vec<&str> = layout.constraints.iter().map(|k| k.name.as_str()).collect();
+    let r = c
+        .query_one(
+            r#"SELECT EXISTS(SELECT FROM pg_event_trigger WHERE evtenabled<>'D'),
+                 EXISTS(SELECT FROM pg_class WHERE relnamespace=$1 AND relname::text COLLATE "C"=ANY($2))"#,
+            &[&b.schema_oid, &names],
+        )
+        .await?;
+    if r.try_get::<_, bool>(0)? {
+        return Err(error(
+            Failure::Denied,
+            "Enabled database DDL event triggers exceed this reviewed change.",
+            None,
+        ));
+    }
+    if r.try_get::<_, bool>(1)? {
+        return Err(collision());
+    }
+    Ok(())
+}
+
+/// Prove the created table is exactly the reviewed one: the same columns in order with
+/// their types, nullability, defaults and identity, exactly the reviewed keys, the
+/// reviewed comment, and nothing else attached.
+pub(super) async fn created_shape(
+    c: &Client,
+    seen: &Observed,
+    layout: &create::Layout,
+) -> Result<bool> {
+    let oid = seen.base.table_oid;
+    let columns = c
+        .query(
+            r#"SELECT a.attname::text,format_type(a.atttypid,a.atttypmod),a.attnotnull,a.atthasdef,
+                 a.attidentity::text,
+                 a.attgenerated='' AND a.attislocal AND a.attndims=0 AND a.attcollation=t.typcollation
+                   AND col_description(a.attrelid,a.attnum) IS NULL
+               FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
+               WHERE a.attrelid=$1 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum"#,
+            &[&oid],
+        )
+        .await?;
+    if columns.len() != layout.columns.len() {
+        return Ok(false);
+    }
+    for (row, expected) in columns.iter().zip(&layout.columns) {
+        if row.try_get::<_, String>(0)? != expected.name
+            || row.try_get::<_, String>(1)? != expected.native
+            || row.try_get::<_, bool>(2)? != expected.not_null
+            || row.try_get::<_, bool>(3)? != expected.has_default
+            || row.try_get::<_, String>(4)? != expected.identity
+            || !row.try_get::<_, bool>(5)?
+        {
+            return Ok(false);
+        }
+    }
+    // PostgreSQL 18 also records NOT NULL as constraints of type 'n'.
+    let keys = c
+        .query(
+            r#"SELECT k.conname::text,k.contype::text,
+                 ARRAY(SELECT a.attname::text FROM unnest(k.conkey) WITH ORDINALITY u(num,ord)
+                       JOIN pg_attribute a ON a.attrelid=k.conrelid AND a.attnum=u.num ORDER BY u.ord),
+                 k.convalidated AND NOT k.condeferrable AND NOT k.condeferred
+               FROM pg_constraint k WHERE k.conrelid=$1 AND k.contype<>'n'"#,
+            &[&oid],
+        )
+        .await?;
+    if keys.len() != layout.constraints.len() {
+        return Ok(false);
+    }
+    for row in &keys {
+        let name: String = row.try_get(0)?;
+        let kind: String = row.try_get(1)?;
+        let Some(expected) = layout.constraints.iter().find(|k| k.name == name) else {
+            return Ok(false);
+        };
+        if kind != if expected.primary { "p" } else { "u" }
+            || row.try_get::<_, Vec<String>>(2)? != expected.columns
+            || !row.try_get::<_, bool>(3)?
+        {
+            return Ok(false);
+        }
+    }
+    let attached = seen
+        .records
+        .iter()
+        .filter(|r| r.kind == "index")
+        .count()
+        == layout.constraints.len()
+        && !seen.records.iter().any(|r| {
+            matches!(
+                r.kind.as_str(),
+                "trigger" | "rule" | "policy" | "statistics" | "security label" | "dropped"
+            )
+        });
+    let comment: Option<String> = c
+        .query_one("SELECT obj_description($1,'pg_class')", &[&oid])
+        .await?
+        .try_get(0)?;
+    Ok(attached && comment == layout.comment)
 }
 
 pub(super) async fn inspect(c: &Client, schema: &str, table: &str) -> Result<Observed> {
@@ -253,9 +446,15 @@ pub(super) async fn inspect(c: &Client, schema: &str, table: &str) -> Result<Obs
     Ok(observation)
 }
 
-pub(super) async fn check_additions(c: &Client, b: &Baseline, d: &DesignerDraft) -> Result<bool> {
-    let row=c.query_one(r#"SELECT a.atttypid=to_regtype($3)::oid AND a.atttypmod=-1 AND NOT a.attnotnull
-      AND a.attndims=0 AND NOT a.atthasdef AND a.attidentity='' AND a.attgenerated='' AND a.attislocal
+pub(super) async fn check_additions(
+    c: &Client,
+    b: &Baseline,
+    d: &DesignerDraft,
+    native: &str,
+) -> Result<bool> {
+    let has_default = create::stores_default(d.default.as_ref());
+    let row=c.query_one(r#"SELECT format_type(a.atttypid,a.atttypmod)=$3 AND NOT a.attnotnull
+      AND a.attndims=0 AND a.atthasdef=$6 AND a.attidentity='' AND a.attgenerated='' AND a.attislocal
       AND a.attcollation=t.typcollation AND col_description(a.attrelid,a.attnum) IS NULL AND
       ($4::text IS NULL OR EXISTS (SELECT FROM pg_constraint k JOIN pg_index i ON i.indexrelid=k.conindid
        JOIN pg_class ix ON ix.oid=i.indexrelid JOIN pg_am am ON am.oid=ix.relam
@@ -268,7 +467,7 @@ pub(super) async fn check_additions(c: &Client, b: &Baseline, d: &DesignerDraft)
          AND obj_description(k.oid,'pg_constraint') IS NULL AND obj_description(ix.oid,'pg_class') IS NULL))
       FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
       WHERE a.attrelid=$1 AND a.attname::text COLLATE "C"=$2 AND NOT a.attisdropped"#,
-      &[&b.table_oid,&d.column,&type_name(d.data_type),&d.unique_name,&b.schema_oid]).await?;
+      &[&b.table_oid,&d.column,&native,&d.unique_name,&b.schema_oid,&has_default]).await?;
     Ok(row.try_get(0)?)
 }
 

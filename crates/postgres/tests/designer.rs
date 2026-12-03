@@ -53,11 +53,7 @@ async fn sql(s: &mut Session, text: &str) {
         .unwrap();
 }
 fn draft(name: &str, key: Option<&str>) -> DesignerDraft {
-    DesignerDraft {
-        column: name.into(),
-        data_type: DesignerType::Text,
-        unique_name: key.map(str::to_owned),
-    }
+    DesignerDraft::add_column(name, DesignerType::Text, key)
 }
 async fn proof(s: &mut Session, p: &Plan, hash: Option<&str>) -> V {
     for _ in 0..30 {

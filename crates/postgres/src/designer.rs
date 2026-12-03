@@ -1,5 +1,7 @@
-//! Apply one immutable, typed additive change and compare it from another PostgreSQL session.
+//! Apply one immutable, typed table creation or additive change and compare it from another
+//! PostgreSQL session.
 mod catalog;
+mod create;
 use crate::{
     PageLimits, Session, TransactionStatus,
     migration::{Failure, MigrationError, Outcome},
@@ -71,7 +73,7 @@ fn diagnostic(mut e: MigrationError) -> MigrationError {
                 "PostgreSQL denied this table designer operation for the current role or database."
             }
             "42P07" | "42710" => {
-                "PostgreSQL reported an occupied constraint or backing index name."
+                "PostgreSQL reported that this table, constraint or backing index name is already in use."
             }
             "42701" => "PostgreSQL reported a duplicate column name.",
             "57014" => "PostgreSQL interrupted the table designer statement.",
@@ -129,18 +131,31 @@ fn validate(name: &str, max: u32) -> Result<()> {
     }
     Ok(())
 }
-fn type_name(kind: DesignerType) -> &'static str {
-    match kind {
-        DesignerType::Text => "text",
-        DesignerType::Bigint => "bigint",
-        DesignerType::Integer => "integer",
-        DesignerType::Boolean => "boolean",
-    }
+/// The fingerprint of a table that does not exist yet.
+pub const ABSENT: &str = "absent";
+fn occupied_name() -> MigrationError {
+    error(
+        Failure::Database,
+        "A table, view, index, sequence or type in this schema already has that name.",
+        Some("42P07"),
+    )
 }
 fn qualified(schema: &str, table: &str) -> String {
     format!("{}.{}", quote(schema), quote(table))
 }
 impl Baseline {
+    /// A reviewed place for a new table: the schema and role, with no table yet.
+    pub fn is_absent(&self) -> bool {
+        self.table_oid == 0
+    }
+
+    /// The same server, database, schema and role, whatever table the name refers to.
+    fn same_schema_and_role(&self, b: &Self) -> bool {
+        let mut here = self.clone();
+        here.table_oid = b.table_oid;
+        here.same_target(b)
+    }
+
     fn same_object_and_role(&self, b: &Self) -> bool {
         self.database_oid == b.database_oid
             && self.schema_oid == b.schema_oid
@@ -192,22 +207,35 @@ impl Baseline {
     }
 }
 pub fn preview(base: &Baseline, d: &DesignerDraft) -> Result<Vec<String>> {
+    if let Some(table) = &d.create {
+        if !base.is_absent() {
+            return Err(stale());
+        }
+        return Ok(create::statements(base, &create::layout(base, table)?));
+    }
+    if base.is_absent() {
+        return Err(stale());
+    }
     let max = base.max_identifier_bytes;
     for name in [&base.schema, &base.table, &d.column] {
         validate(name, max)?;
     }
     // Negative attribute numbers have stable PostgreSQL system column names.
     if base.columns.iter().any(|c| c.name == d.column)
-        || ["tableoid", "xmin", "xmax", "cmin", "cmax", "ctid"].contains(&d.column.as_str())
+        || create::SYSTEM_COLUMNS.contains(&d.column.as_str())
     {
         return Err(duplicate());
     }
     let table = qualified(&base.schema, &base.table);
     let col = quote(&d.column);
-    let mut sql = vec![format!(
-        "ALTER TABLE ONLY {table}\n  ADD COLUMN {col} {};",
-        type_name(d.data_type)
-    )];
+    let native = added_type(d)?;
+    let mut column = format!("ALTER TABLE ONLY {table}\n  ADD COLUMN {col} {native}");
+    if let Some(default) = &d.default {
+        column.push_str(" DEFAULT ");
+        column.push_str(&create::default_sql(d.data_type, &native, default)?);
+    }
+    column.push(';');
+    let mut sql = vec![column];
     if let Some(key) = &d.unique_name {
         validate(key, max)?;
         if key == &base.table
@@ -224,6 +252,11 @@ pub fn preview(base: &Baseline, d: &DesignerDraft) -> Result<Vec<String>> {
         ));
     }
     Ok(sql)
+}
+
+/// The canonical type of the one column an additive draft adds.
+fn added_type(d: &DesignerDraft) -> Result<String> {
+    create::type_sql(d.data_type, d.length, d.precision, d.scale)
 }
 
 struct Dedicated<'a> {
@@ -317,12 +350,36 @@ pub async fn authority(s: &mut Session, schema: &str, table: &str) -> Result<Bas
     reading(s, async |c| catalog::authority(c, schema, table).await).await
 }
 
+/// Read the schema and role a new table would be created under. The table itself may or
+/// may not exist; use [`vacancy`] to require that the name is free.
+pub async fn schema_authority(s: &mut Session, schema: &str, table: &str) -> Result<Baseline> {
+    reading(s, async |c| {
+        catalog::schema_authority(c, schema, table).await
+    })
+    .await
+}
+
+/// The identity a stored receipt is checked against: the table for an additive change,
+/// the schema for a table creation.
+pub async fn authority_for(s: &mut Session, reviewed: &Baseline) -> Result<Baseline> {
+    if reviewed.is_absent() {
+        schema_authority(s, &reviewed.schema, &reviewed.table).await
+    } else {
+        authority(s, &reviewed.schema, &reviewed.table).await
+    }
+}
+
 pub async fn capture(s: &mut Session, schema: &str, table: &str) -> Result<Baseline> {
     reading(s, async |c| {
         lock(c, schema, table, false).await?;
         Ok(catalog::inspect(c, schema, table).await?.base)
     })
     .await
+}
+
+/// The baseline for creating a table: the schema and role, and proof the name is free.
+pub async fn vacancy(s: &mut Session, schema: &str, table: &str) -> Result<Baseline> {
+    reading(s, async |c| catalog::vacancy(c, schema, table).await).await
 }
 async fn writer(c: &Client) -> Result<Writer> {
     let r=c.query_one("SELECT pid,extract(epoch FROM backend_start)::numeric(30,6)::text FROM pg_stat_activity WHERE pid=pg_backend_pid()",&[]).await?;
@@ -333,6 +390,22 @@ async fn writer(c: &Client) -> Result<Writer> {
 }
 pub async fn prepare(s: &mut Session, b: &Baseline, d: &DesignerDraft) -> Result<Plan> {
     let sql = preview(b, d)?;
+    if let Some(table) = &d.create {
+        return reading(s, async |c| {
+            let live = catalog::vacancy(c, &b.schema, &b.table).await?;
+            if !b.same_target(&live) {
+                return Err(stale());
+            }
+            catalog::admission_create(c, &live, &create::layout(&live, table)?).await?;
+            Ok(Plan {
+                baseline: live,
+                draft: d.clone(),
+                sql,
+                writer: writer(c).await?,
+            })
+        })
+        .await;
+    }
     reading(s, async |c| {
         lock(c, &b.schema, &b.table, false).await?;
         let live = catalog::inspect(c, &b.schema, &b.table).await?.base;
@@ -360,7 +433,50 @@ async fn reviewed_shape(c: &Client, seen: &catalog::Observed, plan: &Plan) -> Re
     {
         return Ok(false);
     }
-    catalog::check_additions(c, &seen.base, &plan.draft).await
+    catalog::check_additions(c, &seen.base, &plan.draft, &added_type(&plan.draft)?).await
+}
+
+/// Run a reviewed `CREATE TABLE` inside the open transaction and return the fingerprint
+/// of the table PostgreSQL produced, after proving it has exactly the reviewed shape.
+async fn create_reviewed<F, Fut>(
+    client: &Client,
+    plan: &Plan,
+    table: &datastratum_core::DesignerTableDraft,
+    guard: &mut F,
+) -> Result<String>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let b = &plan.baseline;
+    let live = catalog::vacancy(client, &b.schema, &b.table).await?;
+    if !b.is_absent() || !b.same_target(&live) || writer(client).await? != plan.writer {
+        return Err(stale());
+    }
+    let layout = create::layout(&live, table)?;
+    catalog::admission_create(client, &live, &layout).await?;
+    for stmt in &plan.sql {
+        if !guard(None).await {
+            return Err(error(
+                Failure::Cancelled,
+                "The designer approval is no longer current.",
+                None,
+            ));
+        }
+        client.execute(stmt.as_str(), &[]).await?;
+    }
+    // The creating transaction holds ACCESS EXCLUSIVE on the new relation.
+    let after = catalog::inspect(client, &b.schema, &b.table).await?;
+    if !b.same_schema_and_role(&after.base)
+        || !catalog::created_shape(client, &after, &layout).await?
+    {
+        return Err(error(
+            Failure::Stale,
+            "PostgreSQL did not produce the exact reviewed table shape.",
+            None,
+        ));
+    }
+    Ok(after.base.fingerprint)
 }
 async fn rollback(c: &Client, failure: MigrationError) -> Outcome {
     if matches!(
@@ -394,6 +510,9 @@ where
             return Err(stale());
         }
         begin(client, true).await?;
+        if let Some(table) = &plan.draft.create {
+            return create_reviewed(client, plan, table, &mut guard).await;
+        }
         // LOCK must precede the first snapshot-taking SELECT in this transaction.
         lock(client, &b.schema, &b.table, true).await?;
         let live = catalog::inspect(client, &b.schema, &b.table).await?.base;
@@ -493,7 +612,72 @@ where
         )),
     }
 }
+/// Verify a table creation from a fresh session: the name is still free (nothing was
+/// created), the table has the recorded fingerprint and reviewed shape, or it differs.
+async fn verify_created(
+    s: &mut Session,
+    p: &Plan,
+    table: &datastratum_core::DesignerTableDraft,
+    after_hash: Option<&str>,
+) -> Result<Proof> {
+    let b = &p.baseline;
+    let active = reading(s, async |c| {
+        let live = catalog::schema_authority(c, &b.schema, &b.table).await?;
+        if !b.same_verification_target(&live) {
+            return Err(stale());
+        }
+        if b.server_start != live.server_start {
+            return Ok(false);
+        }
+        let r = c
+            .query_one(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1 AND (backend_start IS NULL OR extract(epoch FROM backend_start)::numeric(30,6)::text=$2))",
+                &[&p.writer.pid, &p.writer.backend_start],
+            )
+            .await?;
+        Ok(r.try_get::<_, bool>(0)?)
+    })
+    .await?;
+    if active {
+        return Ok(Proof {
+            verification: MigrationVerification::WriterActive,
+            baseline: None,
+        });
+    }
+    reading(s, async |c| {
+        let mut live = catalog::schema_authority(c, &b.schema, &b.table).await?;
+        if !b.same_verification_target(&live) {
+            return Err(stale());
+        }
+        if !catalog::occupied(c, live.schema_oid, &b.table).await? {
+            live.fingerprint = ABSENT.into();
+            return Ok(Proof {
+                verification: MigrationVerification::Baseline,
+                baseline: Some(live),
+            });
+        }
+        lock(c, &b.schema, &b.table, false).await?;
+        let seen = catalog::inspect(c, &b.schema, &b.table).await?;
+        let layout = create::layout(b, table)?;
+        let verification = if after_hash.is_some_and(|hash| hash == seen.base.fingerprint)
+            && catalog::created_shape(c, &seen, &layout).await?
+        {
+            MigrationVerification::Expected
+        } else {
+            MigrationVerification::Different
+        };
+        Ok(Proof {
+            verification,
+            baseline: Some(seen.base),
+        })
+    })
+    .await
+}
+
 pub async fn verify(s: &mut Session, p: &Plan, after_hash: Option<&str>) -> Result<Proof> {
+    if let Some(table) = &p.draft.create {
+        return verify_created(s, p, table, after_hash).await;
+    }
     let b = &p.baseline;
     // Use a new snapshot after the original writer is known to have ended.
     let active=reading(s,async |c|{

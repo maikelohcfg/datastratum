@@ -35,7 +35,9 @@ use datastratum_core::{
 use datastratum_core::{
     CustomerCompareEngine, CustomerCompareEntry, CustomerCompareError, CustomerCompareExample,
     CustomerCompareKind, CustomerComparePhase, CustomerCompareResult, CustomerCompareStatus,
-    CustomerCompareValues, DesignerBaseline, DesignerColumn, DesignerDefinition, DesignerDraft,
+    CustomerCompareValues, DesignerBaseline, DesignerColumn, DesignerColumnDraft,
+    DesignerDefault, DesignerDefinition, DesignerDraft, DesignerIdentity, DesignerKey,
+    DesignerTableDraft,
     DesignerError, DesignerErrorKind, DesignerPhase, DesignerSource, DesignerType,
     DesignerVerification, DesignerView,
 };
@@ -271,6 +273,11 @@ fn main() -> io::Result<()> {
         CustomerCompareStatus::decl(&config),
         DesignerSource::decl(&config),
         DesignerType::decl(&config),
+        DesignerDefault::decl(&config),
+        DesignerIdentity::decl(&config),
+        DesignerColumnDraft::decl(&config),
+        DesignerKey::decl(&config),
+        DesignerTableDraft::decl(&config),
         DesignerDraft::decl(&config),
         DesignerColumn::decl(&config),
         DesignerDefinition::decl(&config),
