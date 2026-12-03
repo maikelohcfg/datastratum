@@ -8564,7 +8564,7 @@ Used by:
   sha1 0.10.7  https://github.com/RustCrypto/hashes
   sha1 0.11.0  https://github.com/RustCrypto/hashes
   sha2 0.10.9  https://github.com/RustCrypto/hashes
-  sha2 0.11.2  https://github.com/RustCrypto/hashes
+  sha2 0.11.3  https://github.com/RustCrypto/hashes
 
                               Apache License
                         Version 2.0, January 2004
@@ -11319,7 +11319,7 @@ Used by:
   objc2-system-configuration 0.3.2  https://github.com/madsmtm/objc2
   objc2-web-kit 0.3.2  https://github.com/madsmtm/objc2
   pastey 0.2.3  https://github.com/as1100k/pastey
-  pin-project-lite 0.2.18  https://github.com/taiki-e/pin-project-lite
+  pin-project-lite 0.2.19  https://github.com/taiki-e/pin-project-lite
   portable-atomic 1.15.0  https://github.com/taiki-e/portable-atomic
   prettyplease 0.2.37  https://github.com/dtolnay/prettyplease
   proc-macro2 1.0.107  https://github.com/dtolnay/proc-macro2
