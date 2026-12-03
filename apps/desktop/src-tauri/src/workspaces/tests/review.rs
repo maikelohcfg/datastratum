@@ -1190,6 +1190,11 @@ mod stalled {
                     crate::editor_commands::editor_page,
                     crate::profile_commands::profile_disconnect,
                     sqlite_files::sqlite_file_admit,
+                    crate::editor_commands::editor_cancel,
+                    crate::editor_commands::editor_close,
+                    crate::table_commands::table_open,
+                    crate::table_commands::table_page,
+                    crate::table_commands::table_close,
                 ])
                 .build(desktop_context())
                 .unwrap();
@@ -1436,6 +1441,369 @@ mod stalled {
                 backend_state(&pid)
             );
             assert_eq!(backend_state(&pid), None, "the session outlived the close");
+        }
+
+        /// Fourth pass (`7833d36..b1c761d`): what a close says once a statement was
+        /// abandoned at the bound, and once a session was retired on a route that works.
+        mod fourth {
+            use super::*;
+
+            const ROW: &str = "(SELECT min(id) FROM public.orders)";
+            const STILL: &str = "The connection did not confirm that it closed within";
+
+            fn connect() -> datastratum_postgres::Session {
+                tauri::async_runtime::block_on(async {
+                    LauncherConnection::from_environment(ConnectionMode::LoopbackFixture)
+                        .unwrap()
+                        .connect()
+                        .await
+                        .unwrap()
+                })
+            }
+
+            fn exec(session: &mut datastratum_postgres::Session, sql: &str) -> Option<String> {
+                tauri::async_runtime::block_on(async {
+                    let mut text = None;
+                    session
+                        .operation()
+                        .unwrap()
+                        .run(sql, &[], PageLimits::default(), |event| {
+                            if let Event::Page(page) = event
+                                && let Some([datastratum_core::Value::Text(value)]) =
+                                    page.rows.first().map(Vec::as_slice)
+                            {
+                                text = Some(value.clone());
+                            }
+                            ready(Ok(()))
+                        })
+                        .await
+                        .unwrap();
+                    text
+                })
+            }
+
+            /// One text value read on a session of its own, not through the relay.
+            fn scalar(sql: &str) -> Option<String> {
+                let mut session = connect();
+                let text = exec(&mut session, sql);
+                let _ = tauri::async_runtime::block_on(session.close());
+                text
+            }
+
+            fn gone(pid: &str) -> bool {
+                let end = Instant::now() + Duration::from_secs(5);
+                while backend_state(pid).is_some() && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                backend_state(pid).is_none()
+            }
+
+            /// The journal's SQL operations of workspace A, newest first.
+            fn journal(rig: &Rig) -> Vec<String> {
+                let path = rig
+                    .desktop
+                    .private
+                    .path()
+                    .join("development")
+                    .join("activity.sqlite");
+                let db = Connection::open(path).unwrap();
+                let mut read = db
+                    .prepare("SELECT state FROM operation WHERE action = 'sql' ORDER BY rowid DESC")
+                    .unwrap();
+                read.query_map([], |row| row.get(0))
+                    .unwrap()
+                    .flatten()
+                    .collect()
+            }
+
+            impl Rig {
+                fn settle(&self) {
+                    let deadline = Instant::now() + Duration::from_secs(40);
+                    while call(&self.desktop.main, Some(&self.a), "editor_peek", self.ids())
+                        .unwrap()["batch"]["active"]
+                        != false
+                    {
+                        assert!(Instant::now() < deadline, "editor did not finish");
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+                fn wait_active(&self, pid: &str) {
+                    let active = Instant::now() + Duration::from_secs(10);
+                    while backend_state(pid).as_deref() != Some("active") {
+                        assert!(Instant::now() < active, "the statement did not start");
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                /// Ask to close until the workspace has left; the outcome of the close.
+                fn closed(&self) -> Result<Value, Value> {
+                    let end = Instant::now() + Duration::from_secs(40);
+                    loop {
+                        let (took, result) = self.close();
+                        eprintln!(
+                            "  [{:>5.1}] workspace_close after {took:.1?} -> {}",
+                            self.at(),
+                            short(&result)
+                        );
+                        if result.is_ok() || !self.listed() || Instant::now() > end {
+                            let waiting = result
+                                .as_ref()
+                                .is_err_and(|e| e.as_str().is_some_and(|s| s.starts_with(STILL)));
+                            return if waiting { self.close().1 } else { result };
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
+
+            /// A write the server was already running when the route stopped delivering
+            /// commits there; its answer cannot come back, and the close abandons it at
+            /// the bound. The statement is recorded with an unknown outcome, which is
+            /// right. The close must not then say that nothing was committed: it tells
+            /// the person that a transaction such a session held "is never committed".
+            #[test]
+            #[ignore = "requires the DataStratum development PostgreSQL fixture writer"]
+            fn a_close_that_abandons_a_write_in_flight_does_not_say_it_was_never_committed() {
+                let rig = super::rig();
+                let version = || {
+                    scalar(&format!(
+                        "SELECT xmin::text FROM public.orders WHERE id = {ROW}"
+                    ))
+                };
+                let before = version();
+                let pid = rig.run("SELECT pg_backend_pid();", 0);
+                rig.start(&format!(
+                    "UPDATE public.orders SET total = total WHERE id = {ROW} AND pg_sleep(3) IS NOT NULL;"
+                ));
+                rig.wait_active(&pid);
+                rig.stall(true);
+                std::thread::sleep(Duration::from_secs(4));
+                let after = version();
+                let closed = rig.closed();
+                let recorded = journal(&rig);
+                rig.stall(false);
+                eprintln!(
+                    "  [{:>5.1}] row version {after:?} (was {before:?}); journal, newest first: {recorded:?}",
+                    rig.at()
+                );
+                assert_ne!(after, before, "the write did not commit during the stall");
+                assert_eq!(
+                    recorded.first().map(String::as_str),
+                    Some("outcome_unknown"),
+                    "the abandoned statement's record"
+                );
+                let said = closed.expect_err("the close was confirmed").to_string();
+                assert!(
+                    !said.contains("never committed"),
+                    "the close said \"never committed\" about a session whose write in flight had committed: {said}"
+                );
+            }
+
+            /// Close with a statement running inside a transaction, on a route that
+            /// works and with no Stop pressed: the server answers the cancel and ends the
+            /// session at once. Before this round the close was confirmed; it must not
+            /// now tell the person that a transaction stays open on the server.
+            #[test]
+            #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+            fn closing_while_a_statement_runs_in_a_transaction_on_a_healthy_route_is_confirmed() {
+                let rig = super::rig();
+                let pid = rig.run("BEGIN; SELECT pg_backend_pid();", 1);
+                rig.start("SELECT pg_sleep(30);");
+                rig.wait_active(&pid);
+                let closed = rig.closed();
+                assert!(gone(&pid), "the session outlived the close");
+                assert!(
+                    closed.is_ok(),
+                    "a close on a healthy route, after which the server holds nothing, was reported as unconfirmed: {closed:?}"
+                );
+            }
+
+            /// Stop a statement inside a transaction on a healthy route, then close the
+            /// tab, Disconnect, or close the connection. The server has ended the session
+            /// by then; none of the three may report an unconfirmed end.
+            #[test]
+            #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+            fn stop_then_close_in_a_transaction_on_a_healthy_route_is_confirmed() {
+                let mut unconfirmed = Vec::new();
+                for how in ["workspace_close", "editor_close", "profile_disconnect"] {
+                    let rig = super::rig();
+                    let pid = rig.run("BEGIN; SELECT pg_backend_pid();", 1);
+                    let run = rig.start("SELECT pg_sleep(30);");
+                    rig.wait_active(&pid);
+                    let mut cancel = rig.ids();
+                    cancel
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("runId".into(), json!(run));
+                    call(&rig.desktop.main, Some(&rig.a), "editor_cancel", cancel).unwrap();
+                    rig.settle();
+                    assert!(gone(&pid), "the server kept the session after Stop");
+                    let result = match how {
+                        "editor_close" => call(&rig.desktop.main, Some(&rig.a), how, rig.ids()),
+                        "profile_disconnect" => call(
+                            &rig.desktop.main,
+                            Some(&rig.a),
+                            how,
+                            json!({"profileId": rig.connection, "sessionId": rig.session}),
+                        ),
+                        _ => rig.closed(),
+                    };
+                    eprintln!(
+                        "  [{:>5.1}] {how} after Stop -> {}",
+                        rig.at(),
+                        short(&result)
+                    );
+                    if let Err(error) = result {
+                        unconfirmed.push(format!("{how}: {error}"));
+                    }
+                }
+                assert!(
+                    unconfirmed.is_empty(),
+                    "Stop then close on a healthy route, with the session already gone from the server, was reported as unconfirmed: {unconfirmed:#?}"
+                );
+            }
+
+            /// Close while a Data tab's page read is in flight on a healthy route (here
+            /// it waits behind another session's table lock). The read is dropped and the
+            /// server ends the session; neither close may report an unconfirmed end.
+            #[test]
+            #[ignore = "requires the DataStratum development PostgreSQL fixture writer"]
+            fn closing_while_a_data_tab_loads_on_a_healthy_route_is_confirmed() {
+                let mut unconfirmed = Vec::new();
+                for how in ["workspace_close", "table_close"] {
+                    let rig = super::rig();
+                    let tab = call(
+                        &rig.desktop.main,
+                        Some(&rig.a),
+                        "table_open",
+                        json!({"sessionId": rig.session, "schema": "public", "name": "orders",
+                            "requestId": Uuid::new_v4().to_string()}),
+                    )
+                    .unwrap()["tabId"]
+                        .clone();
+                    let page = || {
+                        json!({"sessionId": rig.session, "tabId": tab,
+                            "requestId": Uuid::new_v4().to_string(),
+                            "query": {"filters": [], "order": [], "limit": 5}, "after": null})
+                    };
+                    call(&rig.desktop.main, Some(&rig.a), "table_page", page()).unwrap();
+                    let mut holder = connect();
+                    exec(&mut holder, "BEGIN");
+                    exec(
+                        &mut holder,
+                        "LOCK TABLE public.orders IN ACCESS EXCLUSIVE MODE",
+                    );
+                    let (sent, read) = channel();
+                    {
+                        let (main, a, args) = (rig.desktop.main.clone(), rig.a.clone(), page());
+                        std::thread::spawn(move || {
+                            let _ = sent.send(call(&main, Some(&a), "table_page", args));
+                        });
+                    }
+                    std::thread::sleep(Duration::from_millis(800));
+                    assert!(read.try_recv().is_err(), "the page read did not wait");
+                    let result = match how {
+                        "table_close" => call(
+                            &rig.desktop.main,
+                            Some(&rig.a),
+                            how,
+                            json!({"sessionId": rig.session, "tabId": tab}),
+                        ),
+                        _ => rig.closed(),
+                    };
+                    eprintln!("  [{:>5.1}] {how} -> {}", rig.at(), short(&result));
+                    let stopped = read.recv_timeout(Duration::from_secs(5));
+                    assert!(
+                        stopped.is_ok_and(|read| read.is_err()),
+                        "the page read went on"
+                    );
+                    exec(&mut holder, "ROLLBACK");
+                    let _ = tauri::async_runtime::block_on(holder.close());
+                    let said = match &result {
+                        Ok(value) => value.to_string(),
+                        Err(error) => error.to_string(),
+                    };
+                    if result.is_err() || said.contains("did not acknowledge") {
+                        unconfirmed.push(format!("{how}: {said}"));
+                    }
+                }
+                assert!(
+                    unconfirmed.is_empty(),
+                    "closing while a Data tab loads on a healthy route was reported as unconfirmed: {unconfirmed:#?}"
+                );
+            }
+
+            /// A read whose result DataStratum refuses here (one value over the frame
+            /// limit) retires the session locally, in autocommit, on a healthy route. The
+            /// server ends the session at once; the close that follows must not report
+            /// that a transaction stays open on the server.
+            #[test]
+            #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+            fn closing_after_a_result_refused_here_on_a_healthy_route_is_confirmed() {
+                let rig = super::rig();
+                let pid = rig.run("SELECT pg_backend_pid();", 0);
+                rig.start("SELECT repeat('x', 9000000);");
+                rig.settle();
+                assert!(gone(&pid), "the server kept the session");
+                let closed = rig.closed();
+                assert!(
+                    closed.is_ok(),
+                    "a close after a refused result on a healthy route was reported as unconfirmed: {closed:?}"
+                );
+            }
+
+            /// R12: a file open that was accepted before the close, and reaches the
+            /// workbench after the close has disconnected it, must not connect a
+            /// workspace that is leaving. It ends stale and leaves the file free.
+            #[test]
+            #[ignore = "requires the DataStratum development PostgreSQL fixture reader"]
+            fn a_file_open_accepted_before_the_close_does_not_reconnect_the_closed_workspace() {
+                let rig = super::rig();
+                let pid = rig.run("BEGIN; SELECT pg_backend_pid();", 1);
+                let (data, admit) = rig.choice(&rig.a, "late.sqlite");
+                rig.stall(true);
+                {
+                    // A catalog read on the stalled route keeps the workbench busy.
+                    let (main, a) = (rig.desktop.main.clone(), rig.a.clone());
+                    let args =
+                        json!({"sessionId": rig.session, "schema": "public", "table": "orders"});
+                    std::thread::spawn(move || {
+                        let _ = call(&main, Some(&a), "schema_columns", args);
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                let (sent, opened) = channel();
+                {
+                    let (main, a) = (rig.desktop.main.clone(), rig.a.clone());
+                    std::thread::spawn(move || {
+                        let _ = sent.send(call(&main, Some(&a), "sqlite_file_admit", admit));
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                let closed = rig.closed();
+                let late = opened.recv_timeout(Duration::from_secs(40));
+                eprintln!(
+                    "  [{:>5.1}] file open accepted before the close -> {}; workspaces: {}",
+                    rig.at(),
+                    short(&late),
+                    rig.desktop.keys().len()
+                );
+                rig.stall(false);
+                assert!(
+                    closed.is_err(),
+                    "the close of a stalled session was confirmed"
+                );
+                assert!(!rig.listed(), "the closed workspace is still listed");
+                assert_eq!(
+                    late.unwrap()
+                        .expect_err("the file opened in a closed workspace")["kind"],
+                    "stale"
+                );
+                assert!(gone(&pid), "the session outlived the recovered route");
+                assert!(
+                    writable(&data.path().join("late.sqlite")),
+                    "the file is still held"
+                );
+            }
         }
     }
 }
