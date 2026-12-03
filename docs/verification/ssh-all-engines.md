@@ -64,4 +64,4 @@ Other checks:
 - **SQL Server.** It has the route API but no saved profile on this branch.
 - **Platforms.** Live evidence covers macOS arm64 only. Linux and Windows desktop runs, and packaged builds, were not exercised for these engines.
 - **Temporary trust file.** Quitting the app without destructors leaves the private pinned-host temporary directory in the OS temporary folder. It holds only the public host key, as on PostgreSQL.
-- **Older releases.** A profile saved with a bastion for one of these engines reads as damaged in an older DataStratum release. The older release refuses to connect it rather than connecting directly.
+- **Older releases.** An older DataStratum release, such as `a18ccbc`, treats a saved MySQL, MariaDB, MongoDB, Redis or Valkey profile with a bastion as damaged. Its profile list stops at the first damaged row. So in that release the whole Explorer page of up to 100 saved profiles fails to load, not only the routed profile, until the routed profile is removed or the app is upgraded. Opening the routed profile fails the same way. That release never connects such a profile directly.

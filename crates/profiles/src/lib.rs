@@ -104,8 +104,9 @@ const PROFILE_SELECT: &str = "SELECT id,revision,name,environment,host,port,db_n
     FROM saved_profile p LEFT JOIN direct_profile d ON d.profile_id=p.id";
 
 /// Any stored network engine may carry an SSH route. Earlier releases treated
-/// a direct-engine route as corrupt, so they refuse such a profile instead of
-/// connecting to it without its bastion.
+/// a direct-engine route as corrupt. Their list fails at the first such row,
+/// so the whole page fails to load, and opening the profile fails too. They
+/// never connect it without its bastion.
 fn stored_engine(
     engine: &str,
     direct: bool,
