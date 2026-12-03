@@ -1,10 +1,37 @@
 # DataStratum
 
-DataStratum is an Apache-2.0, local-first desktop database workbench. The technical preview includes SQL editors, table and document browsing, CSV/JSON/Parquet exchange, schema comparison and migration, backup and restore, and local DuckDB analytics. A portable workspace can carry saved SQL and job definitions. The desktop also supports local formatter plugins and explicitly granted AI and MCP operations. The workflows available depend on the engine. [Engine compatibility](docs/verification/engine-compatibility.md) · [Desktop guide](apps/desktop/README.md) · [CLI guide](apps/cli/README.md)
+> **Technical preview — not production-ready.** DataStratum 0.1.0 is an early technical preview for evaluation against disposable or non-critical databases. Interfaces, file formats and stored state may change between preview versions. There is no published release: you build it from source, and the resulting installers are unsigned. Do not point it at production systems you cannot afford to disturb. See [known limitations](#known-limitations).
 
-## Install the technical preview
+DataStratum is an Apache-2.0, local-first desktop database workbench for PostgreSQL, MySQL, MariaDB, SQL Server, SQLite, MongoDB, Redis/Valkey and DuckDB. It is a Tauri 2 application with a React/TypeScript interface over a Rust core. The technical preview includes SQL editors, table and document browsing, CSV/JSON/Parquet exchange, schema comparison and migration, backup and restore, and local DuckDB analytics. A portable workspace can carry saved SQL and job definitions. The desktop also supports local formatter plugins and explicitly granted AI and MCP operations. The workflows available depend on the engine. DataStratum has no account, hosted service or telemetry; it connects directly from your machine to the databases you choose. [Engine compatibility](docs/verification/engine-compatibility.md) · [Desktop guide](apps/desktop/README.md) · [CLI guide](apps/cli/README.md) · [Architecture](docs/architecture.md)
 
-The [candidate record](docs/verification/desktop-candidate.md) identifies the local packages, SHA-256 checksums and platforms exercised. On macOS open the DMG and copy DataStratum into Applications. On Ubuntu or Debian install the local package with `sudo apt install ./DataStratum_0.1.0_amd64.deb`. On Fedora use `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm` with the filename from your build. On Windows the package is an x64 NSIS installer. These local evaluation builds have no public publisher signature. The package includes the desktop app, CLI, MCP companion and DuckDB runtime. PostgreSQL backups require compatible local `pg_dump` and `pg_restore` utilities. [Backup setup](docs/verification/postgres-backup-restore.md)
+## Known limitations
+
+- **No published release.** Nothing is available to download yet. The SHA-256 checksums in the [candidate record](docs/verification/desktop-candidate.md) identify the maintainer's own local builds of an earlier revision, which predate later security fixes. They are a record of what was tested, not a distribution channel.
+- **Unsigned installers.** Packages you build are not code-signed or notarized. Expect macOS Gatekeeper and Windows SmartScreen warnings.
+- **Windows is not yet qualified.** The Windows x64 installer has been cross-built and inspected, but not yet run on Windows 11. Native Windows file-permission, cleanup and file-sharing behavior is unverified.
+- **SQL Server awaits live qualification.** The TDS adapter, CLI commands and desktop launcher exist, but SQL Server 2022 and 2025 still need to be exercised on a supported x64 host. [SQL Server driver](crates/sqlserver/README.md)
+- **Manual upgrades.** There is no automatic update. Install a newer package over the old one yourself.
+- **Feature depth varies by engine.** PostgreSQL has the fullest workflow. MongoDB edits are limited to an existing top-level Int64 field. Redis and Valkey support standalone servers, and string edits up to 4 KiB. The table designer adds a nullable column with an optional UNIQUE constraint. [Engine compatibility](docs/verification/engine-compatibility.md)
+- **One database session at a time in the desktop.** Disconnect the active session before editing its profile or opening another target.
+- **Bounded import.** PostgreSQL import holds the reviewed input in memory, limited to 32 MiB and 100,000 rows. [Import limits](docs/verification/postgres-import.md)
+- **AI and MCP are deliberately narrow.** The embedded assistant uses a local Ollama model. Paired MCP clients get scoped metadata, estimates, a reviewed page of up to five rows and staging proposals that the desktop operator approves.
+- **Jobs run only while the desktop is open.** The CLI can run a saved job once on request.
+- **Performance targets are open.** Measured idle memory exceeded the 150 MB target, and the Intel macOS and Linux installers exceeded the 50 MB size target. Accessibility has not yet been checked with a screen reader.
+
+The [development status](docs/development-handoff.md) records what has been verified and what remains before a release.
+
+## Build the technical preview locally
+
+There are no downloadable packages. To evaluate DataStratum, either [run it from source](#run-the-desktop-from-source) or build an installer for your own machine. Install Rust with rustup (the repository pins the toolchain), Node 24.21.0, pnpm 9.15.0 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system, then run the build for your host from the repository root.
+
+| Host | Build command | Package location |
+| --- | --- | --- |
+| macOS (Apple Silicon or Intel) | `pnpm tauri build --ci --bundles app,dmg -- --locked` | `target/release/bundle/dmg/*.dmg` |
+| Ubuntu or Debian x64 | `pnpm tauri build --ci --bundles deb -- --locked` | `target/release/bundle/deb/*.deb` |
+| Fedora x64 | `pnpm tauri build --ci --bundles rpm -- --locked` | `target/release/bundle/rpm/*.rpm` |
+| Windows x64 | `pnpm tauri build --ci --bundles nsis -- --locked` | `target/release/bundle/nsis/*.exe` |
+
+Run `pnpm install --frozen-lockfile` first. On macOS open the DMG and copy DataStratum into Applications; because the app is unsigned, Gatekeeper asks you to confirm the first launch. On Ubuntu or Debian install the package with `sudo apt install ./DataStratum_0.1.0_amd64.deb`, and on Fedora with `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm`, using the filename from your build. On Windows run the NSIS installer and expect a SmartScreen warning. Each package includes the desktop app, CLI, MCP companion and DuckDB runtime. PostgreSQL backups require compatible local `pg_dump` and `pg_restore` utilities. [Packaging details](apps/desktop/README.md#package-and-launch) · [Backup setup](docs/verification/postgres-backup-restore.md)
 
 ## Run the desktop from source
 
@@ -111,12 +138,17 @@ Build the renderer once with `pnpm desktop:build`. Use `pnpm desktop:test --list
 
 - [Product and architecture foundation](docs/foundation.md)
 - [Engineering directive](docs/engineering-directive.md)
-- [Accepted implementation plan and sub-agent responsibilities](docs/implementation-plan.md)
-- [Development handoff, implemented features and remaining release work](docs/development-handoff.md)
+- [Architecture overview](docs/architecture.md) and [driver development guide](docs/driver-development.md)
+- [Implementation plan, milestones and how the proof of concept was organised](docs/implementation-plan.md)
+- [Development status, implemented features and remaining release work](docs/development-handoff.md)
 - [Tested engine versions and capabilities](docs/verification/engine-compatibility.md)
 - [Installer qualification, benchmarks and ten reproducible POC scenarios](docs/verification/release-candidate.md)
 - [Portable scheduled job example](docs/design/workspace-schedules-v1/example/datastratum.yaml) and [native formatter SDK](docs/plugin-development/README.md)
 - [Architecture decisions](docs/adr/README.md) and [initial threat model](docs/security/threat-model.md)
 - [Current workbench shell palette review](docs/design/workbench-shell-v2/review.md)
 - [Approved PostgreSQL connection profile](docs/design/connection-setup-v1/review.md)
-- [Contributing](CONTRIBUTING.md), [security reporting](SECURITY.md) and [license](LICENSE)
+- [Contributing](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), [security reporting](SECURITY.md), [governance](GOVERNANCE.md) and [changelog](CHANGELOG.md)
+
+## License
+
+DataStratum is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attributions. Database and product names used in this repository are trademarks of their respective owners; DataStratum is an independent project and is not affiliated with or endorsed by them.

@@ -1,5 +1,9 @@
 # Changelog
 
+> **DataStratum 0.1.x is a technical preview and is not production-ready.** No release has been published; build from source as described in the [README](README.md#build-the-technical-preview-locally). Installers are unsigned and not notarized, the Windows installer has not yet been run on Windows 11, SQL Server awaits live qualification on a supported x64 host, and upgrades are manual. See [known limitations](README.md#known-limitations).
+
+This file records user-visible changes, newest first.
+
 ## Unreleased
 
 The 0.1.0 technical preview now packages the desktop, CLI and MCP companion together. Portable Git workspaces can carry saved queries, connection references, jobs and analysis definitions. The desktop can schedule a reviewed PostgreSQL backup while it is open, or the CLI can run the job once. A separately built Go formatter demonstrates plugin installation, review, result export and removal. [Candidate packages and platform evidence](docs/verification/desktop-candidate.md) · [Workspace and extension workflows](docs/verification/workspace-jobs-plugins-cli.md)
