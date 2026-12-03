@@ -483,8 +483,8 @@ impl AiProviders {
         Ok(self.settings(file))
     }
 
-    /// The native prompt target and whether a key exists, for a provider that takes a key.
-    fn key_target(&self, id: &str) -> Result<(Uuid, String, bool, bool)> {
+    /// The native prompt target, whether a key exists, and the kind and endpoint the prompt shows.
+    fn key_target(&self, id: &str) -> Result<(Uuid, String, bool, (AiProviderKind, String))> {
         let id = Uuid::parse_str(id).map_err(|_| UNKNOWN)?;
         let guard = self.load()?;
         let file = guard.as_ref().expect("loaded");
@@ -514,12 +514,18 @@ impl AiProviders {
             literal(&host),
             "Only after you review each disclosure"
         );
-        Ok((id, text, stored.credential.is_some(), target.on_device()))
+        Ok((
+            id,
+            text,
+            stored.credential.is_some(),
+            (stored.kind, stored.endpoint.clone()),
+        ))
     }
 
     fn store_key(
         &self,
         id: Uuid,
+        shown: (AiProviderKind, String),
         choice: crate::native_entry::EntryChoice,
     ) -> Result<AiProviderSettings> {
         let secret = choice.secret;
@@ -534,6 +540,12 @@ impl AiProviders {
             .iter()
             .position(|p| p.id == id)
             .ok_or(UNKNOWN)?;
+        // The key belongs to the endpoint the native prompt showed. If the provider was moved while
+        // the prompt was open, the key is discarded rather than stored for the new endpoint.
+        let current = &file.providers[index];
+        if (current.kind, &current.endpoint) != (shown.0, &shown.1) {
+            return Err("The provider's type or endpoint changed while the key was entered. The key was not saved.".into());
+        }
         let mut providers = file.providers.clone();
         // Remove the previous key before recording the new reference.
         self.forget(&mut providers[index])?;
@@ -674,7 +686,7 @@ pub(crate) async fn ai_provider_key(
     window: tauri::WebviewWindow,
     id: String,
 ) -> Result<AiProviderSettings> {
-    let (uuid, target, replacing, _) = blocking(&registry, move |r| r.key_target(&id)).await?;
+    let (uuid, target, replacing, shown) = blocking(&registry, move |r| r.key_target(&id)).await?;
     let native_available = blocking(&registry, |r| Ok(r.native().is_some())).await?;
     let context = crate::native_entry::EntryContext {
         saved: true,
@@ -685,7 +697,7 @@ pub(crate) async fn ai_provider_key(
     else {
         return blocking(&registry, |r| r.list()).await;
     };
-    blocking(&registry, move |r| r.store_key(uuid, choice)).await
+    blocking(&registry, move |r| r.store_key(uuid, shown, choice)).await
 }
 
 #[tauri::command]
@@ -715,8 +727,10 @@ impl AiProviders {
         key: &str,
         storage: ProfileStorage,
     ) -> Result<AiProviderSettings> {
+        let (uuid, _, _, shown) = self.key_target(id)?;
         self.store_key(
-            Uuid::parse_str(id).map_err(|_| UNKNOWN)?,
+            uuid,
+            shown,
             crate::native_entry::EntryChoice {
                 secret: SecretValue::new(key.as_bytes().to_vec()),
                 storage,

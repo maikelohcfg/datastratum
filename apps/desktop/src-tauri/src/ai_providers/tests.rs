@@ -225,3 +225,37 @@ async fn a_configured_provider_route_sends_the_reviewed_bytes_with_its_native_ke
     assert!(head.contains("authorization: bearer sk-local-fixture"));
     assert_eq!(&request[split + 4..], first.json().as_bytes());
 }
+
+#[test]
+fn a_key_entered_while_the_endpoint_changes_is_not_stored_for_the_new_endpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let r = registry(directory.path());
+    let id = r
+        .save_draft(draft(
+            OpenAiCompatible,
+            "https://api.openai.com/v1",
+            "gpt-fixture",
+        ))
+        .unwrap()
+        .providers[0]
+        .id
+        .clone();
+    // The native sheet shows this endpoint while the operator types the key.
+    let (uuid, prompt, _, shown) = r.key_target(&id).unwrap();
+    assert!(prompt.contains("api.openai.com"));
+    // Meanwhile the WebView moves the provider elsewhere.
+    let mut moved = draft(
+        OpenAiCompatible,
+        "https://attacker.example/v1",
+        "gpt-fixture",
+    );
+    moved.id = Some(id.clone());
+    r.save_draft(moved).unwrap();
+    let choice = crate::native_entry::EntryChoice {
+        secret: SecretValue::new(b"sk-fixture".to_vec()),
+        storage: ProfileStorage::Session,
+    };
+    assert!(r.store_key(uuid, shown, choice).is_err());
+    assert_eq!(r.list().unwrap().providers[0].key, AiKeyStatus::Missing);
+    assert!(r.usable().1.is_empty());
+}
