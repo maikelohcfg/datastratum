@@ -7,6 +7,13 @@
 //!   read-only, including one implicitly started after a statement commits.
 //!   `START TRANSACTION READ ONLY` then rejects writes, DDL and stored routines
 //!   that modify non-temporary tables (MySQL/MariaDB error 1792, SQLSTATE 25006).
+//! * Defence in depth, not the guarantee: only statements whose first keyword
+//!   (after whitespace, comments and opening parentheses) is `SELECT`, `WITH`,
+//!   `SHOW`, `EXPLAIN`, `DESCRIBE`/`DESC`, `TABLE` or `VALUES` reach the server.
+//!   `CALL` matters most: a procedure can run `START TRANSACTION READ WRITE` and
+//!   `COMMIT`, which no session default prevents. Stored functions cannot commit
+//!   (error 1422). Executable comments and optimizer hints before the keyword
+//!   are refused.
 //! * The prepared-statement protocol accepts exactly one statement.
 //! * `MAX_EXECUTION_TIME` (MySQL, SELECT only) or `max_statement_time`
 //!   (MariaDB, every statement) bound execution natively. A client deadline or
@@ -16,11 +23,14 @@
 //!   discards the connection. The byte cap is applied to the decoded values.
 //! * The server's transaction status flags after the statement must still
 //!   report a read-only transaction, so `COMMIT`/`ROLLBACK` withhold the result.
+//!   A truncated result is checked too: the statement is stopped with `KILL
+//!   QUERY`, its remainder discarded, and the state confirmed before release.
 //!
 //! MySQL and MariaDB permit `CREATE TEMPORARY TABLE`, `GET_LOCK()`, `SLEEP()` and
 //! locking reads in read-only transactions. They end with the discarded session
 //! and the time limit. `SELECT … INTO OUTFILE` requires the FILE privilege, which
-//! the inspection reports as a write privilege.
+//! makes the account ineligible. `EXECUTE` is reported as write-capable: a
+//! routine can write in its own transaction when called directly.
 use crate::{Family, MysqlConnection, editor::values};
 use datastratum_core::{
     Column, RESTRICTED_READ_MAX_PLAN_BYTES, RestrictedEngine, RestrictedExplain,
@@ -57,7 +67,58 @@ const WRITE: &[&str] = &[
     "LOCK TABLES",
     "DELETE HISTORY",
     "CREATE TABLESPACE",
+    "EXECUTE",
 ];
+
+/// First keywords of statements that read. Everything else is refused before it
+/// reaches the server.
+const READ_KEYWORDS: &[&str] = &[
+    "SELECT", "WITH", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "TABLE", "VALUES",
+];
+
+/// Refuse statements that do not start with a read keyword. The read-only
+/// transaction remains the guarantee; this keeps `CALL`, `KILL`, `SET`,
+/// `HANDLER`, `DO`, `PREPARE` and the rest away from the server.
+pub fn screen(sql: &str) -> Result<()> {
+    let refuse = || {
+        Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Unsupported,
+            "MySQL and MariaDB accept only SELECT, WITH, SHOW, EXPLAIN, DESCRIBE, TABLE or VALUES statements.",
+        ))
+    };
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start();
+        if let Some(body) = rest.strip_prefix("/*") {
+            // `/*!…*/` and `/*M!…*/` execute; `/*+…*/` is an optimizer hint.
+            if body.starts_with('!') || body.starts_with("M!") || body.starts_with('+') {
+                return refuse();
+            }
+            let Some(end) = body.find("*/") else {
+                return refuse();
+            };
+            rest = &body[end + 2..];
+        } else if rest.starts_with('#')
+            || rest.strip_prefix("--").is_some_and(|r| {
+                r.is_empty() || r.starts_with(|c: char| c.is_whitespace() || c.is_control())
+            })
+        {
+            rest = rest.split_once('\n').map_or("", |(_, r)| r);
+        } else if let Some(r) = rest.strip_prefix('(') {
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    let word: &str = &rest[..rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(rest.len())];
+    if READ_KEYWORDS.iter().any(|k| word.eq_ignore_ascii_case(k)) {
+        Ok(())
+    } else {
+        refuse()
+    }
+}
 
 /// Global privileges a read-only transaction either refuses natively or that
 /// cannot change anything. Any other global privilege (SUPER, FILE, RELOAD,
@@ -337,9 +398,32 @@ pub async fn execute(
     caps: RestrictedReadCaps,
     cancel: impl Future<Output = ()>,
 ) -> Result<RestrictedReadResult> {
+    screen(sql)?;
+    execute_statement(conn, sql, caps, cancel).await
+}
+
+/// [`execute`] without the keyword screen, so conformance tests can show that
+/// the read-only transaction alone refuses a statement.
+#[cfg(feature = "fixtures")]
+pub async fn execute_unscreened(
+    conn: MysqlConnection,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+) -> Result<RestrictedReadResult> {
+    execute_statement(conn, sql, caps, cancel).await
+}
+
+async fn execute_statement(
+    conn: MysqlConnection,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+) -> Result<RestrictedReadResult> {
     let caps = caps.checked()?;
     guarded(conn, caps, cancel, async move |conn, engine| {
         let started = Instant::now();
+        let conn_opts = conn.opts().clone();
         let thread = begin(conn, engine, caps).await?;
         let statement = prepare(conn, sql).await?;
         let mut result = conn.exec_iter(&statement, ()).await.map_err(native)?;
@@ -372,29 +456,38 @@ pub async fn execute(
             rows.push(typed);
         }
         let complete = truncated.is_none();
-        if complete {
-            // Drain any further result sets (CALL) and confirm the server state.
-            drop(result);
-            if !in_read_only_transaction(conn) || conn.id() != thread {
-                return Err(changed(
-                    "The statement ended the restricted read-only transaction.",
-                ));
+        if !complete {
+            // Stop the server, then discard what remains so the session's
+            // transaction state can be read before anything is released.
+            kill(conn_opts.clone(), thread).await;
+            let drained = timeout(Duration::from_secs(5), async {
+                while let Ok(Some(_)) = result.next().await {}
+            })
+            .await;
+            if drained.is_err() {
+                return Err(changed("The server did not stop the truncated statement."));
             }
-            let (read_only,): (i64,) = conn
-                .query_first("SELECT @@session.transaction_read_only")
-                .await
-                .map_err(native)?
-                .ok_or_else(|| changed("The server did not report the transaction mode."))?;
-            if read_only != 1 {
-                return Err(changed(
-                    "The statement changed the session transaction mode.",
-                ));
-            }
-            conn.query_drop("ROLLBACK").await.map_err(native)?;
-        } else {
-            // Do not drain a large result: the connection is discarded instead.
-            drop(result);
         }
+        // Drain any further result sets (CALL) and confirm the server state.
+        drop(result);
+        // A completed statement's final OK packet reports the state it left.
+        if (complete && !in_read_only_transaction(conn)) || conn.id() != thread {
+            return Err(changed(
+                "The statement ended the restricted read-only transaction.",
+            ));
+        }
+        let (read_only,): (i64,) = conn
+            .query_first("SELECT @@session.transaction_read_only")
+            .await
+            .map_err(native)?
+            .ok_or_else(|| changed("The server did not report the transaction mode."))?;
+        // This query's own OK packet reports the current state on every path.
+        if read_only != 1 || !in_read_only_transaction(conn) {
+            return Err(changed(
+                "The statement changed the session transaction mode.",
+            ));
+        }
+        conn.query_drop("ROLLBACK").await.map_err(native)?;
         let result = RestrictedReadResult {
             columns,
             row_count: rows.len() as u32,
@@ -403,7 +496,7 @@ pub async fn execute(
             encoded_bytes: bytes as u32,
             elapsed_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
         };
-        Ok((result, !complete))
+        Ok((result, false))
     })
     .await
 }
@@ -415,6 +508,7 @@ pub async fn explain(
     caps: RestrictedReadCaps,
     cancel: impl Future<Output = ()>,
 ) -> Result<RestrictedExplain> {
+    screen(sql)?;
     let caps = caps.checked()?;
     guarded(conn, caps, cancel, async move |conn, engine| {
         let started = Instant::now();
@@ -479,5 +573,57 @@ mod tests {
         }
         // A role's privileges are not listed for the account itself.
         assert!(administrative(&reader, 1));
+    }
+
+    #[test]
+    fn only_read_statements_pass_the_keyword_screen() {
+        for sql in [
+            "SELECT 1",
+            "  select 1",
+            "WITH a AS (SELECT 1) SELECT * FROM a",
+            "SHOW TABLES",
+            "EXPLAIN SELECT 1",
+            "DESCRIBE t",
+            "desc t",
+            "TABLE t",
+            "VALUES ROW(1)",
+            "(SELECT 1) UNION (SELECT 2)",
+            "/* note */ SELECT 1",
+            "-- note\nSELECT 1",
+            "# note\nSELECT 1",
+            "--\tnote\nSELECT 1",
+        ] {
+            assert!(super::screen(sql).is_ok(), "{sql}");
+        }
+        for sql in [
+            "CALL p()",
+            " call p()",
+            "/* x */ CALL p()",
+            "-- x\nCALL p()",
+            "KILL 7",
+            "KILL QUERY 7",
+            "SET @a = 1",
+            "SET GLOBAL x = 1",
+            "HANDLER t OPEN",
+            "DO SLEEP(1)",
+            "PREPARE s FROM 'SELECT 1'",
+            "EXECUTE s",
+            "INSERT INTO t VALUES (1)",
+            "START TRANSACTION READ WRITE",
+            "COMMIT",
+            "XA START 'x'",
+            "LOCK TABLES t WRITE",
+            "/*!50000 CALL p() */",
+            "/*M! CALL p() */",
+            "/*+ BKA(t) */ SELECT 1",
+            "/* unterminated SELECT 1",
+            "--x\nSELECT 1",
+            "SELECTED",
+            "DESCRIBED",
+            "",
+            "(",
+        ] {
+            assert!(super::screen(sql).is_err(), "{sql}");
+        }
     }
 }

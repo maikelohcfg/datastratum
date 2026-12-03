@@ -83,7 +83,7 @@ pub(crate) async fn mcp_sql_inspect<R: Runtime>(
     }
     if identity.can_write {
         warnings.push(format!(
-            "{} holds privileges that can change data or schema ({}). Statements still run in a read-only transaction.",
+            "{} holds privileges that can change data or schema ({}). Submitted statements run in a read-only transaction the database enforces, and routine calls are refused, but prefer a login without these privileges.",
             identity.role,
             identity.write_privileges.join(", ")
         ));

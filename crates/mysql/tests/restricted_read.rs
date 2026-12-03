@@ -61,6 +61,20 @@ impl Fixture {
         )
         .await
     }
+    /// Without the keyword screen: the read-only transaction alone must refuse.
+    async fn raw(
+        &self,
+        user: &str,
+        sql: &str,
+    ) -> Result<RestrictedReadResult, RestrictedReadError> {
+        restricted_read::execute_unscreened(
+            self.login(user).await,
+            sql,
+            RestrictedReadCaps::default(),
+            pending(),
+        )
+        .await
+    }
 }
 fn caps(rows: u32, bytes: u32, seconds: u32) -> RestrictedReadCaps {
     RestrictedReadCaps {
@@ -102,7 +116,14 @@ async fn restricted_reads_are_enforced_natively() {
     assert_eq!(ok.rows[1][1], Value::Null);
     let mut c = f.login("ds_rr_reader").await;
     let id = restricted_read::inspect(&mut c).await.unwrap();
-    assert!(!id.superuser && !id.can_write, "{id:?}");
+    // EXECUTE lets a directly called routine write in its own transaction.
+    assert!(!id.superuser && id.can_write, "{id:?}");
+    assert!(
+        id.write_privileges
+            .contains(&"EXECUTE on datastratum_fixture".to_owned()),
+        "{id:?}"
+    );
+    println!("reader EXECUTE reported as write-capable");
     let mut c = f.login("ds_rr_writer").await;
     let id = restricted_read::inspect(&mut c).await.unwrap();
     assert!(id.can_write && !id.superuser, "{id:?}");
@@ -122,16 +143,16 @@ async fn restricted_reads_are_enforced_natively() {
         ("stored function write", "SELECT rr_stamp()"),
         ("stored procedure write", "CALL rr_write()"),
     ] {
-        refused(f.run("ds_rr_writer", sql).await, &[1792, 1290], case);
+        refused(f.raw("ds_rr_writer", sql).await, &[1792, 1290], case);
     }
-    let e = f.run("ds_rr_writer", "SET TRANSACTION READ WRITE").await;
+    let e = f.raw("ds_rr_writer", "SET TRANSACTION READ WRITE").await;
     refused(
         e,
         &[1568],
         "SET TRANSACTION READ WRITE inside the transaction",
     );
     refused(
-        f.run(
+        f.raw(
             "ds_rr_writer",
             "COMMIT; INSERT INTO rr_probe VALUES (6, 'x', 0)",
         )
@@ -140,7 +161,7 @@ async fn restricted_reads_are_enforced_natively() {
         "COMMIT followed by a second statement",
     );
     for end in ["COMMIT", "ROLLBACK"] {
-        let e = f.run("ds_rr_writer", end).await.unwrap_err();
+        let e = f.raw("ds_rr_writer", end).await.unwrap_err();
         assert_eq!(
             e.kind,
             RestrictedReadErrorKind::SessionChanged,
@@ -149,11 +170,41 @@ async fn restricted_reads_are_enforced_natively() {
         println!("{end}: withheld after the transaction ended");
     }
     let e = f
-        .run("ds_rr_writer", "SET SESSION TRANSACTION READ WRITE")
+        .raw("ds_rr_writer", "SET SESSION TRANSACTION READ WRITE")
         .await
         .unwrap_err();
     assert_eq!(e.kind, RestrictedReadErrorKind::SessionChanged, "{e:?}");
     println!("SET SESSION TRANSACTION READ WRITE: withheld");
+    // The keyword screen keeps routines, session and server commands away
+    // from the server. rr_commit would commit its row in its own transaction.
+    for sql in [
+        "CALL rr_commit()",
+        "/* x */ call rr_commit()",
+        "/*!50000 CALL rr_commit() */",
+        "KILL QUERY 1",
+        "SET GLOBAL net_read_timeout = 77",
+        "DO SLEEP(1)",
+        "HANDLER rr_probe OPEN",
+        "PREPARE s FROM 'SELECT 1'",
+        "INSERT INTO rr_probe VALUES (7, 'x', 0)",
+        "COMMIT",
+    ] {
+        let e = f.run("ds_rr_reader", sql).await.unwrap_err();
+        assert_eq!(e.kind, RestrictedReadErrorKind::Unsupported, "{sql}: {e:?}");
+    }
+    println!("CALL, KILL, SET, DO, HANDLER, PREPARE and writes refused before reaching the server");
+    // A truncated result is still checked: this procedure switches to a
+    // read-write transaction before returning 300 rows.
+    let e = restricted_read::execute_unscreened(
+        f.login("ds_rr_writer").await,
+        "CALL rr_rows()",
+        caps(10, 64 * 1024, 30),
+        pending(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::SessionChanged, "{e:?}");
+    println!("truncated result withheld after the transaction mode changed");
     refused(
         f.run("ds_rr_reader", "SELECT secret FROM rr_private").await,
         &[1142],

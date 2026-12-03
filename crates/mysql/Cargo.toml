@@ -9,6 +9,10 @@ repository.workspace = true
 publish.workspace = true
 description = "Verified MySQL and MariaDB profile connections"
 
+[features]
+# Conformance tests prove the native read-only guarantee without the keyword screen.
+fixtures = []
+
 [dependencies]
 datastratum-core.workspace = true
 datastratum-ssh = { path = "../ssh" }
@@ -23,3 +27,7 @@ tokio = { version = "1", features = ["time", "sync"] }
 [dev-dependencies]
 datastratum-postgres = { path = "../postgres" }
 tokio = { version = "1", features = ["macros", "rt"] }
+
+[[test]]
+name = "restricted_read"
+required-features = ["fixtures"]

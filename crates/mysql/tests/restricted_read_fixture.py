@@ -51,15 +51,19 @@ CREATE FUNCTION {db}.rr_stamp() RETURNS INT NOT DETERMINISTIC MODIFIES SQL DATA 
   BEGIN INSERT INTO {db}.rr_probe VALUES (99, 'written', 1); RETURN 1; END//
 CREATE PROCEDURE {db}.rr_write() MODIFIES SQL DATA SQL SECURITY DEFINER
   INSERT INTO {db}.rr_probe VALUES (98, 'written', 1)//
+CREATE PROCEDURE {db}.rr_commit() MODIFIES SQL DATA SQL SECURITY DEFINER
+  BEGIN START TRANSACTION READ WRITE; INSERT INTO {db}.rr_probe VALUES (97, 'committed', 1); COMMIT; END//
+CREATE PROCEDURE {db}.rr_rows() READS SQL DATA SQL SECURITY DEFINER
+  BEGIN START TRANSACTION READ WRITE; SELECT a.COLUMN_NAME FROM information_schema.COLUMNS a LIMIT 300; END//
 DELIMITER """)
                 print(engine, fixture.version, flush=True)
                 subprocess.run(
-                    ["cargo", "test", "--locked", "-p", "datastratum-mysql", "--test", "restricted_read",
+                    ["cargo", "test", "--locked", "-p", "datastratum-mysql", "--features", "fixtures", "--test", "restricted_read",
                      "--", "--ignored", "--nocapture"],
                     cwd=ROOT, check=True,
                     env=dict(os.environ, DS_RR_ROOT=tmp, DS_RR_FAMILY=engine, DS_RR_PORT=str(fixture.port)),
                 )
-                [after] = fixture._admin(f"SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(id = 99 OR id = 98), 0)) FROM {db}.rr_probe")
+                [after] = fixture._admin(f"SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(id IN (97, 98, 99)), 0)) FROM {db}.rr_probe")
                 if after != "2:0":
                     raise RuntimeError(f"A refused statement changed the fixture ({after})")
                 [tables] = fixture._admin(f"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='{db}' AND TABLE_NAME LIKE 'rr_made%'")
