@@ -142,9 +142,13 @@ export async function verifyMcpSql(browser, origin, watch) {
     // Production stays excluded until the operator enables this connection revision.
     await b("Inspect role on Production reader").click(); await h("Grant SQL access on Production reader").waitFor();
     assert.equal(await b("Grant SQL access").count(), 0);
-    await p.getByText("Allow SQL grants on this production connection first.").waitFor();
+    await p.getByText("Allow SQL grants on this production connection first. The setting is not saved and lasts until DataStratum restarts.").waitFor();
     await b("Back").click();
-    await p.getByRole("checkbox",{name:"Allow SQL grants on Production reader"}).check();
+    // The operator is told where they enable it that the choice is not persisted.
+    const allow = p.getByRole("checkbox",{name:"Allow SQL grants on Production reader"});
+    assert.equal(await allow.getAttribute("aria-describedby").then(id => p.locator("#" + id).textContent()),
+      "Not saved. Lasts until DataStratum restarts or the connection changes.");
+    await allow.check();
     assert.deepEqual((await calls("mcp_sql_production")).map(c=>[c.connectionId,c.revision,c.enabled]), [["prod",3,true]]);
     await p.getByRole("checkbox",{name:"Allow SQL grants on Production reader"}).uncheck();
     assert.equal((await calls("mcp_sql_production")).at(-1).enabled, false);

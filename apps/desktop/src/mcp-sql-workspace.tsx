@@ -32,9 +32,11 @@ function Connections({ view, client, busy, act, inspect }: {view: McpSqlState; c
       <tbody>{view.connections.map(c => <tr key={c.id + ":" + c.revision}>
         <th scope="row"><bdi>{text(c.name)}</bdi><small>{text(c.database)} · Revision {c.revision}</small></th>
         <td>{engineName[c.engine] ?? text(c.engine)}</td>
-        <td>{environmentName[c.environment]}{c.environment === "production" && <label className="mcp-check">
-          <input type="checkbox" disabled={busy} checked={c.productionEnabled} onChange={e => void act(() => sqlNative.production(c.id, c.revision, e.target.checked))}/>
-          Allow SQL grants on <bdi>{text(c.name)}</bdi></label>}</td>
+        <td>{environmentName[c.environment]}{c.environment === "production" && <><label className="mcp-check">
+          <input type="checkbox" disabled={busy} checked={c.productionEnabled} aria-describedby={"msq-production-" + c.id}
+            onChange={e => void act(() => sqlNative.production(c.id, c.revision, e.target.checked))}/>
+          Allow SQL grants on <bdi>{text(c.name)}</bdi></label>
+          <small id={"msq-production-" + c.id}>Not saved. Lasts until DataStratum restarts or the connection changes.</small></>}</td>
         <td>{c.supported ? <button disabled={busy || !client.connected} onClick={() => inspect(c)} aria-label={"Inspect role on " + c.name}>Inspect role</button>
           : <small>Structured reads only</small>}</td></tr>)}</tbody></table>
     {!view.connections.length && <p className="mcp-section">Save a PostgreSQL, MySQL or MariaDB connection first.</p>}
@@ -86,7 +88,7 @@ function Review({ review, client, busy, act, back }: {review: McpSqlReview; clie
       <div className="mcp-actions"><button className="mcp-primary" disabled={busy || !ready}>Grant SQL access</button>
         <button type="button" disabled={busy} onClick={back}>Cancel</button></div>
     </form> : <div className="mcp-actions"><p role="status">{id.superuser ? "Superuser logins cannot receive SQL grants. Save a connection with a least-privilege login."
-      : "Allow SQL grants on this production connection first."}</p><button disabled={busy} onClick={back}>Back</button></div>}
+      : "Allow SQL grants on this production connection first. The setting is not saved and lasts until DataStratum restarts."}</p><button disabled={busy} onClick={back}>Back</button></div>}
   </section>;
 }
 
