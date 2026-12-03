@@ -867,6 +867,58 @@ async fn submitted_sql_crosses_large_frames_and_confirms_released_results() {
 }
 
 #[tokio::test]
+async fn credential_requests_have_no_tool_and_are_refused() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut client = Stdio::open(&path);
+    assert!(client.initialize(json!({})).await["result"].is_object());
+    client.initialized().await;
+    client.rpc("tools/list", json!({}), 2).await;
+    let listed = client.read().await["result"]["tools"]
+        .to_string()
+        .to_lowercase();
+    for word in [
+        "password",
+        "credential",
+        "secret",
+        "token",
+        "private_key",
+        "keychain",
+    ] {
+        assert!(!listed.contains(word), "tool list mentions {word}");
+    }
+    // No tool returns or accepts connection secrets.
+    for (name, args) in [
+        ("get_connection_credentials", json!({"connection":"any"})),
+        ("reveal_password", json!({})),
+        ("list_connections", json!({"includeSecrets":true})),
+        (
+            "get_connection_capabilities",
+            json!({"connection":"any","password":"guess"}),
+        ),
+        (
+            "execute_read_query",
+            json!({"grant":GRANT,"sql":"SELECT 1","password":"guess"}),
+        ),
+    ] {
+        client
+            .rpc("tools/call", json!({"name":name,"arguments":args}), 12)
+            .await;
+        let reply = client.read().await;
+        assert!(
+            reply["error"].is_object() || reply["result"]["isError"] == true,
+            "{name}: {reply}"
+        );
+        assert!(!reply.to_string().contains("guess"), "{name} echoed input");
+    }
+    client.close().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn absent_desktop_returns_a_protocol_error_and_stderr_is_empty() {
     let mut c = Stdio::open(&state_path());
     assert_eq!(

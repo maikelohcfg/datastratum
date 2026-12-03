@@ -45,6 +45,8 @@ mod mcp_reconnect_integration;
 #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
 mod mcp_row_integration;
 mod mcp_row_source;
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+mod mcp_sql_integration;
 #[cfg(test)]
 mod mongo_aggregation_ipc_tests;
 mod mongo_browser;

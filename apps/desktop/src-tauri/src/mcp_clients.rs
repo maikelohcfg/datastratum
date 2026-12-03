@@ -562,6 +562,18 @@ impl McpClients {
             ..Self::new(directory)
         }
     }
+    /// The operator reads this code from the companion's native window.
+    #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+    pub(crate) fn fixture_pairing_code(&self) -> Option<(String, String)> {
+        self.access(|r, _| {
+            Ok(r.pairs
+                .values()
+                .next()
+                .map(|p| (p.view.id.clone(), p.code.clone())))
+        })
+        .ok()
+        .flatten()
+    }
     fn access<T>(&self, f: impl FnOnce(&mut Registry, Now) -> Result<T>) -> Result<T> {
         let mut inner = self.inner.lock().map_err(|_| store::PRIVATE)?;
         if inner.is_none() {

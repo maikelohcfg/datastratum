@@ -351,3 +351,147 @@ fn known_outcome_survives_temporarily_unavailable_receipt_journal() {
     assert_eq!(receipts[0].status, "failed");
     assert_eq!(receipts[0].sqlstate.as_deref(), Some("55P03"));
 }
+
+fn pending(r: &mut Registry, c: &Clock, session: &str, owner: &str) -> Result<(String, String)> {
+    let id = add(r, c, session, owner);
+    let now = c.now()?;
+    let (reply, _) = r.change_response(c, now, session, &proposal(&id, "replacement 4410"))?;
+    let queued = ChangeTool::Request {
+        proposal: reply["proposal"].as_str().unwrap().into(),
+    };
+    r.change_response(c, now, session, &queued)?;
+    let g = r.change(session, &id)?;
+    Ok((
+        g.view.approval_id.clone().unwrap(),
+        g.view.digest.clone().unwrap(),
+    ))
+}
+
+#[tokio::test]
+async fn desktop_decisions_are_bound_to_the_client_approval_digest_and_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = tauri::test::mock_app();
+    app.manage(McpClients::new(dir.path().into()));
+    let clients = app.state::<McpClients>();
+    let (first, second) = (new_id(), new_id());
+    let ((approval, digest), (other_approval, other_digest)) = clients
+        .access(|r, _| {
+            Ok((
+                pending(r, &clients.clock, "first-session", &first)?,
+                pending(r, &clients.clock, "second-session", &second)?,
+            ))
+        })
+        .unwrap();
+    let decide = |client: &str, approval: &str, digest: &str, approve| {
+        commands::mcp_change_decide(
+            app.handle().clone(),
+            client.into(),
+            approval.into(),
+            digest.into(),
+            approve,
+        )
+    };
+    for approve in [true, false] {
+        // Another client presents a valid approval.
+        assert_eq!(
+            decide(&second, &approval, &digest, approve)
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+        // The approval is valid but the digest belongs to another target.
+        assert_eq!(
+            decide(&first, &approval, &other_digest, approve)
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+        // The digest is valid but the approval belongs to another client's grant.
+        assert_eq!(
+            decide(&first, &other_approval, &digest, approve)
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+        assert_eq!(
+            decide(&first, &new_id(), &digest, approve)
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+    }
+    let status = |session: &str, approval: &str| {
+        clients
+            .access(|r, now| {
+                r.change_response(
+                    &clients.clock,
+                    now,
+                    session,
+                    &ChangeTool::Approval {
+                        approval: approval.into(),
+                    },
+                )
+                .map(|(value, _)| value)
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        status("first-session", &approval),
+        json!({"status":"pending"})
+    );
+    assert_eq!(
+        status("second-session", &other_approval),
+        json!({"status":"pending"})
+    );
+
+    // The operator's decision window lapses: the approval is denied and cannot be decided.
+    clients
+        .access(|r, now| {
+            let after = Now {
+                wall: now.wall + DECISION.as_millis() as u64 + 10,
+                ticks: now.ticks + DECISION.as_millis() as u64 + 10,
+            };
+            r.prune_changes(&clients.clock, after)
+        })
+        .unwrap();
+    assert_eq!(
+        status("first-session", &approval),
+        json!({"status":"denied"})
+    );
+    for approve in [true, false] {
+        assert_eq!(
+            decide(&first, &approval, &digest, approve)
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+    }
+    // The other client's approval expired alike; its valid presentation is refused too.
+    assert_eq!(
+        decide(&second, &other_approval, &other_digest, false)
+            .await
+            .unwrap_err(),
+        CHANGED
+    );
+}
+
+#[test]
+fn writes_are_limited_to_saved_staging_connections() {
+    let staging: ChangeSource = serde_json::from_value(recovery()["source"].clone()).unwrap();
+    assert!(crate::mcp_change_source::writable_environment(&staging));
+    for (environment, launched) in [
+        ("Production", false),
+        ("Development", false),
+        ("Test", false),
+        ("Staging", true),
+    ] {
+        let mut value = recovery()["source"].clone();
+        value["source"]["target"]["environment"] = json!(environment);
+        value["source"]["target"]["environmentLaunched"] = json!(launched);
+        let source: ChangeSource = serde_json::from_value(value).unwrap();
+        assert!(
+            !crate::mcp_change_source::writable_environment(&source),
+            "{environment} launched={launched}"
+        );
+    }
+}

@@ -26,6 +26,11 @@ impl Deref for ChangeSource {
     }
 }
 
+/// Writes are limited to saved Staging connections that were not launched ad hoc.
+pub(crate) fn writable_environment(source: &Source) -> bool {
+    source.target.environment == "Staging" && !source.target.environment_launched
+}
+
 impl ChangeSource {
     pub(crate) async fn capture(
         w: &Workbench,
@@ -38,7 +43,7 @@ impl ChangeSource {
     ) -> Result<(Self, McpChangeScope)> {
         tokio::time::timeout(DEADLINE, async {
             let source = Source::capture(w, p, session).await?;
-            if source.target.environment != "Staging" || source.target.environment_launched {
+            if !writable_environment(&source) {
                 return Err("Select a cell on a saved PostgreSQL Staging connection.".into());
             }
             let tab = w.table(id(session)?, id(tab)?).await?;
@@ -102,10 +107,10 @@ impl ChangeSource {
     }
 
     pub(crate) async fn connect_writer(&self, w: &Workbench, p: &Profiles) -> Result<LiveDatabase> {
-        self.source.check(w, p).await?;
-        if self.target.environment != "Staging" || self.target.environment_launched {
+        if !writable_environment(&self.source) {
             return Err(CHANGED.into());
         }
+        self.source.check(w, p).await?;
         self.source.connect(p).await
     }
 
