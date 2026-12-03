@@ -3,6 +3,10 @@ name = "datastratum-import"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Bounded decoding of an explicitly selected import source"
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [features]

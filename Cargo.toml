@@ -7,6 +7,10 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.96.1"
 license = "Apache-2.0"
+authors = ["DataStratum contributors"]
+repository = "https://github.com/maikelohcfg/datastratum"
+# Distributed only inside the DataStratum installers. Nothing here is a registry crate.
+publish = false
 
 [workspace.dependencies]
 datastratum-core = { path = "crates/core" }

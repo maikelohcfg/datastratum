@@ -2,7 +2,10 @@
   "name": "@datastratum/desktop",
   "version": "0.1.0",
   "private": true,
+  "description": "DataStratum desktop workbench renderer",
   "license": "Apache-2.0",
+  "author": "DataStratum contributors",
+  "repository": { "type": "git", "url": "git+https://github.com/maikelohcfg/datastratum.git", "directory": "apps/desktop" },
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",

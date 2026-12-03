@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "DataStratum command-line client for saved queries, exports and workspace jobs"
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "datastratum"

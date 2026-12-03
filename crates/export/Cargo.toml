@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Native streaming CSV, JSON and Parquet export"
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [dependencies]
 datastratum-core.workspace = true

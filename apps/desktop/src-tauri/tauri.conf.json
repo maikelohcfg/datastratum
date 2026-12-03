@@ -200,7 +200,11 @@
     "targets": ["deb", "dmg", "nsis"],
     "category": "DeveloperTool",
     "resources": { "../../../LICENSE": "LICENSE", "../../../NOTICE": "NOTICE", "../../../crates/duckdb-native-sys/THIRD-PARTY-NOTICES.txt": "DuckDB-NOTICES.txt" },
+    "publisher": "DataStratum contributors",
+    "copyright": "Copyright 2026 DataStratum contributors. Licensed under the Apache License, Version 2.0.",
+    "homepage": "https://github.com/maikelohcfg/datastratum",
     "shortDescription": "Local-first database workbench",
+    "longDescription": "DataStratum is an open-source, local-first desktop workbench for PostgreSQL, MySQL, MariaDB, SQL Server, SQLite, MongoDB, Redis, Valkey and DuckDB. Connections, credentials and query execution stay on this computer. The package includes the desktop application, the datastratum command-line client, the local MCP companion and the DuckDB runtime.",
     "linux": { "deb": { "depends": ["libssl3 | libssl3t64"] } },
     "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"]
   }

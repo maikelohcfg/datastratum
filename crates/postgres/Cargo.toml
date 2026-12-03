@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "PostgreSQL sessions, bounded streaming results and native errors"
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [features]
 # Only development fixtures may opt into a plaintext literal loopback address.

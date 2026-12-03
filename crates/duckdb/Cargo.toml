@@ -3,6 +3,9 @@ name = "datastratum-duckdb"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 description = "File-scoped DuckDB previews and read-only analytical SQL"
 

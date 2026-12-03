@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Shared desktop and CLI use cases over native database sessions"
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [features]
 fixtures = ["datastratum-postgres/fixtures"]
