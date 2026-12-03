@@ -1,6 +1,6 @@
 //! Desktop commands for SQL query grants. Credentials and execution stay native.
 use super::*;
-use datastratum_core::{McpSqlConnection, McpSqlState};
+use datastratum_core::{McpSqlConnection, McpSqlState, RestrictedIdentity};
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::time::timeout;
 
@@ -74,33 +74,7 @@ pub(crate) async fn mcp_sql_inspect<R: Runtime>(
     .map_err(|e| e.message)?;
     let production = fields.environment == ProfileEnvironment::Production;
     let enabled = clients.access(|r, _| Ok(r.production_enabled(owner, revision)))?;
-    let mut warnings = Vec::new();
-    if identity.superuser {
-        warnings.push(format!(
-            "{} is a superuser or can become one. SQL query grants are refused for this login.",
-            identity.login
-        ));
-    }
-    if identity.can_write {
-        warnings.push(format!(
-            "{} holds privileges that can change data or schema ({}). Submitted statements run in a read-only transaction the database enforces, and routine calls are refused, but prefer a login without these privileges.",
-            identity.role,
-            identity.write_privileges.join(", ")
-        ));
-    }
-    if !identity.assumable_roles.is_empty() {
-        warnings.push(format!(
-            "This login can assume {}. Submitted SQL may switch to those roles.",
-            identity.assumable_roles.join(", ")
-        ));
-    }
-    if production {
-        warnings.push(if enabled {
-            "Production connection. SQL grants are enabled for this revision.".into()
-        } else {
-            "Production connection. Enable SQL grants for this connection before granting.".into()
-        });
-    }
+    let warnings = review_warnings(&identity, production, enabled);
     let view = McpSqlReview {
         id: new_id(),
         client_id: client_id.clone(),
@@ -213,4 +187,46 @@ pub(crate) async fn mcp_sql_production<R: Runtime>(
     app.state::<McpClients>()
         .access(|r, _| r.set_sql_production(owner, revision, enabled))?;
     state(&app).await
+}
+
+/// What the operator must know before granting SQL access to this login.
+pub(super) fn review_warnings(
+    identity: &RestrictedIdentity,
+    production: bool,
+    enabled: bool,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if identity.superuser {
+        warnings.push(format!(
+            "{} is a superuser or can become one. SQL query grants are refused for this login.",
+            identity.login
+        ));
+    }
+    if identity.can_write {
+        warnings.push(format!(
+            "{} holds privileges that can change data or schema ({}). Submitted statements run in a read-only transaction the database enforces, and routine calls are refused, but prefer a login without these privileges.",
+            identity.role,
+            identity.write_privileges.join(", ")
+        ));
+    }
+    if !identity.assumable_roles.is_empty() {
+        warnings.push(format!(
+            "This login can assume {}. Submitted SQL may switch to those roles.",
+            identity.assumable_roles.join(", ")
+        ));
+    }
+    if production {
+        warnings.push(if enabled {
+            "Production connection. SQL grants are enabled for this revision.".into()
+        } else {
+            "Production connection. Enable SQL grants for this connection before granting.".into()
+        });
+    }
+    if identity.signals_sessions {
+        warnings.push(format!(
+            "Submitted SQL can cancel or end other sessions of {}, including DataStratum's own editor sessions on this connection. Statements naming these functions are refused, but that is not a guarantee. Grant a dedicated low-privilege login.",
+            identity.login
+        ));
+    }
+    warnings
 }

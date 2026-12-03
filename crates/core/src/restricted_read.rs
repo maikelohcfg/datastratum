@@ -100,6 +100,9 @@ pub struct RestrictedIdentity {
     /// Other roles this login may assume. A statement can switch to them, so
     /// their privileges are part of the effective authority.
     pub assumable_roles: Vec<String>,
+    /// Submitted SQL could cancel or end other sessions of the same login
+    /// (PostgreSQL `pg_cancel_backend`/`pg_terminate_backend` are executable).
+    pub signals_sessions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

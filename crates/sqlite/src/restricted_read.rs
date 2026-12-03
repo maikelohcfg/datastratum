@@ -56,6 +56,7 @@ pub fn inspect(session: &Session) -> Result<RestrictedIdentity, RestrictedReadEr
         can_write: false,
         write_privileges: Vec::new(),
         assumable_roles: Vec::new(),
+        signals_sessions: false,
     })
 }
 

@@ -494,3 +494,76 @@ async fn server_file_and_program_roles_are_ineligible() {
         println!("{role}: ineligible, nothing written");
     }
 }
+
+#[tokio::test]
+#[ignore = "requires the development PostgreSQL fixture"]
+async fn session_signals_prepared_transactions_and_dblink_are_refused() {
+    let admin = owner().await;
+    // Another session of the same login, as the desktop's own editor would be.
+    let (victim, connection) = tokio_postgres::connect(
+        &format!(
+            "host=127.0.0.1 port={} dbname=datastratum_fixture user=ds_reader password={}",
+            local("port"),
+            local("dev-reader")
+        ),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    tokio::spawn(connection);
+    let pid: i32 = victim
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let mut s = reader().await;
+    let id = restricted_read::inspect(&mut s).await.unwrap();
+    assert!(id.signals_sessions, "{id:?}");
+    for sql in [
+        format!("SELECT pg_terminate_backend({pid})"),
+        format!("SELECT pg_cancel_backend({pid})"),
+        format!("SELECT pg_catalog.PG_TERMINATE_BACKEND({pid})"),
+        format!("SELECT query_to_xml('SELECT pg_terminate_backend({pid})', true, true, '')"),
+        "SELECT pg_reload_conf()".to_owned(),
+        "PREPARE TRANSACTION 'ds_rr'".to_owned(),
+    ] {
+        let e = run(reader().await, &sql).await.unwrap_err();
+        assert_eq!(e.kind, RestrictedReadErrorKind::Unsupported, "{sql}: {e:?}");
+    }
+    victim.query_one("SELECT 1", &[]).await.unwrap();
+    println!("signalling functions refused; the other {pid} session survived");
+    for sql in ["COMMIT PREPARED 'ds_rr'", "ROLLBACK PREPARED 'ds_rr'"] {
+        refused(run(reader().await, sql).await, "25001", sql);
+    }
+    let prepared: i64 = admin
+        .query_one("SELECT count(*) FROM pg_prepared_xacts", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(prepared, 0);
+
+    let schema = format!("rr_{}", uuid::Uuid::new_v4().simple());
+    let installed = admin
+        .batch_execute(&format!(
+            "CREATE SCHEMA {schema}; CREATE EXTENSION dblink SCHEMA {schema};
+             GRANT USAGE ON SCHEMA {schema} TO ds_reader;"
+        ))
+        .await;
+    match installed {
+        Ok(()) => {
+            for sql in [
+                format!("SELECT {schema}.dblink_exec('dbname=datastratum_fixture', 'SELECT 1')"),
+                format!("SELECT * FROM {schema}.DBLINK('dbname=x', 'SELECT 1') AS t(x int)"),
+            ] {
+                let e = run(reader().await, &sql).await.unwrap_err();
+                assert_eq!(e.kind, RestrictedReadErrorKind::Unsupported, "{sql}: {e:?}");
+            }
+            println!("dblink installed: dblink and dblink_exec refused");
+        }
+        Err(e) => println!("dblink unavailable in this image: {e}"),
+    }
+    admin
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .await
+        .unwrap();
+}

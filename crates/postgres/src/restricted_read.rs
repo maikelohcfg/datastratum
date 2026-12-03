@@ -21,6 +21,13 @@
 //! * After the statement the transaction start time, read-only setting and
 //!   identities must be unchanged, so `COMMIT`, `ROLLBACK` or a role switch
 //!   withholds the result.
+//! * Defence in depth, not a guarantee: statements naming functions that
+//!   signal other sessions or the server (`pg_terminate_backend`,
+//!   `pg_cancel_backend`, `pg_reload_conf`, `pg_rotate_logfile`,
+//!   `pg_promote`), run SQL text (`query_to_xml…`) or open other connections
+//!   (`dblink…`) are refused, and so is `PREPARE` (including `PREPARE
+//!   TRANSACTION`). PostgreSQL lets every login signal its own other sessions;
+//!   only revoking EXECUTE on those functions or a dedicated login prevents it.
 use crate::{Error, Session, TransactionStatus, cancel_backend, value};
 use datastratum_core::{
     Column, RESTRICTED_READ_MAX_PLAN_BYTES, RestrictedEngine, RestrictedExplain,
@@ -100,6 +107,7 @@ async fn identity(client: &impl GenericClient) -> Result<RestrictedIdentity> {
         can_write: !write_privileges.is_empty(),
         write_privileges,
         assumable_roles: row.get(5),
+        signals_sessions: row.get(7),
     })
 }
 
@@ -213,6 +221,74 @@ async fn guarded<T>(
     }
 }
 
+/// Functions refused by name. PostgreSQL itself allows them in a read-only
+/// transaction.
+const REFUSED_NAMES: &[&str] = &[
+    "pg_terminate_backend",
+    "pg_cancel_backend",
+    "pg_reload_conf",
+    "pg_rotate_logfile",
+    "pg_promote",
+    "query_to_xml",
+    "dblink",
+];
+
+/// The first keyword after whitespace, (nested) comments and parentheses.
+fn first_keyword(sql: &str) -> &str {
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start();
+        if let Some(r) = rest.strip_prefix("--") {
+            rest = r.split_once('\n').map_or("", |(_, r)| r);
+        } else if rest.starts_with("/*") {
+            let mut depth = 0usize;
+            let mut i = 0;
+            let b = rest.as_bytes();
+            while i < b.len() {
+                if b[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if b[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            rest = if depth == 0 { &rest[i..] } else { "" };
+        } else if let Some(r) = rest.strip_prefix('(') {
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    &rest[..rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len())]
+}
+
+/// Defence in depth before the native boundary. A statement that hides a
+/// name through dynamic SQL in an existing function is not caught here.
+pub fn screen(sql: &str) -> Result<()> {
+    let lower = sql.to_lowercase();
+    if let Some(name) = REFUSED_NAMES.iter().find(|n| lower.contains(*n)) {
+        return Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Unsupported,
+            format!("Restricted reads cannot call {name} or functions like it."),
+        ));
+    }
+    if first_keyword(sql).eq_ignore_ascii_case("prepare") {
+        return Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Unsupported,
+            "Restricted reads cannot prepare statements or transactions.",
+        ));
+    }
+    Ok(())
+}
+
 /// Execute one caller-supplied statement and return at most `caps` of its result.
 pub async fn execute(
     session: Session,
@@ -220,6 +296,7 @@ pub async fn execute(
     caps: RestrictedReadCaps,
     cancel: impl Future<Output = ()>,
 ) -> Result<RestrictedReadResult> {
+    screen(sql)?;
     let caps = caps.checked()?;
     guarded(session, caps, cancel, async move |client| {
         let started = Instant::now();
@@ -296,6 +373,7 @@ pub async fn explain(
     caps: RestrictedReadCaps,
     cancel: impl Future<Output = ()>,
 ) -> Result<RestrictedExplain> {
+    screen(sql)?;
     let caps = caps.checked()?;
     guarded(session, caps, cancel, async move |client| {
         let started = Instant::now();
@@ -350,4 +428,38 @@ pub async fn explain(
         })
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_keyword, screen};
+
+    #[test]
+    fn signalling_dynamic_and_prepare_statements_are_screened() {
+        for sql in [
+            "SELECT pg_terminate_backend(42)",
+            "select PG_CANCEL_BACKEND(pid) from pg_stat_activity",
+            "SELECT \"pg_terminate_backend\"(1)",
+            "SELECT pg_catalog.pg_reload_conf()",
+            "SELECT pg_rotate_logfile()",
+            "SELECT pg_promote()",
+            "SELECT query_to_xml('select 1', true, true, '')",
+            "SELECT dblink_exec('dbname=x', 'DELETE FROM t')",
+            "PREPARE TRANSACTION 'x'",
+            "/* a /* nested */ note */ prepare transaction 'x'",
+            "-- note\nPREPARE s AS SELECT 1",
+        ] {
+            assert!(screen(sql).is_err(), "{sql}");
+        }
+        for sql in [
+            "SELECT 1",
+            "WITH a AS (SELECT 1) SELECT * FROM a",
+            "COMMIT PREPARED 'x'",
+            "SELECT 'prepared'",
+            "(SELECT 1)",
+        ] {
+            assert!(screen(sql).is_ok(), "{sql}");
+        }
+        assert_eq!(first_keyword("/* x */ ( -- y\n Select 1"), "Select");
+    }
 }

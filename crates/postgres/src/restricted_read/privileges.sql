@@ -43,4 +43,7 @@ SELECT current_user::text,
          OR EXISTS (SELECT 1 FROM assumable WHERE rolsuper
                       OR rolname IN ('pg_execute_server_program', 'pg_write_server_files', 'pg_read_server_files')),
        COALESCE((SELECT pg_catalog.array_agg(rolname::text ORDER BY rolname) FROM (SELECT rolname FROM assumable ORDER BY rolname LIMIT 8) a), '{}'),
-       COALESCE((SELECT pg_catalog.array_agg(label ORDER BY o, label) FROM writes), '{}')
+       COALESCE((SELECT pg_catalog.array_agg(label ORDER BY o, label) FROM writes), '{}'),
+       -- A login can always signal its own other sessions unless EXECUTE was revoked.
+       pg_catalog.has_function_privilege('pg_catalog.pg_terminate_backend(integer, bigint)', 'EXECUTE')
+         OR pg_catalog.has_function_privilege('pg_catalog.pg_cancel_backend(integer)', 'EXECUTE')

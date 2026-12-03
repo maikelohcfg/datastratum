@@ -9,14 +9,15 @@ function sqlBridge() {
     ({id,revision:3,name,engine,environment,database:"orders",productionEnabled:false,supported});
   const state = {connections:[connection("reader","Staging reader","staging"),connection("owner","Staging owner","staging"),
     connection("writer","Staging writer","staging","mysql"),connection("prod","Production reader","production"),
-    connection("mongo","Event store","staging","mongodb",false)],grants:[],results:[],activity:[]};
+    connection("mongo","Event store","staging","mongodb",false),connection("shared","Shared login","staging")],grants:[],results:[],activity:[]};
   const identity = (login,extra={}) => ({engine:"postgresql",serverVersion:"16.16",database:"orders",login,role:login,superuser:false,
-    canWrite:false,writePrivileges:[],assumableRoles:[],...extra});
+    canWrite:false,writePrivileges:[],assumableRoles:[],signalsSessions:false,...extra});
   const identities = {
     reader:identity("ds_reader"),
     owner:identity("postgres",{superuser:true,canWrite:true,writePrivileges:["SUPERUSER"]}),
     writer:{...identity("app_writer",{canWrite:true,writePrivileges:["can modify orders.orders"]}),engine:"mysql",serverVersion:"8.4.13"},
     prod:identity("ds_reader"),
+    shared:identity("app_shared",{signalsSessions:true}),
   };
   const digest = n => "sha256:" + String(n).padStart(64,"0");
   const f = window.sqlFixture = {calls:[],state,n:0,reviews:{},
@@ -43,6 +44,7 @@ function sqlBridge() {
         const warnings = [];
         if (who.superuser) warnings.push(who.login + " is a superuser or can become one. SQL query grants are refused for this login.");
         if (who.canWrite) warnings.push(who.role + " holds privileges that can change data or schema (" + who.writePrivileges.join(", ") + "). Statements still run in a read-only transaction.");
+        if (who.signalsSessions) warnings.push("Submitted SQL can cancel or end other sessions of " + who.login + ", including DataStratum's own editor sessions on this connection. Statements naming these functions are refused, but that is not a guarantee. Grant a dedicated low-privilege login.");
         if (c.environment === "production") warnings.push(c.productionEnabled ? "Production connection. SQL grants are enabled for this revision." : "Production connection. Enable SQL grants for this connection before granting.");
         const id = "review-" + ++f.n; f.reviews[id] = c.id;
         return {id,clientId:client.id,connectionId:c.id,connectionRevision:c.revision,connectionName:c.name,environment:c.environment,
@@ -121,6 +123,12 @@ export async function verifyMcpSql(browser, origin, watch) {
     await consent.check(); assert(await b("Grant SQL access").isDisabled());
     await p.getByRole("checkbox",{name:/I understand app_writer can change data/}).check();
     assert(await b("Grant SQL access").isEnabled());
+    await b("Cancel").click();
+
+    // A login that can signal its own other sessions is grantable, with a warning.
+    await b("Inspect role on Shared login").click(); await h("Grant SQL access on Shared login").waitFor();
+    await warnings.getByText(/can cancel or end other sessions of app_shared/).waitFor();
+    await warnings.getByText(/Grant a dedicated low-privilege login/).waitFor();
     await b("Cancel").click();
 
     // Production stays excluded until the operator enables this connection revision.

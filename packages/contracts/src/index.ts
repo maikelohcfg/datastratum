@@ -88,7 +88,12 @@ canWrite: boolean, writePrivileges: Array<string>,
  * Other roles this login may assume. A statement can switch to them, so
  * their privileges are part of the effective authority.
  */
-assumableRoles: Array<string>, };
+assumableRoles: Array<string>,
+/**
+ * Submitted SQL could cancel or end other sessions of the same login
+ * (PostgreSQL `pg_cancel_backend`/`pg_terminate_backend` are executable).
+ */
+signalsSessions: boolean, };
 
 export type RestrictedReadResult = { columns: Array<Column>, rows: Array<Array<Value>>, rowCount: number, truncated: RestrictedTruncation | null,
 /**

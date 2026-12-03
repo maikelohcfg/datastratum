@@ -123,6 +123,7 @@ fn reader() -> RestrictedIdentity {
         can_write: false,
         write_privileges: vec![],
         assumable_roles: vec![],
+        signals_sessions: false,
     }
 }
 
@@ -514,4 +515,16 @@ fn pruning_keeps_the_grant_of_every_listed_result() {
             .iter()
             .all(|r| grants.iter().any(|g| g.id == r.grant_id))
     );
+}
+
+#[test]
+fn review_warns_when_submitted_sql_can_signal_other_sessions() {
+    let quiet = super::commands::review_warnings(&reader(), false, false);
+    assert!(quiet.is_empty(), "{quiet:?}");
+    let mut identity = reader();
+    identity.signals_sessions = true;
+    let warnings = super::commands::review_warnings(&identity, false, false);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("other sessions of ds_reader"));
+    assert!(warnings[0].contains("dedicated low-privilege login"));
 }

@@ -246,6 +246,8 @@ async fn identity(conn: &mut Conn, engine: RestrictedEngine) -> Result<Restricte
         can_write: !write_privileges.is_empty(),
         write_privileges,
         assumable_roles,
+        // KILL never passes the keyword screen.
+        signals_sessions: false,
     })
 }
 
