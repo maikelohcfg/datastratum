@@ -41,7 +41,10 @@ The browser regression ran in Chromium 149.0.7827.55 with simulated native repli
 - Adding a column to an existing table still offers the original four types in the desktop. The native layer accepts every type there, and refuses a stored default because existing rows would receive a value the additive review does not describe.
 - A pending creation receipt is found by choosing **New table…** and entering the same name. Opening the created table in the ordinary designer does not show it.
 - The privileges of the created table are bound to the default privileges listed at review and to the fingerprint. The resulting access list itself is not shown.
-- A change to default privileges that commits in the instant between the writer's first catalog read and its `CREATE TABLE` is not detected. The fingerprint still records what was granted.
+- A change to default privileges that commits in the instant between the writer's first catalog read and its `CREATE TABLE` is not detected. When the review already listed a default privilege, a wider grant that lands in that instant is committed and verifies as expected, because verification does not compare the resulting access list entry by entry.
+- Verification of a created table ends in an error instead of a result when the table's owner has since changed or the table has become an inheritance child.
+- Sixteen `jsonb` defaults of 4,095 bytes each pass review and are then refused by the catalog read limit inside the transaction, which rolls back. Nothing is created.
+- A `jsonb` default with an unpaired surrogate escape such as `"\ud800"`, or a number outside what `numeric` stores such as `1e200000`, passes review and is refused by PostgreSQL at Apply. The transaction rolls back and nothing is created.
 - A relation is followed by its object identifier. PostgreSQL can reuse an identifier after the original table is dropped and its counter wraps, so a relocation report rests on that not having happened.
 
 ## Independent review
@@ -59,3 +62,6 @@ A session that did not write the change reviewed commits `55bacad`, `6387411` an
 | The record overstated the default and attachment checks | Reworded above |
 | The add-column path accepted a default its screen did not describe | Refused natively |
 | A pending creation receipt is found only by its name | Left as a limitation above |
+| A valid `jsonb` number that a 64-bit float cannot hold, such as `1e400`, was refused after the fixes | Accepted; the `\u0000` escape is found in the text |
+
+The same session reviewed the fixes in `f30cbfc`, and then the `jsonb` change in `905231d` against 87 JSON texts on the server, and judged both mergeable. What it left open is listed under "Not covered".
