@@ -90,6 +90,13 @@ def wait_container(instance, *command):
 
 
 def rust_test(name, env):
+    if env.get("DS_VERIFIED_TLS_TEST"):
+        runner = Path(env["DS_VERIFIED_TLS_TEST"]).resolve(strict=True)
+        inventory = output(str(runner), "--list", "--ignored").splitlines()
+        if name + ": test" not in inventory:
+            raise ValueError(f"The supplied executable has no ignored test named {name}")
+        run(str(runner), name, "--ignored", "--exact", cwd=ROOT, env=env)
+        return
     run("cargo", "test", "--locked", "-p", "datastratum-postgres", "--test", "verified_tls",
         name, "--", "--ignored", "--exact", cwd=ROOT, env=env)
 
@@ -470,6 +477,7 @@ def main():
                         help="also launch this amd64 DEB in the cached Debian desktop smoke image")
     parser.add_argument("--linux-scale-deb", type=Path,
                         help="exercise the million-order edit and export scenario through this packaged Debian app")
+    parser.add_argument("--verified-tls-test", type=Path, help="Reuse a verified_tls test binary built for the source revision being checked")
     parser.add_argument("--scale-evidence", type=Path,
                         help="save the scale measurements and conflict screenshot in a new run subdirectory")
     parser.add_argument("--linux-profile-ui", nargs="?", const="both", choices=("session", "device", "both"),
@@ -536,6 +544,8 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
                            DS_TLS_FIXTURE_PASSWORD=password, DS_TLS_FIXTURE_NAME=DATABASE_HOST,
                            DS_TLS_FIXTURE_CA=str(root / "ca.crt"),
                            DS_TLS_FIXTURE_UNRELATED_CA=str(root / "unrelated.crt"))
+                if args.verified_tls_test:
+                    env["DS_VERIFIED_TLS_TEST"] = str(args.verified_tls_test.resolve(strict=True))
                 rust_test("validates_server_identity_with_the_native_connector", env)
                 if args.linux_scale_deb:
                     import linux_scale_acceptance

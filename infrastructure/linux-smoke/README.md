@@ -18,6 +18,8 @@ After an amd64 package build, run this from the checkout. It reuses the cached D
 python3 scripts/check-postgres-tls.py --linux-deb target/linux-x86_64/bundle/deb/DataStratum_0.1.0_amd64.deb
 ```
 
+To reuse a PostgreSQL TLS test binary already compiled from the revision under review, pass `--verified-tls-test /path/to/verified_tls-<hash>` or set `DS_VERIFIED_TLS_TEST` to that executable. The fixture verifies the named test exists and runs it against the new TLS server. The default builds the test with Cargo.
+
 The fixture creates a fresh CA and PostgreSQL instance and grants its reader SELECT on `public.desktop_tls_sample`. The packaged WebView runs as an unprivileged user on an internal Docker network. It connects to `postgres.datastratum.test` using the fixture CA. The check requires a rendered object confirmed by the native session, a completed metadata operation in the app's private journal and a TLS session recorded by PostgreSQL. It prints the SHA-256 of the exact DEB it launched. The fixture removes its containers, networks, keys and app state after the run.
 
 ### Verify the saved profile and native credential
