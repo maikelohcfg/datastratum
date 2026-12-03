@@ -1,6 +1,8 @@
-use crate::{Delivery, ProviderError, Recipient};
+use crate::provider::{Completion, Conversation, Message, Prepared, Session, ToolSpec, ToolUse};
+use crate::{AiProvider, Delivery, ProviderError, ProviderKind, Recipient};
 use datastratum_core::{AiIndexQuery, IndexPlanNode};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -30,10 +32,11 @@ pub struct Column {
 #[derive(Clone)]
 pub struct ToolCall {
     turn: Arc<()>,
-    id: Option<String>,
     scope: Scope,
-    // Only the parsed, supported assistant message can become subsequent model history.
-    message: Value,
+    // Only the parsed, supported call can become subsequent model history. Its arguments are
+    // replaced by the validated scope.
+    call: ToolUse,
+    text: String,
 }
 
 impl ToolCall {
@@ -48,13 +51,13 @@ pub enum Reply {
     IndexRequested,
 }
 
+/// One reviewed request of the fixed two-request exchange used by the PostgreSQL AI context and
+/// index review flows. The body is rendered for the selected provider's wire format.
 #[derive(Clone)]
 pub struct Envelope {
-    pub(crate) recipient: Recipient,
     turn: Arc<()>,
     scope: Scope,
-    messages: Vec<Value>,
-    json: String,
+    prepared: Prepared,
     final_request: bool,
     index: Option<AiIndexQuery>,
 }
@@ -89,6 +92,11 @@ fn denied_tool() -> ProviderError {
         "The provider requested a tool or scope outside this grant.",
         Delivery::Received,
     )
+}
+
+fn raw(value: &impl Serialize) -> Result<Box<RawValue>, ProviderError> {
+    RawValue::from_string(serde_json::to_string(value).map_err(|_| invalid())?)
+        .map_err(|_| invalid())
 }
 
 impl Envelope {
@@ -134,16 +142,10 @@ impl Envelope {
         if let Some(query) = &index {
             user["query"] = json!({"projection":query.projection,"equality":query.equality,"parameter":{"type":"bigint","value":query.value},"descending_order":query.ordering,"limit":5});
         }
-        let system = if index.is_some() {
-            INDEX_SYSTEM
-        } else {
-            SYSTEM
-        };
-        let messages = vec![
-            json!({"role":"system","content":system}),
-            json!({"role":"user","content":serde_json::to_string(&user).map_err(|_|invalid())?}),
-        ];
-        Self::build(recipient, scope, messages, false, index)
+        let messages = vec![Message::User(
+            serde_json::to_string(&user).map_err(|_| invalid())?,
+        )];
+        Self::build(recipient, scope, messages, false, index, &Session::new())
     }
 
     fn tool(
@@ -167,43 +169,79 @@ impl Envelope {
         }
     }
 
-    fn build(
-        recipient: &Recipient,
-        scope: Scope,
-        messages: Vec<Value>,
-        final_request: bool,
-        index: Option<AiIndexQuery>,
-    ) -> Result<Self, ProviderError> {
-        let mut body = json!({"model":recipient.model(),"messages":&messages,"stream":false,"options":{"num_predict":384,"temperature":0}});
-        if let Some((name, description)) = Self::tool(index.as_ref(), final_request) {
-            let columns = if final_request {
-                &scope.columns[1..]
-            } else {
-                &scope.columns[..]
-            };
-            body["tools"] = json!([{"type":"function","function":{"name":name,"description":description,"parameters":{
+    fn spec(scope: &Scope, index: Option<&AiIndexQuery>, final_request: bool) -> Option<ToolSpec> {
+        let (name, description) = Self::tool(index, final_request)?;
+        let columns = if final_request {
+            &scope.columns[1..]
+        } else {
+            &scope.columns[..]
+        };
+        Some(ToolSpec {
+            name: name.into(),
+            description: description.into(),
+            parameters: json!({
             "type":"object","additionalProperties":false,"required":["object","columns"],"properties":{
                 "object":{"type":"string","enum":[&scope.object]},
                 "columns":{"type":"array","items":{"type":"string","enum":columns},"description":"The exact selected column names, in the supplied order."}
-            }}}}]);
+            }}),
+        })
+    }
+
+    fn build(
+        recipient: &Recipient,
+        scope: Scope,
+        messages: Vec<Message>,
+        final_request: bool,
+        index: Option<AiIndexQuery>,
+        session: &Session,
+    ) -> Result<Self, ProviderError> {
+        let mut tools: Vec<ToolSpec> = Self::spec(&scope, index.as_ref(), final_request)
+            .into_iter()
+            .collect();
+        // Codex registers its tools once per thread, so the index flow offers both tools at the
+        // start. A proposal is still accepted only after the reviewed estimate.
+        if recipient.kind() == ProviderKind::Codex && index.is_some() && !final_request {
+            tools.extend(Self::spec(&scope, index.as_ref(), true));
         }
-        let json = serde_json::to_string(&body).map_err(|_| invalid())?;
-        if json.len() > MAX_ENVELOPE {
+        let conversation = Conversation {
+            system: if index.is_some() {
+                INDEX_SYSTEM
+            } else {
+                SYSTEM
+            }
+            .into(),
+            messages,
+            tools,
+            max_output_tokens: if recipient.kind() == ProviderKind::Ollama {
+                384
+            } else {
+                4096
+            },
+        };
+        let prepared = recipient.prepare(conversation, session)?;
+        if prepared.body().len() > MAX_ENVELOPE {
             return Err(over_budget());
         }
         Ok(Self {
-            recipient: recipient.clone(),
             turn: Arc::new(()),
             scope,
-            messages,
-            json,
+            prepared,
             final_request,
             index,
         })
     }
 
+    /// The exact reviewed bytes.
     pub fn json(&self) -> &str {
-        &self.json
+        self.prepared.body()
+    }
+
+    pub fn recipient(&self) -> &Recipient {
+        self.prepared.recipient()
+    }
+
+    pub(crate) fn prepared(&self) -> &Prepared {
+        &self.prepared
     }
 
     pub fn followup(&self, call: &ToolCall, columns: &[Column]) -> Result<Self, ProviderError> {
@@ -252,49 +290,53 @@ impl Envelope {
                 Delivery::Unsent,
             ));
         }
-        let mut history = self.messages.clone();
-        history.push(call.message.clone());
-        let mut observation = json!({"role":"tool","tool_name":if self.index.is_some(){ESTIMATE}else{TOOL},"content":result});
-        if let Some(id) = &call.id {
-            observation["tool_call_id"] = json!(id);
-        }
-        history.push(observation);
-        Self::build(
-            &self.recipient,
+        let mut history = self.prepared.conversation().messages.clone();
+        history.push(Message::Assistant {
+            text: call.text.clone(),
+            calls: vec![call.call.clone()],
+        });
+        history.push(Message::ToolResult {
+            call: call.call.clone(),
+            content: result,
+        });
+        let next = Self::build(
+            self.recipient(),
             self.scope.clone(),
             history,
             true,
             self.index.clone(),
+            &self.prepared.session,
+        )?;
+        debug_assert!(next.prepared.session.same(&self.prepared.session));
+        Ok(next)
+    }
+
+    /// Ollama-format reply bytes, as used by the unit tests of the reviewed flows.
+    #[cfg(test)]
+    pub(crate) fn reply(&self, bytes: &[u8]) -> Result<Reply, ProviderError> {
+        self.accept(
+            crate::wire::parse_ollama(self.recipient(), bytes).map_err(|e| {
+                if e.code() == "provider_protocol" {
+                    invalid_response()
+                } else {
+                    e
+                }
+            })?,
         )
     }
 
-    pub(crate) fn reply(&self, bytes: &[u8]) -> Result<Reply, ProviderError> {
-        let response: ChatResponse =
-            serde_json::from_slice(bytes).map_err(|_| invalid_response())?;
-        if self.recipient.is_loopback()
-            && (!response.remote_host.is_empty() || !response.remote_model.is_empty())
-        {
-            return Err(ProviderError::new(
-                "unexpected_remote_model",
-                "The local provider reported upstream inference. No further disclosure is authorized.",
-                Delivery::Received,
-            ));
-        }
-        if !response.done
-            || response.message.role != "assistant"
-            || response.model != self.recipient.model()
-            || response.message.content.len() > MAX_ANSWER
-        {
+    /// Validate a completion against this request's single permitted tool and scope.
+    pub(crate) fn accept(&self, completion: Completion) -> Result<Reply, ProviderError> {
+        if completion.text.len() > MAX_ANSWER {
             return Err(invalid_response());
         }
-        let message = response.message;
-        if message.tool_calls.is_empty() {
-            if message.content.trim().is_empty() {
+        if completion.calls.is_empty() {
+            if completion.text.trim().is_empty() {
                 return Err(invalid_response());
             }
-            return Ok(Reply::Answer(message.content));
+            return Ok(Reply::Answer(completion.text));
         }
-        let [call] = message.tool_calls.as_slice() else {
+        let [call] = completion.calls.as_slice() else {
             return Err(denied_tool());
         };
         let (name, _) =
@@ -303,13 +345,12 @@ impl Envelope {
         if self.final_request {
             expected.columns.remove(0);
         }
-        if call.function.name != name
-            || serde_json::from_str::<Scope>(call.function.arguments.get())
+        if call.name != name
+            || serde_json::from_str::<Scope>(call.arguments.get())
                 .ok()
                 .as_ref()
                 != Some(&expected)
-            || call.kind.as_deref().is_some_and(|v| v != "function")
-            || call.function.index.is_some_and(|i| i != 0)
+            || call.index.is_some_and(|i| i != 0)
             || call.id.as_ref().is_some_and(|s| {
                 s.is_empty()
                     || s.len() > 128
@@ -320,61 +361,24 @@ impl Envelope {
         {
             return Err(denied_tool());
         }
+        if call.id.is_none() && self.recipient().kind() != ProviderKind::Ollama {
+            return Err(invalid_response());
+        }
         if self.final_request {
             return Ok(Reply::IndexRequested);
         }
-        let mut echoed_call = json!({"function":{"name":name,"arguments":self.scope}});
-        if let Some(id) = &call.id {
-            echoed_call["id"] = json!(id);
-        }
-        if let Some(index) = call.function.index {
-            echoed_call["function"]["index"] = json!(index);
-        }
         Ok(Reply::Tool(ToolCall {
-            id: call.id.clone(),
             turn: self.turn.clone(),
             scope: self.scope.clone(),
-            message: json!({"role":"assistant","content":message.content,
-            "tool_calls":[echoed_call]}),
+            call: ToolUse {
+                id: call.id.clone(),
+                name: name.into(),
+                arguments: raw(&self.scope)?,
+                index: call.index,
+            },
+            text: completion.text,
         }))
     }
-}
-
-#[derive(Deserialize)]
-struct ChatResponse {
-    model: String,
-    #[serde(default)]
-    remote_model: String,
-    #[serde(default)]
-    remote_host: String,
-    done: bool,
-    message: Assistant,
-}
-
-#[derive(Deserialize)]
-struct Assistant {
-    role: String,
-    #[serde(default)]
-    content: String,
-    #[serde(default)]
-    tool_calls: Vec<Call>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Call {
-    id: Option<String>,
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    function: Function,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Function {
-    index: Option<usize>,
-    name: String,
-    arguments: Box<serde_json::value::RawValue>,
 }
 
 #[cfg(test)]

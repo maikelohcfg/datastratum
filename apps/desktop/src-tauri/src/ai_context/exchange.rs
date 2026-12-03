@@ -346,6 +346,8 @@ mod tests {
                 endpoint: "http://127.0.0.1/api/chat".into(),
                 model: "model".into(),
                 local: true,
+                kind: datastratum_core::AiProviderKind::Ollama,
+                experimental: false,
             },
             columns: vec!["hidden".into()],
             metadata: vec![datastratum_core::AiColumn {

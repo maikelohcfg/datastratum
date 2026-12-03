@@ -1,0 +1,849 @@
+//! Experimental adapter for the user's installed Codex CLI through `codex app-server`.
+//!
+//! The protocol is JSON-RPC without the `jsonrpc` member, one JSON object per line over stdio.
+//! Message shapes follow the schema emitted by `codex app-server generate-json-schema`
+//! (`--experimental` adds `dynamicTools`, which requires `capabilities.experimentalApi`).
+//!
+//! DataStratum starts the user's own executable under the user's own login and never reads
+//! Codex credential files. Codex runs in a read-only sandbox in an empty private temporary
+//! directory with its shell, apps, plugins, MCP servers, web search and other built-in
+//! abilities disabled. Every command, file-change, permission or elicitation request is
+//! refused. Codex can only produce text and call the tools DataStratum offers.
+use crate::http::{config_error, unavailable};
+use crate::provider::{
+    Completion, Conversation, Message, ModelDescriptor, Prepared, RateLimit, StopReason,
+    StreamEvent, ToolUse, Usage, protocol,
+};
+use crate::{Delivery, ProviderError, Recipient};
+use serde_json::value::RawValue;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::time::{Instant, timeout_at};
+
+/// The Codex CLI release this adapter was generated against and verified with.
+pub const CODEX_TESTED_VERSION: &str = "0.159.2";
+const MINIMUM: (u64, u64, u64) = (0, 159, 0);
+const LINE_LIMIT: usize = 4 * 1024 * 1024;
+const START_TIMEOUT: Duration = Duration::from_secs(30);
+const TURN_TIMEOUT: Duration = Duration::from_secs(180);
+const TEXT_LIMIT: usize = 64 * 1024;
+
+/// Built-in Codex abilities DataStratum disables. Each name is a stable feature in the tested
+/// release; an unknown name makes the app server refuse to start, which fails clearly.
+const DISABLED_FEATURES: &[&str] = &[
+    "shell_tool",
+    "unified_exec",
+    "apps",
+    "browser_use",
+    "computer_use",
+    "image_generation",
+    "memories",
+    "multi_agent",
+    "hooks",
+    "plugins",
+    "view_image",
+    "tool_suggest",
+];
+const CONFIG_OVERRIDES: &[&str] = &[
+    "mcp_servers={}",
+    "web_search=\"disabled\"",
+    "project_doc_max_bytes=0",
+];
+/// Environment passed to Codex. Everything else, including DataStratum settings, is withheld.
+const ENVIRONMENT: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "CODEX_HOME",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+    "all_proxy",
+    "SYSTEMROOT",
+    "SystemRoot",
+    "WINDIR",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "TEMP",
+    "TMP",
+    "COMSPEC",
+    "PATHEXT",
+];
+
+fn incompatible() -> ProviderError {
+    ProviderError::new(
+        "codex_incompatible",
+        "The installed Codex CLI does not support the app-server protocol DataStratum uses.",
+        Delivery::Unsent,
+    )
+}
+fn login_required() -> ProviderError {
+    ProviderError::new(
+        "codex_login_required",
+        "Sign in to the Codex CLI first. DataStratum uses your existing Codex login.",
+        Delivery::Unsent,
+    )
+}
+fn session_lost() -> ProviderError {
+    ProviderError::new(
+        "codex_session_lost",
+        "The Codex session for this turn has ended. Start a new turn.",
+        Delivery::Unsent,
+    )
+}
+fn ability_used() -> ProviderError {
+    ProviderError::new(
+        "codex_ability_used",
+        "Codex used an ability DataStratum does not grant. The session was stopped.",
+        Delivery::Received,
+    )
+}
+fn invalid() -> ProviderError {
+    ProviderError::new(
+        "invalid_context",
+        "The selected prompt or metadata scope is invalid.",
+        Delivery::Unsent,
+    )
+}
+
+#[derive(Default)]
+struct Status {
+    started: bool,
+    /// `callId` of the dynamic tool call awaiting a reviewed result.
+    pending: Option<String>,
+}
+
+/// One Codex app-server process and thread, shared by the requests of a single exchange.
+#[derive(Default)]
+pub(crate) struct Session {
+    live: tokio::sync::Mutex<Option<Live>>,
+    status: Mutex<Status>,
+    shell_for_denial_test: bool,
+}
+
+impl crate::provider::Session {
+    /// Test-only: keep Codex's shell tool enabled so a verification can show that DataStratum
+    /// refuses the resulting command approval. Never use this for product requests.
+    #[doc(hidden)]
+    pub fn codex_shell_for_denial_test() -> Self {
+        Self {
+            codex: std::sync::Arc::new(Session {
+                shell_for_denial_test: true,
+                ..Session::default()
+            }),
+        }
+    }
+}
+
+struct Live {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next: u64,
+    thread: Option<String>,
+    turn: Option<String>,
+    /// JSON-RPC id of the pending `item/tool/call` request.
+    pending: Option<Value>,
+    texts: Vec<(String, String)>,
+    /// Messages that arrived while waiting for a response, processed by the next pump.
+    backlog: std::collections::VecDeque<Value>,
+    directory: PathBuf,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn private_directory() -> Result<PathBuf, ProviderError> {
+    use std::hash::{BuildHasher, Hasher};
+    for attempt in 0..8u64 {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(attempt);
+        hasher.write_u32(std::process::id());
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default(),
+        );
+        let path = std::env::temp_dir().join(format!("datastratum-codex-{:016x}", hasher.finish()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        if builder.create(&path).is_ok() {
+            return std::fs::canonicalize(&path).map_err(|_| unavailable());
+        }
+    }
+    Err(unavailable())
+}
+
+fn version(user_agent: &str) -> Option<(u64, u64, u64)> {
+    let version = user_agent
+        .split_once('/')?
+        .1
+        .split([' ', '-', '+'])
+        .next()?;
+    let mut parts = version.split('.').map(|p| p.parse::<u64>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+impl Live {
+    async fn start(binary: &Path, shell_for_test: bool) -> Result<Self, ProviderError> {
+        let directory = private_directory()?;
+        let mut command = Command::new(binary);
+        command.args(["app-server", "--listen", "stdio://"]);
+        for feature in DISABLED_FEATURES {
+            if shell_for_test && matches!(*feature, "shell_tool" | "unified_exec") {
+                continue;
+            }
+            command.args(["--disable", feature]);
+        }
+        for value in CONFIG_OVERRIDES {
+            command.args(["-c", value]);
+        }
+        command.env_clear();
+        for name in ENVIRONMENT {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        command
+            .current_dir(&directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // Codex diagnostics can include account details; they are discarded.
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&directory);
+                return Err(unavailable());
+            }
+        };
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(unavailable());
+        };
+        let mut live = Live {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next: 0,
+            thread: None,
+            turn: None,
+            pending: None,
+            texts: vec![],
+            backlog: Default::default(),
+            directory,
+        };
+        let deadline = Instant::now() + START_TIMEOUT;
+        let init = live
+            .request(
+                "initialize",
+                json!({"clientInfo":{"name":"datastratum","title":"DataStratum","version":env!("CARGO_PKG_VERSION")},
+                    "capabilities":{"experimentalApi":true}}),
+                deadline,
+            )
+            .await
+            .map_err(|e| if e.code() == "codex_rpc" { incompatible() } else { e })?;
+        let agent = init
+            .get("userAgent")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if version(agent).is_none_or(|v| v < MINIMUM) {
+            return Err(incompatible());
+        }
+        live.notify("initialized").await?;
+        Ok(live)
+    }
+
+    async fn write(&mut self, line: &str) -> Result<(), ProviderError> {
+        self.stdin
+            .write_all(line.as_bytes())
+            .await
+            .and(self.stdin.write_all(b"\n").await)
+            .and(self.stdin.flush().await)
+            .map_err(|_| crate::http::unconfirmed())
+    }
+
+    async fn notify(&mut self, method: &str) -> Result<(), ProviderError> {
+        self.write(&json!({"method":method}).to_string())
+            .await
+            .map_err(|e| e.with_delivery(Delivery::Unsent))
+    }
+
+    async fn next(&mut self, deadline: Instant) -> Result<Value, ProviderError> {
+        match self.backlog.pop_front() {
+            Some(message) => Ok(message),
+            None => self.read(deadline).await,
+        }
+    }
+
+    async fn read(&mut self, deadline: Instant) -> Result<Value, ProviderError> {
+        let mut line = Vec::new();
+        loop {
+            let available = timeout_at(deadline, self.stdout.fill_buf())
+                .await
+                .map_err(|_| crate::http::unconfirmed())?
+                .map_err(|_| crate::http::unconfirmed())?;
+            if available.is_empty() {
+                return Err(crate::http::unconfirmed());
+            }
+            let (used, done) = match available.iter().position(|b| *b == b'\n') {
+                Some(i) => (i + 1, true),
+                None => (available.len(), false),
+            };
+            if line.len() + used > LINE_LIMIT {
+                return Err(protocol());
+            }
+            line.extend_from_slice(&available[..used]);
+            self.stdout.consume(used);
+            if done {
+                let text = line.trim_ascii();
+                if text.is_empty() {
+                    line.clear();
+                    continue;
+                }
+                return serde_json::from_slice(text).map_err(|_| protocol());
+            }
+        }
+    }
+
+    /// Send a request and wait for its response. Interleaved server requests are refused.
+    async fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Value, ProviderError> {
+        self.next += 1;
+        let id = self.next;
+        self.write(&json!({"id":id,"method":method,"params":params}).to_string())
+            .await?;
+        loop {
+            let message = self.read(deadline).await?;
+            if message.get("method").is_some() {
+                if self.backlog.len() >= 4096 {
+                    return Err(protocol());
+                }
+                self.backlog.push_back(message);
+                continue;
+            }
+            if message.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(result) = message.get("result") {
+                return Ok(result.clone());
+            }
+            return Err(ProviderError::new(
+                "codex_rpc",
+                "Codex rejected a protocol request.",
+                Delivery::Received,
+            ));
+        }
+    }
+
+    async fn respond(&mut self, id: &Value, result: Value) -> Result<(), ProviderError> {
+        self.write(&json!({"id":id,"result":result}).to_string())
+            .await
+    }
+
+    /// Refuse every server request except DataStratum's own dynamic tools.
+    async fn refuse(
+        &mut self,
+        message: &Value,
+        events: &mut (dyn FnMut(StreamEvent) + Send),
+        refused: &mut Vec<&'static str>,
+    ) -> Result<(), ProviderError> {
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let method = message
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let (ability, result) = match method {
+            "item/commandExecution/requestApproval" => ("command", json!({"decision":"decline"})),
+            "item/fileChange/requestApproval" => ("file_change", json!({"decision":"decline"})),
+            "execCommandApproval" => (
+                "command",
+                json!({"decision":{"denied":{"rejection":"DataStratum does not allow commands."}}}),
+            ),
+            "applyPatchApproval" => (
+                "file_change",
+                json!({"decision":{"denied":{"rejection":"DataStratum does not allow file changes."}}}),
+            ),
+            "item/permissions/requestApproval" => {
+                ("permissions", json!({"permissions":{},"scope":"turn"}))
+            }
+            "item/tool/requestUserInput" => ("user_input", json!({"answers":{}})),
+            "mcpServer/elicitation/request" => ("elicitation", json!({"action":"decline"})),
+            "item/tool/call" => (
+                "unknown_tool",
+                json!({"contentItems":[{"type":"inputText","text":"This tool is not available."}],"success":false}),
+            ),
+            _ => {
+                self.write(
+                    &json!({"id":id,"error":{"code":-32601,"message":"Not supported by DataStratum."}})
+                        .to_string(),
+                )
+                .await?;
+                events(StreamEvent::Refused("unsupported_request"));
+                refused.push("unsupported_request");
+                return Ok(());
+            }
+        };
+        self.respond(&id, result).await?;
+        events(StreamEvent::Refused(ability));
+        refused.push(ability);
+        Ok(())
+    }
+
+    fn text(&self) -> String {
+        self.texts
+            .iter()
+            .map(|(_, t)| t.trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// Process the turn until DataStratum must act: a dynamic tool call or the end of the turn.
+    async fn pump(
+        &mut self,
+        tools: &[String],
+        events: &mut (dyn FnMut(StreamEvent) + Send),
+        deadline: Instant,
+    ) -> Result<Completion, ProviderError> {
+        let mut completion = Completion::new();
+        let mut failure: Option<ProviderError> = None;
+        loop {
+            let message = self.next(deadline).await?;
+            let method = message
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let ours = params.get("threadId").and_then(Value::as_str) == self.thread.as_deref();
+            if message.get("id").is_some() && !method.is_empty() {
+                let tool = params
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if method == "item/tool/call" && ours && tools.iter().any(|t| t == tool) {
+                    let call_id = params
+                        .get("callId")
+                        .and_then(Value::as_str)
+                        .filter(|id| {
+                            !id.is_empty()
+                                && id.len() <= 128
+                                && id
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                        })
+                        .ok_or_else(protocol)?
+                        .to_owned();
+                    let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+                    let arguments =
+                        RawValue::from_string(arguments.to_string()).map_err(|_| protocol())?;
+                    let call = ToolUse {
+                        id: Some(call_id),
+                        name: tool.to_owned(),
+                        arguments,
+                        index: None,
+                    };
+                    events(StreamEvent::ToolCall(call.clone()));
+                    self.pending = message.get("id").cloned();
+                    completion.text = self.text();
+                    completion.calls.push(call);
+                    completion.stop = StopReason::ToolUse;
+                    return Ok(completion);
+                }
+                self.refuse(&message, events, &mut completion.refused)
+                    .await?;
+                continue;
+            }
+            if !ours {
+                if method == "account/rateLimits/updated" {
+                    let rate = rate_limit(&params);
+                    if !rate.is_empty() {
+                        events(StreamEvent::RateLimit(rate.clone()));
+                        completion.rate_limit = Some(rate);
+                    }
+                }
+                continue;
+            }
+            match method {
+                "item/agentMessage/delta" => {
+                    let (Some(item), Some(delta)) = (
+                        params.get("itemId").and_then(Value::as_str),
+                        params.get("delta").and_then(Value::as_str),
+                    ) else {
+                        return Err(protocol());
+                    };
+                    let total: usize = self.texts.iter().map(|(_, t)| t.len()).sum();
+                    if total + delta.len() > TEXT_LIMIT {
+                        return Err(crate::http::too_large());
+                    }
+                    match self.texts.iter_mut().find(|(id, _)| id == item) {
+                        Some((_, text)) => text.push_str(delta),
+                        None => self.texts.push((item.to_owned(), delta.to_owned())),
+                    }
+                    events(StreamEvent::Text(delta.to_owned()));
+                }
+                "item/completed" => {
+                    let item = params.get("item").cloned().unwrap_or(Value::Null);
+                    let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+                    let status = item
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    match kind {
+                        "agentMessage" => {
+                            let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+                            let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
+                            if text.len() > TEXT_LIMIT {
+                                return Err(crate::http::too_large());
+                            }
+                            match self.texts.iter_mut().find(|(i, _)| i == id) {
+                                Some((_, t)) => *t = text.to_owned(),
+                                None => self.texts.push((id.to_owned(), text.to_owned())),
+                            }
+                        }
+                        "userMessage" | "reasoning" | "plan" | "dynamicToolCall"
+                        | "contextCompaction" | "hookPrompt" => {}
+                        "commandExecution" | "fileChange" if status == "declined" => {}
+                        _ => return Err(ability_used()),
+                    }
+                }
+                "thread/tokenUsage/updated" => {
+                    let last = &params["tokenUsage"]["last"];
+                    completion.usage = Usage {
+                        input_tokens: last.get("inputTokens").and_then(Value::as_u64),
+                        output_tokens: last.get("outputTokens").and_then(Value::as_u64),
+                    };
+                    events(StreamEvent::Usage(completion.usage));
+                }
+                "error" => {
+                    if params.get("willRetry").and_then(Value::as_bool) != Some(true) {
+                        failure = Some(turn_error(&params["error"]));
+                    }
+                }
+                "turn/completed" => {
+                    let turn = &params["turn"];
+                    if turn.get("id").and_then(Value::as_str) != self.turn.as_deref() {
+                        continue;
+                    }
+                    self.turn = None;
+                    return match turn.get("status").and_then(Value::as_str) {
+                        Some("completed") => {
+                            completion.text = self.text();
+                            self.texts.clear();
+                            completion.stop = StopReason::EndTurn;
+                            Ok(completion)
+                        }
+                        Some("interrupted") => Err(ProviderError::new(
+                            "stopped",
+                            "The Codex turn was interrupted.",
+                            Delivery::Received,
+                        )),
+                        _ => Err(failure.unwrap_or_else(|| turn_error(&turn["error"]))),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn rate_limit(params: &Value) -> RateLimit {
+    let primary = &params["rateLimits"]["primary"];
+    RateLimit {
+        used_percent: primary
+            .get("usedPercent")
+            .and_then(Value::as_u64)
+            .map(|p| p.min(100) as u8),
+        reset: primary
+            .get("resetsAt")
+            .and_then(Value::as_i64)
+            .map(|t| t.to_string()),
+        ..RateLimit::default()
+    }
+}
+
+fn turn_error(error: &Value) -> ProviderError {
+    let info = &error["codexErrorInfo"];
+    let name = info
+        .as_str()
+        .or_else(|| {
+            info.as_object()
+                .and_then(|o| o.keys().next())
+                .map(String::as_str)
+        })
+        .unwrap_or_default();
+    let (code, message) = match name {
+        "usageLimitExceeded" | "rateLimitExceeded" | "sessionBudgetExceeded" => (
+            "rate_limited",
+            "Codex reported that a usage or rate limit was reached.",
+        ),
+        "unauthorized" => ("codex_login_required", "Sign in to the Codex CLI first."),
+        "serverOverloaded" => ("overloaded", "The Codex service is temporarily overloaded."),
+        "contextWindowExceeded" => (
+            "provider_request_too_large",
+            "The request exceeds the model context window.",
+        ),
+        "badRequest" => ("invalid_request", "Codex rejected the request as invalid."),
+        _ => ("provider_error", "Codex reported an error during the turn."),
+    };
+    ProviderError::new(code, message, Delivery::Received)
+}
+
+fn single_user(conversation: &Conversation) -> Result<&str, ProviderError> {
+    match conversation.messages.as_slice() {
+        [Message::User(text)] => Ok(text),
+        _ => Err(invalid()),
+    }
+}
+
+/// Approvals are routed to DataStratum (`approvalsReviewer: "user"`) so no automatic reviewer
+/// can approve a command; DataStratum declines every one.
+///
+/// Render the content DataStratum hands to Codex. For a new session this is the `thread/start`
+/// parameters (without the generated private `cwd`) and the `turn/start` input; for a reviewed
+/// tool result it is the exact `item/tool/call` response; for a follow-up user message it is the
+/// `turn/start` input. Codex adds its own instructions before contacting its model provider.
+pub(crate) fn render(
+    recipient: &Recipient,
+    conversation: &Conversation,
+    session: &Session,
+) -> Result<String, ProviderError> {
+    let status = session.status.lock().unwrap_or_else(|e| e.into_inner());
+    let body = if !status.started {
+        let text = single_user(conversation)?;
+        let tools: Vec<Value> = conversation
+            .tools
+            .iter()
+            .map(|t| json!({"type":"function","name":t.name,"description":t.description,"inputSchema":t.parameters}))
+            .collect();
+        json!({"thread":{"model":recipient.model(),"sandbox":"read-only","approvalPolicy":"untrusted","approvalsReviewer":"user",
+            "ephemeral":true,"developerInstructions":conversation.system,"dynamicTools":tools},
+            "turn":{"input":[{"type":"text","text":text}]}})
+    } else {
+        match conversation.messages.last() {
+            Some(Message::ToolResult { call, content })
+                if call.id.is_some() && call.id == status.pending =>
+            {
+                json!({"contentItems":[{"type":"inputText","text":content}],"success":true})
+            }
+            Some(Message::User(text)) if status.pending.is_none() => {
+                json!({"turn":{"input":[{"type":"text","text":text}]}})
+            }
+            _ => return Err(session_lost()),
+        }
+    };
+    Ok(body.to_string())
+}
+
+pub(crate) async fn generate<F, Fut>(
+    prepared: &Prepared,
+    admit: F,
+    events: &mut (dyn FnMut(StreamEvent) + Send),
+) -> Result<Completion, ProviderError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let session = &prepared.session.codex;
+    let binary = prepared
+        .recipient
+        .target()
+        .binary()
+        .ok_or_else(config_error)?;
+    let tools: Vec<String> = prepared
+        .conversation
+        .tools
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    let mut guard = session.live.lock().await;
+    // Taking the process out of the session means a dropped (cancelled) generation drops it,
+    // which stops Codex. It is returned only after a clean tool call or completed turn.
+    let mut live = guard.take();
+    let body: Value = serde_json::from_str(&prepared.body).map_err(|_| invalid())?;
+    let (started, pending) = {
+        let s = session.status.lock().unwrap_or_else(|e| e.into_inner());
+        (s.started, s.pending.clone())
+    };
+    let deadline = Instant::now() + TURN_TIMEOUT;
+    let mut live = match (started, live.take()) {
+        (false, _) => {
+            let mut live = Live::start(binary, session.shell_for_denial_test).await?;
+            let account = live
+                .request("account/read", json!({}), Instant::now() + START_TIMEOUT)
+                .await
+                .map_err(|e| e.with_delivery(Delivery::Unsent))?;
+            if account.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
+                && account.get("account").is_none_or(Value::is_null)
+            {
+                return Err(login_required());
+            }
+            if !admit().await {
+                return Err(context_changed());
+            }
+            let mut params = body["thread"].clone();
+            params["cwd"] = json!(live.directory);
+            session
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .started = true;
+            let thread = live
+                .request("thread/start", params, deadline)
+                .await
+                .map_err(|e| e.with_delivery(Delivery::Unconfirmed))?;
+            let thread = thread["thread"]["id"]
+                .as_str()
+                .ok_or_else(protocol)?
+                .to_owned();
+            live.thread = Some(thread.clone());
+            start_turn(&mut live, &thread, body["turn"].clone(), deadline).await?;
+            live
+        }
+        (true, Some(mut live)) => {
+            if !admit().await {
+                *guard = Some(live);
+                return Err(context_changed());
+            }
+            if pending.is_some() {
+                let id = live.pending.take().ok_or_else(session_lost)?;
+                // The reviewed body is written verbatim as the result.
+                let line = format!("{{\"id\":{id},\"result\":{}}}", prepared.body);
+                live.write(&line).await?;
+                session
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pending = None;
+            } else {
+                let thread = live.thread.clone().ok_or_else(session_lost)?;
+                start_turn(&mut live, &thread, body["turn"].clone(), deadline).await?;
+            }
+            live
+        }
+        (true, None) => return Err(session_lost()),
+    };
+    let completion = live.pump(&tools, events, deadline).await?;
+    session
+        .status
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pending = completion.calls.first().and_then(|c| c.id.clone());
+    *guard = Some(live);
+    Ok(completion)
+}
+
+fn context_changed() -> ProviderError {
+    ProviderError::new(
+        "context_changed",
+        "The source or approval changed before dispatch.",
+        Delivery::Unsent,
+    )
+}
+
+async fn start_turn(
+    live: &mut Live,
+    thread: &str,
+    turn: Value,
+    deadline: Instant,
+) -> Result<(), ProviderError> {
+    let mut params = turn;
+    params["threadId"] = json!(thread);
+    let response = live
+        .request("turn/start", params, deadline)
+        .await
+        .map_err(|e| e.with_delivery(Delivery::Unconfirmed))?;
+    live.turn = Some(
+        response["turn"]["id"]
+            .as_str()
+            .ok_or_else(protocol)?
+            .to_owned(),
+    );
+    Ok(())
+}
+
+/// List models through the user's Codex installation. Codex reads its own login; only
+/// `initialize` and `model/list` are sent.
+pub(crate) async fn list_models(binary: &Path) -> Result<Vec<ModelDescriptor>, ProviderError> {
+    let mut live = Live::start(binary, false).await?;
+    let deadline = Instant::now() + START_TIMEOUT;
+    let mut models = vec![];
+    let mut cursor: Option<String> = None;
+    for _ in 0..10 {
+        let page = live
+            .request("model/list", json!({"limit":100,"cursor":cursor}), deadline)
+            .await
+            .map_err(|e| e.with_delivery(Delivery::Unsent))?;
+        for model in page["data"].as_array().ok_or_else(protocol)? {
+            if model.get("hidden").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(id) = model
+                .get("model")
+                .or(model.get("id"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            models.push(ModelDescriptor {
+                id: id.to_owned(),
+                display_name: model
+                    .get("displayName")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                default: model.get("isDefault").and_then(Value::as_bool) == Some(true),
+            });
+        }
+        cursor = page
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_agent_versions_gate_the_protocol() {
+        assert_eq!(
+            version("datastratum/0.159.2 (Mac OS 27.2.1; arm64) unknown (datastratum; 0.1.0)"),
+            Some((0, 159, 2))
+        );
+        assert!(version("datastratum/0.158.9 (x)").is_some_and(|v| v < MINIMUM));
+        assert_eq!(version("no version"), None);
+    }
+}

@@ -53,6 +53,8 @@ fn route(
         endpoint: recipient.endpoint().into(),
         model: recipient.model().into(),
         local,
+        kind: datastratum_core::AiProviderKind::Ollama,
+        experimental: false,
     };
     Ok(Route {
         descriptor,

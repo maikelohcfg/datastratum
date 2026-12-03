@@ -5,8 +5,9 @@ use datastratum_core::{
     FixturePhase, FixturePreset, FixturePreview, FixtureReceipt, FixtureRows,
 };
 use datastratum_core::{
-    AiColumn, AiContextEntry, AiDisclosure, AiIndexQuery, AiPhase, AiRecipient, AiTurn, IndexPhase,
-    IndexPlanNode, IndexProposal,
+    AiColumn, AiContextEntry, AiDisclosure, AiIndexQuery, AiKeyStatus, AiModelEntry, AiPhase,
+    AiProviderDraft, AiProviderEntry, AiProviderKind, AiProviderSettings, AiRecipient, AiTurn,
+    IndexPhase, IndexPlanNode, IndexProposal,
 };
 use datastratum_core::{
     AnalyticsConfig, AnalyticsDataset, AnalyticsDefinition, AnalyticsInput, AnalyticsJob,
@@ -226,6 +227,12 @@ fn main() -> io::Result<()> {
         McpClient::decl(&config),
         McpScope::decl(&config),
         McpClientsState::decl(&config),
+        AiProviderKind::decl(&config),
+        AiKeyStatus::decl(&config),
+        AiProviderEntry::decl(&config),
+        AiProviderDraft::decl(&config),
+        AiProviderSettings::decl(&config),
+        AiModelEntry::decl(&config),
         AiRecipient::decl(&config),
         AiContextEntry::decl(&config),
         AiDisclosure::decl(&config),

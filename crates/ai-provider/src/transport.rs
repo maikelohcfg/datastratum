@@ -1,117 +1,259 @@
-use crate::{Delivery, Envelope, ProviderError, Reply};
-use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
-use hyper::client::conn::http1;
-use hyper::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST, HeaderValue};
-use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use crate::http::{self, Auth, Call, config_error};
+use crate::provider::StreamEvent;
+use crate::{Delivery, Envelope, ProviderError, ProviderKind, Reply};
+use hyper::Method;
 use serde::Deserialize;
 use serde_json::json;
-use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
-use tokio::time::timeout;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use url::Url;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const CHAT_TIMEOUT: Duration = Duration::from_secs(120);
-const REPLY_LIMIT: usize = 32 * 1024;
-
-#[derive(Clone, Eq, PartialEq)]
-pub struct Recipient {
-    url: Url,
-    host: String,
-    port: u16,
-    loopback: Option<IpAddr>,
-    model: String,
+/// An HTTP provider endpoint. The connection always goes directly to `host:port`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Http {
+    pub kind: ProviderKind,
+    pub url: Url,
+    pub host: String,
+    pub port: u16,
+    pub loopback: Option<IpAddr>,
+    /// Base path without a trailing slash, such as `/v1`.
+    pub base: String,
 }
 
-fn config_error() -> ProviderError {
-    ProviderError::new(
-        "invalid_recipient",
-        "Choose a valid provider endpoint and model.",
-        Delivery::Unsent,
-    )
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Location {
+    Http(Http),
+    /// The user's own Codex executable, started as a child process.
+    Process(PathBuf),
+}
+
+/// A provider endpoint without a model, used to list models before one is chosen.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Target {
+    pub(crate) kind: ProviderKind,
+    pub(crate) location: Location,
+}
+
+/// A provider endpoint and the selected model.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Recipient {
+    target: Target,
+    model: String,
+    endpoint: String,
+}
+
+fn parse_http(
+    kind: ProviderKind,
+    base_url: &str,
+    local_only: bool,
+    allowed_path: impl Fn(&str) -> bool,
+) -> Result<Http, ProviderError> {
+    if base_url.len() > 512
+        || base_url
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'\\')
+    {
+        return Err(config_error());
+    }
+    let url = Url::parse(base_url).map_err(|_| config_error())?;
+    let authority = base_url
+        .split_once("://")
+        .ok_or_else(config_error)?
+        .1
+        .split('/')
+        .next()
+        .ok_or_else(config_error)?;
+    if authority.contains('@')
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !allowed_path(url.path())
+    {
+        return Err(config_error());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(config_error)?
+        .trim_matches(['[', ']'])
+        .to_owned();
+    let loopback = host.parse::<IpAddr>().ok().filter(IpAddr::is_loopback);
+    let supplied_host = authority
+        .parse::<hyper::http::uri::Authority>()
+        .map_err(|_| config_error())?;
+    // A loopback address must be written literally, so an alias cannot be resolved elsewhere.
+    if loopback.is_some()
+        && supplied_host
+            .host()
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .ok()
+            != loopback
+    {
+        return Err(config_error());
+    }
+    if local_only && loopback.is_none()
+        || !matches!((url.scheme(), loopback), ("http", Some(_)) | ("https", _))
+    {
+        return Err(config_error());
+    }
+    let port = url
+        .port_or_known_default()
+        .filter(|p| *p != 0)
+        .ok_or_else(config_error)?;
+    let base = url.path().trim_end_matches('/').to_owned();
+    Ok(Http {
+        kind,
+        url,
+        host,
+        port,
+        loopback,
+        base,
+    })
+}
+
+impl Target {
+    /// Parse a configured endpoint. HTTP is accepted only for a literal loopback address.
+    pub fn new(
+        kind: ProviderKind,
+        endpoint: &str,
+        local_only: bool,
+    ) -> Result<Self, ProviderError> {
+        let location = match kind {
+            ProviderKind::Ollama => Location::Http(parse_http(kind, endpoint, local_only, |p| {
+                matches!(p, "/" | "/api" | "/api/" | "/api/chat")
+            })?),
+            ProviderKind::OpenAiCompatible => {
+                Location::Http(parse_http(kind, endpoint, local_only, |p| {
+                    p.len() <= 128
+                        && !p.contains("//")
+                        && !p.split('/').any(|s| s == "." || s == "..")
+                        && p.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b))
+                })?)
+            }
+            ProviderKind::Anthropic => {
+                Location::Http(parse_http(kind, endpoint, local_only, |p| p == "/")?)
+            }
+            ProviderKind::Codex => {
+                let path = Path::new(endpoint);
+                if local_only
+                    || endpoint.len() > 1024
+                    || !path.is_absolute()
+                    || endpoint.chars().any(char::is_control)
+                    || !path.is_file()
+                {
+                    return Err(config_error());
+                }
+                Location::Process(path.to_owned())
+            }
+        };
+        Ok(Self { kind, location })
+    }
+
+    pub fn kind(&self) -> ProviderKind {
+        self.kind
+    }
+
+    /// True when requests stay on this device: a literal loopback HTTP endpoint.
+    pub fn on_device(&self) -> bool {
+        matches!(&self.location, Location::Http(h) if h.loopback.is_some())
+    }
+
+    pub(crate) fn http(&self) -> Option<&Http> {
+        match &self.location {
+            Location::Http(h) => Some(h),
+            Location::Process(_) => None,
+        }
+    }
+
+    pub(crate) fn binary(&self) -> Option<&Path> {
+        match &self.location {
+            Location::Process(p) => Some(p),
+            Location::Http(_) => None,
+        }
+    }
+
+    /// Path appended to the base URL for generation.
+    pub(crate) fn chat_path(&self) -> String {
+        match &self.location {
+            Location::Http(h) => match self.kind {
+                ProviderKind::Ollama => "/api/chat".into(),
+                ProviderKind::OpenAiCompatible => format!("{}/chat/completions", h.base),
+                _ => "/v1/messages".into(),
+            },
+            Location::Process(_) => String::new(),
+        }
+    }
+
+    /// Displayed endpoint: the full generation URL, or the Codex executable path.
+    pub fn endpoint(&self) -> String {
+        match &self.location {
+            Location::Http(h) => {
+                let mut url = h.url.clone();
+                url.set_path(&self.chat_path());
+                url.into()
+            }
+            Location::Process(p) => p.display().to_string(),
+        }
+    }
+}
+
+fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 128
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".:_/-@+".contains(&b))
 }
 
 impl Recipient {
+    /// The native Ollama chat endpoint. Kept for existing callers.
     pub fn new(base_url: &str, model: &str, local_only: bool) -> Result<Self, ProviderError> {
-        if model.is_empty()
-            || model.len() > 128
-            || base_url.len() > 512
-            || !model
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".:_/-".contains(&b))
-            || base_url
-                .bytes()
-                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'\\')
-        {
-            return Err(config_error());
-        }
-        let mut url = Url::parse(base_url).map_err(|_| config_error())?;
-        let authority = base_url
-            .split_once("://")
-            .ok_or_else(config_error)?
-            .1
-            .split('/')
-            .next()
-            .ok_or_else(config_error)?;
-        if authority.contains('@')
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !matches!(url.path(), "/" | "/api" | "/api/" | "/api/chat")
-        {
-            return Err(config_error());
-        }
-        let host = url
-            .host_str()
-            .ok_or_else(config_error)?
-            .trim_matches(['[', ']'])
-            .to_owned();
-        let loopback = host.parse::<IpAddr>().ok().filter(IpAddr::is_loopback);
-        let supplied_host = authority
-            .parse::<hyper::http::uri::Authority>()
-            .map_err(|_| config_error())?;
-        if loopback.is_some()
-            && supplied_host
-                .host()
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .ok()
-                != loopback
-        {
-            return Err(config_error());
-        }
-        if local_only && loopback.is_none()
-            || !matches!((url.scheme(), loopback), ("http", Some(_)) | ("https", _))
-        {
+        Self::with_model(
+            Target::new(ProviderKind::Ollama, base_url, local_only)?,
+            model,
+        )
+    }
+
+    pub fn with_model(target: Target, model: &str) -> Result<Self, ProviderError> {
+        if !valid_model(model) {
             return Err(config_error());
         }
         let lower = model.to_ascii_lowercase();
-        if loopback.is_some() && (lower.ends_with(":cloud") || lower.ends_with("-cloud")) {
+        // A loopback Ollama-family endpoint can forward ":cloud" models upstream.
+        if target.on_device()
+            && matches!(
+                target.kind,
+                ProviderKind::Ollama | ProviderKind::OpenAiCompatible
+            )
+            && (lower.ends_with(":cloud") || lower.ends_with("-cloud"))
+        {
             return Err(config_error());
         }
-        let port = url
-            .port_or_known_default()
-            .filter(|p| *p != 0)
-            .ok_or_else(config_error)?;
-        url.set_path("/api/chat");
         Ok(Self {
-            url,
-            host,
-            port,
-            loopback,
+            endpoint: target.endpoint(),
+            target,
             model: model.to_owned(),
         })
     }
 
     pub(crate) fn is_loopback(&self) -> bool {
-        self.loopback.is_some()
+        self.target.on_device()
+    }
+
+    pub fn on_device(&self) -> bool {
+        self.target.on_device()
+    }
+
+    pub fn kind(&self) -> ProviderKind {
+        self.target.kind
+    }
+
+    pub fn target(&self) -> &Target {
+        &self.target
     }
 
     pub fn endpoint(&self) -> &str {
-        self.url.as_str()
+        &self.endpoint
     }
 
     pub fn model(&self) -> &str {
@@ -119,141 +261,12 @@ impl Recipient {
     }
 }
 
-fn unavailable() -> ProviderError {
-    ProviderError::new(
-        "unavailable",
-        "Could not connect to the selected provider.",
-        Delivery::Unsent,
-    )
-}
-fn unconfirmed() -> ProviderError {
-    ProviderError::new(
-        "delivery_unconfirmed",
-        "The provider connection ended after dispatch began.",
-        Delivery::Unconfirmed,
-    )
-}
-
-trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
-
-async fn connect(recipient: &Recipient) -> Result<Box<dyn Stream>, ProviderError> {
-    let tcp = if let Some(ip) = recipient.loopback {
-        TcpStream::connect(SocketAddr::new(ip, recipient.port)).await
-    } else {
-        TcpStream::connect((recipient.host.as_str(), recipient.port)).await
+pub(crate) fn auth(kind: ProviderKind, secret: Option<&str>) -> Auth<'_> {
+    match (kind, secret) {
+        (_, None) => Auth::None,
+        (ProviderKind::Anthropic, Some(key)) => Auth::ApiKey(key),
+        (_, Some(token)) => Auth::Bearer(token),
     }
-    .map_err(|_| unavailable())?;
-    if recipient.url.scheme() == "https" {
-        let tls = native_tls::TlsConnector::new().map_err(|_| unavailable())?;
-        let tls = tokio_native_tls::TlsConnector::from(tls)
-            .connect(&recipient.host, tcp)
-            .await
-            .map_err(|_| unavailable())?;
-        Ok(Box::new(tls))
-    } else {
-        Ok(Box::new(tcp))
-    }
-}
-
-async fn receive(
-    response: Response<hyper::body::Incoming>,
-    limit: usize,
-) -> Result<Vec<u8>, ProviderError> {
-    if response.status() != StatusCode::OK {
-        return Err(ProviderError::new(
-            "provider_rejected",
-            "The selected provider returned an unsuccessful HTTP status.",
-            Delivery::Received,
-        ));
-    }
-    let mut body = response.into_body();
-    let mut bytes = Vec::new();
-    while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|_| unconfirmed())?;
-        if let Some(data) = frame.data_ref() {
-            if data.len() > limit - bytes.len() {
-                return Err(ProviderError::new(
-                    "response_too_large",
-                    "The provider response exceeded its byte budget.",
-                    Delivery::Received,
-                ));
-            }
-            bytes.extend_from_slice(data);
-        }
-    }
-    Ok(bytes)
-}
-
-/// Connect directly for each exchange. The connection and request futures are both owned by the
-/// caller so cancellation drops the underlying socket. There is no pool, proxy, retry or redirect.
-async fn post(
-    recipient: &Recipient,
-    path: &'static str,
-    body: &str,
-    bearer: Option<&str>,
-    limit: usize,
-    wait: Duration,
-    admit: impl AsyncFnOnce() -> bool,
-) -> Result<Vec<u8>, ProviderError> {
-    let authority = &recipient.url[url::Position::BeforeHost..url::Position::AfterPort];
-    let mut builder = Request::post(path)
-        .header(HOST, authority)
-        .header(CONTENT_TYPE, "application/json")
-        .header(CONNECTION, "close");
-    if let Some(token) = bearer {
-        if recipient.url.scheme() != "https"
-            || token.is_empty()
-            || token.len() > 8192
-            || !token.bytes().all(|b| b.is_ascii_graphic())
-        {
-            return Err(config_error());
-        }
-        let mut value =
-            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| config_error())?;
-        value.set_sensitive(true);
-        builder = builder.header(AUTHORIZATION, value);
-    }
-    let request = builder
-        .body(Full::new(Bytes::copy_from_slice(body.as_bytes())))
-        .map_err(|_| config_error())?;
-    let (mut sender, connection) = timeout(CONNECT_TIMEOUT, async {
-        let stream = connect(recipient).await?;
-        http1::Builder::new()
-            .max_headers(48)
-            .max_buf_size(32 * 1024)
-            .handshake(TokioIo::new(stream))
-            .await
-            .map_err(|_| unavailable())
-    })
-    .await
-    .map_err(|_| unavailable())??;
-
-    if !admit().await {
-        return Err(ProviderError::new(
-            "context_changed",
-            "The source or approval changed before dispatch.",
-            Delivery::Unsent,
-        ));
-    }
-
-    let exchange = async {
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(|_| unconfirmed())?;
-        receive(response, limit).await
-    };
-    tokio::pin!(exchange);
-    timeout(wait, async {
-        tokio::select! {
-            biased;
-            result=&mut exchange=>result,
-            _=connection=>exchange.await,
-        }
-    })
-    .await
-    .map_err(|_| unconfirmed())?
 }
 
 #[derive(Deserialize)]
@@ -271,25 +284,40 @@ struct LocalModel {
     model_info: serde_json::Value,
 }
 
-async fn check_local_model(
+/// For a literal loopback Ollama recipient, verify the named model's local capabilities before
+/// releasing any prompt, identifier or tool result. Only the model name is sent.
+pub(crate) async fn check_local_model(
     recipient: &Recipient,
     bearer: Option<&str>,
 ) -> Result<(), ProviderError> {
+    let Some(target) = recipient.target.http() else {
+        return Err(config_error());
+    };
+    if bearer.is_some() && target.url.scheme() != "https" {
+        return Err(config_error());
+    }
     let model = json!({"model":recipient.model}).to_string();
-    let bytes = post(
-        recipient,
-        "/api/show",
-        &model,
-        bearer,
+    let mut bytes = Vec::new();
+    http::send(
+        target,
+        Call {
+            method: Method::POST,
+            path: "/api/show".into(),
+            body: Some(&model),
+            auth: auth(ProviderKind::Ollama, bearer),
+            headers: &[],
+            event_stream: false,
+        },
         512 * 1024,
-        CONNECT_TIMEOUT,
+        http::CONNECT_TIMEOUT,
         async || true,
+        &mut |chunk| {
+            bytes.extend_from_slice(chunk);
+            Ok(())
+        },
     )
     .await
-    .map_err(|e| ProviderError {
-        delivery: Delivery::Unsent,
-        ..e
-    })?;
+    .map_err(|e| e.with_delivery(Delivery::Unsent))?;
     let refused = || {
         ProviderError::new(
             "local_model_unavailable",
@@ -313,34 +341,23 @@ async fn check_local_model(
     Ok(())
 }
 
-/// Send precisely the reviewed body once. For a literal loopback recipient, verify the named
-/// model's local capabilities before releasing any prompt, identifier or tool result.
-pub async fn dispatch(envelope: &Envelope, bearer: Option<&str>) -> Result<Reply, ProviderError> {
-    dispatch_checked(envelope, bearer, || std::future::ready(true)).await
+/// Send precisely the reviewed body once.
+pub async fn dispatch(envelope: &Envelope, secret: Option<&str>) -> Result<Reply, ProviderError> {
+    dispatch_checked(envelope, secret, || std::future::ready(true)).await
 }
 
-/// Recheck the current native authority after the transport is ready and immediately before queuing any chat bytes.
+/// Recheck the current native authority after the transport is ready and immediately before
+/// writing any reviewed bytes. The selected provider's adapter is used.
 pub async fn dispatch_checked<F, Fut>(
     envelope: &Envelope,
-    bearer: Option<&str>,
+    secret: Option<&str>,
     admit: F,
 ) -> Result<Reply, ProviderError>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = bool>,
 {
-    if envelope.recipient.loopback.is_some() {
-        check_local_model(&envelope.recipient, bearer).await?;
-    }
-    let bytes = post(
-        &envelope.recipient,
-        "/api/chat",
-        envelope.json(),
-        bearer,
-        REPLY_LIMIT,
-        CHAT_TIMEOUT,
-        async || admit().await,
-    )
-    .await?;
-    envelope.reply(&bytes)
+    let completion =
+        crate::wire::generate(envelope.prepared(), secret, admit, &mut |_: StreamEvent| {}).await?;
+    envelope.accept(completion)
 }

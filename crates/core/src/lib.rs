@@ -2,6 +2,7 @@
 
 mod administration;
 mod ai_context;
+mod ai_providers;
 mod analytics;
 mod backup;
 mod builder;
@@ -44,6 +45,7 @@ mod transfer;
 
 pub use administration::*;
 pub use ai_context::*;
+pub use ai_providers::*;
 pub use analytics::*;
 pub use backup::*;
 pub use builder::*;

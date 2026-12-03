@@ -196,7 +196,56 @@ export type McpScope = { id: string, connectionName: string, connectionRevision:
 
 export type McpClientsState = { configuration: string | null, message: string, pending: Array<McpPending>, clients: Array<McpClient>, activity: Array<string>, changeReceipts: Array<McpChangeReceipt>, };
 
-export type AiRecipient = { id: string, label: string, endpoint: string, model: string, local: boolean, };
+export type AiProviderKind = "ollama" | "openAiCompatible" | "anthropic" | "codex";
+
+export type AiKeyStatus = "notRequired" | "optional" | "missing" | "stored" | "session";
+
+export type AiProviderEntry = { id: string, kind: AiProviderKind, label: string,
+/**
+ * Base URL for HTTP providers or the absolute Codex executable path.
+ */
+endpoint: string,
+/**
+ * The selected model. Empty until the user picks one.
+ */
+model: string,
+/**
+ * True only when requests stay on this device (a literal loopback address).
+ */
+local: boolean, experimental: boolean, key: AiKeyStatus,
+/**
+ * True when the provider can receive requests now: a model is selected, any required key is
+ * present, and the local-only setting does not hide it.
+ */
+available: boolean,
+/**
+ * A short native explanation when `available` is false.
+ */
+status: string, };
+
+export type AiProviderDraft = {
+/**
+ * Omit to add a provider.
+ */
+id: string | null, kind: AiProviderKind, label: string, endpoint: string, model: string, };
+
+export type AiProviderSettings = {
+/**
+ * When set, providers that send data off this device are hidden everywhere a request is reviewed.
+ */
+localOnly: boolean, providers: Array<AiProviderEntry>,
+/**
+ * A Codex executable found in a standard location, offered as the default path.
+ */
+codexPath: string | null, };
+
+export type AiModelEntry = { id: string, displayName: string | null, default: boolean, };
+
+export type AiRecipient = { id: string, label: string, endpoint: string, model: string, local: boolean, kind: AiProviderKind,
+/**
+ * The provider's integration is experimental and labelled as such wherever it is reviewed.
+ */
+experimental: boolean, };
 
 export type AiContextEntry = { id: string, role: string, columns: Array<AiColumn>, recipients: Array<AiRecipient>, };
 

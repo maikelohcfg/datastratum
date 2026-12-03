@@ -18,6 +18,9 @@ pub struct AiRecipient {
     pub endpoint: String,
     pub model: String,
     pub local: bool,
+    pub kind: crate::AiProviderKind,
+    /// The provider's integration is experimental and labelled as such wherever it is reviewed.
+    pub experimental: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
