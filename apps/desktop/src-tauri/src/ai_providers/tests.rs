@@ -150,3 +150,78 @@ fn drafts_are_validated_natively() {
     assert_eq!(entry.status, "Choose a model.");
     assert!(r.remove(&entry.id).unwrap().providers.is_empty());
 }
+
+/// Serves one non-streamed OpenAI-compatible tool call and returns the raw request it received.
+async fn one_completion(listener: tokio::net::TcpListener) -> Vec<u8> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut request = vec![];
+    let mut buffer = [0; 8192];
+    loop {
+        let n = socket.read(&mut buffer).await.unwrap();
+        request.extend_from_slice(&buffer[..n]);
+        let text = String::from_utf8_lossy(&request);
+        if let Some(head) = text.find("\r\n\r\n") {
+            let length = text[..head]
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap();
+            if request.len() >= head + 4 + length {
+                break;
+            }
+        }
+        assert!(n > 0, "incomplete request");
+    }
+    let body = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_fixture","type":"function","function":{"name":"describe_object","arguments":"{\"object\":\"public.orders\",\"columns\":[\"id\"]}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":9,"completion_tokens":4}}"#;
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(response.as_bytes()).await.unwrap();
+    request
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_configured_provider_route_sends_the_reviewed_bytes_with_its_native_key() {
+    use datastratum_ai_provider::{Envelope, Reply, Scope, dispatch_checked};
+    let directory = tempfile::tempdir().unwrap();
+    let r = registry(directory.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let settings = r
+        .save_draft(draft(OpenAiCompatible, &endpoint, "fixture-model"))
+        .unwrap();
+    let id = settings.providers[0].id.clone();
+    assert_eq!(settings.providers[0].key, AiKeyStatus::Optional);
+    r.store_test_key(&id, "sk-local-fixture", ProfileStorage::Session)
+        .unwrap();
+    let (_, mut usable) = r.usable();
+    let route = usable.remove(0);
+    assert_eq!(route.descriptor.kind, OpenAiCompatible);
+    assert!(route.descriptor.local && !route.descriptor.experimental);
+    let scope = Scope {
+        object: "public.orders".into(),
+        columns: vec!["id".into()],
+    };
+    let first = Envelope::first(&route.recipient, "Describe id.", scope).unwrap();
+    assert!(!first.json().contains("sk-local-fixture"));
+    let server = tokio::spawn(one_completion(listener));
+    let secret = route
+        .secret
+        .as_ref()
+        .map(|s| std::str::from_utf8(s.expose()).unwrap().to_owned());
+    let reply = dispatch_checked(&first, secret.as_deref(), || async { true })
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Tool(_)));
+    let request = server.await.unwrap();
+    let split = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&request[..split]).to_ascii_lowercase();
+    assert!(head.starts_with("post /v1/chat/completions http/1.1"));
+    assert!(head.contains("authorization: bearer sk-local-fixture"));
+    assert_eq!(&request[split + 4..], first.json().as_bytes());
+}
