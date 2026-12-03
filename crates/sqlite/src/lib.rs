@@ -4,6 +4,7 @@ pub mod editor;
 mod location;
 mod platform;
 pub mod private_fixture;
+pub mod restricted_read;
 pub mod table;
 
 use location::Location;
