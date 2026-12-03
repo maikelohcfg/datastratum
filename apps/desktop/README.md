@@ -444,13 +444,25 @@ Use **Show** to filter the observations. Select a column, key or index to see it
 
 From **Schema comparison**, choose **Review migration plan**. The reference supplies the desired definitions. The target card identifies the database for the proposed SQL. Open a step to inspect its statement, prerequisites, expected effect and table lock. **Omitted** explains each difference that needs a separate decision. **View full SQL** shows the ordered transaction.
 
-Revision 1 can propose appending a nullable integer column, creating a plain non-unique B-tree index on one supported integer column, and changing an integer literal default. Incomplete visibility blocks planning. If a newer local capture shows different target metadata, choose **Review newer comparison**, then open its plan. If that newer capture is already your reference, return to the comparison to choose another pair. The review runs locally from saved captures. [Approved design](../../docs/design/postgres-migration-plan-v1/review.md) · [Desktop verification](../../docs/verification/postgres-migration-plan.md)
+The review states the direction: the plan changes the target to match the reference, which is only read. The plan can:
+
+- add columns of supported built-in scalar types or their arrays, either nullable or NOT NULL with a constant default
+- change or drop literal defaults
+- drop target-only columns that no captured object depends on
+- create multi-column B-tree indexes with ASC/DESC, NULLS FIRST/LAST and UNIQUE, and drop target-only ones
+- add, drop or replace CHECK constraints
+
+A changed index is built under a temporary name, the old one is dropped and the new one renamed. A new CHECK constraint is added `NOT VALID`, and a second transaction validates it after the first commits. `CREATE INDEX CONCURRENTLY` is not used because it cannot run inside the plan's transaction, and the replacement's `DROP INDEX` holds ACCESS EXCLUSIVE until commit anyway.
+
+Each step shows risk labels in text: which access it blocks, whether it scans or validates existing rows, and whether it is destructive. Every other difference is listed as not planned, with its reason. Recapture a target saved before constraint capture was added. Until then its CHECK constraints count as uncertain. Incomplete visibility blocks planning. If a newer local capture shows different target metadata, choose **Review newer comparison**, then open its plan. If that newer capture is already your reference, return to the comparison to choose another pair. The review runs locally from saved captures. [Approved design](../../docs/design/postgres-migration-plan-v1/review.md) · [Desktop verification](../../docs/verification/postgres-migration-plan.md)
 
 ### Apply and verify a reviewed PostgreSQL migration
 
-Open **Prepare apply…** from the migration plan. Connect to the target's saved PostgreSQL profile, then choose **Check live target**. Review the role, endpoint, table locks and exact transaction in **Review and apply…**. Confirm the named target to send the SQL. A changed target requires a fresh comparison. The first implementation accepts saved development and staging profiles with sufficient native privileges. Production profiles remain protected.
+Open **Prepare apply…** from the migration plan. Connect to the target's saved PostgreSQL profile, then choose **Check live target**. Review the role, endpoint, table locks and exact transactions in **Review and apply…**. If the plan drops a column, index or constraint, the dialog lists those steps. **Apply** stays unavailable until you confirm the removals for this plan. Confirm the named target to send the SQL.
 
-**Cancel transaction** is available before commit. **Verify on fresh connection** checks each planned definition and the omitted differences after the original writer has ended. If the commit reply was lost, the receipt keeps that uncertainty even when the new session observes the intended schema. Reopen the reviewed pair and choose **Return to apply** to inspect the same run after a restart. [Approved design](../../docs/design/postgres-migration-apply-v1/review.md) · [Verification](../../docs/verification/postgres-migration-apply.md)
+If a CHECK validation fails on existing rows, the run ends as **First transaction committed · Validation failed**. The dialog shows PostgreSQL's error. The first transaction's changes stay in place, and the constraint remains `NOT VALID` while it still checks new rows. Correct the rows, capture the target again and review the new comparison. It proposes only the validation. Validation cannot be cancelled. The statement timeout bounds it. A changed target requires a fresh comparison. The first implementation accepts saved development and staging profiles with sufficient native privileges. Production profiles remain protected.
+
+**Cancel transaction** is available before commit. **Verify on fresh connection** checks each planned definition and the omitted differences after the original writer has ended. If the commit reply was lost, the receipt keeps that uncertainty even when the new session observes the intended schema. Reopen the reviewed pair and choose **Return to apply** to inspect the same run after a restart. [Approved design](../../docs/design/postgres-migration-apply-v1/review.md) · [Verification](../../docs/verification/postgres-migration-apply.md) · [Seeded drift](../../docs/verification/postgres-migration-drift.md)
 
 ### Transfer PostgreSQL customers to MySQL
 
