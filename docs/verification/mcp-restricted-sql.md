@@ -56,7 +56,7 @@ These ran on branch `gaps/mcp-sql`, cut from `main` at `c78164c`, all with `CARG
 - **MySQL 8.4.13:** `EXPLAIN FOR CONNECTION` already fails at native prepare (1295).
 - **After:** all five forms were refused before reaching the server, and the end-to-end run returns `unsupported` for them on both engines.
 
-**Failure budget.** Only refusals and errors the client's statement causes now count.
+**Failure budget.** Only refusals and errors the client's statement causes now count. (Superseded in the fourth run by a rule based on phase.)
 - **Not counted:**
   - connection could not open, was lost, or the desktop connection is closed (`unavailable`);
   - operator cancellation;
@@ -95,6 +95,43 @@ These ran on branch `gaps/mcp-sql`, cut from `main` at `c78164c`, all with `CARG
   - a journal without SQL text.
 
 The end-to-end path starts with the real `datastratum-mcp` companion over STDIO. The client pairs, and the desktop's Tauri commands carry out inspection, granting, release, decline, revocation and production enablement. The statements run against TLS PostgreSQL 16.16.
+
+### Fourth run: review follow-ups (2026-12-03)
+
+An independent review of `gaps/mcp-sql` at `6a2cf3b` found three issues, all confirmed live. These ran on the same branch after the fixes, with `CARGO_PROFILE_DEV_DEBUG=0`, on macOS 27.2.1 arm64. Docker Desktop had been restarted, so every fixture was brought up fresh: the `core` fixture on 127.0.0.1:23001 (`manage.py up --profile core`, `seed --size small`), and the same disposable `datastratum-sql-profile-*` containers on 23020/23021 (engine cases), 23030 (PostgreSQL end to end) and 23031/23032 (MySQL/MariaDB end to end).
+
+| Command | What ran | Result |
+|---|---|---|
+| `cargo test -p datastratum-postgres --features fixtures --test restricted_read -- --ignored --nocapture` | PostgreSQL 16.16 engine cases, including the new `other_sessions_statements_are_not_readable` | 4 passed. The deadline across fetch batches gave 57014 after 1.04 s with the pipelined timeout. |
+| `python3 crates/mysql/tests/restricted_read_fixture.py` | MySQL 8.4.13 and MariaDB 11.4.8 engine cases, then the independent check | 2 passed on each engine. The fixture was unchanged. |
+| `python3 scripts/mcp_sql_acceptance.py --port 23030` | PostgreSQL end to end | Passed. Checksum unchanged, no reader session left, nothing private in local state. |
+| `python3 scripts/mcp_sql_acceptance_mysql.py` | MySQL and MariaDB end to end | Passed on both engines. Checksum unchanged, no fixture session left, nothing private in local state. The first attempt failed in the new test code, which opened a second grant on a connection that already had one; the test now revokes the first grant and was rerun. |
+| `cargo test -p datastratum-desktop failures_before_the_statement` with the previous rule swapped back in | Proof that the new budget test detects the old rule | Failed as expected: the old rule counted a changed profile found while connecting. The current rule was restored. |
+| `cargo fmt --all --check`, both `bindings -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace`, `cargo test --locked -p datastratum-desktop --features fixtures` | Repository checks | All clean or passed. The workspace passed 481 tests with 153 ignored. The desktop with `fixtures` passed 132, with 88 ignored. |
+| `pnpm desktop:build`, then `pnpm desktop:test mcp-sql mcp-clients` | Renderer groups, after the contract gained `readsOtherSessions` | Both passed. Chromium 149.0.7827.55. |
+
+**Failure budget by phase (M1).** On both MySQL-family engines, `SELECT IF(<predicate>, REPEAT('x', 20000), 'small')` failed with the driver's PacketTooLarge. The failure mapped to `unavailable`, which did not count, so a client had an uncounted pass/fail signal. The rule no longer looks at error codes, because a statement can choose its error.
+- **Not counted:** failures before the statement reaches the server. These are opening the dedicated connection (including a closed desktop connection or a changed profile), beginning the read-only transaction, the eligibility check, and a failed audit write. The engine or desktop marks these errors internally; the flag is never serialized.
+- **Counted:** every failure from prepare onwards, whatever its kind or code. This includes a row over the packet limit (`too_large`), a lost connection and a server shutdown during the statement. Only operator cancellation is exempt.
+- **PostgreSQL:** the probe surfaced as `session_changed`, which counts, and still does. The code-list exemptions, such as 57P01, 25P03 and class 08 during a statement, are gone.
+- **Unit test:** `failures_before_the_statement_are_held_but_do_not_spend_the_budget`. Sixteen failures before the statement, or cancelled by the operator, left the grant active at zero. Eight statement-phase failures suspended it: `unavailable`, `too_large`, 57P01, 25P03, 1927, `session_changed`, a timeout and a refusal.
+- **Engine cases:** a 2 MB row is `too_large` and not flagged. SUPER, PROCESS, REPLICATION SLAVE, REPLICATION CLIENT, `pg_read_all_stats` and `pg_monitor` logins are ineligible, and flagged.
+- **End to end:** `SELECT IF(1 = 1, REPEAT('x', 2000000), 'small')` is held and spends the budget on MySQL and MariaDB. With the reader's desktop connection closed, 10 calls were still held as `unavailable`, and the failure count stayed at 4.
+
+**Packet limit (pre-existing).** Restricted-read MySQL/MariaDB connections used the 16 KiB packet limit of catalog connections, so any row over 16 KiB failed as `unavailable` whatever the byte cap.
+- **Fix:** they now open with a dedicated 1 MiB limit (`Packets::RestrictedRead`), four times the largest byte cap, checked at compile time. The byte cap decides.
+- **Engine:** `SELECT REPEAT('x', 20000)` returned the whole row under a 64 KiB cap, and 0 rows marked `bytes` under an 8 KiB cap.
+- **End to end:** the same statement was marked `bytes` with 0 rows under the 8 KiB review grant, and released whole (20,000 bytes) under a 64 KiB automatic-release grant.
+
+**Other sessions' statement text (M2).**
+- **MySQL/MariaDB screen:** any statement containing `processlist` or `performance_schema`, case-insensitively and anywhere in the text, is refused, and so are `SHOW ENGINE`, `SHOW BINLOG EVENTS` and `SHOW RELAYLOG EVENTS`. `SHOW ENGINES`, `SHOW BINARY LOGS` and `information_schema.TABLES` stay allowed. Without the screen, the reader found its other session's `SELECT SLEEP(4)…` in `information_schema.PROCESSLIST`. With it, `SHOW [FULL] PROCESSLIST`, `information_schema.processlist`, `sys.processlist`, `performance_schema.threads`, `SHOW ENGINE INNODB STATUS` and both log-event forms were `unsupported` on both engines, in the engine cases and end to end.
+- **MySQL/MariaDB eligibility:** PROCESS, REPLICATION CLIENT, REPLICATION SLAVE, BINLOG MONITOR, SLAVE MONITOR and REPLICA MONITOR no longer count as ordinary read privileges. A login holding any of them globally reports `readsOtherSessions` and is ineligible. The review warns and refuses the grant: the end-to-end `ds_acc_monitor` account (PROCESS) was not grantable, and its grant was refused.
+- **PostgreSQL:** `pg_stat_activity`, `pg_stat_get_activity`, `pg_stat_get_backend_activity` and `pg_stat_statements` are refused names. Members of `pg_read_all_stats` or `pg_monitor` are ineligible in the same way. Without the screen, `ds_reader` read its other session's statement text from `pg_stat_activity`. With it, five spellings were refused.
+- **Docs:** ADR-021 and the desktop guide now say that only a dedicated login per grant removes the same-login case. The budget wording matches the phase rule.
+
+**One round trip per batch (N1).** `SET LOCAL statement_timeout` and the portal's Execute are now sent together, so the remaining-deadline update no longer costs a round trip per 16-row batch. The deadline and byte-cap cases above passed with the change.
+
+**Not covered.** As before, only macOS arm64 ran. No Linux or Windows evidence exists, and no CI job has run these fixture tests. The PostgreSQL refused-name screen remains a safeguard that a determined client can get around, for example through a function that runs dynamic SQL.
 
 ## Review fixes (second run, 2026-12-03)
 
@@ -246,7 +283,7 @@ Each of these first reached the client as `held_for_review` with null codes. The
   - **Documented limitation:** the PostgreSQL function-name screen is a safeguard that a determined client can get around. The review warning and a revoked EXECUTE on `pg_terminate_backend` and `pg_cancel_backend` are the control. See ADR-021.
   - Automatic-release grants send refusal codes without review. Under per-result review the codes are held. Native messages stay local in both cases.
   - **Documented limitation:** timing and pass/fail remain observable to the client, through elapsed time and through `held_for_review` versus `pending_review`. The pending limit, the failure budget and the time cap bound the rate; they do not close the channel. See ADR-021.
-  - On MySQL/MariaDB, a login sees its own other sessions' statement text in `SHOW PROCESSLIST` and `information_schema.PROCESSLIST`, and every session's text with PROCESS. These were not changed here.
+  - Addressed in the fourth run: process-list and statement-activity reads are refused, and logins that read other accounts' statements are ineligible. A login still shares server state with its own other sessions; only a dedicated login per grant removes that.
   - PostgreSQL receives one row whole before checking its size.
   - A result that has been dispatched cannot be recalled.
   - MySQL admission splits text using the default `sql_mode`. Native prepare remains the boundary.
