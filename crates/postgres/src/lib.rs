@@ -502,7 +502,20 @@ impl Session {
                 }
                 client.check_connection().await.ok()?;
                 if wire.transaction.load(Ordering::Acquire) != b'I' {
-                    client.batch_execute("ROLLBACK").await.ok()?;
+                    match client.batch_execute("ROLLBACK").await {
+                        Ok(()) => {}
+                        // The server acts on one cancel request once. A cancel that found
+                        // the abandoned statement already finished can land on this
+                        // ROLLBACK instead; it is spent then, so ROLLBACK is sent once more,
+                        // within the same bound. A second failure stays unanswered.
+                        Err(error)
+                            if error.code()
+                                == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) =>
+                        {
+                            client.batch_execute("ROLLBACK").await.ok()?;
+                        }
+                        Err(_) => return None,
+                    }
                 }
                 (wire.transaction.load(Ordering::Acquire) == b'I').then_some(())
             })
@@ -585,11 +598,13 @@ impl Session {
     /// state such as advisory locks or temporary tables lives on as long. A statement that
     /// was already sent, `COMMIT` included, may have completed; its own outcome is unknown.
     ///
-    /// A session retired earlier is confirmed only from the server's last answer on it:
-    /// an idle status, the acknowledged `ROLLBACK` sent after an answered cancel, a FATAL end
-    /// the server reported to a running statement, or the ReadyForQuery that the
-    /// transport read after refusing an oversized frame. A session retired because a
-    /// statement or read was abandoned without an answer is never confirmed.
+    /// A session retired earlier (see [`Self::retire`]) is reported from its settle: it is
+    /// confirmed only if, within [`ROLLBACK_WAIT`], the server answered the settle's Sync
+    /// and then, with a transaction open, its `ROLLBACK`; or, after an oversized frame was
+    /// refused, the transport's drain read a ReadyForQuery with none open; or the server
+    /// had reported a FATAL end to a running statement. A settle with no such answer is
+    /// unconfirmed. The settle runs on the wire only while the session lives: dropping a
+    /// session instead of closing it aborts its connection.
     pub async fn close(mut self) -> Result<(), Error> {
         let Some(client) = self.client.take() else {
             let settled = match self.ending.take() {

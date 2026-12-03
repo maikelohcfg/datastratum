@@ -108,12 +108,13 @@ struct Inner {
     retired: Vec<Session>,
 }
 impl Inner {
-    /// Stop using a session that cannot be reused. Once retired, PostgreSQL settles it
-    /// (see `Session::settle`): the rest of the reply is read, an open transaction is
-    /// rolled back, never committed, and the session ends. During the tab's close the
-    /// session is kept for that close, which reports how it ended. Otherwise the request
-    /// that ended this way has reported that to its caller, the settle finishes on its
-    /// own, and the tab's close does not report it again.
+    /// Stop using a session that cannot be reused. During the tab's close the session is
+    /// kept for that close, which waits for its settle (see `Session::settle`: the rest of
+    /// the reply is read, an open transaction is rolled back, never committed, and the
+    /// session ends) and reports how it ended. Otherwise the request that ended this way
+    /// has reported that to its caller, and the session is dropped without a settle: a
+    /// Data tab read was cancelled, the drop disconnects the session, and the server rolls
+    /// back at the disconnect. The tab's close does not report it again.
     fn retire_native(&mut self, closing: bool) {
         if let Some(mut native) = self.native.take() {
             if closing {
