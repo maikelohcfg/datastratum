@@ -131,6 +131,7 @@ fn win32_owned_password_and_replacement() {
                     native_available: replace,
                 },
                 initial_session: false,
+                api_key: false,
             },
         );
         unsafe {

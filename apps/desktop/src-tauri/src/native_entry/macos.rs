@@ -13,6 +13,15 @@ unsafe extern "C" {
         finish: unsafe extern "C" fn(*mut c_void, i32, *const u8, usize),
         recheck: extern "C" fn() -> bool,
     ) -> bool;
+    fn ds_provider_key_sheet(
+        owner: *mut c_void,
+        target: *const c_char,
+        replacing: bool,
+        available: bool,
+        context: *mut c_void,
+        finish: unsafe extern "C" fn(*mut c_void, i32, *const u8, usize),
+        recheck: extern "C" fn() -> bool,
+    ) -> bool;
 }
 
 extern "C" fn recheck() -> bool {
@@ -47,18 +56,32 @@ pub(super) fn show(window: &tauri::WebviewWindow, prompt: Prompt, reply: Reply) 
         return;
     };
     let context = Box::into_raw(Box::new(reply)).cast();
-    let presented = unsafe {
-        ds_credential_sheet(
-            owner,
-            target.as_ptr(),
-            prompt.context.saved,
-            prompt.context.replacing,
-            prompt.context.native_available,
-            prompt.initial_session,
-            context,
-            finish,
-            recheck,
-        )
+    let presented = if prompt.api_key {
+        unsafe {
+            ds_provider_key_sheet(
+                owner,
+                target.as_ptr(),
+                prompt.context.replacing,
+                prompt.context.native_available,
+                context,
+                finish,
+                recheck,
+            )
+        }
+    } else {
+        unsafe {
+            ds_credential_sheet(
+                owner,
+                target.as_ptr(),
+                prompt.context.saved,
+                prompt.context.replacing,
+                prompt.context.native_available,
+                prompt.initial_session,
+                context,
+                finish,
+                recheck,
+            )
+        }
     };
     if !presented {
         unsafe { finish(context, -1, std::ptr::null(), 0) }

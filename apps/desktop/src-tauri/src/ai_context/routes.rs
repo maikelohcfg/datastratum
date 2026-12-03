@@ -1,14 +1,13 @@
 use datastratum_ai_provider::Recipient;
 use datastratum_core::AiRecipient;
 use datastratum_credentials::SecretValue;
-use sha2::{Digest, Sha256};
 
 use super::Result;
 
 pub(super) struct Route {
     pub descriptor: AiRecipient,
     pub recipient: Recipient,
-    // Only the native HTTPS adapter can consume the configured bearer.
+    // Only the native adapter can consume the configured bearer or API key.
     bearer: Option<SecretValue>,
 }
 
@@ -19,9 +18,7 @@ impl Route {
         })
     }
     pub fn stamp(&self) -> Option<[u8; 32]> {
-        self.bearer
-            .as_ref()
-            .map(|s| Sha256::digest(s.expose()).into())
+        self.bearer.as_ref().map(crate::ai_providers::stamp)
     }
 }
 
@@ -78,6 +75,17 @@ pub(super) fn configured() -> Result<Vec<Route>> {
     // work remains available even when its remote configuration is incomplete.
     if let Ok(Some(remote)) = remote() {
         routes.push(remote);
+    }
+    // Providers configured in the desktop settings. Each carries its natively resolved key.
+    let (local_only, providers) = crate::ai_providers::usable();
+    routes.extend(providers.into_iter().map(|p| Route {
+        descriptor: p.descriptor,
+        recipient: p.recipient,
+        bearer: p.secret,
+    }));
+    // The local-only setting hides every recipient that would send data off this device.
+    if local_only {
+        routes.retain(|r| r.descriptor.local);
     }
     Ok(routes)
 }

@@ -6,6 +6,7 @@ mod ai_context;
 mod ai_context_integration;
 #[cfg(all(test, feature = "fixtures"))]
 mod ai_index_integration;
+mod ai_providers;
 mod background_jobs;
 mod backup_commands;
 mod draft_commands;
@@ -321,6 +322,7 @@ fn main() {
             app.manage(mcp_clients::McpClients::new(directory.clone()));
             app.manage(index_proposals::IndexProposals::new(directory.clone()));
             app.manage(ai_context::AiContexts::new(directory.clone()));
+            app.manage(ai_providers::install(directory.clone()));
             app.manage(private_fixture::PrivateFixtures::new(directory.clone()));
             app.manage(backup_commands::Backups::open(&directory));
             app.manage(transfer_commands::comparison::Comparisons::default());
@@ -465,6 +467,13 @@ fn main() {
             ai_context::ai_context_stop,
             ai_context::ai_context_status,
             ai_context::ai_context_release,
+            ai_providers::ai_providers_list,
+            ai_providers::ai_provider_save,
+            ai_providers::ai_provider_remove,
+            ai_providers::ai_provider_key,
+            ai_providers::ai_provider_key_remove,
+            ai_providers::ai_provider_models,
+            ai_providers::ai_providers_local_only,
             private_fixture::private_fixture_open,
             private_fixture::private_fixture_key,
             private_fixture::private_fixture_keys,

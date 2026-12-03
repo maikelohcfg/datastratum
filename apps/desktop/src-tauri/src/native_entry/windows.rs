@@ -66,7 +66,7 @@ impl Template {
         self.word(0);
     }
 }
-fn dialog_template() -> Vec<u32> {
+fn dialog_template(api_key: bool) -> Vec<u32> {
     const BUTTON: u16 = 0x80;
     const EDIT: u16 = 0x81;
     const STATIC: u16 = 0x82;
@@ -88,7 +88,13 @@ fn dialog_template() -> Vec<u32> {
     t.word(9);
     t.string("Segoe UI");
     t.control(STATIC, HEADING, [12, 10, 284, 13], "", 0);
-    t.control(STATIC, 111, [12, 28, 284, 11], "Database target", 0);
+    t.control(
+        STATIC,
+        111,
+        [12, 28, 284, 11],
+        word(api_key, "Database target"),
+        0,
+    );
     // A read-only scrolling control preserves the complete host, port and route
     // for long or IPv6 targets; its native value remains accessible to Narrator.
     t.control(
@@ -102,7 +108,7 @@ fn dialog_template() -> Vec<u32> {
         STATIC,
         PASSWORD_LABEL,
         [12, 115, 284, 11],
-        "Database password",
+        word(api_key, "Database password"),
         0,
     );
     t.control(
@@ -184,15 +190,19 @@ impl Sheet {
         let session = self.session.get();
         let confirm = self.confirming.get();
         let c = self.prompt.context;
-        text(window, HEADING, c.title(session, confirm));
+        let api_key = self.prompt.api_key;
+        text(window, HEADING, word(api_key, c.title(session, confirm)));
         text(
             window,
             PASSWORD_LABEL,
-            if c.replacing && !session {
-                "New database password"
-            } else {
-                "Database password"
-            },
+            word(
+                api_key,
+                if c.replacing && !session {
+                    "New database password"
+                } else {
+                    "Database password"
+                },
+            ),
         );
         text(window, IDOK, c.primary(session, confirm));
         text(
@@ -207,13 +217,16 @@ impl Sheet {
             } else if c.saved {
                 "Stored for your Windows user on this device."
             } else {
-                "Stored in Credential Manager when you save this profile."
+                word(
+                    api_key,
+                    "Stored in Credential Manager when you save this profile.",
+                )
             },
         );
         text(
             window,
             CONFIRM,
-            &format!("Storage    {PROVIDER}\r\n\r\n{}", c.effect()),
+            &format!("Storage    {PROVIDER}\r\n\r\n{}", word(api_key, c.effect())),
         );
         for id in [PASSWORD_LABEL, PASSWORD, STORAGE, DEVICE, SESSION, STATUS] {
             visible(window, id, !confirm);
@@ -418,7 +431,7 @@ fn owned_dialog(parent: HWND, prompt: Prompt) -> ResultChoice {
         recheck: RefCell::new(None),
         answer: RefCell::new(Ok(None)),
     };
-    let template = dialog_template();
+    let template = dialog_template(sheet.prompt.api_key);
     let code = unsafe {
         DialogBoxIndirectParamW(
             GetModuleHandleW(ptr::null()),

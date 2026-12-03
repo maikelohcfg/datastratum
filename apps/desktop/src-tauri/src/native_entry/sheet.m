@@ -18,7 +18,7 @@ static NSTextField *Label(NSString *text) {
 @property NSTextField *heading, *descriptionText, *fieldLabel, *status, *confirmEffect;
 @property NSSecureTextField *field;
 @property NSButton *device, *session, *retry, *back, *cancel, *primary;
-@property BOOL saved, replacing, available, sessionChoice, confirming, checking, finished;
+@property BOOL saved, replacing, available, sessionChoice, confirming, checking, finished, apiKey;
 @property void *context;
 @property DSFinish finish;
 @property DSRecheck recheck;
@@ -82,7 +82,9 @@ static NSTextField *Label(NSString *text) {
     self.confirmation = [self column];
     [stack addArrangedSubview:self.confirmation];
     [self.confirmation addArrangedSubview:Label(@"Storage    macOS Keychain")];
-    self.confirmEffect = Label(self.saved
+    self.confirmEffect = Label(self.apiKey
+        ? @"Replace the saved API key now. Turns already reviewed for this provider will need review again."
+        : self.saved
         ? @"Replace the saved credential now. Affected sessions will need to reconnect. Credential-linked grants will need authorization again."
         : @"Replace when you save this profile. After saving, affected sessions will need to reconnect. Credential-linked grants will need authorization again.");
     [self.confirmation addArrangedSubview:self.confirmEffect];
@@ -100,14 +102,22 @@ static NSTextField *Label(NSString *text) {
 }
 - (void)refresh {
     BOOL rotate = self.replacing && !self.sessionChoice;
+    if (self.apiKey) {
+        self.heading.stringValue = self.confirming ? @"Replace this API key?" : rotate ? @"Replace saved API key" :
+            self.replacing ? @"Use a session API key" : @"Save AI provider key";
+        self.descriptionText.stringValue = self.confirming ? @"Confirm the provider and storage destination." :
+            @"Enter the API key for the provider below. It is stored natively and never shown to the workbench.";
+    } else {
     self.heading.stringValue = self.confirming ? @"Replace this credential?" : rotate ? @"Replace saved credential" :
         self.replacing ? @"Use a session credential" : self.saved ? @"Save database credential" : @"Enter database credential";
     self.descriptionText.stringValue = self.confirming ? @"Confirm the database account and storage destination." :
         @"Enter the database password for the target below.";
+    }
     self.entry.hidden = self.confirming;
     self.confirmation.hidden = !self.confirming;
     self.back.hidden = !self.confirming;
-    self.fieldLabel.stringValue = rotate ? @"New database password" : @"Database password";
+    self.fieldLabel.stringValue = self.apiKey ? (rotate ? @"New API key" : @"API key")
+        : rotate ? @"New database password" : @"Database password";
     self.field.accessibilityLabel = self.fieldLabel.stringValue;
     [(id)self.field.cell setAccessibilityLabel:self.fieldLabel.stringValue];
     self.device.state = !self.sessionChoice ? NSControlStateValueOn : NSControlStateValueOff;
@@ -183,12 +193,13 @@ static NSTextField *Label(NSString *text) {
 }
 @end
 
-bool ds_credential_sheet(void *owner, const char *target, bool saved, bool replacing, bool available,
-                         bool session, void *context, DSFinish finish, DSRecheck recheck) {
+static bool present(void *owner, const char *target, bool saved, bool replacing, bool available,
+                    bool session, bool apiKey, void *context, DSFinish finish, DSRecheck recheck) {
     NSWindow *parent = (__bridge NSWindow *)owner;
     if (![NSThread isMainThread] || !parent || parent.attachedSheet) return false;
     DSCredentialSheet *sheet = [[DSCredentialSheet alloc] init];
     sheet.parent = parent;
+    sheet.apiKey = apiKey;
     sheet.saved = saved; sheet.replacing = replacing; sheet.available = available; sheet.sessionChoice = session;
     sheet.finish = finish; sheet.recheck = recheck; sheet.context = context;
     [sheet build:[NSString stringWithUTF8String:target]];
@@ -197,4 +208,14 @@ bool ds_credential_sheet(void *owner, const char *target, bool saved, bool repla
     [parent beginSheet:sheet.panel completionHandler:^(NSModalResponse response) { [sheet complete:response]; }];
     [sheet.panel makeFirstResponder:sheet.field];
     return true;
+}
+
+bool ds_credential_sheet(void *owner, const char *target, bool saved, bool replacing, bool available,
+                         bool session, void *context, DSFinish finish, DSRecheck recheck) {
+    return present(owner, target, saved, replacing, available, session, false, context, finish, recheck);
+}
+
+bool ds_provider_key_sheet(void *owner, const char *target, bool replacing, bool available,
+                           void *context, DSFinish finish, DSRecheck recheck) {
+    return present(owner, target, true, replacing, available, false, true, context, finish, recheck);
 }

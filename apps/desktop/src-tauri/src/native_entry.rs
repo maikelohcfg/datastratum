@@ -32,6 +32,36 @@ struct Prompt {
     target: String,
     context: EntryContext,
     initial_session: bool,
+    /// The secret is an AI provider API key rather than a database password.
+    api_key: bool,
+}
+
+/// Wording for an AI provider key. The prompt, storage choices and handling are unchanged.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn word(api_key: bool, text: &'static str) -> &'static str {
+    if !api_key {
+        return text;
+    }
+    match text {
+        "Save database credential" => "Save AI provider key",
+        "Enter database credential" => "Enter AI provider key",
+        "Replace saved credential" => "Replace saved API key",
+        "Use a session credential" => "Use a session API key",
+        "Replace this credential?" => "Replace this API key?",
+        "Database password" => "API key",
+        "New database password" => "New API key",
+        "Database target" => "AI provider",
+        "Stored in your desktop keyring when you save this profile."
+        | "Stored in Credential Manager when you save this profile." => {
+            "Stored on this device when you save the key."
+        }
+        t if t.starts_with("Replace the saved credential now.")
+            || t.starts_with("Replace when you save this profile.") =>
+        {
+            "Replace the saved API key now. Turns already reviewed for this provider will need review again."
+        }
+        t => t,
+    }
 }
 
 impl Prompt {
@@ -126,6 +156,7 @@ impl Prompt {
             target,
             context,
             initial_session: context.native_available && fields.storage == ProfileStorage::Session,
+            api_key: false,
         }
     }
 }
@@ -181,6 +212,29 @@ pub async fn request(
     context: EntryContext,
 ) -> ResultChoice {
     let prompt = Prompt::new(target, context);
+    let parent = window.clone();
+    let (reply, result) = oneshot::channel();
+    window
+        .run_on_main_thread(move || platform::show(&parent, prompt, reply))
+        .map_err(|_| OPEN_ERROR.to_owned())?;
+    result
+        .await
+        .map_err(|_| "Native credential entry closed before returning a result.".to_owned())?
+}
+
+/// Ask for an AI provider API key with the same native sheet, storage choices and zeroizing
+/// handling as database credentials. `target` names the provider and endpoint.
+pub async fn request_provider_key(
+    window: &tauri::WebviewWindow,
+    target: String,
+    context: EntryContext,
+) -> ResultChoice {
+    let prompt = Prompt {
+        target,
+        context,
+        initial_session: false,
+        api_key: true,
+    };
     let parent = window.clone();
     let (reply, result) = oneshot::channel();
     window

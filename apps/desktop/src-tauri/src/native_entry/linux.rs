@@ -20,6 +20,7 @@ struct Sheet {
     cancel: gtk::Widget,
     primary: gtk::Button,
     context: EntryContext,
+    api_key: bool,
     available: Cell<bool>,
     confirming: Cell<bool>,
     destroyed: Cell<bool>,
@@ -52,7 +53,7 @@ impl Sheet {
         area.add(&summary);
         let entry_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         area.add(&entry_box);
-        let field_label = label("Database password");
+        let field_label = label(word(prompt.api_key, "Database password"));
         let field = gtk::Entry::new();
         field.set_visibility(false);
         field.set_input_purpose(gtk::InputPurpose::Password);
@@ -78,7 +79,10 @@ impl Sheet {
         entry_box.add(&session);
         entry_box.add(&status);
         entry_box.add(&retry);
-        let confirmation = label(&format!("Storage    {STORE}\n{}", prompt.context.effect()));
+        let confirmation = label(&format!(
+            "Storage    {STORE}\n{}",
+            word(prompt.api_key, prompt.context.effect())
+        ));
         area.add(&confirmation);
         let back = dialog.add_button("Back", BACK);
         let cancel = dialog.add_button("Cancel", ResponseType::Cancel);
@@ -102,6 +106,7 @@ impl Sheet {
             cancel,
             primary,
             context: prompt.context,
+            api_key: prompt.api_key,
             available: Cell::new(prompt.context.native_available),
             confirming: Cell::new(false),
             destroyed: Cell::new(false),
@@ -159,13 +164,16 @@ impl Sheet {
     fn refresh(&self) {
         let session = self.session.is_active();
         let confirm = self.confirming.get();
-        self.heading.set_text(self.context.title(session, confirm));
-        self.field_label
-            .set_text(if self.context.replacing && !session {
+        self.heading
+            .set_text(word(self.api_key, self.context.title(session, confirm)));
+        self.field_label.set_text(word(
+            self.api_key,
+            if self.context.replacing && !session {
                 "New database password"
             } else {
                 "Database password"
-            });
+            },
+        ));
         self.device.set_sensitive(self.available.get());
         self.entry_box.set_visible(!confirm);
         self.confirmation.set_visible(confirm);
@@ -175,7 +183,7 @@ impl Sheet {
             else if session { "Cleared when DataStratum exits." }
             else if !self.available.get() { "The Secret Service keyring is unavailable or locked. Restore access and check again, or explicitly choose this session only." }
             else if self.context.saved { "Stored in your desktop keyring on this device." }
-            else { "Stored in your desktop keyring when you save this profile." });
+            else { word(self.api_key, "Stored in your desktop keyring when you save this profile.") });
         self.primary
             .set_label(self.context.primary(session, confirm));
         self.dialog.set_default_response(if confirm {
@@ -255,6 +263,7 @@ mod tests {
                 target: "Synthetic staging\nDatabase role    fixture-reader\nHost and port    localhost:5432".into(),
                 context: EntryContext { saved: true, replacing, native_available: available },
                 initial_session: false,
+                api_key: false,
             });
             let sample = "synthetic-🔐-fixture";
             let start = |sheet: &Rc<Sheet>| {
