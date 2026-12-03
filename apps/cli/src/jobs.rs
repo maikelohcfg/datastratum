@@ -271,6 +271,10 @@ impl RunDirectory {
         }
         #[cfg(windows)]
         datastratum_workspace::windows_acl::check(folder.path(), true)?;
+        // cap-primitives uses O_PATH for directories on Linux. Publication needs
+        // fsync, so retain the readable handle to the directory verified above.
+        #[cfg(target_os = "linux")]
+        let dir = folder.clone_directory_handle()?;
         root.is_current()?;
         Ok(Self { folder, dir })
     }
@@ -332,6 +336,27 @@ impl RunDirectory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn publishes_complete_job_files_without_replacing_an_existing_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Folder::open(tmp.path()).unwrap();
+        let run = RunDirectory::create(&root).unwrap();
+        run.json("snapshot.json", &json!({"version": 1}), None)
+            .unwrap();
+        let receipt = json!({"phase": "completed"});
+        run.json("receipt.json", &receipt, None).unwrap();
+        assert!(
+            run.json("receipt.json", &json!({"phase": "failed"}), None)
+                .is_err()
+        );
+        let bytes = std::fs::read(run.folder.path().join("receipt.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            receipt
+        );
+        assert_eq!(run.folder.path().read_dir().unwrap().count(), 2);
+    }
+
     #[test]
     fn cancellation_inside_staging_withholds_the_file_and_removes_the_partial() {
         let tmp = tempfile::tempdir().unwrap();
