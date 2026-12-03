@@ -191,14 +191,21 @@ fn released_payload(
 }
 
 fn failed_payload(id: &str, digest: &str, e: &RestrictedReadError) -> String {
+    coded_payload(id, digest, e.kind.code(), e)
+}
+
+fn coded_payload(id: &str, digest: &str, code: &str, e: &RestrictedReadError) -> String {
     json!({
         "result": id,
         "status": "failed",
         "statement": digest,
-        "error": {"code": e.kind.code(), "sqlstate": e.sqlstate, "nativeCode": e.native_code},
+        "error": {"code": code, "sqlstate": e.sqlstate, "nativeCode": e.native_code},
     })
     .to_string()
 }
+
+/// The result was produced within the caps but exceeds what one delivery frame carries.
+const RESULT_TOO_LARGE: &str = "result_too_large";
 
 fn status_payload(id: &str, status: &str) -> String {
     json!({"result": id, "status": status}).to_string()
@@ -372,9 +379,14 @@ impl Registry {
                     datastratum_core::RestrictedReadErrorKind::TooLarge,
                     message,
                 );
-                let payload = failed_payload(&a.result, &a.digest, &error);
+                // Kept as the stable payload: a later fetch returns it again.
+                let payload = coded_payload(&a.result, &a.digest, RESULT_TOO_LARGE, &error);
                 entry.view.status = "failed".into();
                 entry.view.error = Some(error);
+                entry.view.payload_json = payload.clone();
+                let audit = entry_audit(entry);
+                self.store
+                    .scoped(&audit, "SQL result exceeded the delivery limit", 0)?;
                 return Ok(payload);
             }
         };

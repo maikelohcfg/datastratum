@@ -528,3 +528,38 @@ fn review_warns_when_submitted_sql_can_signal_other_sessions() {
     assert!(warnings[0].contains("other sessions of ds_reader"));
     assert!(warnings[0].contains("dedicated low-privilege login"));
 }
+
+#[test]
+fn a_result_over_the_delivery_limit_fails_stably() {
+    let mut f = Fixture::new();
+    let (client, session) = f.client(10);
+    let review = f.review(
+        &client,
+        &session,
+        Uuid::new_v4(),
+        ProfileEnvironment::Staging,
+        reader(),
+    );
+    let grant = f.grant(&client, &review, false).unwrap();
+    let a = f.admit(&session, &grant).unwrap();
+    let wide = RestrictedOutput::Rows(RestrictedReadResult {
+        columns: vec![Column {
+            name: "note".into(),
+            native_type: "text".into(),
+        }],
+        rows: vec![vec![Value::Text("x".repeat(600 * 1024))]],
+        row_count: 1,
+        truncated: None,
+        encoded_bytes: 600 * 1024,
+        elapsed_ms: 1,
+    });
+    let first =
+        f.r.finish_sql(&session, &a, Ok(wide), &f.clock, f.now)
+            .unwrap();
+    let code =
+        |p: &str| serde_json::from_str::<serde_json::Value>(p).unwrap()["error"]["code"].clone();
+    assert_eq!(code(&first), "result_too_large");
+    // The bridge refuses an empty frame; a repeated fetch must return the same payload.
+    let again = f.r.fetch_sql(&session, &a.result, &f.clock, f.now).unwrap();
+    assert_eq!(again, first);
+}
