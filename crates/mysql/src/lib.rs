@@ -233,6 +233,23 @@ pub struct MysqlConnection {
     usable: bool,
 }
 
+fn verified_tls(ca_pem: Option<&[u8]>) -> Result<SslOpts, Error> {
+    let ssl = match ca_pem {
+        None => SslOpts::default(),
+        Some(pem) if !pem.is_empty() && pem.len() <= MAX_CA_BYTES => SslOpts::default()
+            .with_disable_built_in_roots(true)
+            .with_root_certs(vec![pem.to_vec().into()]),
+        _ => return Err(Error::new(Failure::Tls)),
+    };
+    // mysql_async uses the process provider for both its socket and its
+    // WebPKI verifier. Other desktop drivers may also compile aws-lc-rs.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // Concurrent connections may win installation. Honour that provider.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    Ok(ssl)
+}
+
 impl MysqlConnection {
     pub async fn connect(
         family: Family,
@@ -305,13 +322,7 @@ impl MysqlConnection {
         }
         let pass =
             std::str::from_utf8(password).map_err(|_| Error::new(Failure::Authentication))?;
-        let ssl = match ca_pem {
-            None => SslOpts::default(),
-            Some(pem) if !pem.is_empty() && pem.len() <= MAX_CA_BYTES => SslOpts::default()
-                .with_disable_built_in_roots(true)
-                .with_root_certs(vec![pem.to_vec().into()]),
-            _ => return Err(Error::new(Failure::Tls)),
-        };
+        let ssl = verified_tls(ca_pem)?;
         let opts = OptsBuilder::default()
             .ip_or_hostname(host)
             .tcp_port(port)
@@ -371,6 +382,15 @@ mod tests {
     use super::*;
     const MYSQL: &str = "MySQL Community Server - GPL";
     const MARIA: &str = "mariadb.org binary distribution";
+    #[test]
+    fn verified_tls_installs_a_provider_for_implicit_driver_builders() {
+        // The desktop also builds aws-lc-rs for TDS. With both backends enabled,
+        // an implicit builder panics unless connection setup selects a provider.
+        let _options = verified_tls(None).unwrap();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let _builder = rustls::ClientConfig::builder();
+    }
+
     #[test]
     fn accepts_only_consistent_upstream_reports() {
         assert_eq!(classify("8.4.13", MYSQL), Ok(Family::Mysql));
