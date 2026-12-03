@@ -29,7 +29,7 @@
 //! * Defence in depth, not a guarantee: statements naming functions that
 //!   signal other sessions or the server (`pg_terminate_backend`,
 //!   `pg_cancel_backend`, `pg_reload_conf`, `pg_rotate_logfile`,
-//!   `pg_promote`), run SQL text (`query_to_xml…`), open other connections
+//!   `pg_promote`), run SQL text or read a relation named at run time (`…_to_xml…`), open other connections
 //!   (`dblink…`) or read other sessions' statement text (`pg_stat_activity`,
 //!   `pg_stat_get_activity`, `pg_stat_get_backend_activity`,
 //!   `pg_stat_statements`) are refused, and so is `PREPARE` (including `PREPARE
@@ -137,7 +137,7 @@ fn eligible(id: &RestrictedIdentity) -> Result<()> {
     if id.reads_other_sessions {
         return Err(RestrictedReadError::new(
             RestrictedReadErrorKind::Ineligible,
-            "A login with pg_read_all_stats or pg_monitor can read every session's statements and cannot run restricted reads.",
+            "A login that can read every session's statements (pg_read_all_stats, pg_monitor) or the account table's password hashes (pg_read_all_data or SELECT on pg_authid) cannot run restricted reads.",
         ));
     }
     Ok(())
@@ -239,7 +239,9 @@ async fn guarded<T>(
 }
 
 /// Names refused as substrings of the lower-cased statement. PostgreSQL itself
-/// allows these calls in a read-only transaction.
+/// allows these calls in a read-only transaction. A refusal counts toward a
+/// grant's failure budget even when the name appears only in a literal or an
+/// alias.
 const REFUSED_NAMES: &[&str] = &[
     // Signal other sessions or the server.
     "pg_terminate_backend",
@@ -248,13 +250,18 @@ const REFUSED_NAMES: &[&str] = &[
     "pg_rotate_logfile",
     "pg_promote",
     // Run a query passed as text, where any name can be assembled at run time.
-    // `ts_stat`, `ts_rewrite`, `query_to_xml*` and `cursor_to_xml*` are callable
-    // by every login; `xpath_table` comes with the xml2 extension.
+    // `ts_stat` and `ts_rewrite` are callable by every login; `xpath_table`
+    // comes with the xml2 extension.
     "ts_stat",
     "ts_rewrite",
-    "query_to_xml",
-    "cursor_to_xml",
     "xpath_table",
+    // `query_to_xml`, `cursor_to_xml`, and `table_`, `schema_` and
+    // `database_to_xml` with their `_and_xmlschema` variants: each reads a
+    // relation or query chosen at run time.
+    // A `regclass` built from text at run time is not refused: casts to it
+    // are common in ordinary catalog reads, and none of the built-in
+    // functions left can read a relation's rows from it.
+    "_to_xml",
     // Open another connection that is not read-only.
     "dblink",
     // Read other sessions' statement text. A login always sees its own other
@@ -560,6 +567,12 @@ mod tests {
             "SELECT query_to_xml_and_xmlschema('SELECT 1', true, true, '')",
             "SELECT cursor_to_xml('c', 1, true, true, '')",
             "SELECT cursor_to_xmlschema('c', true, true, '')",
+            // Relations named at run time.
+            "SELECT table_to_xml(('pg_stat_' || 'activity')::regclass, true, false, '')",
+            "SELECT TABLE_TO_XML_AND_XMLSCHEMA(to_regclass('t'), true, false, '')",
+            "SELECT table_to_xmlschema('t'::regclass, true, false, '')",
+            "SELECT schema_to_xml('pg_catalog', true, false, '')",
+            "SELECT database_to_xml_and_xmlschema(true, false, '')",
             "SELECT * FROM xpath_table('id', 'doc', 't', '/a', 'true') AS x(id int, a text)",
             "/* a /* nested */ note */ prepare transaction 'x'",
             "-- note\nPREPARE s AS SELECT 1",
@@ -571,6 +584,9 @@ mod tests {
             "WITH a AS (SELECT 1) SELECT * FROM a",
             "COMMIT PREPARED 'x'",
             "SELECT 'prepared'",
+            // Casts to regclass are ordinary in catalog reads.
+            "SELECT relid::regclass, n_live_tup FROM pg_stat_user_tables",
+            "SELECT xmlelement(name a, 'to_xml')",
             // Not Unicode escapes: `&` here is the bitwise operator.
             "SELECT bitu&'1'::bit(1) FROM t",
             "SELECT u & 1 FROM t",

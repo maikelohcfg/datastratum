@@ -103,10 +103,13 @@ pub struct RestrictedIdentity {
     /// Submitted SQL could cancel or end other sessions of the same login
     /// (PostgreSQL `pg_cancel_backend`/`pg_terminate_backend` are executable).
     pub signals_sessions: bool,
-    /// The login can read other accounts' statement text or the binary log
-    /// (MySQL/MariaDB PROCESS or replication and binlog monitoring
-    /// privileges, PostgreSQL `pg_read_all_stats`/`pg_monitor`). Such a login
-    /// cannot run restricted reads.
+    /// The login can read other accounts' statement text, the binary log or
+    /// the account table's password hashes (MySQL/MariaDB PROCESS,
+    /// replication and binlog monitoring privileges, or SELECT on all
+    /// databases or on `mysql`, `sys` or `performance_schema`; PostgreSQL
+    /// `pg_read_all_stats`, `pg_monitor`, or SELECT on `pg_authid`,
+    /// `pg_shadow` or `pg_user_mapping`, as `pg_read_all_data` grants). Such
+    /// a login cannot run restricted reads.
     pub reads_other_sessions: bool,
 }
 

@@ -273,10 +273,47 @@ fn administrative(held: &[(String, String)], roles: u64) -> bool {
         })
 }
 
-/// Whether the account can read other accounts' statements or the binary log.
+/// Schemas whose tables and views show other accounts' statements
+/// (`performance_schema` and the `sys` views over it, which run with the
+/// caller's privileges), the account table with its password hashes, and the
+/// general and slow query logs (`mysql`).
+const SYSTEM_SCHEMAS: &[&str] = &["mysql", "performance_schema", "sys"];
+
+/// Whether the account can read other accounts' statements, the binary log or
+/// the account table. Decided by privilege rather than by name, so every view
+/// over these tables is covered: a monitoring privilege, or SELECT on all
+/// databases or anywhere in a system schema. A schema-level grant may be a
+/// wildcard pattern (`%`, `_`), which counts if it matches a system schema.
 fn monitoring(held: &[(String, String)]) -> bool {
-    held.iter()
-        .any(|(p, scope)| scope == "all databases" && MONITORING.contains(&p.as_str()))
+    held.iter().any(|(p, scope)| {
+        if scope == "all databases" {
+            return MONITORING.contains(&p.as_str()) || p == "SELECT";
+        }
+        if p != "SELECT" {
+            return false;
+        }
+        let scope = scope.to_ascii_lowercase();
+        SYSTEM_SCHEMAS.iter().any(|system| {
+            scope
+                .strip_prefix(system)
+                .is_some_and(|rest| rest.starts_with('.'))
+                || (!scope.contains('.') && like(scope.as_bytes(), system.as_bytes()))
+        })
+    })
+}
+
+/// MySQL's database-name grant pattern: `%` matches any run, `_` one
+/// character, and a backslash makes the next character literal.
+fn like(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some((b'%', rest)) => (0..=name.len()).any(|i| like(rest, &name[i..])),
+        Some((b'_', rest)) => !name.is_empty() && like(rest, &name[1..]),
+        Some((b'\\', rest)) if !rest.is_empty() => {
+            name.first() == Some(&rest[0]) && like(&rest[1..], &name[1..])
+        }
+        Some((c, rest)) => name.first() == Some(c) && like(rest, &name[1..]),
+    }
 }
 
 /// A row or result packet larger than the connection's packet limit.
@@ -438,7 +475,7 @@ async fn begin(conn: &mut Conn, engine: RestrictedEngine, caps: RestrictedReadCa
     if id.reads_other_sessions {
         return Err(RestrictedReadError::new(
             RestrictedReadErrorKind::Ineligible,
-            "An account that can read other accounts' statements or the binary log (PROCESS or replication privileges) cannot run restricted reads.",
+            "An account that can read other accounts' statements, the binary log or the account table (PROCESS, replication privileges, or SELECT on all databases or on mysql, sys or performance_schema) cannot run restricted reads.",
         ));
     }
     let (read_only,): (i64,) = conn
@@ -734,6 +771,43 @@ mod tests {
             assert!(!administrative(&account, 0), "{privilege}");
             assert!(monitoring(&account), "{privilege}");
         }
+        // SELECT on all databases or in a system schema reads other accounts'
+        // statements through `sys` and the account table's password hashes.
+        for scope in [
+            "all databases",
+            "mysql",
+            "sys",
+            "performance_schema",
+            "PERFORMANCE_SCHEMA",
+            "mysql.user",
+            "sys.x$session",
+            "performance_schema.events_statements_current",
+            "%",
+            "m%",
+            "s_s",
+            "performance\\_schema",
+        ] {
+            let mut account = reader.clone();
+            account.push(("SELECT".to_owned(), scope.to_owned()));
+            assert!(!administrative(&account, 0), "{scope}");
+            assert!(monitoring(&account), "{scope}");
+        }
+        for scope in [
+            "app",
+            "app.orders",
+            "mysqlx",
+            "sys_app",
+            "s\\_s",
+            "my\\%",
+            "app.mysql",
+        ] {
+            let mut account = reader.clone();
+            account.push(("SELECT".to_owned(), scope.to_owned()));
+            assert!(!monitoring(&account), "{scope}");
+        }
+        let mut account = reader.clone();
+        account.push(("EXECUTE".to_owned(), "sys".to_owned()));
+        assert!(!monitoring(&account));
     }
 
     #[test]

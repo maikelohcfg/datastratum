@@ -793,7 +793,7 @@ impl Registry {
             return Err("This login is a superuser or can become one. Use a least-privilege login for SQL grants.".into());
         }
         if identity.reads_other_sessions {
-            return Err("This login can read other accounts' statements. Use a login without monitoring privileges for SQL grants.".into());
+            return Err("This login can read other accounts' statements or the account table. Use a login without monitoring privileges or global read access for SQL grants.".into());
         }
         let revision = rv.view.connection_revision;
         if rv.view.environment == ProfileEnvironment::Production

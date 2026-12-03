@@ -580,13 +580,29 @@ async fn other_sessions_statements_are_not_readable() {
     let mut s = reader().await;
     let id = restricted_read::inspect(&mut s).await.unwrap();
     assert!(!id.reads_other_sessions, "{id:?}");
-    for role in ["pg_read_all_stats", "pg_monitor"] {
+    // `pg_read_all_data` and a direct grant on `pg_authid` read password
+    // hashes; the hop gets `pg_read_all_data` only through SET ROLE.
+    for role in [
+        "pg_read_all_stats",
+        "pg_monitor",
+        "pg_read_all_data",
+        "SELECT ON pg_catalog.pg_authid",
+        "SELECT (rolname, rolpassword) ON pg_catalog.pg_authid",
+        "hop",
+    ] {
         let name = format!("rr_{}", uuid::Uuid::new_v4().simple());
         let password = uuid::Uuid::new_v4().simple().to_string();
+        let grant = match role {
+            "hop" => format!(
+                "CREATE ROLE {name}_hop NOLOGIN; GRANT pg_read_all_data TO {name}_hop;
+                 GRANT {name}_hop TO {name} WITH INHERIT FALSE, SET TRUE;"
+            ),
+            _ => format!("GRANT {role} TO {name};"),
+        };
         admin
             .batch_execute(&format!(
                 "CREATE ROLE {name} LOGIN PASSWORD '{password}';
-                 GRANT {role} TO {name};
+                 {grant}
                  GRANT CONNECT ON DATABASE datastratum_fixture TO {name};"
             ))
             .await
@@ -596,7 +612,9 @@ async fn other_sessions_statements_are_not_readable() {
         let outcome = run(login(&name, &password).await, "SELECT 1").await;
         admin
             .batch_execute(&format!(
-                "REVOKE CONNECT ON DATABASE datastratum_fixture FROM {name}; DROP ROLE {name}"
+                "REVOKE CONNECT ON DATABASE datastratum_fixture FROM {name};
+                 REVOKE ALL ON pg_catalog.pg_authid FROM {name};
+                 DROP ROLE {name}; DROP ROLE IF EXISTS {name}_hop"
             ))
             .await
             .unwrap();
@@ -644,7 +662,22 @@ async fn other_sessions_statements_are_not_readable() {
         .get(0);
     assert!(seen.contains(&marker), "{seen}");
     println!("unscreened, the login read its other session's statement text");
+    // The XML table functions read a relation named at run time.
+    let built = "SELECT x::text FROM unnest(xpath('//query/text()', \
+                 table_to_xml(('pg_stat_' || 'activity')::regclass, true, false, ''))) x";
+    let seen: Vec<String> = probe
+        .query(built, &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert!(seen.iter().any(|q| q.contains(&marker)), "{seen:?}");
+    println!("unscreened, table_to_xml over a built name read it too");
     for sql in [
+        built.to_owned(),
+        "SELECT table_to_xml_and_xmlschema(to_regclass('pg_catalog.pg_stat_' || 'activity'), true, false, '')".to_owned(),
+        "SELECT schema_to_xml('pg_catalog', true, false, '')".to_owned(),
         format!("SELECT query FROM pg_stat_activity WHERE pid = {pid}"),
         "SELECT query FROM pg_catalog.PG_STAT_ACTIVITY".to_owned(),
         "SELECT * FROM pg_stat_get_activity(NULL)".to_owned(),

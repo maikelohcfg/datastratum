@@ -425,11 +425,23 @@ async fn restricted_reads_are_enforced_natively() {
     // Refused before the statement reached the server: no grant budget is spent.
     assert!(e.infrastructure, "{e:?}");
     println!("an account with SUPER is ineligible");
-    for user in ["ds_rr_process", "ds_rr_replica", "ds_rr_binlog"] {
+    // SELECT on all databases, on `sys` or on the account table reads other
+    // accounts' statements through `sys.x$session` or their password hashes.
+    for user in [
+        "ds_rr_process",
+        "ds_rr_replica",
+        "ds_rr_binlog",
+        "ds_rr_global",
+        "ds_rr_sys",
+        "ds_rr_accounts",
+    ] {
         let mut c = f.login(user).await;
         let id = restricted_read::inspect(&mut c).await.unwrap();
         assert!(id.reads_other_sessions && !id.superuser, "{user}: {id:?}");
-        let e = f.run(user, "SELECT id FROM rr_probe").await.unwrap_err();
+        let e = f
+            .run(user, "SELECT user, current_statement FROM sys.x$session")
+            .await
+            .unwrap_err();
         assert_eq!(e.kind, RestrictedReadErrorKind::Ineligible, "{user}: {e:?}");
         assert!(e.infrastructure, "{user}: {e:?}");
     }
@@ -440,7 +452,9 @@ async fn restricted_reads_are_enforced_natively() {
             .unwrap()
             .reads_other_sessions
     );
-    println!("accounts with PROCESS, REPLICATION SLAVE or REPLICATION CLIENT are ineligible");
+    println!(
+        "accounts with PROCESS, REPLICATION SLAVE, REPLICATION CLIENT, global SELECT, SELECT on sys or on mysql.user are ineligible"
+    );
 }
 
 #[tokio::test]

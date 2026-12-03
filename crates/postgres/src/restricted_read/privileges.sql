@@ -48,5 +48,14 @@ SELECT current_user::text,
        pg_catalog.has_function_privilege('pg_catalog.pg_terminate_backend(integer, bigint)', 'EXECUTE')
          OR pg_catalog.has_function_privilege('pg_catalog.pg_cancel_backend(integer)', 'EXECUTE'),
        -- pg_read_all_stats (and pg_monitor, which includes it) shows every
-       -- session's statement text in pg_stat_activity.
+       -- session's statement text in pg_stat_activity. Reading the account
+       -- table's password hashes (pg_authid, pg_shadow) or user mappings'
+       -- options is equally out of bounds; pg_read_all_data grants that, as can
+       -- a direct grant. Checked for the login and every role it can assume.
        EXISTS (SELECT 1 FROM assumable WHERE rolname IN ('pg_read_all_stats', 'pg_monitor'))
+         OR EXISTS (
+           SELECT 1 FROM pg_catalog.pg_roles r
+           CROSS JOIN (VALUES ('pg_catalog.pg_authid'), ('pg_catalog.pg_shadow'),
+                              ('pg_catalog.pg_user_mapping')) t(name)
+           WHERE (r.rolname = session_user OR pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER'))
+             AND pg_catalog.has_any_column_privilege(r.oid, t.name, 'SELECT'))

@@ -873,6 +873,11 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
         "ds_acc_monitor",
         ProfileEnvironment::Staging,
     );
+    let global = save(
+        "Fixture global reader",
+        "ds_acc_global",
+        ProfileEnvironment::Staging,
+    );
     let production = save(
         "Production reader",
         "ds_acc_reader",
@@ -903,7 +908,7 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
     };
     let reader_space = registry.sole();
     let reader_session = connect(reader, &reader_space);
-    for profile in [writer, admin, monitor, production] {
+    for profile in [writer, admin, monitor, global, production] {
         connect(profile, &registry.open().unwrap());
     }
 
@@ -945,31 +950,33 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
         )
         .is_err()
     );
-    // An account with PROCESS can read other accounts' statements.
-    let monitor_review = review(monitor);
-    assert_eq!(
-        (
-            monitor_review["identity"]["readsOtherSessions"].clone(),
-            monitor_review["identity"]["superuser"].clone(),
-            monitor_review["grantable"].clone(),
-        ),
-        (json!(true), json!(false), json!(false)),
-        "{monitor_review}"
-    );
-    assert!(
-        monitor_review["warnings"]
-            .to_string()
-            .contains("other accounts' statements"),
-        "{monitor_review}"
-    );
-    assert!(
-        test_invoke(
+    // PROCESS, and SELECT on all databases (through `sys` and `mysql.user`),
+    // read other accounts' statements or password hashes.
+    for account in [monitor, global] {
+        let monitor_review = review(account);
+        assert_eq!(
+            (
+                monitor_review["identity"]["readsOtherSessions"].clone(),
+                monitor_review["identity"]["superuser"].clone(),
+                monitor_review["grantable"].clone(),
+            ),
+            (json!(true), json!(false), json!(false)),
+            "{monitor_review}"
+        );
+        assert!(
+            monitor_review["warnings"]
+                .to_string()
+                .contains("other accounts' statements"),
+            "{monitor_review}"
+        );
+        let refused = test_invoke(
             &window,
             "mcp_sql_grant",
-            grant_args(&monitor_review, false, true)
+            grant_args(&monitor_review, false, true),
         )
-        .is_err()
-    );
+        .unwrap_err();
+        assert!(refused.to_string().contains("account table"), "{refused}");
+    }
     let writer_review = review(writer);
     assert_eq!(
         writer_review["identity"]["canWrite"], true,

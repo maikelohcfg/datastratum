@@ -53,7 +53,15 @@ GRANT REPLICATION SLAVE ON *.* TO 'ds_rr_replica'@'%';
 GRANT SELECT ON {db}.rr_probe TO 'ds_rr_replica'@'%';
 CREATE USER 'ds_rr_binlog'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
 GRANT REPLICATION CLIENT ON *.* TO 'ds_rr_binlog'@'%';
-GRANT SELECT ON {db}.rr_probe TO 'ds_rr_binlog'@'%'""")
+GRANT SELECT ON {db}.rr_probe TO 'ds_rr_binlog'@'%';
+CREATE USER 'ds_rr_global'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT SELECT ON *.* TO 'ds_rr_global'@'%';
+CREATE USER 'ds_rr_sys'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT SELECT ON sys.* TO 'ds_rr_sys'@'%';
+GRANT SELECT ON {db}.rr_probe TO 'ds_rr_sys'@'%';
+CREATE USER 'ds_rr_accounts'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT SELECT ON mysql.user TO 'ds_rr_accounts'@'%';
+GRANT SELECT ON {db}.rr_probe TO 'ds_rr_accounts'@'%'""")
                 fixture._admin("SET GLOBAL log_bin_trust_function_creators = 1" if engine == "mysql" else "SELECT 1")
                 fixture._admin(f"""DELIMITER //
 CREATE FUNCTION {db}.rr_stamp() RETURNS INT NOT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY DEFINER

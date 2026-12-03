@@ -217,7 +217,7 @@ pub(super) fn review_warnings(
     }
     if identity.reads_other_sessions {
         warnings.push(format!(
-            "{} can read other accounts' statements or the binary log (PROCESS or replication privileges on MySQL and MariaDB, pg_read_all_stats or pg_monitor on PostgreSQL). SQL query grants are refused for this login.",
+            "{} can read other accounts' statements, the binary log or the account table's password hashes (on MySQL and MariaDB: PROCESS, replication privileges, or SELECT on all databases or on mysql, sys or performance_schema; on PostgreSQL: pg_read_all_stats, pg_monitor, pg_read_all_data or SELECT on pg_authid). SQL query grants are refused for this login.",
             identity.login
         ));
     }

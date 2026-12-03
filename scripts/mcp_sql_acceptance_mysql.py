@@ -49,7 +49,9 @@ GRANT SUPER ON *.* TO 'ds_acc_super'@'%';
 GRANT SELECT ON {db}.* TO 'ds_acc_super'@'%';
 CREATE USER 'ds_acc_monitor'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
 GRANT PROCESS ON *.* TO 'ds_acc_monitor'@'%';
-GRANT SELECT ON {db}.acc_orders TO 'ds_acc_monitor'@'%'""")
+GRANT SELECT ON {db}.acc_orders TO 'ds_acc_monitor'@'%';
+CREATE USER 'ds_acc_global'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT SELECT ON *.* TO 'ds_acc_global'@'%'""")
     if fixture.engine == "mysql":
         fixture._admin("SET GLOBAL log_bin_trust_function_creators = 1")
     fixture._admin(f"""DELIMITER //
