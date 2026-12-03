@@ -499,6 +499,20 @@ For 15 minutes, the paired session can discover the opaque handle with `list_que
 This revision supports one non-null PostgreSQL `text` field of up to 256 UTF-8 bytes on an ordinary table with a single `bigint` primary key. Empty text is valid. The native writer requires a restricted `ds_mcp_row_writer` role and checks the table for additional effects, including triggers, rules and dependent constraints. The client receives opaque handles and status. The current database value, row identity, SQL and credentials stay local. [Implementation and verification](../../docs/verification/mcp-postgres-row-proposal.md)
 
 
+### Let a paired client run its own read-only SQL
+
+Save a PostgreSQL, MySQL or MariaDB connection whose login holds only the reads you intend to share, for example a role with `SELECT` on specific tables. Under **External clients**, choose the paired client and **Review SQL query grants**. Choose **Inspect role** next to the connection. DataStratum connects natively and shows the login and effective role. It also reports whether the role is a superuser, any privileges that could change data or schema, and the roles the login can assume.
+
+- A superuser login, or one that can become a superuser, cannot receive a grant.
+- A login with write privileges needs a separate acknowledgement. Statements still run in a read-only transaction.
+- Production connections are excluded until you select **Allow SQL grants on** that connection. The setting covers this revision of the profile until the desktop restarts. Clearing it revokes that connection's grants.
+
+Set the duration to 15 or 60 minutes. Set limits on rows (up to 200), result size (8–256 KiB) and time (1–30 seconds). Choose how results are released. By default each result waits for you. **Release results automatically within the limits** sends rows without a review. Confirm and choose **Grant SQL access**.
+
+The client calls `list_sql_grants` to find its grant handle. It then sends one statement at a time with `execute_read_query` or `explain_query`, each taking `{"grant", "sql"}`. Each statement runs alone on a fresh connection in a read-only transaction. A write, DDL statement, data-modifying function, second statement or transaction change is refused by the database. The client receives the error kind and native SQLSTATE or error number, never the server's message. `explain_query` returns the planner's estimate without executing the statement.
+
+Results awaiting review appear at the top of the workspace. Each one shows the submitted SQL, a preview of the typed rows, any truncation and the exact JSON the client will receive. **Release to client** sends it once, and the client collects it with `get_query_result`. **Decline** withholds it. **Revoke…** ends the grant, cancels a running statement and withdraws results that have not been sent. The grant also ends when the bridge session closes, when it expires or when the saved connection changes. The client may keep results it already received. The SQL activity log records statement digests, row counts and outcomes, never SQL text or values. [Decision](../../docs/adr/0021-restricted-read-service.md) · [Verification](../../docs/verification/mcp-restricted-sql.md)
+
 ### Open a portable workspace
 
 In Explorer, choose **Open workspace…** and select a folder containing `datastratum.yaml`. Select a listed file to inspect its contents. **Review workspace trust…** shows which files the decision covers and their combined fingerprint. Shared SQL or definition changes require a fresh review.

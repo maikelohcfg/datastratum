@@ -41,6 +41,18 @@ The scope supports 1–8 column pairs and a maximum four KiB across the four rev
 
 If the grant includes editor access and the estimate was delivered, `open_in_editor` accepts the same single handle. The desktop creates a fresh editor on the reviewed connection and waits for the visible, unsent SQL to match the reviewed fingerprint. The client receives `{"opened":true}` when the desktop acknowledges the handoff. The bound estimate parameter stays local and the new editor starts with an empty binding. An uncertain handoff consumes the operation. When a client requests its editor immediately after receiving the estimate, the companion waits for the estimate’s receipt to reach the desktop before forwarding the editor request. Overlapping tool invocations receive `request_in_progress`.
 
+## Client-submitted read-only SQL
+
+After the operator grants SQL access to a saved connection, `list_sql_grants` takes `{}`. It returns each `grant` handle with `engine`, `database`, `role`, `environment`, `limits`, `automaticRelease`, `expiresAt` and the permitted `operations`. `execute_read_query` and `explain_query` accept `{"grant":"<UUID>","sql":"<one statement>"}` with no other fields. The SQL is limited to 16 KiB and must not contain NUL characters. Called with `{"grant"}` alone, `execute_read_query` keeps its row-page meaning and `explain_query` its generated-estimate meaning.
+
+Each call returns one JSON text block. When the grant requires review, the block is `{"result","status":"pending_review","statement":"sha256:…"}`. Poll `get_query_result` with `{"result":"<UUID>"}` until the status changes:
+
+- `released`: `{"result","status":"released","operation","engine","database","role","statement","columns","rows","rowCount","truncated","limits","elapsedMs"}`. `columns` carry native type names. `rows` use typed values, with 64-bit integers and decimals as strings. `truncated` is `"rows"`, `"bytes"` or `null`. An explain result carries `"plan"` as the engine's native JSON instead of rows, and `"estimateOnly":true`.
+- `failed`: `{"error":{"code","sqlstate","nativeCode"}}`. Codes include `native_refusal`, `multiple_statements`, `parameters_unsupported`, `timeout`, `cancelled`, `session_changed`, `too_large`, `ineligible_role` and `unavailable`.
+- `declined`, `withdrawn` and `uncertain`: the result will not be delivered, or its delivery could not be confirmed.
+
+Results can be up to 512 KiB. After the authenticated handshake the bridge accepts session frames up to that size. A released result counts as delivered only after its JSON is flushed to STDOUT, and the desktop then discards its copy. A grant ends on revocation, expiry, a changed connection profile or the end of this bridge session. A revoked or unknown handle is refused. Statements run on the desktop. The companion never holds database credentials.
+
 ## Staging row proposals
 
 In PostgreSQL Table Data the operator selects one eligible text cell and gives the paired session 15 minutes to propose one replacement. `list_change_grants` takes `{}` and lists available opaque handles, the accepted type and the proposal operation. `propose_data_changes` accepts `{"grant":"<UUID>","replacement":{"type":"text","value":"ready"}}`. It accepts up to 256 UTF-8 bytes, including empty text. The desktop supplies the target, original value, row identity, restricted writer and parameterized SQL.
