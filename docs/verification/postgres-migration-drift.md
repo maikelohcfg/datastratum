@@ -8,7 +8,7 @@ Captures now record CHECK, UNIQUE and EXCLUDE constraints with their native `pg_
 
 The plan runs its steps in this order: drop CHECK constraints, drop indexes, drop columns, add columns, change defaults, create or replace indexes, add CHECK constraints, then validate them.
 
-- **Columns.** A new column can use any supported built-in scalar type or a one-dimensional array of one. It is either nullable or NOT NULL with a constant default. Defaults are regenerated from the catalog as typed literals such as `'x'::pg_catalog.text`. A target-only column is dropped. The drop is refused when another captured object depends on the column.
+- **Columns.** A new column can use any supported built-in scalar type. Array columns are not planned. It is either nullable or NOT NULL with a constant default. Defaults are regenerated from the catalog as typed literals such as `'x'::pg_catalog.text`. A target-only column is dropped. The drop is refused when another captured object depends on the column.
 - **Indexes.** Multi-column B-tree indexes with ASC/DESC, NULLS FIRST/LAST and UNIQUE are supported. A changed index is replaced in three steps: build `<name>_ds_replacement`, drop the old index, then rename the replacement.
 - **CHECK constraints.** These are added, dropped or replaced. A new constraint is added `NOT VALID` in the first transaction. `VALIDATE CONSTRAINT` runs in a second transaction after the first commits.
 - **Risk labels.** Every step carries labels in text: "Blocks reads and writes", "Blocks writes" or "Blocks schema changes"; "Scans table data" or "Validates existing rows"; and "Destructive".
@@ -17,7 +17,7 @@ The plan runs its steps in this order: drop CHECK constraints, drop indexes, dro
 
 The plan does not use `CREATE INDEX CONCURRENTLY`. PostgreSQL refuses CONCURRENTLY inside a transaction block, and each migration transaction must stay atomic so it can be rechecked under lock and rolled back as a whole. The replacement's `DROP INDEX` already takes ACCESS EXCLUSIVE on the table in the same transaction, so a concurrent build would not shorten the time writers are blocked. The review describes that lock and says it is held through the index build and the commit.
 
-A desktop apply includes destructive steps only after the operator confirms each one. `migration_apply_start` takes `destructiveSteps`. It refuses to apply unless the list matches the plan's destructive step numbers exactly. The review dialog lists those steps and keeps **Apply** disabled until the operator ticks the confirmation.
+A desktop apply includes destructive steps only after the operator confirms them. The dialog lists every such step and takes one confirmation for the list. `migration_apply_start` takes `destructiveSteps`. It refuses to apply unless the list matches the plan's destructive step numbers exactly. The review dialog lists those steps and keeps **Apply** disabled until the operator ticks the confirmation.
 
 ## Two transactions and their outcomes
 

@@ -446,7 +446,7 @@ From **Schema comparison**, choose **Review migration plan**. The reference supp
 
 The review states the direction: the plan changes the target to match the reference, which is only read. The plan can:
 
-- add columns of supported built-in scalar types or their arrays, either nullable or NOT NULL with a constant default
+- add columns of supported built-in scalar types, either nullable or NOT NULL with a constant default. Array columns are listed as not planned
 - change or drop literal defaults
 - drop target-only columns that no captured object depends on
 - create multi-column B-tree indexes with ASC/DESC, NULLS FIRST/LAST and UNIQUE, and drop target-only ones
