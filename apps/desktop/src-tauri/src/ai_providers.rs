@@ -12,9 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
-#[cfg(test)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tauri::State;
 use uuid::Uuid;
@@ -73,6 +71,8 @@ pub(crate) struct AiProviders {
     cache: Mutex<HashMap<Uuid, Bound>>,
     #[cfg(test)]
     test_native: Option<Arc<CredentialVault>>,
+    #[cfg(test)]
+    test_codex: Option<PathBuf>,
 }
 
 static REGISTRY: OnceLock<Arc<AiProviders>> = OnceLock::new();
@@ -145,14 +145,20 @@ fn valid_label(label: &str) -> bool {
         })
 }
 
-/// A Codex executable in a standard installation location. Only metadata is read.
+const CODEX_NAME: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
+const CODEX_NOT_DETECTED: &str = "DataStratum starts only the Codex CLI it finds itself, in a standard installation location or on its PATH. Install Codex there, then add the provider with the detected path.";
+
+/// A Codex executable in a standard installation location or on the application's PATH. The
+/// executable is chosen natively: a path from the WebView or the settings file is started only
+/// when it is this one. Only metadata is read.
 fn detect_codex() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = vec![];
     if let Some(home) = &home {
-        candidates.push(home.join(".local/bin/codex"));
-        candidates.push(home.join(".cargo/bin/codex"));
+        candidates.push(home.join(".local/bin").join(CODEX_NAME));
+        candidates.push(home.join(".cargo/bin").join(CODEX_NAME));
     }
+    #[cfg(unix)]
     candidates.extend(
         [
             "/opt/homebrew/bin/codex",
@@ -162,11 +168,25 @@ fn detect_codex() -> Option<PathBuf> {
         .map(PathBuf::from),
     );
     if let Some(path) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&path).map(|p| p.join("codex")));
+        candidates.extend(std::env::split_paths(&path).map(|p| p.join(CODEX_NAME)));
     }
-    candidates
-        .into_iter()
-        .find(|p| p.is_absolute() && p.is_file())
+    candidates.into_iter().find(|p| runnable(p))
+}
+
+/// An absolute path to a regular file named `codex` (`codex.exe` on Windows) that the user may
+/// execute.
+fn runnable(path: &Path) -> bool {
+    if !path.is_absolute() || path.file_name() != Some(std::ffi::OsStr::new(CODEX_NAME)) {
+        return false;
+    }
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let executable = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let executable = true;
+    metadata.is_file() && executable
 }
 
 impl AiProviders {
@@ -179,7 +199,23 @@ impl AiProviders {
             cache: Mutex::default(),
             #[cfg(test)]
             test_native: None,
+            #[cfg(test)]
+            test_codex: None,
         }
+    }
+
+    fn codex_path(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(path) = &self.test_codex {
+            return runnable(path).then(|| path.clone());
+        }
+        detect_codex()
+    }
+
+    /// Whether this is the Codex executable DataStratum detected itself.
+    fn native_codex(&self, endpoint: &str) -> bool {
+        self.codex_path()
+            .is_some_and(|path| path.as_os_str() == std::ffi::OsStr::new(endpoint))
     }
 
     fn path(&self) -> PathBuf {
@@ -288,6 +324,8 @@ impl AiProviders {
             } else {
                 "The endpoint is invalid."
             }
+        } else if stored.kind == AiProviderKind::Codex && !self.native_codex(&stored.endpoint) {
+            "This is not the Codex CLI DataStratum detected. Edit the provider to use the detected path."
         } else if stored.model.is_empty() {
             "Choose a model."
         } else if recipient.is_none() {
@@ -340,7 +378,7 @@ impl AiProviders {
                 .iter()
                 .map(|p| self.entry(p, file.local_only).0)
                 .collect(),
-            codex_path: detect_codex().map(|p| p.display().to_string()),
+            codex_path: self.codex_path().map(|p| p.display().to_string()),
         }
     }
 
@@ -403,6 +441,9 @@ impl AiProviders {
             AiProviderKind::Codex => "Enter the absolute path of the installed Codex executable.",
             _ => "Enter an HTTPS base URL, or an HTTP URL with a literal loopback address such as http://127.0.0.1:1234/v1.",
         })?;
+        if draft.kind == AiProviderKind::Codex && !self.native_codex(&draft.endpoint) {
+            return Err(CODEX_NOT_DETECTED.into());
+        }
         if !draft.model.is_empty() && Recipient::with_model(target, &draft.model).is_err() {
             return Err("The model name is not valid for this endpoint.".into());
         }
@@ -623,6 +664,9 @@ impl AiProviders {
             let stored = file.providers.iter().find(|p| p.id == id).ok_or(UNKNOWN)?;
             let target = Target::new(stored.kind, &stored.endpoint, false)
                 .map_err(|_| "Correct the provider endpoint first.")?;
+            if stored.kind == AiProviderKind::Codex && !self.native_codex(&stored.endpoint) {
+                return Err(CODEX_NOT_DETECTED.into());
+            }
             let status = self.key_status(stored, target.on_device());
             if status == AiKeyStatus::Missing {
                 return Err("Enter an API key before listing models.".into());
@@ -756,6 +800,7 @@ impl AiProviders {
     pub(crate) fn with_test_vault(directory: &Path, vault: Option<CredentialVault>) -> Self {
         Self {
             test_native: vault.map(Arc::new),
+            test_codex: Some(directory.join(CODEX_NAME)),
             ..Self::new(directory.to_owned())
         }
     }

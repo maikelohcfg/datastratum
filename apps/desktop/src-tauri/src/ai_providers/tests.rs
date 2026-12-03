@@ -11,6 +11,15 @@ fn draft(kind: AiProviderKind, endpoint: &str, model: &str) -> AiProviderDraft {
     }
 }
 
+/// An executable file where the test registry detects Codex.
+fn fake_codex(directory: &Path) -> PathBuf {
+    let path = directory.join(CODEX_NAME);
+    std::fs::write(&path, b"#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    path
+}
+
 fn registry(directory: &Path) -> AiProviders {
     AiProviders::with_test_vault(directory, Some(CredentialVault::session_only()))
 }
@@ -102,7 +111,7 @@ fn local_only_hides_off_device_providers_and_keeps_loopback_ones() {
         "qwen2.5-7b-instruct",
     ))
     .unwrap();
-    let codex = std::env::current_exe().unwrap();
+    let codex = fake_codex(directory.path());
     r.save_draft(draft(Codex, codex.to_str().unwrap(), "gpt-fixture"))
         .unwrap();
     let settings = r.list().unwrap();
@@ -307,5 +316,51 @@ fn an_edited_settings_file_cannot_redirect_or_borrow_a_vault_key() {
     assert_eq!(
         r.session.resolve(foreign).unwrap().expose(),
         b"database-password"
+    );
+}
+
+#[test]
+fn only_the_natively_detected_codex_can_be_configured_or_started() {
+    let directory = tempfile::tempdir().unwrap();
+    let r = registry(directory.path());
+    // Not yet installed where DataStratum looks.
+    let detected = directory.path().join(CODEX_NAME);
+    assert!(
+        r.save_draft(draft(Codex, detected.to_str().unwrap(), ""))
+            .is_err()
+    );
+    assert_eq!(r.list().unwrap().codex_path, None);
+    fake_codex(directory.path());
+    assert_eq!(r.list().unwrap().codex_path.as_deref(), detected.to_str());
+    // Another executable, even one named codex, is refused.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = fake_codex(elsewhere.path());
+    let shell = std::env::current_exe().unwrap();
+    for path in [&other, &shell] {
+        assert_eq!(
+            r.save_draft(draft(Codex, path.to_str().unwrap(), ""))
+                .unwrap_err(),
+            CODEX_NOT_DETECTED
+        );
+    }
+    let settings = r
+        .save_draft(draft(Codex, detected.to_str().unwrap(), "gpt-fixture"))
+        .unwrap();
+    assert!(settings.providers[0].available);
+    // A settings file edited to name another executable is neither listed nor started.
+    let file = directory.path().join(FILE);
+    let text = std::fs::read_to_string(&file).unwrap().replace(
+        &serde_json::to_string(detected.to_str().unwrap()).unwrap(),
+        &serde_json::to_string(other.to_str().unwrap()).unwrap(),
+    );
+    std::fs::write(&file, text).unwrap();
+    let r = registry(directory.path());
+    let settings = r.list().unwrap();
+    assert!(!settings.providers[0].available);
+    assert!(r.usable().1.is_empty());
+    let id = settings.providers[0].id.clone();
+    assert_eq!(
+        tauri::async_runtime::block_on(r.models(&id)).unwrap_err(),
+        CODEX_NOT_DETECTED
     );
 }

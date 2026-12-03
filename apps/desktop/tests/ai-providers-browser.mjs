@@ -106,6 +106,8 @@ export async function verifyAiProviders(browser, origin, watch) {
     await b("Add provider…").click(); await dialog.getByLabel("Provider type").selectOption("codex");
     await dialog.getByText(/Experimental\. DataStratum starts your installed Codex CLI/).waitFor();
     assert.equal(await dialog.getByLabel("Codex executable").inputValue(), "/opt/codex/bin/codex");
+    assert.equal(await dialog.getByLabel("Codex executable").getAttribute("readonly"), "");
+    await dialog.getByText(/starts only the Codex CLI it found itself/).waitFor();
     await b("Add provider").click(); await dialog.getByRole("heading", {name:"Edit provider"}).waitFor();
     const codex = item("Codex app server");
     await codex.getByText("Experimental").waitFor(); await codex.getByText("No DataStratum key").waitFor();

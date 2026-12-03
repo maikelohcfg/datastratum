@@ -121,9 +121,12 @@ export default function AiProviderSettingsDialog({ close }: { close: () => void 
         <label htmlFor={id + "-label"}>Name</label>
         <input id={id + "-label"} value={form.label} maxLength={64} disabled={!!busy} onChange={e => setForm(f => f && ({ ...f, label: e.target.value }))}/>
         <label htmlFor={id + "-endpoint"}>{form.kind === "codex" ? "Codex executable" : "Base URL"}</label>
-        <input id={id + "-endpoint"} value={form.endpoint} spellCheck={false} disabled={!!busy}
+        <input id={id + "-endpoint"} value={form.endpoint} spellCheck={false} disabled={!!busy} readOnly={form.kind === "codex"}
           placeholder={form.kind === "codex" ? "/absolute/path/to/codex" : defaultEndpoints[form.kind]}
           onChange={e => { setForm(f => f && ({ ...f, endpoint: e.target.value, model: "" })); setModels(null); }}/>
+        {form.kind === "codex" && <p className="aip-help">{settings?.codexPath
+          ? "DataStratum starts only the Codex CLI it found itself, in a standard installation location or on its PATH."
+          : "Codex was not found in a standard installation location or on DataStratum's PATH. Install it there, then reopen this window."}</p>}
         {moves && <p className="aip-warn">Saving a new endpoint or type deletes this provider's stored key, so a key is never sent to a different service.</p>}
         <label htmlFor={id + "-model"}>Model</label>
         <div className="aip-model"><select id={id + "-model"} value={form.model} disabled={!!busy || !options.length} onChange={e => setForm(f => f && ({ ...f, model: e.target.value }))}>
