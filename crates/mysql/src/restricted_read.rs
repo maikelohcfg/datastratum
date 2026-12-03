@@ -12,8 +12,11 @@
 //!   `SHOW`, `EXPLAIN`, `DESCRIBE`/`DESC`, `TABLE` or `VALUES` reach the server.
 //!   `CALL` matters most: a procedure can run `START TRANSACTION READ WRITE` and
 //!   `COMMIT`, which no session default prevents. Stored functions cannot commit
-//!   (error 1422). Executable comments and optimizer hints before the keyword
-//!   are refused.
+//!   (error 1422). Optimizer hints and executable comments are refused
+//!   anywhere in the statement, because a hint such as `MAX_EXECUTION_TIME` or
+//!   `SET_VAR` overrides the session's limits. `EXPLAIN FOR CONNECTION`, `SHOW
+//!   EXPLAIN FOR` and `SHOW ANALYZE FOR` are refused because they report
+//!   another session's running statement.
 //! * The prepared-statement protocol accepts exactly one statement.
 //! * `MAX_EXECUTION_TIME` (MySQL, SELECT only) or `max_statement_time`
 //!   (MariaDB, every statement) bound execution natively. A client deadline or
@@ -76,9 +79,81 @@ const READ_KEYWORDS: &[&str] = &[
     "SELECT", "WITH", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "TABLE", "VALUES",
 ];
 
+/// Skip whitespace and comments. Executable comments never reach here: they
+/// are refused anywhere in the statement first.
+fn trivia(mut rest: &str) -> Option<&str> {
+    loop {
+        rest = rest.trim_start();
+        if let Some(body) = rest.strip_prefix("/*") {
+            rest = &body[body.find("*/")? + 2..];
+        } else if rest.starts_with('#')
+            || rest.strip_prefix("--").is_some_and(|r| {
+                r.is_empty() || r.starts_with(|c: char| c.is_whitespace() || c.is_control())
+            })
+        {
+            rest = rest.split_once('\n').map_or("", |(_, r)| r);
+        } else {
+            return Some(rest);
+        }
+    }
+}
+
+/// The leading tokens of a statement: words, quoted names or strings (as one
+/// token each) and single punctuation characters, with comments skipped.
+fn tokens(mut rest: &str, n: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    while out.len() < n {
+        let Some(r) = trivia(rest).filter(|r| !r.is_empty()) else {
+            break;
+        };
+        let first = r.chars().next().unwrap_or(' ');
+        let len = if matches!(first, '\'' | '"' | '`') {
+            r[1..].find(first).map_or(r.len(), |end| end + 2)
+        } else if first.is_ascii_alphanumeric() || matches!(first, '_' | '$') {
+            r.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$')))
+                .unwrap_or(r.len())
+        } else {
+            first.len_utf8()
+        };
+        out.push(&r[..len]);
+        rest = &r[len..];
+    }
+    out
+}
+
+/// `EXPLAIN [FORMAT = name] FOR CONNECTION n` (both engines, with `DESCRIBE`
+/// or `DESC`), `SHOW EXPLAIN … FOR n` and `SHOW ANALYZE … FOR n` (MariaDB)
+/// report another session's running statement.
+fn other_session(head: &[&str]) -> bool {
+    let is = |i: usize, word: &str| head.get(i).is_some_and(|t| t.eq_ignore_ascii_case(word));
+    if is(0, "SHOW") {
+        return is(1, "EXPLAIN") || is(1, "ANALYZE");
+    }
+    if !(is(0, "EXPLAIN") || is(0, "DESCRIBE") || is(0, "DESC")) {
+        return false;
+    }
+    let mut i = 1;
+    loop {
+        if is(i, "FORMAT") {
+            i += if head.get(i + 1) == Some(&"=") { 3 } else { 2 };
+        } else if is(i, "EXTENDED") || is(i, "PARTITIONS") || is(i, "ANALYZE") {
+            i += 1;
+        } else {
+            return is(i, "FOR") && is(i + 1, "CONNECTION");
+        }
+    }
+}
+
 /// Refuse statements that do not start with a read keyword. The read-only
-/// transaction remains the guarantee; this keeps `CALL`, `KILL`, `SET`,
-/// `HANDLER`, `DO`, `PREPARE` and the rest away from the server.
+/// transaction remains the guarantee; this keeps `CALL`, `KILL`, `SET`
+/// (including MariaDB's `SET STATEMENT … FOR`), `HANDLER`, `DO`, `PREPARE` and
+/// the rest away from the server.
+///
+/// Optimizer hints (`/*+ MAX_EXECUTION_TIME(…) */`, `/*+ SET_VAR(…) */`) and
+/// executable comments (`/*!…*/`, `/*M!…*/`) are refused anywhere in the
+/// statement, even inside a string literal, because a hint overrides the
+/// session's execution limits for that statement. Statements that report
+/// another session's running statement are refused too.
 pub fn screen(sql: &str) -> Result<()> {
     let refuse = || {
         Err(RestrictedReadError::new(
@@ -86,38 +161,37 @@ pub fn screen(sql: &str) -> Result<()> {
             "MySQL and MariaDB accept only SELECT, WITH, SHOW, EXPLAIN, DESCRIBE, TABLE or VALUES statements.",
         ))
     };
+    if sql.contains("/*+") || sql.contains("/*!") || sql.contains("/*M!") || sql.contains("/*m!") {
+        return Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Unsupported,
+            "Restricted reads cannot carry optimizer hints or executable comments.",
+        ));
+    }
     let mut rest = sql;
     loop {
-        rest = rest.trim_start();
-        if let Some(body) = rest.strip_prefix("/*") {
-            // `/*!…*/` and `/*M!…*/` execute; `/*+…*/` is an optimizer hint.
-            if body.starts_with('!') || body.starts_with("M!") || body.starts_with('+') {
-                return refuse();
+        let Some(r) = trivia(rest) else {
+            return refuse();
+        };
+        match r.strip_prefix('(') {
+            Some(r) => rest = r,
+            None => {
+                rest = r;
+                break;
             }
-            let Some(end) = body.find("*/") else {
-                return refuse();
-            };
-            rest = &body[end + 2..];
-        } else if rest.starts_with('#')
-            || rest.strip_prefix("--").is_some_and(|r| {
-                r.is_empty() || r.starts_with(|c: char| c.is_whitespace() || c.is_control())
-            })
-        {
-            rest = rest.split_once('\n').map_or("", |(_, r)| r);
-        } else if let Some(r) = rest.strip_prefix('(') {
-            rest = r;
-        } else {
-            break;
         }
     }
-    let word: &str = &rest[..rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
-        .unwrap_or(rest.len())];
-    if READ_KEYWORDS.iter().any(|k| word.eq_ignore_ascii_case(k)) {
-        Ok(())
-    } else {
-        refuse()
+    let head = tokens(rest, 12);
+    let word = head.first().copied().unwrap_or("");
+    if !READ_KEYWORDS.iter().any(|k| word.eq_ignore_ascii_case(k)) {
+        return refuse();
     }
+    if other_session(&head) {
+        return Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Unsupported,
+            "Restricted reads cannot report another session's statement.",
+        ));
+    }
+    Ok(())
 }
 
 /// Global privileges a read-only transaction either refuses natively or that
@@ -594,6 +668,13 @@ mod tests {
             "-- note\nSELECT 1",
             "# note\nSELECT 1",
             "--\tnote\nSELECT 1",
+            "EXPLAIN FORMAT=JSON SELECT 1",
+            "EXPLAIN FORMAT=TREE SELECT * FROM t WHERE c = 'for connection'",
+            "DESCRIBE t",
+            "SHOW WARNINGS",
+            "SELECT 'for connection'",
+            "SELECT 'a /* b */ c'",
+            "SELECT * FROM t FOR UPDATE",
         ] {
             assert!(super::screen(sql).is_ok(), "{sql}");
         }
@@ -618,6 +699,33 @@ mod tests {
             "/*!50000 CALL p() */",
             "/*M! CALL p() */",
             "/*+ BKA(t) */ SELECT 1",
+            // Hints anywhere override the session's execution limits.
+            "SELECT /*+ MAX_EXECUTION_TIME(100000) */ SLEEP(60)",
+            "SELECT /*+ SET_VAR(max_execution_time = 0) */ SLEEP(60)",
+            "SELECT /*+ SET_VAR(sql_select_limit = 100000) */ * FROM t",
+            "WITH a AS (SELECT /*+ BKA(t) */ 1) SELECT * FROM a",
+            "EXPLAIN SELECT /*+ NO_ICP(t) */ * FROM t",
+            "SELECT 1 /*!80000 , SLEEP(60) */",
+            "SELECT 1 /*M!100000 , SLEEP(60) */",
+            "SELECT '/*+ in a string */'",
+            "SET STATEMENT max_statement_time = 0 FOR SELECT SLEEP(60)",
+            "set statement max_statement_time=0 for select 1",
+            "/* x */ SET STATEMENT max_statement_time = 0 FOR SELECT 1",
+            "(SET STATEMENT max_statement_time = 0 FOR SELECT 1)",
+            // Another session's running statement.
+            "EXPLAIN FOR CONNECTION 7",
+            "explain for connection 7",
+            "EXPLAIN FORMAT=JSON FOR CONNECTION 7",
+            "EXPLAIN FORMAT = TREE FOR CONNECTION 7",
+            "EXPLAIN FORMAT='JSON' FOR CONNECTION 7",
+            "EXPLAIN FORMAT=\"JSON\" FOR CONNECTION 7",
+            "DESCRIBE FOR CONNECTION 7",
+            "DESC /* x */ FOR -- y\n CONNECTION 7",
+            "EXPLAIN EXTENDED FOR CONNECTION 7",
+            "SHOW EXPLAIN FOR 7",
+            "SHOW EXPLAIN FORMAT=JSON FOR 7",
+            "show analyze for 7",
+            "SHOW /* x */ ANALYZE FORMAT=JSON FOR 7",
             "/* unterminated SELECT 1",
             "--x\nSELECT 1",
             "SELECTED",

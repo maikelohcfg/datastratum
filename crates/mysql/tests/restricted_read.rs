@@ -376,3 +376,113 @@ async fn restricted_reads_are_enforced_natively() {
     assert_eq!(e.kind, RestrictedReadErrorKind::Ineligible, "{e:?}");
     println!("an account with SUPER is ineligible");
 }
+
+#[tokio::test]
+#[ignore = "run crates/mysql/tests/restricted_read_fixture.py"]
+async fn hints_and_other_session_reports_are_refused_before_the_server() {
+    let f = Fixture::load();
+    let mariadb = f.family == Family::Mariadb;
+    // A statement-level hint replaces the session's MAX_EXECUTION_TIME. MariaDB
+    // 11.4 reads `/*+ … */` as a plain comment.
+    let hinted = "SELECT /*+ MAX_EXECUTION_TIME(60000) */ SLEEP(6)";
+    if !mariadb {
+        let started = Instant::now();
+        let e = restricted_read::execute_unscreened(
+            f.login("ds_rr_reader").await,
+            hinted,
+            caps(200, 4096, 2),
+            pending(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, RestrictedReadErrorKind::Timeout, "{e:?}");
+        assert!(
+            started.elapsed() >= Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        println!(
+            "unscreened, the hint outran the 2 s native limit until the client deadline ({:?})",
+            started.elapsed()
+        );
+    }
+    for sql in [
+        hinted,
+        "SELECT /*+ SET_VAR(max_execution_time = 0) */ SLEEP(6)",
+        "SELECT /*+ SET_VAR(sql_select_limit = 100000) */ id FROM rr_probe",
+        "SELECT 1 /*!80000 , SLEEP(6) */",
+        "SELECT 1 /*M!100000 , SLEEP(6) */",
+        "SET STATEMENT max_statement_time = 0 FOR SELECT SLEEP(6)",
+    ] {
+        let started = Instant::now();
+        let e = f.run("ds_rr_reader", sql).await.unwrap_err();
+        assert_eq!(e.kind, RestrictedReadErrorKind::Unsupported, "{sql}: {e:?}");
+        assert!(started.elapsed() < Duration::from_secs(1), "{sql}");
+    }
+    println!("optimizer hints, executable comments and SET STATEMENT refused before the server");
+
+    // Another session of the same login runs a statement.
+    let victim = tokio::spawn({
+        let f = Fixture::load();
+        async move {
+            restricted_read::execute(
+                f.login("ds_rr_reader").await,
+                "SELECT SLEEP(4), id FROM rr_probe",
+                caps(200, 4096, 10),
+                pending(),
+            )
+            .await
+        }
+    });
+    let find = "SELECT ID FROM information_schema.PROCESSLIST WHERE USER = 'ds_rr_reader' \
+                AND ID <> CONNECTION_ID() AND INFO LIKE 'SELECT SLEEP(4)%'";
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let id = loop {
+        let r = f.run("ds_rr_reader", find).await.unwrap();
+        if let Some(Value::UInt64(id) | Value::Int64(id)) = r.rows.first().map(|r| r[0].clone()) {
+            break id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the other session is not running"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let reports = [
+        format!("EXPLAIN FOR CONNECTION {id}"),
+        format!("EXPLAIN FORMAT=JSON FOR CONNECTION {id}"),
+        format!("DESC FOR CONNECTION {id}"),
+        format!("SHOW EXPLAIN FOR {id}"),
+        format!("SHOW ANALYZE FORMAT=JSON FOR {id}"),
+    ];
+    // Unscreened, MariaDB prepares these and reports the other session's plan;
+    // MySQL refuses EXPLAIN FOR CONNECTION at native prepare (1295).
+    let probe = if mariadb { &reports[3] } else { &reports[0] };
+    match restricted_read::execute_unscreened(
+        f.login("ds_rr_reader").await,
+        probe,
+        caps(200, 64 * 1024, 5),
+        pending(),
+    )
+    .await
+    {
+        Ok(r) => {
+            assert!(mariadb, "{r:?}");
+            assert!(format!("{:?}", r.rows).contains("rr_probe"), "{r:?}");
+            println!("unscreened, `{probe}` disclosed the other session's plan");
+        }
+        Err(e) => {
+            assert!(!mariadb, "{e:?}");
+            assert_eq!(e.native_code, Some(1295), "{e:?}");
+            println!("unscreened, `{probe}` was refused at native prepare [1295]");
+        }
+    }
+    for sql in &reports {
+        let e = f.run("ds_rr_reader", sql).await.unwrap_err();
+        assert_eq!(e.kind, RestrictedReadErrorKind::Unsupported, "{sql}: {e:?}");
+    }
+    victim.await.unwrap().unwrap();
+    println!(
+        "EXPLAIN FOR CONNECTION, SHOW EXPLAIN FOR and SHOW ANALYZE FOR refused before the server"
+    );
+}
