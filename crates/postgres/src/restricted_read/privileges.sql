@@ -36,6 +36,11 @@ SELECT current_user::text,
        session_user::text,
        pg_catalog.current_setting('server_version'),
        pg_catalog.current_database()::text,
-       COALESCE((SELECT rolsuper FROM me), false) OR EXISTS (SELECT 1 FROM assumable WHERE rolsuper),
+       -- Server file and program access bypasses every database permission and a
+       -- read-only transaction (COPY ... TO PROGRAM, COPY ... TO a file,
+       -- pg_read_file), so PostgreSQL documents these roles as superuser-equivalent.
+       COALESCE((SELECT rolsuper FROM me), false)
+         OR EXISTS (SELECT 1 FROM assumable WHERE rolsuper
+                      OR rolname IN ('pg_execute_server_program', 'pg_write_server_files', 'pg_read_server_files')),
        COALESCE((SELECT pg_catalog.array_agg(rolname::text ORDER BY rolname) FROM (SELECT rolname FROM assumable ORDER BY rolname LIMIT 8) a), '{}'),
        COALESCE((SELECT pg_catalog.array_agg(label ORDER BY o, label) FROM writes), '{}')

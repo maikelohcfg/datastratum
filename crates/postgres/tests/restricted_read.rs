@@ -438,3 +438,59 @@ async fn restricted_reads_are_enforced_natively() {
         .unwrap();
     println!("independent check: fixture rows and sequence unchanged");
 }
+
+/// Predefined roles that reach server files or programs are superuser-equivalent:
+/// a read-only transaction does not stop `COPY … TO PROGRAM`, `COPY … TO` a file
+/// or `pg_read_file`, so a login holding them must be ineligible.
+#[tokio::test]
+#[ignore = "requires the development PostgreSQL fixture"]
+async fn server_file_and_program_roles_are_ineligible() {
+    let admin = owner().await;
+    for role in [
+        "pg_execute_server_program",
+        "pg_write_server_files",
+        "pg_read_server_files",
+    ] {
+        let name = format!("rr_{}", uuid::Uuid::new_v4().simple());
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        admin
+            .batch_execute(&format!(
+                "CREATE ROLE {name} LOGIN PASSWORD '{password}';
+                 GRANT {role} TO {name};
+                 GRANT CONNECT ON DATABASE datastratum_fixture TO {name};"
+            ))
+            .await
+            .unwrap();
+        let mut s = login(&name, &password).await;
+        let id = restricted_read::inspect(&mut s).await.unwrap();
+        let marker = format!("/tmp/{name}");
+        let probe = match role {
+            "pg_execute_server_program" => format!("COPY (SELECT 1) TO PROGRAM 'touch {marker}'"),
+            "pg_write_server_files" => format!("COPY (SELECT 1) TO '{marker}'"),
+            _ => "SELECT pg_read_file('/etc/hostname')".to_owned(),
+        };
+        let outcome = run(login(&name, &password).await, &probe).await;
+        let written: Option<String> = admin
+            .query_one(
+                "SELECT (pg_stat_file($1::text, true)).modification::text",
+                &[&marker],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        admin
+            .batch_execute(&format!(
+                "REVOKE CONNECT ON DATABASE datastratum_fixture FROM {name}; DROP ROLE {name}"
+            ))
+            .await
+            .unwrap();
+        assert!(
+            id.superuser,
+            "{role} must make the login ineligible: {id:?}"
+        );
+        let e = outcome.expect_err(role);
+        assert_eq!(e.kind, RestrictedReadErrorKind::Ineligible, "{role}: {e:?}");
+        assert!(written.is_none(), "{role} wrote {marker}");
+        println!("{role}: ineligible, nothing written");
+    }
+}
