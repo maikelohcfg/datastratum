@@ -372,6 +372,29 @@ async fn restricted_reads_are_enforced_natively() {
         "statement timeout survived set_config: {e} after {:?}",
         started.elapsed()
     );
+    // Each 16-row batch takes 0.8 s, under the 1 s cap, and the statement 7.5 s.
+    // statement_timeout restarts with every Execute, so the server must be given
+    // only what remains of one deadline for the whole statement.
+    let started = Instant::now();
+    let e = restricted_read::execute(
+        reader().await,
+        "SELECT g, pg_sleep(0.05) FROM generate_series(1, 150) g",
+        caps(200, 64 * 1024, 1),
+        pending(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::Timeout, "{e:?}");
+    assert_eq!(e.sqlstate.as_deref(), Some("57014"), "{e:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(1900),
+        "{:?}",
+        started.elapsed()
+    );
+    println!(
+        "one deadline across fetch batches: {e} after {:?}",
+        started.elapsed()
+    );
     let started = Instant::now();
     let e = restricted_read::execute(
         reader().await,

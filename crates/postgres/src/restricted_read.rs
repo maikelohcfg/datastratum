@@ -15,7 +15,9 @@
 //!   so `SET TRANSACTION READ WRITE` fails with 25001.
 //! * The extended query protocol: Parse accepts exactly one statement (42601).
 //! * `statement_timeout`, `lock_timeout`, `client_connection_check_interval`
-//!   and a client-side deadline that sends a native cancel request.
+//!   and a client-side deadline that sends a native cancel request. Because
+//!   `statement_timeout` restarts with each protocol Execute, it is set to the
+//!   time left of one deadline for the whole statement before every batch.
 //! * The portal is executed in batches of 16 rows, streamed and decoded as
 //!   they arrive. Execution stops at the row cap (one row past it detects
 //!   truncation) or within one batch of the byte cap, which is applied to each
@@ -372,7 +374,24 @@ pub async fn execute(
         let mut rows = Vec::new();
         let mut bytes = 2usize;
         let mut truncated = None;
+        let deadline = started + Duration::from_secs(u64::from(caps.timeout_seconds));
         'portal: loop {
+            // statement_timeout restarts with each Execute, so every batch gets
+            // only what remains of one deadline for the whole statement. This
+            // also restores a limit the statement turned off with set_config.
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(RestrictedReadError::new(
+                    RestrictedReadErrorKind::Timeout,
+                    "The restricted read exceeded its time limit.",
+                ));
+            }
+            tx.batch_execute(&format!(
+                "SET LOCAL statement_timeout = {}",
+                left.as_millis().max(1)
+            ))
+            .await
+            .map_err(refused)?;
             let wanted = (caps.max_rows as usize + 1 - rows.len()).min(PORTAL_BATCH);
             let stream = tx
                 .query_portal_raw(&portal, wanted as i32)
