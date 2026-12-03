@@ -1,8 +1,12 @@
 # DataStratum
 
-DataStratum is an Apache-2.0, local-first database workbench in development. Save PostgreSQL, MongoDB, Redis and Valkey connections on your device. Explore PostgreSQL schemas, run SQL and edit table data. In MongoDB, browse collections, inspect BSON, review changes to Int64 fields and run read-only aggregations. On Redis and Valkey, scan keys and inspect native type, time to live and string bytes, and review guarded changes to existing strings. Rust owns database connections, credentials and result storage.
+DataStratum is an Apache-2.0, local-first desktop database workbench. The technical preview includes SQL editors, table and document browsing, CSV/JSON/Parquet exchange, schema comparison and migration, backup and restore, and local DuckDB analytics. A portable workspace can carry saved SQL and job definitions. The desktop also supports local formatter plugins and explicitly granted AI and MCP operations. The workflows available depend on the engine. [Engine compatibility](docs/verification/engine-compatibility.md) · [Desktop guide](apps/desktop/README.md) · [CLI guide](apps/cli/README.md)
 
-## Run the desktop
+## Install the technical preview
+
+The [candidate record](docs/verification/desktop-candidate.md) identifies the local packages, SHA-256 checksums and platforms exercised. On macOS open the DMG and copy DataStratum into Applications. On Ubuntu or Debian install the local package with `sudo apt install ./DataStratum_0.1.0_amd64.deb`. On Fedora use `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm` with the filename from your build. On Windows the package is an x64 NSIS installer. These local evaluation builds have no public publisher signature. The package includes the desktop app, CLI, MCP companion and DuckDB runtime. PostgreSQL backups require compatible local `pg_dump` and `pg_restore` utilities. [Backup setup](docs/verification/postgres-backup-restore.md)
+
+## Run the desktop from source
 
 Install Rust with rustup, Node 24.21.0, pnpm 9.15.0 and the native prerequisites for your OS. Run the following from the repository root.
 

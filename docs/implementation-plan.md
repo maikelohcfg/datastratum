@@ -14,7 +14,7 @@ The scope comes from the foundation’s feature matrix, engine contracts, POC sc
 |---|---|---|
 | M0 · Engineering foundation | The plan is accepted | The native shell builds, packages and launches on all three OS families. A contributor can start and seed the development databases. |
 | M1 · First database workflow | The repository, core fixtures and provisional contracts exist | An approved desktop flow connects to PostgreSQL, explores metadata, runs real SQL and displays typed pages. Session, credential, cancellation and failure checks pass. |
-| M2 · Query and data workbench | M1 can stream results and the relevant concepts have approval | A user browses and edits a million-row fixture while an export runs. Conflicts, transaction state and exact values are observable. |
+| M2 · Query and data workbench | M1 can stream results and the design agent has reviewed the relevant workflows | A user browses and edits a million-row fixture while an export runs. Conflicts, transaction state and exact values are observable. |
 | M3 · Eight database families | Early relational, document and key-value experiments can exercise the driver contract | Every engine passes its declared POC workflows. MariaDB is identified independently and both Redis and Valkey are exercised. |
 | M4 · Database engineering | PostgreSQL metadata, editing, results and job progress are usable | The desktop verifies a schema migration, transfer, restore and analytical workflow against real data. |
 | M5 · Embedded AI and external MCP | The M1 session and authorization services are usable | A real provider and a real external client use the same tools and policies. An exact approved staging write succeeds once. Unauthorized operations are denied. |
@@ -32,7 +32,7 @@ The coordinating agent owns integration, shared Rust contracts and generated Typ
 |---|---|---|---|
 | M0 bring-up | Platform engineer builds the native shell and OS build matrix | Fixture engineer supplies Compose, seed profiles and conformance harness | Driver engineer begins PostgreSQL type, stream and cancellation probes as fixtures become available |
 | M0–M1 contracts | PostgreSQL engineer develops sessions and execution | Database engineer exercises MongoDB, Redis/Valkey and the SQL Server x64 spike | Platform/security engineer proves native secret entry, vaults, TLS and SSH |
-| First visible workflow and subsequent UI intervals | Dedicated design agent iterates concepts with the maintainer | Frontend engineer integrates already approved concepts with real services | Core or QA engineer exercises data, failure and performance cases for the same workflow |
+| First visible workflow and subsequent UI intervals | Dedicated design agent reviews concepts and resolves routine visual decisions | Frontend engineer integrates the reviewed concepts with real services | Core or QA engineer exercises data, failure and performance cases for the same workflow |
 | M3 driver expansion | Relational specialist owns MySQL, MariaDB and SQLite | Document/key-value specialist owns MongoDB, Redis and Valkey | Native-driver specialist owns SQL Server and DuckDB integration |
 | M4 professional workflows | Schema engineer owns models, diff, migration and PostgreSQL restore | Data engineer owns formats, transfer, comparison, masking and analytics | QA engineer checks round trips, drift, restore and partial failure |
 | M5 AI integration | Security engineer owns grants, restricted sessions and the approval broker | Provider engineer owns the embedded agent and disclosure controls | MCP engineer owns pairing, local IPC and the external-client demonstration |
@@ -53,7 +53,7 @@ On December 2, 2026, the maintainer asked the team to proceed through the outsta
 
 Group fixture and integration checks by shared runtime or workflow. Validate changed code through its normal entry point, reuse evidence for unaffected paths and build installers from the integrated revision.
 
-| Review window | Concepts to bring to the maintainer |
+| Review window | Workflows for design review |
 |---|---|
 | M1 | Workbench shell and navigation. Connection manager and transition into native credential entry. First schema-tree and query-result flow. |
 | M2 | SQL editor, completion and execution. Result grid and staged editing. Transaction, conflict, cancellation and uncertain-outcome states. Basic visual query builder. |
@@ -62,7 +62,7 @@ Group fixture and integration checks by shared runtime or workflow. Validate cha
 | M5 | AI context and disclosure. MCP pairing and grants. Desktop review of a proposed database write. |
 | M6 | Workspace trust and local connection resolution. Job schedule, progress and history. Plugin installation, trust and errors. |
 
-The empty M0 native shell proves packaging. The first visible product layout follows the approval process above. Product runtime approvals for AI database writes are a separate feature with a different actor and lifetime.
+The empty M0 native shell proves packaging. The design agent reviews subsequent workbench surfaces. The person operating DataStratum reviews and approves proposed database writes in the running application.
 
 ## Milestone work packages
 
@@ -258,6 +258,10 @@ The desktop installs reviewed local formatter packages and exports one retained 
 
 ## Acceptance record
 
+The [desktop candidate](verification/desktop-candidate.md) identifies the packages, measured results and release checks still open. The [qualification guide](verification/release-candidate.md) gives a reproducible command for each scenario.
+
+On December 2, a separate contributor exercised all ten POC scenarios using product revision `73d7f38` and verified eight end to end. POC-01 still needs a supported SQL Server instance and POC-10 still needs native Windows workspace execution. The local candidate has five checksum-identified installers. Publisher signing, clean native platform coverage and reference-hardware performance remain open release gates. [Scenario outcomes and receipts](verification/independent-reproduction.md)
+
 The coordinator maintains one record per check with the milestone owner, fixture/seed, expected observation, actual result, tested revision and OS/engine, evidence location and any accepted exception. A short recording can establish the desktop interaction. Driver output, counts, comparisons and state transitions establish the database outcome.
 
 | Scenario | Owner and milestone | Required observation |
@@ -296,7 +300,7 @@ Use the foundation’s twenty ADR identifiers. Each accepted decision records al
 
 Resolve routine library and format choices with focused experiments. Escalate evidence that would change an agreed engine, platform, security boundary, data-correctness guarantee, licensing requirement or POC acceptance criterion. From M0, the release owner tracks public name and package identifiers, signing resources, native runner access and redistributable dependencies through to verification.
 
-The foundation budgets **29 engineer-weeks** provisionally. It allocates four to foundation/core, five to drivers, four to the workbench, four to schema/migration, five to AI/MCP/security, three to workspace/plugins/CLI and four to validation/packaging. Re-estimate after the first native packages, driver/IPC experiments and PostgreSQL vertical slice, and again after the full driver conformance pass. Use measured implementation/review effort, available native runners, outstanding visual approvals and integration dependencies. Calendar dates require actual contributor availability.
+The foundation budgets **29 engineer-weeks** provisionally. It allocates four to foundation/core, five to drivers, four to the workbench, four to schema/migration, five to AI/MCP/security, three to workspace/plugins/CLI and four to validation/packaging. Re-estimate after the first native packages, driver/IPC experiments and PostgreSQL vertical slice, and again after the full driver conformance pass. Use measured implementation/review effort, available native runners and integration dependencies. Calendar dates require actual contributor availability.
 
 ## From the POC to stable releases
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+The 0.1.0 technical preview now packages the desktop, CLI and MCP companion together. Portable Git workspaces can carry saved queries, connection references, jobs and analysis definitions. The desktop can schedule a reviewed PostgreSQL backup while it is open, or the CLI can run the job once. A separately built Go formatter demonstrates plugin installation, review, result export and removal. [Candidate packages and platform evidence](docs/verification/desktop-candidate.md) · [Workspace and extension workflows](docs/verification/workspace-jobs-plugins-cli.md)
+
+The workbench includes MySQL and MariaDB SQL and table workflows, local SQLite and DuckDB, and a SQL Server TDS adapter awaiting live x64 qualification. PostgreSQL workflows include schema comparison and migration, transfer to MySQL, backup and restore, physical ER diagrams and administration. A local model can propose an index for an explicit staging review. Paired MCP clients can request scoped reads, query estimates and staging proposals. [Engine compatibility](docs/verification/engine-compatibility.md) · [Scenarios and reproduction](docs/verification/release-candidate.md)
+
+Installer qualification corrected a TLS initialization failure that could leave MySQL and MariaDB connection tests waiting indefinitely. It also corrected Linux CLI backup publication so a completed file can be synchronized and recorded in the local job receipt. [Candidate verification](docs/verification/desktop-candidate.md)
+
 The Redis and Valkey key inspector can stage, review and apply changes to existing strings up to 4 KiB. A guarded replacement preserves the key’s expiry and reports concurrent changes. An unconfirmed write can be checked with an independent read. [Desktop guide](apps/desktop/README.md#edit-a-redis-or-valkey-string)
 
 Explorer now saves standalone Redis and Valkey connection profiles. Choose a logical database, attach a credential through the native prompt, and verify TLS with public or imported private certificate authorities. [Desktop guide](apps/desktop/README.md#use-a-saved-redis-or-valkey-profile)

@@ -28,6 +28,10 @@ On Debian AMD64 with WebKitGTK 2.50.6 under emulation, the fixture installed the
 
 The Windows AMD64 NSIS cross-build contains both the desktop and companion executables. Inspection checked PE architecture, the five proposal command permissions and the companion payload. Native Windows installation and execution remain unverified in this local checkout.
 
+The earlier December 2 DEB with SHA-256 `6fa06d1a4ebe76b5dd5be5eb009d2089f9f38587f9bea0807ec85046efcd3dff` repeated the installed workflow with real Qwen 2.5 7B inference. A test observer carried the two exact, user-reviewed HTTP bodies over local Docker standard I/O to Ollama on host loopback. The isolated Debian guest used the packaged workbench, native credential entry and a normal staging profile. A separate PostgreSQL read found the index absent at the approval dialog. The operator action created it once, a fresh session verified its definition, and the independent check confirmed that both source table hashes matched. The final UI check completed at 56.3 seconds. [Installed walkthrough](../../scripts/ai_context_desktop.py)
+
+Independent QA repeated the workflow on the corrected `73d7f38` DEB, SHA-256 `e7de5e4245153bb14c649bb7a6eabafb3136ee73424c852b7c2430b614e805d1`, using local Qwen 2.5 7B. The installed workbench displayed two provider requests and opened the staging approval. At 28.7 seconds the UI had completed the approved operation and fresh verification. Independent PostgreSQL reads confirmed the exact valid, ready B-tree on `customer_id` and `placed_at DESC`, and the original table contents were intact. [Independent reproduction](independent-reproduction.md)
+
 | Package | Bytes | SHA-256 |
 | --- | ---: | --- |
 | macOS arm64 DMG | 58,605,181 | `b6e9ac06ff25ee5866ebe97c457f080c62366038845a68e1047fcb0d383b35ac` |
@@ -46,4 +50,5 @@ python3 scripts/ai_index_acceptance.py --ollama http://127.0.0.1:11434 --model q
 python3 scripts/index_proposal_authority.py
 python3 crates/postgres/tests/index_proposal_fixture.py
 python3 scripts/ai_context_desktop.py /path/to/DataStratum_0.1.0_amd64.deb --index
+python3 scripts/ai_context_desktop.py /path/to/DataStratum_0.1.0_amd64.deb --index --ollama http://127.0.0.1:11434 --model qwen2.5:7b
 ```
