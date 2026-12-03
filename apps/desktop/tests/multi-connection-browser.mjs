@@ -26,6 +26,12 @@ export function multiHost() {
     if (cmd === "sqlserver_launcher") return false;
     const space = key && host.spaces.get(key);
     if (!key) throw "This request does not identify an open connection.";
+    // The outcome of a close that finished after its call stopped waiting, reported once.
+    if (cmd === "workspace_close" && !space && host.kept?.has(key)) {
+      const kept = host.kept.get(key); host.kept.delete(key);
+      if (kept === "unconfirmed") throw "The connection closed here, but not every session confirmed that it ended (reported late).";
+      return [...host.order];
+    }
     if (!space) throw "That connection workspace is no longer open.";
     // A workspace whose close is still running answers only its status and another close.
     if (space.closing && cmd !== "workbench_context" && cmd !== "workspace_close") throw "This connection is closing. Wait until its close is confirmed.";
@@ -44,6 +50,14 @@ export function multiHost() {
         // finished without every session confirming its end, and the workspace is removed.
         // `closeOutcomes` answers successive calls; a still-running close reads as disconnected.
         const outcome = host.closeOutcomes?.length ? host.closeOutcomes.shift() : (host.closeOutcome ?? null); host.closeOutcome = null;
+        // "late": the close finishes just after this call stopped waiting, so the workspace
+        // has left by the time the renderer reads the registry, and the outcome is kept.
+        if (outcome === "late") {
+          host.spaces.delete(key); host.order = host.order.filter(k => k !== key);
+          if (!host.order.length) create({ state: "disconnected" });
+          (host.kept ??= new Map()).set(key, "unconfirmed");
+          throw "The connection did not confirm that it closed within 2 seconds. It stays open here, and its profile stays reserved, until its sessions end.";
+        }
         if (outcome === "running") {
           space.closing = true; space.current = { state: "disconnected" };
           throw "The connection did not confirm that it closed within 2 seconds. It stays open here, and its profile stays reserved, until its sessions end.";
@@ -222,9 +236,17 @@ export async function verifyMultiConnection(browser, origin, watch) {
     assert.equal(await strip.getByRole("tab", { name: /Orders prod/ }).count(), 0);
     assert.equal(await page.locator("#connection-pane-" + prodKey).count(), 0);
     assert.equal((await host()).calls.filter(c => c.cmd === "workspace_close" && c.key === prodKey).length, 4);
-    // Close the empty connection opened meanwhile; it holds nothing, so it closes at once.
+    // Close the empty connection opened meanwhile. Its close finishes just after the call
+    // stopped waiting, so the renderer reads the kept outcome once and stops asking.
+    const lateKey = (await host()).order.at(-1);
+    await page.evaluate(() => { window.host.closeOutcomes = ["late"]; });
     await page.getByRole("button", { name: "Close connection New connection" }).click();
+    await notice.filter({ hasText: "(reported late)" }).waitFor();
     await page.waitForFunction(() => window.host.order.length === 1);
+    assert.equal(await strip.getByRole("tab", { name: /New connection/ }).count(), 0);
+    await page.waitForTimeout(2000);
+    assert.equal((await host()).calls.filter(c => c.cmd === "workspace_close" && c.key === lateKey).length, 2,
+      "the outcome was read once and the tab stopped asking");
 
     // A connection that has not confirmed its state may hold a session, so closing it asks first.
     await page.evaluate(() => { window.host.next = { state: "hang" }; });

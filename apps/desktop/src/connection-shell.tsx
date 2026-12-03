@@ -61,6 +61,9 @@ export function summarize(context: SessionContext): ConnectionSummary {
 const DRAFT_FLUSH_WAIT = 3000;
 /** How often a tab whose close is still running asks whether it has finished. */
 const CLOSE_FOLLOW = 1500;
+// The start of native's answer for a close that is still running after its wait.
+const STILL_CLOSING = "The connection did not confirm that it closed within 2 seconds";
+const stillClosing = (reason: unknown) => typeof reason === "string" && reason.startsWith(STILL_CLOSING);
 
 function same(a: ConnectionSummary | undefined, b: ConnectionSummary) {
   return !!a && (Object.keys(b) as (keyof ConnectionSummary)[]).every(k => a[k] === b[k]);
@@ -203,11 +206,14 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     try {
       drop(key, await invoke<string[]>("workspace_close", {}, { workspace: key }), index);
     } catch (reason) {
-      const message = nativeMessage(reason, "The connection did not confirm that it closed. Verify outstanding work before retrying.");
+      let message = nativeMessage(reason, "The connection did not confirm that it closed. Verify outstanding work before retrying.");
       // The registry says whether the workspace is still open. A removed workspace never gets its pane back.
       const open = await invoke<WorkspaceList>("workspaces_list").then(list => list.keys, () => null);
-      if (open && !open.includes(key)) drop(key, open, index);
-      else {
+      if (open && !open.includes(key)) {
+        // The close finished between the two calls. Its outcome is kept for one more ask.
+        if (stillClosing(reason)) message = await outcome(key, look?.label ?? "The connection");
+        drop(key, open, index);
+      } else {
         // Still open: its close is running, or its state is unknown. Show it again, marked
         // as closing, and wait for the close to finish.
         setKeys(current => open ?? (current?.includes(key) ? current : [...(current ?? []).slice(0, index), key, ...(current ?? []).slice(index)]));
@@ -222,6 +228,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   }
 
   // Follow a close that is still running until it finishes, then report how it ended.
+  // Only "still closing" asks again; any other answer is the close's outcome.
   async function finish(key: string) {
     for (;;) {
       await new Promise(resolve => setTimeout(resolve, CLOSE_FOLLOW));
@@ -234,13 +241,24 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
         setNotice(look.label + " finished closing.");
         return;
       } catch (reason) {
+        if (stillClosing(reason)) continue;
         const open = await invoke<WorkspaceList>("workspaces_list").then(list => list.keys, () => null);
-        if (open && !open.includes(key)) {
-          drop(key, open, index);
-          setNotice(nativeMessage(reason, "The connection closed, but not every session confirmed that it ended. Verify outstanding work before retrying it."));
-          return;
-        }
+        // A workspace the registry still lists keeps its pane; ask again later.
+        if (open?.includes(key)) continue;
+        drop(key, open ?? (latest.current.keys ?? []).filter(k => k !== key), index);
+        setNotice(nativeMessage(reason, "The connection closed, but not every session confirmed that it ended. Verify outstanding work before retrying it."));
+        return;
       }
+    }
+  }
+
+  // Read the kept outcome of a close that finished after its call stopped waiting.
+  async function outcome(key: string, label: string) {
+    try {
+      await invoke<string[]>("workspace_close", {}, { workspace: key });
+      return label + " finished closing.";
+    } catch (reason) {
+      return nativeMessage(reason, "The connection closed, but not every session confirmed that it ended. Verify outstanding work before retrying it.");
     }
   }
 
@@ -319,7 +337,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     </WorkspaceKey.Provider>)}
     {closing && closingSummary && <CloseReview title={"Close " + closingSummary.label + "?"} action="Close connection"
       body={closingSummary.state === "Checking" ? "This connection has not confirmed its state, so it may still hold a session or an open transaction. Closing ends what it holds and discards its unsent SQL, results and staged edits. Other connections stay open. Verify any write whose acknowledgement is unavailable."
-        : "Closing ends this connection’s sessions and discards its unsent SQL, results and staged edits. DataStratum asks the database to roll back an open transaction and tells you if the database does not confirm it. Other connections stay open. Verify any write whose acknowledgement is unavailable."}
+        : "Closing ends this connection’s sessions and discards its unsent SQL, results and staged edits. DataStratum asks the database to roll back an open transaction and confirms the close only if the database answers for every session; otherwise it tells you what may still be open. Other connections stay open. Verify any write whose acknowledgement is unavailable."}
       dismiss={() => setClosing(null)} apply={() => void close(closing)}/>}
   </div>;
 }
