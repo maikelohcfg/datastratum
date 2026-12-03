@@ -31,9 +31,23 @@ class ChangeSurface(paired.Surface):
             assert not result.get("isError"), result.get("content")
             return json.loads(result["content"][0]["text"])
 
+        def denied(name, arguments):
+            result = call(name, arguments)
+            assert result.get("isError") is True, name
+            assert result["content"] == [{"type": "text", "text": "permission_denied"}], name
+
         try:
             self.pair(client)
             assert body("list_change_grants", {}) == {"grants": []}
+            advertised = client.send("tools/list", {})["result"]["tools"]
+            assert {tool["name"] for tool in advertised}.isdisjoint({"get_credentials", "mcp_change_decide"})
+            denied("describe_object", {"object": "public.orders", "columns": ["status"]})
+            denied("propose_data_changes", {
+                "grant": "00000000-0000-4000-8000-000000000001",
+                "replacement": {"type": "text", "value": "ungranted"},
+            })
+            denied("get_credentials", {})
+            print("Paired companion refused ungranted metadata, an ungranted write and a credential request.", flush=True)
             self.press("orders")
             grid = self.wait("Table Data grid", lambda n: n.get_name() == "Table data"
                              and n.get_role_name() in ("table", "tree table"))
@@ -50,6 +64,9 @@ class ChangeSurface(paired.Surface):
             proposed = body("propose_data_changes", {"grant": granted["grant"], "replacement": {"type":"text","value":"desktop-confirmed"}})
             request = body("request_execution", {"proposal": proposed["proposal"]})
             assert body("get_approval_status", {"approval": request["approval"]})["status"] == "pending"
+            denied("mcp_change_decide", {"approvalId": request["approval"], "approve": True})
+            assert body("get_approval_status", {"approval": request["approval"]})["status"] == "pending"
+            print("The client's self-approval request was denied and the desktop decision remained pending.", flush=True)
             self.label("Review staging row change")
             self.key_action("Review approval…")
             dialog = self.wait("operation-specific approval", lambda n: n.get_role_name() == "dialog"
