@@ -27,6 +27,9 @@ use zeroize::Zeroizing;
 
 /// Concurrent channels a single database session may hold open.
 const MAX_CHANNELS: usize = 32;
+/// Sockets whose ownership is still being checked. Checks are short, and
+/// they never hold a channel permit.
+const MAX_CHECKS: usize = 256;
 const HANDSHAKE: Duration = Duration::from_secs(5);
 const SOCKS_USER: &str = "datastratum";
 
@@ -171,6 +174,7 @@ async fn accept(
     counters: Arc<Counters>,
 ) {
     let permits = Arc::new(Semaphore::new(MAX_CHANNELS));
+    let checks = Arc::new(Semaphore::new(MAX_CHECKS));
     let mut relays = JoinSet::new();
     loop {
         let accepted = tokio::select! {
@@ -183,18 +187,24 @@ async fn accept(
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
-        let Ok(permit) = permits.clone().try_acquire_owned() else {
+        let Ok(check) = checks.clone().try_acquire_owned() else {
             counters.refused.fetch_add(1, Ordering::AcqRel);
             continue;
         };
         let (route, socks, counters) = (route.clone(), socks.clone(), counters.clone());
+        let permits = permits.clone();
         let local = listener.local_addr().ok();
         relays.spawn(async move {
-            let _permit = permit;
-            if relay(socket, peer, local, route, socks, &counters)
-                .await
-                .is_err()
-            {
+            // Another local process must not be able to hold channel
+            // permits, so a socket proves its owner before taking one.
+            let owned = admitted(peer, local, &route).await;
+            drop(check);
+            let permit = owned.and_then(|()| permits.try_acquire_owned().map_err(|_| Refused));
+            let Ok(_permit) = permit else {
+                counters.refused.fetch_add(1, Ordering::AcqRel);
+                return;
+            };
+            if relay(socket, route, socks, &counters).await.is_err() {
                 counters.refused.fetch_add(1, Ordering::AcqRel);
             }
         });
@@ -224,13 +234,10 @@ async fn admitted(
 
 async fn relay(
     mut socket: TcpStream,
-    peer: SocketAddr,
-    local: Option<SocketAddr>,
     route: Arc<dyn Route>,
     socks: Option<Arc<Socks>>,
     counters: &Counters,
 ) -> Result<(), Refused> {
-    admitted(peer, local, &route).await?;
     if let Some(socks) = &socks {
         timeout(HANDSHAKE, negotiate(&mut socket, socks))
             .await
@@ -511,6 +518,55 @@ mod tests {
             (stats.opened, stats.open, stats.refused),
             (MAX_CHANNELS + 8, 0, 0)
         );
+    }
+
+    /// The first `MAX_CHANNELS` ownership checks are slow refusals, as for
+    /// another local process flooding the forward. Later sockets are owned.
+    struct Flooded(AtomicUsize);
+
+    impl Route for Flooded {
+        fn open(&self) -> io::Result<Channel> {
+            Echo {
+                owned: AtomicBool::new(true),
+                spawned: AtomicUsize::new(0),
+            }
+            .open()
+        }
+        fn owns_utility_socket(&self, pid: u32, _: u16, _: u16) -> bool {
+            if self.0.fetch_add(1, Ordering::AcqRel) < MAX_CHANNELS {
+                std::thread::sleep(Duration::from_millis(800));
+                return false;
+            }
+            pid == std::process::id()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn foreign_sockets_being_checked_hold_no_channel_permit() {
+        let route = Arc::new(Flooded(AtomicUsize::new(0)));
+        let forward = Forward::plain(route.clone()).await.unwrap();
+        let mut foreign = Vec::new();
+        for _ in 0..MAX_CHANNELS {
+            foreign.push(TcpStream::connect(forward.address()).await.unwrap());
+        }
+        for _ in 0..200 {
+            if route.0.load(Ordering::Acquire) >= MAX_CHANNELS {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(route.0.load(Ordering::Acquire), MAX_CHANNELS);
+        // Every foreign check is still running. An owned driver still gets a channel.
+        let mut socket = TcpStream::connect(forward.address()).await.unwrap();
+        socket.write_all(b"ping").await.unwrap();
+        let mut buf = [0u8; 4];
+        timeout(Duration::from_millis(500), socket.read_exact(&mut buf))
+            .await
+            .expect("the owned driver waited behind foreign checks")
+            .unwrap();
+        assert_eq!(&buf, b"ping");
+        let stats = settle(&forward, |s| s.refused == MAX_CHANNELS).await;
+        assert_eq!((stats.opened, stats.refused), (1, MAX_CHANNELS));
     }
 
     async fn greet(socket: &mut TcpStream, user: &str, password: &str) -> u8 {
