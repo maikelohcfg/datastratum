@@ -281,7 +281,7 @@ mod platform {
 
     /// Root's group (gid 0, `wheel` or `root`), and on macOS `admin` (gid 80), whose members can
     /// already replace the root-owned files this check trusts. Homebrew's folders on Apple
-    /// Silicon are group-writable by `admin`.
+    /// Silicon are group-writable by `admin`. Gid 0 is assumed to hold no member but root.
     fn administrators(gid: libc::gid_t) -> bool {
         gid == 0 || (cfg!(target_os = "macos") && gid == 80)
     }
