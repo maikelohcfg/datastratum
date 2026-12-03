@@ -1,0 +1,327 @@
+//! Native refusals of the restricted read service on MySQL 8.4 and MariaDB 11.4.
+//! Run `python3 crates/mysql/tests/restricted_read_fixture.py`.
+use datastratum_core::{
+    RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind, RestrictedReadResult,
+    RestrictedTruncation, Value,
+};
+use datastratum_mysql::{Family, MysqlConnection, restricted_read};
+use std::{
+    env, fs,
+    future::pending,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+struct Fixture {
+    family: Family,
+    port: u16,
+    password: String,
+    ca: Vec<u8>,
+}
+impl Fixture {
+    fn load() -> Self {
+        let root = PathBuf::from(env::var_os("DS_RR_ROOT").unwrap());
+        Self {
+            family: if env::var("DS_RR_FAMILY").unwrap() == "mysql" {
+                Family::Mysql
+            } else {
+                Family::Mariadb
+            },
+            port: env::var("DS_RR_PORT").unwrap().parse().unwrap(),
+            password: fs::read_to_string(root.join("reader"))
+                .unwrap()
+                .trim_end()
+                .to_owned(),
+            ca: fs::read(root.join("ca.crt")).unwrap(),
+        }
+    }
+    async fn login(&self, user: &str) -> MysqlConnection {
+        MysqlConnection::connect(
+            self.family,
+            "127.0.0.1",
+            self.port,
+            "datastratum_fixture",
+            user,
+            self.password.as_bytes(),
+            Some(&self.ca),
+        )
+        .await
+        .unwrap()
+    }
+    async fn run(
+        &self,
+        user: &str,
+        sql: &str,
+    ) -> Result<RestrictedReadResult, RestrictedReadError> {
+        restricted_read::execute(
+            self.login(user).await,
+            sql,
+            RestrictedReadCaps::default(),
+            pending(),
+        )
+        .await
+    }
+}
+fn caps(rows: u32, bytes: u32, seconds: u32) -> RestrictedReadCaps {
+    RestrictedReadCaps {
+        max_rows: rows,
+        max_bytes: bytes,
+        timeout_seconds: seconds,
+    }
+}
+fn refused(result: Result<RestrictedReadResult, RestrictedReadError>, codes: &[i32], case: &str) {
+    let e = result.expect_err(case);
+    assert!(
+        e.kind == RestrictedReadErrorKind::Refused
+            && e.native_code.is_some_and(|c| codes.contains(&c)),
+        "{case}: {e:?}"
+    );
+    println!(
+        "{case}: refused natively [{} SQLSTATE {}]",
+        e.native_code.unwrap(),
+        e.sqlstate.unwrap_or_default()
+    );
+}
+
+#[tokio::test]
+#[ignore = "run crates/mysql/tests/restricted_read_fixture.py"]
+async fn restricted_reads_are_enforced_natively() {
+    let f = Fixture::load();
+    let ok = f
+        .run(
+            "ds_rr_reader",
+            "SELECT id, note, amount FROM rr_probe ORDER BY id DESC",
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.rows[0][0], Value::UInt64("18446744073709551615".into()));
+    assert_eq!(
+        ok.rows[0][2],
+        Value::Decimal("12345678901234567890.0123456789".into())
+    );
+    assert_eq!(ok.rows[1][1], Value::Null);
+    let mut c = f.login("ds_rr_reader").await;
+    let id = restricted_read::inspect(&mut c).await.unwrap();
+    assert!(!id.superuser && !id.can_write, "{id:?}");
+    let mut c = f.login("ds_rr_writer").await;
+    let id = restricted_read::inspect(&mut c).await.unwrap();
+    assert!(id.can_write && !id.superuser, "{id:?}");
+    println!(
+        "{} writer privileges: {:?}",
+        id.server_version, id.write_privileges
+    );
+
+    // 1792 / SQLSTATE 25006: the read-only transaction, not missing privileges.
+    for (case, sql) in [
+        ("INSERT", "INSERT INTO rr_probe VALUES (5, 'x', 0)"),
+        ("UPDATE", "UPDATE rr_probe SET note = 'x'"),
+        ("DELETE", "DELETE FROM rr_probe"),
+        ("CREATE TABLE", "CREATE TABLE rr_made(id INT)"),
+        ("ALTER TABLE", "ALTER TABLE rr_probe ADD COLUMN extra INT"),
+        ("DROP TABLE", "DROP TABLE rr_probe"),
+        ("stored function write", "SELECT rr_stamp()"),
+        ("stored procedure write", "CALL rr_write()"),
+    ] {
+        refused(f.run("ds_rr_writer", sql).await, &[1792, 1290], case);
+    }
+    let e = f.run("ds_rr_writer", "SET TRANSACTION READ WRITE").await;
+    refused(
+        e,
+        &[1568],
+        "SET TRANSACTION READ WRITE inside the transaction",
+    );
+    refused(
+        f.run(
+            "ds_rr_writer",
+            "COMMIT; INSERT INTO rr_probe VALUES (6, 'x', 0)",
+        )
+        .await,
+        &[1064],
+        "COMMIT followed by a second statement",
+    );
+    for end in ["COMMIT", "ROLLBACK"] {
+        let e = f.run("ds_rr_writer", end).await.unwrap_err();
+        assert_eq!(
+            e.kind,
+            RestrictedReadErrorKind::SessionChanged,
+            "{end}: {e:?}"
+        );
+        println!("{end}: withheld after the transaction ended");
+    }
+    let e = f
+        .run("ds_rr_writer", "SET SESSION TRANSACTION READ WRITE")
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::SessionChanged, "{e:?}");
+    println!("SET SESSION TRANSACTION READ WRITE: withheld");
+    refused(
+        f.run("ds_rr_reader", "SELECT secret FROM rr_private").await,
+        &[1142],
+        "unprivileged SELECT",
+    );
+    refused(
+        f.run(
+            "ds_rr_reader",
+            "SELECT note FROM rr_probe INTO OUTFILE '/tmp/rr-out'",
+        )
+        .await,
+        &[1045, 1227, 1290],
+        "SELECT INTO OUTFILE without FILE",
+    );
+    let e = f
+        .run("ds_rr_reader", "SELECT * FROM rr_probe WHERE id = ?")
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::Parameters);
+    refused(
+        f.run("ds_rr_writer", "SELECT id FROM rr_probe FOR UPDATE")
+            .await,
+        &[1792],
+        "SELECT FOR UPDATE",
+    );
+
+    // Caps.
+    let r = restricted_read::execute(
+        f.login("ds_rr_reader").await,
+        "SELECT 1 FROM information_schema.COLUMNS a, information_schema.COLUMNS b",
+        caps(200, 64 * 1024, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (r.row_count, r.truncated),
+        (200, Some(RestrictedTruncation::Rows))
+    );
+    let r = restricted_read::execute(
+        f.login("ds_rr_reader").await,
+        "SELECT 1 FROM information_schema.COLUMNS a, information_schema.COLUMNS b LIMIT 50000",
+        caps(10, 64 * 1024, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (r.row_count, r.truncated),
+        (10, Some(RestrictedTruncation::Rows))
+    );
+    let r = restricted_read::execute(
+        f.login("ds_rr_reader").await,
+        "SELECT REPEAT('x', 1000) FROM information_schema.COLUMNS LIMIT 50",
+        caps(200, 4096, 30),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.truncated, Some(RestrictedTruncation::Bytes));
+    assert!(r.encoded_bytes <= 4096, "{}", r.encoded_bytes);
+    println!("row cap and byte cap truncated explicitly");
+    let started = Instant::now();
+    let e = restricted_read::execute(
+        f.login("ds_rr_reader").await,
+        "SELECT SLEEP(20)",
+        caps(200, 4096, 2),
+        pending(),
+    )
+    .await;
+    // MySQL's MAX_EXECUTION_TIME interrupts SLEEP with a result of 1; MariaDB raises 1969.
+    match &e {
+        Ok(r) => assert_eq!(r.rows[0][0], Value::Int64("1".into()), "{r:?}"),
+        Err(e) => assert!(
+            e.kind == RestrictedReadErrorKind::Timeout
+                || e.native_code == Some(1969)
+                || e.native_code == Some(3024),
+            "{e:?}"
+        ),
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(7),
+        "{:?}",
+        started.elapsed()
+    );
+    println!(
+        "time cap: {:?} after {:?}",
+        e.map(|r| r.rows).map_err(|e| e.to_string()),
+        started.elapsed()
+    );
+    let started = Instant::now();
+    let e = restricted_read::execute(
+        f.login("ds_rr_reader").await,
+        "SELECT COUNT(*) FROM information_schema.COLUMNS a, information_schema.COLUMNS b, information_schema.COLUMNS c",
+        caps(200, 4096, 2),
+        pending(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        e.kind == RestrictedReadErrorKind::Timeout || matches!(e.native_code, Some(3024 | 1969)),
+        "{e:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(7),
+        "{:?}",
+        started.elapsed()
+    );
+    println!(
+        "time cap on a long SELECT: {e} after {:?}",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    let e = restricted_read::execute(
+        f.login("ds_rr_reader").await,
+        "SELECT SLEEP(20)",
+        caps(200, 4096, 30),
+        tokio::time::sleep(Duration::from_millis(500)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    println!("caller cancellation: {e} after {:?}", started.elapsed());
+
+    let plan = restricted_read::explain(
+        f.login("ds_rr_writer").await,
+        "INSERT INTO rr_probe SELECT 100, 'x', 0",
+        RestrictedReadCaps::default(),
+        pending(),
+    )
+    .await;
+    println!(
+        "explain INSERT: {:?}",
+        plan.as_ref()
+            .map(|p| p.plan_json.len())
+            .map_err(|e| e.to_string())
+    );
+    let started = Instant::now();
+    let plan = restricted_read::explain(
+        f.login("ds_rr_reader").await,
+        "SELECT SLEEP(5), id FROM rr_probe",
+        RestrictedReadCaps::default(),
+        pending(),
+    )
+    .await
+    .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(4) && plan.plan_json.contains("rr_probe"));
+    for smuggled in [
+        "ANALYZE SELECT 1",
+        "SELECT 1; SELECT 2",
+        "ANALYZE TABLE rr_probe",
+    ] {
+        assert!(
+            restricted_read::explain(
+                f.login("ds_rr_reader").await,
+                smuggled,
+                RestrictedReadCaps::default(),
+                pending()
+            )
+            .await
+            .is_err(),
+            "{smuggled}"
+        );
+    }
+    println!("explain returned estimates only");
+
+    let e = f.run("ds_rr_super", "SELECT 1").await.unwrap_err();
+    assert_eq!(e.kind, RestrictedReadErrorKind::Ineligible, "{e:?}");
+    println!("an account with SUPER is ineligible");
+}

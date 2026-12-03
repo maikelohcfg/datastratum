@@ -3,6 +3,7 @@
 mod catalog;
 pub mod comparison;
 mod editor;
+pub mod restricted_read;
 mod table;
 pub mod transfer;
 pub use catalog::{

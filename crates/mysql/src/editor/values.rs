@@ -18,7 +18,7 @@ fn utf8(collation: u16) -> bool {
     matches!(collation, 33|45|46|76|83|192..=215|223..=247|255..=323)
 }
 
-pub(super) fn descriptor(c: &Field) -> Column {
+pub(crate) fn descriptor(c: &Field) -> Column {
     let ty = c.column_type();
     let unsigned = c.flags().contains(Flags::UNSIGNED_FLAG);
     let binary = c.character_set() == 63;
@@ -122,7 +122,7 @@ pub(super) fn descriptor(c: &Field) -> Column {
     }
 }
 
-pub(super) fn cell(v: Native, c: &Field) -> Value {
+pub(crate) fn cell(v: Native, c: &Field) -> Value {
     let ty = c.column_type();
     match v {
         Native::NULL => Value::Null,

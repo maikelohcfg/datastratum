@@ -1,0 +1,396 @@
+//! Natively enforced restricted reads of caller-supplied SQL on MySQL and MariaDB.
+//!
+//! * The caller supplies a dedicated, freshly authenticated [`MysqlConnection`]
+//!   and this module consumes it, so session variables, temporary tables,
+//!   user-level locks and prepared statements cannot reach a later request.
+//! * `SET SESSION TRANSACTION READ ONLY` makes every transaction on the session
+//!   read-only, including one implicitly started after a statement commits.
+//!   `START TRANSACTION READ ONLY` then rejects writes, DDL and stored routines
+//!   that modify non-temporary tables (MySQL/MariaDB error 1792, SQLSTATE 25006).
+//! * The prepared-statement protocol accepts exactly one statement.
+//! * `MAX_EXECUTION_TIME` (MySQL, SELECT only) or `max_statement_time`
+//!   (MariaDB, every statement) bound execution natively. A client deadline or
+//!   caller cancellation sends `KILL QUERY` on a separate verified connection.
+//! * `sql_select_limit` stops the server one row past the row cap unless the
+//!   statement has its own larger `LIMIT`; the client then stops reading and
+//!   discards the connection. The byte cap is applied to the decoded values.
+//! * The server's transaction status flags after the statement must still
+//!   report a read-only transaction, so `COMMIT`/`ROLLBACK` withhold the result.
+//!
+//! MySQL and MariaDB permit `CREATE TEMPORARY TABLE`, `GET_LOCK()`, `SLEEP()` and
+//! locking reads in read-only transactions. They end with the discarded session
+//! and the time limit. `SELECT … INTO OUTFILE` requires the FILE privilege, which
+//! the inspection reports as a write privilege.
+use crate::{Family, MysqlConnection, editor::values};
+use datastratum_core::{
+    Column, RESTRICTED_READ_MAX_PLAN_BYTES, RestrictedEngine, RestrictedExplain,
+    RestrictedIdentity, RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind,
+    RestrictedReadResult, RestrictedTruncation, Value,
+};
+use mysql_async::{Conn, Opts, consts::StatusFlags, prelude::Queryable};
+use std::{future::Future, time::Instant};
+use tokio::time::{Duration, timeout};
+
+type Result<T> = std::result::Result<T, RestrictedReadError>;
+const GRACE: Duration = Duration::from_secs(3);
+/// Privileges that can change data, schema, files or other sessions outside a
+/// read-only transaction.
+const WRITE: &[&str] = &[
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "CREATE",
+    "DROP",
+    "ALTER",
+    "INDEX",
+    "CREATE VIEW",
+    "CREATE ROUTINE",
+    "ALTER ROUTINE",
+    "TRIGGER",
+    "EVENT",
+    "FILE",
+    "SUPER",
+    "CREATE USER",
+    "GRANT OPTION",
+    "RELOAD",
+    "SHUTDOWN",
+    "LOCK TABLES",
+    "DELETE HISTORY",
+    "CREATE TABLESPACE",
+];
+
+fn native(e: mysql_async::Error) -> RestrictedReadError {
+    match e {
+        mysql_async::Error::Server(s) => {
+            let mut e =
+                RestrictedReadError::native(Some(s.state), Some(i32::from(s.code)), s.message);
+            // MySQL MAX_EXECUTION_TIME (3024) and MariaDB max_statement_time (1969).
+            if matches!(s.code, 3024 | 1969) {
+                e.kind = RestrictedReadErrorKind::Timeout;
+            }
+            e
+        }
+        _ => RestrictedReadError::new(
+            RestrictedReadErrorKind::Unavailable,
+            "The dedicated MySQL-protocol read connection failed.",
+        ),
+    }
+}
+fn changed(message: &str) -> RestrictedReadError {
+    RestrictedReadError::new(RestrictedReadErrorKind::SessionChanged, message)
+}
+fn engine(conn: &MysqlConnection) -> RestrictedEngine {
+    match conn.report.family {
+        Some(Family::Mariadb) => RestrictedEngine::Mariadb,
+        _ => RestrictedEngine::Mysql,
+    }
+}
+
+fn grantee(current: &str) -> Option<String> {
+    let (user, host) = current.rsplit_once('@')?;
+    Some(format!("'{user}'@'{host}'"))
+}
+
+async fn identity(conn: &mut Conn, engine: RestrictedEngine) -> Result<RestrictedIdentity> {
+    let (version, database, current, role): (String, Option<String>, String, Option<String>) = conn
+        .query_first("SELECT VERSION(), DATABASE(), CURRENT_USER(), CAST(CURRENT_ROLE() AS CHAR)")
+        .await
+        .map_err(native)?
+        .ok_or_else(|| changed("The server did not report its identity."))?;
+    let who =
+        grantee(&current).ok_or_else(|| changed("The server did not report its identity."))?;
+    let held: Vec<(String, String)> = conn
+        .exec(
+            "SELECT PRIVILEGE_TYPE, 'all databases' FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = ? \
+             UNION ALL SELECT PRIVILEGE_TYPE, TABLE_SCHEMA FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = ? \
+             UNION ALL SELECT PRIVILEGE_TYPE, CONCAT(TABLE_SCHEMA, '.', TABLE_NAME) FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = ? \
+             UNION ALL SELECT PRIVILEGE_TYPE, CONCAT(TABLE_SCHEMA, '.', TABLE_NAME, '.', COLUMN_NAME) FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = ? \
+             LIMIT 2000",
+            (&who, &who, &who, &who),
+        )
+        .await
+        .map_err(native)?;
+    let superuser = held
+        .iter()
+        .any(|(p, scope)| scope == "all databases" && p == "SUPER");
+    let mut write_privileges: Vec<String> = held
+        .iter()
+        .filter(|(p, _)| WRITE.contains(&p.as_str()))
+        .map(|(p, scope)| format!("{p} on {scope}"))
+        .collect();
+    write_privileges.sort();
+    write_privileges.dedup();
+    write_privileges.truncate(12);
+    let assumable_roles = role
+        .filter(|r| !r.is_empty() && r != "NONE")
+        .map(|r| vec![r])
+        .unwrap_or_default();
+    Ok(RestrictedIdentity {
+        engine,
+        server_version: version,
+        database: database.unwrap_or_default(),
+        login: current.clone(),
+        role: current,
+        superuser,
+        can_write: !write_privileges.is_empty(),
+        write_privileges,
+        assumable_roles,
+    })
+}
+
+/// Observe the authenticated account and its write-capable privileges.
+pub async fn inspect(conn: &mut MysqlConnection) -> Result<RestrictedIdentity> {
+    if !conn.usable {
+        return Err(changed("The dedicated read connection is unavailable."));
+    }
+    let engine = engine(conn);
+    timeout(Duration::from_secs(10), identity(&mut conn.conn, engine))
+        .await
+        .map_err(|_| {
+            RestrictedReadError::new(
+                RestrictedReadErrorKind::Timeout,
+                "Inspecting the account exceeded ten seconds.",
+            )
+        })?
+}
+
+fn in_read_only_transaction(conn: &Conn) -> bool {
+    conn.last_ok_packet().is_some_and(|ok| {
+        ok.status_flags()
+            .contains(StatusFlags::SERVER_STATUS_IN_TRANS)
+            && ok
+                .status_flags()
+                .contains(StatusFlags::SERVER_STATUS_IN_TRANS_READONLY)
+    })
+}
+
+async fn begin(conn: &mut Conn, engine: RestrictedEngine, caps: RestrictedReadCaps) -> Result<u32> {
+    let seconds = caps.timeout_seconds;
+    let limit = match engine {
+        RestrictedEngine::Mariadb => format!("SET SESSION max_statement_time = {seconds}"),
+        _ => format!(
+            "SET SESSION MAX_EXECUTION_TIME = {}",
+            u64::from(seconds) * 1000
+        ),
+    };
+    for statement in [
+        "SET SESSION TRANSACTION READ ONLY".to_owned(),
+        limit,
+        format!("SET SESSION sql_select_limit = {}", caps.max_rows + 1),
+        "SET SESSION lock_wait_timeout = 2".to_owned(),
+        "SET SESSION innodb_lock_wait_timeout = 2".to_owned(),
+        "START TRANSACTION READ ONLY".to_owned(),
+    ] {
+        conn.query_drop(statement).await.map_err(native)?;
+    }
+    let id = identity(conn, engine).await?;
+    if id.superuser {
+        return Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Ineligible,
+            "An account with SUPER cannot run restricted reads.",
+        ));
+    }
+    let (read_only,): (i64,) = conn
+        .query_first("SELECT @@session.transaction_read_only")
+        .await
+        .map_err(native)?
+        .ok_or_else(|| changed("The server did not report the transaction mode."))?;
+    if read_only != 1 || !in_read_only_transaction(conn) {
+        return Err(changed("The server did not start a read-only transaction."));
+    }
+    Ok(conn.id())
+}
+
+async fn kill(opts: Opts, thread: u32) {
+    let _ = timeout(Duration::from_secs(5), async {
+        let mut control = Conn::new(opts).await?;
+        let killed = control.query_drop(format!("KILL QUERY {thread}")).await;
+        let _ = control.disconnect().await;
+        killed
+    })
+    .await;
+}
+
+async fn guarded<T>(
+    mut conn: MysqlConnection,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+    work: impl AsyncFnOnce(&mut Conn, RestrictedEngine) -> Result<(T, bool)>,
+) -> Result<T> {
+    if !conn.usable {
+        return Err(changed("The dedicated read connection is unavailable."));
+    }
+    let engine = engine(&conn);
+    let opts = conn.conn.opts().clone();
+    let thread = conn.conn.id();
+    let deadline = Duration::from_secs(u64::from(caps.timeout_seconds)) + GRACE;
+    let outcome = {
+        let mut run = std::pin::pin!(timeout(deadline, work(&mut conn.conn, engine)));
+        let mut cancel = std::pin::pin!(cancel);
+        std::future::poll_fn(|cx| {
+            if cancel.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(Err(RestrictedReadErrorKind::Cancelled));
+            }
+            run.as_mut()
+                .poll(cx)
+                .map(|r| r.map_err(|_| RestrictedReadErrorKind::Timeout))
+        })
+        .await
+    };
+    match outcome {
+        Ok(Ok((result, false))) => {
+            // A drained session rolls back on disconnect.
+            let _ = timeout(Duration::from_secs(2), conn.conn.disconnect()).await;
+            Ok(result)
+        }
+        Ok(Ok((result, true))) => {
+            // Stop the server instead of draining a result past the caps.
+            kill(opts, thread).await;
+            drop(conn);
+            Ok(result)
+        }
+        Ok(Err(e)) => {
+            kill(opts, thread).await;
+            drop(conn);
+            Err(e)
+        }
+        Err(kind) => {
+            kill(opts, thread).await;
+            drop(conn);
+            Err(RestrictedReadError::new(
+                kind,
+                if kind == RestrictedReadErrorKind::Timeout {
+                    "The restricted read exceeded its time limit and was cancelled."
+                } else {
+                    "The restricted read was cancelled."
+                },
+            ))
+        }
+    }
+}
+
+async fn prepare(conn: &mut Conn, sql: &str) -> Result<mysql_async::Statement> {
+    let statement = conn.prep(sql).await.map_err(native)?;
+    if statement.num_params() != 0 {
+        return Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Parameters,
+            "Restricted reads do not bind parameters.",
+        ));
+    }
+    Ok(statement)
+}
+
+/// Execute one caller-supplied statement and return at most `caps` of its result.
+pub async fn execute(
+    conn: MysqlConnection,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+) -> Result<RestrictedReadResult> {
+    let caps = caps.checked()?;
+    guarded(conn, caps, cancel, async move |conn, engine| {
+        let started = Instant::now();
+        let thread = begin(conn, engine, caps).await?;
+        let statement = prepare(conn, sql).await?;
+        let mut result = conn.exec_iter(&statement, ()).await.map_err(native)?;
+        let fields = result.columns().unwrap_or_default();
+        let columns: Vec<Column> = fields.iter().map(values::descriptor).collect();
+        let budget = caps.max_bytes as usize;
+        let mut rows = Vec::new();
+        let mut bytes = 2usize;
+        let mut truncated = None;
+        while let Some(row) = result.next().await.map_err(native)? {
+            if rows.len() as u32 == caps.max_rows {
+                truncated = Some(RestrictedTruncation::Rows);
+                break;
+            }
+            let typed: Vec<Value> = row
+                .unwrap()
+                .into_iter()
+                .zip(fields.iter())
+                .map(|(v, c)| values::cell(v, c))
+                .collect();
+            let size = serde_json::to_vec(&typed)
+                .map(|v| v.len())
+                .unwrap_or(usize::MAX);
+            let separator = usize::from(!rows.is_empty());
+            if bytes.saturating_add(size + separator) > budget {
+                truncated = Some(RestrictedTruncation::Bytes);
+                break;
+            }
+            bytes += size + separator;
+            rows.push(typed);
+        }
+        let complete = truncated.is_none();
+        if complete {
+            // Drain any further result sets (CALL) and confirm the server state.
+            drop(result);
+            if !in_read_only_transaction(conn) || conn.id() != thread {
+                return Err(changed(
+                    "The statement ended the restricted read-only transaction.",
+                ));
+            }
+            let (read_only,): (i64,) = conn
+                .query_first("SELECT @@session.transaction_read_only")
+                .await
+                .map_err(native)?
+                .ok_or_else(|| changed("The server did not report the transaction mode."))?;
+            if read_only != 1 {
+                return Err(changed(
+                    "The statement changed the session transaction mode.",
+                ));
+            }
+            conn.query_drop("ROLLBACK").await.map_err(native)?;
+        } else {
+            // Do not drain a large result: the connection is discarded instead.
+            drop(result);
+        }
+        let result = RestrictedReadResult {
+            columns,
+            row_count: rows.len() as u32,
+            rows,
+            truncated,
+            encoded_bytes: bytes as u32,
+            elapsed_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+        };
+        Ok((result, !complete))
+    })
+    .await
+}
+
+/// Return the server's estimated plan. `EXPLAIN` without `ANALYZE` does not execute it.
+pub async fn explain(
+    conn: MysqlConnection,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+) -> Result<RestrictedExplain> {
+    let caps = caps.checked()?;
+    guarded(conn, caps, cancel, async move |conn, engine| {
+        let started = Instant::now();
+        begin(conn, engine, caps).await?;
+        // The statement alone must prepare as exactly one statement first.
+        drop(prepare(conn, sql).await?);
+        let plan: Option<String> = conn
+            .exec_first(format!("EXPLAIN FORMAT=JSON {sql}"), ())
+            .await
+            .map_err(native)?;
+        conn.query_drop("ROLLBACK").await.map_err(native)?;
+        let plan = plan.ok_or_else(|| changed("The server returned no plan."))?;
+        if plan.contains("\"actual_") || plan.contains("\"r_loops\"") {
+            return Err(changed("The plan reports execution. It was withheld."));
+        }
+        if plan.len() > RESTRICTED_READ_MAX_PLAN_BYTES {
+            return Err(RestrictedReadError::new(
+                RestrictedReadErrorKind::TooLarge,
+                "The estimated plan exceeds 64 KiB.",
+            ));
+        }
+        let plan = RestrictedExplain {
+            plan_json: plan,
+            elapsed_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+        };
+        Ok((plan, false))
+    })
+    .await
+}

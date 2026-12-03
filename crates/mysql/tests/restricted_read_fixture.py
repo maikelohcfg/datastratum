@@ -1,0 +1,72 @@
+"""Run the MySQL 8.4 and MariaDB 11.4 restricted-read refusals against disposable TLS servers.
+
+Ports 23020 (MySQL) and 23021 (MariaDB) are loopback-only and belong to this workstream's block.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts"))
+import fixtures.mysql_profile as profile  # noqa: E402
+
+PORTS = {"mysql": 23020, "mariadb": 23021}
+_run = profile.run
+
+
+def run_with_port(port):
+    def patched(*args, **kwargs):
+        args = tuple(f"127.0.0.1:{port}:3306" if a == "127.0.0.1::3306" else a for a in args)
+        return _run(*args, **kwargs)
+    return patched
+
+
+def main(engines):
+    for engine in engines:
+        profile.run = run_with_port(PORTS[engine])
+        with tempfile.TemporaryDirectory(prefix="ds-rr-", dir=ROOT / "target") as tmp:
+            root = Path(tmp)
+            with profile.start(root, engine) as fixture:
+                password = (root / "reader").read_text().removesuffix("\n")
+                db = profile.DATABASE
+                fixture._admin(f"""
+CREATE TABLE {db}.rr_probe(id BIGINT UNSIGNED PRIMARY KEY, note TEXT, amount DECIMAL(30,10));
+INSERT INTO {db}.rr_probe VALUES (18446744073709551615, 'shared', 12345678901234567890.0123456789), (2, NULL, 0);
+CREATE TABLE {db}.rr_private(id INT, secret TEXT);
+INSERT INTO {db}.rr_private VALUES (1, 'hidden');
+CREATE USER 'ds_rr_reader'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT SELECT ON {db}.rr_probe TO 'ds_rr_reader'@'%';
+GRANT EXECUTE ON {db}.* TO 'ds_rr_reader'@'%';
+CREATE USER 'ds_rr_writer'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, EXECUTE, LOCK TABLES,
+  CREATE TEMPORARY TABLES ON {db}.* TO 'ds_rr_writer'@'%';
+CREATE USER 'ds_rr_super'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT SUPER ON *.* TO 'ds_rr_super'@'%';
+GRANT SELECT ON {db}.* TO 'ds_rr_super'@'%'""")
+                fixture._admin("SET GLOBAL log_bin_trust_function_creators = 1" if engine == "mysql" else "SELECT 1")
+                fixture._admin(f"""DELIMITER //
+CREATE FUNCTION {db}.rr_stamp() RETURNS INT NOT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY DEFINER
+  BEGIN INSERT INTO {db}.rr_probe VALUES (99, 'written', 1); RETURN 1; END//
+CREATE PROCEDURE {db}.rr_write() MODIFIES SQL DATA SQL SECURITY DEFINER
+  INSERT INTO {db}.rr_probe VALUES (98, 'written', 1)//
+DELIMITER """)
+                print(engine, fixture.version, flush=True)
+                subprocess.run(
+                    ["cargo", "test", "--locked", "-p", "datastratum-mysql", "--test", "restricted_read",
+                     "--", "--ignored", "--nocapture"],
+                    cwd=ROOT, check=True,
+                    env=dict(os.environ, DS_RR_ROOT=tmp, DS_RR_FAMILY=engine, DS_RR_PORT=str(fixture.port)),
+                )
+                [after] = fixture._admin(f"SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(id = 99 OR id = 98), 0)) FROM {db}.rr_probe")
+                if after != "2:0":
+                    raise RuntimeError(f"A refused statement changed the fixture ({after})")
+                [tables] = fixture._admin(f"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='{db}' AND TABLE_NAME LIKE 'rr_made%'")
+                if tables != "0":
+                    raise RuntimeError("A refused DDL statement created a table")
+                print(f"{engine}: independent check found the fixture unchanged", flush=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:] or ["mysql", "mariadb"])

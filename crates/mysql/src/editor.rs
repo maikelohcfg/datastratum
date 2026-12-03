@@ -1,5 +1,5 @@
 //! Editor commands execute once on a private, non-reconnecting verified session.
-mod values;
+pub(crate) mod values;
 use super::{Error, Failure, IO_TIMEOUT, MysqlConnection, Report, observe, validate};
 use datastratum_core::{Column, Row as TypedRow};
 use mysql_async::{Conn, Opts, Row, Value, consts::StatusFlags, prelude::Queryable};
