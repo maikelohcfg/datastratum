@@ -25,9 +25,10 @@ Every port is inside the workstream's block, 23000–23099. Fixture state, passw
 | `cargo test -p datastratum-sqlite --test restricted_read` | SQLite enforcement layers | 4 tests passed |
 | `cargo test -p datastratum-application restricted_read` | Admission, digest and one audit event per call (SQLite end to end) | 4 tests passed |
 | `cargo test -p datastratum-mcp-bridge --test stdio` | Real companion process with large frames, SQL tools and credential requests | 11 tests passed |
-| `cargo test -p datastratum-desktop --features fixtures mcp_clients` | Grant registry, review, release, expiry, revocation and decision authorization | 20 passed, 1 ignored (a separate held-privilege script) |
+| `cargo test -p datastratum-desktop --features fixtures mcp_clients` | Grant registry, review, release, expiry, revocation and decision authorization | 21 passed, 1 ignored (a separate held-privilege script) |
 | `cd scripts && python3 mcp_sql_acceptance.py --port 23030` | Full end-to-end path | Passed (desktop test 6.3 s) |
-| `pnpm desktop:build`, then `pnpm desktop:test mcp-sql mcp-clients mcp-query` | Renderer groups | Passed |
+| `cargo clippy --workspace --exclude datastratum-desktop --all-targets --all-features -- -D warnings`, desktop clippy with `fixtures`, both `bindings -- --check`, `cargo test --workspace --exclude datastratum-desktop`, `cargo test -p datastratum-desktop --features fixtures` | Repository checks | Clean. All suites passed. The desktop crate passed 109 tests, with 84 fixture tests ignored. |
+| `pnpm desktop:build`, then `pnpm desktop:test mcp-clients mcp-comparison mcp-rows mcp-query mcp-change mcp-sql mcp-catalog` | Renderer groups | All 7 passed |
 
 The end-to-end path starts with the real `datastratum-mcp` companion over STDIO. The client pairs, and the desktop's Tauri commands carry out inspection, granting, release, decline, revocation and production enablement. The statements run against TLS PostgreSQL 16.16.
 

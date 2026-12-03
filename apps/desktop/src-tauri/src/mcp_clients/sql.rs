@@ -615,11 +615,15 @@ impl Registry {
             };
             self.sql.results.remove(i);
         }
+        // Ended grants are dropped only once none of their results remain listed.
+        let results = &self.sql.results;
         let ended: Vec<_> = self
             .sql
             .grants
             .values()
-            .filter(|g| g.view.status != "active")
+            .filter(|g| {
+                g.view.status != "active" && !results.iter().any(|e| e.view.grant_id == g.view.id)
+            })
             .map(|g| g.view.id.clone())
             .collect();
         if ended.len() > MAX_RESULTS {

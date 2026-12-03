@@ -481,3 +481,37 @@ fn automatic_release_dispatches_within_caps_and_closing_leaves_delivery_uncertai
     assert!(activity.contains("SQL result delivery unconfirmed"));
     let _ = RestrictedReadErrorKind::Refused;
 }
+
+#[test]
+fn pruning_keeps_the_grant_of_every_listed_result() {
+    let mut f = Fixture::new();
+    let (client, session) = f.client(9);
+    let owner = Uuid::new_v4();
+    for _ in 0..(MAX_RESULTS + 8) {
+        let review = f.review(
+            &client,
+            &session,
+            owner,
+            ProfileEnvironment::Staging,
+            reader(),
+        );
+        let grant = f.grant(&client, &review, false).unwrap();
+        let admitted = f.admit(&session, &grant).unwrap();
+        let refused = RestrictedReadError::native(Some("25006".into()), None, "read-only");
+        f.r.finish_sql(&session, &admitted, Err(refused), &f.clock, f.now)
+            .unwrap();
+        f.r.end_sql_grant(&grant, "revoked", "SQL query grant revoked")
+            .unwrap();
+    }
+    f.r.prune_sql(&f.clock, f.now).unwrap();
+    assert_eq!(f.r.sql.results.len(), MAX_RESULTS);
+    for e in &f.r.sql.results {
+        assert!(f.r.sql.grants.contains_key(&e.view.grant_id));
+    }
+    let (grants, results) = f.r.sql_views(&f.clock, f.now);
+    assert!(
+        results
+            .iter()
+            .all(|r| grants.iter().any(|g| g.id == r.grant_id))
+    );
+}
