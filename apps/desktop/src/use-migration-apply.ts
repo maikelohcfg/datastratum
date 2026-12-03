@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MigrationApplyStatus } from "../../../packages/contracts/src/index";
-import { applyAction, getApplyStatus, type ApplyAction, type ApplyPair } from "./migration-apply-native";
+import { applyAction, getApplyStatus, type ApplyAction, type ApplyChoice, type ApplyPair } from "./migration-apply-native";
 import { captureError } from "./schema-snapshot-native";
 
 function problem(error: unknown) {
@@ -56,7 +56,7 @@ export function useMigrationApply(pair: ApplyPair) {
     document.addEventListener("visibilitychange", poll);
     return () => { clearInterval(timer); window.removeEventListener("focus", poll); document.removeEventListener("visibilitychange", poll); };
   }, [status?.phase, !!status, !!error, read]);
-  const run = async (action: ApplyAction, approved?: MigrationApplyStatus, confirmed?: number[]) => {
+  const run = async (action: ApplyAction, approved?: MigrationApplyStatus, choice?: ApplyChoice) => {
     if (!alive.current || issuing.current || error) return;
     if (action === "start" && (!approved?.approvalId || approved.approvalId !== current.current?.approvalId || approved.sqlHash !== current.current.sqlHash || current.current.phase !== "ready")) return;
     if (action === "start") submitted.current = true;
@@ -64,7 +64,7 @@ export function useMigrationApply(pair: ApplyPair) {
     const token = ++epoch.current;
     setBusy(true);
     try {
-      const reply = await applyAction(pair, action, current.current ?? undefined, confirmed);
+      const reply = await applyAction(pair, action, current.current ?? undefined, choice);
       if (alive.current && token === epoch.current) accept(reply);
     } catch (cause) {
       if (alive.current && epoch.current === token) setError(problem(cause));

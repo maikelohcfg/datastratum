@@ -366,6 +366,7 @@ fn index(name: &str, column: &str) -> SnapshotIndex {
     SnapshotIndex {
         name: name.into(),
         definition: format!("CREATE INDEX {name} ON s.entries USING btree ({column})"),
+        replica_identity: None,
     }
 }
 fn key(name: &str, kind: SnapshotKeyKind, definition: &str) -> SnapshotKey {
@@ -420,17 +421,18 @@ fn seeded(development: bool) -> SnapshotContent {
             "PRIMARY KEY (id)",
         ),
     ];
-    customers.indexes = vec![
+    customers.indexes =
+        vec![
         SnapshotIndex {
             name: "customers_email_key".into(),
             definition:
                 "CREATE UNIQUE INDEX customers_email_key ON public.customers USING btree (email)"
-                    .into(),
+                    .into(), replica_identity: None,
         },
         SnapshotIndex {
             name: "customers_pkey".into(),
             definition: "CREATE UNIQUE INDEX customers_pkey ON public.customers USING btree (id)"
-                .into(),
+                .into(), replica_identity: None,
         },
     ];
     let mut orders = table(
@@ -476,10 +478,12 @@ fn seeded(development: bool) -> SnapshotContent {
                     "customer_id"
                 }
             ),
+            replica_identity: None,
         },
         SnapshotIndex {
             name: "orders_pkey".into(),
             definition: "CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)".into(),
+            replica_identity: None,
         },
     ];
     let mut capture = content(vec![customers, orders]);
@@ -608,6 +612,83 @@ fn seeded_staging_definitions_demote_development_with_destructive_steps() {
 }
 
 #[test]
+fn the_replica_identity_index_is_never_dropped_or_replaced() {
+    let marked = |mut capture: SnapshotContent| {
+        let orders = capture
+            .tables
+            .iter_mut()
+            .find(|t| t.name == "orders")
+            .unwrap();
+        let lookup = orders
+            .indexes
+            .iter_mut()
+            .find(|i| i.name == "orders_customer_lookup")
+            .unwrap();
+        lookup.replica_identity = Some(true);
+        capture
+    };
+    // Replacing the changed index would drop the replica identity.
+    let pair = Comparison::new(
+        "dev".into(),
+        "staging".into(),
+        seeded(true),
+        marked(seeded(false)),
+    )
+    .unwrap();
+    let plan = pair.migration_plan().unwrap();
+    assert!(
+        !plan
+            .steps
+            .iter()
+            .any(|s| s.object.name == "orders_customer_lookup")
+    );
+    assert!(!plan.sql.contains("orders_customer_lookup"));
+    let refused = plan
+        .omissions
+        .iter()
+        .find(|o| o.observation.object.name == "orders_customer_lookup")
+        .unwrap();
+    assert!(
+        refused.reason.contains("replica identity"),
+        "{}",
+        refused.reason
+    );
+    // The other differences are still planned.
+    assert!(plan.steps.iter().any(|s| s.kind == Step::AddColumn));
+    // A target-only replica identity index is not dropped either.
+    let mut source = table("entries", vec![column("id", "integer", None)]);
+    source.indexes.push(index("entries_id", "id"));
+    let mut target = source.clone();
+    target.indexes.push(index("entries_identity", "id"));
+    target.indexes[1].replica_identity = Some(true);
+    let pair = Comparison::new(
+        "l".into(),
+        "r".into(),
+        content(vec![source.clone()]),
+        content(vec![target.clone()]),
+    )
+    .unwrap();
+    let plan = pair.migration_plan().unwrap();
+    assert!(plan.steps.is_empty());
+    assert!(
+        plan.omissions[0]
+            .reason
+            .contains("REPLICA IDENTITY USING INDEX")
+    );
+    // The same unmarked index is an ordinary destructive drop.
+    target.indexes[1].replica_identity = None;
+    let pair = Comparison::new(
+        "l".into(),
+        "r".into(),
+        content(vec![source]),
+        content(vec![target]),
+    )
+    .unwrap();
+    let plan = pair.migration_plan().unwrap();
+    assert_eq!(kinds(&plan), [(Step::DropIndex, "entries_identity", 1)]);
+}
+
+#[test]
 fn validation_only_plans_run_in_one_transaction_with_a_weaker_lock() {
     let mut source = table("entries", vec![column("qty", "integer", None)]);
     source.keys.push(key(
@@ -670,7 +751,7 @@ fn additions_defaults_drops_and_unique_indexes_cover_every_supported_shape() {
     );
     source.indexes = vec![SnapshotIndex {
         name: "entries_code_born".into(),
-        definition: "CREATE UNIQUE INDEX entries_code_born ON s.entries USING btree (code, born DESC NULLS LAST)".into(),
+        definition: "CREATE UNIQUE INDEX entries_code_born ON s.entries USING btree (code, born DESC NULLS LAST)".into(), replica_identity: None,
     }];
     let mut target = table(
         "entries",
@@ -764,15 +845,18 @@ fn unsupported_differences_are_listed_with_reasons_and_remain_after_applying() {
         SnapshotIndex {
             name: "entries_id_key".into(),
             definition: "CREATE UNIQUE INDEX entries_id_key ON s.entries USING btree (id)".into(),
+            replica_identity: None,
         },
         SnapshotIndex {
             name: "entries_lower".into(),
             definition: "CREATE INDEX entries_lower ON s.entries USING btree (lower(id::text))"
                 .into(),
+            replica_identity: None,
         },
         SnapshotIndex {
             name: "entries_pkey".into(),
             definition: "CREATE UNIQUE INDEX entries_pkey ON s.entries USING btree (id)".into(),
+            replica_identity: None,
         },
     ];
     let mut target = table(
@@ -907,6 +991,7 @@ fn omission_reasons_preserve_position_dependency_default_and_schema_name_evidenc
     sibling.indexes.push(SnapshotIndex {
         name: "reserved".into(),
         definition: "CREATE INDEX reserved ON s.occupied USING btree (x)".into(),
+        replica_identity: None,
     });
     let pair = Comparison::new(
         "l".into(),
@@ -982,6 +1067,7 @@ fn each_emitted_identifier_must_be_visible_in_exact_sql() {
                 quoted(table_name),
                 quoted(col)
             ),
+            replica_identity: None,
         };
         let mut source = table(
             table_name,
@@ -1164,5 +1250,104 @@ fn a_validation_that_did_not_commit_is_reported_as_a_planned_difference() {
             .rows
             .iter()
             .any(|r| r.object.name == "phone" && r.state == VerifiedState::Expected)
+    );
+}
+
+#[test]
+fn each_transaction_outcome_is_read_from_the_objects_it_changes() {
+    use ObservedTransaction::{Committed, NotCommitted, Undetermined};
+    let (dev, staging) = (seeded(true), seeded(false));
+    let pair = Comparison::new("dev".into(), "staging".into(), dev, staging.clone()).unwrap();
+    let plan = pair.migration_plan().unwrap();
+    let both = pair.expected_migration_target(&plan).unwrap();
+    let observe = |content: &SnapshotContent| pair.observed_transactions(&plan, content).unwrap();
+    assert_eq!(observe(&both), [Committed, Committed]);
+    assert_eq!(observe(&staging), [NotCommitted, NotCommitted]);
+    // The main transaction committed. Validation did not, so the constraint is NOT VALID.
+    let mut main_only = both.clone();
+    let definition = |content: &SnapshotContent| {
+        let orders = content.tables.iter().find(|t| t.name == "orders").unwrap();
+        let key = orders.keys.iter().find(|k| k.name == "orders_status_check");
+        key.unwrap().definition.clone().unwrap()
+    };
+    let validated = definition(&both);
+    let orders = main_only
+        .tables
+        .iter_mut()
+        .find(|t| t.name == "orders")
+        .unwrap();
+    let key = orders
+        .keys
+        .iter_mut()
+        .find(|k| k.name == "orders_status_check");
+    key.unwrap().definition = Some(format!("{validated} NOT VALID"));
+    assert_eq!(observe(&main_only), [Committed, NotCommitted]);
+    // An unrelated change elsewhere does not hide either outcome.
+    let mut unrelated = main_only.clone();
+    unrelated.tables[0].columns[0].default_expression = Some("'x'::text".into());
+    assert_eq!(observe(&unrelated), [Committed, NotCommitted]);
+    // Another expression in place of the validated constraint establishes nothing about validation.
+    let mut replaced = both.clone();
+    let orders = replaced
+        .tables
+        .iter_mut()
+        .find(|t| t.name == "orders")
+        .unwrap();
+    let key = orders
+        .keys
+        .iter_mut()
+        .find(|k| k.name == "orders_status_check");
+    key.unwrap().definition = Some("CHECK ((status = ANY (ARRAY['open'::text]))) NOT VALID".into());
+    assert_eq!(observe(&replaced), [Undetermined, Undetermined]);
+}
+
+#[test]
+fn validation_binds_to_the_reviewed_expression_through_the_grammar() {
+    let (dev, staging) = (seeded(true), seeded(false));
+    let pair = Comparison::new("dev".into(), "staging".into(), dev, staging).unwrap();
+    let plan = pair.migration_plan().unwrap();
+    let reviewed = "CHECK ((status = ANY (ARRAY['open'::text, 'paid'::text, 'shipped'::text, 'refunded'::text])))";
+    for s in &plan.steps {
+        let expected = (s.kind == Step::ValidateCheck).then_some(reviewed);
+        assert_eq!(s.definition.as_deref(), expected, "{}", s.number);
+    }
+    let live = format!("{reviewed} NOT VALID");
+    assert!(pending_validation_matches(reviewed, &live));
+    // Validated already, a different expression, a different column spelling,
+    // or text outside the grammar never matches.
+    assert!(!pending_validation_matches(reviewed, reviewed));
+    assert!(!pending_validation_matches(
+        reviewed,
+        "CHECK ((status = ANY (ARRAY['open'::text, 'paid'::text]))) NOT VALID"
+    ));
+    assert!(!pending_validation_matches(
+        reviewed,
+        &live.replace("(status", "(\"Status\"")
+    ));
+    assert!(!pending_validation_matches(&live, &live));
+    assert!(!pending_validation_matches(
+        reviewed,
+        "CHECK ((lower(status) = 'open'::text)) NOT VALID"
+    ));
+    // A validation-only plan carries the reference expression too.
+    let mut source = table("entries", vec![column("qty", "integer", None)]);
+    source.keys.push(key(
+        "qty_positive",
+        SnapshotKeyKind::Check,
+        "CHECK ((qty > 0))",
+    ));
+    let mut target = source.clone();
+    target.keys[0].definition = Some("CHECK ((qty > 0)) NOT VALID".into());
+    let pair = Comparison::new(
+        "l".into(),
+        "r".into(),
+        content(vec![source]),
+        content(vec![target]),
+    )
+    .unwrap();
+    let plan = pair.migration_plan().unwrap();
+    assert_eq!(
+        plan.steps[0].definition.as_deref(),
+        Some("CHECK ((qty > 0))")
     );
 }

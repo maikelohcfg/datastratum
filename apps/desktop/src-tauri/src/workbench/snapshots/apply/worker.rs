@@ -1,17 +1,32 @@
 use super::*;
 use migration::{Outcome, Phase as DriverPhase};
 
-#[allow(clippy::too_many_arguments)]
+/// Everything the renderer submits with Apply. Each part must match the
+/// prepared review or the run is refused before it is claimed.
+pub(super) struct Approval {
+    pub(super) id: String,
+    pub(super) plan: String,
+    pub(super) sql: String,
+    /// Exactly the plan's destructive step numbers, confirmed by the operator.
+    pub(super) destructive: Vec<u32>,
+    /// The statement bound shown and chosen in the approval dialog.
+    pub(super) statement_bound: Bound,
+}
+
 pub(super) async fn start(
     jobs: &crate::background_jobs::Jobs,
     snaps: &Snapshots,
     profiles: &Profiles,
     key: Pair,
-    approval: String,
-    hash: String,
-    sql_hash: String,
-    destructive: Vec<u32>,
+    approval: Approval,
 ) -> Result<Status> {
+    let Approval {
+        id: approval,
+        plan: hash,
+        sql: sql_hash,
+        destructive,
+        statement_bound,
+    } = approval;
     if let Some(status) = journal::recover(snaps, key.clone()).await? {
         return if status.plan_fingerprint == hash && status.sql_hash == sql_hash {
             Ok(status)
@@ -37,7 +52,10 @@ pub(super) async fn start(
         ));
     }
     let permit = jobs.admit().map_err(|s| error(Kind::Limit, s))?;
-    let plan = prep.plan.clone();
+    // The receipt binds the chosen bound, so the writer and any later
+    // recovery use exactly what the operator approved.
+    let mut plan = prep.plan.clone();
+    Arc::make_mut(&mut plan).statement_bound = statement_bound;
     if let Err(e) = plan.policy(profiles, true).await {
         issue(&mut prep.status, e);
         prep.live = None;
@@ -57,6 +75,7 @@ pub(super) async fn start(
     let mut initial = prep.status.clone();
     initial.approval_id = None;
     initial.run_id = Some(id.to_string());
+    initial.statement_bound = statement_bound;
     initial.phase = Phase::Running;
     initial.message = "The approved transaction is starting on its bound writer.".into();
     let (status, claimed) = journal::claim(snaps, plan.clone(), writer.clone(), initial).await?;
@@ -165,11 +184,16 @@ async fn execute(
     } = admitted;
     let run = id.to_string();
     let guard_cause = std::sync::Mutex::new(None::<Error>);
+    let execution = migration::Execution {
+        statement_timeout: Duration::from_secs(plan.statement_bound.seconds()),
+        same_check: datastratum_application::comparison::migration::pending_validation_matches,
+    };
     let outcome = migration::apply(
         &mut live.session,
         &plan.native,
         &plan.steps,
         &writer,
+        &execution,
         cancel,
         |phase| {
             let key = key.clone();
@@ -201,30 +225,10 @@ async fn execute(
     let _ = journal::update(snaps, key.clone(), run, move |_, s| {
         s.approval_id = None;
         s.fresh_target = fresh;
-        match outcome {
-            Outcome::Committed => {
-                s.phase = Phase::Committed;
-                s.message = "PostgreSQL acknowledged COMMIT. Verify the resulting schema using a fresh connection.".into();
-            }
-            Outcome::CommitUnknown(e) => {
-                s.phase = Phase::Unknown;
-                s.message = e.message;
-                s.sqlstate = e.sqlstate;
-            }
-            Outcome::Partial(e) => mark_partial(s, e),
-            Outcome::RolledBack(e) => {
-                let cause = declined.unwrap_or_else(||failure(e));
-                mark_rollback(s, cause);
-            }
-            Outcome::Rejected(e) => issue(s, failure(e)),
-            Outcome::Aborted(e) => {
-                s.phase = Phase::Failed;
-                s.message = e.message;
-                s.sqlstate = e.sqlstate;
-            }
-        }
+        record(s, outcome, declined);
         Ok(())
-    }).await;
+    })
+    .await;
 }
 
 /// The first transaction is durable and validation definitely did not commit.
@@ -277,27 +281,104 @@ async fn authorize_step(
         if !validating && matches!(phase, DriverPhase::Committing | DriverPhase::Step(1)) {
             comparison::migration::still_current(db, &p.target)?;
         }
-        match phase {
-            DriverPhase::Step(n) => {
-                s.completed_steps = n.saturating_sub(1);
-                s.message = format!("Executing step {n} of {}.", s.step_count);
-            }
-            DriverPhase::Committing => {
-                s.completed_steps = s.step_count;
-                s.phase = Phase::Committing;
-                s.message = if validating {
-                    "The first transaction committed and validation completed. Awaiting PostgreSQL’s reply to the validation commit.".into()
-                } else {
-                    "All statements completed. Awaiting PostgreSQL’s commit reply.".into()
-                };
-            }
-            DriverPhase::Validating => {
-                s.phase = Phase::Validating;
-                s.message = "PostgreSQL acknowledged the first COMMIT. Its steps are in place. Validating the added CHECK constraints in a second transaction.".into();
-            }
-        }
+        progress(s, &p.steps, phase);
         Ok(())
     })
     .await?;
     Ok(status.phase != Phase::Cancelling)
+}
+
+/// Statements count as executed when they ran and as completed only once
+/// PostgreSQL acknowledged their transaction's COMMIT.
+pub(super) fn progress(s: &mut Status, steps: &[MigrationStep], phase: DriverPhase) {
+    let validating = s.phase == Phase::Validating;
+    let current = if validating { 2 } else { 1 };
+    let open = |s: &mut Status, to: Tx| {
+        if let Some(t) = s.transactions.get_mut(current as usize - 1) {
+            *t = to;
+        }
+    };
+    match phase {
+        DriverPhase::Step(n) => {
+            s.executed_steps = n.saturating_sub(1);
+            open(s, Tx::Open);
+            s.message = format!(
+                "Executing step {n} of {}. Nothing in this transaction is committed until PostgreSQL acknowledges its COMMIT.",
+                s.step_count
+            );
+        }
+        DriverPhase::Committing => {
+            s.executed_steps = steps_through(steps, current);
+            open(s, Tx::Committing);
+            s.phase = Phase::Committing;
+            s.message = if validating {
+                "The main transaction committed and its steps are in place. Validation ran and is not committed until PostgreSQL replies to its COMMIT.".into()
+            } else {
+                "All statements ran and are not committed until PostgreSQL replies to the COMMIT."
+                    .into()
+            };
+        }
+        // Recorded before the validation transaction starts, so a later
+        // stop can still report that the main transaction committed.
+        DriverPhase::Validating => {
+            s.phase = Phase::Validating;
+            if let Some(main) = s.transactions.first_mut() {
+                *main = Tx::Committed;
+            }
+            s.completed_steps = steps_through(steps, 1);
+            s.executed_steps = s.completed_steps;
+            s.message = "PostgreSQL acknowledged the first COMMIT. Its steps are in place. Validating the added CHECK constraints in a second transaction.".into();
+        }
+    }
+}
+
+/// The writer's outcome. Acknowledged COMMITs are final. Only a COMMIT that may
+/// have been dispatched becomes unknown.
+pub(super) fn record(s: &mut Status, outcome: Outcome, declined: Option<Error>) {
+    match outcome {
+        Outcome::Committed => {
+            s.phase = Phase::Committed;
+            s.message = "PostgreSQL acknowledged COMMIT. Verify the resulting schema using a fresh connection.".into();
+            settle(
+                s,
+                &[Tx::NotStarted, Tx::Open, Tx::Committing],
+                Tx::Committed,
+            );
+            s.executed_steps = s.step_count;
+            s.completed_steps = s.step_count;
+        }
+        Outcome::CommitUnknown(e) => {
+            s.phase = Phase::Unknown;
+            s.message = e.message;
+            s.sqlstate = e.sqlstate;
+            settle(s, &[Tx::Committing], Tx::Unknown);
+        }
+        // completed_steps already counts the main transaction, recorded
+        // when PostgreSQL acknowledged its COMMIT.
+        Outcome::Partial(e) => {
+            mark_partial(s, e);
+            settle(
+                s,
+                &[Tx::NotStarted, Tx::Open, Tx::Committing],
+                Tx::NotCommitted,
+            );
+        }
+        Outcome::RolledBack(e) => {
+            let cause = declined.unwrap_or_else(|| failure(e));
+            mark_rollback(s, cause);
+            settle(s, &[Tx::Open, Tx::Committing], Tx::NotCommitted);
+        }
+        Outcome::Rejected(e) => {
+            issue(s, failure(e));
+            settle(s, &[Tx::Open, Tx::Committing], Tx::NotCommitted);
+        }
+        // ROLLBACK went unacknowledged. COMMIT was never sent, so the
+        // server aborts the transaction when the connection ends.
+        Outcome::Aborted(e) => {
+            s.phase = Phase::Failed;
+            s.message = e.message;
+            s.sqlstate = e.sqlstate;
+            settle(s, &[Tx::Open, Tx::Committing], Tx::NotCommitted);
+        }
+    }
 }

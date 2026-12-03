@@ -52,6 +52,12 @@ pub struct SnapshotKey {
 pub struct SnapshotIndex {
     pub name: String,
     pub definition: String,
+    /// True when the table uses this index as `REPLICA IDENTITY USING INDEX`.
+    /// Captures omit the field for every other index, so their digests and
+    /// those saved before the field existed are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replica_identity: Option<bool>,
 }
 
 /// Native storage representation. The desktop requests individual pages.

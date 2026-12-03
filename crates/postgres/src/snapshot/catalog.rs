@@ -91,9 +91,10 @@ FROM (
 
 pub const INDEXES: &str = r#"
 SELECT e.indrelid,e.name,CASE WHEN octet_length(native.definition)<=$3 THEN native.definition END,
-       e.valid AND native.definition IS NOT NULL
+       e.valid AND native.definition IS NOT NULL,e.replident
 FROM (
-    SELECT x.indrelid,i.oid,i.relname::text AS name,x.indisvalid AND x.indislive AND x.indisready AS valid
+    SELECT x.indrelid,i.oid,i.relname::text AS name,x.indisvalid AND x.indislive AND x.indisready AS valid,
+           x.indisreplident AS replident
     FROM pg_index x JOIN pg_class i ON i.oid=x.indexrelid WHERE x.indrelid=ANY($1::oid[])
     ORDER BY x.indrelid,i.relname COLLATE "C" LIMIT $2
 ) e CROSS JOIN LATERAL (

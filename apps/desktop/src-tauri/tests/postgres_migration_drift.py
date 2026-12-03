@@ -68,9 +68,14 @@ class Terminator:
                 header = await up_reader.readexactly(5)
                 body = await up_reader.readexactly(struct.unpack("!I", header[1:])[0] - 4)
                 if header[:1] == b"C" and body == b"COMMIT\0" and self.drop_commit and self.drop_commit.exists():
-                    # The server committed. The client never receives the acknowledgement.
-                    self.drop_commit.unlink()
-                    return
+                    # The flag holds how many COMMIT replies still pass before one is lost.
+                    passing = self.drop_commit.read_text().strip()
+                    if passing.isdigit() and int(passing) > 0:
+                        self.drop_commit.write_text(str(int(passing) - 1))
+                    else:
+                        # The server committed. The client never receives the acknowledgement.
+                        self.drop_commit.unlink()
+                        return
                 writer.write(header + body)
                 await writer.drain()
 

@@ -90,28 +90,44 @@ pub(super) async fn lock(
 
 /// After the first transaction commits, the validation transaction binds to the
 /// exact constraints the plan validates: each must still be a local CHECK
-/// constraint marked NOT VALID on the reviewed table.
+/// constraint marked NOT VALID on the reviewed table, with the reviewed expression.
 pub(super) async fn validation(
     client: &Client,
     target: &Target,
     schema_oid: u32,
     steps: &[MigrationStep],
+    same_check: fn(&str, &str) -> bool,
 ) -> Result<()> {
     lock(client, target, schema_oid, steps).await?;
     let tables: Vec<_> = steps.iter().map(|s| s.object.table.as_str()).collect();
     let names: Vec<_> = steps.iter().map(|s| s.object.name.as_str()).collect();
-    let pending: i64 = client
-        .query_one(
-            r#"SELECT count(*) FROM unnest($2::text[],$3::text[]) AS n(tbl,name)
+    let pending = client
+        .query(
+            r#"SELECT CASE WHEN octet_length(d.definition)<=4096 THEN d.definition END
+               FROM unnest($2::text[],$3::text[]) WITH ORDINALITY AS n(tbl,name,position)
                JOIN pg_class c ON c.relnamespace=$1 AND c.relname::text=n.tbl COLLATE "C"
                JOIN pg_constraint k ON k.conrelid=c.oid AND k.conname::text=n.name COLLATE "C"
-               WHERE k.contype='c' AND NOT k.convalidated AND k.conislocal AND k.coninhcount=0"#,
+               CROSS JOIN LATERAL (SELECT pg_get_constraintdef(k.oid) AS definition) d
+               WHERE k.contype='c' AND NOT k.convalidated AND k.conislocal AND k.coninhcount=0
+               ORDER BY n.position"#,
             &[&schema_oid, &tables, &names],
         )
-        .await?
-        .try_get(0)?;
-    if pending != steps.len() as i64 {
+        .await?;
+    if pending.len() != steps.len() {
         return Err(MigrationError::stale());
+    }
+    for (step, row) in steps.iter().zip(pending) {
+        let live: Option<String> = row.try_get(0)?;
+        let reviewed = step.definition.as_deref();
+        if !reviewed
+            .zip(live.as_deref())
+            .is_some_and(|(r, l)| same_check(r, l))
+        {
+            return Err(MigrationError::new(
+                Failure::Stale,
+                "A constraint to validate no longer has the reviewed expression. It stays NOT VALID.",
+            ));
+        }
     }
     Ok(())
 }
@@ -207,12 +223,23 @@ pub(super) async fn admit(
                     SELECT FROM pg_constraint k WHERE k.conrelid=w.oid AND k.conname::text=w.name COLLATE "C"
                     AND k.contype='c' AND k.conislocal AND k.coninhcount=0
                     AND (w.kind='drop_check' OR NOT k.convalidated)
-                )))
+                ))),
+          -- Dropping the REPLICA IDENTITY USING INDEX index needs its own decision.
+          NOT EXISTS (SELECT FROM work w JOIN pg_index x ON x.indrelid=w.oid
+               JOIN pg_class i ON i.oid=x.indexrelid
+               WHERE w.kind='drop_index' AND x.indisreplident
+                 AND i.relnamespace=$1 AND i.relname::text=w.name COLLATE "C")
     "#,&[&live.schema_oid,&tables,&names,&kinds]).await?;
     if !row.try_get::<_, bool>(0)? {
         return Err(MigrationError::new(
             Failure::Denied,
             "The live PostgreSQL role or database does not permit all reviewed schema changes.",
+        ));
+    }
+    if !row.try_get::<_, bool>(2)? {
+        return Err(MigrationError::new(
+            Failure::Stale,
+            "A reviewed step would drop or replace an index that is the table's replica identity. Capture the target again and review the new comparison.",
         ));
     }
     if !row.try_get::<_, bool>(1)? {

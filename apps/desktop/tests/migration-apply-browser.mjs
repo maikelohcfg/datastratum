@@ -53,7 +53,8 @@ function applyFixture() {
       const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(db.sql));
       s = state.receipt = { referenceId, targetId, phase:"disconnected",verification:"unchecked", planFingerprint:args.planFingerprint,
         sqlHash:Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2,"0")).join(""), runId:null, approvalId:null,
-        endpoint:"[127.0.0.1]:5432",lockSummary:"ACCESS EXCLUSIVE through commit on Order Lines.",stepCount:steps.length,destructiveSteps:destructive,omissionCount:2,unexpectedCount:0,completedSteps:0,
+        endpoint:"[127.0.0.1]:5432",lockSummary:"ACCESS EXCLUSIVE through commit on Order Lines.",stepCount:steps.length,destructiveSteps:destructive,omissionCount:2,unexpectedCount:0,completedSteps:0,executedSteps:0,
+        transactions:db.drift ? ["not_started","not_started"] : ["not_started"],statementBound:"15s",
         message:"Open the saved Staging profile to check its target.",sqlstate:null,freshTarget:null };
       return structuredClone(s);
     }
@@ -76,8 +77,11 @@ function applyFixture() {
     if (op === "check") Object.assign(s,{phase:state.check,approvalId:state.check==="ready" ? "approval-t1":null,sqlstate:state.check==="denied"?"42501":null,message:"Native preflight completed."});
     if (op === "start") {
       if (s.phase !== "ready" || args.planFingerprint !== s.planFingerprint || args.sqlHash !== s.sqlHash || args.approvalId !== s.approvalId ||
-          JSON.stringify(args.destructiveSteps) !== JSON.stringify(s.destructiveSteps)) throw Error("Invalid approval");
-      Object.assign(s,{phase:state.start,approvalId:null,runId:"run-65",completedSteps:1,message:"One statement completed."});
+          JSON.stringify(args.destructiveSteps) !== JSON.stringify(s.destructiveSteps) || !["15s","1min","5min","15min"].includes(args.statementBound)) throw Error("Invalid approval");
+      Object.assign(s,{phase:state.start,approvalId:null,runId:"run-65",executedSteps:1,completedSteps:0,statementBound:args.statementBound,
+        transactions:db.drift ? ["open","not_started"] : ["open"],message:"One statement ran."});
+      if (state.start === "committing") Object.assign(s,{executedSteps:3,transactions:["committing"]});
+      if (state.start === "validating") Object.assign(s,{executedSteps:6,completedSteps:6,transactions:["committed","open"]});
       if (state.loseReply) throw Error("Lost delivery");
     }
     if (op === "cancel") Object.assign(s,{phase:"cancelling",message:"PostgreSQL is processing the cancellation request."});
@@ -124,12 +128,36 @@ async function verifyDriftApply(browser, origin, watch) {
     await confirm.uncheck(); assert.ok(await button("Apply to Staging",dialog).isDisabled());
     assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await confirm.check();
+    // The statement limit defaults to 15 seconds. A longer limit states how long locks can be held.
+    const limit = dialog.getByRole("group",{name:"Statement time limit"});
+    assert.ok(await limit.getByRole("radio",{name:"15 seconds (default)",exact:true}).isChecked());
+    await limit.getByText(/^Each statement stops after 15 seconds/).waitFor();
+    await limit.getByRole("radio",{name:"5 minutes",exact:true}).check();
+    await limit.getByText(/^Each statement may run for up to 5 minutes\. The locks listed above stay held .* Each wait for a lock still stops after 2 seconds\.$/).waitFor();
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await page.evaluate(()=>{window.applyTest.start="validating";});
     await button("Apply to Staging",dialog).click(); await heading("Validating CHECK constraints");
-    const started = await page.evaluate(() => window.applyTest.calls.filter(c => c.op === "start").map(c => c.args.destructiveSteps));
-    assert.deepEqual(started, [[1,4]]);
+    const started = await page.evaluate(() => window.applyTest.calls.filter(c => c.op === "start").map(c => [c.args.destructiveSteps, c.args.statementBound]));
+    assert.deepEqual(started, [[[1,4], "5min"]]);
     assert.equal(await button("Cancel transaction",apply).count(), 0);
-    await page.evaluate(()=>Object.assign(window.applyTest.receipt,{phase:"partial",sqlstate:"23514",completedSteps:7,
+    await apply.getByText("Each validation statement may run for up to 5 minutes and cannot be cancelled from here.",{exact:false}).waitFor();
+    // Validation ran. It is not committed until PostgreSQL replies to its COMMIT.
+    await page.evaluate(()=>Object.assign(window.applyTest.receipt,{phase:"committing",executedSteps:7,completedSteps:6,transactions:["committed","committing"],
+      message:"The main transaction committed and its steps are in place. Validation ran and is not committed until PostgreSQL replies to its COMMIT."}));
+    await heading("Waiting for validation commit acknowledgement");
+    await apply.getByText("7 of 7 statements executed on Staging · 6 committed. 1 executed statement is not committed until PostgreSQL acknowledges COMMIT.").waitFor();
+    // The desktop stopped awaiting that reply. Recovery reports the main commit and an unknown validation.
+    await page.evaluate(()=>Object.assign(window.applyTest.receipt,{phase:"unknown",transactions:["committed","unknown"],
+      message:"The original desktop stopped while awaiting PostgreSQL’s reply to the validation COMMIT. The main transaction committed and its steps are in place. Whether validation committed is still unknown. Verify from a fresh connection."}));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await heading("Main transaction committed · Validation outcome unknown");
+    const outcomes = apply.getByRole("definition");
+    assert.deepEqual(await apply.locator(".ma-transactions").first().evaluate(el => [...el.querySelectorAll("dt,dd")].map(n => n.textContent)),
+      ["Main transaction","Committed","Validation transaction","Unknown · verify from a fresh connection"]);
+    assert.ok(await outcomes.count() >= 2);
+    await apply.getByText("Capture and transaction details").click();
+    await apply.getByText("5 minutes",{exact:true}).waitFor();
+    await page.evaluate(()=>Object.assign(window.applyTest.receipt,{phase:"partial",sqlstate:"23514",executedSteps:7,completedSteps:6,transactions:["committed","not_committed"],
       message:"The first transaction committed and its steps are in place. Validation did not commit. PostgreSQL reported: check constraint \"orders_status_check\" of relation \"orders\" is violated by some row. The added CHECK constraints remain NOT VALID."}));
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await heading("First transaction committed · Validation failed");
@@ -215,7 +243,10 @@ export async function verifyMigrationApply(browser, origin, watch) {
     await startNew(); await ready(); await page.evaluate(()=>{window.applyTest.start="committing";});
     await approve(); await heading("Waiting for commit acknowledgement");
     assert.equal(await button("Cancel transaction",apply).count(),0);
-    await page.evaluate(()=>Object.assign(window.applyTest.receipt,{phase:"committed",completedSteps:3,message:"COMMIT acknowledged."}));
+    // Every statement ran. None counts as committed before PostgreSQL acknowledges COMMIT.
+    await apply.getByText("3 of 3 statements executed on Staging · 0 committed. 3 executed statements are not committed until PostgreSQL acknowledges COMMIT.").waitFor();
+    assert.equal(await page.evaluate(() => window.applyTest.calls.filter(c => c.op === "start").at(-1).args.statementBound), "15s");
+    await page.evaluate(()=>Object.assign(window.applyTest.receipt,{phase:"committed",completedSteps:3,executedSteps:3,transactions:["committed"],message:"COMMIT acknowledged."}));
     await heading("Commit acknowledged"); await button("Verify on fresh connection",apply).click();
     await heading("3 changes verified"); await button("Inspect remaining differences",apply).click(); await heading("Remaining differences");
     await apply.getByText("Line price lookup",{exact:false}).first().waitFor();

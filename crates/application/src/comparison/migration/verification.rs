@@ -26,6 +26,18 @@ pub struct VerifiedObject {
     pub section: VerificationSection,
     pub state: VerifiedState,
 }
+/// What one fresh observation shows about one transaction of a plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservedTransaction {
+    /// Every object the transaction changes shows its state after the
+    /// transaction or after a later one.
+    Committed,
+    /// Every object the transaction changes shows its state before it.
+    NotCommitted,
+    /// The objects show neither, for example after another change.
+    Undetermined,
+}
+
 #[derive(Debug)]
 pub struct MigrationVerification {
     pub expected: bool,
@@ -128,6 +140,67 @@ impl Comparison {
             table.keys.sort_by(|a, b| a.name.cmp(&b.name));
         }
         Some(expected)
+    }
+
+    /// One entry per transaction of the plan, in order. Only the objects the
+    /// plan changes are compared, so unrelated changes do not hide the outcome.
+    pub fn observed_transactions(
+        &self,
+        plan: &MigrationPlan,
+        observed: &SnapshotContent,
+    ) -> Option<Vec<ObservedTransaction>> {
+        let count = plan.steps.iter().map(|s| s.transaction).max()?;
+        // states[t] is the expected target once transactions 1 through t committed.
+        let mut states = vec![deltas(&self.target, observed)?];
+        for t in 1..=count {
+            let through = MigrationPlan {
+                steps: plan
+                    .steps
+                    .iter()
+                    .filter(|s| s.transaction <= t)
+                    .cloned()
+                    .collect(),
+                omissions: vec![],
+                sql: String::new(),
+            };
+            states.push(deltas(
+                &self.expected_migration_target(&through)?,
+                observed,
+            )?);
+        }
+        let mut seen: Vec<_> = (1..=count as usize)
+            .map(|t| {
+                let objects = plan
+                    .steps
+                    .iter()
+                    .filter(|s| s.transaction as usize == t)
+                    .map(|s| &s.object);
+                let (mut after, mut before) = (true, true);
+                for o in objects {
+                    let done = states[t..].iter().any(|d| !changed(d, o));
+                    let original = !changed(&states[t - 1], o);
+                    after &= done;
+                    before &= original;
+                }
+                match (after, before) {
+                    (true, false) => ObservedTransaction::Committed,
+                    (false, true) => ObservedTransaction::NotCommitted,
+                    _ => ObservedTransaction::Undetermined,
+                }
+            })
+            .collect();
+        // A transaction starts only after the previous one committed.
+        for t in 1..seen.len() {
+            if seen[t - 1] == ObservedTransaction::NotCommitted {
+                seen[t] = ObservedTransaction::NotCommitted;
+            }
+        }
+        for t in (1..seen.len()).rev() {
+            if seen[t] == ObservedTransaction::Committed {
+                seen[t - 1] = ObservedTransaction::Committed;
+            }
+        }
+        Some(seen)
     }
 
     pub fn migration_verification(

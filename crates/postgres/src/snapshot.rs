@@ -481,7 +481,14 @@ impl Section {
                 let definition = r
                     .try_get::<_, Option<String>>(2)?
                     .ok_or(SnapshotError::Limit)?;
-                budget.add(&mut t.indexes, SnapshotIndex { name, definition })?;
+                budget.add(
+                    &mut t.indexes,
+                    SnapshotIndex {
+                        name,
+                        definition,
+                        replica_identity: r.try_get::<_, bool>(4)?.then_some(true),
+                    },
+                )?;
             }
         }
         Ok(false)

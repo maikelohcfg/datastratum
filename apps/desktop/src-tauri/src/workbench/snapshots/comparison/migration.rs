@@ -319,6 +319,7 @@ pub(in crate::workbench::snapshots) fn application_plan(
         },
         steps: bound.plan.steps.clone(),
         omissions: bound.plan.omissions.clone(),
+        statement_bound: Default::default(),
         sql: bound.plan.sql.clone(),
     })
 }

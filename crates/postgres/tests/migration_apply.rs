@@ -23,12 +23,22 @@ fn risk() -> MigrationRisk {
 }
 use datastratum_postgres::{
     Session,
-    migration::{self, Failure, Outcome, Target},
+    migration::{self, Execution, Failure, Outcome, Target},
     snapshot,
 };
 use std::{future::ready, time::Duration};
 use table_fixture::{config, fixture_port, rows, session, with_schema};
 use tokio::{net::TcpListener, sync::watch};
+
+/// The desktop compares definitions through the planner's CHECK grammar. A
+/// round-trip accepts exactly the reviewed spelling followed by NOT VALID.
+fn same_check(reviewed: &str, live: &str) -> bool {
+    live.strip_suffix(" NOT VALID") == Some(reviewed)
+}
+const EXECUTION: Execution = Execution {
+    statement_timeout: Duration::from_secs(15),
+    same_check,
+};
 
 fn writer_config(port: u16) -> datastratum_postgres::Config {
     // The writer's login identity is recorded in pg_stat_activity. SET ROLE on
@@ -118,6 +128,7 @@ async fn seed(schema: &str) -> (Target, Vec<MigrationStep>) {
         preconditions: vec![],
         risk: risk(),
         transaction: 1,
+        definition: None,
     })
     .collect();
     (target, steps)
@@ -207,7 +218,7 @@ async fn preconditions(schema: String) {
     .await;
     let (_tx, rx) = watch::channel(false);
     assert!(
-        matches!(migration::apply(&mut s,&target,&steps,&identity,rx,|_|ready(true)).await,Outcome::RolledBack(e) if e.kind==Failure::Stale)
+        matches!(migration::apply(&mut s, &target, &steps, &identity, &EXECUTION,rx,|_|ready(true)).await,Outcome::RolledBack(e) if e.kind==Failure::Stale)
     );
     assert_eq!(rows(&mut editor,&format!("SELECT count(*) FROM pg_attribute WHERE attrelid='{schema}.items'::regclass AND attname='slot'")).await[0][0],Value::Int64("0".into()));
     rows(
@@ -234,7 +245,7 @@ async fn preconditions(schema: String) {
     );
     let (_tx, rx) = watch::channel(false);
     assert!(
-        matches!(migration::apply(&mut original,&target,&steps,&approved,rx,|_|ready(true)).await,Outcome::RolledBack(e) if e.kind==Failure::Stale)
+        matches!(migration::apply(&mut original, &target, &steps, &approved, &EXECUTION,rx,|_|ready(true)).await,Outcome::RolledBack(e) if e.kind==Failure::Stale)
     );
     rows(
         &mut editor,
@@ -277,7 +288,10 @@ async fn cancellation(schema: String) {
     let identity = id.clone();
     let bound = target.clone();
     let job = tokio::spawn(async move {
-        migration::apply(&mut s, &bound, &steps, &identity, rx, |_| ready(true)).await
+        migration::apply(&mut s, &bound, &steps, &identity, &EXECUTION, rx, |_| {
+            ready(true)
+        })
+        .await
     });
     let mut inspector = writer().await;
     let wait = format!(
@@ -324,7 +338,7 @@ async fn verifies_observed_changes_with_a_received_or_lost_native_commit_reply()
             let id = migration::preflight(&mut s, &target, &steps).await.unwrap();
             let (_tx, rx) = watch::channel(false);
             let mut phases = vec![];
-            let outcome = migration::apply(&mut s, &target, &steps, &id, rx, |p| {
+            let outcome = migration::apply(&mut s, &target, &steps, &id, &EXECUTION, rx, |p| {
                 phases.push(p);
                 ready(true)
             })
@@ -390,7 +404,7 @@ async fn keeps_the_reviewed_namespace_locked_through_execution() {
         let mut pause = Some((arrived, released));
         let worker = tokio::spawn(async move {
             let (_sender, rx) = watch::channel(false);
-            migration::apply(&mut writer, &target, &steps, &identity, rx, |phase| {
+            migration::apply(&mut writer, &target, &steps, &identity, &EXECUTION, rx, |phase| {
                 let pause = if phase == migration::Phase::Step(1) {
                     pause.take()
                 } else {

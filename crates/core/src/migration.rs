@@ -90,6 +90,12 @@ pub struct MigrationStep {
     // Plans recorded before validation transactions ran every step in the first.
     #[serde(default = "recorded_without_transaction")]
     pub transaction: u32,
+    /// For `ValidateCheck`: the reviewed constraint as PostgreSQL reports it
+    /// once validated. A validation transaction refuses a constraint whose live
+    /// expression differs. Other steps leave it unset.
+    // Plans recorded before this binding decode without it.
+    #[serde(default)]
+    pub definition: Option<String>,
 }
 
 // Used only to decode stored plans. New plans always set both fields. These
@@ -163,6 +169,7 @@ mod tests {
         assert_eq!(step.kind, MigrationStepKind::CreateIndex);
         assert_eq!(step.depends_on, [1]);
         assert_eq!(step.transaction, 1);
+        assert_eq!(step.definition, None);
         assert_eq!(
             step.risk,
             MigrationRisk {

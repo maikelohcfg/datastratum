@@ -1,6 +1,6 @@
 use super::*;
 use datastratum_application::comparison::migration::{
-    MigrationPlan, VerificationSection, VerifiedState,
+    MigrationPlan, ObservedTransaction, VerificationSection, VerifiedState,
 };
 use datastratum_core::{ComparisonKind, ComparisonObject, SnapshotContent};
 
@@ -97,11 +97,12 @@ impl<'a> Definitions<'a> {
     }
 }
 
+type Observation = (Verification, Vec<(Section, Item)>, Vec<ObservedTransaction>);
 async fn evidence(
     snaps: &Snapshots,
     p: Arc<Reviewed>,
     observed: SnapshotContent,
-) -> Result<(Verification, Vec<(Section, Item)>)> {
+) -> Result<Observation> {
     snaps
         .with_saved_pair(
             p.reference.id.clone(),
@@ -119,6 +120,10 @@ async fn evidence(
                 let expected = pair
                     .comparison
                     .expected_migration_target(&plan)
+                    .ok_or_else(stale)?;
+                let transactions = pair
+                    .comparison
+                    .observed_transactions(&plan, &observed)
                     .ok_or_else(stale)?;
                 let expected = Definitions::new(&expected);
                 let actual = Definitions::new(&observed);
@@ -174,10 +179,24 @@ async fn evidence(
                         )
                     })
                     .collect();
-                Ok((result, records))
+                Ok((result, records, transactions))
             },
         )
         .await
+}
+
+/// Only an unknown COMMIT outcome is resolved by a fresh observation.
+/// Acknowledged outcomes and the original phase stay as recorded.
+pub(super) fn resolve(transactions: &mut [Tx], observed: &[ObservedTransaction]) {
+    for (known, seen) in transactions.iter_mut().zip(observed) {
+        if *known == Tx::Unknown {
+            *known = match seen {
+                ObservedTransaction::Committed => Tx::Committed,
+                ObservedTransaction::NotCommitted => Tx::NotCommitted,
+                ObservedTransaction::Undetermined => Tx::Unknown,
+            };
+        }
+    }
 }
 
 pub(super) async fn verify(
@@ -220,8 +239,8 @@ pub(super) async fn verify(
         };
         let data = capture.content.clone();
         let receipt = save_capture(snaps, profiles, &verifying, capture).await?;
-        let (outcome, rows) = evidence(snaps, plan, data).await?;
-        Ok(Some((receipt, outcome, rows)))
+        let (outcome, rows, observed) = evidence(snaps, plan, data).await?;
+        Ok(Some((receipt, outcome, rows, observed)))
     }
     .await;
     let id = run.clone();
@@ -232,11 +251,12 @@ pub(super) async fn verify(
         let original: String = db.query_row("SELECT outcome_message FROM migration_runs WHERE id=?1", [&id], |r| r.get(0))
             .map_err(|_| storage())?;
         let observation = match result {
-            Ok(Some((receipt, outcome, rows))) => {
+            Ok(Some((receipt, outcome, rows, observed))) => {
                 s.unexpected_count = rows.iter().filter(|(section,_)| *section == Section::Unexpected).count() as u32;
                 journal::put_proof(db, &id, &rows)?;
                 s.fresh_target = Some(receipt);
                 s.verification = outcome;
+                resolve(&mut s.transactions, &observed);
                 match outcome {
                     Verification::Expected => "A fresh session observed the planned effects.",
                     Verification::Baseline => "A fresh session observed the original target definitions.",
@@ -252,7 +272,12 @@ pub(super) async fn verify(
                 format!("Verification unavailable. {}", e.message)
             }
         };
-        s.message = format!("{original} {observation}");
+        let summary = transaction_summary(&s.transactions);
+        s.message = [original.as_str(), observation.as_str(), summary.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         Ok(())
     }).await
 }

@@ -375,6 +375,10 @@ fn live_saved_writer_commits_and_reopened_unknown_receipt_verifies_without_repla
         &plan.native,
         &plan.steps,
         &writer,
+        &migration::Execution {
+            statement_timeout: Duration::from_secs(15),
+            same_check: datastratum_application::comparison::migration::pending_validation_matches,
+        },
         rx,
         |stage| {
             let snaps = snapshots.inner().clone();
@@ -463,7 +467,27 @@ async fn synthetic_capture(
     target: WorkbenchTarget,
     default: &str,
 ) -> SnapshotReceipt {
-    use datastratum_core::{SnapshotColumn, SnapshotContent, SnapshotCoverage, SnapshotTable};
+    synthetic_check_capture(snaps, target, default, None).await
+}
+
+async fn synthetic_check_capture(
+    snaps: &Snapshots,
+    target: WorkbenchTarget,
+    default: &str,
+    check: Option<&str>,
+) -> SnapshotReceipt {
+    use datastratum_core::{
+        SnapshotColumn, SnapshotContent, SnapshotCoverage, SnapshotKey, SnapshotKeyKind,
+        SnapshotTable,
+    };
+    let keys = check
+        .map(|definition| SnapshotKey {
+            name: "orders_quantity_check".into(),
+            kind: SnapshotKeyKind::Check,
+            definition: Some(definition.into()),
+        })
+        .into_iter()
+        .collect();
     let content = SnapshotContent {
         format_version: 1,
         schema: target.schema.clone(),
@@ -477,7 +501,7 @@ async fn synthetic_capture(
                 nullable: true,
                 default_expression: Some(default.into()),
             }],
-            keys: vec![],
+            keys,
             indexes: vec![],
         }],
     };
@@ -651,6 +675,252 @@ async fn two_hosts_share_one_claim_and_an_unresolved_scope_blocks_a_new_pair() {
     drop(hold);
 }
 
+/// A plan that adds a default in the main transaction, adds a CHECK constraint
+/// NOT VALID and validates it in a second transaction.
+async fn two_transaction_plan(snaps: &Snapshots) -> (Pair, Arc<Reviewed>) {
+    let left = super::super::tests::target();
+    let mut right = super::super::tests::target();
+    right.connection_id = Uuid::new_v4().to_string();
+    let reference = synthetic_check_capture(snaps, left, "1", Some("CHECK ((quantity > 0))")).await;
+    let target = synthetic_check_capture(snaps, right, "2", None).await;
+    let key = (reference.id.clone(), target.id.clone());
+    let plan = snaps
+        .with_saved_pair(key.0.clone(), key.1.clone(), |pair, db| {
+            comparison::migration::test_plan(pair, db)
+        })
+        .await
+        .unwrap();
+    let kinds: Vec<_> = plan.steps.iter().map(|s| (s.kind, s.transaction)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (MigrationStepKind::SetDefault, 1),
+            (MigrationStepKind::AddCheck, 1),
+            (MigrationStepKind::ValidateCheck, 2),
+        ]
+    );
+    (key, Arc::new(plan))
+}
+
+#[tokio::test]
+async fn statements_stay_uncommitted_until_each_commit_is_acknowledged() {
+    use migration::Phase as Driver;
+    let dir = tempdir().unwrap();
+    let snaps = Snapshots::open(dir.path());
+    let (_, plan) = two_transaction_plan(&snaps).await;
+    let mut s = plan.initial();
+    assert_eq!(s.transactions, [Tx::NotStarted, Tx::NotStarted]);
+    assert_eq!(s.statement_bound, Bound::Seconds15);
+    s.phase = Phase::Running;
+    let counts = |s: &Status| (s.executed_steps, s.completed_steps, s.transactions.clone());
+    worker::progress(&mut s, &plan.steps, Driver::Step(1));
+    assert_eq!(counts(&s), (0, 0, vec![Tx::Open, Tx::NotStarted]));
+    worker::progress(&mut s, &plan.steps, Driver::Step(2));
+    assert_eq!(counts(&s), (1, 0, vec![Tx::Open, Tx::NotStarted]));
+    // Both statements ran. Neither is committed until PostgreSQL replies.
+    worker::progress(&mut s, &plan.steps, Driver::Committing);
+    assert_eq!(s.phase, Phase::Committing);
+    assert_eq!(counts(&s), (2, 0, vec![Tx::Committing, Tx::NotStarted]));
+    assert!(s.message.contains("not committed"), "{}", s.message);
+    worker::progress(&mut s, &plan.steps, Driver::Validating);
+    assert_eq!(counts(&s), (2, 2, vec![Tx::Committed, Tx::NotStarted]));
+    worker::progress(&mut s, &plan.steps, Driver::Step(3));
+    assert_eq!(s.phase, Phase::Validating);
+    assert_eq!(counts(&s), (2, 2, vec![Tx::Committed, Tx::Open]));
+    worker::progress(&mut s, &plan.steps, Driver::Committing);
+    assert_eq!(counts(&s), (3, 2, vec![Tx::Committed, Tx::Committing]));
+    let mut done = s.clone();
+    worker::record(&mut done, migration::Outcome::Committed, None);
+    assert_eq!(counts(&done), (3, 3, vec![Tx::Committed, Tx::Committed]));
+    // A lost reply to the validation COMMIT leaves only validation unknown.
+    let mut lost = s.clone();
+    let error = migration::MigrationError {
+        kind: Failure::Interrupted,
+        message: "The first transaction committed. PostgreSQL did not acknowledge the validation commit. Verify from a fresh connection.".into(),
+        sqlstate: None,
+    };
+    worker::record(
+        &mut lost,
+        migration::Outcome::CommitUnknown(error.clone()),
+        None,
+    );
+    assert_eq!(lost.phase, Phase::Unknown);
+    assert_eq!(counts(&lost), (3, 2, vec![Tx::Committed, Tx::Unknown]));
+    // A fresh observation resolves only the unknown transaction.
+    use datastratum_application::comparison::migration::ObservedTransaction as Seen;
+    let mut seen = lost.transactions.clone();
+    proof::resolve(&mut seen, &[Seen::NotCommitted, Seen::Committed]);
+    assert_eq!(seen, [Tx::Committed, Tx::Committed]);
+    let mut seen = lost.transactions.clone();
+    proof::resolve(&mut seen, &[Seen::Committed, Seen::NotCommitted]);
+    assert_eq!(seen, [Tx::Committed, Tx::NotCommitted]);
+    let mut seen = lost.transactions.clone();
+    proof::resolve(&mut seen, &[Seen::Committed, Seen::Undetermined]);
+    assert_eq!(seen, [Tx::Committed, Tx::Unknown]);
+    assert_eq!(
+        transaction_summary(&seen),
+        "The main transaction committed and its steps are in place. Whether validation committed is still unknown."
+    );
+    // A lost reply to the main COMMIT: validation never started.
+    let mut s = plan.initial();
+    s.phase = Phase::Running;
+    worker::progress(&mut s, &plan.steps, Driver::Step(1));
+    worker::progress(&mut s, &plan.steps, Driver::Committing);
+    worker::record(&mut s, migration::Outcome::CommitUnknown(error), None);
+    assert_eq!(counts(&s), (2, 0, vec![Tx::Unknown, Tx::NotStarted]));
+}
+
+#[tokio::test]
+async fn a_stop_awaiting_the_validation_commit_reports_the_committed_main_transaction() {
+    use migration::Phase as Driver;
+    let dir = tempdir().unwrap();
+    let snaps = Snapshots::open(dir.path());
+    let (key, mut plan) = two_transaction_plan(&snaps).await;
+    // Apply binds the chosen bound to the stored plan and to the receipt.
+    Arc::make_mut(&mut plan).statement_bound = Bound::Minutes5;
+    let writer = Writer {
+        pid: 111,
+        backend_start: "2026-12-01T00:00:00Z".into(),
+        schema_oid: 125,
+        object_fingerprint: "1".repeat(64),
+    };
+    let id = Uuid::new_v4();
+    let lock = journal::WorkerLock::create(dir.path(), "migration", id).unwrap();
+    let mut state = plan.initial();
+    state.run_id = Some(id.to_string());
+    state.phase = Phase::Running;
+    assert_eq!(state.statement_bound, Bound::Minutes5);
+    assert!(
+        journal::claim(&snaps, plan.clone(), writer, state)
+            .await
+            .unwrap()
+            .1
+    );
+    // The journal records each transition the worker makes, in order.
+    for phase in [
+        Driver::Step(1),
+        Driver::Step(2),
+        Driver::Committing,
+        Driver::Validating,
+        Driver::Step(3),
+        Driver::Committing,
+    ] {
+        let steps = plan.steps.clone();
+        journal::update(&snaps, key.clone(), id.to_string(), move |_, s| {
+            worker::progress(s, &steps, phase);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+    // The desktop stops while PostgreSQL's reply to the validation COMMIT is pending.
+    drop(lock);
+    let s = journal::recover(&snaps, key.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.phase, Phase::Unknown);
+    assert_eq!(s.transactions, [Tx::Committed, Tx::Unknown]);
+    assert_eq!((s.executed_steps, s.completed_steps), (3, 2));
+    assert_eq!(s.statement_bound, Bound::Minutes5);
+    assert!(
+        s.message.contains("validation COMMIT")
+            && s.message
+                .contains("The main transaction committed and its steps are in place.")
+            && s.message
+                .contains("Whether validation committed is still unknown."),
+        "{}",
+        s.message
+    );
+    // Nothing retries it: the receipt stays unknown and open until verified.
+    let again = journal::recover(&snaps, key.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again, s);
+    let stored = journal::payload(&snaps, key).await.unwrap().unwrap().0;
+    assert_eq!(stored.statement_bound, Bound::Minutes5);
+}
+
+#[tokio::test]
+async fn a_stop_during_validation_or_the_main_commit_is_reported_precisely() {
+    use migration::Phase as Driver;
+    let dir = tempdir().unwrap();
+    let snaps = Snapshots::open(dir.path());
+    let (key, plan) = two_transaction_plan(&snaps).await;
+    let writer = Writer {
+        pid: 111,
+        backend_start: "2026-12-01T00:00:00Z".into(),
+        schema_oid: 125,
+        object_fingerprint: "1".repeat(64),
+    };
+    let run = |through: &'static [Driver]| {
+        let (snaps, key, plan, writer) = (snaps.clone(), key.clone(), plan.clone(), writer.clone());
+        let dir = dir.path().to_owned();
+        async move {
+            let id = Uuid::new_v4();
+            let lock = journal::WorkerLock::create(&dir, "migration", id).unwrap();
+            let mut state = plan.initial();
+            state.run_id = Some(id.to_string());
+            state.phase = Phase::Running;
+            snaps
+                .local()
+                .unwrap()
+                .call(|db| {
+                    db.execute("DELETE FROM migration_runs", [])
+                        .map(|_| ())
+                        .map_err(|_| storage())
+                })
+                .await
+                .unwrap();
+            assert!(
+                journal::claim(&snaps, plan.clone(), writer, state)
+                    .await
+                    .unwrap()
+                    .1
+            );
+            for phase in through {
+                let steps = plan.steps.clone();
+                let phase = *phase;
+                journal::update(&snaps, key.clone(), id.to_string(), move |_, s| {
+                    worker::progress(s, &steps, phase);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            }
+            drop(lock);
+            journal::recover(&snaps, key).await.unwrap().unwrap()
+        }
+    };
+    // Stopped during validation: its transaction never received COMMIT.
+    let s = run(&[
+        Driver::Step(1),
+        Driver::Step(2),
+        Driver::Committing,
+        Driver::Validating,
+        Driver::Step(3),
+    ])
+    .await;
+    assert_eq!(s.phase, Phase::Partial);
+    assert_eq!(s.transactions, [Tx::Committed, Tx::NotCommitted]);
+    assert_eq!(s.completed_steps, 2);
+    // Stopped awaiting the main COMMIT reply: only that outcome is unknown.
+    let s = run(&[Driver::Step(1), Driver::Step(2), Driver::Committing]).await;
+    assert_eq!(s.phase, Phase::Unknown);
+    assert_eq!(s.transactions, [Tx::Unknown, Tx::NotStarted]);
+    assert_eq!(s.completed_steps, 0);
+    assert!(
+        !s.message.contains("main transaction committed"),
+        "{}",
+        s.message
+    );
+    // Stopped before COMMIT: nothing committed.
+    let s = run(&[Driver::Step(1)]).await;
+    assert_eq!(s.phase, Phase::Failed);
+    assert_eq!(s.transactions, [Tx::NotCommitted, Tx::NotStarted]);
+}
+
 #[test]
 fn an_existing_format_one_capture_store_is_upgraded_without_rewriting_its_origin() {
     let dir = tempdir().unwrap();
@@ -727,6 +997,7 @@ fn physical_routes_and_mixed_locks_are_explicit() {
             destructive: false,
         },
         transaction,
+        definition: None,
     };
     let notice = lock_summary(&[
         step(

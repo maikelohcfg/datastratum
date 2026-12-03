@@ -48,33 +48,75 @@ pub(super) fn status(db: &Connection, key: &Pair) -> Result<Option<Status>> {
         )
         .optional()
         .map_err(|_| storage())?;
-    body.map(decode).transpose()
+    let Some(mut s) = body.map(decode::<Status>).transpose()? else {
+        return Ok(None);
+    };
+    upgrade(&mut s);
+    Ok(Some(s))
+}
+
+/// Earlier builds counted a statement as completed once it ran and kept no
+/// per-transaction outcome. Only a committed run had committed them all.
+fn upgrade(s: &mut Status) {
+    if s.transactions.is_empty() && s.executed_steps < s.completed_steps {
+        s.executed_steps = s.completed_steps;
+        if s.phase != Phase::Committed {
+            s.completed_steps = 0;
+        }
+    }
 }
 
 pub(super) async fn recover(snaps: &Snapshots, key: Pair) -> Result<Option<Status>> {
     let directory = snaps.apply.directory.clone();
-    snaps.local()?.call(move |db| {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage())?;
-        let Some(mut s) = status(&tx, &key)? else { return Ok(None); };
-        let run = uuid(s.run_id.as_deref().ok_or_else(storage)?)?;
-        if active(s.phase) && !WorkerLock::alive(&directory, "migration", run)? {
-            if s.phase == Phase::Validating {
-                // The first COMMIT was acknowledged and recorded. A validation
-                // transaction never received COMMIT, so the server aborted it.
-                s.phase = Phase::Partial;
-                s.message = format!("The original desktop stopped during validation, before its COMMIT. The first transaction committed and its steps are in place. {}", super::worker::PARTIAL_RECOVERY);
-            } else if s.phase == Phase::Committing {
-                s.phase = Phase::Unknown;
-                s.message = "The original desktop stopped while awaiting the commit reply. Verify from a fresh connection.".into();
-            } else {
-                s.phase = Phase::Failed;
-                s.message = "The original desktop stopped before dispatching COMMIT. Verify the target from a fresh connection.".into();
+    snaps
+        .local()?
+        .call(move |db| {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| storage())?;
+            let Some(mut s) = status(&tx, &key)? else {
+                return Ok(None);
+            };
+            let run = uuid(s.run_id.as_deref().ok_or_else(storage)?)?;
+            if active(s.phase) && !WorkerLock::alive(&directory, "migration", run)? {
+                stopped(&mut s);
+                write(&tx, &s)?;
             }
-            write(&tx, &s)?;
-        }
-        tx.commit().map_err(|_| storage())?;
-        Ok(Some(s))
-    }).await
+            tx.commit().map_err(|_| storage())?;
+            Ok(Some(s))
+        })
+        .await
+}
+
+/// The original writer is gone. Only a COMMIT that may have been dispatched
+/// leaves an unknown outcome. The acknowledged main COMMIT was journaled
+/// before validation started, so it is reported as committed. Never retried.
+fn stopped(s: &mut Status) {
+    if s.phase == Phase::Validating {
+        // A validation transaction never received COMMIT, so the server aborted it.
+        s.phase = Phase::Partial;
+        settle(s, &[Tx::NotStarted, Tx::Open], Tx::NotCommitted);
+        s.message = format!(
+            "The original desktop stopped during validation, before its COMMIT. The first transaction committed and its steps are in place. {}",
+            super::worker::PARTIAL_RECOVERY
+        );
+    } else if s.phase == Phase::Committing {
+        s.phase = Phase::Unknown;
+        let validation = s.transactions.get(1) == Some(&Tx::Committing);
+        settle(s, &[Tx::Committing], Tx::Unknown);
+        s.message = if validation {
+            format!(
+                "The original desktop stopped while awaiting PostgreSQL’s reply to the validation COMMIT. {} Verify from a fresh connection.",
+                transaction_summary(&s.transactions)
+            )
+        } else {
+            "The original desktop stopped while awaiting the commit reply. Verify from a fresh connection.".into()
+        };
+    } else {
+        s.phase = Phase::Failed;
+        settle(s, &[Tx::Open, Tx::Committing], Tx::NotCommitted);
+        s.message = "The original desktop stopped before dispatching COMMIT. Verify the target from a fresh connection.".into();
+    }
 }
 
 pub(super) async fn claim(
@@ -314,5 +356,43 @@ mod tests {
         assert_eq!(again.fingerprint, "sha256:plan");
         assert_eq!(again.native, reviewed.native);
         assert!(comparison::migration::destructive_steps(&again.steps).is_empty());
+        // Runs recorded before the operator chose a bound used 15 seconds.
+        assert_eq!(reviewed.statement_bound, Bound::Seconds15);
+        assert_eq!(again.statement_bound, Bound::Seconds15);
+    }
+
+    #[test]
+    fn receipts_recorded_by_earlier_builds_report_no_uncommitted_statement_as_completed() {
+        // The exact shape earlier builds stored, after a lost COMMIT reply.
+        let recorded = |phase: &str| {
+            serde_json::json!({
+                "referenceId": "r", "targetId": "t", "planFingerprint": "a".repeat(64),
+                "sqlHash": "b".repeat(64), "phase": phase, "verification": "unchecked",
+                "runId": "00000000-0000-4000-8000-000000000002", "approvalId": null,
+                "endpoint": "db.internal:5432", "lockSummary": "ACCESS EXCLUSIVE.",
+                "stepCount": 3, "destructiveSteps": [], "completedSteps": 3,
+                "omissionCount": 0, "unexpectedCount": 0, "message": "Unknown.",
+                "sqlstate": null, "freshTarget": null
+            })
+            .to_string()
+        };
+        let mut unknown: Status = decode(recorded("unknown")).unwrap();
+        assert!(unknown.transactions.is_empty());
+        assert_eq!(unknown.statement_bound, Bound::Seconds15);
+        upgrade(&mut unknown);
+        assert_eq!((unknown.executed_steps, unknown.completed_steps), (3, 0));
+        let mut committed: Status = decode(recorded("committed")).unwrap();
+        upgrade(&mut committed);
+        assert_eq!(
+            (committed.executed_steps, committed.completed_steps),
+            (3, 3)
+        );
+        // Current receipts are stored and read back unchanged.
+        let mut current = committed.clone();
+        current.transactions = vec![Tx::Committed];
+        current.completed_steps = 3;
+        let mut again: Status = decode(encode(&current).unwrap()).unwrap();
+        upgrade(&mut again);
+        assert_eq!(again, current);
     }
 }

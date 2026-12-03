@@ -11,9 +11,10 @@ use crate::{profile_network::LiveDatabase, profiles::Profiles};
 use datastratum_core::{
     MigrationApplyEvidence as Item, MigrationApplyEvidencePage as EvidencePage,
     MigrationApplyPhase as Phase, MigrationApplyStatus as Status,
-    MigrationEvidenceSection as Section, MigrationOmission, MigrationSqlPage, MigrationStep,
-    MigrationStepKind, MigrationVerification as Verification, ProfileEngine, ProfileEnvironment,
-    SnapshotReceipt, WorkbenchTarget,
+    MigrationEvidenceSection as Section, MigrationOmission, MigrationSqlPage,
+    MigrationStatementBound as Bound, MigrationStep, MigrationStepKind,
+    MigrationTransactionOutcome as Tx, MigrationVerification as Verification, ProfileEngine,
+    ProfileEnvironment, SnapshotReceipt, WorkbenchTarget,
 };
 use datastratum_postgres::migration::{self, Failure, MigrationError, Target, Writer};
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,10 @@ pub(super) struct Reviewed {
     pub(super) authority: Option<String>,
     pub(super) steps: Vec<MigrationStep>,
     pub(super) omissions: Vec<MigrationOmission>,
+    /// Chosen by the operator in the approval dialog and bound to the run
+    /// before it is claimed. Runs recorded by earlier builds used 15 seconds.
+    #[serde(default)]
+    pub(super) statement_bound: Bound,
     // Durable SQL is stored separately for bounded byte-range reads.
     #[serde(skip)]
     pub(super) sql: String,
@@ -84,6 +89,9 @@ impl Reviewed {
             step_count: self.steps.len() as u32,
             destructive_steps: comparison::migration::destructive_steps(&self.steps),
             completed_steps: 0,
+            executed_steps: 0,
+            transactions: vec![Tx::NotStarted; transaction_count(&self.steps)],
+            statement_bound: self.statement_bound,
             omission_count: self.omissions.len() as u32,
             unexpected_count: 0,
             message: "Connect to the saved target to check this transaction.".into(),
@@ -238,6 +246,58 @@ fn route_identity(fields: &datastratum_core::ProfileFields, pinned: Option<&str>
     )
     .expect("scalar route metadata is serializable");
     format!("{:x}", sha.finalize())
+}
+
+fn transaction_count(steps: &[MigrationStep]) -> usize {
+    steps.iter().map(|s| s.transaction).max().unwrap_or(0) as usize
+}
+/// Steps in the given transactions, counted from 1.
+fn steps_through(steps: &[MigrationStep], transaction: u32) -> u32 {
+    steps
+        .iter()
+        .filter(|s| s.transaction <= transaction)
+        .count() as u32
+}
+
+/// Replace every entry in `from` with `to`. An acknowledged outcome is final.
+fn settle(s: &mut Status, from: &[Tx], to: Tx) {
+    for t in &mut s.transactions {
+        if from.contains(t) {
+            *t = to;
+        }
+    }
+}
+
+/// One sentence per transaction of a two-transaction run, or for a single
+/// transaction whose outcome is unknown. Runs from earlier builds have none.
+fn transaction_summary(transactions: &[Tx]) -> String {
+    let mut text = Vec::new();
+    match transactions {
+        [only] => {
+            if *only == Tx::Unknown {
+                text.push("Whether the transaction committed is still unknown.");
+            }
+        }
+        [main, validation] => {
+            text.push(match main {
+                Tx::Committed => "The main transaction committed and its steps are in place.",
+                Tx::NotCommitted => "The main transaction did not commit.",
+                Tx::Unknown => "Whether the main transaction committed is still unknown.",
+                _ => "",
+            });
+            text.push(match (main, validation) {
+                (_, Tx::Committed) => "Validation committed.",
+                (Tx::Committed, Tx::NotCommitted | Tx::NotStarted) => {
+                    "Validation did not commit, so its CHECK constraints remain NOT VALID."
+                }
+                (_, Tx::Unknown) => "Whether validation committed is still unknown.",
+                _ => "",
+            });
+        }
+        _ => (),
+    }
+    text.retain(|t| !t.is_empty());
+    text.join(" ")
 }
 
 fn lock_summary(steps: &[MigrationStep]) -> String {
@@ -597,6 +657,7 @@ pub(crate) async fn migration_apply_check(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn migration_apply_start<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     reference_id: String,
@@ -605,6 +666,7 @@ pub(crate) async fn migration_apply_start<R: tauri::Runtime>(
     plan_fingerprint: String,
     sql_hash: String,
     destructive_steps: Vec<u32>,
+    statement_bound: Bound,
 ) -> Result<Status> {
     use tauri::Manager;
     worker::start(
@@ -612,10 +674,13 @@ pub(crate) async fn migration_apply_start<R: tauri::Runtime>(
         &app.state::<Snapshots>(),
         &app.state::<Profiles>(),
         pair(reference_id, target_id)?,
-        approval_id,
-        plan_fingerprint,
-        sql_hash,
-        destructive_steps,
+        worker::Approval {
+            id: approval_id,
+            plan: plan_fingerprint,
+            sql: sql_hash,
+            destructive: destructive_steps,
+            statement_bound,
+        },
     )
     .await
 }

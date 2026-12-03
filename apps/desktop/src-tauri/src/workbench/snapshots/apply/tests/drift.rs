@@ -163,9 +163,18 @@ impl Desktop {
         ready: &Value,
         confirmed: Value,
     ) -> std::result::Result<Value, String> {
+        self.start_bound(k, ready, confirmed, "15s")
+    }
+    fn start_bound(
+        &self,
+        k: &Pair,
+        ready: &Value,
+        confirmed: Value,
+        bound: &str,
+    ) -> std::result::Result<Value, String> {
         let args = json!({"referenceId":k.0,"targetId":k.1,
             "planFingerprint":ready["planFingerprint"],"sqlHash":ready["sqlHash"],"approvalId":ready["approvalId"],
-            "destructiveSteps":confirmed});
+            "destructiveSteps":confirmed,"statementBound":bound});
         test_invoke(&self.window, "migration_apply_start", args).map_err(|e| e.to_string())
     }
     fn verify(&self, k: &Pair, run: &Value) -> Value {
@@ -393,6 +402,9 @@ fn seeded_drift_applies_and_recovers_through_desktop_commands() {
         lost["phase"], lost["sqlstate"], lost["message"]
     );
     assert_eq!(lost["phase"], "unknown", "{lost}");
+    assert_eq!(lost["transactions"], json!(["unknown", "not_started"]));
+    assert_eq!(lost["completedSteps"], 0, "nothing was acknowledged");
+    assert!(lost["executedSteps"].as_u64().unwrap() > 0);
     assert!(!flag.exists(), "the relay dropped one COMMIT reply");
     // No automatic retry: the same approval returns the recorded run.
     assert_eq!(d.start(&k, &ready, json!([1, 4])).unwrap()["runId"], run);
@@ -405,6 +417,8 @@ fn seeded_drift_applies_and_recovers_through_desktop_commands() {
     let checked = d.verify(&k, &run);
     assert_eq!(checked["phase"], "unknown");
     assert_eq!(checked["verification"], "different", "{checked}");
+    // The fresh session resolves the main COMMIT. Validation never started.
+    assert_eq!(checked["transactions"], json!(["committed", "not_started"]));
     // The validation never ran. A fresh comparison proposes only it.
     let fresh = checked["freshTarget"]["id"].as_str().unwrap().to_owned();
     let k = (l.clone(), fresh);
@@ -422,6 +436,67 @@ fn seeded_drift_applies_and_recovers_through_desktop_commands() {
     assert_eq!(d.poll(&k)["phase"], "committed");
     let verified = d.verify(&k, &run);
     assert_eq!(verified["verification"], "expected");
+    let fresh = verified["freshTarget"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        d.compare(&(l.clone(), fresh))["counts"],
+        json!({"changed":0,"referenceOnly":0,"targetOnly":0,"uncertain":0})
+    );
+
+    // 4b. Return staging to its seeded definitions again and lose only the
+    // validation COMMIT reply, under an operator-chosen statement bound.
+    execute(
+        &d,
+        stage_owner,
+        "BEGIN; ALTER TABLE public.customers DROP COLUMN phone;
+         ALTER TABLE public.orders DROP CONSTRAINT orders_status_check;
+         ALTER TABLE public.orders ADD CONSTRAINT orders_status_check CHECK (status IN ('open', 'paid', 'shipped'));
+         DROP INDEX public.orders_customer_lookup;
+         CREATE INDEX orders_customer_lookup ON public.orders(customer_id); COMMIT;",
+    );
+    let k = (l.clone(), d.capture_public(&staging, stage_owner));
+    let plan = d.plan(&k);
+    assert_eq!(plan["stepCount"], 7);
+    assert_eq!(plan["transactionCount"], 2);
+    let ready = d.approve(&k, &plan);
+    fs::write(&flag, b"1").unwrap();
+    let run = d.start_bound(&k, &ready, json!([1, 4]), "1min").unwrap()["runId"].clone();
+    let lost = d.poll(&k);
+    println!(
+        "DRIFT lost validation reply: phase {} transactions {} message {}",
+        lost["phase"], lost["transactions"], lost["message"]
+    );
+    assert_eq!(lost["phase"], "unknown", "{lost}");
+    assert_eq!(lost["statementBound"], "1min");
+    assert_eq!(lost["transactions"], json!(["committed", "unknown"]));
+    assert_eq!(lost["executedSteps"], 7);
+    let main = lost["completedSteps"].as_u64().unwrap();
+    assert!(
+        0 < main && main < 7,
+        "only the main transaction was acknowledged"
+    );
+    assert!(
+        lost["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("The first transaction committed."),
+        "{lost}"
+    );
+    assert!(
+        !flag.exists(),
+        "the relay dropped the validation COMMIT reply"
+    );
+    assert_eq!(
+        d.start_bound(&k, &ready, json!([1, 4]), "1min").unwrap()["runId"],
+        run
+    );
+    assert_eq!(
+        catalog(&d, stage_owner)[0],
+        format!("{DEV_CHECK} · validated true")
+    );
+    let verified = d.verify(&k, &run);
+    assert_eq!(verified["phase"], "unknown");
+    assert_eq!(verified["verification"], "expected", "{verified}");
+    assert_eq!(verified["transactions"], json!(["committed", "committed"]));
     let fresh = verified["freshTarget"]["id"].as_str().unwrap().to_owned();
     assert_eq!(
         d.compare(&(l.clone(), fresh))["counts"],

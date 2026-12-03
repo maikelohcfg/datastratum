@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { MigrationApplyEvidence, MigrationApplyStatus, MigrationEvidenceSection } from "../../../packages/contracts/src/index";
+import type { MigrationApplyEvidence, MigrationApplyStatus, MigrationEvidenceSection, MigrationStatementBound, MigrationTransactionOutcome } from "../../../packages/contracts/src/index";
 import { catalogText, displayPgIdentifier as identifier } from "./catalog-identifier";
 import { captureScope } from "./schema-comparison-chooser";
 import { numberLabel, PageNav, ReadError, useOffsets, useSnapshotPage } from "./schema-snapshot-inspector";
-import { applyEvidence, type ApplyPair } from "./migration-apply-native";
+import { applyEvidence, boundLabels, statementBounds, type ApplyChoice, type ApplyPair } from "./migration-apply-native";
 import { readPlanSql } from "./migration-plan-native";
 import "./migration-plan.css";
 
@@ -26,6 +26,7 @@ export function ReceiptDetails({ pair, status }: { pair: ApplyPair; status: Migr
     {status.endpoint && <><dt>Endpoint</dt><dd><code>{status.endpoint}</code></dd></>}
     <dt>Plan fingerprint</dt><dd><code>{status.planFingerprint}</code></dd>
     <dt>Transaction SHA-256</dt><dd><code>{status.sqlHash}</code></dd>
+    {status.runId && <><dt>Statement time limit</dt><dd>{boundLabels[status.statementBound]}</dd></>}
     {status.runId && <><dt>Run receipt</dt><dd><code>{status.runId}</code></dd><dt>Transaction outcome</dt><dd>{status.phase.replaceAll("_", " ")}</dd></>}
     {status.freshTarget && <><dt>Fresh observation</dt><dd>{identifier(status.freshTarget.connectionName)} · Revision {status.freshTarget.connectionRevision} · Capture #{numberLabel(status.freshTarget.sequence)}<br/><code>{status.freshTarget.fingerprint}</code></dd></>}
   </dl></details>;
@@ -69,6 +70,31 @@ export function ReviewedChanges({ status, section = "steps", fresh = false }: {
 
 export function LockNotice({ status }: { status: MigrationApplyStatus }) {
   return <p className="ma-lock">{status.lockSummary}</p>;
+}
+
+const outcomeNames = {
+  not_started: "Not started", open: "Running · not committed", committing: "Awaiting COMMIT reply", committed: "Committed",
+  not_committed: "Not committed", unknown: "Unknown · verify from a fresh connection",
+} satisfies Record<MigrationTransactionOutcome, string>;
+/** Each transaction's COMMIT outcome in words. A run from an earlier build lists none. */
+export function TransactionOutcomes({ status }: { status: MigrationApplyStatus }) {
+  const list = status.transactions;
+  if (!list.length || (list.length === 1 && list[0] !== "unknown")) return null;
+  const names = list.length === 2 ? ["Main transaction", "Validation transaction"] : ["Transaction"];
+  return <dl className="ma-transactions" aria-label="Transaction outcomes">{list.map((outcome, i) =>
+    <div key={names[i]}><dt>{names[i]}</dt><dd>{outcomeNames[outcome]}</dd></div>)}</dl>;
+}
+
+/** Executed statements are not durable until their transaction's COMMIT is acknowledged. */
+export function Progress({ status, name }: { status: MigrationApplyStatus; name: string }) {
+  const pending = status.executedSteps - status.completedSteps;
+  return <p className="ma-progress">{status.executedSteps} of {status.stepCount} statements executed on {name} · {status.completedSteps} committed
+    {pending > 0 && <>. {pending === 1 ? "1 executed statement is" : pending + " executed statements are"} not committed until PostgreSQL acknowledges COMMIT.</>}</p>;
+}
+
+function boundRisk(bound: MigrationStatementBound) {
+  if (bound === "15s") return "Each statement stops after 15 seconds and the transaction rolls back. An index build or validation on a large table may not finish in time.";
+  return "Each statement may run for up to " + boundLabels[bound] + ". The locks listed above stay held while an index builds or existing rows are validated, so blocked reads, writes or schema changes can wait that long. Validation cannot be cancelled from here.";
 }
 
 // Hash the exact displayed text. Both the native approval and the selected
@@ -116,10 +142,11 @@ function DestructiveConfirmation({ pair, status, confirmed, confirm }: {
   </fieldset>;
 }
 
-export function ApprovalDialog({ pair, status, close, approve }: { pair: ApplyPair; status: MigrationApplyStatus; close: () => void; approve: (confirmed: number[]) => void }) {
+export function ApprovalDialog({ pair, status, close, approve }: { pair: ApplyPair; status: MigrationApplyStatus; close: () => void; approve: (choice: ApplyChoice) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const sql = useReviewedSql(status, true);
   const [confirmed, setConfirmed] = useState(false);
+  const [bound, setBound] = useState<MigrationStatementBound>("15s");
   const destructive = status.destructiveSteps.length > 0;
   useLayoutEffect(() => {
     const element = ref.current!, opener = document.activeElement;
@@ -138,9 +165,14 @@ export function ApprovalDialog({ pair, status, close, approve }: { pair: ApplyPa
     {sql.error ? <ReadError text={sql.error} retry={sql.retry}/> : sql.text ?
       <pre className="ma-batch" role="region" aria-label="SQL to approve" tabIndex={0}>{sql.text}</pre> : <p role="status">Reading exact SQL…</p>}
     <LockNotice status={status}/>
+    <fieldset className="ma-bound"><legend>Statement time limit</legend>
+      <div className="ma-bound-options">{statementBounds.map(value => <label key={value}>
+        <input type="radio" name="ma-bound" value={value} checked={bound === value} onChange={() => setBound(value)}/> {boundLabels[value]}{value === "15s" && " (default)"}</label>)}</div>
+      <p className={bound === "15s" ? undefined : "ma-bound-risk"} role="note">{boundRisk(bound)} Each wait for a lock still stops after 2 seconds.</p>
+    </fieldset>
     {destructive && <DestructiveConfirmation pair={pair} status={status} confirmed={confirmed} confirm={setConfirmed}/>}
     <footer><button className="snap-button ma-cancel" onClick={close}>Cancel</button>
       <button className="snap-button snap-primary" disabled={!sql.text || (destructive && !confirmed)}
-        onClick={() => approve(destructive && confirmed ? status.destructiveSteps : [])}>Apply to {pair.target.connectionName}</button></footer>
+        onClick={() => approve({ confirmed: destructive && confirmed ? status.destructiveSteps : [], statementBound: bound })}>Apply to {pair.target.connectionName}</button></footer>
   </dialog>;
 }

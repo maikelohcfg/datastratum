@@ -868,6 +868,14 @@ impl CheckDefinition {
         out.push(')');
         out
     }
+    /// The native catalog spelling of this expression once validated.
+    pub(super) fn validated(&self) -> String {
+        Self {
+            expr: self.expr.clone(),
+            not_valid: false,
+        }
+        .native()
+    }
     pub(super) fn same_expression(&self, other: &Self) -> bool {
         self.expr == other.expr
     }

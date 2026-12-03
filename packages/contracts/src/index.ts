@@ -429,7 +429,13 @@ export type SnapshotKey = { name: string, kind: SnapshotKeyKind,
  */
 definition: string | null, };
 
-export type SnapshotIndex = { name: string, definition: string, };
+export type SnapshotIndex = { name: string, definition: string,
+/**
+ * True when the table uses this index as `REPLICA IDENTITY USING INDEX`.
+ * Captures omit the field for every other index, so their digests and
+ * those saved before the field existed are unchanged.
+ */
+replicaIdentity?: boolean, };
 
 export type SnapshotReceipt = { id: string, connectionId: string, connectionRevision: number, connectionName: string, database: string, schema: string, role: string, server: string,
 /**
@@ -498,7 +504,13 @@ export type MigrationStep = { number: number, kind: MigrationStepKind, object: C
 /**
  * 1 for the main transaction. 2 for validation that runs after its commit.
  */
-transaction: number, };
+transaction: number,
+/**
+ * For `ValidateCheck`: the reviewed constraint as PostgreSQL reports it
+ * once validated. A validation transaction refuses a constraint whose live
+ * expression differs. Other steps leave it unset.
+ */
+definition: string | null, };
 
 export type MigrationOmission = { observation: ComparisonObservation, keyKind: SnapshotKeyKind | null, reason: string, };
 
@@ -524,11 +536,33 @@ export type MigrationApplyPhase = "disconnected" | "connected" | "ready" | "deni
 
 export type MigrationVerification = "unchecked" | "writer_active" | "unavailable" | "expected" | "baseline" | "different";
 
+export type MigrationTransactionOutcome = "not_started" | "open" | "committing" | "committed" | "not_committed" | "unknown";
+
+export type MigrationStatementBound = "15s" | "1min" | "5min" | "15min";
+
 export type MigrationApplyStatus = { referenceId: string, targetId: string, planFingerprint: string, sqlHash: string, phase: MigrationApplyPhase, verification: MigrationVerification, runId: string | null, approvalId: string | null, endpoint: string | null, lockSummary: string, stepCount: number,
 /**
  * Step numbers that remove target objects and need explicit confirmation.
  */
-destructiveSteps: Array<number>, completedSteps: number, omissionCount: number, unexpectedCount: number, message: string, sqlstate: string | null,
+destructiveSteps: Array<number>,
+/**
+ * Steps whose transaction PostgreSQL acknowledged as committed.
+ */
+completedSteps: number,
+/**
+ * Statements PostgreSQL ran, including those of a transaction whose
+ * COMMIT is not acknowledged yet. Earlier builds recorded none.
+ */
+executedSteps: number,
+/**
+ * One entry per transaction in plan order. Earlier builds recorded none.
+ */
+transactions: Array<MigrationTransactionOutcome>,
+/**
+ * The bound applied to every reviewed statement. Runs recorded by
+ * earlier builds used 15 seconds.
+ */
+statementBound: MigrationStatementBound, omissionCount: number, unexpectedCount: number, message: string, sqlstate: string | null,
 /**
  * Available after live drift detection or a complete fresh observation.
  */

@@ -30,6 +30,7 @@ fn stages() -> (SnapshotContent, SnapshotContent) {
     common.indexes.push(SnapshotIndex{
         name: "Packing slot lookup".into(),
         definition: r#"CREATE INDEX "Packing slot lookup" ON dispatch."Order Lines" USING btree (packing_slot)"#.into(),
+        replica_identity: None,
     });
     let foreign = SnapshotKey {
         name: "order_fkey".into(),

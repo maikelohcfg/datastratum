@@ -173,6 +173,44 @@ impl From<SnapshotError> for MigrationError {
 }
 
 type Result<T> = std::result::Result<T, MigrationError>;
+
+/// What the operator approved besides the reviewed statements.
+#[derive(Clone, Copy, Debug)]
+pub struct Execution {
+    /// `statement_timeout` for every reviewed statement in both transactions.
+    /// Whole seconds from 1 to 3600. Catalog checks keep their 15 second bound
+    /// and every lock wait keeps its 2 second bound.
+    pub statement_timeout: Duration,
+    /// Whether a live NOT VALID CHECK definition is a `ValidateCheck` step's
+    /// reviewed definition. The host supplies the planner's grammar so the
+    /// writer never interprets catalog expressions itself.
+    pub same_check: fn(reviewed: &str, live: &str) -> bool,
+}
+impl Execution {
+    fn bound(&self) -> Result<String> {
+        let seconds = self.statement_timeout.as_secs();
+        if self.statement_timeout.subsec_nanos() != 0 || !(1..=3600).contains(&seconds) {
+            return Err(MigrationError::new(
+                Failure::Limit,
+                "Choose one of the offered statement time limits.",
+            ));
+        }
+        Ok(format!("SET LOCAL statement_timeout TO '{seconds}s'"))
+    }
+    /// The whole transaction may take its base two minutes plus, for each step
+    /// that reads table data, the time its longer statement bound allows.
+    fn deadline(&self, steps: &[MigrationStep]) -> Instant {
+        let reads = steps
+            .iter()
+            .filter(|s| s.risk.data != datastratum_core::MigrationDataAccess::None)
+            .count() as u32;
+        let extra = self
+            .statement_timeout
+            .saturating_sub(Duration::from_secs(15))
+            * reads;
+        Instant::now() + Duration::from_secs(120) + extra
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Step(u32),
@@ -330,6 +368,7 @@ pub async fn apply<F, Fut>(
     target: &Target,
     steps: &[MigrationStep],
     writer: &Writer,
+    execution: &Execution,
     cancelled: watch::Receiver<bool>,
     mut guard: F,
 ) -> Outcome
@@ -352,9 +391,13 @@ where
         Ok(split) => split,
         Err(e) => return Outcome::Rejected(e),
     };
+    let bound = match execution.bound() {
+        Ok(sql) => sql,
+        Err(e) => return Outcome::Rejected(e),
+    };
     let token = client.cancel_token();
     let transport = &dedicated.session.transport;
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = execution.deadline(first);
     let work_result = {
         let work = async {
             if stopped(&cancelled) {
@@ -363,6 +406,9 @@ where
             if &inspect(client, target, steps, Some(writer.schema_oid)).await? != writer {
                 return Err(MigrationError::stale());
             }
+            // The reviewed statements run under the approved bound. Lock waits
+            // keep the 2 second lock_timeout from the catalog settings.
+            client.batch_execute(&bound).await?;
             execute(client, first, &cancelled, &mut guard).await
         };
         cancellable(work, &cancelled, &token, transport, deadline).await
@@ -398,12 +444,20 @@ where
         Err(e) => return Outcome::Partial(e),
     };
     let transport = &dedicated.session.transport;
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = execution.deadline(second);
     let work_result = {
         let work = async {
             client.batch_execute("BEGIN").await?;
             client.batch_execute(snapshot::SETTINGS).await?;
-            checks::validation(client, target, writer.schema_oid, second).await?;
+            checks::validation(
+                client,
+                target,
+                writer.schema_oid,
+                second,
+                execution.same_check,
+            )
+            .await?;
+            client.batch_execute(&bound).await?;
             execute(client, second, &cancelled, &mut guard).await
         };
         cancellable(work, &cancelled, &token, transport, deadline).await

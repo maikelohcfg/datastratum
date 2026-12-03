@@ -36,6 +36,51 @@ pub enum MigrationVerification {
     Different,
 }
 
+/// What is known about one transaction of a run, in plan order: the main
+/// transaction, then the validation transaction when the plan has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MigrationTransactionOutcome {
+    /// No statement of this transaction has been sent.
+    NotStarted,
+    /// Statements are running or have run. Nothing is committed yet.
+    Open,
+    /// COMMIT was sent and PostgreSQL has not replied yet.
+    Committing,
+    /// PostgreSQL acknowledged COMMIT, or a fresh observation showed its effects.
+    Committed,
+    /// Rolled back, refused at COMMIT or ended before COMMIT was sent, or a
+    /// fresh observation showed none of its effects.
+    NotCommitted,
+    /// COMMIT may have reached PostgreSQL and no reply arrived.
+    Unknown,
+}
+
+/// The `statement_timeout` the operator chose for the reviewed statements.
+/// Each lock wait stays bounded at 2 seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum MigrationStatementBound {
+    #[default]
+    #[serde(rename = "15s")]
+    Seconds15,
+    #[serde(rename = "1min")]
+    Minutes1,
+    #[serde(rename = "5min")]
+    Minutes5,
+    #[serde(rename = "15min")]
+    Minutes15,
+}
+impl MigrationStatementBound {
+    pub fn seconds(self) -> u64 {
+        match self {
+            Self::Seconds15 => 15,
+            Self::Minutes1 => 60,
+            Self::Minutes5 => 300,
+            Self::Minutes15 => 900,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationApplyStatus {
@@ -53,7 +98,19 @@ pub struct MigrationApplyStatus {
     /// Step numbers that remove target objects and need explicit confirmation.
     #[serde(default)]
     pub destructive_steps: Vec<u32>,
+    /// Steps whose transaction PostgreSQL acknowledged as committed.
     pub completed_steps: u32,
+    /// Statements PostgreSQL ran, including those of a transaction whose
+    /// COMMIT is not acknowledged yet. Earlier builds recorded none.
+    #[serde(default)]
+    pub executed_steps: u32,
+    /// One entry per transaction in plan order. Earlier builds recorded none.
+    #[serde(default)]
+    pub transactions: Vec<MigrationTransactionOutcome>,
+    /// The bound applied to every reviewed statement. Runs recorded by
+    /// earlier builds used 15 seconds.
+    #[serde(default)]
+    pub statement_bound: MigrationStatementBound,
     pub omission_count: u32,
     pub unexpected_count: u32,
     pub message: String,

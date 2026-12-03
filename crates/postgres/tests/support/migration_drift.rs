@@ -72,8 +72,15 @@ async fn drift(schema: &str, statuses: &str) -> (Target, Vec<MigrationStep>) {
     .into_iter()
     .enumerate()
     .map(|(i, (kind, object, name, sql))| step(i as u32 + 1, kind, object, name, sql))
-    .collect();
+    .collect::<Vec<_>>();
+    let mut steps = steps;
+    steps[9].definition = Some(reviewed_check(statuses));
     (target, steps)
+}
+
+/// The constraint as PostgreSQL reports it once validated.
+fn reviewed_check(statuses: &str) -> String {
+    format!("CHECK ((status = ANY (ARRAY[{statuses}])))")
 }
 
 fn step(number: u32, kind: Kind, object: ComparisonKind, name: &str, sql: String) -> MigrationStep {
@@ -96,6 +103,7 @@ fn step(number: u32, kind: Kind, object: ComparisonKind, name: &str, sql: String
         } else {
             1
         },
+        definition: None,
     }
 }
 
@@ -226,7 +234,7 @@ async fn applies_drift_steps_and_validates_after_the_first_commit() {
             let id = migration::preflight(&mut s, &target, &steps).await.unwrap();
             let (_tx, rx) = watch::channel(false);
             let mut phases = vec![];
-            let outcome = migration::apply(&mut s, &target, &steps, &id, rx, |p| {
+            let outcome = migration::apply(&mut s, &target, &steps, &id, &EXECUTION, rx, |p| {
                 phases.push(p);
                 ready(true)
             })
@@ -274,7 +282,7 @@ async fn reports_a_failed_validation_and_recovers_with_a_validation_only_plan() 
         let id = migration::preflight(&mut s, &target, &steps).await.unwrap();
         let (_tx, rx) = watch::channel(false);
         let mut phases = vec![];
-        let outcome = migration::apply(&mut s, &target, &steps, &id, rx, |p| {
+        let outcome = migration::apply(&mut s, &target, &steps, &id, &EXECUTION, rx, |p| {
             phases.push(p);
             ready(true)
         })
@@ -302,14 +310,15 @@ async fn reports_a_failed_validation_and_recovers_with_a_validation_only_plan() 
         rows(&mut other, &format!("UPDATE {schema}.orders SET status='paid' WHERE status='shipped'")).await;
         let fresh = snapshot::capture(&mut other, &schema).await.unwrap();
         let recovered = Target { fingerprint: fresh.fingerprint, ..target.clone() };
-        let only = vec![step(1, Kind::ValidateCheck, ComparisonKind::Key, "orders_status_check",
+        let mut only = vec![step(1, Kind::ValidateCheck, ComparisonKind::Key, "orders_status_check",
             format!("ALTER TABLE ONLY \"{schema}\".\"orders\"\n  VALIDATE CONSTRAINT \"orders_status_check\";"))];
+        only[0].definition = Some(reviewed_check(STATUSES_STRICT));
         // The previous plan is refused against the changed target.
         assert_eq!(migration::preflight(&mut writer().await, &target, &steps).await.unwrap_err().kind, Failure::Stale);
         let mut s = writer().await;
         let id = migration::preflight(&mut s, &recovered, &only).await.unwrap();
         let (_tx, rx) = watch::channel(false);
-        let outcome = migration::apply(&mut s, &recovered, &only, &id, rx, |_| ready(true)).await;
+        let outcome = migration::apply(&mut s, &recovered, &only, &id, &EXECUTION, rx, |_| ready(true)).await;
         assert_eq!(outcome, Outcome::Committed);
         assert!(observe(&schema).await.check.unwrap().0);
     })
@@ -331,7 +340,7 @@ async fn refuses_a_stale_drift_plan_and_keeps_every_target_object() {
         .await;
         let (_tx, rx) = watch::channel(false);
         let mut phases = vec![];
-        let outcome = migration::apply(&mut s, &target, &steps, &id, rx, |p| {
+        let outcome = migration::apply(&mut s, &target, &steps, &id, &EXECUTION, rx, |p| {
             phases.push(p);
             ready(true)
         })
@@ -356,6 +365,203 @@ async fn refuses_a_stale_drift_plan_and_keeps_every_target_object() {
                 .kind,
             Failure::Limit
         );
+    })
+    .await;
+}
+
+async fn writable(schema: &str) -> Session {
+    rows(
+        &mut session().await,
+        &format!("GRANT USAGE,CREATE ON SCHEMA {schema} TO ds_writer"),
+    )
+    .await;
+    writer().await
+}
+fn bound(target: &Target, c: snapshot::CapturedSchema) -> Target {
+    Target {
+        fingerprint: c.fingerprint,
+        schema_oid: Some(c.schema_oid),
+        ..target.clone()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the project-owned PostgreSQL development fixture"]
+async fn validation_refuses_a_constraint_replaced_between_the_two_commits() {
+    with_schema(|schema| async move {
+        let (target, steps) = drift(&schema, STATUSES_OK).await;
+        let mut s = writer().await;
+        let id = migration::preflight(&mut s, &target, &steps).await.unwrap();
+        let (_tx, rx) = watch::channel(false);
+        // After the first COMMIT, another session replaces the constraint with
+        // a different expression under the same name, still NOT VALID.
+        let other = std::sync::Arc::new(tokio::sync::Mutex::new(writer().await));
+        let swap = format!(
+            "ALTER TABLE {schema}.orders DROP CONSTRAINT orders_status_check,
+             ADD CONSTRAINT orders_status_check CHECK (status IN ('open','paid','shipped','void')) NOT VALID"
+        );
+        let outcome = migration::apply(&mut s, &target, &steps, &id, &EXECUTION, rx, |p| {
+            let (other, swap) = (other.clone(), swap.clone());
+            async move {
+                if p == migration::Phase::Validating {
+                    rows(&mut *other.lock().await, &swap).await;
+                }
+                true
+            }
+        })
+        .await;
+        let Outcome::Partial(e) = &outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(e.kind, Failure::Stale);
+        assert_eq!(
+            e.message,
+            "A constraint to validate no longer has the reviewed expression. It stays NOT VALID."
+        );
+        let o = observe(&schema).await;
+        assert_first_transaction(&o);
+        let (validated, def) = o.check.unwrap();
+        assert!(!validated && def.contains("'void'::text") && def.ends_with("NOT VALID"), "{def}");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the project-owned PostgreSQL development fixture"]
+async fn refuses_to_drop_or_replace_the_replica_identity_index() {
+    with_schema(|schema| async move {
+        let mut s = writable(&schema).await;
+        for sql in [
+            format!("CREATE TABLE {schema}.ledger (id integer NOT NULL, note text)"),
+            format!("CREATE UNIQUE INDEX ledger_identity ON {schema}.ledger (id)"),
+        ] {
+            rows(&mut s, &sql).await;
+        }
+        let before = snapshot::capture(&mut s, &schema).await.unwrap();
+        assert_eq!(before.content.tables[0].indexes[0].replica_identity, None);
+        rows(
+            &mut s,
+            &format!("ALTER TABLE {schema}.ledger REPLICA IDENTITY USING INDEX ledger_identity"),
+        )
+        .await;
+        let marked = snapshot::capture(&mut s, &schema).await.unwrap();
+        assert_eq!(
+            marked.content.tables[0].indexes[0].replica_identity,
+            Some(true)
+        );
+        // A capture taken before the change no longer matches the live schema.
+        assert_ne!(before.fingerprint, marked.fingerprint);
+        let base = Target {
+            database: marked.database.clone(),
+            schema: schema.clone(),
+            role: marked.role.clone(),
+            server: marked.server.clone(),
+            database_oid: marked.database_oid,
+            schema_oid: Some(marked.schema_oid),
+            fingerprint: String::new(),
+        };
+        let mut drop = step(
+            1,
+            Kind::DropIndex,
+            ComparisonKind::Index,
+            "ledger_identity",
+            format!("DROP INDEX \"{schema}\".\"ledger_identity\";"),
+        );
+        drop.object.table = "ledger".into();
+        let steps = vec![drop];
+        let stale = migration::preflight(&mut writer().await, &bound(&base, before), &steps)
+            .await
+            .unwrap_err();
+        assert_eq!(stale.kind, Failure::Stale);
+        // Admission refuses it with its reason even against a current capture.
+        let refused = migration::preflight(&mut writer().await, &bound(&base, marked), &steps)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind, Failure::Stale);
+        assert!(
+            refused.message.contains("replica identity"),
+            "{}",
+            refused.message
+        );
+        // The same index is an ordinary removal once it is no longer the replica identity.
+        rows(
+            &mut s,
+            &format!("ALTER TABLE {schema}.ledger REPLICA IDENTITY DEFAULT"),
+        )
+        .await;
+        let plain = snapshot::capture(&mut s, &schema).await.unwrap();
+        assert_eq!(plain.content.tables[0].indexes[0].replica_identity, None);
+        migration::preflight(&mut writer().await, &bound(&base, plain), &steps)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the project-owned PostgreSQL development fixture"]
+async fn runs_each_reviewed_statement_under_the_approved_bound() {
+    with_schema(|schema| async move {
+        let mut s = writable(&schema).await;
+        for sql in [
+            format!("CREATE TABLE {schema}.slow (id integer)"),
+            format!("INSERT INTO {schema}.slow SELECT generate_series(1,3)"),
+            // Each checked row waits 0.6 seconds, so validating all three takes about 1.8 seconds.
+            format!(
+                "CREATE FUNCTION {schema}.pause(integer) RETURNS boolean LANGUAGE plpgsql
+                 AS $$ BEGIN PERFORM pg_sleep(0.6); RETURN true; END $$"
+            ),
+        ] {
+            rows(&mut s, &sql).await;
+        }
+        let c = snapshot::capture(&mut s, &schema).await.unwrap();
+        let target = Target {
+            database: c.database.clone(),
+            schema: schema.clone(),
+            role: c.role.clone(),
+            server: c.server.clone(),
+            database_oid: c.database_oid,
+            schema_oid: Some(c.schema_oid),
+            fingerprint: c.fingerprint.clone(),
+        };
+        let mut check = step(
+            1,
+            Kind::AddCheck,
+            ComparisonKind::Key,
+            "slow_pause",
+            format!("ALTER TABLE ONLY \"{schema}\".\"slow\"\n  ADD CONSTRAINT \"slow_pause\" CHECK (\"{schema}\".pause(id));"),
+        );
+        check.object.table = "slow".into();
+        check.risk.data = datastratum_core::MigrationDataAccess::Validates;
+        let steps = vec![check];
+        let run = |seconds| {
+            let (target, steps) = (target.clone(), steps.clone());
+            async move {
+                let mut s = writer().await;
+                let id = migration::preflight(&mut s, &target, &steps).await.unwrap();
+                let (_tx, rx) = watch::channel(false);
+                let execution = Execution {
+                    statement_timeout: Duration::from_secs(seconds),
+                    ..EXECUTION
+                };
+                migration::apply(&mut s, &target, &steps, &id, &execution, rx, |_| ready(true))
+                    .await
+            }
+        };
+        // Bounds outside the offered range are refused before any SQL.
+        let outcome = run(0).await;
+        assert!(matches!(&outcome, Outcome::Rejected(e) if e.kind == Failure::Limit), "{outcome:?}");
+        // A one second bound stops the scan and PostgreSQL rolls the transaction back.
+        let outcome = run(1).await;
+        assert!(
+            matches!(&outcome, Outcome::RolledBack(e) if e.sqlstate.as_deref() == Some("57014")),
+            "{outcome:?}"
+        );
+        let exists = format!("SELECT EXISTS(SELECT FROM pg_constraint WHERE conname='slow_pause' AND conrelid='{schema}.slow'::regclass)");
+        assert_eq!(rows(&mut session().await, &exists).await[0][0], Value::Bool(false));
+        // The default 15 second bound lets the same statement finish.
+        assert_eq!(run(15).await, Outcome::Committed);
+        assert_eq!(rows(&mut session().await, &exists).await[0][0], Value::Bool(true));
     })
     .await;
 }

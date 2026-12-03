@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { captureScope, type Compare } from "./schema-comparison-chooser";
 import { ReadError } from "./schema-snapshot-inspector";
 import type { ApplyPair, ApplyAction } from "./migration-apply-native";
-import { ApplyIdentity, ApprovalDialog, LiveChecks, LockNotice, ReceiptDetails, ReviewedChanges, useReviewedSql } from "./migration-apply-review";
+import { ApplyIdentity, ApprovalDialog, LiveChecks, LockNotice, Progress, ReceiptDetails, ReviewedChanges, TransactionOutcomes, useReviewedSql } from "./migration-apply-review";
+import { boundLabels } from "./migration-apply-native";
 import { useMigrationApply } from "./use-migration-apply";
 import "./schema-snapshot.css";
 import "./migration-apply.css";
@@ -34,12 +35,12 @@ function ApplyContent({ pair, status:s, busy, act, compare, captures }: {
   const note = s.message + (s.sqlstate ? " · SQLSTATE " + s.sqlstate : "");
   const changes = <ReviewedChanges status={s}/>;
   if (s.verification !== "unchecked") {
-    if (s.verification === "unavailable") return <Notice title="Verification unavailable" text={note} tone="warn">{action("Retry verification","verify")}</Notice>;
-    if (s.verification === "writer_active") return <Notice title="Original writer still active" text={note} tone="warn">{action("Check writer again","verify")}</Notice>;
+    if (s.verification === "unavailable") return <Notice title="Verification unavailable" text={note} tone="warn"><TransactionOutcomes status={s}/>{action("Retry verification","verify")}</Notice>;
+    if (s.verification === "writer_active") return <Notice title="Original writer still active" text={note} tone="warn"><TransactionOutcomes status={s}/>{action("Check writer again","verify")}</Notice>;
     const expected = s.verification === "expected", baseline = s.verification === "baseline";
     const title = expected ? (s.phase === "committed" ? s.stepCount + (s.stepCount === 1 ? " change verified" : " changes verified") : "Planned changes observed")
       : baseline ? "Original schema observed" : "Fresh schema differs from the expected result";
-    return <><Notice title={title} text={note} tone={expected ? "good" : baseline ? undefined : "warn"}/>
+    return <><Notice title={title} text={note} tone={expected ? "good" : baseline ? undefined : "warn"}><TransactionOutcomes status={s}/></Notice>
       {s.phase === "unknown" && <p className="snap-notice snap-warn">The original commit outcome remains unknown.</p>}
       {s.phase === "partial" && <p className="snap-notice snap-warn">The first transaction committed. The validation transaction did not, so its CHECK constraints remain NOT VALID.</p>}
       <ReviewedChanges key={s.freshTarget?.id} status={s} fresh/>
@@ -61,18 +62,21 @@ function ApplyContent({ pair, status:s, busy, act, compare, captures }: {
     case "stale": return <Notice title="Target changed before DDL" text={note} tone="warn">{compareNew ??
       <button className="snap-button" onClick={captures}>Review saved captures</button>}</Notice>;
     case "running": case "cancelling": case "committing": return <>
-      <Notice title={s.phase === "running" ? "Transaction in progress" : s.phase === "cancelling" ? "Cancellation requested" : "Waiting for commit acknowledgement"} text={note}>
-        <p>{s.completedSteps} of {s.stepCount} statements completed on {name}.</p>
+      <Notice title={s.phase === "running" ? "Transaction in progress" : s.phase === "cancelling" ? "Cancellation requested" :
+        s.transactions[0] === "committed" ? "Waiting for validation commit acknowledgement" : "Waiting for commit acknowledgement"} text={note}>
+        <Progress status={s} name={name}/><TransactionOutcomes status={s}/>
         {s.phase === "running" && action("Cancel transaction","cancel",false)}</Notice>{changes}</>;
     case "validating": return <>
       <Notice title="Validating CHECK constraints" text={note}>
-        <p>The first transaction is committed on {name}. Validation is bounded by the statement timeout and cannot be cancelled from here.</p></Notice>{changes}</>;
+        <p>The first transaction is committed on {name}. Each validation statement may run for up to {boundLabels[s.statementBound]} and cannot be cancelled from here.</p>
+        <Progress status={s} name={name}/></Notice>{changes}</>;
     case "partial": return <>
-      <Notice title="First transaction committed · Validation failed" text={note} tone="warn">
+      <Notice title="First transaction committed · Validation failed" text={note} tone="warn"><TransactionOutcomes status={s}/>
         <div className="ma-actions">{action("Verify on fresh connection","verify")}{compareNew}</div></Notice>{changes}</>;
     case "committed": case "rolled_back": case "unknown": return <><Notice
-      title={s.phase === "committed" ? "Commit acknowledged" : s.phase === "rolled_back" ? "Transaction rolled back" : "Commit outcome unknown"}
-      text={note} tone={s.phase === "unknown" ? "warn" : undefined}>
+      title={s.phase === "committed" ? "Commit acknowledged" : s.phase === "rolled_back" ? "Transaction rolled back" :
+        s.transactions.length === 2 && s.transactions[0] === "committed" ? "Main transaction committed · Validation outcome unknown" : "Commit outcome unknown"}
+      text={note} tone={s.phase === "unknown" ? "warn" : undefined}><TransactionOutcomes status={s}/>
       {action(s.phase === "rolled_back" ? "Verify target" : "Verify on fresh connection","verify")}</Notice>
       {s.phase === "unknown" ? <section className="ma-card"><header><h2>Recovery evidence</h2></header>
         <p className="snap-panel">The saved receipt identifies the original writer. Verification checks that it has ended before reading the target from a fresh PostgreSQL session.</p></section> : changes}</>;
@@ -103,8 +107,8 @@ export default function MigrationApplyWorkspace({ reference, target, fingerprint
       <ApplyContent pair={pair} status={status} busy={busy} act={a => void run(a)} compare={compare} captures={openCaptures}/> : <p role="status">Reading migration receipt…</p>}
     {busy && <p className="snap-notice" role="status">Waiting for the native migration service…</p>}
     {status && <><StoredSql status={status}/><ReceiptDetails pair={pair} status={status}/></>}
-    {modal && <ApprovalDialog pair={pair} status={approval} close={() => setApproval(null)} approve={confirmed => {
-      setApproval(null); void run("start",approval,confirmed);
+    {modal && <ApprovalDialog pair={pair} status={approval} close={() => setApproval(null)} approve={choice => {
+      setApproval(null); void run("start",approval,choice);
     }}/>}
   </section></div><footer className="snap-footer"><span>PostgreSQL · {target.connectionName}</span>
     <span>{error ? "Receipt unavailable" : busy ? "Waiting for response" : ready ? "Ready for human approval" :

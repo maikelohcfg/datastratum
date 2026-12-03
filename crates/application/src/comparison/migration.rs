@@ -2,7 +2,9 @@
 //! The plan changes the target capture to match the reference capture.
 mod grammar;
 mod verification;
-pub use verification::{MigrationVerification, VerificationSection, VerifiedObject, VerifiedState};
+pub use verification::{
+    MigrationVerification, ObservedTransaction, VerificationSection, VerifiedObject, VerifiedState,
+};
 
 use super::{Comparison, by_name, shared_ranks};
 use datastratum_core::{
@@ -16,6 +18,22 @@ use grammar::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Whether a live CHECK definition, read inside the validation transaction, is
+/// still the reviewed constraint and still NOT VALID. `reviewed` is a
+/// `ValidateCheck` step's definition. Both sides go through the planner's CHECK
+/// grammar round-trip, and anything it refuses never matches.
+pub fn pending_validation_matches(reviewed: &str, live: &str) -> bool {
+    match (
+        CheckDefinition::parse(reviewed),
+        CheckDefinition::parse(live),
+    ) {
+        (Some(reviewed), Some(live)) => {
+            !reviewed.not_valid && live.not_valid && reviewed.same_expression(&live)
+        }
+        _ => false,
+    }
+}
+
 pub struct MigrationPlan {
     pub steps: Vec<MigrationStep>,
     pub omissions: Vec<MigrationOmission>,
@@ -25,6 +43,7 @@ pub struct MigrationPlan {
 const HIDDEN_NAME: &str = "An identifier contains a control, formatting or separator character that prevents reliable review of its exact SQL spelling.";
 const COMMON_CHECK: &str = "Confirm the live target identity, object kind, inheritance, dependencies and write privileges before execution.";
 const KEY_INDEX: &str = "This index enforces a primary key or other constraint. Its key is listed separately and needs a separate decision.";
+const REPLICA_IDENTITY: &str = "This index is the table's replica identity (REPLICA IDENTITY USING INDEX). Dropping or replacing it would leave logical replication and logical decoding without the old row identity for updates and deletes, so it needs a separate decision.";
 
 /// Planned statements run in this order. Objects that refer to a column are
 /// dropped before it, and new columns exist before indexes and constraints use them.
@@ -83,6 +102,7 @@ fn step(
             destructive: false,
         },
         transaction: 1,
+        definition: None,
     }
 }
 
@@ -336,6 +356,19 @@ impl<'a> TablePair<'a> {
         Ok((def, after))
     }
 
+    /// The target index may be dropped or replaced by itself: no constraint
+    /// uses it and it is not the table's replica identity.
+    fn removable(&self, name: &str) -> Result<(), &'static str> {
+        if self.target_keys.contains_key(name) {
+            return Err(KEY_INDEX);
+        }
+        let index = self.target.indexes.iter().find(|i| i.name == name);
+        if index.is_some_and(|i| i.replica_identity == Some(true)) {
+            return Err(REPLICA_IDENTITY);
+        }
+        Ok(())
+    }
+
     fn index_effect(def: &IndexDefinition) -> String {
         if def.unique {
             "Builds a unique B-tree. PostgreSQL scans the target table and rolls back the transaction if existing rows contain duplicate keys.".into()
@@ -377,9 +410,7 @@ impl<'a> TablePair<'a> {
         obj: &ComparisonObject,
         taken: &mut BTreeSet<String>,
     ) -> Result<(), &'static str> {
-        if self.target_keys.contains_key(obj.name.as_str()) {
-            return Err(KEY_INDEX);
-        }
+        self.removable(&obj.name)?;
         let (def, after) = self.index_definition(&obj.name)?;
         let temporary = replacement_name(&obj.name);
         if temporary == obj.name || taken.contains(&temporary) || !reviewable_identifier(&temporary)
@@ -438,9 +469,7 @@ impl<'a> TablePair<'a> {
         builder: &mut Builder,
         obj: &ComparisonObject,
     ) -> Result<(), &'static str> {
-        if self.target_keys.contains_key(obj.name.as_str()) {
-            return Err(KEY_INDEX);
-        }
+        self.removable(&obj.name)?;
         let mut proposal = step(
             Step::DropIndex,
             obj,
@@ -523,7 +552,14 @@ impl<'a> TablePair<'a> {
         builder.push(Group::DropCheck, proposal, vec![])
     }
 
-    fn validate_check(&self, builder: &mut Builder, obj: &ComparisonObject, after: Vec<usize>) {
+    /// `definition` is the reference constraint, decoded by the CHECK grammar.
+    fn validate_check(
+        &self,
+        builder: &mut Builder,
+        obj: &ComparisonObject,
+        definition: &CheckDefinition,
+        after: Vec<usize>,
+    ) {
         let mut proposal = step(
             Step::ValidateCheck,
             obj,
@@ -535,6 +571,7 @@ impl<'a> TablePair<'a> {
             ],
         );
         proposal.risk.data = Data::Validates;
+        proposal.definition = Some(definition.validated());
         builder.push(Group::Validate, proposal, after);
     }
 
@@ -566,7 +603,7 @@ impl<'a> TablePair<'a> {
         );
         let added = builder.push(Group::AddCheck, add, after);
         if !def.not_valid {
-            self.validate_check(builder, obj, vec![added]);
+            self.validate_check(builder, obj, &def, vec![added]);
         }
         Ok(())
     }
@@ -581,7 +618,7 @@ impl<'a> TablePair<'a> {
             && source.same_expression(&target)
         {
             if target.not_valid && !source.not_valid {
-                self.validate_check(builder, obj, vec![]);
+                self.validate_check(builder, obj, &source, vec![]);
                 return Ok(());
             }
             return Err(

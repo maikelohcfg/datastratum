@@ -107,7 +107,8 @@ use datastratum_core::{
 };
 use datastratum_core::{
     MigrationApplyEvidence, MigrationApplyEvidencePage, MigrationApplyPhase, MigrationApplyStatus,
-    MigrationEvidenceSection, MigrationVerification,
+    MigrationEvidenceSection, MigrationStatementBound, MigrationTransactionOutcome,
+    MigrationVerification,
 };
 use datastratum_core::{
     MigrationBlocking, MigrationDataAccess, MigrationOmission, MigrationPlanPage,
@@ -350,6 +351,8 @@ fn main() -> io::Result<()> {
         MigrationSqlPage::decl(&config),
         MigrationApplyPhase::decl(&config),
         MigrationVerification::decl(&config),
+        MigrationTransactionOutcome::decl(&config),
+        MigrationStatementBound::decl(&config),
         MigrationApplyStatus::decl(&config),
         MigrationEvidenceSection::decl(&config),
         MigrationApplyEvidence::decl(&config),

@@ -136,6 +136,7 @@ fn offline_commands_keep_direction_exact_names_categories_and_incomplete_evidenc
     a.indexes.push(SnapshotIndex {
         name: "a".into(),
         definition: "CREATE INDEX a ON x.t(c DESC)".into(),
+        replica_identity: None,
     });
     let mut b = a.clone();
     b.columns.swap(0, 2);
