@@ -1,18 +1,28 @@
 import {useEffect,useState} from "react";
-import type {EditorPage,MysqlEditorPage} from "../../../packages/contracts/src/index";
+import type {EditorPage,MysqlEditorPage,QueryResultSource} from "../../../packages/contracts/src/index";
 import {Icon} from "./icons";
+import {QueryExportButton} from "./query-export";
 import {CellInspector,ResultGrid} from "./sql-result-grid";
 import {nativeMessage} from "./sql-native";
 
-export function EditorResultPages({readPage,statement,summary,visible,canRead,query,sqlite=false,duckdb=false,pageSize,choosePageSize}:{
+export const defaultResultPageSize = 50;
+
+export function ResultPageSize({size,choose,disabled}: {size:number;choose:(size:number)=>void;disabled?:boolean}) {
+  return <label className="sql-page-size">Rows per page <select aria-label="Rows per page" value={size} disabled={disabled}
+    onChange={event=>choose(Number(event.target.value))}>
+    {[25,50,100,250,500,1000].map(rows=><option key={rows}>{rows}</option>)}
+  </select></label>;
+}
+
+export function EditorResultPages({readPage,statement,summary,visible,canRead,query,sqlite=false,duckdb=false,sqlserver=false,pageSize,choosePageSize,exportSource}:{
   readPage:(page:number,size?:number)=>Promise<EditorPage|MysqlEditorPage>; statement:number;
   summary:{rows:string;pages:number;limited:boolean;incomplete?:boolean}; sqlite?:boolean; duckdb?:boolean; visible:boolean; canRead:boolean; query:string;
-  pageSize?:number; choosePageSize?:(size:number)=>void;
+  pageSize?:number; choosePageSize?:(size:number)=>void; sqlserver?:boolean; exportSource?:Omit<QueryResultSource,"page">;
 }) {
   const [wanted,setWanted] = useState(0), [retry,setRetry] = useState(0);
   const [loaded,setLoaded] = useState<{index:number;size?:number;data:EditorPage|MysqlEditorPage} | null>(null), [error,setError] = useState("");
   const [selected,select] = useState<[number,number]>([0,0]), [inspecting,setInspecting] = useState(false);
-  const pages = loaded && "pageCount" in loaded.data ? loaded.data.pageCount : summary.pages;
+  const pages = loaded?.data.pageCount ?? summary.pages;
   const currentPage = loaded?.index===wanted && loaded?.size===pageSize;
   useEffect(() => {
     if (!visible || !canRead || !summary.pages || currentPage) return;
@@ -20,7 +30,7 @@ export function EditorResultPages({readPage,statement,summary,visible,canRead,qu
     void readPage(wanted,pageSize).then(data => {
       if (!current) return;
       if (!/^[1-9]\d*$/.test(data.firstRow) || !Array.isArray(data.columns) || !Array.isArray(data.page?.rows)
-        || ("pageCount" in data && (!Number.isSafeInteger(data.pageCount) || data.pageCount<=wanted))
+        || (data.pageCount!==undefined && (!Number.isSafeInteger(data.pageCount) || data.pageCount<=wanted))
         || data.page.rows.some(row => !Array.isArray(row) || row.length !== data.columns.length)) {
         setError("The returned result page was incomplete."); return;
       }
@@ -41,17 +51,20 @@ export function EditorResultPages({readPage,statement,summary,visible,canRead,qu
   return <>
     {error && <div className="sql-warning" role="status">{error} {loaded && "Showing " + pageLabel + "."}
       <button className="text-action" onClick={() => setRetry(n=>n+1)}>Retry page fetch</button></div>}
-    {loaded && <ResultGrid mysql={!sqlite && !duckdb} sqlite={sqlite} duckdb={duckdb} page={loaded.data} first={first} selected={selected} select={select} turn={turn} inspect={() => setInspecting(true)}/>}
+    {loaded && <ResultGrid mysql={!sqlite && !duckdb && !sqlserver} sqlite={sqlite} duckdb={duckdb} page={loaded.data} first={first} selected={selected} select={select} turn={turn} inspect={() => setInspecting(true)}/>}
     {!count && <div className="sql-empty-output">{loaded || !summary.pages ? (retained?"No rows retained.":"No rows.") : !canRead?"The previous session’s stored page is unavailable.":error?"Page unavailable.":"Reading result page…"}</div>}
     <div className="sql-grid-footer" role="group" aria-label={range + (retained ? " retained" : "") + " · " + pageLabel}>
       <span className="readonly"><Icon name="lock"/>Read-only result</span><span>{range}{retained && " retained"}</span>
-      {choosePageSize && <label className="sql-page-size">Rows per page <select aria-label="Rows per page" value={pageSize} onChange={event=>{
-        setWanted(0);setInspecting(false);choosePageSize(Number(event.target.value));
-      }}>{[25,50,100,250,500,1000].map(size=><option key={size}>{size}</option>)}</select></label>}
-      <span className="sql-page-actions"><button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search"/>Inspect value</button>
+      {choosePageSize && <ResultPageSize size={pageSize ?? defaultResultPageSize} disabled={!canRead} choose={size=>{
+        setWanted(0);setInspecting(false);choosePageSize(size);
+      }}/>}
+      <span className="sql-page-actions">
+        {visible && canRead && loaded && !!loaded.data.columns.length && exportSource &&
+          <QueryExportButton disabled={!currentPage} request={{kind:"retained",source:{...exportSource,page:{index:loaded.index,size:loaded.size??null}}}}/>}
+        <button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search"/>Inspect value</button>
         <button aria-label="Previous result page" disabled={!canRead || pos===0 || !!choosePageSize && !currentPage} onClick={()=>turn(-1)}>‹</button><span>{pageLabel}</span>
         <button aria-label="Next result page" disabled={!canRead || pos+1>=pages || !!choosePageSize && !currentPage} onClick={()=>turn(1)}>›</button></span></div>
-    {visible && inspecting && loaded && value && <CellInspector sqlite={sqlite} duckdb={duckdb} query={query + " · Statement " + (statement+1)}
+    {visible && inspecting && loaded && value && <CellInspector sqlite={sqlite} duckdb={duckdb} query={sqlserver?undefined:query + " · Statement " + (statement+1)}
       value={value} column={loaded.data.columns[selected[1]]} row={String(first+BigInt(selected[0]))} close={()=>setInspecting(false)}/>}
   </>;
 }

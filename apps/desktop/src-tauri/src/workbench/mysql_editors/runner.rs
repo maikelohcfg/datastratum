@@ -2,9 +2,10 @@ use super::{
     Runtime, Tab, editor_range,
     results::{self, SavedSet},
 };
+use crate::query_export::UNCONFIRMED_OUTCOME;
 use datastratum_core::{
     EditorScope, EditorState, EditorTransaction, MysqlEditorBatch, MysqlEditorSnapshot,
-    MysqlEditorStatement, OperationState,
+    MysqlEditorStatement, OperationState, QueryExportSink,
 };
 use datastratum_mysql::{EDITOR_BATCH_BYTES, EditorFailure, SessionState, StatementOutcome};
 use datastratum_sql_text::Statement;
@@ -82,6 +83,66 @@ impl View {
 }
 
 impl Tab {
+    fn check_batch(&self, view: &View, mode: &str, previous: Option<&str>) -> Result<(), String> {
+        if !view.snapshot.available
+            || self.retiring.load(Ordering::Acquire)
+            || view.snapshot.sql_mode.as_deref() != Some(mode)
+        {
+            return Err(
+                "The editor session or SQL mode changed. Check the current session.".into(),
+            );
+        }
+        if view.snapshot.batch.as_ref().is_some_and(|b| b.active)
+            || view.snapshot.batch.as_ref().map(|b| b.id.as_str()) != previous
+        {
+            return Err(
+                "This editor has a different or active run. Check its current status.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_start(&self, mode: &str, previous: Option<&str>) -> Result<(), String> {
+        self.check_batch(&self.view(), mode, previous)
+    }
+
+    fn start_batch(
+        &self,
+        statements: &[Statement],
+        scope: EditorScope,
+        mode: &str,
+        previous: Option<&str>,
+        run_id: String,
+    ) -> Result<MysqlEditorSnapshot, String> {
+        let mut view = self.view();
+        self.check_batch(&view, mode, previous)?;
+        let entries = statements
+            .iter()
+            .map(|s| MysqlEditorStatement {
+                range: editor_range(s),
+                state: EditorState::Queued,
+                results: vec![],
+                affected_rows: None,
+                code: None,
+                sqlstate: None,
+                message: None,
+                packet_too_large: false,
+            })
+            .collect();
+        let batch = MysqlEditorBatch {
+            id: run_id,
+            scope,
+            active: true,
+            cancel_requested: false,
+            cancel_message: None,
+            statements: entries,
+        };
+        view.results = (0..statements.len()).map(|_| vec![]).collect();
+        view.remaining = EDITOR_BATCH_BYTES;
+        view.snapshot.batch = Some(batch);
+        Ok(view.snapshot.clone())
+    }
+
     pub(super) fn start(
         self: Arc<Self>,
         statements: Vec<Statement>,
@@ -89,53 +150,47 @@ impl Tab {
         mode: String,
         previous: Option<&str>,
     ) -> Result<MysqlEditorSnapshot, String> {
-        let snapshot = {
-            let mut view = self.view();
-            if !view.snapshot.available
-                || self.retiring.load(Ordering::Acquire)
-                || view.snapshot.sql_mode.as_ref() != Some(&mode)
-            {
-                return Err(
-                    "The editor session or SQL mode changed. Check the current session.".into(),
-                );
-            }
-            if view.snapshot.batch.as_ref().is_some_and(|b| b.active)
-                || view.snapshot.batch.as_ref().map(|b| b.id.as_str()) != previous
-            {
-                return Err(
-                    "This editor has a different or active run. Check its current status.".into(),
-                );
-            }
-            let entries = statements
-                .iter()
-                .map(|s| MysqlEditorStatement {
-                    range: editor_range(s),
-                    state: EditorState::Queued,
-                    results: vec![],
-                    affected_rows: None,
-                    code: None,
-                    sqlstate: None,
-                    message: None,
-                    packet_too_large: false,
-                })
-                .collect();
-            let batch = MysqlEditorBatch {
-                id: Uuid::new_v4().to_string(),
-                scope,
-                active: true,
-                cancel_requested: false,
-                cancel_message: None,
-                statements: entries,
-            };
-            view.results = (0..statements.len()).map(|_| vec![]).collect();
-            view.remaining = EDITOR_BATCH_BYTES;
-            view.snapshot.batch = Some(batch);
-            view.snapshot.clone()
-        };
+        let snapshot = self.start_batch(
+            &statements,
+            scope,
+            &mode,
+            previous,
+            Uuid::new_v4().to_string(),
+        )?;
         tokio::spawn(async move {
-            self.run(statements, mode).await;
+            let _ = self.run(statements, mode, None).await;
         });
         Ok(snapshot)
+    }
+
+    pub(super) async fn run_export(
+        self: Arc<Self>,
+        statements: Vec<Statement>,
+        scope: EditorScope,
+        mode: String,
+        previous: Option<&str>,
+        sink: QueryExportSink,
+    ) -> Result<(), String> {
+        self.current_revision().await?;
+        if sink.is_cancelled() {
+            return Err("Cancellation requested before dispatch.".into());
+        }
+        if sink.is_closed() {
+            return Err("The export writer is no longer available.".into());
+        }
+        self.start_batch(
+            &statements,
+            scope,
+            &mode,
+            previous,
+            sink.run_id().to_string(),
+        )?;
+        // Keep settling and recording the database outcome if the export caller disconnects.
+        tokio::spawn(async move { self.run(statements, mode, Some(sink)).await })
+            .await
+            .map_err(|_| {
+                format!("{UNCONFIRMED_OUTCOME}The native SQL editor did not return a receipt.")
+            })?
     }
 
     pub(super) fn retire(&self) {
@@ -207,14 +262,23 @@ impl Tab {
         Ok(())
     }
 
-    async fn run(&self, statements: Vec<Statement>, mode: String) {
+    async fn run(
+        &self,
+        statements: Vec<Statement>,
+        mode: String,
+        export: Option<QueryExportSink>,
+    ) -> Result<(), String> {
         let mut handle = self.runtime.lock().await;
         let Some(runtime) = handle.as_mut() else {
             self.view().end();
-            return;
+            return Err("This SQL editor session is no longer available.".into());
         };
+        let mut exported = Err("The SQL statement was not dispatched.".into());
         for (index, statement) in statements.into_iter().enumerate() {
-            if self.retiring.load(Ordering::Acquire) || self.view().stopped() {
+            if self.retiring.load(Ordering::Acquire)
+                || self.view().stopped()
+                || export.as_ref().is_some_and(QueryExportSink::is_cancelled)
+            {
                 break;
             }
             if self.current_revision().await.is_err() {
@@ -243,7 +307,10 @@ impl Tab {
                 if !current {
                     view.unavailable();
                 }
-                if self.retiring.load(Ordering::Acquire) || view.stopped() {
+                if self.retiring.load(Ordering::Acquire)
+                    || view.stopped()
+                    || export.as_ref().is_some_and(QueryExportSink::is_cancelled)
+                {
                     false
                 } else if self.cancel.arm(op).is_err() {
                     view.message(
@@ -270,10 +337,27 @@ impl Tab {
             let sql = datastratum_sql_text::mysql::transaction_control(original, &mode)
                 .unwrap_or(original);
             let budget = self.view().remaining;
-            let outcome = runtime
-                .editor
-                .execute_retaining(op, sql, budget, &self.profiles.directory())
-                .await;
+            let directory = self.profiles.directory();
+            let outcome = if let Some(sink) = &export {
+                let execute = runtime
+                    .editor
+                    .execute_streaming(op, sql, budget, &directory, sink);
+                tokio::pin!(execute);
+                let (outcome, result) = tokio::select! {
+                    biased;
+                    _ = sink.cancelled() => {
+                        tokio::join!(self.request_cancel(sink.run_id()), &mut execute).1
+                    }
+                    done = &mut execute => done,
+                };
+                exported = result;
+                outcome
+            } else {
+                runtime
+                    .editor
+                    .execute_retaining(op, sql, budget, &directory)
+                    .await
+            };
             let state = terminal(&outcome);
             let recorded = runtime
                 .audit
@@ -283,6 +367,30 @@ impl Tab {
                 self.current_revision().await.is_ok() && !self.retiring.load(Ordering::Acquire);
             let mut view = self.view();
             view.in_flight = None;
+            if export.is_some() {
+                if let Some(error) = &outcome.error {
+                    let mut diagnostic = if state == EditorState::OutcomeUnknown {
+                        format!("{UNCONFIRMED_OUTCOME}{error}")
+                    } else {
+                        error.to_string()
+                    };
+                    if let Some(code) = error.code {
+                        diagnostic.push_str(&format!(" ({code})"));
+                    }
+                    if let Some(sqlstate) = &error.sqlstate {
+                        diagnostic.push_str(&format!(" · SQLSTATE {sqlstate}"));
+                    }
+                    exported = Err(diagnostic);
+                } else if recorded.is_err() {
+                    exported = Err(
+                        "The local journal could not confirm recording this query outcome.".into(),
+                    );
+                } else if !current {
+                    exported = Err("The SQL editor source is no longer current.".into());
+                } else if view.stopped() {
+                    exported = Err("Cancellation requested.".into());
+                }
+            }
             let same_mode = outcome.state.as_ref().is_some_and(|s| s.sql_mode == mode);
             let keep_running = current && same_mode && recorded.is_ok() && outcome.error.is_none();
             apply_outcome(&mut view, index, state, outcome, current);
@@ -313,6 +421,7 @@ impl Tab {
         if retired {
             let _ = self.close().await;
         }
+        if export.is_some() { exported } else { Ok(()) }
     }
 }
 

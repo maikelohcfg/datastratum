@@ -14,6 +14,7 @@ pub(super) struct Source {
     batch: Uuid,
     statement: u32,
     index: u32,
+    page_size: Option<usize>,
 }
 impl Source {
     pub fn new(
@@ -22,6 +23,7 @@ impl Source {
         run: &str,
         statement: u32,
         index: u32,
+        page_size: Option<usize>,
     ) -> Result<Self, String> {
         let parse =
             |s: &str| Uuid::parse_str(s).map_err(|_| "Invalid SQL result reference.".to_string());
@@ -31,6 +33,7 @@ impl Source {
             batch: parse(run)?,
             statement,
             index,
+            page_size,
         })
     }
     async fn page(self, w: &Workbench) -> Result<Page, String> {
@@ -46,17 +49,22 @@ impl Source {
                 .get(self.statement as usize)
                 .filter(|s| s.state == EditorState::Completed)
                 .ok_or("Select a completed statement result.")?;
-            if self.index >= s.pages {
+            if s.pages == 0 || self.page_size.is_none() && self.index >= s.pages {
                 return Err("This result page is unavailable.");
             }
             Ok(())
         };
         let owner = editor.peek();
         check(&owner)?;
-        let p = editor
-            .page(self.batch, self.statement, self.index)
-            .await
-            .map_err(|e| e.to_string())?;
+        let p = match self.page_size {
+            Some(size) => {
+                editor
+                    .page_sized(self.batch, self.statement, self.index, size)
+                    .await
+            }
+            None => editor.page(self.batch, self.statement, self.index).await,
+        }
+        .map_err(|e| e.to_string())?;
         check(&w.editor(self.session, self.editor).await?.peek())?;
         let input = Input {
             columns: p.columns,

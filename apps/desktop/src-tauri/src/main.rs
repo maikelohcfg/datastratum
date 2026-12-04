@@ -82,6 +82,7 @@ mod profile_commands;
 mod profile_fixture;
 mod profile_network;
 mod profiles;
+mod query_export;
 mod schedules;
 #[cfg(test)]
 mod server_explorer_ipc_tests;
@@ -368,6 +369,12 @@ fn main() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 workbench_windows::destroyed(window.app_handle(), window.label());
+                if let Some(server) = window.app_handle().try_state::<sqlserver::SqlServer>() {
+                    server.release_window(window.label());
+                }
+                if let Some(exports) = window.app_handle().try_state::<export_commands::Exports>() {
+                    query_export::release_window(&exports, window.label());
+                }
             }
         })
         .invoke_handler(workbench_windows::authorize(tauri::generate_handler![
@@ -473,6 +480,8 @@ fn main() {
             sqlserver::sqlserver_objects,
             sqlserver::sqlserver_columns,
             sqlserver::sqlserver_execute,
+            sqlserver::sqlserver_execution,
+            sqlserver::sqlserver_page,
             sqlserver::sqlserver_cancel,
             sqlserver::sqlserver_close,
             portable_workspace::portable_state,
@@ -663,6 +672,10 @@ fn main() {
             export_commands::export_pick_destination,
             export_commands::export_release_destination,
             export_commands::export_start,
+            query_export::query_export_options,
+            query_export::query_export_pick_destination,
+            query_export::query_export_release_destination,
+            query_export::query_export_start,
             export_commands::export_list,
             export_commands::export_job,
             export_commands::export_cancel,

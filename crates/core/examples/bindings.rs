@@ -138,6 +138,10 @@ use datastratum_core::{
     MysqlTableSnapshot,
 };
 use datastratum_core::{
+    QueryExportEngine, QueryExportOptions, QueryExportRequest, QueryExportScope, QueryResultPage,
+    QueryResultSource, QueryRunSource,
+};
+use datastratum_core::{
     SnapshotColumn, SnapshotCoverage, SnapshotDefinitionsPage, SnapshotErrorInfo,
     SnapshotErrorKind, SnapshotIndex, SnapshotJob, SnapshotKey, SnapshotKeyKind, SnapshotPhase,
     SnapshotReceipt, SnapshotReceiptPage, SnapshotSchemasPage, SnapshotSection,
@@ -601,6 +605,13 @@ fn main() -> io::Result<()> {
         ExportDestination::decl(&config),
         ExportPhase::decl(&config),
         ExportJob::decl(&config),
+        QueryExportEngine::decl(&config),
+        QueryResultPage::decl(&config),
+        QueryResultSource::decl(&config),
+        QueryRunSource::decl(&config),
+        QueryExportRequest::decl(&config),
+        QueryExportScope::decl(&config),
+        QueryExportOptions::decl(&config),
         ImportSourceField::decl(&config),
         ImportTargetColumn::decl(&config),
         ImportSelection::decl(&config),

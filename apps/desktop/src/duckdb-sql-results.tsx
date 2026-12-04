@@ -1,6 +1,6 @@
 import {useCallback,useState} from "react";
 import type {DuckdbEditorSnapshot,DuckdbEditorState} from "../../../packages/contracts/src/index";
-import {EditorResultPages} from "./editor-result-pages";
+import {EditorResultPages,defaultResultPageSize} from "./editor-result-pages";
 import {Icon} from "./icons";
 import {navigateTabs,Splitter} from "./layout";
 import {duckdbEditor} from "./duckdb-editor-native";
@@ -12,6 +12,7 @@ type Props={snapshot:DuckdbEditorSnapshot;owner:EditorKey;visible:boolean;name:s
 export function DuckdbSqlResults({snapshot,owner,visible,name,submitted,cancelPending,layout}:Props) {
   const {batch}=snapshot, key=batch?.id??"", steps=batch?.statements??[];
   const [choice,setChoice]=useState<{key:string;step:number}|null>(null);
+  const [pageSize,setPageSize]=useState(defaultResultPageSize);
   const [view,setView]=useState<{key:string;step:number;label:"Results"|"Messages"}|null>(null);
   const running=steps.findIndex(s=>s.state==="running" || s.state==="checking");
   const last=steps.reduce((pos,s,i)=>s.state==="queued" || s.state==="not_sent"?pos:i,0);
@@ -22,7 +23,7 @@ export function DuckdbSqlResults({snapshot,owner,visible,name,submitted,cancelPe
   const cancelling=!!batch?.active && (cancelPending||batch.cancelRequested);
   const status=cancelling?"Cancellation requested":batch?stateNames[steps[running>=0?running:last]?.state??"queued"]:"Ready";
   const section="duckdb-output-"+snapshot.editorId;
-  const readPage=useCallback((page:number)=>duckdbEditor.page(owner,key,step,page),[owner,key,step]);
+  const readPage=useCallback((page:number,size?:number)=>duckdbEditor.page(owner,key,step,page,size),[owner,key,step]);
   return <section className="results-panel sql-results" id={section} aria-label="Execution output" style={{height:layout.height}}>
     <Splitter side={false} value={layout.height} min={layout.min} max={layout.max} onResize={layout.resize} controls={section}/>
     <div className="output-tabs" role="tablist" aria-label="Execution output tabs" onKeyDown={navigateTabs}>
@@ -44,7 +45,8 @@ export function DuckdbSqlResults({snapshot,owner,visible,name,submitted,cancelPe
         <dt>Relation</dt><dd>{snapshot.relation}</dd><dt>Execution scope</dt><dd>{scopeNames[batch.scope]}</dd>
         {statement.nativeType && <><dt>Native diagnostic</dt><dd>{statement.nativeType}</dd></>}
         {statement.message && <><dt>Message</dt><dd>{statement.message}</dd></>}{summary && <><dt>Retained rows</dt><dd>{summary.rows}</dd></>}</dl>:
-        tab==="Results" && summary ? <EditorResultPages duckdb key={key+"-"+step} readPage={readPage} statement={step} summary={summary} visible={visible} canRead query={name}/>:
+        tab==="Results" && summary ? <EditorResultPages duckdb key={key+"-"+step} readPage={readPage} statement={step} summary={summary} visible={visible} canRead query={name} pageSize={pageSize} choosePageSize={setPageSize}
+          exportSource={snapshot.available&&statement.state==="completed"?{engine:"duckdb",...owner,runId:key,statement:step,result:0}:undefined}/>:
         <div className="sql-empty-output"><Icon name="table"/><strong>{statement?stateNames[statement.state]:tab==="Messages"?"No statements have been submitted.":"Run a statement to see its result"}</strong>
           <small>{statement?statement.message:"The SQL draft is unsent."}</small></div>}
     </div>

@@ -7,8 +7,12 @@
 .tds-shell .status-bar { grid-row:4; }
 .tds-source,.tds-tx,.tds-results>header,.tds-set,.tds-open-issue { display:flex; gap:9px; align-items:center; }
 .tds-source,.tds-nav { padding:0 14px 13px; }
+.tds-object-search { display:flex; gap:6px; align-items:center; margin:0 0 6px; }
+.tds-object-search .object-filter { min-width:0; flex:1; margin:0; padding-inline:5px; }
+.tds-object-list { list-style:none; padding:0; margin:0; }
 .tds-source div { min-width:0; overflow-wrap:anywhere; }.tds-source small,.tds-columns dd {display:block;color:var(--muted);}
 .tds-source .icon { color:var(--action); }.tds-nav .tree-item { margin:3px 0; }
+.tds-object-list .tree-item { margin:0; }
 .tds-columns {border-top:1px solid var(--line);margin-top:12px;padding-top:12px;overflow-wrap:anywhere;}.tds-columns h2,.tds-results h2 {font-size:14px;}
 .tds-columns dl>div {padding:6px 0;}.tds-columns dd {font:11px var(--mono);}
 .tds-results { display:flex;flex-direction:column;min-height:0; height:44%;max-height:calc(100% - 120px); border-top:1px solid var(--line); }

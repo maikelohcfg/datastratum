@@ -1,5 +1,5 @@
 import { invoke } from "./native";
-import type {SqlServerBatch,SqlServerCatalogColumn,SqlServerNativeError,SqlServerObjects,SqlServerOpened,SqlServerTransaction} from "../../../packages/contracts/src/index";
+import type {SqlServerExecution,EditorPage,SqlServerCatalogColumn,SqlServerNativeError,SqlServerObjects,SqlServerOpened,SqlServerTransaction} from "../../../packages/contracts/src/index";
 
 export const server={
   open:()=>invoke<SqlServerOpened>("sqlserver_open"),
@@ -7,7 +7,11 @@ export const server={
   objects:(sessionId:string,afterId:number,search="",schema:string|null=null,exact=false)=>invoke<SqlServerObjects>("sqlserver_objects",{sessionId,afterId,limit:50,...(search && {search}),...(schema && {schema}),...(exact && {exact})}),
   columns:(sessionId:string,objectId:number)=>invoke<SqlServerCatalogColumn[]>("sqlserver_columns",{sessionId,objectId}),
   execute:(sessionId:string,requestId:string,sequence:number,sql:string,scope:"batch"|"selection"|"all",start:number,end:number)=>
-    invoke<SqlServerBatch>("sqlserver_execute",{sessionId,requestId,sequence,sql,scope,start,end}),
+    invoke<SqlServerExecution>("sqlserver_execute",{sessionId,requestId,sequence,sql,scope,start,end}),
+  page:(sessionId:string,runId:string,result:number,index:number,size?:number)=>
+    invoke<EditorPage>("sqlserver_page",{sessionId,runId,result,index,size}),
+  execution:(sessionId:string,sequence:number)=>
+    invoke<SqlServerExecution|null>("sqlserver_execution",{sessionId,sequence}),
   format:(sql:string)=>invoke<string>("sqlserver_format",{sql}),
   cancel:(sessionId:string,requestId:string)=>invoke<void>("sqlserver_cancel",{sessionId,requestId}),
 };

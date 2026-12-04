@@ -1,4 +1,5 @@
 //! Native SQL tabs attached to a verified MySQL-family catalog.
+mod export;
 mod results;
 mod runner;
 

@@ -82,17 +82,17 @@ function Action({ icon, children, run, label }: { icon: IconName; children: Reac
   return <li><button className="tree-item" onClick={run} aria-label={label}><Icon name={icon}/><span>{children}</span></button></li>;
 }
 
-type ObjectRow = { name:string; icon:IconName; run:()=>void };
+type ObjectRow = { name:string; icon:IconName; run:()=>void; id?:number; label?:string; current?:boolean; disabled?:boolean };
 const objectRowHeight=26;
 
-function ObjectRows({rows}:{rows:ObjectRow[]}) {
+export function ObjectRows({rows,scrollContainer=".window-explorer"}:{rows:ObjectRow[];scrollContainer?:string}) {
   const list=useRef<HTMLUListElement>(null);
   const [bounds,setBounds]=useState<[number,number]>([0,80]);
   const [focused,setFocused]=useState<number|null>(null);
   const requestedFocus=useRef<number|null>(null);
   const windowed=rows.length>80;
   useLayoutEffect(()=>{
-    const node=list.current, viewport=node?.closest<HTMLElement>(".window-explorer");
+    const node=list.current, viewport=node?.closest<HTMLElement>(scrollContainer);
     if(!windowed || !node || !viewport)return;
     function measure() {
       if(!node || !viewport)return;
@@ -106,7 +106,7 @@ function ObjectRows({rows}:{rows:ObjectRow[]}) {
     observer.observe(viewport);observer.observe(node);
     viewport.addEventListener("scroll",measure,{passive:true});
     return ()=>{observer.disconnect();viewport.removeEventListener("scroll",measure);};
-  },[windowed,rows.length]);
+  },[windowed,rows.length,scrollContainer]);
   useLayoutEffect(()=>{
     const index=requestedFocus.current;
     if(index===null)return;
@@ -134,10 +134,11 @@ function ObjectRows({rows}:{rows:ObjectRow[]}) {
       if(next===index || next<0 || next>=rows.length)return;
       event.preventDefault();requestedFocus.current=next;setFocused(next);
     }}>
-    {visible.map(({row,index})=><li key={row.name} style={windowed ? {top:index*objectRowHeight} : undefined}
+    {visible.map(({row,index})=><li key={row.id ?? row.name} style={windowed ? {top:index*objectRowHeight} : undefined}
       aria-posinset={windowed ? index+1 : undefined} aria-setsize={windowed ? rows.length : undefined}>
-      <button className="tree-item" data-object-row={index} onFocus={()=>setFocused(index)} onClick={row.run}>
-        <Icon name={row.icon}/><span>{catalogText(row.name).text}</span></button></li>)}
+      <button className="tree-item" data-object-row={index} aria-current={row.current || undefined} disabled={row.disabled}
+        onFocus={()=>setFocused(index)} onClick={row.run}>
+        <Icon name={row.icon}/><span>{row.label ?? catalogText(row.name).text}</span></button></li>)}
   </ul></li>;
 }
 

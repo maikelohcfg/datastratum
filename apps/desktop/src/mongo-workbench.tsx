@@ -81,7 +81,10 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     if (view === "collection" && name === collection) { if (matchMedia("(max-width: 980px)").matches) setSide(false); return; }
     edit.beforeLeave(() => {
       previousTab = { catalogKey, name: collection }; focusTab.current = true;
-      if (collection !== name) { setAggregation(null); setLease(null); setSourceReady(false); }
+      if (collection !== name) {
+        if (aggregation?.collection !== collection) { setAggregation(null); setLease(null); }
+        setSourceReady(false);
+      }
       setName(collection); setView("collection");
       if (matchMedia("(max-width: 980px)").matches) setSide(false);
     });
@@ -97,15 +100,21 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   const toggleSide = () => shared ? shared.toggleExplorer() : setSide(s => !s);
   const reopen = () => { checkCurrent(); setHold(false); };
   function showAggregation() {
-    if (!name) return;
-    edit.beforeLeave(() => {
-      if (!aggregation) { if (hold) return; setAggregation({ owner: target, collection: name, spec: defaultPipeline }); }
+    const select = () => {
       focusTab.current = true; setView("aggregation");
       if (matchMedia("(max-width: 980px)").matches) setSide(false);
+    };
+    if (aggregation && view !== "collection") { select(); return; }
+    edit.beforeLeave(() => {
+      if (!aggregation) {
+        if (!name || hold) return;
+        setAggregation({ owner: target, collection: name, spec: defaultPipeline });
+      }
+      select();
     });
   }
   function reopenAggregation() {
-    if (!aggregation || !sameAggregateSource(target, aggregation.owner) || aggregation.collection !== name) return;
+    if (!aggregation || !sameAggregateSource(target, aggregation.owner)) return;
     setLease(null); setAggregation({ ...aggregation, owner: target }); reopen();
   }
   const commands: Command[] = [
@@ -135,18 +144,21 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     return false;
   });
   function closeDocument(document: "catalog" | "collection" | "aggregation") {
-    edit.beforeLeave(() => {
+    const close = () => {
       if (document === "catalog") setCatalogOpen(false);
-      if (document === "collection") { setName(null); if(!aggregation)setSourceReady(false); }
+      if (document === "collection") { previousTab = null; setName(null); setSourceReady(false); }
       if (document === "aggregation") { setAggregation(null); setLease(null); }
       if (view === document) {
+        focusTab.current = !shared || shared.active;
         if (document === "aggregation" && name) { setView("collection"); return; }
         if (document === "catalog" && name) { setView("collection"); return; }
         if (document !== "aggregation" && aggregation && (document === "catalog" || !catalogOpen)) { setView("aggregation"); return; }
         setView("catalog");
         if (document === "catalog" || !catalogOpen) shared?.dismiss();
       }
-    });
+    };
+    if (document === "collection") edit.beforeLeave(close);
+    else close();
   }
   return <div className="workbench mg-shell" data-side={side} data-shared-explorer={!!shared}>
     <nav className="rail" aria-label="Workbench areas">
@@ -187,7 +199,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
       <DocumentTabs label="Open documents">
         {catalogOpen && <div className="table-doc-tab"><button className="editor-tab" id="tab-catalog" role="tab" aria-controls="catalog-view" aria-selected={view === "catalog"}
           tabIndex={view === "catalog" ? 0 : -1} onClick={showCatalog}><Icon name="folder" /><span>Collections</span></button>
-          <button className="table-close-tab" aria-label="Close collections" onClick={() => closeDocument("catalog")}><Icon name="close"/></button></div>}
+          <button className="table-close-tab" data-keep-workspace aria-label="Close collections" onClick={() => closeDocument("catalog")}><Icon name="close"/></button></div>}
         {name !== null && <div className="table-doc-tab"><button className="editor-tab" id="tab-collection" role="tab" aria-controls="collection-view" aria-selected={view === "collection"}
           tabIndex={view === "collection" ? 0 : -1} onClick={() => {
             if (hold) setView("collection"); else showCollection(name);
@@ -195,7 +207,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
           <button className="table-close-tab" aria-label={"Close " + name} onClick={() => closeDocument("collection")}><Icon name="close"/></button></div>}
         {aggregation && <div className="table-doc-tab"><button className="editor-tab" id="tab-aggregation" role="tab" aria-controls="aggregation-view"
           aria-selected={view === "aggregation"} tabIndex={view === "aggregation" ? 0 : -1} onClick={showAggregation}><MongoIcon name="pipeline" /><span>Aggregation</span></button>
-          <button className="table-close-tab" aria-label="Close aggregation" onClick={() => closeDocument("aggregation")}><Icon name="close"/></button></div>}
+          <button className="table-close-tab" data-keep-workspace aria-label="Close aggregation" onClick={() => closeDocument("aggregation")}><Icon name="close"/></button></div>}
       </DocumentTabs>
       <div className="target-bar" aria-label="Collection target"><span className="target-tag"><span className="connection-dot" />{environment}</span>
         <strong className="target-connection" title={displayTarget.connectionName}>{displayTarget.connectionName}</strong><Icon name="database" />
@@ -216,10 +228,10 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
           {(data.hasMore || catalog.number > 1) && <footer className="mg-catalog-pages"><span>Page {catalog.number} · {names.length} collections</span>
             <button className="mg-button" disabled={!data.hasMore || catalog.busy} onClick={catalog.next}>Next collection names<Icon name="chevron" /></button></footer>}</>}
       </section>
-      {name !== null && (view !== "catalog" || !!aggregation) && <MongoCollection key={name} target={target} name={name}
+      {name !== null && <MongoCollection key={"collection-" + name} target={target} name={name}
         hidden={view !== "collection"} sourceReady={setSourceReady} hold={hold} reopen={reopen} stale={stale} back={showCatalog} edit={edit} aggregate={showAggregation}/>}
-      {aggregation && <MongoAggregation key={aggregation.collection} tab={aggregation} visible={view === "aggregation"}
-        held={hold || aggregation.owner.sessionId !== target.sessionId} ready={sourceReady || names.includes(aggregation.collection)} stale={stale}
+      {aggregation && <MongoAggregation key={"aggregation-" + aggregation.collection} tab={aggregation} visible={view === "aggregation"}
+        held={hold || aggregation.owner.sessionId !== target.sessionId} ready={!name || sourceReady || names.includes(aggregation.collection)} stale={stale}
         setSpec={spec => setAggregation({ ...aggregation, spec })} reopen={reopenAggregation} setLease={setLease}/>}
     </main>
     <footer className="status-bar"><span className="status-field"><Icon name="plug" /><strong>Connected</strong></span>

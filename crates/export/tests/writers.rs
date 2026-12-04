@@ -1,6 +1,7 @@
-use datastratum_core::{ExportFormat, Row, Value};
+use datastratum_core::{Column, ExportFormat, Row, Value};
 use datastratum_export::{
-    ExportColumn, ExportError, ExportWriter, MAX_PAGE_ROWS, MAX_ROW_BYTES, validate_schema,
+    ExportColumn, ExportError, ExportWriter, MAX_PAGE_ROWS, MAX_ROW_BYTES, validate_query_schema,
+    validate_schema,
 };
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use std::fs::{self, File, OpenOptions};
@@ -90,6 +91,86 @@ fn rows() -> Vec<Row> {
             "0.000000000000000000",
         ),
     ]
+}
+
+#[test]
+fn query_exports_keep_order_exact_values_and_duplicate_csv_headings() {
+    let directory = tempfile::tempdir().unwrap();
+    let column = |name: &str| Column {
+        name: name.into(),
+        native_type: "dynamic".into(),
+    };
+    let columns = [
+        column("value"),
+        column("value"),
+        column(""),
+        column("binary"),
+    ];
+    let rows = vec![
+        vec![
+            Value::UInt64("18446744073709551615".into()),
+            Value::Decimal("123456789.0000000010".into()),
+            Value::Text(" =1+1".into()),
+            Value::NativeBinary(vec![0, 0xff]),
+        ],
+        vec![
+            Value::Null,
+            Value::Text(String::new()),
+            Value::Float("NaN".into()),
+            Value::Bool(true),
+        ],
+    ];
+    let path = directory.path().join("result.csv");
+    let mut writer =
+        ExportWriter::from_query(File::create(&path).unwrap(), ExportFormat::Csv, &columns)
+            .unwrap();
+    writer.write_page(&rows).unwrap();
+    assert_eq!(writer.finish().unwrap().rows, 2);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "value,value,\"\",binary\r\n18446744073709551615,123456789.0000000010, =1+1,\\x00ff\r\n,\"\",NaN,true\r\n"
+    );
+    assert_eq!(
+        validate_query_schema(ExportFormat::Json, &columns),
+        Err(ExportError::DuplicateHeadings)
+    );
+    assert_eq!(
+        validate_query_schema(ExportFormat::Parquet, &columns),
+        Err(ExportError::ResultParquet)
+    );
+
+    let path = directory.path().join("spreadsheet.csv");
+    let mut writer = ExportWriter::from_query(
+        File::create(&path).unwrap(),
+        ExportFormat::SpreadsheetCsv,
+        &columns,
+    )
+    .unwrap();
+    writer.write_page(&rows).unwrap();
+    writer.finish().unwrap();
+    assert!(fs::read_to_string(path).unwrap().contains("\"' =1+1\""));
+
+    let path = directory.path().join("result.json");
+    let distinct = [
+        column("integer"),
+        column("decimal"),
+        column("text"),
+        column("binary"),
+    ];
+    let mut writer =
+        ExportWriter::from_query(File::create(&path).unwrap(), ExportFormat::Json, &distinct)
+            .unwrap();
+    writer.write_page(&rows).unwrap();
+    writer.finish().unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        json[0],
+        serde_json::json!({"integer":"18446744073709551615","decimal":"123456789.0000000010","text":" =1+1","binary":"\\x00ff"})
+    );
+    assert_eq!(
+        json[1],
+        serde_json::json!({"integer":null,"decimal":"","text":"NaN","binary":true})
+    );
 }
 
 fn write(path: &Path, format: ExportFormat, columns: Vec<ExportColumn>, pages: &[&[Row]]) {

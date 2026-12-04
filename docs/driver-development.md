@@ -114,7 +114,7 @@ Every read must stop at a row limit and a byte limit, and mark the result as tru
 | Result store (`crates/results` `Limits`) | 4,096 rows and 8 MiB per page; 128 MiB memory per result, 512 MiB in total; 2 GB of private spill files |
 | SQL Server (`Limits`) | 100 rows and 512 KiB by default, at most 1,000 rows and 2 MiB; 16 MiB response budget; 32 batches, 16 result sets, 256 columns |
 | MySQL editor | 1,000 rows, 1 MiB retained, 64 KiB per cell, 256 columns, 16 result sets, 120-second run timeout |
-| SQLite editor | 1,000 rows, 1 MiB, 64 KiB per cell, 256 columns |
+| SQLite editor | 10,000 rows, 1 MiB, 64 KiB per cell, 256 columns |
 | MongoDB | 100 documents and 1 MiB per page, 256 KiB per document, 8 KiB filters |
 | Redis/Valkey | 4 KiB keys and values shown, 256 entries and 128 KiB per scan batch, 8-second I/O deadline |
 

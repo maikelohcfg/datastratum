@@ -70,7 +70,15 @@ fn installed_formatter_exports_a_real_reviewed_query_page() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(20));
     }
-    let source = export::Source::new(&session, &open.editor_id, &batch.to_string(), 0, 0).unwrap();
+    let source = export::Source::new(
+        &session,
+        &open.editor_id,
+        &batch.to_string(),
+        0,
+        0,
+        Some(50),
+    )
+    .unwrap();
     let path = temp.path().join("orders.md");
     let first = block_on(export::review(
         &plugins,

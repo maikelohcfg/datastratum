@@ -9,7 +9,7 @@ use crate::{
     workbench::{catalog, mysql_tables},
     workspaces::{self, Workspaces, tests::call},
 };
-use datastratum_core::{ProfileFields, ProfileStorage};
+use datastratum_core::{ProfileFields, ProfileStorage, QueryResultSource};
 use datastratum_credentials::SecretValue;
 use serde_json::{Value, json};
 use std::{
@@ -749,9 +749,32 @@ fn live_postgresql_sibling_database() {
             .is_null()
     );
     explorer.disconnect(sibling_key, beta);
+    let run = explorer
+        .ipc(
+            &explorer.root,
+            "editor_peek",
+            json!({"sessionId":session,"editorId":editor}),
+        )
+        .unwrap()["batch"]["id"]
+        .clone();
+    let source: QueryResultSource = serde_json::from_value(json!({
+        "engine":"postgres", "sessionId":session, "editorId":editor, "runId":run,
+        "statement":1, "result":0, "page":{"index":0,"size":50}
+    }))
+    .unwrap();
+    let primary = workspaces::resolve(&registry, Some(explorer.root.as_bytes())).unwrap();
+    let captured = block_on(primary.workbench.capture_pg_result(&source)).unwrap();
+    let page = block_on((captured.read)(source.page)).unwrap();
+    assert_eq!(
+        page.page.rows[0][0],
+        datastratum_core::Value::Text(held.as_str().unwrap().into())
+    );
+    block_on((captured.guard)()).unwrap();
     assert_eq!(
         explorer.run_pg(&explorer.root, session, &editor, query, 0),
         held
     );
+    let error = block_on((captured.guard)()).unwrap_err();
+    assert!(error.contains("stale"), "{error}");
     explorer.disconnect(&explorer.root, &alpha);
 }

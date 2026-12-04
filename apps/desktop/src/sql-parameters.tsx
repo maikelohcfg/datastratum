@@ -232,8 +232,9 @@ export function SqlParameters({
     last = statements.at(-1)?.range;
   const lines = first && last ? rangeLabel(first.startLine, last.endLine) : "";
   const estimating = controller.purpose === "estimate";
-  const scopeLabel = estimating ? "Estimate scope" : "Execution scope";
-  const finalLabel = estimating ? "Estimate statement" : statements.length > 1 ? `Run ${statements.length} statements` : "Run statement";
+  const exporting = controller.purpose === "export";
+  const scopeLabel = estimating ? "Estimate scope" : exporting ? "Export scope" : "Execution scope";
+  const finalLabel = estimating ? "Estimate statement" : exporting ? "Review export" : statements.length > 1 ? `Run ${statements.length} statements` : "Run statement";
 
   useLayoutEffect(() => {
     const area = panel.current;
@@ -277,7 +278,7 @@ export function SqlParameters({
     ? [reason, error === reason ? "" : error].filter(Boolean).join(" ")
     : error || totalError || (estimating
       ? "Supply each missing value, then choose Estimate statement."
-      : "Supply each missing value, then run explicitly.");
+      : exporting ? "Supply each missing value, then review the export." : "Supply each missing value, then run explicitly.");
   const targetLabel =
     target.connectionName === target.environment
       ? target.environment
@@ -327,7 +328,7 @@ export function SqlParameters({
               id={heading + "-scope"}
               ref={selectScope}
               value={scope}
-              disabled={estimating}
+              disabled={estimating || exporting}
               onChange={event => controller.setScope(event.currentTarget.value as EditorScope)}
             >
               {scopeOptions.map(option => (

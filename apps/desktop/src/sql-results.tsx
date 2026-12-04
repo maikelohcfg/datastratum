@@ -5,7 +5,9 @@ import { Icon } from "./icons";
 import { navigateTabs, Splitter } from "./layout";
 import { editorApi, nativeMessage, rangeLabel, scopeNames, stateNames, transactionNames, type EditorKey } from "./sql-native";
 import { CellInspector, ResultGrid } from "./sql-result-grid";
+import { ResultPageSize, defaultResultPageSize } from "./editor-result-pages";
 import { SqlPlan, planStatus, type SqlPlanProps } from "./sql-plan";
+import { QueryExportButton } from "./query-export";
 
 export type OutputLayout = { visible: boolean; height: number; min: number; max: number; resize: (value: number) => void };
 
@@ -16,59 +18,75 @@ function summary(batch: EditorBatch): EditorState {
     ?? (batch.statements.some(s => s.state === "not_run") ? "not_run" : "completed");
 }
 
-function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index, statement, visible }: {
+function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index, statement, visible, pageSize, choosePageSize }: {
   openPlugins:()=>void;connectionId:string;revision:number;owner: EditorKey; batchId: string; index: number; statement: EditorStatement; visible: boolean;
+  pageSize:number; choosePageSize:(size:number)=>void;
 }) {
   const [exporting,setExporting]=useState(false);
   const [requested, setRequested] = useState(0);
   const [attempt, setAttempt] = useState(0);
-  const [loaded, setLoaded] = useState<{ page: EditorPage; index: number } | null>(null);
+  const [loaded, setLoaded] = useState<{ page: EditorPage; index: number; size: number; received: number } | null>(null);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<[number, number]>([0, 0]);
   const [inspecting, setInspecting] = useState(false);
   const { editorId, sessionId } = owner;
-  const fetchable = statement.pages > requested || (requested === 0 && statement.state === "completed");
+  const received = statement.pages;
+  const fetchable = received > 0 || (requested === 0 && statement.state === "completed");
+  const loadedHere = loaded?.index === requested && loaded.size === pageSize;
+  const currentPage = loadedHere && loaded.received === received;
   const lastRequest = useRef(0);
   useEffect(() => {
-    if (!fetchable || !visible || loaded?.index === requested) return;
+    if (!fetchable || !visible || currentPage) return;
     const seq = ++lastRequest.current;
     setError("");
-    void editorApi.page({ editorId, sessionId }, batchId, index, requested).then(page => {
+    void editorApi.page({ editorId, sessionId }, batchId, index, requested, pageSize).then(page => {
       if (lastRequest.current !== seq) return;
-      if (!/^\d+$/.test(page.firstRow) || page.page.rows.some(row => row.length !== page.columns.length)) {
+      if (!/^[1-9]\d*$/.test(page.firstRow) || !Array.isArray(page.columns) || !Array.isArray(page.page?.rows) ||
+        page.page.rows.some(row => !Array.isArray(row) || row.length !== page.columns.length) ||
+        (page.pageCount !== undefined && (!Number.isSafeInteger(page.pageCount) || page.pageCount <= requested))) {
         setError("Stored page could not be read."); return;
       }
-      setLoaded({ page, index: requested });
-      setSelected([0, 0]); setInspecting(false);
+      setLoaded({ page, index: requested, size: pageSize, received });
+      if (!loadedHere) { setSelected([0, 0]); setInspecting(false); }
     }, reason => {
       if (lastRequest.current === seq) setError(nativeMessage(reason, "Stored page could not be read."));
     });
     return () => { lastRequest.current++; };
-  }, [fetchable, visible, editorId, sessionId, batchId, index, requested, attempt, loaded?.index]);
+  }, [fetchable, visible, editorId, sessionId, batchId, index, requested, attempt, pageSize, received, loadedHere, currentPage]);
 
-  const pages = Math.max(1, statement.pages);
+  const pages = loaded?.page.pageCount ?? Math.max(1, statement.pages);
   const pos = loaded?.index ?? 0;
   const first = BigInt(loaded?.page.firstRow ?? "1");
   const count = loaded?.page.page.rows.length ?? 0;
+  const last = first + BigInt(count - 1);
+  const rows = statement.state === "streaming" && last > BigInt(statement.rows) ? last.toString() : statement.rows;
   const value = loaded?.page.page.rows[selected[0]]?.[selected[1]];
-  const turn = (dir: number) => { const n = pos + dir; if (n >= 0 && n < pages) setRequested(n); };
+  const turn = (dir: number) => { const n = pos + dir; if (loadedHere && n >= 0 && n < pages) setRequested(n); };
   let empty = stateNames[statement.state] + ".";
   if (statement.state === "completed") empty = loaded ? (loaded.page.columns.length ? "No rows." : statement.commandTag || "Statement completed.") : "Loading stored result…";
   if (statement.message) empty = statement.message;
   return <>
     {error && <div className="sql-warning" role="status">Page {requested + 1} unavailable. {error} {loaded && `Showing page ${pos + 1}.`}
       <button className="text-action" onClick={() => setAttempt(n => n + 1)}>Retry page fetch</button></div>}
+    {!!loaded?.page.columns.length && statement.message && <div className="sql-warning" role="status">{statement.message}</div>}
     {loaded?.page.columns.length ? <><ResultGrid page={loaded.page} first={first} select={setSelected} selected={selected}
       inspect={() => setInspecting(true)} turn={turn} />{!count && <p className="sql-empty-result">No rows.</p>}</>
       : <div className="sql-empty-output">{empty}{statement.sqlstate && <small>SQLSTATE {statement.sqlstate}</small>}
         {statement.affectedRows !== null && <small>{statement.affectedRows} rows affected</small>}</div>}
     <footer className="sql-grid-footer"><span className="readonly"><Icon name="lock" />Read-only result</span>
-      <span>{count ? `Rows ${first}–${first + BigInt(count - 1)} of ${statement.rows}` : `${statement.rows} rows`}{statement.state === "streaming" ? " received" : ""}</span>
-      <span className="sql-page-actions"><button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search" />Inspect value</button>
-        <button aria-label="Previous result page" disabled={pos === 0} onClick={() => turn(-1)}>‹</button><span>Page {pos + 1} of {pages}</span>
-        <button aria-label="Next result page" disabled={pos + 1 >= pages} onClick={() => turn(1)}>›</button></span></footer>
-    {visible && loaded && loaded.index===requested && loaded.page.columns.length>0 && statement.state==="completed" && <button className="text-action plugin-export-action" onClick={()=>setExporting(true)}>Export page with plugin…</button>}
-    {exporting && visible && loaded && loaded.index===requested && <PluginPageExport source={{connectionId,connectionRevision:revision,sessionId,editorId,runId:batchId,statement:index,index:pos,
+      <span>{count ? `Rows ${first}–${last} of ${rows}` : `${rows} rows`}{statement.state === "streaming" ? " received" : ""}</span>
+      {!!loaded?.page.columns.length && <ResultPageSize size={pageSize} choose={size=>{
+        setRequested(0); setInspecting(false); setExporting(false); choosePageSize(size);
+      }}/>}
+      <span className="sql-page-actions">
+        {visible && loaded && loaded.page.columns.length>0 && statement.state==="completed" &&
+          <QueryExportButton disabled={!currentPage} request={{kind:"retained",source:{engine:"postgres",sessionId,editorId,runId:batchId,
+            statement:index,result:0,page:{index:pos,size:loaded.size}}}}/>}
+        <button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search" />Inspect value</button>
+        <button aria-label="Previous result page" disabled={!loadedHere || pos === 0} onClick={() => turn(-1)}>‹</button><span>Page {pos + 1} of {pages}</span>
+        <button aria-label="Next result page" disabled={!loadedHere || pos + 1 >= pages} onClick={() => turn(1)}>›</button></span></footer>
+    {visible && loaded && currentPage && loaded.page.columns.length>0 && statement.state==="completed" && <button className="text-action plugin-export-action" onClick={()=>setExporting(true)}>Export page with plugin…</button>}
+    {exporting && visible && loaded && currentPage && <PluginPageExport source={{connectionId,connectionRevision:revision,sessionId,editorId,runId:batchId,statement:index,index:pos,pageSize,
       firstRow:loaded.page.firstRow,rows:count,columns:loaded.page.columns}} close={()=>setExporting(false)} manage={openPlugins}/>}
     {inspecting && value && loaded && <CellInspector value={value} column={loaded.page.columns[selected[1]]}
       row={String(first + BigInt(selected[0]))} close={() => setInspecting(false)} />}
@@ -81,6 +99,7 @@ export function SqlResults({ documentId,openPlugins,snapshot, sessionId, source,
 }) {
   const id = documentId, batch = snapshot.batch;
   const [choice, setChoice] = useState<{ id: string; index: number } | null>(null);
+  const [pageSize,setPageSize]=useState(defaultResultPageSize);
   const [view, setView] = useState<"Results" | "Messages" | "Plan">("Results");
   const presented = useRef({ id: "", finished: false, follow: false });
   const shownPlanRequest = useRef(0);
@@ -147,7 +166,7 @@ export function SqlResults({ documentId,openPlugins,snapshot, sessionId, source,
       <div className="sql-plan-host" hidden={view !== "Plan"}><SqlPlan {...plan} /></div>
       {!selected || !batch ? view !== "Plan" && <div className="sql-empty-output">{view === "Results" ? "No query results." : "No execution messages."}</div> : <>
         <div className="sql-stored-result" hidden={view !== "Results"}><StoredResult key={`${batch.id}-${index}`} openPlugins={openPlugins} connectionId={snapshot.connectionId} revision={snapshot.connectionRevision} owner={owner} batchId={batch.id}
-          index={index} statement={selected} visible={layout.visible && view === "Results"} /></div>
+          index={index} statement={selected} visible={layout.visible && view === "Results"} pageSize={pageSize} choosePageSize={setPageSize} /></div>
         {view === "Messages" && <dl className="sql-messages">
           <dt>Statement {index + 1}</dt><dd>{stateNames[selected.state]} · {rangeLabel(selected.range.startLine, selected.range.endLine)}</dd>
           <dt>Editor session</dt><dd>{id}</dd><dt>Execution scope</dt><dd>{scopeNames[batch.scope]}</dd>

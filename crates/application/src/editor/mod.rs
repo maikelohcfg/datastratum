@@ -9,10 +9,10 @@ use datastratum_core::{
     Column, EditorBatch, EditorBinding, EditorPage, EditorPlanSnapshot, EditorPlanState,
     EditorRange, EditorScope, EditorSnapshot, EditorState, EditorStatement, EditorTransaction,
     MAX_EDITOR_BINDING_BYTES, MAX_EDITOR_BINDINGS, MAX_EDITOR_BINDINGS_BYTES, OperationContext,
-    ResultPage,
+    QueryExportSink, QueryRunSource, ResultPage,
 };
 use datastratum_postgres::{Cancellation, Session, TransactionStatus};
-use datastratum_results::{Limits, ResultStore};
+use datastratum_results::{EDITOR_PAGE_SIZES, Limits, ResultStore};
 use datastratum_sql_text::{Scope, Statement};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +62,8 @@ pub enum EditorError {
     Audit,
     #[error("This stored result page is unavailable for this execution.")]
     Page,
+    #[error("Run and export accepts one complete current or selected statement.")]
+    ExportStatement,
     #[error("The result store could not retain this output within its limits.")]
     Storage,
     #[error(
@@ -288,6 +290,7 @@ enum Request {
         submission: Submission,
         fingerprint: [u8; 32],
         response: oneshot::Sender<Result<EditorSnapshot, EditorError>>,
+        export: Option<QueryExportSink>,
     },
     Estimate {
         submission: Submission,
@@ -654,19 +657,94 @@ impl Editor {
         scope: EditorScope,
         bindings: Vec<EditorBinding>,
     ) -> Result<EditorSnapshot, EditorError> {
-        if source.len() > datastratum_sql_text::MAX_SQL_BYTES {
+        self.submit(
+            Submission {
+                previous,
+                id,
+                source,
+                start,
+                end,
+                scope,
+                bindings: Bindings::new(bindings)?,
+            },
+            None,
+        )
+        .await
+    }
+
+    pub async fn start_export(
+        &self,
+        input: QueryRunSource,
+        sink: QueryExportSink,
+    ) -> Result<EditorSnapshot, EditorError> {
+        let previous = input
+            .previous_run_id
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|_| EditorError::Stale)?;
+        let id = Uuid::parse_str(sink.run_id()).map_err(|_| EditorError::Stale)?;
+        self.submit(
+            Submission {
+                previous,
+                id,
+                source: input.sql,
+                start: input.start,
+                end: input.end,
+                scope: if input.start == input.end {
+                    EditorScope::Statement
+                } else {
+                    EditorScope::Selection
+                },
+                bindings: Bindings::new(input.bindings)?,
+            },
+            Some(sink),
+        )
+        .await
+    }
+
+    pub fn review_export(&self, input: &QueryRunSource) -> Result<String, EditorError> {
+        let scope = if input.start == input.end {
+            Scope::Statement
+        } else {
+            Scope::Selection
+        };
+        let statements = datastratum_sql_text::plan(&input.sql, input.start, input.end, scope)?;
+        let [statement] = statements.as_slice() else {
+            return Err(EditorError::ExportStatement);
+        };
+        Bindings::new(input.bindings.clone())?.check_scope(&statements)?;
+        let current = self.0.shared.lock();
+        if current.closed
+            || current.transaction == EditorTransaction::Unknown
+            || current
+                .batch
+                .as_ref()
+                .is_some_and(|batch| batch.view.active)
+        {
+            return Err(EditorError::Busy);
+        }
+        if current.batch.as_ref().map(|batch| batch.view.id.as_str())
+            != input.previous_run_id.as_deref()
+        {
+            return Err(EditorError::Stale);
+        }
+        Ok(statement.source_sql().to_owned())
+    }
+
+    async fn submit(
+        &self,
+        submission: Submission,
+        export: Option<QueryExportSink>,
+    ) -> Result<EditorSnapshot, EditorError> {
+        if submission.source.len() > datastratum_sql_text::MAX_SQL_BYTES {
             return Err(EditorError::Source(datastratum_sql_text::Error::TooLarge));
         }
-        let submission = Submission {
-            previous,
-            id,
-            source,
-            start,
-            end,
-            scope,
-            bindings: Bindings::new(bindings)?,
-        };
-        let fingerprint = submission.fingerprint(self.0.shared.replay_salt);
+        let (previous, id) = (submission.previous, submission.id);
+        let mut fingerprint = submission.fingerprint(self.0.shared.replay_salt);
+        if export.is_some() {
+            fingerprint = Sha256::digest([fingerprint.as_slice(), b"query export"].concat()).into();
+        }
         let (response, ticket) = oneshot::channel();
         {
             let mut state = self.0.shared.lock();
@@ -679,10 +757,49 @@ impl Editor {
                     submission,
                     fingerprint,
                     response,
+                    export,
                 },
             )?;
         }
         ticket.await.map_err(|_| EditorError::Closed)?
+    }
+
+    pub async fn check_export_owner(&self) -> Result<(), EditorError> {
+        if self.0.shared.lock().closed {
+            return Err(EditorError::Closed);
+        }
+        worker::verify_guard(&self.0.shared).await
+    }
+
+    pub fn completed_output(
+        &self,
+        run: Uuid,
+        statement: u32,
+    ) -> Result<(Vec<Column>, u64, u32, bool), EditorError> {
+        let state = self.0.shared.lock();
+        if state.closed {
+            return Err(EditorError::Closed);
+        }
+        let batch = state
+            .batch
+            .as_ref()
+            .filter(|batch| batch.id == run && !batch.view.active)
+            .ok_or(EditorError::Stale)?;
+        let output = batch
+            .outputs
+            .get(statement as usize)
+            .filter(|output| output.described && !output.columns.is_empty())
+            .ok_or(EditorError::Page)?;
+        let receipt = &batch.view.statements[statement as usize];
+        if receipt.state != EditorState::Completed {
+            return Err(EditorError::Page);
+        }
+        Ok((
+            output.columns.clone(),
+            output.retained_rows,
+            receipt.pages,
+            receipt.rows.parse::<u64>().ok() == Some(output.retained_rows),
+        ))
     }
 
     fn enqueue(&self, state: &mut State, request: Request) -> Result<(), EditorError> {
@@ -817,6 +934,7 @@ impl Editor {
                         encoded_bytes: 2,
                     },
                     first_row: "1".into(),
+                    page_count: None,
                 });
             }
             let first = *output
@@ -842,6 +960,55 @@ impl Editor {
             columns,
             page,
             first_row: first.to_string(),
+            page_count: None,
+        })
+    }
+
+    pub async fn page_sized(
+        &self,
+        run: Uuid,
+        statement: u32,
+        index: u32,
+        size: usize,
+    ) -> Result<EditorPage, EditorError> {
+        if !EDITOR_PAGE_SIZES.contains(&size) {
+            return Err(EditorError::Page);
+        }
+        let (context, columns) = {
+            let state = self.0.shared.lock();
+            if state.closed {
+                return Err(EditorError::Closed);
+            }
+            let batch = state
+                .batch
+                .as_ref()
+                .filter(|batch| batch.id == run)
+                .ok_or(EditorError::Stale)?;
+            let output = batch
+                .outputs
+                .get(statement as usize)
+                .ok_or(EditorError::Page)?;
+            if !output.described {
+                return Err(EditorError::Page);
+            }
+            (output.context.clone(), output.columns.clone())
+        };
+        let (range, page) = self
+            .0
+            .shared
+            .results
+            .access(move |store| store.editor_page(&context, index as usize, size))
+            .await
+            .map_err(|_| EditorError::Page)?;
+        let state = self.0.shared.lock();
+        if state.closed || state.batch.as_ref().is_none_or(|batch| batch.id != run) {
+            return Err(EditorError::Stale);
+        }
+        Ok(EditorPage {
+            columns,
+            page,
+            first_row: (range.rows.start + 1).to_string(),
+            page_count: Some(range.page_count),
         })
     }
 

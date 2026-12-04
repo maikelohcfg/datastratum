@@ -131,7 +131,9 @@ export function completionLookup(source:string,start:number,caret:number,dialect
     const schema=name(before.at(-4));
     return schema && !symbol(before.at(-5),".") ? {kind:"columns",schema,table:qualifier} : null;
   }
-  const names=qualifier ? bindings.filter(binding=>binding.alias===qualifier) : bindings;
+  const aliasKey = dialect==="sqlite" || dialect==="duckdb"
+    ? (alias:string)=>alias.replace(/[A-Z]/g,ch=>ch.toLowerCase()) : (alias:string)=>alias;
+  const names=qualifier ? bindings.filter(binding=>aliasKey(binding.alias)===aliasKey(qualifier)) : bindings;
   if (names.length===1) {
     if (!qualifier) {
       const context=before.slice().reverse().find(token=>relation(token) || ["select","where","on","using","set","having","returning","group","order","output"].some(word=>kw(token,word)));

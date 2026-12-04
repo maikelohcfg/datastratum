@@ -1,10 +1,17 @@
 use crate::{Column, Engine, Kind, Preview, Result, Table, Value, identifier, literal};
+use datastratum_core::Row;
 
 const COLUMNS: usize = 64;
 pub(super) const COLUMN_NAME_BYTES: usize = 4096;
 const ROWS: usize = 25;
 const BYTES: usize = 128 * 1024;
 const METADATA_BYTES: usize = 64 * 1024;
+const QUERY_ROWS: usize = 10_000;
+const QUERY_BYTES: usize = 512 * 1024;
+const QUERY_ROW_BYTES: usize = 128 * 1024;
+const QUERY_CELL_BYTES: usize = 64 * 1024;
+const EXPORT_ROW_BYTES: usize = 2 * 1024 * 1024;
+const EXPORT_CELL_BYTES: usize = 1024 * 1024;
 pub(super) fn parquet(path: &str) -> String {
     format!("system.main.read_parquet({})", literal(path))
 }
@@ -169,7 +176,7 @@ pub(super) fn sample(
     capture(engine, from, columns, clipped, limits, false)
 }
 pub(super) fn query_result(engine: &Engine, query: &str) -> Result<Preview> {
-    bounded_query_result(engine, query, 256, 512 * 1024)
+    bounded_query_result(engine, query, QUERY_ROWS, QUERY_BYTES)
 }
 pub(crate) fn bounded_query_result(
     engine: &Engine,
@@ -177,12 +184,16 @@ pub(crate) fn bounded_query_result(
     rows: usize,
     total: usize,
 ) -> Result<Preview> {
+    bounded_projection(engine, query, query_columns(engine, query)?, rows, total)
+}
+
+fn query_columns(engine: &Engine, query: &str) -> Result<Vec<Column>> {
     let describe = format!("SELECT column_name, column_type FROM (DESCRIBE {query}) LIMIT 65");
     let (columns, clipped) = columns(engine, &describe)?;
     if clipped {
         return Err(Kind::Limit.into());
     }
-    bounded_projection(engine, query, columns, rows, total)
+    Ok(columns)
 }
 
 /// Capture a generated projection with a schema already known to the caller.
@@ -201,8 +212,8 @@ pub(crate) fn bounded_projection(
         Limits {
             rows,
             total,
-            row: 128 * 1024,
-            cell: 64 * 1024,
+            row: QUERY_ROW_BYTES,
+            cell: QUERY_CELL_BYTES,
         },
         true,
     )
@@ -215,16 +226,66 @@ fn capture(
     limits: Limits,
     positional: bool,
 ) -> Result<Preview> {
-    let formats: Vec<_> = columns
+    let formats = formats(&columns)?;
+    let query = projection(
+        from,
+        &columns,
+        &formats,
+        limits.row,
+        limits.cell,
+        positional,
+        Some(limits.rows + 1),
+    );
+    let (rows, more) = engine.strings(
+        &query,
+        columns.len() + 1,
+        limits.rows,
+        limits.total + limits.rows,
+    )?;
+    let mut used = 2; // JSON array delimiters.
+    let mut preview = Preview {
+        columns,
+        rows: Vec::with_capacity(rows.len()),
+        limited: clipped || more,
+    };
+    for row in rows {
+        let mut cells = row.into_iter();
+        if cells.next().flatten().as_deref() != Some("0") {
+            preview.limited = true;
+            break;
+        }
+        let values: Vec<_> = formats
+            .iter()
+            .zip(cells)
+            .map(|(&f, v)| f.value(v))
+            .collect::<Result<_>>()?;
+        if !retain(&mut preview, values, &mut used, limits.row, limits.total)? {
+            break;
+        }
+    }
+    Ok(preview)
+}
+
+fn formats(columns: &[Column]) -> Result<Vec<Format>> {
+    columns
         .iter()
         .map(|c| Format::parse(&c.native_type))
-        .collect::<Result<_>>()?;
-    let row_bytes = limits.row;
-    let cell_bytes = limits.cell;
+        .collect()
+}
+
+fn projection(
+    from: &str,
+    columns: &[Column],
+    formats: &[Format],
+    row_bytes: usize,
+    cell_bytes: usize,
+    positional: bool,
+    limit: Option<usize>,
+) -> String {
     let mut raw = Vec::with_capacity(columns.len());
     let mut sizes = Vec::with_capacity(columns.len());
     let mut kept = Vec::with_capacity(columns.len());
-    for (i, (field, format)) in columns.iter().zip(&formats).enumerate() {
+    for (i, (field, format)) in columns.iter().zip(formats).enumerate() {
         let col = if positional {
             format!("s.c{i}")
         } else {
@@ -267,47 +328,112 @@ fn capture(
     } else {
         String::new()
     };
-    let query = format!(
+    let limit = limit.map_or_else(String::new, |rows| format!(" LIMIT {rows}"));
+    format!(
         "SELECT CASE WHEN total>{row_bytes} THEN '1' ELSE '0' END, {} FROM
-        (SELECT {}, ({}) AS total FROM {} AS s{aliases} LIMIT {}) AS captured",
+        (SELECT {}, ({}) AS total FROM {} AS s{aliases}{limit}) AS captured",
         kept.join(","),
         raw.join(","),
         sizes.join("+"),
         from,
-        limits.rows + 1
+    )
+}
+
+fn retain(
+    preview: &mut Preview,
+    row: Row,
+    used: &mut usize,
+    row_limit: usize,
+    total_limit: usize,
+) -> Result<bool> {
+    let size = serde_json::to_vec(&row)
+        .map_err(|_| Kind::Unavailable)?
+        .len();
+    *used += size + usize::from(!preview.rows.is_empty());
+    if size > row_limit || *used > total_limit {
+        preview.limited = true;
+        return Ok(false);
+    }
+    preview.rows.push(row);
+    Ok(true)
+}
+
+pub(super) fn stream_query(
+    engine: &Engine,
+    query: &str,
+    callback: &mut super::editor::Stream<'_>,
+    dispatch: impl FnOnce() -> std::result::Result<(), super::editor::QueryError>,
+) -> std::result::Result<super::editor::StreamOutcome, super::editor::QueryError> {
+    use super::editor::{QueryError, StreamEvent, StreamOutcome};
+    let columns = query_columns(engine, query).map_err(QueryError::native)?;
+    let formats = formats(&columns).map_err(QueryError::native)?;
+    let query = projection(
+        &format!("({query})"),
+        &columns,
+        &formats,
+        EXPORT_ROW_BYTES,
+        EXPORT_CELL_BYTES,
+        true,
+        None,
     );
-    let (rows, more) = engine.strings(
-        &query,
-        columns.len() + 1,
-        limits.rows,
-        limits.total + limits.rows,
-    )?;
-    let mut used = 2; // JSON array delimiters.
+    if let Err(error) = callback(StreamEvent::Columns(&columns)) {
+        return Ok(StreamOutcome {
+            preview: None,
+            export_error: Some(error),
+        });
+    }
+    dispatch()?;
     let mut preview = Preview {
         columns,
-        rows: Vec::with_capacity(rows.len()),
-        limited: clipped || more,
+        rows: Vec::new(),
+        limited: false,
     };
-    for row in rows {
-        let mut cells = row.into_iter();
-        if cells.next().flatten().as_deref() != Some("0") {
-            preview.limited = true;
-            break;
-        }
-        let values: Vec<_> = formats
-            .iter()
-            .zip(cells)
-            .map(|(&f, v)| f.value(v))
-            .collect::<Result<_>>()?;
-        let encoded = serde_json::to_vec(&values)
-            .map_err(|_| Kind::Unavailable)?
-            .len();
-        used += encoded + usize::from(!preview.rows.is_empty());
-        if encoded > limits.row || used > limits.total {
-            preview.limited = true;
-            break;
-        }
-        preview.rows.push(values);
-    }
-    Ok(preview)
+    let mut export_error = None;
+    let mut used = 2;
+    engine
+        .stream_strings(&query, formats.len() + 1, |row| {
+            let mut cells = row.into_iter();
+            if cells.next().flatten() != Some("0") {
+                preview.limited = true;
+                export_error
+                    .get_or_insert_with(|| "A DuckDB row exceeds the export size limit.".into());
+                return Ok(());
+            }
+            if preview.limited && export_error.is_some() {
+                return Ok(());
+            }
+            let retain_row = !preview.limited
+                && preview.rows.len() < QUERY_ROWS
+                && cells
+                    .clone()
+                    .flatten()
+                    .all(|text| text.len() <= QUERY_CELL_BYTES);
+            let decoded: Row = formats
+                .iter()
+                .zip(cells)
+                .map(|(&format, text)| format.value(text.map(str::to_owned)))
+                .collect::<Result<_>>()?;
+            if retain_row {
+                retain(
+                    &mut preview,
+                    decoded.clone(),
+                    &mut used,
+                    QUERY_ROW_BYTES,
+                    QUERY_BYTES,
+                )?;
+            } else {
+                preview.limited = true;
+            }
+            if export_error.is_none()
+                && let Err(error) = callback(StreamEvent::Row(decoded))
+            {
+                export_error = Some(error);
+            }
+            Ok(())
+        })
+        .map_err(QueryError::native)?;
+    Ok(StreamOutcome {
+        preview: Some(preview),
+        export_error,
+    })
 }

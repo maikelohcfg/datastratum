@@ -1,12 +1,14 @@
 use super::{BUSY, TAB_GONE, Tab};
+use crate::query_export::UNCONFIRMED_OUTCOME;
+use crate::workbench::local_query_export::BlockingRows;
 use crate::workbench::row_pages::{self, SavedSet};
 use datastratum_core::{
     DuckdbEditorBatch, DuckdbEditorResult, DuckdbEditorSnapshot, DuckdbEditorState as State,
-    DuckdbEditorStatement, EditorScope, OperationState,
+    DuckdbEditorStatement, EditorScope, OperationState, QueryExportSink,
 };
 use datastratum_duckdb::{
     Preview,
-    editor::{Cancel, Failure, QueryError, Unit},
+    editor::{Cancel, Failure, QueryError, StreamEvent, StreamOutcome, Unit},
 };
 use std::sync::{Arc, atomic::Ordering};
 use uuid::Uuid;
@@ -114,13 +116,20 @@ impl View {
     fn finish(
         &mut self,
         index: usize,
-        outcome: Option<Result<Preview, QueryError>>,
+        outcome: Option<Result<StreamOutcome, QueryError>>,
     ) -> OperationState {
         match outcome {
-            Some(Ok(preview)) => {
-                self.retain(index, preview);
-                self.entries()[index].state = State::Completed;
-                OperationState::Completed
+            Some(Ok(outcome)) => {
+                if let Some(preview) = outcome.preview {
+                    self.retain(index, preview);
+                    self.entries()[index].state = State::Completed;
+                    OperationState::Completed
+                } else {
+                    let entry = &mut self.entries()[index];
+                    entry.state = State::NotSent;
+                    entry.message = outcome.export_error;
+                    OperationState::Failed
+                }
             }
             Some(Err(e)) => {
                 if matches!(e.kind, Failure::Source) {
@@ -163,39 +172,84 @@ impl Tab {
         previous: Option<Uuid>,
         digest: [u8; 32],
     ) -> Result<DuckdbEditorSnapshot, String> {
-        let (snapshot, cancel) = {
-            let mut view = self.view();
-            if let Some(snapshot) = view.admit(request, previous, digest)? {
-                return Ok(snapshot);
-            }
-            if self.retiring.load(Ordering::Acquire) {
-                return Err(TAB_GONE.into());
-            }
-            let cancel = Cancel::default();
-            view.remaining = row_pages::BATCH_BYTES;
-            view.results = (0..units.len()).map(|_| None).collect();
-            view.digest = Some(digest);
-            view.interrupt = cancel.clone();
-            view.snapshot.batch = Some(DuckdbEditorBatch {
-                id: request.to_string(),
-                scope,
-                active: true,
-                cancel_requested: false,
-                statements: units
-                    .iter()
-                    .map(|unit| DuckdbEditorStatement {
-                        range: unit.range,
-                        state: State::Queued,
-                        result: None,
-                        native_type: None,
-                        message: None,
-                    })
-                    .collect(),
-            });
-            (view.snapshot.clone(), cancel)
-        };
-        tokio::spawn(self.run(units, cancel));
+        let (snapshot, cancel) = self.begin(&units, scope, request, previous, digest)?;
+        if let Some(cancel) = cancel {
+            tokio::spawn(self.run(units, cancel, None));
+        }
         Ok(snapshot)
+    }
+
+    pub(super) async fn run_export(
+        self: Arc<Self>,
+        unit: Unit,
+        scope: EditorScope,
+        previous: Option<Uuid>,
+        digest: [u8; 32],
+        sink: QueryExportSink,
+    ) -> Result<(), String> {
+        if sink.is_cancelled() || sink.is_closed() {
+            return Err("The export stopped before the statement was sent.".into());
+        }
+        let run_id = sink.run_id().to_owned();
+        let units = vec![unit];
+        let (_, cancel) = self.begin(&units, scope, super::id(&run_id)?, previous, digest)?;
+        let cancel = cancel.ok_or("This export run has already been submitted.")?;
+        tokio::spawn(async move {
+            let signal = sink.clone();
+            let execution = self.clone().run(units, cancel, Some(sink));
+            tokio::pin!(execution);
+            tokio::select! {
+                biased;
+                () = signal.cancelled() => {
+                    let _ = self.cancel(&run_id);
+                    execution.await
+                },
+                result = &mut execution => result,
+            }
+        })
+        .await
+        .map_err(|_| {
+            format!("{UNCONFIRMED_OUTCOME}The DuckDB export worker did not return a receipt.")
+        })?
+    }
+
+    fn begin(
+        &self,
+        units: &[Unit],
+        scope: EditorScope,
+        request: Uuid,
+        previous: Option<Uuid>,
+        digest: [u8; 32],
+    ) -> Result<(DuckdbEditorSnapshot, Option<Cancel>), String> {
+        let mut view = self.view();
+        if let Some(snapshot) = view.admit(request, previous, digest)? {
+            return Ok((snapshot, None));
+        }
+        if self.retiring.load(Ordering::Acquire) {
+            return Err(TAB_GONE.into());
+        }
+        let cancel = Cancel::default();
+        view.remaining = row_pages::BATCH_BYTES;
+        view.results = (0..units.len()).map(|_| None).collect();
+        view.digest = Some(digest);
+        view.interrupt = cancel.clone();
+        view.snapshot.batch = Some(DuckdbEditorBatch {
+            id: request.to_string(),
+            scope,
+            active: true,
+            cancel_requested: false,
+            statements: units
+                .iter()
+                .map(|unit| DuckdbEditorStatement {
+                    range: unit.range,
+                    state: State::Queued,
+                    result: None,
+                    native_type: None,
+                    message: None,
+                })
+                .collect(),
+        });
+        Ok((view.snapshot.clone(), Some(cancel)))
     }
 
     pub(super) fn cancel(&self, run_id: &str) -> Result<DuckdbEditorSnapshot, String> {
@@ -238,8 +292,14 @@ impl Tab {
         result
     }
 
-    async fn run(self: Arc<Self>, units: Vec<Unit>, cancel: Cancel) {
+    async fn run(
+        self: Arc<Self>,
+        units: Vec<Unit>,
+        cancel: Cancel,
+        sink: Option<QueryExportSink>,
+    ) -> Result<(), String> {
         let mut audit = self.audit.lock().await;
+        let mut export_receipt = Err("DuckDB did not send the export statement.".into());
         for (index, unit) in units.into_iter().enumerate() {
             if cancel.requested() || self.retiring.load(Ordering::Acquire) {
                 break;
@@ -256,12 +316,34 @@ impl Tab {
             }
             let tab = self.clone();
             let signal = cancel.clone();
+            let capture = sink.clone();
             let outcome = tokio::task::spawn_blocking(move || {
                 let mut native = tab.native.lock().ok()?;
                 let editor = native.as_mut()?;
-                Some(editor.run(&unit, &signal, || {
+                let dispatched = || {
                     tab.view().entries()[index].state = State::Running;
-                }))
+                };
+                Some(if let Some(sink) = capture {
+                    let mut output = BlockingRows::new(sink);
+                    editor
+                        .run_streaming(&unit, &signal, dispatched, |event| match event {
+                            StreamEvent::Columns(columns) => output.columns(columns),
+                            StreamEvent::Row(row) => output.push(row),
+                        })
+                        .map(|mut result| {
+                            if result.export_error.is_none() {
+                                result.export_error = output.flush().err();
+                            }
+                            result
+                        })
+                } else {
+                    editor
+                        .run(&unit, &signal, dispatched)
+                        .map(|preview| StreamOutcome {
+                            preview: Some(preview),
+                            export_error: None,
+                        })
+                })
             })
             .await
             .ok()
@@ -277,8 +359,22 @@ impl Tab {
             if matches!(&outcome, Some(Err(error)) if matches!(error.kind,Failure::Source)) {
                 self.revoked.store(true, Ordering::Release);
             }
+            if sink.is_some() {
+                export_receipt = match &outcome {
+                    Some(Ok(result)) => result.export_error.clone().map_or(Ok(()), Err),
+                    Some(Err(error)) => Err(error.to_string()),
+                    None => Err(format!(
+                        "{UNCONFIRMED_OUTCOME}The DuckDB worker did not confirm the statement outcome."
+                    )),
+                };
+            }
             let operation = self.view().finish(index, outcome);
             if audit.finish(operation).await.is_err() {
+                if operation != OperationState::OutcomeUnknown {
+                    export_receipt = Err(
+                        "The local activity journal could not confirm DuckDB's receipt.".into(),
+                    );
+                }
                 let mut view = self.view();
                 view.withdraw();
                 view.entries()[index]
@@ -296,5 +392,6 @@ impl Tab {
         if self.revoked.load(Ordering::Acquire) {
             self.retire_owner().await;
         }
+        export_receipt
     }
 }

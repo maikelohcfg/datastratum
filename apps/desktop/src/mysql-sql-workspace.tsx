@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "monaco-editor/languages/definitions/mysql/register.js";
 import {SqlActionDialog} from "./sql-action-dialog";
-import type { Column, EditorScope, MysqlEditorOutline, MysqlEditorSnapshot } from "../../../packages/contracts/src/index";
+import type { Column, EditorScope, MysqlEditorOutline, MysqlEditorSnapshot, QueryExportRequest } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 import { clamp, usePaneSize } from "./layout";
 import type { SourceStatus } from "./mysql-catalog-data";
 import { mysqlEditor, mysqlSessionStatus, mysqlTransaction, type MysqlSqlInput } from "./mysql-sql-native";
 import { MysqlSqlResults } from "./mysql-sql-results";
 import { invoke, useOnScreen, type Target } from "./native";
+import { QueryExportButton } from "./query-export";
 import { blankDraft, createEditor, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, type CatalogCompletion, type Draft } from "./sql-editor";
 import { nativeMessage, rangeLabel } from "./sql-native";
 import { useMysqlEditorRun } from "./use-mysql-editor-run";
@@ -36,6 +37,7 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
 }) {
   const id=initial.editorId, host=useRef<HTMLDivElement>(null), dock=useRef<HTMLDivElement>(null);
   const editor=useRef<ReturnType<typeof createEditor>|null>(null);
+  const exportDraft=useRef("");
   const [draft,setDraft]=useState<Draft>(blankDraft), [preview,setPreview]=useState<Preview|null>(null);
   const [menu,setMenu]=useState<"run"|"tx"|null>(null), [note,setNote]=useState("");
   const [formatting,setFormatting]=useState(false), formatJob=useRef<AbortController|null>(null);
@@ -48,7 +50,7 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
   const run=useMysqlEditorRun(initial,available), snapshot=run.snapshot;
   const uncertainOutcome=snapshot.batch?.statements.some(s=>s.state==="outcome_unknown");
   const lost=!snapshot.available || snapshot.transaction==="unknown" || !!uncertainOutcome;
-  const busy=run.working || !!snapshot.batch?.active, mode=snapshot.sqlMode;
+  const busy=run.working || run.exportStarting || !!snapshot.batch?.active, mode=snapshot.sqlMode;
   const locked=!available || closing || lost || mode===null || busy || run.uncertain || formatting;
   const current=useRef(false), activation=useRef(0);
   current.current=shown && available && !closing && !lost;
@@ -135,6 +137,14 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
     requestAnimationFrame(()=>void run.start(input(exactDraft,scope),()=>activation.current===issued && current.current && !!editor.current && !document.querySelector("dialog[open]")
       && isSameDraft(exactDraft,readDraft(editor.current.view))));
   }
+  function exportRequest():QueryExportRequest|null {
+    const live=editor.current && readDraft(editor.current.view);
+    if(!current.current || !live || !canRun(context) || scoped?.length!==1 || !isSameDraft(draft,live)) return null;
+    const {sql,start,end}=input(live,context);
+    exportDraft.current=sql;
+    return {kind:"run",source:{engine:"mysql",sessionId:run.owner.source.sessionId,editorId:id,
+      previousRunId:snapshot.batch?.id ?? null,sql,start,end,bindings:[],sequence:null}};
+  }
   function transaction(sql:string) {
     setMenu(null);
     if(locked) return;
@@ -200,6 +210,8 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
         <div className="sql-run-group"><button className="sql-button sql-primary" aria-label={selected?"Run selection":"Run statement"} disabled={!canRun(context)}
           aria-keyshortcuts="Control+Enter Meta+Enter" onClick={()=>execute(context)}><Icon name="run"/>{selected?"Run selection":"Run statement"}<small aria-hidden="true">{/Mac/.test(navigator.platform)?"⌘":"Ctrl"} ↵</small></button>
           <button className="sql-more" aria-label="Run options" aria-haspopup="dialog" disabled={!formatOK} onClick={()=>setMenu("run")}>⌄</button></div>
+        <QueryExportButton disabled={!canRun(context) || scoped?.length!==1} request={exportRequest}
+          onAccepted={job=>run.acceptExport(job.id,exportDraft.current)} onSettled={job=>run.settleExport(job.id)}/>
       </div></section>
     <div className="mysql-query-dock" ref={dock}><div className="sql-editor-area"><div ref={host} className="sql-editor-host"/></div>
       <div className="sql-meta"><span role="status" aria-label={scopeNote} title={scopeNote}><Icon name="code"/><span className="sql-scope-label">{scopeNote}</span></span>

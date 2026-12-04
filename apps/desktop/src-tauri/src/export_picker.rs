@@ -7,7 +7,7 @@ type Reply = oneshot::Sender<Choice>;
 const UNAVAILABLE: &str = "The system file dialog could not be opened.";
 
 enum Purpose {
-    Export(String, String, bool),
+    Export(String, String, ExportKind),
     Plugin,
     Codex,
     ScheduleFolder,
@@ -17,6 +17,27 @@ enum Purpose {
     Backup,
     Duckdb(DuckdbSourceKind),
     Sqlite(SqliteFileIntent),
+}
+
+#[derive(Clone, Copy)]
+enum ExportKind {
+    Table,
+    Query,
+    Plugin,
+}
+
+impl ExportKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Table => "Export table",
+            Self::Query => "Export query result",
+            Self::Plugin => "Export result page",
+        }
+    }
+
+    fn requires_unused_name(self) -> bool {
+        matches!(self, Self::Plugin)
+    }
 }
 
 pub fn filename(suggestion: Option<&str>, table: &str, format: ExportFormat) -> String {
@@ -51,7 +72,19 @@ pub fn filename(suggestion: Option<&str>, table: &str, format: ExportFormat) -> 
 pub async fn choose(window: tauri::WebviewWindow, name: String, format: ExportFormat) -> Choice {
     choose_for(
         window,
-        Purpose::Export(name, format.extension().into(), false),
+        Purpose::Export(name, format.extension().into(), ExportKind::Table),
+    )
+    .await
+}
+
+pub(crate) async fn choose_query(
+    window: tauri::WebviewWindow,
+    name: String,
+    format: ExportFormat,
+) -> Choice {
+    choose_for(
+        window,
+        Purpose::Export(name, format.extension().into(), ExportKind::Query),
     )
     .await
 }
@@ -96,7 +129,7 @@ pub async fn choose_plugin_output(
     {
         return Err("Invalid plugin export filename.".into());
     }
-    choose_for(window, Purpose::Export(name, extension, true)).await
+    choose_for(window, Purpose::Export(name, extension, ExportKind::Plugin)).await
 }
 
 pub async fn choose_codex(window: tauri::WebviewWindow) -> Choice {
@@ -172,6 +205,7 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             owner: *mut c_void,
             name: *const c_char,
             extension: *const c_char,
+            title: *const c_char,
             plugin: bool,
             ctx: *mut c_void,
             callback: unsafe extern "C" fn(*mut c_void, *const c_char),
@@ -213,10 +247,19 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         Purpose::Workspace => unsafe { ds_workspace_folder(owner, ctx, finish) },
         Purpose::Backup => unsafe { ds_backup_file(owner, ctx, finish) },
         Purpose::Certificate => unsafe { ds_profile_certificate(owner, ctx, finish) },
-        Purpose::Export(name, extension, plugin) => {
+        Purpose::Export(name, extension, kind) => {
+            let title = CString::new(kind.title()).expect("Static export dialog title");
             match (CString::new(name), CString::new(extension)) {
                 (Ok(name), Ok(ext)) => unsafe {
-                    ds_export_save(owner, name.as_ptr(), ext.as_ptr(), plugin, ctx, finish)
+                    ds_export_save(
+                        owner,
+                        name.as_ptr(),
+                        ext.as_ptr(),
+                        title.as_ptr(),
+                        kind.requires_unused_name(),
+                        ctx,
+                        finish,
+                    )
                 },
                 _ => false,
             }
@@ -242,7 +285,6 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
         ),
         Purpose::Plugin => ("Choose formatter plugin", FileChooserAction::Open, "Open"),
         Purpose::Codex => ("Choose Codex executable", FileChooserAction::Open, "Choose"),
-        Purpose::Export(_, _, true) => ("Export result page", FileChooserAction::Save, "Choose"),
         Purpose::Import(_) => ("Choose import file", FileChooserAction::Open, "Open"),
         Purpose::Duckdb(DuckdbSourceKind::Database) => {
             ("Choose DuckDB database", FileChooserAction::Open, "Open")
@@ -269,7 +311,15 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             "Open",
         ),
         Purpose::Certificate => ("Choose CA certificate", FileChooserAction::Open, "Open"),
-        Purpose::Export(..) => ("Export table", FileChooserAction::Save, "Save"),
+        Purpose::Export(_, _, kind) => (
+            kind.title(),
+            FileChooserAction::Save,
+            if kind.requires_unused_name() {
+                "Choose"
+            } else {
+                "Save"
+            },
+        ),
     };
     let dialog = FileChooserNative::new(
         Some(title),
@@ -298,8 +348,8 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
     if matches!(purpose, Purpose::Backup) {
         dialog.set_current_name("database.dump");
     }
-    if let Purpose::Export(name, extension, plugin) = purpose {
-        dialog.set_do_overwrite_confirmation(!plugin);
+    if let Purpose::Export(name, extension, kind) = purpose {
+        dialog.set_do_overwrite_confirmation(!kind.requires_unused_name());
         dialog.set_current_name(&name);
         let filter = FileFilter::new();
         filter.set_name(Some(&extension.to_uppercase()));
@@ -415,19 +465,20 @@ fn show(parent: tauri::WebviewWindow, purpose: Purpose, reply: Reply) {
             "Choose CA certificate",
             OFN_FILEMUSTEXIST,
         ),
-        Purpose::Export(name, extension, plugin) => {
+        Purpose::Export(name, extension, kind) => {
             output_extension = extension;
             let ext = output_extension.as_str();
             (
                 name,
                 ext,
                 format!("{}\0*.{}\0\0", ext.to_uppercase(), ext),
-                if plugin {
-                    "Export result page"
-                } else {
-                    "Export table"
-                },
-                OFN_NOTESTFILECREATE | if plugin { 0 } else { OFN_OVERWRITEPROMPT },
+                kind.title(),
+                OFN_NOTESTFILECREATE
+                    | if kind.requires_unused_name() {
+                        0
+                    } else {
+                        OFN_OVERWRITEPROMPT
+                    },
             )
         }
     };

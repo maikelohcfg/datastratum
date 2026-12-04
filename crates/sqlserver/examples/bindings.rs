@@ -1,6 +1,6 @@
 use datastratum_sqlserver::{
-    Batch, CatalogColumn, CatalogObject, Error, Identity, Kind, Objects, ResultSet,
-    SqlServerOpened, Transaction,
+    Batch, CatalogColumn, CatalogObject, Error, Execution, Identity, Kind, Objects, ResultSet,
+    SetSummary, SqlServerOpened, Transaction,
 };
 use std::{env, fs, io, path::Path};
 use ts_rs::{Config, TS};
@@ -22,6 +22,8 @@ fn main() -> io::Result<()> {
         Objects::decl(&config),
         ResultSet::decl(&config),
         Batch::decl(&config),
+        SetSummary::decl(&config),
+        Execution::decl(&config),
         SqlServerOpened::decl(&config),
     ] {
         output.push_str("\nexport ");

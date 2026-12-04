@@ -19,10 +19,13 @@ function validOffset(offset: number, prior: number | undefined, direction: Sqlit
   return Number.isSafeInteger(offset) && offset >= 0 && (direction === "first" ? offset === 0 :
     prior !== undefined && (direction === "next" ? offset > prior : offset < prior));
 }
-export async function catalogObjects(sessionId: string, prior: SqliteCatalogObjects | null, direction: SqliteCatalogDirection) {
-  const result = await invoke<SqliteCatalogObjects>("sqlite_catalog_objects", {sessionId, pageId:prior?.pageId ?? null, direction});
+export async function catalogObjects(sessionId: string, prior: SqliteCatalogObjects | null, direction: "first" | "next") {
+  const result = await invoke<SqliteCatalogObjects>("sqlite_catalog_objects", {sessionId, pageId:prior?.pageId ?? null, direction, inventory:true});
   if (result.sessionId !== sessionId || !result.pageId || !Number.isInteger(result.schemaVersion)
       || !validOffset(result.offset,prior?.offset,direction) || result.objects.length > 25
+      || result.offset + result.objects.length > 2048
+      || (prior && (result.offset !== prior.offset + 25 || result.pageId === prior.pageId || !result.objects.length))
+      || (result.hasNext && result.objects.length !== 25)
       || new Set(result.objects.map(o=>o.objectId)).size !== result.objects.length
       || result.objects.some(o=>!o.objectId || !Object.hasOwn(objectKinds,o.kind))) throw invalid;
   if (prior && prior.schemaVersion !== result.schemaVersion) throw changed;

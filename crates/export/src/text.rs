@@ -160,17 +160,18 @@ fn csv_value(out: &mut impl Write, value: &Value, spreadsheet: bool) -> Result<(
     match value {
         Value::Null => Ok(()),
         Value::Bool(b) => bytes(out, if *b { b"true" } else { b"false" }),
-        Value::Bytes(data) => {
+        Value::Bytes(data) | Value::NativeBinary(data) => {
             bytes(out, b"\\x")?;
             hex(out, data).map_err(|_| ExportError::Write)
         }
         Value::Int64(s) | Value::UInt64(s) | Value::Decimal(s) | Value::Float(s) => {
             csv_field(out, s, false)
         }
-        Value::Text(s) | Value::Temporal(s) | Value::Uuid(s) | Value::Json(s) => {
-            csv_field(out, s, spreadsheet)
-        }
-        Value::NativeBinary(_) | Value::NativeText(_) => Err(ExportError::RowShape),
+        Value::Text(s)
+        | Value::Temporal(s)
+        | Value::Uuid(s)
+        | Value::Json(s)
+        | Value::NativeText(s) => csv_field(out, s, spreadsheet),
     }
 }
 
@@ -178,6 +179,9 @@ fn json_value(out: &mut impl Write, column: &Column, value: &Value) -> Result<()
     match value {
         Value::Null => bytes(out, b"null"),
         Value::Bool(b) => bytes(out, if *b { b"true" } else { b"false" }),
+        Value::Int64(s) | Value::UInt64(s) | Value::Float(s) if column.kind == Kind::QueryValue => {
+            json_string(out, s)
+        }
         Value::Int64(s) if column.kind != Kind::Int64 => {
             let integer = s.parse::<i32>().map_err(|_| column.invalid())?;
             serde_json::to_writer(out, &integer).map_err(|_| ExportError::Write)
@@ -194,7 +198,7 @@ fn json_value(out: &mut impl Write, column: &Column, value: &Value) -> Result<()
                 json_string(out, s)
             }
         }
-        Value::Bytes(data) => {
+        Value::Bytes(data) | Value::NativeBinary(data) => {
             bytes(out, b"\"\\\\x")?;
             hex(out, data).map_err(|_| ExportError::Write)?;
             bytes(out, b"\"")
@@ -206,7 +210,7 @@ fn json_value(out: &mut impl Write, column: &Column, value: &Value) -> Result<()
         | Value::Text(s)
         | Value::Temporal(s)
         | Value::Uuid(s)
-        | Value::Json(s) => json_string(out, s),
-        Value::NativeBinary(_) | Value::NativeText(_) => Err(ExportError::RowShape),
+        | Value::Json(s)
+        | Value::NativeText(s) => json_string(out, s),
     }
 }

@@ -105,6 +105,89 @@ fn entry(s: &Value, n: usize) -> &Value {
 }
 
 #[test]
+fn query_export_pins_retained_scope_and_streams_on_the_transaction_owner() {
+    use datastratum_core::{
+        QueryExportChunk, QueryExportEngine, QueryExportSink, QueryResultPage, QueryResultSource,
+        QueryRunSource, Value as Cell,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let workspace = Workspace::new("read_write");
+    let tab = workspace.open();
+    let receipt = workspace.run(&tab, "BEGIN; UPDATE edits SET n=42; SELECT n FROM edits");
+    let editor_id = tab.as_str().unwrap().to_owned();
+    let session_id = workspace.session.as_str().unwrap().to_owned();
+    let run_id = receipt["batch"]["id"].as_str().unwrap().to_owned();
+    let workbench = workspace
+        .desktop
+        .app
+        .state::<crate::workspaces::Workspaces>()
+        .sole();
+    let captured =
+        tauri::async_runtime::block_on(workbench.capture_sqlite_result(&QueryResultSource {
+            engine: QueryExportEngine::Sqlite,
+            session_id: session_id.clone(),
+            editor_id: editor_id.clone(),
+            run_id: run_id.clone(),
+            statement: 2,
+            result: 0,
+            page: QueryResultPage {
+                index: 0,
+                size: Some(1000),
+            },
+        }))
+        .unwrap();
+    assert!(captured.entire_unavailable.is_none());
+    assert_eq!(captured.rows, 1);
+    let page = tauri::async_runtime::block_on((captured.read)(QueryResultPage {
+        index: 0,
+        size: Some(1000),
+    }))
+    .unwrap();
+    assert_eq!(page.page.rows, vec![vec![Cell::Int64("42".into())]]);
+    assert_eq!(workspace.fresh_value(), 1);
+
+    let sql = "UPDATE edits SET n=n+1 RETURNING n";
+    let export = tauri::async_runtime::block_on(workbench.capture_sqlite_run(&QueryRunSource {
+        engine: QueryExportEngine::Sqlite,
+        session_id,
+        editor_id,
+        previous_run_id: Some(run_id),
+        sql: sql.into(),
+        start: 0,
+        end: 0,
+        bindings: Vec::new(),
+        sequence: None,
+    }))
+    .unwrap();
+    assert_eq!(export.review_sql, sql);
+    let rows = Arc::new(Mutex::new(Vec::new()));
+    let collected = rows.clone();
+    let next = uid();
+    let sink = QueryExportSink::new(
+        next.clone(),
+        |_| Box::pin(async { panic!("expected blocking stream") }),
+        move |chunk| {
+            match chunk {
+                QueryExportChunk::Columns(columns) => assert_eq!(columns[0].name, "n"),
+                QueryExportChunk::Rows(rows) => collected.lock().unwrap().extend(rows),
+            }
+            Ok(())
+        },
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    tauri::async_runtime::block_on((export.execute)(sink)).unwrap();
+    assert_eq!(*rows.lock().unwrap(), vec![vec![Cell::Int64("43".into())]]);
+    assert_eq!(workspace.status(&tab)["batch"]["id"], next);
+    assert!(tauri::async_runtime::block_on((captured.guard)()).is_err());
+    assert_eq!(workspace.fresh_value(), 1);
+    workspace.run(&tab, "COMMIT");
+    assert_eq!(workspace.fresh_value(), 43);
+}
+
+#[test]
 fn native_editor_scopes_format_results_and_ownership() {
     let w = Workspace::new("read_write");
     let tab = w.open();
@@ -167,12 +250,22 @@ fn native_editor_scopes_format_results_and_ownership() {
         w.page(&tab, &result, 2, 0),
         json!([[{"kind":"int64","value":"9007199254740993"}],[{"kind":"text","value":""}],[{"kind":"bytes","value":[]}],[{"kind":"null"}],[{"kind":"float","value":"1.5"}],[{"kind":"native_binary","value":[255]}]])
     );
-    let pages=w.run(&tab,"WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<1100) SELECT n FROM c;");
+    let pages=w.run(&tab,"WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<1260) SELECT n FROM c;");
     assert_eq!(
         entry(&pages, 0)["result"],
-        json!({"limited":true,"pages":20,"rows":"1000"})
+        json!({"limited":false,"pages":26,"rows":"1260"})
     );
-    assert_eq!(w.page(&tab, &pages, 0, 19)[49][0]["value"], "1000");
+    assert_eq!(w.page(&tab, &pages, 0, 25)[9][0]["value"], "1260");
+    let late = w
+        .call(
+            "sqlite_editor_page",
+            &tab,
+            json!({"runId":pages["batch"]["id"],"statement":0,"page":1,"pageSize":1000}),
+        )
+        .unwrap();
+    assert_eq!(late["firstRow"], "1001");
+    assert_eq!(late["pageCount"], 2);
+    assert_eq!(late["page"]["rows"][259][0]["value"], "1260");
     assert!(
         w.call(
             "sqlite_editor_page",

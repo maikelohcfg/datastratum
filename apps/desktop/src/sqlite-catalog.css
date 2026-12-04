@@ -16,16 +16,23 @@
 .sc-header .sc-button { margin-left:auto; }
 .sc-body { min-height:0; display:grid; flex:1; grid-template-columns:clamp(175px,18vw,260px) minmax(0,1fr); }
 .sc-objects,.sc-detail { min-height:0; overflow:auto; }
-.sc-objects { border-right:1px solid var(--line); background:var(--dark-paper, #fafbfd); padding:12px 10px; }
+.sc-objects { display:flex; flex-direction:column; border-right:1px solid var(--line); background:var(--dark-paper, #fafbfd); padding:12px 10px; }
 .sc-objects>header,.sc-columns>header { display:flex; gap:8px; align-items:center; }
 .sc-objects>header { padding:4px 7px 10px; justify-content:space-between; }
 .sc-objects h2,.sc-columns h3 { margin:0; font-size:14px; }
 .sc-objects>header small { font:11px var(--mono); color:var(--muted); }
-.sc-list button { display:flex; align-items:center; gap:9px; width:100%; min-width:0; padding:8px; border:1px solid transparent; border-radius:5px; text-align:left; }
+.sc-search { display:flex; align-items:center; gap:5px; padding:5px 6px; margin:0 3px 6px; border:1px solid var(--line); border-radius:5px; }
+.sc-search .icon { flex:none; color:var(--muted); }
+.sc-search input { width:100%; min-width:0; color:var(--ink); font-size:12px; }
+.sc-list { min-height:0; overflow:auto; }
+.sc-list ul { position:relative; margin:0; padding:0; list-style:none; }
+.sc-list ul[data-windowed=true] li { position:absolute; left:0; right:0; }
+.sc-list button { display:flex; align-items:center; gap:9px; width:100%; min-width:0; height:42px; padding:4px 8px; border:1px solid transparent; border-radius:5px; text-align:left; }
+.sc-list button:focus-visible { outline-offset:-2px; }
 .sc-list button:hover { background:var(--soft); }
 .sc-list button[aria-current=true] { background:var(--tint); border-color:var(--tint-line); }
 .sc-list button span { min-width:0; }
-.sc-list strong { display:block; overflow-wrap:anywhere; font:600 12px var(--mono); }
+.sc-list strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:600 12px var(--mono); }
 .sc-list small { color:var(--muted); font-size:10.5px; }
 .sc-pager { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:6px 8px; border-top:1px solid var(--line); color:var(--muted); font-size:11px; }
 .sc-pager>div { display:flex; gap:3px; }
@@ -79,5 +86,6 @@
   .sc-footnote { font-size:10.5px; }.sqlite-shell .sc-version { font-size:9px; }
 }
 .sqlite-catalog bdi { white-space:break-spaces; overflow-wrap:anywhere; }
+.sc-list bdi { white-space:pre; }
 .sc-detail-title { flex-wrap:wrap; }
 .sc-open-data { margin-left:auto; }

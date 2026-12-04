@@ -26,6 +26,7 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
   const queryId=engine+"-query-"+id, tabId=engine+"-tab-"+id;
   const editor=useRef<ReturnType<typeof createEditor>|null>(null);
   const [draft,setDraft]=useState<Draft>(blankDraft), [preview,setPreview]=useState<Preview|null>(null);
+  const [settled,setSettled]=useState<{scope:EditorScope;label:string}|null>(null);
   const [menu,setMenu]=useState<"run"|"tx"|null>(null), [note,setNote]=useState("");
   const [formatting,setFormatting]=useState(false), formatJob=useRef<AbortController|null>(null);
   const undo=useRef<ReturnType<typeof replaceWithFormat>|null>(null);
@@ -41,11 +42,14 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
   const oversized=useMemo(()=>draft.source.length>maxBytes || (draft.source.length*3>maxBytes && new TextEncoder().encode(draft.source).length>maxBytes),[draft.source,maxBytes]);
   const exact=preview && isSameDraft(preview.draft,draft) ? preview : null;
   const context:EditorScope=selected?"selection":"statement";
-  const scope=exact;
   const hasText=useMemo(()=>/\S/.test(draft.source),[draft.source]);
+  const range=exact?.ranges[0];
+  const confirmedLabel=range && (selected ? "Selected "+rangeLabel(range.startLine,exact!.ranges.at(-1)!.endLine)
+    : "Current "+rangeLabel(range.startLine,range.endLine));
   const formatOK=!locked && !oversized && hasText;
   const canUndo=!!undo.current && editor.current?.view.getModel()?.getAlternativeVersionId()===undo.current.version;
   const canRun=(scope:EditorScope)=>formatOK && (scope!=="selection" || selected) && (scope!==exact?.scope || !!exact.ranges.length);
+  const canExport=canRun(context) && (!exact || exact.ranges.length===1);
   useLayoutEffect(()=>{
     if(!host.current) return;
     const instance=createEditor(host.current,name,id,starter,()=>null,setNote,()=>{
@@ -80,9 +84,24 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
     },125);
     return ()=>{live=false;clearTimeout(timer);};
   },[draft,visible,onScreen,available,lost,busy,oversized,hasText,context,owner,bridge]);
-  useEffect(()=>{
-    if(editor.current) markEditorScope(editor.current,(scope?.ranges??[]).map(range=>({range,keys:[],occurrences:[]})));
-  },[scope]);
+  useLayoutEffect(()=>{
+    const instance=editor.current;
+    if(!instance) return;
+    const markers=instance.decorations.getRanges();
+    if(!visible || !onScreen || !available || lost || busy || !hasText || oversized || exact && !confirmedLabel) {
+      if(markers.length) instance.decorations.clear();
+      setSettled(null);
+    } else if(exact && confirmedLabel) {
+      const ranges=exact.ranges;
+      if(ranges.length!==markers.length || ranges.some((range,i)=>range.startLine!==markers[i].startLineNumber || range.endLine!==markers[i].endLineNumber)) {
+        markEditorScope(instance,ranges.map(range=>({range,keys:[],occurrences:[]})));
+      }
+      setSettled(previous=>previous?.scope===context && previous.label===confirmedLabel ? previous : {scope:context,label:confirmedLabel});
+    } else if(settled && (settled.scope!==context || !markers.some(mark=>draft.line>=mark.startLineNumber && draft.line<=mark.endLineNumber))) {
+      instance.decorations.clear();
+      setSettled(null);
+    }
+  },[visible,onScreen,available,lost,busy,hasText,oversized,exact,confirmedLabel,context,draft.line,settled]);
 
   function execute(scope:EditorScope) {
     setMenu(null);
@@ -92,6 +111,13 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
     const issued=activation.current;
     requestAnimationFrame(()=>void start(input(exactDraft,scope),()=>activation.current===issued && current.current && !!editor.current && !document.querySelector("dialog[open]")
       && isSameDraft(exactDraft,readDraft(editor.current.view))));
+  }
+  function exportInput() {
+    const exactDraft=editor.current && readDraft(editor.current.view);
+    if(locked || oversized || !current.current || !exactDraft?.source.trim()) return null;
+    const scope=exactDraft.from===exactDraft.to ? "statement" : "selection";
+    if(exact?.scope===scope && isSameDraft(exactDraft,exact.draft) && exact.ranges.length!==1) return null;
+    return input(exactDraft,scope);
   }
   async function format() {
     const view=editor.current?.view;
@@ -134,10 +160,9 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
     }
     window.addEventListener("keydown",key,true);return ()=>window.removeEventListener("keydown",key,true);
   },[visible,onScreen,queryId,tabId]);
-  const range=scope?.ranges[0];
-  const scopeNote=oversized ? "SQL exceeds the "+maxKiB+" KiB editor limit." : scope?.message ? scope.message :
-    range ? (selected ? "Selected "+rangeLabel(range.startLine,scope!.ranges.at(-1)!.endLine) : "Current "+rangeLabel(range.startLine,range.endLine))
-      : !hasText ? "Unsent draft" : busy ? "Submitted SQL" : selected ? "Selection" : "Current statement";
+  const scopeNote=oversized ? "SQL exceeds the "+maxKiB+" KiB editor limit." : exact?.message ? exact.message :
+    confirmedLabel ?? (!exact && settled?.scope===context ? settled.label :
+      !hasText ? "Unsent draft" : busy ? "Submitted SQL" : selected ? "Selection" : "Current statement");
 
-  return {host,draft,selected,menu,setMenu,note,formatting,locked,canUndo,canRun,context,formatOK,format,undoFormat,execute,scopeNote,current,activation};
+  return {host,draft,selected,menu,setMenu,note,formatting,locked,canUndo,canRun,canExport,context,formatOK,format,undoFormat,execute,exportInput,scopeNote,current,activation};
 }

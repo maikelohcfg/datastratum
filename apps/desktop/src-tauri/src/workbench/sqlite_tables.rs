@@ -207,8 +207,7 @@ impl Workbench {
         let listed = session
             .catalog
             .as_ref()
-            .map(|p| &p.objects)
-            .filter(|p| p.page_id == origin.0)
+            .and_then(|listed| listed.page(&origin.0))
             .ok_or_else(stale)?;
         let object = listed
             .objects

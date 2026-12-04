@@ -23,18 +23,24 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static> T
 #[derive(Clone)]
 pub(super) struct Budget {
     remaining: Arc<AtomicUsize>,
+    item_remaining: Arc<AtomicUsize>,
     exceeded: Arc<AtomicBool>,
 }
 impl Budget {
     pub fn new(bytes: usize) -> Self {
         Self {
             remaining: Arc::new(AtomicUsize::new(bytes)),
+            item_remaining: Arc::new(AtomicUsize::new(bytes)),
             exceeded: Arc::new(AtomicBool::new(false)),
         }
     }
     pub fn reset(&self, bytes: usize) {
         self.remaining.store(bytes, Ordering::Relaxed);
+        self.reset_item(bytes);
         self.exceeded.store(false, Ordering::Relaxed);
+    }
+    pub fn reset_item(&self, bytes: usize) {
+        self.item_remaining.store(bytes, Ordering::Relaxed);
     }
     pub fn exceeded(&self) -> bool {
         self.exceeded.load(Ordering::Relaxed)
@@ -62,7 +68,10 @@ impl AsyncRead for Wire {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let max = buf.len().min(self.budget.remaining.load(Ordering::Relaxed));
+        let max = buf
+            .len()
+            .min(self.budget.remaining.load(Ordering::Relaxed))
+            .min(self.budget.item_remaining.load(Ordering::Relaxed));
         if max == 0 {
             self.budget.exceeded.store(true, Ordering::Relaxed);
             return Poll::Ready(Err(io::Error::other("TDS response limit")));
@@ -70,6 +79,7 @@ impl AsyncRead for Wire {
         match Pin::new(&mut self.stream).poll_read(cx, &mut buf[..max]) {
             Poll::Ready(Ok(n)) => {
                 self.budget.remaining.fetch_sub(n, Ordering::Relaxed);
+                self.budget.item_remaining.fetch_sub(n, Ordering::Relaxed);
                 Poll::Ready(Ok(n))
             }
             other => other,

@@ -45,7 +45,7 @@ impl Drop for Types {
 }
 
 impl Engine {
-    fn streaming(&self, sql: &str) -> Result<Output> {
+    pub(super) fn streaming(&self, sql: &str) -> Result<Output> {
         let input = CString::new(sql).map_err(|_| Kind::Invalid)?;
         let mut statement = Statement(ptr::null_mut());
         if unsafe { ffi::duckdb_prepare(self.connection, input.as_ptr(), &mut statement.0) } != 0 {

@@ -179,3 +179,144 @@ async fn verified_tls_native_tsql_catalog_transactions_errors_and_attention() {
     assert_eq!(err.completed_batches, 1);
     assert!(err.connection_retired && err.may_have_effects);
 }
+
+#[tokio::test]
+#[ignore = "requires a project-owned TLS SQL Server on a supported x64 host"]
+async fn editor_retention_and_explicit_export_preserve_batch_and_transaction() {
+    use datastratum_sqlserver::ExportItem;
+    use std::collections::BTreeSet;
+    const COUNT: usize = 52_025;
+    const BATCH: &str = "UPDATE #ds_export
+        SET amount = amount + 1
+        OUTPUT inserted.id, inserted.amount, inserted.payload, @@SPID AS spid;
+        SELECT COUNT(*) AS remaining FROM #ds_export;";
+    let mut session = Session::connect(fixture()).await.unwrap();
+    eprintln!(
+        "SQL Server {} {}, {} {}",
+        session.identity().version,
+        session.identity().edition,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+    let spid = Value::Int64(session.identity().spid.to_string());
+    let (_sender, cancel) = watch::channel(false);
+    run(
+        &mut session,
+        "CREATE TABLE #ds_export(id int NOT NULL PRIMARY KEY, amount decimal(38,4) NOT NULL,
+            payload nvarchar(256) NOT NULL);
+         WITH digits(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) d(n))
+         INSERT #ds_export SELECT TOP (52025) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS row_id,
+            CONVERT(decimal(38,4), '9007199254740993.0100'), REPLICATE(N'λ', 256)
+         FROM digits a CROSS JOIN digits b CROSS JOIN digits c CROSS JOIN digits d CROSS JOIN digits e ORDER BY row_id;
+         BEGIN TRANSACTION;",
+    )
+    .await;
+    let retained = session
+        .execute_retained(
+            "SELECT id, amount, payload FROM #ds_export ORDER BY id;",
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
+    let set = &retained.sets[0];
+    assert!(set.limited());
+    assert!(set.len() < COUNT && set.len() > 2_000);
+    let page = set.page(2, 1_000).unwrap();
+    assert_eq!(page.first_row, "2001");
+    assert_eq!(page.page.rows.len(), 1_000);
+    assert_eq!(
+        &page.page.rows[0][..2],
+        &[
+            Value::Int64("2001".into()),
+            Value::Decimal("9007199254740993.0100".into())
+        ]
+    );
+
+    let mut identifiers = BTreeSet::new();
+    let mut schemas = 0;
+    let payload = Value::Text("λ".repeat(256));
+    let exported = session
+        .execute_export(BATCH, cancel.clone(), |item| {
+            match item {
+                ExportItem::Columns(columns) => {
+                    schemas += 1;
+                    assert_eq!(
+                        columns
+                            .iter()
+                            .map(|column| column.name.as_str())
+                            .collect::<Vec<_>>(),
+                        ["id", "amount", "payload", "spid"]
+                    );
+                }
+                ExportItem::Row(row) => {
+                    let Value::Int64(id) = &row[0] else {
+                        panic!("expected integer identity")
+                    };
+                    assert!(identifiers.insert(id.parse::<usize>().unwrap()));
+                    assert_eq!(
+                        &row[1..],
+                        &[
+                            Value::Decimal("9007199254740994.0100".into()),
+                            payload.clone(),
+                            spid.clone()
+                        ]
+                    );
+                }
+            }
+            std::future::ready(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(schemas, 1);
+    assert_eq!(
+        identifiers.into_iter().collect::<Vec<_>>(),
+        (1..=COUNT).collect::<Vec<_>>()
+    );
+    assert_eq!(exported.completed_batches, 1);
+    assert_eq!(exported.transaction, Transaction { depth: 1, state: 1 });
+    assert!(exported.sets[0].limited());
+    assert_eq!(
+        exported.sets[1].page(0, 50).unwrap().page.rows,
+        [vec![Value::Int64(COUNT.to_string())]]
+    );
+
+    let invalid = session
+        .execute_export(
+            "SELECT 1;\nGO 2",
+            cancel.clone(),
+            |_| std::future::ready(()),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(invalid.kind, Kind::Invalid);
+    assert!(!invalid.may_have_effects);
+    let mut emitted = 0;
+    let failed = session
+        .execute_export(
+            "SELECT 1 AS first_result; THROW 51000, 'fixture rejection', 1;",
+            cancel,
+            |item| {
+                if matches!(item, ExportItem::Row(_)) {
+                    emitted += 1;
+                }
+                std::future::ready(())
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(failed.number, Some(51000));
+    assert!(failed.may_have_effects);
+    assert_eq!(emitted, 1);
+    let current = run(
+        &mut session,
+        "ROLLBACK TRANSACTION; SELECT TOP (1) amount FROM #ds_export;",
+    )
+    .await;
+    assert_eq!(current.transaction, Transaction { depth: 0, state: 0 });
+    assert_eq!(
+        current.sets[0].rows[0],
+        [Value::Decimal("9007199254740993.0100".into())]
+    );
+}

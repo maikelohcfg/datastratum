@@ -1,20 +1,28 @@
 //! Explicit native environment launcher. Each editor owns one TDS connection.
+use crate::query_export::{QueryOrigin, ResultCapture, RunCapture, UNCONFIRMED_OUTCOME};
+use datastratum_core::{
+    EditorPage, QueryExportChunk, QueryExportSink, QueryResultSource, QueryRunSource,
+};
 use datastratum_sqlserver::{
-    CatalogColumn, Connect, Error, Limits, Objects, Session, SqlServerOpened,
+    CatalogColumn, Connect, DEFAULT_PAGE_SIZE, Error, Execution, ExportItem, Identity, Kind,
+    Objects, RetainedBatch, Session, SqlServerOpened,
 };
 use serde::Serialize;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
-use tauri::State;
+use tauri::{Manager, State, WebviewWindow};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, watch};
 use uuid::Uuid;
 
 const GONE: &str = "This SQL Server tab has closed. Open a new tab.";
 const BUSY: &str = "The tab has a request in progress.";
+const RESULT_GONE: &str = "This SQL Server result is no longer available.";
+const DUPLICATE: &str =
+    "This SQL Server run was already submitted. Verify its outcome from a fresh query.";
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Failure {
     Local(&'static str),
@@ -25,37 +33,402 @@ impl From<Error> for Failure {
         Self::Native(e)
     }
 }
+impl Failure {
+    fn message(self) -> String {
+        match self {
+            Self::Local(message) => message.into(),
+            Self::Native(error) => {
+                let mut message = error.to_string();
+                if error.may_have_effects {
+                    message.push_str(". Earlier database effects are possible. Verify the outcome before retrying.");
+                }
+                message
+            }
+        }
+    }
+    fn export_message(self) -> String {
+        let unconfirmed = matches!(&self, Self::Native(error)
+        if error.kind == Kind::OutcomeUnknown
+            || error.connection_retired && error.may_have_effects
+                && matches!(error.kind,
+                    Kind::Connection | Kind::Limit | Kind::UnsupportedType | Kind::MoneyProjectionRequired
+                ));
+        let message = self.message();
+        if unconfirmed {
+            format!("{UNCONFIRMED_OUTCOME}{message}")
+        } else {
+            message
+        }
+    }
+}
 type Result<T> = std::result::Result<T, Failure>;
 
+enum Latest {
+    Complete(Uuid, Arc<RetainedBatch>),
+    Failed(Error),
+}
+
 struct Editor {
+    owner: String,
+    identity: Identity,
+    latest: Option<Latest>,
     connection: Arc<AsyncMutex<Session>>,
     executing: Option<(Uuid, watch::Sender<bool>)>,
     last_sequence: u32,
     _permit: OwnedSemaphorePermit,
 }
+#[derive(Clone)]
 pub(crate) struct SqlServer {
     enabled: bool,
     opens: Arc<Semaphore>,
-    editors: Mutex<HashMap<Uuid, Editor>>,
+    editors: Arc<Mutex<HashMap<Uuid, Editor>>>,
 }
 impl SqlServer {
     pub(crate) fn new(enabled: bool) -> Self {
         Self {
             enabled,
             opens: Arc::new(Semaphore::new(8)),
-            editors: Mutex::new(HashMap::new()),
+            editors: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+    pub(crate) fn release_window(&self, owner: &str) {
+        if let Ok(mut editors) = self.editors() {
+            editors.retain(|_, tab| {
+                if tab.owner != owner {
+                    return true;
+                }
+                if let Some((_, cancel)) = &tab.executing {
+                    cancel.send_replace(true);
+                }
+                false
+            });
         }
     }
     fn editors(&self) -> Result<std::sync::MutexGuard<'_, HashMap<Uuid, Editor>>> {
         self.editors.lock().map_err(|_| Failure::Local(GONE))
     }
-    fn session(&self, id: Uuid) -> Result<OwnedMutexGuard<Session>> {
+    fn session(&self, id: Uuid, owner: &str) -> Result<OwnedMutexGuard<Session>> {
         let editors = self.editors()?;
-        let tab = editors.get(&id).ok_or(Failure::Local(GONE))?;
+        let tab = tab(&editors, id, owner)?;
         tab.connection
             .clone()
             .try_lock_owned()
             .map_err(|_| Failure::Local(BUSY))
+    }
+    fn claim(
+        &self,
+        id: Uuid,
+        owner: &str,
+        run: Uuid,
+        sequence: u32,
+        previous_run: Option<Uuid>,
+        cancel: watch::Sender<bool>,
+    ) -> Result<OwnedMutexGuard<Session>> {
+        let mut editors = self.editors()?;
+        let tab = tab_mut(&mut editors, id, owner)?;
+        check_run(tab, sequence, previous_run)?;
+        let session = tab
+            .connection
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| Failure::Local(BUSY))?;
+        if !session.is_open() {
+            return Err(Failure::Local(GONE));
+        }
+        // A duplicate dispatch may represent a lost acknowledgement after writes.
+        tab.last_sequence = sequence;
+        tab.executing = Some((run, cancel));
+        tab.latest = None;
+        Ok(session)
+    }
+
+    fn finish(
+        &self,
+        id: Uuid,
+        owner: &str,
+        sequence: u32,
+        run: Uuid,
+        result: std::result::Result<RetainedBatch, Error>,
+    ) -> Result<Arc<RetainedBatch>> {
+        let mut editors = self.editors()?;
+        let result = result.map(Arc::new);
+        if let Ok(tab) = tab_mut(&mut editors, id, owner)
+            && tab.last_sequence == sequence
+            && tab.executing.is_some()
+        {
+            tab.executing = None;
+            tab.latest = Some(match &result {
+                Ok(batch) => Latest::Complete(run, batch.clone()),
+                Err(error) => Latest::Failed(error.clone()),
+            });
+        }
+        result.map_err(Failure::from)
+    }
+
+    fn result(&self, id: Uuid, owner: &str, run: Uuid) -> Result<Arc<RetainedBatch>> {
+        let editors = self.editors()?;
+        match &tab(&editors, id, owner)?.latest {
+            Some(Latest::Complete(actual, batch)) if *actual == run => Ok(batch.clone()),
+            _ => Err(Failure::Local(RESULT_GONE)),
+        }
+    }
+
+    pub(crate) async fn execute_editor(
+        &self,
+        id: Uuid,
+        owner: &str,
+        request_id: Uuid,
+        sequence: u32,
+        sql: &str,
+    ) -> Result<Execution> {
+        let (cancel, token) = watch::channel(false);
+        let mut session = self.claim(id, owner, request_id, sequence, None, cancel)?;
+        let run = Uuid::new_v4();
+        let result = session.execute_retained(sql, token).await;
+        let batch = self.finish(id, owner, sequence, run, result)?;
+        Ok(batch.execution(run.to_string()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_editor(&self, owner: &str, session: Session) -> Uuid {
+        let id = Uuid::new_v4();
+        self.editors.lock().unwrap().insert(
+            id,
+            Editor {
+                owner: owner.into(),
+                identity: session.identity().clone(),
+                latest: None,
+                connection: Arc::new(AsyncMutex::new(session)),
+                executing: None,
+                last_sequence: 0,
+                _permit: self.opens.clone().try_acquire_owned().unwrap(),
+            },
+        );
+        id
+    }
+
+    pub(crate) async fn capture_result(
+        &self,
+        source: &QueryResultSource,
+        window: &str,
+    ) -> std::result::Result<ResultCapture, String> {
+        let id = export_tab(&source.session_id, &source.editor_id)?;
+        let run = parse_id(&source.run_id)?;
+        let batch = self.result(id, window, run).map_err(Failure::message)?;
+        let index = source.result as usize;
+        let set = batch
+            .sets
+            .get(index)
+            .filter(|set| u32::from(set.batch_index()) == source.statement)
+            .ok_or(RESULT_GONE)?;
+        let origin = {
+            let editors = self.editors().map_err(Failure::message)?;
+            origin(tab(&editors, id, window).map_err(Failure::message)?, id)
+        };
+        let state = self.clone();
+        let owner = window.to_owned();
+        let guard = Arc::new(move || {
+            let state = state.clone();
+            let owner = owner.clone();
+            Box::pin(async move {
+                state
+                    .result(id, &owner, run)
+                    .map(|_| ())
+                    .map_err(Failure::message)
+            }) as crate::query_export::ExportFuture<()>
+        });
+        Ok(ResultCapture {
+            origin,
+            columns: set.columns().to_vec(),
+            rows: set.len() as u64,
+            default_pages: set.default_pages(),
+            entire_unavailable: set.limited().then(|| "The result exceeded retention. Choose a retained page or run the batch and export its first result set.".into()),
+            read: Arc::new(move |request| {
+                let batch = batch.clone();
+                Box::pin(async move {
+                    batch.sets[index]
+                        .page(request.index, request.size.unwrap_or(DEFAULT_PAGE_SIZE))
+                        .ok_or_else(|| "This result page is unavailable.".into())
+                })
+            }),
+            guard,
+        })
+    }
+
+    pub(crate) async fn capture_run(
+        &self,
+        source: &QueryRunSource,
+        window: &str,
+    ) -> std::result::Result<RunCapture, String> {
+        let id = export_tab(&source.session_id, &source.editor_id)?;
+        let previous_run = source
+            .previous_run_id
+            .as_deref()
+            .map(parse_id)
+            .transpose()?;
+        let sequence = source
+            .sequence
+            .ok_or("This SQL Server export run has no execution sequence.")?;
+        if !source.bindings.is_empty() {
+            return Err("SQL Server export does not take external bindings.".into());
+        }
+        let selected = export_scope(&source.sql, source.start, source.end)
+            .map_err(Failure::message)?
+            .to_owned();
+        let origin = {
+            let editors = self.editors().map_err(Failure::message)?;
+            let tab = tab(&editors, id, window).map_err(Failure::message)?;
+            check_run(tab, sequence, previous_run).map_err(Failure::message)?;
+            origin(tab, id)
+        };
+        let captured_run = Arc::new(Mutex::new(None));
+        let dispatched = captured_run.clone();
+        let state = self.clone();
+        let owner = window.to_owned();
+        let review_sql = selected.clone();
+        let execute = Box::new(move |sink: QueryExportSink| {
+            Box::pin(async move {
+                let run = parse_id(sink.run_id())?;
+                *dispatched.lock().map_err(|_| GONE)? = Some(run);
+                state
+                    .run_export(id, &owner, run, sequence, previous_run, &selected, sink)
+                    .await
+                    .map_err(Failure::export_message)
+            }) as crate::query_export::ExportFuture<()>
+        });
+        let state = self.clone();
+        let owner = window.to_owned();
+        Ok(RunCapture {
+            origin,
+            execute,
+            review_sql,
+            guard: Arc::new(move || {
+                let state = state.clone();
+                let owner = owner.clone();
+                let captured_run = captured_run.clone();
+                Box::pin(async move {
+                    let run = *captured_run.lock().map_err(|_| GONE)?;
+                    if let Some(run) = run {
+                        return state
+                            .result(id, &owner, run)
+                            .map(|_| ())
+                            .map_err(Failure::message);
+                    }
+                    let editors = state.editors().map_err(Failure::message)?;
+                    let tab = tab(&editors, id, &owner).map_err(Failure::message)?;
+                    check_run(tab, sequence, previous_run).map_err(Failure::message)
+                })
+            }),
+        })
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "The export captures one exact editor dispatch."
+    )]
+    async fn run_export(
+        &self,
+        id: Uuid,
+        owner: &str,
+        run: Uuid,
+        sequence: u32,
+        previous_run: Option<Uuid>,
+        sql: &str,
+        sink: QueryExportSink,
+    ) -> Result<()> {
+        let (signal, cancel) = watch::channel(sink.is_cancelled());
+        let mut session = self.claim(id, owner, run, sequence, previous_run, signal.clone())?;
+        let result = {
+            let output = sink.clone();
+            let execute = session.execute_export(sql, cancel, move |item| {
+                let output = output.clone();
+                async move {
+                    if !output.is_closed() {
+                        let chunk = match item {
+                            ExportItem::Columns(columns) => QueryExportChunk::Columns(columns),
+                            ExportItem::Row(row) => QueryExportChunk::Rows(vec![row]),
+                        };
+                        let _ = output.send(chunk).await;
+                    }
+                }
+            });
+            tokio::pin!(execute);
+            tokio::select! {
+                result = &mut execute => result,
+                () = sink.cancelled() => {
+                    signal.send_replace(true);
+                    execute.await
+                }
+            }
+        };
+        self.finish(id, owner, sequence, run, result)?;
+        Ok(())
+    }
+}
+
+fn tab<'a>(editors: &'a HashMap<Uuid, Editor>, id: Uuid, owner: &str) -> Result<&'a Editor> {
+    editors
+        .get(&id)
+        .filter(|tab| tab.owner == owner)
+        .ok_or(Failure::Local(GONE))
+}
+
+fn tab_mut<'a>(
+    editors: &'a mut HashMap<Uuid, Editor>,
+    id: Uuid,
+    owner: &str,
+) -> Result<&'a mut Editor> {
+    editors
+        .get_mut(&id)
+        .filter(|tab| tab.owner == owner)
+        .ok_or(Failure::Local(GONE))
+}
+
+fn check_run(tab: &Editor, sequence: u32, previous: Option<Uuid>) -> Result<()> {
+    if sequence <= tab.last_sequence {
+        return Err(Failure::Local(DUPLICATE));
+    }
+    if tab.executing.is_some() {
+        return Err(Failure::Local(BUSY));
+    }
+    if previous.is_some()
+        && !matches!(tab.latest, Some(Latest::Complete(id, _)) if Some(id) == previous)
+    {
+        return Err(Failure::Local(RESULT_GONE));
+    }
+    Ok(())
+}
+
+fn parse_id(value: &str) -> std::result::Result<Uuid, String> {
+    Uuid::parse_str(value).map_err(|_| GONE.into())
+}
+
+fn export_tab(session: &str, editor: &str) -> std::result::Result<Uuid, String> {
+    let id = parse_id(session)?;
+    if id != parse_id(editor)? {
+        return Err(GONE.into());
+    }
+    Ok(id)
+}
+
+fn origin(tab: &Editor, id: Uuid) -> QueryOrigin {
+    QueryOrigin {
+        connection_id: id.to_string(),
+        connection_revision: 0,
+        database: tab.identity.database.clone(),
+        role: tab.identity.database_user.clone(),
+        editor_id: id.to_string(),
+    }
+}
+
+fn export_scope(source: &str, start: u32, end: u32) -> Result<&str> {
+    let scope = if start == end { "batch" } else { "selection" };
+    let selected = datastratum_sqlserver::scoped_sql(source, scope, start, end)?;
+    match datastratum_sqlserver::batches(selected)?.as_slice() {
+        [batch] => Ok(batch),
+        _ => Err(Failure::Local(
+            "Choose one SQL Server batch to export. GO repetition is unavailable for this action.",
+        )),
     }
 }
 
@@ -70,7 +443,10 @@ pub(crate) fn sqlserver_launcher(state: State<'_, SqlServer>) -> bool {
 }
 
 #[tauri::command]
-pub(crate) async fn sqlserver_open(state: State<'_, SqlServer>) -> Result<SqlServerOpened> {
+pub(crate) async fn sqlserver_open(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+) -> Result<SqlServerOpened> {
     if !state.enabled {
         return Err(Failure::Local(
             "Launch with --connect-env --engine sqlserver to open this target.",
@@ -84,9 +460,20 @@ pub(crate) async fn sqlserver_open(state: State<'_, SqlServer>) -> Result<SqlSer
     let session = Session::connect(Connect::from_environment()?).await?;
     let id = Uuid::new_v4();
     let identity = session.identity().clone();
-    state.editors()?.insert(
+    let mut editors = state.editors()?;
+    if window
+        .app_handle()
+        .get_webview_window(window.label())
+        .is_none()
+    {
+        return Err(Failure::Local(GONE));
+    }
+    editors.insert(
         id,
         Editor {
+            owner: window.label().into(),
+            identity: identity.clone(),
+            latest: None,
             connection: Arc::new(AsyncMutex::new(session)),
             executing: None,
             last_sequence: 0,
@@ -100,7 +487,12 @@ pub(crate) async fn sqlserver_open(state: State<'_, SqlServer>) -> Result<SqlSer
 }
 
 #[tauri::command]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tauri supplies the window and state separately from the existing catalog request fields."
+)]
 pub(crate) async fn sqlserver_objects(
+    window: WebviewWindow,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     after_id: i32,
@@ -109,7 +501,7 @@ pub(crate) async fn sqlserver_objects(
     schema: Option<String>,
     exact: Option<bool>,
 ) -> Result<Objects> {
-    let mut session = state.session(session_id)?;
+    let mut session = state.session(session_id, window.label())?;
     if search.is_none() && schema.is_none() {
         return Ok(session.objects(after_id, limit).await?);
     }
@@ -126,11 +518,15 @@ pub(crate) async fn sqlserver_objects(
 
 #[tauri::command]
 pub(crate) async fn sqlserver_columns(
+    window: WebviewWindow,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     object_id: i32,
 ) -> Result<Vec<CatalogColumn>> {
-    Ok(state.session(session_id)?.columns(object_id).await?)
+    Ok(state
+        .session(session_id, window.label())?
+        .columns(object_id)
+        .await?)
 }
 
 #[tauri::command]
@@ -139,6 +535,7 @@ pub(crate) async fn sqlserver_columns(
     reason = "The command accepts the existing editor range and a per-tab execution sequence."
 )]
 pub(crate) async fn sqlserver_execute(
+    window: WebviewWindow,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     request_id: Uuid,
@@ -147,43 +544,59 @@ pub(crate) async fn sqlserver_execute(
     scope: String,
     start: u32,
     end: u32,
-) -> Result<datastratum_sqlserver::Batch> {
+) -> Result<Execution> {
     let selected = datastratum_sqlserver::scoped_sql(&sql, &scope, start, end)?;
-    let (cancel, token) = watch::channel(false);
-    let mut session = {
-        let mut editors = state.editors()?;
-        let tab = editors.get_mut(&session_id).ok_or(Failure::Local(GONE))?;
-        let session = tab
-            .connection
-            .clone()
-            .try_lock_owned()
-            .map_err(|_| Failure::Local(BUSY))?;
-        // Claim before dispatch. A duplicate delivery after a lost response must
-        // never execute a T-SQL batch twice, even after later runs have finished.
-        if sequence <= tab.last_sequence {
-            return Err(Failure::Local(
-                "This SQL Server run was already submitted. Verify its outcome from a fresh query.",
-            ));
-        }
-        tab.last_sequence = sequence;
-        tab.executing = Some((request_id, cancel));
-        session
-    };
-    let result = session.execute(selected, Limits::default(), token).await;
-    if let Some(tab) = state.editors()?.get_mut(&session_id) {
-        tab.executing = None;
+    state
+        .execute_editor(session_id, window.label(), request_id, sequence, selected)
+        .await
+}
+
+#[tauri::command]
+pub(crate) fn sqlserver_page(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    run_id: Uuid,
+    result: u32,
+    index: u32,
+    size: Option<u32>,
+) -> Result<EditorPage> {
+    let batch = state.result(session_id, window.label(), run_id)?;
+    batch
+        .sets
+        .get(result as usize)
+        .and_then(|set| set.page(index, size.unwrap_or(DEFAULT_PAGE_SIZE)))
+        .ok_or(Failure::Local(RESULT_GONE))
+}
+
+#[tauri::command]
+pub(crate) fn sqlserver_execution(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    sequence: u32,
+) -> Result<Option<Execution>> {
+    let editors = state.editors()?;
+    let tab = tab(&editors, session_id, window.label())?;
+    if tab.last_sequence != sequence {
+        return Ok(None);
     }
-    Ok(result?)
+    match &tab.latest {
+        Some(Latest::Complete(run, batch)) => Ok(Some(batch.execution(run.to_string()))),
+        Some(Latest::Failed(error)) => Err(error.clone().into()),
+        None => Ok(None),
+    }
 }
 
 #[tauri::command]
 pub(crate) fn sqlserver_cancel(
+    window: WebviewWindow,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     request_id: Uuid,
 ) -> Result<()> {
     let editors = state.editors()?;
-    let tab = editors.get(&session_id).ok_or(Failure::Local(GONE))?;
+    let tab = tab(&editors, session_id, window.label())?;
     if let Some((actual, cancel)) = &tab.executing
         && *actual == request_id
     {
@@ -194,12 +607,14 @@ pub(crate) fn sqlserver_cancel(
 
 #[tauri::command]
 pub(crate) fn sqlserver_close(
+    window: WebviewWindow,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     discard: Option<bool>,
 ) -> Result<()> {
     let mut editors = state.editors()?;
-    if let Some(tab) = editors.get(&session_id) {
+    if editors.contains_key(&session_id) {
+        let tab = tab(&editors, session_id, window.label())?;
         let session = tab
             .connection
             .try_lock()

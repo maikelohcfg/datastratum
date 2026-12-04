@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    QueryValue,
     Bool,
     Int16,
     Int32,
@@ -20,6 +21,37 @@ pub enum Kind {
     Time,
     Timestamp,
     TimestampTz,
+}
+
+pub fn query_plan(
+    format: ExportFormat,
+    columns: &[datastratum_core::Column],
+) -> Result<Vec<Column>, ExportError> {
+    if format == ExportFormat::Parquet {
+        return Err(ExportError::ResultParquet);
+    }
+    if columns.is_empty() || columns.len() > 1600 {
+        return Err(ExportError::QuerySchema);
+    }
+    let mut names = HashSet::with_capacity(columns.len());
+    columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| {
+            if column.name.len() > 1024 || column.name.contains('\0') {
+                return Err(ExportError::QuerySchema);
+            }
+            if format == ExportFormat::Json && !names.insert(column.name.as_str()) {
+                return Err(ExportError::DuplicateHeadings);
+            }
+            Ok(Column {
+                name: column.name.clone(),
+                kind: Kind::QueryValue,
+                nullable: true,
+                ordinal: i + 1,
+            })
+        })
+        .collect()
 }
 
 pub struct Column {
@@ -105,6 +137,7 @@ impl Column {
     pub fn check(&self, value: &Value) -> Result<(), ExportError> {
         use Kind::*;
         let valid = match (self.kind, value) {
+            (QueryValue, _) => true,
             (_, Value::Null) => self.nullable,
             (Bool, Value::Bool(_))
             | (Bytes, Value::Bytes(_))

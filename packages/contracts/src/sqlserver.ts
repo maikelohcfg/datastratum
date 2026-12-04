@@ -19,4 +19,8 @@ export type SqlServerResultSet = { batchIndex: number, columns: Array<Column>, r
 
 export type SqlServerBatch = { sets: Array<SqlServerResultSet>, completedBatches: number, transaction: SqlServerTransaction, };
 
+export type SqlServerSetSummary = { batchIndex: number, rows: string, pages: number, limited: boolean, };
+
+export type SqlServerExecution = { runId: string, sets: Array<SqlServerSetSummary>, completedBatches: number, transaction: SqlServerTransaction, };
+
 export type SqlServerOpened = { sessionId: string, identity: SqlServerIdentity, };

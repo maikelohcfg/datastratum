@@ -1,4 +1,4 @@
-use super::{Error, Failure, Outcome, Unit, syntax};
+use super::{Error, Failure, Outcome, Stream, StreamEvent, Unit, syntax};
 use datastratum_core::{Column, Row, Value};
 use rusqlite::{Connection, ffi};
 use std::{
@@ -10,9 +10,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_ROWS: usize = 1000;
+const MAX_ROWS: usize = 10_000;
 const MAX_CELL_BYTES: usize = 64 * 1024;
 const MAX_BYTES: usize = 1024 * 1024;
+const EXPORT_CELL_BYTES: usize = 1024 * 1024;
+const EXPORT_ROW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_COLUMNS: usize = 256;
 pub(super) const RUN_TIME: Duration = Duration::from_secs(30);
 
@@ -94,7 +96,12 @@ impl<'a> Stmt<'a> {
         }
         Ok(cols)
     }
-    fn row(&self, cols: usize, budget: &mut usize) -> Result<Option<Row>, Error> {
+    fn row(
+        &self,
+        cols: usize,
+        budget: &mut usize,
+        cell_bytes: usize,
+    ) -> Result<Option<Row>, Error> {
         let mut row = Vec::with_capacity(cols);
         for i in 0..cols as i32 {
             // SQLite guarantees these values remain valid until the next step or
@@ -115,7 +122,7 @@ impl<'a> Stmt<'a> {
                 }
                 _ => 24,
             };
-            if n > MAX_CELL_BYTES || n + 32 > *budget {
+            if n > cell_bytes || n + 32 > *budget {
                 return Ok(None);
             }
             *budget -= n + 32;
@@ -180,7 +187,7 @@ pub(super) fn execute(
     cancel: &AtomicBool,
     start: Instant,
     output: &mut Outcome,
-    may_have_written: &mut bool,
+    stream: Option<&mut Stream<'_>>,
 ) -> Result<(), Error> {
     run(
         file,
@@ -188,8 +195,8 @@ pub(super) fn execute(
         cancel,
         start,
         output,
-        may_have_written,
-        |statement, cols, bytes| statement.row(cols, bytes),
+        stream,
+        |statement, cols, bytes| statement.row(cols, bytes, MAX_CELL_BYTES),
     )
 }
 
@@ -199,7 +206,7 @@ fn run(
     cancel: &AtomicBool,
     start: Instant,
     output: &mut Outcome,
-    may_have_written: &mut bool,
+    mut stream: Option<&mut Stream<'_>>,
     decode: impl Fn(&Stmt<'_>, usize, &mut usize) -> Result<Option<Row>, Error>,
 ) -> Result<(), Error> {
     if unit.command == syntax::Command::Vacuum {
@@ -214,11 +221,51 @@ fn run(
     if cancel.load(Ordering::Acquire) {
         return Err(Error::new(Failure::Interrupted, None));
     }
-    *may_have_written = !readonly || unit.command == syntax::Command::Control;
+    if let Some(send) = stream.as_mut() {
+        if output.columns.is_empty() {
+            output.export_error = Some("This SQLite statement does not return rows.".into());
+            return Ok(());
+        }
+        let sent = send(StreamEvent::Columns(&output.columns));
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::new(Failure::Interrupted, None));
+        }
+        if let Err(error) = sent {
+            output.export_error = Some(error);
+            output.columns.clear();
+            return Ok(());
+        }
+        file.status()
+            .map_err(|e| Error::new(Failure::File, e.code))?;
+    }
+    output.may_have_written = !readonly || unit.command == syntax::Command::Control;
+    output.dispatched = true;
+    let streaming = stream.is_some();
+    let mut check_schema = streaming;
     let mut bytes = MAX_BYTES;
     let before = db.total_changes();
     loop {
         let rc = unsafe { ffi::sqlite3_step(stmt.ptr()) };
+        // sqlite3_step may recompile a statement after a concurrent schema change.
+        // The file header must match the rows from the compiled execution.
+        if check_schema && matches!(rc, ffi::SQLITE_ROW | ffi::SQLITE_DONE) {
+            check_schema = false;
+            match stmt.columns() {
+                Ok(columns) if columns == output.columns => (),
+                Ok(columns) => {
+                    output.columns = columns;
+                    stream = None;
+                    output.export_error =
+                        Some("The SQLite result columns changed at dispatch.".into());
+                }
+                Err(error) => {
+                    output.columns.clear();
+                    output.limited = true;
+                    stream = None;
+                    output.export_error = Some(error.to_string());
+                }
+            }
+        }
         match rc {
             ffi::SQLITE_DONE => {
                 if unit.command == syntax::Command::Dml {
@@ -227,6 +274,22 @@ fn run(
                 return Ok(());
             }
             ffi::SQLITE_ROW => {
+                if let Some(send) = stream.as_mut() {
+                    let mut row_budget = EXPORT_ROW_BYTES;
+                    let result = stmt
+                        .row(output.columns.len(), &mut row_budget, EXPORT_CELL_BYTES)
+                        .map_err(|error| error.to_string())
+                        .and_then(|row| {
+                            row.ok_or_else(|| {
+                                "A SQLite row exceeds the export size limit.".to_owned()
+                            })
+                        })
+                        .and_then(|row| send(StreamEvent::Row(row)));
+                    if let Err(error) = result {
+                        output.export_error = Some(error);
+                        stream = None;
+                    }
+                }
                 if !output.limited {
                     if output.rows.len() >= MAX_ROWS {
                         output.limited = true;
@@ -247,7 +310,7 @@ fn run(
                         }
                     }
                 }
-                if output.limited && readonly {
+                if output.limited && readonly && !streaming {
                     return Ok(());
                 }
                 // RETURNING can exceed retention. Drain to DONE or SQLite's
@@ -266,7 +329,7 @@ fn run(
                 {
                     return Err(Error::new(Failure::Limit, Some(code)));
                 }
-                let mut error = Error::native(code, *may_have_written);
+                let mut error = Error::native(code, output.may_have_written);
                 if unit.command == syntax::Command::Dml && code & 255 == ffi::SQLITE_CONSTRAINT {
                     // OR FAIL can retain updates that occurred before the failed
                     // row. A trigger can retain changes even with no direct count.
@@ -309,18 +372,17 @@ mod tests {
         )
         .unwrap();
         let mut outcome = Outcome::default();
-        let mut changed = false;
         run(
             &editor.file,
             &units[0],
             &AtomicBool::new(false),
             Instant::now(),
             &mut outcome,
-            &mut changed,
+            None,
             |_, _, _| Err(Error::new(Failure::Database, Some(ffi::SQLITE_NOMEM))),
         )
         .unwrap();
-        assert!(changed && outcome.limited);
+        assert!(outcome.may_have_written && outcome.limited);
         assert_eq!(outcome.affected_rows, Some(3));
         assert!(outcome.retention_warning.unwrap().contains("SQLite code 7"));
         assert_eq!(

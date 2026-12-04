@@ -1,4 +1,4 @@
-use datastratum_core::{MysqlEditorCell, MysqlEditorRowsPage, MysqlOmittedCell};
+use datastratum_core::{MysqlEditorRowsPage, MysqlOmittedCell};
 use mysql_async::{Column, Row, Value};
 use std::{
     fs::File,
@@ -26,6 +26,7 @@ pub struct RetainedRows {
     spill: Option<Mutex<File>>,
     spilled: usize,
     metadata: usize,
+    omitted: bool,
     permit: Option<SemaphorePermit<'static>>,
 }
 
@@ -36,6 +37,10 @@ impl RetainedRows {
 
     pub fn is_empty(&self) -> bool {
         self.ends.is_empty()
+    }
+
+    pub fn has_omitted_cells(&self) -> bool {
+        self.omitted
     }
 
     fn offset(&self, row: usize) -> usize {
@@ -69,17 +74,18 @@ impl RetainedRows {
         true
     }
 
-    pub(super) async fn append(&mut self, directory: &Path, row: &[u8]) -> io::Result<bool> {
-        let end = self.offset(self.len()) + row.len();
+    pub(super) async fn append(&mut self, directory: &Path, row: EncodedRow) -> io::Result<bool> {
+        let end = self.offset(self.len()) + row.bytes.len();
         let Some(extra) = self.reserve(self.metadata + end + 4 * (self.len() + 1)) else {
             return Ok(false);
         };
-        if self.tail.len() + row.len() > BUFFER_BYTES {
+        if self.tail.len() + row.bytes.len() > BUFFER_BYTES {
             self.flush(directory).await?;
         }
         self.keep_permit(extra);
-        self.tail.extend_from_slice(row);
+        self.tail.extend_from_slice(&row.bytes);
         self.ends.push(end as u32);
+        self.omitted |= row.omitted;
         Ok(true)
     }
 
@@ -176,25 +182,55 @@ impl RetainedRows {
     }
 }
 
-pub(super) fn encode(row: Row, fields: &[Column]) -> Vec<u8> {
+pub(super) struct EncodedRow {
+    pub bytes: Vec<u8>,
+    omitted: bool,
+}
+
+pub(super) fn raw_bytes(value: &Value) -> usize {
+    match value {
+        Value::Bytes(bytes) => bytes.len(),
+        _ => 0,
+    }
+}
+
+pub(super) fn encode(row: Row, fields: &[Column]) -> EncodedRow {
+    let cells = row
+        .unwrap()
+        .into_iter()
+        .zip(fields)
+        .map(|(value, field)| (raw_bytes(&value), (value, field)));
+    encode_cells(cells, |out, (value, field)| {
+        serde_json::to_writer(out, &super::values::cell(value, field))
+    })
+}
+
+pub(super) fn encode_typed(row: &datastratum_core::Row, sizes: &[usize]) -> EncodedRow {
+    encode_cells(sizes.iter().copied().zip(row), |out, value| {
+        serde_json::to_writer(out, value)
+    })
+}
+
+fn encode_cells<T>(
+    cells: impl ExactSizeIterator<Item = (usize, T)>,
+    mut write: impl FnMut(&mut Vec<u8>, T) -> serde_json::Result<()>,
+) -> EncodedRow {
+    let count = cells.len();
     let mut encoded = vec![b'['];
-    for (index, (value, field)) in row.unwrap().into_iter().zip(fields).enumerate() {
+    let mut omitted = false;
+    for (index, (raw_bytes, value)) in cells.enumerate() {
         if index != 0 {
             encoded.push(b',');
         }
-        let raw_bytes = match &value {
-            Value::Bytes(bytes) => bytes.len(),
-            _ => 0,
-        };
         let start = encoded.len();
         if raw_bytes <= CELL_BYTES {
-            let cell = MysqlEditorCell::Value(super::values::cell(value, field));
-            serde_json::to_writer(&mut encoded, &cell).expect("native SQL value serializes");
+            write(&mut encoded, value).expect("native SQL value serializes");
         }
         // Reserve room for lossless scalar values or omission markers for the
         // remaining columns, plus the row and page delimiters.
-        let remaining = (fields.len() - index - 1) * 128 + 3;
+        let remaining = (count - index - 1) * 128 + 3;
         if raw_bytes > CELL_BYTES || encoded.len() + remaining > PAGE_BYTES {
+            omitted = true;
             encoded.truncate(start);
             let cell = MysqlOmittedCell::Omitted {
                 bytes: raw_bytes as u32,
@@ -203,13 +239,16 @@ pub(super) fn encode(row: Row, fields: &[Column]) -> Vec<u8> {
         }
     }
     encoded.push(b']');
-    encoded
+    EncodedRow {
+        bytes: encoded,
+        omitted,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datastratum_core::Value;
+    use datastratum_core::{MysqlEditorCell, Value};
 
     fn row(index: usize) -> Vec<u8> {
         serde_json::to_vec(&[MysqlEditorCell::Value(Value::Text(format!(
@@ -219,12 +258,19 @@ mod tests {
         .unwrap()
     }
 
+    fn encoded(index: usize) -> EncodedRow {
+        EncodedRow {
+            bytes: row(index),
+            omitted: false,
+        }
+    }
+
     #[tokio::test]
     async fn reads_both_sides_of_the_spill_boundary_and_keeps_rows_after_write_failure() {
         let root = tempfile::tempdir().unwrap();
         let mut rows = RetainedRows::default();
         for index in 0..20 {
-            assert!(rows.append(root.path(), &row(index)).await.unwrap());
+            assert!(rows.append(root.path(), encoded(index)).await.unwrap());
         }
         let boundary = rows
             .ends
@@ -250,7 +296,7 @@ mod tests {
         rows.spill = Some(Mutex::new(File::open(readonly.path()).unwrap()));
         loop {
             let last = rows.len();
-            if rows.append(root.path(), &row(last)).await.is_err() {
+            if rows.append(root.path(), encoded(last)).await.is_err() {
                 assert_eq!(rows.len(), last);
                 let tail = rows.read(last - 1..last).unwrap();
                 assert_eq!(serde_json::to_vec(&tail.rows[0]).unwrap(), row(last - 1));

@@ -1,7 +1,7 @@
 use super::*;
 use crate::connection::{ConnectionMode, connect_from_environment};
 use datastratum_activity::Journal;
-use datastratum_core::{OperationState, Value};
+use datastratum_core::{OperationState, QueryExportChunk, QueryExportEngine, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -111,6 +111,121 @@ async fn run(editor: &Editor, sql: &str) -> (Uuid, EditorSnapshot) {
 
 #[tokio::test]
 #[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn query_export_uses_original_session_and_streams_past_preview_quota() {
+    let mut fixture = Fixture::new();
+    fixture.results = EditorResults(Arc::new(AsyncMutex::new(ResultStore::new(
+        fixture.directory.path(),
+        Limits {
+            memory_bytes: 50_000,
+            memory_per_result: 50_000,
+            spill_bytes: 0,
+            ..Limits::default()
+        },
+    ))));
+    let editor = fixture.editor(None).await;
+    let (prior, initial) = run(&editor, "CREATE TEMP TABLE ds_query_export (id int, value bigint); INSERT INTO ds_query_export SELECT id, 9007199254740993 FROM generate_series(1,1305) AS id; BEGIN;").await;
+    assert_eq!(initial.transaction, EditorTransaction::Active);
+
+    let sql = "SELECT pg_backend_pid(); UPDATE ds_query_export SET value = value + :step::bigint RETURNING id, value;";
+    let request = |previous: Uuid, text: &str, caret: usize, bindings| QueryRunSource {
+        engine: QueryExportEngine::Postgres,
+        session_id: "fixture-workspace".into(),
+        editor_id: editor.peek().editor_id,
+        previous_run_id: Some(previous.to_string()),
+        sql: text.into(),
+        start: caret as u32,
+        end: caret as u32,
+        bindings,
+        sequence: None,
+    };
+    let id = Uuid::new_v4();
+    let input = request(prior, sql, 31, vec![binding(":step", Some("2"))]);
+    assert!(
+        editor
+            .review_export(&input)
+            .unwrap()
+            .trim_start()
+            .starts_with("UPDATE ds_query_export")
+    );
+    let collected = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+    let output = collected.clone();
+    let pipe = QueryExportSink::new(
+        id.to_string(),
+        move |chunk| {
+            let output = output.clone();
+            Box::pin(async move {
+                let mut output = output.lock().unwrap();
+                match chunk {
+                    QueryExportChunk::Columns(columns) => output.0 = columns,
+                    QueryExportChunk::Rows(rows) => output.1.extend(rows),
+                }
+                Ok(())
+            })
+        },
+        |_| unreachable!("PostgreSQL sends asynchronously"),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    editor.start_export(input, pipe.clone()).await.unwrap();
+    let snapshot = finish(&editor).await;
+    assert_eq!(snapshot.transaction, EditorTransaction::Active);
+    let batch = snapshot.batch.unwrap();
+    assert_eq!(batch.id, id.to_string());
+    let [receipt] = &batch.statements[..] else {
+        panic!("one receipt")
+    };
+    assert_eq!(
+        (receipt.state, receipt.rows.as_str()),
+        (EditorState::Completed, "1305")
+    );
+    assert_eq!(pipe.rows_sent(), 1305);
+    let (cols, saved, _, complete) = editor.completed_output(id, 0).unwrap();
+    assert!((1..1305).contains(&saved));
+    assert!(!complete);
+    {
+        let output = collected.lock().unwrap();
+        assert_eq!(output.0, cols);
+        assert_eq!(output.1.len(), 1305);
+        assert!(
+            output
+                .1
+                .iter()
+                .all(|row| row[1] == Value::Int64("9007199254740995".into()))
+        );
+    }
+
+    let failed_file = Uuid::new_v4();
+    let pipe = QueryExportSink::new(
+        failed_file.to_string(),
+        |_| Box::pin(async { Err("Fixture file unavailable".into()) }),
+        |_| unreachable!("PostgreSQL sends asynchronously"),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    let input = request(
+        id,
+        "UPDATE ds_query_export SET value=value+1 WHERE id=1 RETURNING value;",
+        0,
+        vec![],
+    );
+    editor.start_export(input, pipe).await.unwrap();
+    assert_eq!(
+        finish(&editor).await.batch.unwrap().statements[0].state,
+        EditorState::Completed
+    );
+    let (verify, receipt) = run(&editor, "SELECT value FROM ds_query_export WHERE id=1;").await;
+    assert_eq!(receipt.transaction, EditorTransaction::Active);
+    assert_eq!(
+        editor.page(verify, 0, 0).await.unwrap().page.rows[0],
+        [Value::Int64("9007199254740996".into())]
+    );
+    editor.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
 async fn rollback_to_savepoint_in_failed_editor_preserves_earlier_work() {
     let fixture = Fixture::new();
     let editor = fixture.editor(None).await;
@@ -150,7 +265,7 @@ async fn typed_pages_remain_readable_during_later_execution_and_stop_on_error() 
     let fixture = Fixture::new();
     let editor = fixture.editor(None).await;
     let sql = "SELECT 9223372036854775807::bigint AS exact, NULL::text AS missing, ''::text AS empty, decode('00ff','hex') AS bytes;\n\
-               SELECT i FROM generate_series(1,505) AS g(i);\n\
+               SELECT i FROM generate_series(1,1260) AS g(i);\n\
                SELECT 1 AS absent WHERE false;\n\
                SELECT pg_sleep(0.4);\nSELECT 1/0;\nSELECT 999;";
     let id = submit(&editor, sql).await;
@@ -179,15 +294,23 @@ async fn typed_pages_remain_readable_during_later_execution_and_stop_on_error() 
         ]
     );
     let next = editor.page(id, 1, 1).await.unwrap();
-    assert_eq!((next.first_row.as_str(), next.page.rows.len()), ("501", 5));
+    assert_eq!(
+        (next.first_row.as_str(), next.page.rows.len()),
+        ("501", 500)
+    );
     assert_eq!(
         next.page.rows.last().unwrap(),
-        &[Value::Int64("505".into())]
+        &[Value::Int64("1000".into())]
     );
+    let sized = editor.page_sized(id, 1, 1, 1000).await.unwrap();
+    assert_eq!(sized.first_row, "1001");
+    assert_eq!(sized.page_count, Some(2));
+    assert_eq!(sized.page.rows.len(), 260);
+    assert_eq!(sized.page.rows[259], [Value::Int64("1260".into())]);
     let zero = editor.page(id, 2, 0).await.unwrap();
     assert_eq!(zero.columns[0].name, "absent");
     assert!(zero.page.rows.is_empty());
-    assert!(editor.page(id, 1, 2).await.is_err());
+    assert!(editor.page(id, 1, 3).await.is_err());
     assert_eq!(editor.page(id, 1, 1).await.unwrap().first_row, "501");
     let batch = finish(&editor).await.batch.unwrap();
     assert_eq!(
@@ -204,7 +327,7 @@ async fn typed_pages_remain_readable_during_later_execution_and_stop_on_error() 
     assert_eq!(batch.statements[4].sqlstate.as_deref(), Some("22012"));
     assert_eq!(
         batch.statements[1].command_tag.as_deref(),
-        Some("SELECT 505")
+        Some("SELECT 1260")
     );
     assert_eq!(batch.statements[5].range.start_line, 6);
     assert_eq!(

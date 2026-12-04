@@ -1,11 +1,83 @@
 use super::*;
-use crate::editor::{Cancel, Editor, Failure, QueryError};
+use crate::editor::{Cancel, Editor, Failure, QueryError, StreamEvent};
 use datastratum_core::EditorScope;
 
 fn run(e: &mut Editor, sql: &str) -> std::result::Result<Preview, QueryError> {
     let units = e.plan(sql, EditorScope::All, 0, 0)?;
     assert_eq!(units.len(), 1);
     e.run(&units[0], &Cancel::default(), || {})
+}
+
+#[test]
+fn streaming_reads_typed_projection_once_beyond_preview_retention() {
+    let fixture = Fixture::new();
+    let writer = Engine::open(None).unwrap();
+    writer
+        .execute(&format!(
+            "ATTACH {} AS sample",
+            literal(fixture.db.to_str().unwrap())
+        ))
+        .unwrap();
+    writer.execute("CREATE TABLE sample.main.stream_rows AS SELECT i, 1.2300 AS d, 'abc'::BLOB AS b FROM range(12000) r(i)").unwrap();
+    drop(writer);
+    let db = fixture.select(SourceKind::Database).open().unwrap();
+    let mut editor = db
+        .open_editor(db.tables().iter().find(|t| t.name == "stream_rows"))
+        .unwrap();
+    let units = editor
+        .plan(
+            "SELECT i, d, b FROM main.stream_rows ORDER BY i DESC",
+            EditorScope::All,
+            0,
+            0,
+        )
+        .unwrap();
+    let mut rows = 0;
+    let mut dispatches = 0;
+    let outcome = editor
+        .run_streaming(
+            &units[0],
+            &Cancel::default(),
+            || dispatches += 1,
+            |event| {
+                match event {
+                    StreamEvent::Columns(columns) => {
+                        assert_eq!(columns[1].native_type, "DECIMAL(5,4)")
+                    }
+                    StreamEvent::Row(row) => {
+                        assert_eq!(
+                            row,
+                            vec![
+                                Value::Int64((11999 - rows).to_string()),
+                                Value::Decimal("1.2300".into()),
+                                Value::Bytes(b"abc".to_vec())
+                            ]
+                        );
+                        rows += 1;
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(outcome.export_error, None);
+    let preview = outcome.preview.unwrap();
+    assert!(preview.limited && preview.rows.len() < rows);
+    assert_eq!(rows, 12000);
+    assert_eq!(dispatches, 1);
+
+    let cancel = Cancel::default();
+    let interrupted = editor.run_streaming(
+        &units[0],
+        &cancel,
+        || panic!("the query was dispatched"),
+        |event| {
+            assert!(matches!(event, StreamEvent::Columns(_)));
+            cancel.request();
+            Ok(())
+        },
+    );
+    assert!(matches!(interrupted, Err(error) if error.kind == Failure::Interrupted));
 }
 
 #[test]
@@ -183,14 +255,14 @@ fn bounded_output_excludes_generated_columns_and_detects_changed_sources() {
             literal(f.db.to_str().unwrap())
         ))
         .unwrap();
-    writer.execute("CREATE TABLE sample.main.projected(i BIGINT, x VARCHAR, n AS (42), d INTEGER DEFAULT 12); INSERT INTO sample.main.projected(i,x) SELECT i, CASE WHEN i=259 THEN repeat('x',70000) ELSE 'a' END FROM range(260) r(i)").unwrap();
+    writer.execute("CREATE TABLE sample.main.projected(i BIGINT, x VARCHAR, n AS (42), d INTEGER DEFAULT 12); INSERT INTO sample.main.projected(i,x) SELECT i, CASE WHEN i=259 THEN repeat('x',70000) ELSE 'a' END FROM range(10050) r(i)").unwrap();
     drop(writer);
     let db = f.select(SourceKind::Database).open().unwrap();
     let mut e = db
         .open_editor(db.tables().iter().find(|t| t.name == "projected"))
         .unwrap();
-    let data = run(&mut e, "SELECT i,d FROM main.projected ORDER BY i").unwrap();
-    assert_eq!(data.rows.len(), 256);
+    let data = run(&mut e, "SELECT i FROM main.projected ORDER BY i").unwrap();
+    assert_eq!(data.rows.len(), 10_000);
     assert!(data.limited);
     let data = run(&mut e, "SELECT x FROM main.projected WHERE i=259").unwrap();
     assert!(data.rows.is_empty() && data.limited);

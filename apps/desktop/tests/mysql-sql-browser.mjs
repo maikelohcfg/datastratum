@@ -5,7 +5,7 @@ import { openMysqlCatalogSession } from "./mysql-catalog-browser.mjs";
 // UTF-16 ranges explicitly; this fixture is not another SQL parser.
 export function installSqlHost() {
   const upstream=window.__TAURI_INTERNALS__.invoke;
-  const f=window.mysqlSql={calls:[],dispatched:[],sources:{},openIds:{},editors:{},mode:"STRICT_TRANS_TABLES"};
+  const f=window.mysqlSql={calls:[],dispatched:[],exports:[],sources:{},openIds:{},editors:{},mode:"STRICT_TRANS_TABLES"};
   const columns=[["id","INT"],["unsigned_value","BIGINT UNSIGNED"],["exact_value","DECIMAL(38,18)"],["binary_value","VARBINARY(8)"],
     ["local_time","DATETIME(6)"],["notes","VARCHAR(40)"]].map(([name,nativeType])=>({name,nativeType}));
   const val=(kind,value)=>({kind,value});
@@ -71,6 +71,26 @@ export function installSqlHost() {
     f.defer=null; await new Promise(resolve=>{f.release=()=>{f.release=null;resolve();};});
   }
   window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
+    if(command==="query_export_options"){
+      const {kind,source}=args.request, e=f.editors[source.editorId];
+      if(source.engine!=="mysql" || e?.source.sessionId!==source.sessionId) throw "This editor session ended.";
+      f.exports.push(clone(args.request));
+      const options={formats:[{format:"spreadsheet_csv",reason:null}],entireUnavailable:null,pageUnavailable:null,
+        rows:null,pageRows:null,database:e.source.database,role:"fixture_reader",reviewSql:null};
+      if(kind==="run"){
+        if(source.previousRunId!==(e.batch?.id??null)) throw "Previous run changed.";
+        const [range]=preview({...source,scope:source.start===source.end?"statement":"selection"},e);
+        options.reviewSql=source.sql.slice(range.from,range.to);
+      }else{
+        const step=e.batch?.statements[source.statement];
+        if(source.runId!==e.batch?.id || !step?.results[source.result]) throw "This stored result ended.";
+        const {index,size}=source.page;
+        options.entireUnavailable="The result contains omitted values.";
+        if(index===1 && size===1000) options.pageUnavailable="This page contains omitted values.";
+        else options.pageRows=String(size);
+      }
+      return options;
+    }
     if(!command.startsWith("mysql_editor_"))return upstream(command,args);
     f.calls.push({command,args:clone(args)});
     const t=window.mysqlProfiles.target, s=args.source;
@@ -225,8 +245,17 @@ async function exercise(browser,origin,watch,family) {
       await button("Next result page").click();
       await page.getByText("Rows 1001–1260 of 1260",{exact:true}).waitFor();
       assert.ok(await button("Next result page").isDisabled());
+      await button("Export…").click();
+      await dialog("Export query result").getByText("This page contains omitted values.",{exact:true}).waitFor();
+      assert.equal(await dialog("Export query result").getByRole("radio",{name:"Current page",exact:true}).isDisabled(),true);
+      assert.deepEqual(await page.evaluate(()=>window.mysqlSql.exports.at(-1).source.page),{index:1,size:1000});
+      await dialog("Export query result").getByRole("button",{name:"Back",exact:true}).click();
       await button("Previous result page").click();
       await page.getByText("Rows 1–1000 of 1260",{exact:true}).waitFor();
+      await button("Export…").click();
+      await dialog("Export query result").getByRole("radio",{name:"Current page · 1000 rows",exact:true}).check();
+      assert.deepEqual(await page.evaluate(()=>window.mysqlSql.exports.at(-1).source.page),{index:0,size:1000});
+      await dialog("Export query result").getByRole("button",{name:"Back",exact:true}).click();
       assert.equal((await starts()).length,runId);
       const resized=(await calls("page")).slice(-3);
       assert.equal(new Set((await calls("page")).slice(-7).map(call=>call.runId)).size,1);
@@ -235,6 +264,11 @@ async function exercise(browser,origin,watch,family) {
 
       await setText(1,"SELECT 1");
       await page.getByRole("status",{name:"Statement 1 of 1",exact:true}).waitFor();
+      await button("Run and export…").click();
+      const reviewed=dialog("Run and export").getByLabel("SQL to execute",{exact:true});
+      await reviewed.waitFor();assert.equal(await reviewed.textContent(),"SELECT 1");
+      await dialog("Run and export").getByRole("button",{name:"Back",exact:true}).click();
+      assert.equal((await starts()).length,runId);
       const reads=(await calls("page")).length;
       await page.evaluate(()=>{
         const root=document.querySelector(".mysql-query:not([hidden])");

@@ -7,15 +7,19 @@ use crate::{
     profiles::{Profiles, id},
     workbench::mysql_editors,
 };
-use datastratum_core::ProfileEngine;
+use datastratum_core::{
+    ProfileEngine, QueryExportChunk, QueryExportEngine, QueryExportSink, QueryResultPage,
+    QueryResultSource, QueryRunSource,
+};
 use serde_json::{Value, json};
 use std::{
     fs,
     path::Path,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{
-    WebviewWindow, WebviewWindowBuilder,
+    Manager, WebviewWindow, WebviewWindowBuilder,
     async_runtime::block_on,
     test::{MockRuntime, mock_builder},
 };
@@ -66,6 +70,18 @@ impl Editor<'_> {
             json!({"runId":self.last,"statement":statement,"result":0,"page":page}),
         )
         .unwrap()
+    }
+
+    fn export_source(&self, page: QueryResultPage) -> QueryResultSource {
+        QueryResultSource {
+            engine: QueryExportEngine::Mysql,
+            session_id: self.source["sessionId"].as_str().unwrap().into(),
+            editor_id: self.id.as_str().unwrap().into(),
+            run_id: self.last.as_str().unwrap().into(),
+            statement: 0,
+            result: 0,
+            page,
+        }
     }
 }
 fn checkpoint(root: &Path, name: &str) {
@@ -287,7 +303,28 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         first.call("mysql_editor_status", json!({})).unwrap()["batch"]["id"],
         narrow["batch"]["id"]
     );
+    let host = app.state::<crate::workspaces::Workspaces>().sole();
+    let saved = first.export_source(QueryResultPage {
+        index: 1,
+        size: Some(1000),
+    });
+    let captured = block_on(host.capture_mysql_result(&saved)).unwrap();
+    assert!(captured.entire_unavailable.is_none());
+    assert_eq!(captured.rows, 1060);
+    assert_eq!(captured.default_pages, 22);
+    let page = block_on((captured.read)(saved.page)).unwrap();
+    assert_eq!(page.first_row, "1001");
+    assert_eq!(page.page.rows.len(), 60);
+    assert_eq!(
+        page.page.rows[59][0],
+        datastratum_core::Value::Int64("1060".into())
+    );
+    let mut wrong = saved.clone();
+    wrong.editor_id = second.id.as_str().unwrap().into();
+    assert!(block_on(host.capture_mysql_result(&wrong)).is_err());
     let wide = first.all("SELECT 1 AS seq, REPEAT('x',9437184) AS payload UNION ALL SELECT 2,'following' ORDER BY seq");
+    assert!(block_on(host.capture_mysql_result(&saved)).is_err());
+    assert!(block_on((captured.guard)()).is_err());
     assert_eq!(wide["batch"]["statements"][0]["state"], "completed");
     let page = first.page(0, 0);
     assert_eq!(
@@ -295,6 +332,81 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         json!({"kind":"omitted","bytes":9437184})
     );
     assert_eq!(page["page"]["rows"][1][1]["value"], "following");
+    first.all("SELECT seq, IF(seq=1,REPEAT('x',80000),'following') AS payload FROM fixture_numbers WHERE seq<=26 ORDER BY seq");
+    let saved = first.export_source(QueryResultPage {
+        index: 0,
+        size: Some(25),
+    });
+    let captured = block_on(host.capture_mysql_result(&saved)).unwrap();
+    assert!(
+        captured
+            .entire_unavailable
+            .as_deref()
+            .is_some_and(|reason| reason.contains("omitted"))
+    );
+    assert!(
+        block_on((captured.read)(saved.page))
+            .unwrap_err()
+            .contains("omitted")
+    );
+    let clean_page = block_on((captured.read)(QueryResultPage {
+        index: 1,
+        size: Some(25),
+    }))
+    .unwrap();
+    assert_eq!(
+        clean_page.page.rows,
+        vec![vec![
+            datastratum_core::Value::Int64("26".into()),
+            datastratum_core::Value::Text("following".into()),
+        ]]
+    );
+    let draft = "SELECT 979979; SELECT seq AS exported_seq FROM fixture_numbers WHERE seq>1000 ORDER BY seq";
+    let export_run = QueryRunSource {
+        engine: QueryExportEngine::Mysql,
+        session_id: saved.session_id,
+        editor_id: saved.editor_id,
+        previous_run_id: Some(saved.run_id),
+        sql: draft.into(),
+        start: 30,
+        end: 30,
+        bindings: vec![],
+        sequence: None,
+    };
+    let captured = block_on(host.capture_mysql_run(&export_run)).unwrap();
+    assert_eq!(captured.review_sql.trim(), &draft[15..]);
+    let chunks = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&chunks);
+    let job = Uuid::new_v4().to_string();
+    let sink = QueryExportSink::new(
+        job.clone(),
+        move |chunk| {
+            observed.lock().unwrap().push(chunk);
+            Box::pin(async { Ok(()) })
+        },
+        |_| panic!("MySQL uses the async export sink"),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    block_on((captured.execute)(sink)).unwrap();
+    let chunks = chunks.lock().unwrap();
+    let [
+        QueryExportChunk::Columns(columns),
+        QueryExportChunk::Rows(rows),
+    ] = chunks.as_slice()
+    else {
+        panic!("expected one tabular schema and one page of rows");
+    };
+    assert_eq!(columns[0].name, "exported_seq");
+    assert_eq!(rows.len(), 60);
+    assert_eq!(rows[59][0], datastratum_core::Value::Int64("1060".into()));
+    drop(chunks);
+    assert!(block_on(host.capture_mysql_run(&export_run)).is_err());
+    let status = first.call("mysql_editor_status", json!({})).unwrap();
+    assert_eq!(status["batch"]["id"], job);
+    assert_eq!(status["batch"]["statements"][0]["state"], "completed");
+    first.last = status["batch"]["id"].clone();
     assert_eq!(first.all("SELECT 5")["available"], true);
     first.run("SELECT SLEEP(10); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "sleeping");

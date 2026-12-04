@@ -11,8 +11,15 @@ use datastratum_sqlite::{Session, catalog};
 use uuid::Uuid;
 
 pub(super) struct Listed {
-    pub(super) objects: SqliteCatalogObjects,
+    pages: Vec<SqliteCatalogObjects>,
     columns: Option<SqliteCatalogColumns>,
+    inventory: bool,
+}
+
+impl Listed {
+    pub(super) fn page(&self, page_id: &str) -> Option<&SqliteCatalogObjects> {
+        self.pages.iter().find(|page| page.page_id == page_id)
+    }
 }
 
 fn error(kind: Kind, message: &str) -> SqliteCatalogError {
@@ -161,12 +168,18 @@ pub(crate) async fn sqlite_catalog_objects(
     session_id: String,
     page_id: Option<String>,
     direction: Direction,
+    inventory: Option<bool>,
 ) -> Result<SqliteCatalogObjects, SqliteCatalogError> {
     let mut state = workbench.state.lock().await;
-    let current = owner(&mut state, &session_id)?
-        .catalog
-        .as_ref()
-        .map(|c| &c.objects);
+    let inventory = inventory.unwrap_or(false);
+    let listed = owner(&mut state, &session_id)?.catalog.as_ref();
+    if direction != Direction::First
+        && (listed.is_none_or(|listed| listed.inventory != inventory)
+            || inventory && direction != Direction::Next)
+    {
+        return Err(stale());
+    }
+    let current = listed.and_then(|listed| listed.pages.last());
     let start = offset(
         direction,
         page_id.as_deref(),
@@ -206,10 +219,23 @@ pub(crate) async fn sqlite_catalog_objects(
             })
             .collect(),
     };
-    owner(&mut state, &session_id)?.catalog = Some(Listed {
-        objects: page.clone(),
-        columns: None,
-    });
+    let local = owner(&mut state, &session_id)?;
+    if inventory && direction == Direction::Next {
+        // Each page remains an opaque grant within this inventory generation.
+        // The driver bounds the total schema to 2,048 entries before paging.
+        local
+            .catalog
+            .as_mut()
+            .ok_or_else(stale)?
+            .pages
+            .push(page.clone());
+    } else {
+        local.catalog = Some(Listed {
+            pages: vec![page.clone()],
+            columns: None,
+            inventory,
+        });
+    }
     Ok(page)
 }
 
@@ -226,17 +252,19 @@ pub(crate) async fn sqlite_catalog_columns(
     let listed = owner(&mut state, &session_id)?
         .catalog
         .as_ref()
-        .filter(|listed| listed.objects.page_id == page_id)
         .ok_or_else(stale)?;
-    let selected = listed
-        .objects
+    let objects = listed.page(&page_id).ok_or_else(stale)?;
+    let selected = objects
         .objects
         .iter()
         .find(|o| o.object_id == object_id)
         .ok_or_else(stale)?;
     let name = selected.name.clone();
-    let version = listed.objects.schema_version;
-    let current = listed.columns.as_ref().filter(|p| p.object_id == object_id);
+    let version = objects.schema_version;
+    let current = listed
+        .columns
+        .as_ref()
+        .filter(|p| p.page_id == page_id && p.object_id == object_id);
     let start = offset(
         direction,
         columns_page_id.as_deref(),
@@ -292,8 +320,8 @@ pub(crate) async fn sqlite_catalog_validate(
     let version = owner(&mut state, &session_id)?
         .catalog
         .as_ref()
-        .filter(|listed| listed.objects.page_id == page_id)
-        .map(|listed| listed.objects.schema_version)
+        .and_then(|listed| listed.page(&page_id))
+        .map(|page| page.schema_version)
         .ok_or_else(stale)?;
     read(&mut state, &session_id, move |file| {
         file.validate_catalog_page(version)

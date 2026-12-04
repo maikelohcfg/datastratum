@@ -102,3 +102,89 @@ fn validates_ownership_page_length_and_independent_caps() {
     assert!(matches!(store.append(&ctx, page("b")), Err(Error::Quota)));
     assert!(matches!(store.page(&ctx, 1), Err(Error::PageMissing)));
 }
+
+#[test]
+fn editor_pages_cross_storage_boundaries_and_preserve_exact_row_order_and_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ResultStore::new(
+        dir.path(),
+        Limits {
+            memory_per_result: 18_000,
+            ..Limits::default()
+        },
+    );
+    let context = owner("paging");
+    let rows: Vec<_> = (1..=1_260)
+        .map(|n| vec![Value::Text(format!("{n}\n{}", "\\".repeat(n % 7)))])
+        .collect();
+    store.open_paged(context.clone(), 55_000).unwrap();
+    for chunk in rows.chunks(137) {
+        store
+            .append(
+                &context,
+                ResultPage {
+                    rows: chunk.to_vec(),
+                    encoded_bytes: serde_json::to_vec(chunk).unwrap().len(),
+                },
+            )
+            .unwrap();
+    }
+    assert!(store.summary(&context).unwrap().spill_bytes > 0);
+    let (first, page) = store.editor_page(&context, 0, 1000).unwrap();
+    assert_eq!((first.rows, first.page_count), (0..1000, 2));
+    assert_eq!(page.rows, rows[..1000]);
+    assert_eq!(
+        page.encoded_bytes,
+        serde_json::to_vec(&page.rows).unwrap().len()
+    );
+    let (last, page) = store.editor_page(&context, 1, 1000).unwrap();
+    assert_eq!((last.rows, last.page_count), (1000..1260, 2));
+    assert_eq!(page.rows, rows[1000..]);
+    assert_eq!(
+        page.encoded_bytes,
+        serde_json::to_vec(&page.rows).unwrap().len()
+    );
+    let (small, page) = store.editor_page(&context, 5, 25).unwrap();
+    assert_eq!((small.rows, small.page_count), (125..150, 51));
+    assert_eq!(page.rows, rows[125..150]);
+    assert!(matches!(
+        store.editor_page(&context, 0, 51),
+        Err(Error::PageMissing)
+    ));
+    let mut different = context.clone();
+    different.session_id.push_str("-other");
+    assert!(matches!(
+        store.editor_page(&different, 0, 25),
+        Err(Error::Unavailable)
+    ));
+}
+
+#[test]
+fn editor_pages_reflow_byte_limited_chunks_without_dropping_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ResultStore::new(dir.path(), Limits::default());
+    let context = owner("wide");
+    let narrow = page("ok");
+    let wide = page(&"x".repeat(1000));
+    let cap = wide.encoded_bytes + 2 * (narrow.encoded_bytes - 1);
+    store.open_paged(context.clone(), cap).unwrap();
+    let order = [narrow.clone(), wide, narrow.clone(), narrow];
+    for part in &order {
+        store.append(&context, part.clone()).unwrap();
+    }
+    let (first, page) = store.editor_page(&context, 0, 1000).unwrap();
+    assert_eq!(
+        (first.rows, first.page_count, page.encoded_bytes),
+        (0..3, 2, cap)
+    );
+    assert_eq!(
+        page.rows,
+        order[..3]
+            .iter()
+            .flat_map(|p| p.rows.clone())
+            .collect::<Vec<_>>()
+    );
+    let (tail, page) = store.editor_page(&context, 1, 25).unwrap();
+    assert_eq!((tail.rows, tail.page_count), (3..4, 2));
+    assert_eq!(page, order[3]);
+}

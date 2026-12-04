@@ -5,7 +5,7 @@ use crate::{
     Column, Engine, EnginePath, Error, Kind, Preview, Selection, Session, Table, identifier,
     preview,
 };
-use datastratum_core::{EditorRange, EditorScope};
+use datastratum_core::{EditorRange, EditorScope, Row};
 use std::{
     fmt,
     ops::Range,
@@ -13,6 +13,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +64,7 @@ impl QueryError {
             native_type: e.native_type,
         }
     }
-    fn native(e: Error) -> Self {
+    pub(super) fn native(e: Error) -> Self {
         let kind = match e.native_type.as_deref() {
             Some("DUCKDB_ERROR_INTERRUPT") => Failure::Interrupted,
             _ if e.kind == Kind::Limit => Failure::Limit,
@@ -106,6 +107,16 @@ impl Cancel {
         self.0.load(Ordering::Acquire)
     }
 }
+pub enum StreamEvent<'a> {
+    Columns(&'a [Column]),
+    Row(Row),
+}
+pub(super) type Stream<'a> = dyn FnMut(StreamEvent<'_>) -> Result<(), String> + 'a;
+
+pub struct StreamOutcome {
+    pub preview: Option<Preview>,
+    pub export_error: Option<String>,
+}
 #[derive(Clone, Debug)]
 pub struct Unit {
     pub range: EditorRange,
@@ -114,7 +125,7 @@ pub struct Unit {
     owner: Arc<()>,
 }
 impl Unit {
-    fn sql(&self) -> &str {
+    pub fn sql(&self) -> &str {
         &self.text[self.bytes.clone()]
     }
 }
@@ -279,6 +290,42 @@ impl Editor {
         cancel: &Cancel,
         on_dispatch: impl FnOnce(),
     ) -> Result<Preview, QueryError> {
+        self.run_with(unit, cancel, Duration::from_secs(5), |engine, sql| {
+            on_dispatch();
+            preview::query_result(engine, sql).map_err(QueryError::native)
+        })
+    }
+
+    pub fn run_streaming(
+        &mut self,
+        unit: &Unit,
+        cancel: &Cancel,
+        on_dispatch: impl FnOnce(),
+        mut stream: impl FnMut(StreamEvent<'_>) -> Result<(), String>,
+    ) -> Result<StreamOutcome, QueryError> {
+        let outcome = self.run_with(unit, cancel, Duration::from_secs(120), |engine, sql| {
+            preview::stream_query(engine, sql, &mut stream, || {
+                self.status().map_err(QueryError::source)?;
+                if cancel.requested() {
+                    return Err(QueryError::interrupted());
+                }
+                on_dispatch();
+                Ok(())
+            })
+        })?;
+        if outcome.preview.is_none() && cancel.requested() {
+            return Err(QueryError::interrupted());
+        }
+        Ok(outcome)
+    }
+
+    fn run_with<T>(
+        &self,
+        unit: &Unit,
+        cancel: &Cancel,
+        deadline: Duration,
+        query: impl FnOnce(&Engine, &str) -> Result<T, QueryError>,
+    ) -> Result<T, QueryError> {
         self.status().map_err(QueryError::source)?;
         if !Arc::ptr_eq(&self.owner, &unit.owner) {
             return Err(QueryError::scope());
@@ -286,21 +333,21 @@ impl Editor {
         if cancel.requested() {
             return Err(QueryError::interrupted());
         }
-        let native = self.engine.read(|| {
-            Ok(self.engine.interruptible(&cancel.0, || {
-                self.execute_checked(unit, cancel, on_dispatch)
-            }))
+        let native = self.engine.read_for(deadline, || {
+            Ok(self
+                .engine
+                .interruptible(&cancel.0, || self.execute_checked(unit, cancel, query)))
         });
         self.status().map_err(QueryError::source)?;
         native.map_err(QueryError::native)?
     }
 
-    fn execute_checked(
+    fn execute_checked<T>(
         &self,
         unit: &Unit,
         cancel: &Cancel,
-        on_dispatch: impl FnOnce(),
-    ) -> Result<Preview, QueryError> {
+        query: impl FnOnce(&Engine, &str) -> Result<T, QueryError>,
+    ) -> Result<T, QueryError> {
         let ast = admit::tree(&self.engine, unit.sql())?;
         let checked = admit::translate(self, ast)?;
         if let Some(table) = &self.table {
@@ -317,9 +364,7 @@ impl Editor {
         if cancel.requested() {
             return Err(QueryError::interrupted());
         }
-        on_dispatch();
-        preview::query_result(&self.engine, &checked.sql).map_err(|error| {
-            let mut error = QueryError::native(error);
+        query(&self.engine, &checked.sql).map_err(|mut error| {
             // Only report a name already present in this user's statement. DuckDB
             // diagnostics can also contain private file aliases or generated SQL.
             if error.native_type.as_deref() == Some("DUCKDB_ERROR_BINDER")

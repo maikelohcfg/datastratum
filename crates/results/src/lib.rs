@@ -8,6 +8,9 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+mod editor_pages;
+pub use editor_pages::{DEFAULT_EDITOR_PAGE_ROWS, EDITOR_PAGE_SIZES, EditorPageRange, EditorPages};
+
 #[derive(Debug, Copy, Clone)]
 pub struct Limits {
     pub max_results: usize,
@@ -66,6 +69,8 @@ struct ResultSet {
     disk: usize,
     rows: u64,
     state: OperationState,
+    editor_pages: Option<EditorPages>,
+    stored_page_starts: Vec<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -119,6 +124,18 @@ impl ResultStore {
     }
 
     pub fn open(&mut self, owner: OperationContext) -> Result<(), Error> {
+        self.open_result(owner, None)
+    }
+
+    pub fn open_paged(&mut self, owner: OperationContext, max_bytes: usize) -> Result<(), Error> {
+        self.open_result(owner, Some(EditorPages::new(max_bytes)))
+    }
+
+    fn open_result(
+        &mut self,
+        owner: OperationContext,
+        editor_pages: Option<EditorPages>,
+    ) -> Result<(), Error> {
         if self.results.contains_key(&owner.operation_id) {
             return Err(Error::Duplicate);
         }
@@ -135,6 +152,8 @@ impl ResultStore {
                 disk: 0,
                 rows: 0,
                 state: OperationState::Streaming,
+                editor_pages,
+                stored_page_starts: Vec::new(),
             },
         );
         Ok(())
@@ -148,9 +167,11 @@ impl ResultStore {
     }
 
     pub fn append(&mut self, owner: &OperationContext, page: ResultPage) -> Result<(), Error> {
-        if self.owned(owner)?.state.is_terminal() {
+        let set = self.owned(owner)?;
+        if set.state.is_terminal() {
             return Err(Error::Finished);
         }
+        let editor_max_bytes = set.editor_pages.as_ref().map(|pages| pages.max_bytes);
         if self.pages >= self.limits.max_pages
             || page.rows.len() > self.limits.max_page_rows
             || page.encoded_bytes > self.limits.max_page_bytes
@@ -161,7 +182,25 @@ impl ResultStore {
             bytes: Vec::new(),
             limit: self.limits.max_page_bytes,
         };
-        serde_json::to_writer(&mut buffer, &page.rows).map_err(|_| Error::Quota)?;
+        let mut row_sizes = Vec::new();
+        if let Some(max_bytes) = editor_max_bytes {
+            buffer.write_all(b"[").map_err(|_| Error::Quota)?;
+            for (index, row) in page.rows.iter().enumerate() {
+                if index > 0 {
+                    buffer.write_all(b",").map_err(|_| Error::Quota)?;
+                }
+                let start = buffer.bytes.len();
+                serde_json::to_writer(&mut buffer, row).map_err(|_| Error::Quota)?;
+                let size = buffer.bytes.len() - start;
+                if size + 2 > max_bytes {
+                    return Err(Error::Quota);
+                }
+                row_sizes.push(size);
+            }
+            buffer.write_all(b"]").map_err(|_| Error::Quota)?;
+        } else {
+            serde_json::to_writer(&mut buffer, &page.rows).map_err(|_| Error::Quota)?;
+        }
         let bytes = buffer.bytes;
         let size = bytes.len();
         if page.rows.is_empty() || size != page.encoded_bytes {
@@ -202,29 +241,55 @@ impl ResultStore {
             set.disk += size;
             self.disk += size;
         }
+        if let Some(editor_pages) = set.editor_pages.as_mut() {
+            set.stored_page_starts.push(set.rows);
+            for size in row_sizes {
+                editor_pages.push(size);
+            }
+        }
         set.rows += page.rows.len() as u64;
         self.pages += 1;
         Ok(())
     }
 
     pub fn page(&mut self, owner: &OperationContext, index: usize) -> Result<ResultPage, Error> {
+        self.owned(owner)?.page(index)
+    }
+
+    pub fn editor_page(
+        &mut self,
+        owner: &OperationContext,
+        index: usize,
+        size: usize,
+    ) -> Result<(EditorPageRange, ResultPage), Error> {
         let set = self.owned(owner)?;
-        let disk_page;
-        let bytes: &[u8] = match set.pages.get(index).ok_or(Error::PageMissing)? {
-            StoredPage::Memory(bytes) => bytes,
-            StoredPage::Disk { offset, length } => {
-                let file = set.file.as_mut().expect("index refers to a spill file");
-                file.seek(SeekFrom::Start(*offset))?;
-                let mut data = vec![0; *length];
-                file.read_exact(&mut data)?;
-                disk_page = data;
-                &disk_page
+        let range = set
+            .editor_pages
+            .as_ref()
+            .and_then(|indexing| indexing.page(size, index))
+            .ok_or(Error::PageMissing)?;
+        let mut rows = Vec::with_capacity((range.rows.end - range.rows.start) as usize);
+        if !range.rows.is_empty() {
+            let first = set
+                .stored_page_starts
+                .partition_point(|&row| row <= range.rows.start)
+                - 1;
+            for physical in first..set.stored_page_starts.len() {
+                let offset = set.stored_page_starts[physical];
+                if offset >= range.rows.end {
+                    break;
+                }
+                let page = set.page(physical)?;
+                let skip = range.rows.start.saturating_sub(offset) as usize;
+                let take = (range.rows.end - range.rows.start.max(offset)) as usize;
+                rows.extend(page.rows.into_iter().skip(skip).take(take));
             }
+        }
+        let page = ResultPage {
+            rows,
+            encoded_bytes: range.encoded_bytes,
         };
-        Ok(ResultPage {
-            rows: serde_json::from_slice(bytes).map_err(|_| Error::InvalidPage)?,
-            encoded_bytes: bytes.len(),
-        })
+        Ok((range, page))
     }
 
     pub fn finish(
@@ -264,5 +329,26 @@ impl ResultStore {
         self.disk -= set.disk;
         self.pages -= set.pages.len();
         Ok(())
+    }
+}
+
+impl ResultSet {
+    fn page(&mut self, index: usize) -> Result<ResultPage, Error> {
+        let disk_page;
+        let bytes: &[u8] = match self.pages.get(index).ok_or(Error::PageMissing)? {
+            StoredPage::Memory(bytes) => bytes,
+            StoredPage::Disk { offset, length } => {
+                let file = self.file.as_mut().expect("index refers to a spill file");
+                file.seek(SeekFrom::Start(*offset))?;
+                let mut data = vec![0; *length];
+                file.read_exact(&mut data)?;
+                disk_page = data;
+                &disk_page
+            }
+        };
+        Ok(ResultPage {
+            rows: serde_json::from_slice(bytes).map_err(|_| Error::InvalidPage)?,
+            encoded_bytes: bytes.len(),
+        })
     }
 }
