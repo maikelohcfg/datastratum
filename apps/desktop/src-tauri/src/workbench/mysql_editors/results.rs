@@ -26,7 +26,7 @@ pub(super) async fn page(
     size: Option<usize>,
 ) -> Result<MysqlEditorPage, String> {
     let size = size.unwrap_or(DEFAULT_ROWS);
-    if !matches!(size, 25 | 50 | 100 | 250 | 500) {
+    if !matches!(size, 25 | 50 | 100 | 250 | 500 | 1000) {
         return Err("Choose a supported number of rows per page.".into());
     }
     let permit = PAGE_READS

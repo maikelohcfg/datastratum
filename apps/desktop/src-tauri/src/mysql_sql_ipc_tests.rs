@@ -252,6 +252,41 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         .unwrap();
     assert_eq!(resized["pageCount"], 43);
     assert_eq!(resized["page"]["rows"].as_array().unwrap().len(), 25);
+    let dense_page = first
+        .call(
+            "mysql_editor_page",
+            json!({"runId":first.last,"statement":0,"result":0,"page":0,"pageSize":1000}),
+        )
+        .unwrap();
+    let dense_count = dense_page["page"]["rows"].as_array().unwrap().len();
+    assert!((1..1000).contains(&dense_count));
+    assert!(dense_page["page"]["encodedBytes"].as_u64().unwrap() <= 512 * 1024);
+
+    let narrow = first.all("SELECT seq FROM fixture_numbers ORDER BY seq");
+    let sized_page = |page, size| {
+        first.call(
+            "mysql_editor_page",
+            json!({"runId":first.last,"statement":0,"result":0,"page":page,"pageSize":size}),
+        )
+    };
+    let full = sized_page(0, 1000).unwrap();
+    assert_eq!(full["firstRow"], "1");
+    assert_eq!(full["pageCount"], 2);
+    assert_eq!(full["page"]["rows"].as_array().unwrap().len(), 1000);
+    assert_eq!(full["page"]["rows"][999][0]["value"], "1000");
+    let partial = sized_page(1, 1000).unwrap();
+    assert_eq!(partial["firstRow"], "1001");
+    assert_eq!(partial["pageCount"], 2);
+    assert_eq!(partial["page"]["rows"].as_array().unwrap().len(), 60);
+    assert_eq!(partial["page"]["rows"][59][0]["value"], "1060");
+    assert_eq!(
+        sized_page(0, 1001).unwrap_err(),
+        "Choose a supported number of rows per page."
+    );
+    assert_eq!(
+        first.call("mysql_editor_status", json!({})).unwrap()["batch"]["id"],
+        narrow["batch"]["id"]
+    );
     let wide = first.all("SELECT 1 AS seq, REPEAT('x',9437184) AS payload UNION ALL SELECT 2,'following' ORDER BY seq");
     assert_eq!(wide["batch"]["statements"][0]["state"], "completed");
     let page = first.page(0, 0);
