@@ -31,6 +31,13 @@ export async function verifyMultiConnectionReview(browser, origin, watch) {
     const file = strip.getByRole("tab", { name: /Connection.*local.sqlite3/ });
     await file.waitFor();
     const localKey = await page.evaluate(() => window.host.order.at(-1));
+    await sql.click();
+    await strip.getByRole("button", { name: "Close connection details", exact:true }).click();
+    await file.waitFor({state:"detached"});
+    assert.equal(await sql.getAttribute("aria-selected"),"true");
+    assert.equal(await page.evaluate(()=>window.host.calls.filter(call=>call.cmd==="workspace_close" || call.cmd==="sqlite_file_disconnect").length),0);
+    await explorer.getByRole("button", { name: "Connection details", exact: true }).click();
+    await file.waitFor();
 
     await page.evaluate(() => {
       const inner = window.__TAURI_INTERNALS__.invoke;

@@ -10,8 +10,8 @@ use crate::{
 };
 use datastratum_application::read_activity::ReadActivity;
 use datastratum_core::{
-    EditorCloseError, EditorPage, EditorRange, EditorScope, EditorStartError, EditorTransaction,
-    MysqlCatalogSource, MysqlEditorOutline, MysqlEditorSnapshot,
+    EditorCloseError, EditorRange, EditorScope, EditorStartError, EditorTransaction,
+    MysqlCatalogSource, MysqlEditorOutline, MysqlEditorPage, MysqlEditorSnapshot,
 };
 use datastratum_mysql::{EditorCancel, MysqlEditor};
 use datastratum_sql_text::{MAX_SQL_BYTES, Statement, mysql};
@@ -157,7 +157,7 @@ impl Workbench {
                 }
             })
             .await?;
-        let connection = material.connect_mysql_editor().await.map_err(|check| {
+        let connection = material.connect_mysql_query().await.map_err(|check| {
             match (check.server_code, check.sqlstate) {
                 (Some(code), Some(state)) => {
                     format!("{} ({code} · SQLSTATE {state})", check.message)
@@ -361,6 +361,7 @@ pub(crate) async fn mysql_editor_status(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn mysql_editor_page(
     workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
@@ -369,17 +370,32 @@ pub(crate) async fn mysql_editor_page(
     statement: usize,
     result: usize,
     page: usize,
-) -> Result<EditorPage, String> {
+    page_size: Option<usize>,
+) -> Result<MysqlEditorPage, String> {
     let tab = workbench.mysql_tab(&source, &editor_id).await?;
-    let view = tab.view();
-    if view.snapshot.batch.as_ref().is_none_or(|b| b.id != run_id) {
+    let set = {
+        let view = tab.view();
+        if view.snapshot.batch.as_ref().is_none_or(|b| b.id != run_id) {
+            return Err("The result belongs to a previous run.".into());
+        }
+        view.results
+            .get(statement)
+            .and_then(|sets| sets.get(result))
+            .cloned()
+            .ok_or("This result page is unavailable.")?
+    };
+    let result = results::page(set, page, page_size).await?;
+    let tab = workbench.mysql_tab(&source, &editor_id).await?;
+    if tab
+        .view()
+        .snapshot
+        .batch
+        .as_ref()
+        .is_none_or(|b| b.id != run_id)
+    {
         return Err("The result belongs to a previous run.".into());
     }
-    view.results
-        .get(statement)
-        .and_then(|sets| sets.get(result))
-        .and_then(|set| set.page(page))
-        .ok_or_else(|| "This result page is unavailable.".into())
+    Ok(result)
 }
 
 #[tauri::command]

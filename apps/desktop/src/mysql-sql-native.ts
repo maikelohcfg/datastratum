@@ -1,5 +1,5 @@
 import { invoke } from "./native";
-import type { EditorPage, EditorRange, EditorScope, MysqlCatalogSource, MysqlEditorOutline, MysqlEditorSnapshot } from "../../../packages/contracts/src/index";
+import type { EditorRange, EditorScope, MysqlCatalogSource, MysqlEditorOutline, MysqlEditorPage, MysqlEditorSnapshot } from "../../../packages/contracts/src/index";
 
 export type MysqlEditorOwner = {source:MysqlCatalogSource; editorId:string};
 export type MysqlSqlInput = {sql:string; start:number; end:number; scope:EditorScope};
@@ -25,8 +25,8 @@ export const mysqlEditor = {
   run: (owner:MysqlEditorOwner,input:MysqlSqlInput,previousRunId:string | null) =>
     invoke<MysqlEditorSnapshot>("mysql_editor_run",{...owner,...input,previousRunId}),
   cancel: (owner:MysqlEditorOwner,runId:string) => invoke<MysqlEditorSnapshot>("mysql_editor_cancel",{...owner,runId}),
-  page: (owner:MysqlEditorOwner,runId:string,statement:number,result:number,page:number) =>
-    invoke<EditorPage>("mysql_editor_page",{...owner,runId,statement,result,page}),
+  page: (owner:MysqlEditorOwner,runId:string,statement:number,result:number,page:number,pageSize?:number) =>
+    invoke<MysqlEditorPage>("mysql_editor_page",{...owner,runId,statement,result,page,pageSize}),
   close: (owner:MysqlEditorOwner) => invoke<void>("mysql_editor_close",owner),
 };
 

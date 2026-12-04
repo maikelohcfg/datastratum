@@ -42,6 +42,7 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
   const undo=useRef<ReturnType<typeof replaceWithFormat>|null>(null);
   const [height,setHeight]=useState<number|null>(null), size=usePaneSize(dock);
   const max=Math.max(76,size.height-99), min=Math.min(138,max), resultHeight=clamp(height ?? size.height*.51,min,max);
+  const layout=useMemo(()=>({visible:true,height:resultHeight,max,min,resize:setHeight}),[resultHeight,max,min]);
   const onScreen=useOnScreen(), shown=visible && onScreen;
   const available=status==="active", selected=draft.from!==draft.to;
   const run=useMysqlEditorRun(initial,available), snapshot=run.snapshot;
@@ -64,6 +65,7 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
   const exact=preview?.mode===mode && preview.version===draft.version ? preview : null;
   const context:EditorScope=selected?"selection":"statement";
   const scoped=useMemo(()=>exact?.outline ? displayScope(exact.outline,draft) : null,[exact,draft]);
+  const [settled,setSettled]=useState<{mode:string; context:EditorScope; label:string}|null>(null);
   const formatOK=!locked && !oversized && hasText;
   const canUndo=!!undo.current && editor.current?.view.getModel()?.getAlternativeVersionId()===undo.current.version;
   const canRun=(scope:EditorScope)=>formatOK && !exact?.message && (scope!=="selection" || selected && (!scoped || !!scoped.length));
@@ -103,9 +105,27 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
     },125);
     return ()=>{live=false;clearTimeout(timer);};
   },[draft.source,draft.version,shown,available,mode,lost,oversized,hasText,exact,run.owner]);
-  useEffect(()=>{
-    if(editor.current) markEditorScope(editor.current,(scoped??[]).map(({range})=>({range,keys:[],occurrences:[]})));
-  },[scoped]);
+  const entry=scoped?.[0], range=entry?.range;
+  const ordinal=entry ? exact?.outline?.entries.indexOf(entry) ?? -1 : -1;
+  const confirmedLabel=range ? (selected ? "Selected "+rangeLabel(range.startLine,scoped!.at(-1)!.range.endLine)
+    : "Statement "+(ordinal+1)+" of "+exact!.outline!.entries.length) : null;
+  useLayoutEffect(()=>{
+    const instance=editor.current;
+    if(!instance)return;
+    const markers=instance.decorations.getRanges();
+    if(!shown || !hasText || oversized || !available || lost || mode===null || (exact && !confirmedLabel)) {
+      if(markers.length)instance.decorations.clear();
+      setSettled(null);
+    } else if(exact && confirmedLabel && scoped) {
+      const ranges=scoped.map(({range})=>({range,keys:[],occurrences:[]}));
+      if(ranges.length!==markers.length || ranges.some(({range},i)=>range.startLine!==markers[i].startLineNumber || range.endLine!==markers[i].endLineNumber)) {
+        markEditorScope(instance,ranges);
+      }
+      setSettled(previous=>previous?.label===confirmedLabel && previous.mode===mode && previous.context===context ? previous : {mode,context,label:confirmedLabel});
+    } else if(settled && (settled.mode!==mode || settled.context!==context || !markers.some(mark=>draft.line>=mark.startLineNumber && draft.line<=mark.endLineNumber))) {
+      instance.decorations.clear();setSettled(null);
+    }
+  },[available,shown,mode,lost,hasText,oversized,exact,scoped,context,confirmedLabel,draft.line,settled]);
 
   function execute(scope:EditorScope) {
     setMenu(null);
@@ -163,11 +183,9 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
     }
     window.addEventListener("keydown",key,true);return ()=>window.removeEventListener("keydown",key,true);
   },[shown,id]);
-  const entry=scoped?.[0], range=entry?.range;
-  const ordinal=entry ? exact?.outline?.entries.indexOf(entry) ?? -1 : -1;
   const scopeNote=oversized ? "SQL exceeds the 512 KiB editor limit." : mode===null ? "SQL mode unavailable" : exact?.message ? exact.message :
-    range ? (selected ? "Selected "+rangeLabel(range.startLine,scoped!.at(-1)!.range.endLine) : "Statement "+(ordinal+1)+" of "+exact!.outline!.entries.length)
-      : !hasText ? "Unsent draft" : busy ? "Submitted SQL" : selected ? "Selection" : "Current statement";
+    confirmedLabel ?? (!exact && settled?.mode===mode && settled.context===context ? settled.label :
+      !hasText ? "Unsent draft" : busy ? "Submitted SQL" : selected ? "Selection" : "Current statement");
   return <section role="tabpanel" className="sql-document mysql-query" id={"mysql-query-"+id} aria-labelledby={"mysql-tab-"+id} hidden={!visible}>
     <section className="target-bar sql-toolbar" aria-label="Execution target"><div className="sql-target-line">
       <span className={available && !lost?"target-tag":"target-tag inactive"}><span className="connection-dot"/>{environment}</span><Icon name="database"/>
@@ -184,20 +202,19 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
           <button className="sql-more" aria-label="Run options" aria-haspopup="dialog" disabled={!formatOK} onClick={()=>setMenu("run")}>⌄</button></div>
       </div></section>
     <div className="mysql-query-dock" ref={dock}><div className="sql-editor-area"><div ref={host} className="sql-editor-host"/></div>
-      <div className="sql-meta"><span role="status" aria-label={scopeNote} title={scopeNote}><Icon name="code"/>{scopeNote}</span>
+      <div className="sql-meta"><span role="status" aria-label={scopeNote} title={scopeNote}><Icon name="code"/><span className="sql-scope-label">{scopeNote}</span></span>
         {note && <span className="sql-format-note" role="status">{note}</span>}{canUndo && <button className="text-action" onClick={undoFormat}>Undo formatting</button>}
         <span className="sql-caret">Ln {draft.line}, Col {draft.column}</span></div>
       {!available ? <div className="sql-warning" role="status"><Icon name="warning"/><strong>{status==="revised"?"Saved profile changed":status==="closed"?"Connection closed":"Session unavailable"}</strong>
         <button className="text-action" onClick={status==="unconfirmed"?checkCurrent:openProfile}>{status==="unconfirmed"?"Check session":"Open saved profile"}</button></div>
-        : lost || mode===null || run.uncertain ? <div className="sql-warning" role="status"><Icon name="warning"/>
-          <strong>{uncertainOutcome?"Outcome unknown":lost?"Editor session unavailable":mode===null?"SQL mode unavailable":"Run status unconfirmed"}</strong>
-          <span>{uncertainOutcome?"The server acknowledgement is unavailable. Check the expected database state on a fresh session.":
-            lost?"This editor retains its earlier results.":mode===null?"Run is paused until the native editor confirms its quote and escape rules.":"Check this editor’s native status before deciding on another action."}</span>
+        : !uncertainOutcome && (lost || mode===null || run.uncertain) ? <div className="sql-warning" role="status"><Icon name="warning"/>
+          <strong>{lost?"Editor session unavailable":mode===null?"SQL mode unavailable":"Run status unconfirmed"}</strong>
+          <span>{lost?"This editor retains its earlier results.":mode===null?"Run is paused until the native editor confirms its quote and escape rules.":"Check this editor’s native status before deciding on another action."}</span>
           {run.uncertain && <button className="text-action" disabled={run.working} onClick={()=>void run.refresh()}>Check status</button>}
           <button className="text-action" onClick={newQuery}>Open fresh query</button></div>:null}
       {run.notice && <div className="sql-warning" role="status">{run.notice}</div>}
       <MysqlSqlResults snapshot={snapshot} owner={run.owner} sourceActive={available} visible={shown} name={name} submitted={run.submitted} cancelPending={run.cancelPending}
-        layout={{visible:true,height:resultHeight,max,min,resize:setHeight}}/>
+        layout={layout} newQuery={newQuery}/>
     </div>
     {shown && menu && <SqlActionDialog title={menu==="tx"?"Editor transaction":"Run SQL"} detail={name+" · "+id+" · "+mysqlSessionStatus(snapshot)} close={()=>setMenu(null)}>
       {menu==="run"?<><button disabled={!canRun("statement")} onClick={()=>execute("statement")}>Run current statement</button>

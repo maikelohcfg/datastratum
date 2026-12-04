@@ -10,8 +10,8 @@ pub use catalog::{
     CatalogColumn, CatalogError, CatalogFailure, CatalogObject, ColumnPage, ObjectPage,
 };
 pub use editor::{
-    EditorCancel, EditorError, EditorFailure, MysqlEditor, NativeSet, SessionState,
-    StatementOutcome,
+    EDITOR_BATCH_BYTES, EditorCancel, EditorError, EditorFailure, MysqlEditor, NativeSet,
+    RetainedRows, SessionState, StatementOutcome,
 };
 pub use table::{TableApply, TableColumn, TableError, TableFailure, TablePage, TableReview};
 
@@ -262,8 +262,11 @@ fn verified_tls(ca_pem: Option<&[u8]>) -> Result<SslOpts, Error> {
 pub enum Packets {
     /// Profile checks, catalog and other bounded reads: 16 KiB.
     Session,
-    /// SQL editor, table and transfer connections: 8 MiB.
+    /// Table and transfer connections: 8 MiB.
     Editor,
+    /// Interactive SQL results may contain values too large to display. Read
+    /// their bounded wire packets before omitting those values from the grid.
+    EditorQuery,
     /// Restricted reads of caller-supplied SQL: 1 MiB, four times the largest
     /// byte cap, so the byte cap rather than the packet limit decides whether
     /// a row is returned or the result is truncated.
@@ -275,6 +278,7 @@ impl Packets {
         match self {
             Self::Session => 16 * 1024,
             Self::Editor => 8 * 1024 * 1024,
+            Self::EditorQuery => 16 * 1024 * 1024,
             Self::RestrictedRead => 1024 * 1024,
         }
     }

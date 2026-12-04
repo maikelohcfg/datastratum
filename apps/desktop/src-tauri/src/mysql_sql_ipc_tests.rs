@@ -234,13 +234,33 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         "idle"
     );
     assert_eq!(first.all("ROLLBACK;")["transaction"], "idle");
-    let snap = first.all("SELECT seq FROM fixture_numbers ORDER BY seq");
-    assert_eq!(snap["batch"]["statements"][0]["results"][0]["pages"], 20);
-    assert_eq!(
-        snap["batch"]["statements"][0]["results"][0]["limited"],
-        true
-    );
+    let snap =
+        first.all("SELECT seq, REPEAT('x',9000) AS payload FROM fixture_numbers ORDER BY seq");
+    let summary = &snap["batch"]["statements"][0]["results"][0];
+    assert_eq!(summary["rows"], "1060");
+    assert_eq!(summary["pages"], 22);
+    assert_eq!(summary["limited"], false);
     assert_eq!(first.page(0, 1)["firstRow"], "51");
+    let after_cutoff = first.page(0, 20);
+    assert_eq!(after_cutoff["firstRow"], "1001");
+    assert_eq!(after_cutoff["page"]["rows"][0][0]["value"], "1001");
+    let resized = first
+        .call(
+            "mysql_editor_page",
+            json!({"runId":first.last,"statement":0,"result":0,"page":0,"pageSize":25}),
+        )
+        .unwrap();
+    assert_eq!(resized["pageCount"], 43);
+    assert_eq!(resized["page"]["rows"].as_array().unwrap().len(), 25);
+    let wide = first.all("SELECT 1 AS seq, REPEAT('x',9437184) AS payload UNION ALL SELECT 2,'following' ORDER BY seq");
+    assert_eq!(wide["batch"]["statements"][0]["state"], "completed");
+    let page = first.page(0, 0);
+    assert_eq!(
+        page["page"]["rows"][0][1],
+        json!({"kind":"omitted","bytes":9437184})
+    );
+    assert_eq!(page["page"]["rows"][1][1]["value"], "following");
+    assert_eq!(first.all("SELECT 5")["available"], true);
     first.run("SELECT SLEEP(10); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "sleeping");
     assert!(first.call("mysql_editor_run",json!({"sql":"SELECT 979979","start":0,"end":0,"scope":"all","previousRunId":first.last})).is_err());

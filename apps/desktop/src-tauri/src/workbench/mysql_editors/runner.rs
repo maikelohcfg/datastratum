@@ -6,7 +6,7 @@ use datastratum_core::{
     EditorScope, EditorState, EditorTransaction, MysqlEditorBatch, MysqlEditorSnapshot,
     MysqlEditorStatement, OperationState,
 };
-use datastratum_mysql::{EditorFailure, SessionState, StatementOutcome};
+use datastratum_mysql::{EDITOR_BATCH_BYTES, EditorFailure, SessionState, StatementOutcome};
 use datastratum_sql_text::Statement;
 use std::sync::{Arc, atomic::Ordering};
 use uuid::Uuid;
@@ -24,7 +24,7 @@ impl View {
             snapshot,
             results: vec![],
             in_flight: None,
-            remaining: results::BATCH_BYTES,
+            remaining: EDITOR_BATCH_BYTES,
         }
     }
 
@@ -116,6 +116,7 @@ impl Tab {
                     code: None,
                     sqlstate: None,
                     message: None,
+                    packet_too_large: false,
                 })
                 .collect();
             let batch = MysqlEditorBatch {
@@ -127,7 +128,7 @@ impl Tab {
                 statements: entries,
             };
             view.results = (0..statements.len()).map(|_| vec![]).collect();
-            view.remaining = results::BATCH_BYTES;
+            view.remaining = EDITOR_BATCH_BYTES;
             view.snapshot.batch = Some(batch);
             view.snapshot.clone()
         };
@@ -268,7 +269,11 @@ impl Tab {
             let original = statement.sql();
             let sql = datastratum_sql_text::mysql::transaction_control(original, &mode)
                 .unwrap_or(original);
-            let outcome = runtime.editor.execute(op, sql).await;
+            let budget = self.view().remaining;
+            let outcome = runtime
+                .editor
+                .execute_retaining(op, sql, budget, &self.profiles.directory())
+                .await;
             let state = terminal(&outcome);
             let recorded = runtime
                 .audit
@@ -384,19 +389,33 @@ fn apply_outcome(
         None => "The server acknowledged the statement.".into(),
     });
     if let Some(error) = out.error {
+        statement.packet_too_large = error.kind == EditorFailure::ResultPacketTooLarge;
         statement.code = error.code;
         statement.sqlstate = error.sqlstate;
     }
     let mut limited = out.limited;
     if current {
+        view.remaining = view.remaining.saturating_sub(out.retained_bytes);
+        let mut storage_unavailable = false;
         for set in out.sets {
-            let (saved, summary) = results::retain(set, &mut view.remaining);
+            let summary = results::summary(&set);
+            storage_unavailable |= set.storage_unavailable;
             limited |= summary.limited;
-            view.results[index].push(saved);
+            view.results[index].push(Arc::new(set));
             statement.results.push(summary);
         }
-        if limited && state == EditorState::Completed {
-            append_message(view, index, "The result retention limit was reached.");
+        if storage_unavailable {
+            append_message(
+                view,
+                index,
+                "Temporary result storage was unavailable. Earlier retained rows are still available.",
+            );
+        } else if limited {
+            append_message(
+                view,
+                index,
+                "The result retention limit was reached. Additional rows were not kept.",
+            );
         }
     } else {
         append_message(

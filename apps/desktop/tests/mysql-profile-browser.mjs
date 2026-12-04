@@ -353,6 +353,25 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
     await explorer.getByRole("button", {name:"Database catalog", exact:true}).click();
     await page.getByRole("heading", {name:"Database catalog", exact:true}).waitFor();
     assert.ok(await server.isVisible());
+    if (storage === "native") {
+      const strip=page.getByRole("tablist",{name:"Workspace documents"});
+      const catalog=strip.getByRole("tab",{name:/^Database catalog/});
+      const before=(await calls("mysql_catalog_objects")).filter(call=>!call.args.purpose).length;
+      await strip.getByRole("button",{name:"Close database catalog",exact:true}).click();
+      await catalog.waitFor({state:"detached"});
+      await explorer.getByRole("button",{name:"Database catalog",exact:true}).click();
+      await catalog.waitFor();
+      assert.equal((await calls("mysql_catalog_objects")).filter(call=>!call.args.purpose).length,before);
+      const actions=explorer.getByLabel("Actions for Warehouse server");
+      const receipt=explorer.getByRole("button",{name:"Server connection",exact:true});
+      await actions.click();await receipt.focus();await page.keyboard.press("Escape");
+      await receipt.waitFor({state:"hidden"});assert.ok(await actions.evaluate(node=>node===document.activeElement));
+      await actions.click();await receipt.click();await receipt.waitFor({state:"hidden"});
+      await page.getByRole("heading",{name:"Server connection",exact:true}).waitFor();
+      await strip.getByRole("button",{name:"Close connection details",exact:true}).click();
+      await page.getByRole("heading",{name:"Database catalog",exact:true}).waitFor();
+      assert.equal((await calls("workspace_close")).length,0);
+    }
     const entries = await calls("profile_credential");
     assert.equal(entries.length, 1);
     assert.equal(entries[0].args.fields.transport, "plain");

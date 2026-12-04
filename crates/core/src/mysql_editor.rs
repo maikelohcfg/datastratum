@@ -1,5 +1,7 @@
-use crate::{EditorRange, EditorScope, EditorState, EditorTransaction, MysqlCatalogSource};
-use serde::Serialize;
+use crate::{
+    Column, EditorRange, EditorScope, EditorState, EditorTransaction, MysqlCatalogSource, Value,
+};
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -24,6 +26,36 @@ pub struct MysqlResultSummary {
     pub rows: String,
     pub pages: u32,
     pub limited: bool,
+    pub incomplete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MysqlEditorPage {
+    pub columns: Vec<Column>,
+    pub page: MysqlEditorRowsPage,
+    pub first_row: String,
+    pub page_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MysqlEditorRowsPage {
+    pub rows: Vec<Vec<MysqlEditorCell>>,
+    pub encoded_bytes: usize,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MysqlOmittedCell {
+    Omitted { bytes: u32 },
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum MysqlEditorCell {
+    Value(Value),
+    Omitted(MysqlOmittedCell),
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -36,6 +68,7 @@ pub struct MysqlEditorStatement {
     pub code: Option<u16>,
     pub sqlstate: Option<String>,
     pub message: Option<String>,
+    pub packet_too_large: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

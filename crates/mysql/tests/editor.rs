@@ -1,7 +1,23 @@
-use datastratum_core::Value;
-use datastratum_mysql::{EditorFailure, Family, MysqlConnection, MysqlEditor, StatementOutcome};
+use datastratum_core::{MysqlEditorCell, MysqlOmittedCell, Value};
+use datastratum_mysql::{
+    EditorFailure, Family, MysqlConnection, MysqlEditor, NativeSet, Packets, StatementOutcome,
+};
 use std::{env, fs, path::Path, time::Duration};
 use uuid::Uuid;
+
+trait ExactCell {
+    fn value(&self, row: usize, column: usize) -> Value;
+}
+
+impl ExactCell for NativeSet {
+    fn value(&self, row: usize, column: usize) -> Value {
+        let page = self.rows.read(row..row + 1).unwrap();
+        let MysqlEditorCell::Value(value) = &page.rows[0][column] else {
+            panic!("unexpected omitted cell");
+        };
+        value.clone()
+    }
+}
 
 async fn step(editor: &mut MysqlEditor, sql: &str) -> StatementOutcome {
     let id = Uuid::new_v4();
@@ -43,14 +59,17 @@ async fn independent_verified_editor() {
     let pass = pass.strip_suffix('\n').unwrap().as_bytes();
     let ca = fs::read(root.join("ca.crt")).unwrap();
     let open = |port, user| {
-        MysqlConnection::connect_for_editor(
+        MysqlConnection::connect_saved(
             family,
             "127.0.0.1",
             port,
             "datastratum_fixture",
             user,
-            pass,
+            Some(pass),
+            true,
             Some(&ca),
+            None,
+            Packets::EditorQuery,
         )
     };
     let mut a = open(port, "ds_editor_writer")
@@ -71,29 +90,32 @@ async fn independent_verified_editor() {
     let set = &r.sets[0];
     assert_eq!(set.columns.len(), 6);
     assert_eq!(set.rows.len(), 2);
-    assert_eq!(set.rows[0][1], Value::UInt64("18446744073709551615".into()));
-    assert_eq!(set.rows[1][1], Value::UInt64("9007199254740993".into()));
     assert_eq!(
-        set.rows[0][2],
+        set.value(0, 1),
+        Value::UInt64("18446744073709551615".into())
+    );
+    assert_eq!(set.value(1, 1), Value::UInt64("9007199254740993".into()));
+    assert_eq!(
+        set.value(0, 2),
         Value::Decimal("12345678901234567890.123456789012345678".into())
     );
     assert_eq!(
-        set.rows[1][2],
+        set.value(1, 2),
         Value::Decimal("-0.000000000000000001".into())
     );
     assert_eq!(set.columns[2].native_type, "decimal(38,18)");
-    assert_eq!(set.rows[0][3], Value::Bytes(vec![0, 255, 171]));
-    assert_eq!(set.rows[1][3], Value::Bytes(vec![]));
+    assert_eq!(set.value(0, 3), Value::Bytes(vec![0, 255, 171]));
+    assert_eq!(set.value(1, 3), Value::Bytes(vec![]));
     assert_eq!(
-        set.rows[0][4],
+        set.value(0, 4),
         Value::Temporal("2024-11-03 01:30:00.123456".into())
     );
-    assert_eq!(set.rows[0][5], Value::Null);
-    assert_eq!(set.rows[1][5], Value::Text("".into()));
+    assert_eq!(set.value(0, 5), Value::Null);
+    assert_eq!(set.value(1, 5), Value::Text("".into()));
     let multi = success(&mut a, "CALL editor_result_sets()").await;
     assert_eq!(multi.sets.len(), 2);
-    assert_eq!(multi.sets[0].rows[0][0], Value::Int64("17".into()));
-    assert_eq!(multi.sets[1].rows[0][0], Value::Text("two".into()));
+    assert_eq!(multi.sets[0].value(0, 0), Value::Int64("17".into()));
+    assert_eq!(multi.sets[1].value(0, 0), Value::Text("two".into()));
     let invalid = step(
         &mut b,
         "SELECT ds_absent_column FROM fixture_type_samples LIMIT 0",
@@ -116,7 +138,11 @@ async fn independent_verified_editor() {
     assert_eq!(err.kind, EditorFailure::Interrupted);
     assert_eq!(err.code, None);
     let limit = success(&mut b, "SELECT REPEAT('x',80000)").await;
-    assert!(limit.limited && limit.sets[0].limited && limit.sets[0].rows.is_empty());
+    assert!(!limit.limited);
+    assert_eq!(
+        limit.sets[0].rows.read(0..1).unwrap().rows[0][0],
+        MysqlEditorCell::Omitted(MysqlOmittedCell::Omitted { bytes: 80000 })
+    );
     assert!(
         success(&mut a, "START TRANSACTION")
             .await
@@ -137,7 +163,7 @@ async fn independent_verified_editor() {
         success(&mut b, "SELECT amount FROM editor_ledger WHERE id=1")
             .await
             .sets[0]
-            .rows[0][0],
+            .value(0, 0),
         Value::Int64("0".into())
     );
     assert!(
@@ -164,26 +190,67 @@ async fn independent_verified_editor() {
     assert!(a.state().autocommit && !a.state().in_transaction);
     success(&mut a, "SET @ds_editor_local='alpha'").await;
     assert_eq!(
-        success(&mut b, "SELECT @ds_editor_local").await.sets[0].rows[0][0],
+        success(&mut b, "SELECT @ds_editor_local").await.sets[0].value(0, 0),
         Value::Null
     );
 
-    let r=success(&mut b,"WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<32) SELECT a.i FROM n AS a CROSS JOIN n AS b").await;
-    assert!(r.limited && r.sets[0].rows.len() == 1000);
-    assert!(!success(&mut b, "SELECT 2").await.limited);
+    let r=success(&mut b,"WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<32) SELECT a.i*33+b.i, REPEAT('x',9000) FROM n AS a CROSS JOIN n AS b ORDER BY a.i,b.i").await;
+    assert!(!r.limited && r.sets[0].rows.len() == 1089 && r.retained_bytes > 8 * 1024 * 1024);
+    assert_eq!(r.sets[0].value(1000, 0), Value::Int64("1000".into()));
+    assert_eq!(r.sets[0].value(1088, 1), Value::Text("x".repeat(9000)));
+    let empty = success(&mut b, "SELECT 1 AS id WHERE 1=0").await;
+    assert!(empty.sets[0].rows.is_empty() && !empty.limited);
+    assert_eq!(empty.sets[0].columns[0].name, "id");
+    let dense = "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<31) SELECT REPEAT('z',9000) FROM n a CROSS JOIN n b";
+    let id = Uuid::new_v4();
+    b.cancel_handle().arm(id).unwrap();
+    let unavailable = b
+        .execute_retaining(
+            id,
+            dense,
+            64 * 1024 * 1024,
+            &root.join("missing-spool-directory"),
+        )
+        .await;
+    assert!(unavailable.error.is_none() && unavailable.state.is_some());
+    assert!(unavailable.limited && unavailable.sets[0].storage_unavailable);
+    assert_eq!(
+        unavailable.sets[0].value(0, 0),
+        Value::Text("z".repeat(9000))
+    );
+    let id = Uuid::new_v4();
+    b.cancel_handle().arm(id).unwrap();
+    let capped = b.execute_retaining(id, dense, 16 * 1024, &root).await;
+    assert!(capped.error.is_none() && capped.state.is_some() && capped.limited);
+    assert!(!capped.sets[0].storage_unavailable && capped.sets[0].rows.len() == 1);
+    let recovered = success(
+        &mut b,
+        "SELECT 1,REPEAT('x',9437184) UNION ALL SELECT 2,'following' ORDER BY 1",
+    )
+    .await;
+    let first = recovered.sets[0].rows.read(0..1).unwrap();
+    assert_eq!(
+        first.rows[0][1],
+        MysqlEditorCell::Omitted(MysqlOmittedCell::Omitted { bytes: 9437184 })
+    );
+    assert_eq!(
+        recovered.sets[0].value(1, 1),
+        Value::Text("following".into())
+    );
+    assert!(!recovered.limited && !success(&mut b, "SELECT 2").await.limited);
     let mut wide = open(port, "ds_profile_reader")
         .await
         .unwrap()
         .into_editor()
         .await
         .unwrap();
-    let partial = step(&mut wide, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<31) SELECT IF(a.i=31 AND b.i=31,REPEAT('x',9437184),'x') FROM n AS a CROSS JOIN n AS b ORDER BY a.i,b.i").await;
+    let partial = step(&mut wide, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<31) SELECT IF(a.i=31 AND b.i=31,REPEAT('x',9437184),'x'), IF(a.i=31 AND b.i=31,REPEAT('y',9437184),'y') FROM n AS a CROSS JOIN n AS b ORDER BY a.i,b.i").await;
     assert_eq!(
         partial.error.unwrap().kind,
         EditorFailure::ResultPacketTooLarge
     );
-    assert_eq!(partial.sets[0].rows.len(), 1000);
-    assert!(partial.sets[0].limited && partial.state.is_none());
+    assert_eq!(partial.sets[0].rows.len(), 1023);
+    assert!(partial.sets[0].incomplete && !partial.sets[0].limited && partial.state.is_none());
     assert_eq!(
         step(&mut wide, "SELECT 3").await.error.unwrap().kind,
         EditorFailure::Rejected
@@ -267,7 +334,7 @@ async fn independent_verified_editor() {
         success(&mut verify, "SELECT amount FROM editor_ledger WHERE id=1")
             .await
             .sets[0]
-            .rows[0][0],
+            .value(0, 0),
         Value::Int64("11".into())
     );
     let changed = step(&mut verify, "SET character_set_results=latin1").await;

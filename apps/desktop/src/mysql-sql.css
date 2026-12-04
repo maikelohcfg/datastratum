@@ -10,7 +10,11 @@
 .mysql-query-dock { min-height:0; min-width:0; flex:1; display:flex; flex-direction:column; }
 .mysql-query .sql-target-line code { overflow:hidden; text-overflow:ellipsis; font-family:var(--mono); }
 .mysql-query .sql-toolbar { min-height:49px; }
-.mysql-query .sql-meta > span:first-child { min-width:0; overflow-wrap:anywhere; }
+.mysql-query .sql-meta > span:first-child { min-width:0; }
+.mysql-query .sql-scope-label { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.mysql-query .sql-meta .icon { flex:none; }
+.mysql-query .sql-omitted { color:var(--muted); font-style:italic; }
+.mysql-query .sql-page-size { display:flex; align-items:center; gap:4px; white-space:nowrap; }
 .mysql-query .sql-empty-output { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; min-height:0; overflow:auto; }
 .mysql-query .sql-empty-output > .icon { width:23px; height:23px; color:var(--dark-blue-text, #74849c); }
 .mysql-query .sql-empty-output small { font-size:12px; }

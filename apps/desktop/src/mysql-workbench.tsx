@@ -1,5 +1,5 @@
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
-import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
 import { CommandPalette } from "./layout";
@@ -25,11 +25,13 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
 }) {
   const shared = useContext(WorkspacePresentation);
   const workspaceElement = useWorkspaceElements();
-  const [receiptOpen, setReceiptOpen] = useState(false);
+  const [receiptOpen, setReceiptOpen] = useState(!shared);
+  const [receiptDismissed, setReceiptDismissed] = useState(false);
   const [side, setSide] = useState(() => !window.matchMedia("(max-width: 960px)").matches);
   const [palette, setPalette] = useState(false);
   const [branch, setBranch] = useState(true);
   const [opened, setOpened] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const engine = mysqlFamily(target.engine);
   const identity = target.mysqlIdentity;
@@ -40,7 +42,8 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   const hasDatabase = target.database !== "";
   const source = useMemo(()=>catalogOwner(target),[target.connectionId,target.connectionRevision,target.database,target.sessionId]);
   const queries = useMysqlQueryTabs(source,catalog.status,onBrowse);
-  const panel = queries.panel, selectedQuery=queries.docs.find(d=>d.initial.editorId===panel);
+  const panel = queries.panel==="connection" && receiptDismissed ? catalogOpen ? "catalog" : "none" : queries.panel;
+  const selectedQuery=queries.docs.find(d=>d.initial.editorId===panel);
   const tables = useMysqlTableTabs(source,catalog.status,panel,queries.show,catalog.data.listing?.pageId,catalog.data.selected?.name);
   const selectedTable = tables.documents.find(d=>d.snapshot.dataId===panel);
   useLayoutEffect(()=>{
@@ -48,7 +51,8 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     return ()=>{editorRisk.current=false;};
   },[editorRisk,queries.unsafe,tables.atRisk]);
   const canOpen = active && hasDatabase && !queries.opening;
-  const newQuery = () => {if(window.matchMedia("(max-width:960px)").matches)setSide(false);void queries.open();};
+  const openQuery=useRef(queries.open);openQuery.current=queries.open;
+  const newQuery = useCallback(() => {if(window.matchMedia("(max-width:960px)").matches)setSide(false);void openQuery.current();},[]);
   const environment = environmentLabels[target.environment.toLowerCase() as keyof typeof environmentLabels] ?? target.environment;
   const endpoint = (target.host.includes(":") && !target.host.startsWith("[") ? "[" + target.host + "]" : target.host) + ":" + target.port;
   const profile = profiles.list.find(item => item.id === target.connectionId && item.revision === target.connectionRevision);
@@ -63,15 +67,24 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>shared ? shared.toggleExplorer() : setSide(open=>!open)});
   const open = () => profiles.open(target.connectionId);
   function showPanel(next: string) {
-    if (next === "connection") setReceiptOpen(true);
+    if (next === "connection") {setReceiptOpen(true);setReceiptDismissed(false);}
     const firstRead = next === "catalog" && !opened;
     if (firstRead) {
       if (!active || !hasDatabase) return;
       onBrowse(); setOpened(true); catalog.refresh();
     }
+    if(next==="catalog")setCatalogOpen(true);
     if (window.matchMedia("(max-width:960px)").matches) setSide(false);
     queries.show(next);
     requestAnimationFrame(() => { if (!document.querySelector("dialog[open]")) workspaceElement(firstRead ? "objects-heading" : (next==="connection" || next==="catalog"?"tab-":"mysql-tab-") + next)?.focus({preventScroll:true}); });
+  }
+  function closeOverview(next:"connection"|"catalog") {
+    if(next==="connection"){setReceiptOpen(false);setReceiptDismissed(true);}else setCatalogOpen(false);
+    if(panel!==next)return;
+    const fallback=queries.docs.at(-1)?.initial.editorId ?? tables.documents.at(-1)?.snapshot.dataId ??
+      (next==="connection" && catalogOpen ? "catalog" : next==="catalog" && receiptOpen ? "connection" : null);
+    if(fallback)showPanel(fallback);
+    else {queries.show("none");shared?.dismiss();}
   }
   useExplorerAction(action => {
     if (action.kind === "receipt") { showPanel("connection"); return true; }
@@ -109,11 +122,13 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <SavedProfiles profiles={profiles} activeId={active ? target.connectionId : undefined}/>
     </aside>
     <main className="workspace-main" aria-label="Database workspace">
-      <DocumentTabs label="Open documents" omit={receiptOpen ? [] : ["tab-connection"]}>
-        <button className="editor-tab" id="tab-connection" role="tab" aria-selected={panel === "connection"} aria-controls="mysql-connection" tabIndex={panel === "connection" ? 0 : -1}
+      <DocumentTabs label="Open documents">
+        {receiptOpen && <span className="mysql-query-tab"><button className="editor-tab" id="tab-connection" role="tab" aria-selected={panel === "connection"} aria-controls="mysql-connection" tabIndex={panel === "connection" ? 0 : -1}
           onClick={() => showPanel("connection")}><Icon name="plug"/>Connection</button>
-        {opened && <button className="editor-tab" id="tab-catalog" role="tab" aria-selected={panel === "catalog"} aria-controls="mysql-catalog" tabIndex={panel === "catalog" ? 0 : -1}
-          onClick={() => showPanel("catalog")}><Icon name="schema"/>Database catalog</button>}
+          <button className="icon-button" data-keep-workspace aria-label="Close connection details" onClick={()=>closeOverview("connection")}><Icon name="close"/></button></span>}
+        {catalogOpen && <span className="mysql-query-tab"><button className="editor-tab" id="tab-catalog" role="tab" aria-selected={panel === "catalog"} aria-controls="mysql-catalog" tabIndex={panel === "catalog" ? 0 : -1}
+          onClick={() => showPanel("catalog")}><Icon name="schema"/>Database catalog</button>
+          <button className="icon-button" data-keep-workspace aria-label="Close database catalog" onClick={()=>closeOverview("catalog")}><Icon name="close"/></button></span>}
         {tables.documents.map((doc,i)=>{
           const {dataId,objectName}=doc.snapshot, label=tables.documents.length===1?"Table Data":"Table Data "+(i+1)+" · "+objectName;
           return <span className="mysql-query-tab" key={dataId}><button className="editor-tab" id={"mysql-tab-"+dataId} role="tab"
@@ -132,6 +147,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
           queries.openError && queries.openingId && active && <button className="text-action" onClick={newQuery}>Check query opening</button>}</div>}
       {(tables.busy || tables.error) && <div className="mysql-query-notice" role="status">
         {tables.error || "Updating Table Data session…"}{tables.retry && active && <button className="text-action" onClick={tables.retry}>Check Table Data opening</button>}</div>}
+      {panel==="none" && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
       <section id="mysql-connection" className="mysql-space" role="tabpanel" aria-labelledby="tab-connection" hidden={panel !== "connection"}>
       <section className="mysql-receipt" aria-labelledby="workspace-title">
         <header className="mysql-receipt-head"><span className="mysql-glyph"><Icon name="database"/></span><div>

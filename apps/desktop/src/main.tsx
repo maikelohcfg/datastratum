@@ -37,10 +37,12 @@ function Desktop({ workspace, initial, report, request = null, profiles, prepare
   useEffect(() => { report?.(workbench.context); }, [report, workbench.context]);
   const shared = useContext(WorkspacePresentation);
   const [analyticsLobby,setAnalyticsLobby]=useState(false);
+  const [analyticsDocumentOpen,setAnalyticsDocumentOpen]=useState(true);
   const { context, refresh, checkCurrent } = workbench;
   useExplorerAction(action => {
     if (action.kind !== "analytics") return false;
     setAnalyticsLobby(true);
+    setAnalyticsDocumentOpen(true);
     return true;
   });
   const lastMongo = useRef<{session: string; changed: boolean} | null>(null);
@@ -51,10 +53,14 @@ function Desktop({ workspace, initial, report, request = null, profiles, prepare
   else if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastKey.current = null;
   if (context.state==="analytics" || (analyticsLobby && (context.state==="disconnected" || context.state==="profile_closed"))) {
     return <Suspense fallback={<div className="empty-workspace" role="status">Opening local analytics…</div>}>
-      <AnalyticsWorkbench workspaceId={context.state==="analytics"?context.workspaceId:null}
-        opened={id=>{setAnalyticsLobby(true);workbench.accept({state:"analytics",workspaceId:id});}}
+      <AnalyticsWorkbench workspaceId={context.state==="analytics"?context.workspaceId:null} documentOpen={analyticsDocumentOpen}
+        reopen={()=>setAnalyticsDocumentOpen(true)} opened={id=>{setAnalyticsLobby(true);setAnalyticsDocumentOpen(true);workbench.accept({state:"analytics",workspaceId:id});}}
         closed={()=>{setAnalyticsLobby(true);workbench.accept({state:"disconnected"});}}
-        exit={()=>{setAnalyticsLobby(false);shared?.dismiss();}}/>
+        exit={()=>{
+          if(context.state==="analytics")setAnalyticsDocumentOpen(false);
+          else setAnalyticsLobby(false);
+          shared?.dismiss();
+        }}/>
     </Suspense>;
   }
   if (key) return <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
@@ -80,7 +86,7 @@ function Desktop({ workspace, initial, report, request = null, profiles, prepare
     </main>;
   }
   if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastMongo.current = null;
-  return <ProfileDesktop workbench={workbench} openAnalytics={()=>setAnalyticsLobby(true)} request={request} sharedProfiles={profiles} prepareClose={prepareClose}/>;
+  return <ProfileDesktop workbench={workbench} openAnalytics={()=>{setAnalyticsLobby(true);setAnalyticsDocumentOpen(true);}} request={request} sharedProfiles={profiles} prepareClose={prepareClose}/>;
 }
 
 function ProfileDesktop({ workbench,openAnalytics,request,sharedProfiles,prepareClose }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void; sharedProfiles:Pane["profiles"] } & Pick<Pane,"request"|"prepareClose">) {

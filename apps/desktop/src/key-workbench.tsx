@@ -50,6 +50,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const authentication = keyAuthentication(owner.keyUsername);
   const editing = useKeyEdit(target,read), change = editing.view;
   const hash=useHashRead(target,read), [hashTab,setHashTab]=useState(false), hashActive=hashTab && !!hash.state;
+  const [hashDocument,setHashDocument]=useState(false);
   const profiles = list && {...list,open:(id:string | null) => editing.beforeLeave(() => list.open(id),true)};
   const [side, setSide] = useState(() => !matchMedia("(max-width: 980px)").matches), [commands, setCommands] = useState(false);
   const [serverExpanded, setServerExpanded] = useState(true), [dbExpanded, setDbExpanded] = useState(true);
@@ -123,13 +124,13 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   }
   const selected=detail && page?.keys[detail.index], evidence=detail?.evidence;
   const browse=!ended && selected && evidence?.keyType.kind === "value" && evidence.keyType.value === "hash" && evidence.hashCaptureId
-    ? () => { setHashTab(true); void hash.open(evidence.hashCaptureId!,selected); } : undefined;
+    ? () => { setHashDocument(true); setHashTab(true); void hash.open(evidence.hashCaptureId!,selected); } : undefined;
   function showTab(fields:boolean, focus=false) {
     setHashTab(fields);
     if (focus) workspaceElement(fields ? "hash-tab" : "key-tab")?.focus({preventScroll:true});
   }
   function tabKeys(e:KeyboardEvent<HTMLDivElement>) {
-    if (!hash.state || !["Home","End","ArrowLeft","ArrowRight"].includes(e.key)) return;
+    if (!hashDocument || !hash.state || !["Home","End","ArrowLeft","ArrowRight"].includes(e.key)) return;
     e.preventDefault();showTab(e.key === "Home" ? false : e.key === "End" ? true : !hashActive,true);
   }
   const actions = [...(hashActive ? [
@@ -179,7 +180,8 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     <main className="workspace-main"><DocumentTabs label="Open documents" onKeyDown={tabKeys}><div className="table-doc-tab"><button className="editor-tab" id="key-tab" role="tab"
       tabIndex={hashActive ? -1 : 0} aria-selected={!hashActive} aria-controls="kb-work" onClick={()=>{if(hashActive) showTab(false); else back();}}><Icon name="key"/>Keys</button>
       {shared && dismiss && <button className="table-close-tab" aria-label="Close key browser" onClick={() => editing.beforeLeave(dismiss, true)}><Icon name="close"/></button>}</div>
-      {hash.state && <button className="editor-tab" id="hash-tab" role="tab" aria-selected={hashActive} tabIndex={hashActive ? 0 : -1} aria-controls="hash-work" onClick={()=>showTab(true)}><Icon name="table"/>Hash fields</button>}</DocumentTabs>
+      {hash.state && hashDocument && <div className="table-doc-tab"><button className="editor-tab" id="hash-tab" role="tab" aria-selected={hashActive} tabIndex={hashActive ? 0 : -1} aria-controls="hash-work" onClick={()=>showTab(true)}><Icon name="table"/>Hash fields</button>
+        <button className="table-close-tab" data-keep-workspace aria-label="Close hash fields" onClick={()=>{setHashDocument(false);showTab(false,hashActive);}}><Icon name="close"/></button></div>}</DocumentTabs>
       <div className="target-bar" aria-label="Key browser target"><span className="target-tag">{!shownEnded && <span className="connection-dot"/>}{environment}</span>
         <strong className="target-connection" title={shown.connectionName}>{shown.connectionName}</strong><Icon name="database"/><span className="kb-db">DB {shown.database}</span>
         <span className="kb-engine">{shown.engine}</span></div>

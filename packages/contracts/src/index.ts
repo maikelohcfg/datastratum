@@ -965,9 +965,17 @@ export type MysqlEditorOutlineEntry = { range: EditorRange, coreFrom: number, co
 
 export type MysqlEditorOutline = { entries: Array<MysqlEditorOutlineEntry>, directives: Array<[number, number]>, };
 
-export type MysqlResultSummary = { rows: string, pages: number, limited: boolean, };
+export type MysqlResultSummary = { rows: string, pages: number, limited: boolean, incomplete: boolean, };
 
-export type MysqlEditorStatement = { range: EditorRange, state: EditorState, results: Array<MysqlResultSummary>, affectedRows: string | null, code: number | null, sqlstate: string | null, message: string | null, };
+export type MysqlOmittedCell = { "kind": "omitted", bytes: number, };
+
+export type MysqlEditorCell = Value | MysqlOmittedCell;
+
+export type MysqlEditorRowsPage = { rows: Array<Array<MysqlEditorCell>>, encodedBytes: number, };
+
+export type MysqlEditorPage = { columns: Array<Column>, page: MysqlEditorRowsPage, firstRow: string, pageCount: number, };
+
+export type MysqlEditorStatement = { range: EditorRange, state: EditorState, results: Array<MysqlResultSummary>, affectedRows: string | null, code: number | null, sqlstate: string | null, message: string | null, packetTooLarge: boolean, };
 
 export type MysqlEditorBatch = { id: string, scope: EditorScope, active: boolean, cancelRequested: boolean, cancelMessage: string | null, statements: Array<MysqlEditorStatement>, };
 
