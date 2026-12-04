@@ -36,6 +36,11 @@ export async function verifyPgCompletion(browser,origin,watch){
     await result.dblclick();await button(p,"Run all").click();await p.waitForFunction(()=>window.sqlCalls.some(c=>c.command==="editor_start"));
     assert.equal((await calls(p,"editor_start")).at(-1).source,'SELECT r."Order""Number" FROM "Mixed.Schema"."Order""Rows" AS r');
     await sqlRequest('SELECT "Mixed.Schema"."Order""Rows".');await result.waitFor();
+    const cte='WITH local_rows AS (SELECT id AS ident FROM "Mixed.Schema"."Order""Rows") SELECT local_rows. FROM local_rows';
+    const beforeCte=await count();
+    await sqlRequest(cte,cte.indexOf(". FROM")+1);
+    await rows.filter({hasText:"ident"}).first().waitFor();
+    assert.equal(await count(),beforeCte,"Explicit CTE projected columns are local to the draft");
     const probes=[["SELECT * FROM notpublic.ty"],["SELECT * FROM \"PUBLIC\".ty"],
       ["SELECT '; r.' FROM \"Mixed.Schema\".\"Order\"\"Rows\" AS r",12],
       ["SELECT $$r.;$$ FROM \"Mixed.Schema\".\"Order\"\"Rows\" AS r",11],

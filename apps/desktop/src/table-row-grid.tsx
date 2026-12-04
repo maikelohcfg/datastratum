@@ -9,8 +9,10 @@ type GridProps = RowGridControls & {
   columns:{name:string;declaration:string;key:boolean}[];rowKeys:(string|number)[];
   display:(row:number,column:number,full?:boolean)=>ReactNode;rowName:(row:number)=>string;
   label:(row:number,column:number)=>string;
+  canEdit?:(point:Position)=>boolean;
+  inlineEditor?:(row:number,column:number)=>ReactNode;
 };
-export function TableRowGrid({columns,rowKeys,display,rowName,label,position,select,inspect,edit,page}:GridProps) {
+export function TableRowGrid({columns,rowKeys,display,rowName,label,position,select,inspect,edit,page,canEdit,inlineEditor}:GridProps) {
   const rowCount=rowKeys.length;
   const root = useRef<HTMLDivElement>(null);
   function move(event: KeyboardEvent, row: number, column: number, compact=false) {
@@ -32,22 +34,28 @@ export function TableRowGrid({columns,rowKeys,display,rowName,label,position,sel
     select({row:r,column:c});
     root.current?.querySelector<HTMLElement>(compact ? '[data-field="'+c+'"]' : '[data-cell="' + r + '-' + c + '"]')?.focus();
   }
+  function doubleClick(row:number,column:number) {
+    const point={row,column};
+    if (canEdit?.(point)) edit(point); else inspect(point);
+  }
   return <div className="mt-row-body" ref={root}>
-    <div className="mt-grid-clip"><table role="grid" aria-label="Table data rows" aria-readonly="true"><thead><tr>
+    <div className="mt-grid-clip"><table role="grid" aria-label="Table data rows" aria-readonly={!canEdit}><thead><tr>
       {columns.map((field,c) => <th scope="col" key={field.name} className={field.key?"mt-key":undefined}>
         <bdi>{field.name}</bdi><small>{field.declaration}</small></th>)}</tr></thead>
       <tbody>{rowKeys.map((key,r) => <tr key={key}>{columns.map((_,c) =>
         <td key={c} role="gridcell" data-cell={r+"-"+c} aria-label={label(r,c)} aria-selected={position.row===r && position.column===c}
           tabIndex={position.row===r && position.column===c?0:-1} onFocus={() => select({row:r,column:c})}
-          onClick={e => e.currentTarget.focus()} onDoubleClick={() => inspect({row:r,column:c})}
-          onKeyDown={e => move(e,r,c)}>{display(r,c)}</td>)}</tr>)}</tbody></table></div>
+          onClick={e => {if(e.target===e.currentTarget || !(e.target instanceof Element && e.target.closest(".mt-inline-editor")))e.currentTarget.focus();}}
+          onDoubleClick={e => {if(!(e.target instanceof Element && e.target.closest(".mt-inline-editor")))doubleClick(r,c);}}
+          onKeyDown={e => {if(e.target===e.currentTarget)move(e,r,c);}}>{inlineEditor?.(r,c) ?? display(r,c)}</td>)}</tr>)}</tbody></table></div>
     {!!rowCount && <div className="mt-compact" aria-label="Selected row fields">
       <div className="mt-row-picks" role="group" aria-label="Rows on this page">{rowKeys.map((key,r) =>
         <button key={key} aria-pressed={position.row===r} onClick={() => select({row:r,column:position.column})}>{rowName(r)}</button>)}</div>
-      {columns.map((field,c) => <button key={field.name} className="mt-field" data-field={c} aria-pressed={position.column===c} aria-label={label(position.row,c)}
-        onClick={() => select({row:position.row,column:c})} onDoubleClick={() => inspect({row:position.row,column:c})}
+      {columns.map((field,c) => {const editor=inlineEditor?.(position.row,c);return editor ? <div key={field.name} className="mt-field">{editor}</div> :
+        <button key={field.name} className="mt-field" data-field={c} aria-pressed={position.column===c} aria-label={label(position.row,c)}
+        onClick={() => select({row:position.row,column:c})} onDoubleClick={() => doubleClick(position.row,c)}
         onKeyDown={e=>move(e,position.row,c,true)}>
-        <span><bdi>{field.name}</bdi><small>{field.declaration}</small></span><b>{display(position.row,c,true)}</b></button>)}
+        <span><bdi>{field.name}</bdi><small>{field.declaration}</small></span><b>{display(position.row,c,true)}</b></button>;})}
     </div>}
     {!rowCount && <p className="mt-empty">No rows on this page.</p>}
   </div>;

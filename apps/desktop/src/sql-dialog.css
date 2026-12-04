@@ -1,0 +1,14 @@
+.sql-button, .sql-more { display: inline-flex; align-items: center; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; gap: 5px;
+  white-space: nowrap; color: var(--sub); background: var(--paper); font-size: 12px; font-weight: 600; }
+.sql-button:hover:enabled, .sql-more:hover:enabled { background: var(--soft); }
+.sql-button:disabled { color: var(--muted); background: var(--soft); }
+.sql-primary, .sql-more { background: var(--dark-action-fill, var(--action)); color: white; border-color: var(--action); }
+.sql-primary:hover:enabled, .sql-more:hover:enabled { background: var(--dark-blue-fill, #193f99); }
+.sql-primary:disabled { border-color: var(--line); }
+.sql-dialog { max-width: min(640px, 92vw); max-height: 85vh; background: var(--dark-paper, white); border: 1px solid var(--line); border-radius: 8px;
+  color: var(--ink); padding: 18px; box-shadow: 0 12px 42px #12254535; }
+.sql-dialog::backdrop { background: #16243d50; }
+.sql-dialog header, .sql-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sql-dialog header { font-size: 16px; margin-bottom: 10px; } .sql-dialog footer { margin-top: 14px; justify-content: flex-end; }
+.sql-dialog .inspect-detail, .sql-dialog small { color: var(--sub); font-size: 12px; }
+.sql-dialog pre { max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--side); padding: 10px; }

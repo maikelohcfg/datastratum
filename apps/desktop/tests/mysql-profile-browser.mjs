@@ -68,7 +68,10 @@ export function mysqlProfileHost(shared = false) {
       }
       if (command === "mysql_catalog_objects") {
         if (workspace !== child || args.source.database !== "reporting" || args.source.sessionId !== f.child?.sessionId) throw "Choose a database before browsing its objects.";
-        return {source:args.source,after:null,nextAfter:null,pageId:"reporting-page",objects:[{name:"activity",objectType:"BASE TABLE",engine:"InnoDB"}]};
+        const entries=["activity",...Array.from({length:f.catalogSize??0},(_,i)=>"fixture_"+String(i+1).padStart(3,"0"))];
+        const matches=entries.filter(name=>name>(args.after??"") && name.includes(args.search??""));
+        const objects=matches.slice(0,25).map(name=>({name,objectType:"BASE TABLE",engine:"InnoDB"}));
+        return {source:args.source,after:args.after,nextAfter:matches.length>25?objects.at(-1).name:null,pageId:"reporting-page",objects};
       }
     }
     if (command === "profiles_list") return [...saved.values()].map(d=>({id:d.profileId,revision:d.revision,fields:clone(d.fields),credentialAttached:!!d.binding}));
@@ -322,9 +325,31 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
     await server.waitFor();
     assert.equal(await page.getByRole("button", {name:"Browse objects", exact:true}).count(), 0);
     assert.equal((await calls("mysql_catalog_objects")).length, 0);
+    if (storage === "native") await page.evaluate(()=>{window.mysqlProfiles.catalogSize=166;});
     await server.click();
     await explorer.getByRole("button", {name:"reporting", exact:true}).click();
     await explorer.getByRole("button", {name:"activity", exact:true}).waitFor();
+    if (storage === "native") {
+      const scroller=page.locator(".window-explorer");
+      const objects=page.locator('.explorer-object-rows[data-windowed="true"]');
+      for (const last of ["fixture_024","fixture_049","fixture_074","fixture_099","fixture_124","fixture_149"]) {
+        await scroller.evaluate(element=>element.scrollTo(0,element.scrollHeight));
+        await page.waitForFunction(after=>window.mysqlProfiles.calls.some(call=>call.command==="mysql_catalog_objects" && call.args.after===after), last);
+      }
+      await explorer.getByRole("button",{name:"fixture_166",exact:true}).waitFor();
+      assert.ok(await objects.getByRole("button").count()<80,"Explorer keeps the rendered catalog bounded");
+      await explorer.getByRole("button",{name:"fixture_166",exact:true}).focus();
+      await page.keyboard.press("Home");
+      assert.ok(await explorer.getByRole("button",{name:"activity",exact:true}).evaluate(node=>document.activeElement===node));
+      await page.keyboard.press("ArrowDown");
+      assert.ok(await explorer.getByRole("button",{name:"fixture_001",exact:true}).evaluate(node=>document.activeElement===node));
+      const search=explorer.getByRole("searchbox",{name:"Search tables and views"});
+      await search.fill("fixture_166");
+      await explorer.getByRole("button",{name:"fixture_166",exact:true}).waitFor();
+      assert.equal(await explorer.getByRole("button",{name:"activity",exact:true}).count(),0);
+      await search.clear();
+      await explorer.getByRole("button",{name:"activity",exact:true}).waitFor();
+    }
     await explorer.getByRole("button", {name:"Database catalog", exact:true}).click();
     await page.getByRole("heading", {name:"Database catalog", exact:true}).waitFor();
     assert.ok(await server.isVisible());

@@ -17,8 +17,12 @@ function host(){
     if(cmd==="sqlserver_format"){if(fixture.mode==="format-refusal")throw "T-SQL tokens changed.";return "select\n  1;";}
     if(!sessions.has(a.sessionId))throw Error("Wrong session");
     const tx=sessions.get(a.sessionId);
-    if(cmd==="sqlserver_objects")return a.afterId===0?{items:[{id:17,schema:"sales",name:"orders",kind:"table"}],after:17}:{items:[{id:19,schema:"sales",name:"order_view",kind:"view"}],after:null};
-    if(cmd==="sqlserver_columns"){assertObject(a.objectId===17);return [{ordinal:1,name:"amount",typeSchema:"sys",nativeType:"decimal",maxLength:9,precision:18,scale:4,nullable:true}];}
+    if(cmd==="sqlserver_objects"){
+      if(a.exact){assertObject(a.afterId===0 && a.search==="later_table" && a.schema==="finance");return {items:[{id:90001,schema:a.schema,name:a.search,kind:"table"}],after:null};}
+      if(a.search || a.schema)return {items:[],after:null};
+      return a.afterId===0?{items:[{id:17,schema:"sales",name:"orders",kind:"table"}],after:17}:{items:[{id:19,schema:"sales",name:"order_view",kind:"view"}],after:null};
+    }
+    if(cmd==="sqlserver_columns"){assertObject(a.objectId===17 || a.objectId===90001);return [{ordinal:1,name:"amount",typeSchema:"sys",nativeType:"decimal",maxLength:9,precision:18,scale:4,nullable:true}];}
     if(cmd==="sqlserver_close"){if(tx.depth && !a.discard)throw "Rollback required.";sessions.delete(a.sessionId);return;}
     if(cmd==="sqlserver_execute"){
       if(a.sql==="BEGIN TRANSACTION;"){Object.assign(tx,{depth:1,state:1});return outcome(tx);}
@@ -44,6 +48,13 @@ export async function verifySqlserver(browser,origin,watch){
     await b("Open SQL Server session").click();await b("Browse objects").click();await b("More objects").click();await b("sales.orders").click();
     await p.getByText("sys.decimal · NULL").waitFor();await b("sales.order_view").waitFor();
     const area=doc().locator("textarea.inputarea").first(),source="select '🧊';\nGO\nSELECT 2;";
+    await area.focus();await p.keyboard.insertText("SELECT t. FROM finance.later_table AS t");await p.keyboard.press("Home");
+    for(let i=0;i<9;i++)await p.keyboard.press("ArrowRight");
+    await p.keyboard.press("Control+Space");
+    await p.locator(".suggest-widget.visible .monaco-list-row").filter({hasText:"amount"}).first().waitFor();
+    const lookup=(await calls("sqlserver_objects")).find(call=>call.exact);
+    assert.deepEqual([lookup.afterId,lookup.search,lookup.schema,lookup.sessionId],[0,"later_table","finance","tds-1"]);
+    await p.keyboard.press("Escape");await p.keyboard.press("ControlOrMeta+a");
     await area.focus();await p.keyboard.insertText(source);await b("Run batch").click();
     const dispatch=(await calls("sqlserver_execute")).at(-1);assert.equal(dispatch.scope,"batch");assert.equal(dispatch.start,source.length);assert.equal(dispatch.sql,source);
     await b("Run all").click();await doc().getByRole("gridcell",{name:"-9007199254740993.0100"}).waitFor();

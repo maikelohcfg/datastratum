@@ -269,6 +269,8 @@ async fn open_tab(
         kind: session.receipt.kind,
         table_id,
         relation: editor.relation().to_owned(),
+        relation_name: editor.relation_name().to_owned(),
+        columns: editor.columns().to_vec(),
         starter_sql: editor.starter(),
         available: true,
         batch: None,

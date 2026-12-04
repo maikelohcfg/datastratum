@@ -66,6 +66,11 @@ function editorHost() {
     }
     if(op==="page"){
       if(doc.batch.id!==a.runId || !doc.batch.statements[a.statement].result)throw "Wrong result";
+      if(f.moveOnPage){
+        f.moveOnPage=false;
+        window.duck.current={...window.duck.current,state:"duckdb_closed",error:{kind:"missing",message:"File moved.",nativeType:null}};
+        throw "The DuckDB source session has ended.";
+      }
       const data={columns:[{name:"exact_integer",nativeType:"BIGINT"},{name:"amount",nativeType:"DECIMAL(30,8)"},{name:"notes",nativeType:"VARCHAR"}],
         firstRow:String(a.page+1),page:{encodedBytes:100,rows:[[ {kind:"int64",value:a.page?"-9007199254740993":"9007199254740993"},
         {kind:"decimal",value:a.page?"-0.00000001":"123456789012345.12345678"},a.page?{kind:"text",value:""}:{kind:"null"} ]] }};
@@ -155,7 +160,7 @@ export async function verifyDuckdbSql(browser,origin,watch) {
     const parquet=(await calls("open")).at(-1);assert.equal(parquet.tableId,null);assert.notEqual(parquet.sessionId,one.sessionId);
     assert.equal((await calls("run")).length,previousRuns);await editor(1).press("ControlOrMeta+Shift+Enter");
     await grid.waitFor();assert.equal((await calls("run")).at(-1).scope,"all");
-    await page.evaluate(()=>{window.duck.current={...window.duck.current,state:"duckdb_closed",error:{kind:"missing",message:"File moved.",nativeType:null}};});
+    await set({moveOnPage:true});
     await button("Next result page").click();await button("Open connection receipt").waitFor();assert(!await grid.isVisible());
   } finally {await page.close();}
 }

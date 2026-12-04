@@ -105,8 +105,23 @@ pub(crate) async fn sqlserver_objects(
     session_id: Uuid,
     after_id: i32,
     limit: u16,
+    search: Option<String>,
+    schema: Option<String>,
+    exact: Option<bool>,
 ) -> Result<Objects> {
-    Ok(state.session(session_id)?.objects(after_id, limit).await?)
+    let mut session = state.session(session_id)?;
+    if search.is_none() && schema.is_none() {
+        return Ok(session.objects(after_id, limit).await?);
+    }
+    Ok(session
+        .objects_matching(
+            after_id,
+            limit,
+            search.as_deref().unwrap_or_default(),
+            schema.as_deref(),
+            exact.unwrap_or(false),
+        )
+        .await?)
 }
 
 #[tauri::command]

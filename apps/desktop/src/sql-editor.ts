@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import {pgCompletionScope} from "./pg-completion";
+import {completionLookup,pgCompletionScope,type CatalogLookup,type CompletionDialect} from "./pg-completion";
 import {catalogText} from "./catalog-identifier";
 import type {Column} from "../../../packages/contracts/src/index";
 import {originalLines,preserveOriginalLines} from "./sql-original-source";
@@ -36,14 +36,21 @@ window.addEventListener("datastratum:appearance",()=>monaco.editor.setTheme(edit
 export type SqlEditor = monaco.editor.IStandaloneCodeEditor;
 export type Draft = { source: string; from: number; to: number; caret: number; line: number; column: number; version: number };
 export const blankDraft: Draft = { source: "", from: 0, to: 0, caret: 0, line: 1, column: 1, version: 0 };
+const modelSources = new WeakMap<monaco.editor.ITextModel, Pick<Draft, "source" | "version">>();
 export function readDraft(view: SqlEditor): Draft {
   const model = view.getModel()!;
   const selection = view.getSelection()!;
   const pos = selection.getPosition();
   const original=originalLines(model);
   const offset=(p:monaco.IPosition)=>original ? original.offset(p)-original.bomLength : model.getOffsetAt(p);
-  return { source: original ? original.source.slice(original.bomLength) : model.getValue(), from: offset(selection.getStartPosition()), to: offset(selection.getEndPosition()),
-    caret: offset(pos), line: pos.lineNumber, column: pos.column, version: model.getVersionId() };
+  const version = model.getVersionId();
+  let source = modelSources.get(model);
+  if (source?.version !== version) {
+    source = { source: original ? original.source.slice(original.bomLength) : model.getValue(), version };
+    modelSources.set(model, source);
+  }
+  return { ...source, from: offset(selection.getStartPosition()), to: offset(selection.getEndPosition()),
+    caret: offset(pos), line: pos.lineNumber, column: pos.column };
 }
 export function scopeInput(draft: Draft, scope: EditorScope): SourceRange {
   return { source: draft.source, scope, start: scope === "statement" ? draft.caret : draft.from, end: scope === "statement" ? draft.caret : draft.to };
@@ -70,6 +77,8 @@ export function markEditorScope(editor: ReturnType<typeof createEditor>, stateme
 }
 
 type EditorLanguage="sql" | "mysql" | "sqlite" | "duckdb";
+export type CatalogCompletion = { dialect:CompletionDialect; schema:string|null; mode?:string;
+  lookup:(scope:CatalogLookup,prefix:string)=>Promise<(Column & {namespace?:string})[]> };
 export function createSqlModel(name:string,id:string,source:string,language:EditorLanguage="sql",preserveSource=false){
   const model=monaco.editor.createModel(source,language==="mysql"?"mysql":"sql",monaco.Uri.from({scheme:"inmemory",path:`/${id}/${name}`}));
   const sourceChanges=preserveSource ? preserveOriginalLines(model,source) : undefined;
@@ -77,7 +86,7 @@ export function createSqlModel(name:string,id:string,source:string,language:Edit
 }
 export function createEditor(host: HTMLElement, name: string, id: string, initialSql: string, catalog: () => CatalogRead | null, inform: (note: string) => void,
   changed: () => void, language:EditorLanguage = "sql", preserveSource=false, retained?:ReturnType<typeof createSqlModel>,
-  readColumns?:(schema:string,table:string)=>Promise<Column[]>) {
+  readColumns?:(schema:string,table:string)=>Promise<Column[]>, completion?:()=>CatalogCompletion|null) {
   const document=retained ?? createSqlModel(name,id,initialSql,language,preserveSource);
   const model=document.model;
   const view = monaco.editor.create(host, {
@@ -89,15 +98,36 @@ export function createEditor(host: HTMLElement, name: string, id: string, initia
     glyphMargin: false, overviewRulerLanes: 0, fixedOverflowWidgets: true, contextmenu: false,
     editContext: false, wordBasedSuggestions: "off", links: false, stickyScroll: { enabled: false },
   });
-  const complete = monaco.languages.registerCompletionItemProvider("sql", {
+  const complete = monaco.languages.registerCompletionItemProvider(model.getLanguageId(), {
     triggerCharacters: ["."],
     async provideCompletionItems(candidate, position, _context, token) {
-      const page=catalog();
-      if(candidate!==model || !page || model.getValueLength()>128*1024)return {suggestions:[]};
+      if(candidate!==model || model.getValueLength()>128*1024)return {suggestions:[]};
       const word=model.getWordUntilPosition(position);
       const range=new monaco.Range(position.lineNumber,word.startColumn,position.lineNumber,word.endColumn);
-      const caret=model.getOffsetAt(position);
-      const scope=pgCompletionScope(model.getValue(),caret-(position.column-word.startColumn),caret,page.schema);
+      const caret=model.getOffsetAt(position), start=caret-(position.column-word.startColumn);
+      const native=completion?.();
+      if (native) {
+        const scope=completionLookup(readDraft(view).source,start,caret,native.dialect,native.schema,native.mode);
+        if (!scope || token.isCancellationRequested) return {suggestions:[]};
+        const version=model.getVersionId();
+        try {
+          const prefix=word.word.toLowerCase();
+          const columns: (Column & {namespace?:string})[]=scope.kind==="local" ? scope.columns.filter(name=>name.toLowerCase().startsWith(prefix))
+            .map(name=>({name,nativeType:"CTE · "+scope.table})) : await native.lookup(scope,word.word);
+          if (token.isCancellationRequested || model.isDisposed() || model.getVersionId()!==version || completion?.()!==native) return {suggestions:[]};
+          const quote=(name:string)=>native.dialect==="mysql" ? "`"+name.replaceAll("`","``")+"`"
+            : native.dialect==="sqlserver" ? "["+name.replaceAll("]","]]")+"]" : '"'+name.replaceAll('"','""')+'"';
+          return {suggestions:columns.slice(0,50).map(column=>({
+            label:catalogText(column.name).text, filterText:column.name, detail:catalogText(column.nativeType).text,
+            kind:scope.kind==="tables" ? monaco.languages.CompletionItemKind.Struct : monaco.languages.CompletionItemKind.Field,
+            range, insertText:(column.namespace && scope.kind==="tables" && !scope.qualified ? quote(column.namespace)+"." : "")+quote(column.name),
+          }))};
+        } catch {return {suggestions:[]};}
+      }
+      if (completion) return {suggestions:[]};
+      const page=catalog();
+      if(!page)return {suggestions:[]};
+      const scope=pgCompletionScope(model.getValue(),start,caret,page.schema);
       if(!scope)return {suggestions:[]};
       const quote=(s:string)=>'"'+s.replaceAll('"','""')+'"';
       if(scope.kind==="tables")return {suggestions:page.objects.map(object=>({
@@ -153,10 +183,20 @@ export function createEditor(host: HTMLElement, name: string, id: string, initia
   owner.addEventListener("datastratum:editor-undo", menuUndo);
   owner.addEventListener("datastratum:editor-redo", menuRedo);
   host.addEventListener("paste", paste, true);
-  const selection = view.onDidChangeCursorSelection(changed);
-  const content = model.onDidChangeContent(changed);
+  let pending = false, disposed = false;
+  function notifyChange() {
+    if (pending) return;
+    pending = true;
+    queueMicrotask(() => {
+      pending = false;
+      if (!disposed) changed();
+    });
+  }
+  const selection = view.onDidChangeCursorSelection(notifyChange);
+  const content = model.onDidChangeContent(notifyChange);
   const decorations = view.createDecorationsCollection();
   function dispose() {
+    disposed = true;
     host.removeEventListener("beforeinput", nativeHistory, true);
     host.removeEventListener("paste", paste, true);
     owner.removeEventListener("datastratum:editor-undo", menuUndo);

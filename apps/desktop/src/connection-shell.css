@@ -76,3 +76,9 @@
 .explorer-tool-group summary .icon { margin-inline: 4px; vertical-align: -3px; }
 .explorer-tool-group summary { display: list-item; min-height: 26px; padding: 4px 6px; }
 .explorer-tool-group summary:hover { background: var(--soft); }
+.explorer-catalog-search { padding:2px 8px 3px; }
+.explorer-catalog-search input { width:100%; min-width:0; border:1px solid var(--line); border-radius:4px; padding:4px 6px; color:var(--ink); background:var(--paper); font-size:11px; }
+.explorer-object-rows { list-style:none; padding:0; margin:0; }
+.explorer-object-rows[data-windowed=true] { position:relative; overflow-anchor:none; }
+.explorer-object-rows[data-windowed=true] > li { position:absolute; inset-inline:0; height:26px; }
+.explorer-object-rows .tree-item { height:26px; min-height:26px; }

@@ -221,6 +221,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     if (ending.current.has(key)) return;
     setClosing(null);
     ending.current.add(key);
+    const label = description(latest.current.contexts[key], children.current.has(key));
     const related = [key, ...[...children.current].flatMap(([child, parent]) => parent === key ? [child] : [])];
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -230,17 +231,17 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
       })]);
     } catch (reason) {
       ending.current.delete(key);
-      setNotice(nativeMessage(reason, "Private drafts could not be saved, so the connection stays open."));
+      setNotice(label + " · " + nativeMessage(reason, "Private drafts could not be saved, so the connection stays open."));
       return;
     } finally { clearTimeout(timer); }
     try {
       while (true) {
         try {
           reconcile(await invoke<string[]>("workspace_close", {}, { workspace: key }));
-          setNotice("");
+          setNotice("Disconnected " + label + ".");
           break;
         } catch (reason) {
-          setNotice(nativeMessage(reason, "The connection did not confirm that it closed. Verify outstanding work before retrying."));
+          setNotice(label + " · " + nativeMessage(reason, "The connection did not confirm that it closed. Verify outstanding work before retrying."));
           if (stillClosing(reason)) { await new Promise(resolve => setTimeout(resolve, 1500)); continue; }
           const list = await invoke<WorkspaceList>("workspaces_list").catch(() => null);
           if (list) reconcile(list.keys, list.databaseParents);
@@ -255,6 +256,12 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   if (!keys) return <div className="empty-workspace" role="status">Opening workbench…</div>;
   const sources: Source[] = keys.filter(key => !children.current.has(key) && contexts[key]).map(workspace => ({ workspace, context: contexts[workspace] }));
   const profiles = { ...profileList, open: (profile: string | null) => { void openProfile(profile); } };
+  const affected = closing ? [closing, ...[...children.current].flatMap(([child, parent]) => parent === closing ? [child] : [])] : [];
+  const closingTabs = Array.from(tabHost?.querySelectorAll('[role="tab"][aria-controls]') ?? [])
+    .filter(tab => affected.some(key => tab.getAttribute("aria-controls") === "workspace-pane-" + key));
+  const documentCount = closingTabs.length;
+  const closingDocumentSummary = documentCount ? ` ${documentCount} open ${documentCount === 1 ? "document closes" : "documents close"}.` : "";
+  const unsavedDocuments = closingTabs.some(tab => !tab.id.endsWith("-tab-connection"));
   return <div className="connection-shell" data-explorer-open={explorerOpen}>
     <Explorer sources={sources} profiles={profiles} connect={database} dispatch={dispatch} close={setClosing}
       openWindow={profileId => { void invoke("workbench_window_open", { profileId }).catch(reason =>
@@ -282,8 +289,9 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
       {!active && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
     </div>
     {closing && <CloseReview title={"Disconnect " + description(contexts[closing], children.current.has(closing)) + "?"} action="Disconnect"
-      body={children.current.has(closing) ? "Disconnecting closes this database’s sessions and discards its unsent SQL, results and staged edits. Verify any write whose acknowledgement is unavailable."
-        : "Disconnecting closes this connection’s sessions and discards unsent SQL, results and staged edits. Open transactions may roll back. Verify any write whose acknowledgement is unavailable."}
+      body={(affected.length > 1 ? `This closes the server connection and its ${affected.length - 1} open ${affected.length === 2 ? "database" : "databases"}.`
+        : children.current.has(closing) ? "This closes sessions for the selected database." : "This closes sessions for the selected connection.") + closingDocumentSummary
+        + (unsavedDocuments ? " Any unsaved work and results in these documents will be lost. Open transactions may roll back. Verify any write still awaiting confirmation before retrying." : "")}
       dismiss={() => setClosing(null)} apply={() => void close(closing)}/>}
   </div>;
 }

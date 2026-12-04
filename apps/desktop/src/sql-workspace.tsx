@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import type { EditorParameterStatement, EditorScope, EditorSnapshot } from "../../../packages/contracts/src/index";
 import type { CatalogRead } from "./catalog";
 import { Icon } from "./icons";
-import {schemaColumns,useOnScreen,type Target} from "./native";
-import { blankDraft, createEditor, createSqlModel, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, scopeInput, type Draft } from "./sql-editor";
+import {schemaColumns,schemaObjects,useOnScreen,type Target} from "./native";
+import { blankDraft, createEditor, createSqlModel, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, scopeInput, type CatalogCompletion, type Draft } from "./sql-editor";
 import {readEditorFile} from "./sql-original-source";
 import { editorApi, nativeMessage, rangeLabel, transactionNames } from "./sql-native";
 import { SqlParameters } from "./sql-parameters";
@@ -50,9 +50,19 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const selection = draft.from !== draft.to;
   const scope = selection ? "selection" : "statement";
   const exact = review && isSameDraft(draft, review.draft) ? review : null;
-  const scopeValid = !!exact?.statements.length;
+  const scopeRejected = !!exact && !exact.statements.length;
   const oversized = useMemo(() => draft.source.length > maxSourceBytes || new TextEncoder().encode(draft.source).byteLength > maxSourceBytes, [draft.source]);
   const active = useRef(visible && available && !closing); active.current = visible && available && !closing && !handoffLocked;
+  const onScreen = useOnScreen();
+  const completionCatalog=useMemo<CatalogCompletion>(()=>({dialect:"postgresql",schema:target.schema,lookup:async(scope,prefix)=>{
+    if (!scope.schema) return [];
+    const current={...target,schema:scope.schema};
+    if (scope.kind==="columns") return (await schemaColumns(current,scope.schema,scope.table)).filter(column=>column.name.toLowerCase().startsWith(prefix.toLowerCase()));
+    const page=await schemaObjects(current,null,prefix);
+    return page.objects.map(object=>({name:object.name,nativeType:object.kind,namespace:scope.schema!}));
+  }}),[target]);
+  const completion=useRef<CatalogCompletion|null>(null);
+  completion.current=active.current && onScreen ? completionCatalog : null;
   const runBusy = run.working || !!run.snapshot.batch?.active;
   const sqlOutcomeUnknown = run.snapshot.batch?.statements.some(s => s.state === "outcome_unknown") ?? false;
   const runLocked = !available || !!closing || handoffLocked || runBusy || run.uncertain || sqlOutcomeUnknown || run.snapshot.transaction === "unknown";
@@ -79,7 +89,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
     const document=retained.current ??= createSqlModel(name,id,initialSql,"sql",preserveSource);
     const editor = createEditor(host.current, name, id, initialSql, () => latestCatalog.current, setFormatNote, () => {
       if (control.current) setDraft(readDraft(control.current.view));
-    },"sql",preserveSource,document,(schema,table)=>schemaColumns(target,schema,table));
+    },"sql",preserveSource,document,(schema,table)=>schemaColumns(target,schema,table),()=>completion.current);
     control.current = editor;
     editor.view.restoreViewState(viewState.current);
     const model = editor.view.getModel()!;
@@ -206,7 +216,6 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
     editor.setSelection(saved.before); editor.focus();
     setFormatNote("Formatting undone.");
   }
-  const onScreen = useOnScreen();
   const shortcuts = useRef({ execute, format, closeParameters, panelOpen: parameters.open, menu });
   shortcuts.current = { execute, format, closeParameters, panelOpen: parameters.open, menu };
   useEffect(() => {
@@ -245,7 +254,6 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   else if (parameters.open && parameters.mode === "stale") label = "Review expired";
   else if (marked.length) label += " · " + rangeLabel(marked[0].range.startLine, marked.at(-1)!.range.endLine);
   else if (scopeError) label = visibleScope === "selection" ? "Incomplete statement" : "Statement unavailable";
-  else if (draft.source.trim()) label = "Checking scope…";
   return <div className="sql-document" id={`sql-panel-${id}`} role="tabpanel" aria-labelledby={`sql-tab-${id}`} hidden={!visible}>
     <section className="target-bar sql-toolbar" aria-label="Execution target">
       <div className="sql-target-line" title={`${target.connectionName} · ${target.host}:${target.port} · ${target.database} / ${target.schema}`}>
@@ -277,13 +285,13 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
           onClick={() => void (estimate.busy ? estimate.cancel() : run.cancel())}><Icon name="stop" /><span>Cancel</span></button>
         <button className="sql-button sql-run-all" disabled={!canRun || oversized} onClick={event => execute("all", event.currentTarget)}
           aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll" />Run all</button>
-        <div className="sql-run-group"><button className="sql-button sql-primary" disabled={!canRun || !scopeValid || oversized}
+        <div className="sql-run-group"><button className="sql-button sql-primary" disabled={!canRun || scopeRejected || oversized}
           onClick={event => execute(scope, event.currentTarget)} aria-keyshortcuts="Control+Enter Meta+Enter"><Icon name="run" />{selection ? "Run selection" : "Run statement"} <small>{mod} ↵</small></button>
           <button ref={runOptions} className="sql-more" title="Run options" aria-label="Run options" aria-expanded={menu === "run"} aria-controls={`run-${id}`}
             onClick={() => setMenu(menu === "run" ? null : "run")}>⌄</button>
           {menu === "run" && <div id={`run-${id}`} className="sql-popover" role="group" aria-label="Run options">
             <button disabled={!canRun || oversized} onClick={() => execute("statement", runOptions.current)}>Run current statement</button>
-            <button disabled={!canRun || !selection || !scopeValid || oversized} onClick={() => execute("selection", runOptions.current)}>Run selection</button>
+            <button disabled={!canRun || !selection || scopeRejected || oversized} onClick={() => execute("selection", runOptions.current)}>Run selection</button>
             <button disabled={!canRun || oversized} onClick={() => execute("all", runOptions.current)}>Run all statements</button>
           </div>}</div>
       </div>

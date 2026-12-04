@@ -16,6 +16,7 @@ pub(super) struct MysqlSession {
     pub(super) editors: super::mysql_editors::MysqlEditors,
     pub(super) tables: super::mysql_tables::Tables,
     pub(super) catalog: Option<super::catalog::ListedObjects>,
+    pub(super) explorer_catalog: Option<super::catalog::ListedObjects>,
 }
 
 impl MysqlSession {
@@ -103,6 +104,7 @@ impl Workbench {
             profiles: profiles.clone(),
             audit,
             catalog: None,
+            explorer_catalog: None,
             tables: Default::default(),
             editors: Default::default(),
         };

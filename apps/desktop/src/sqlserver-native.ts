@@ -4,7 +4,7 @@ import type {SqlServerBatch,SqlServerCatalogColumn,SqlServerNativeError,SqlServe
 export const server={
   open:()=>invoke<SqlServerOpened>("sqlserver_open"),
   close:(sessionId:string,discard:boolean)=>invoke<void>("sqlserver_close",{sessionId,discard}),
-  objects:(sessionId:string,afterId:number)=>invoke<SqlServerObjects>("sqlserver_objects",{sessionId,afterId,limit:50}),
+  objects:(sessionId:string,afterId:number,search="",schema:string|null=null,exact=false)=>invoke<SqlServerObjects>("sqlserver_objects",{sessionId,afterId,limit:50,...(search && {search}),...(schema && {schema}),...(exact && {exact})}),
   columns:(sessionId:string,objectId:number)=>invoke<SqlServerCatalogColumn[]>("sqlserver_columns",{sessionId,objectId}),
   execute:(sessionId:string,requestId:string,sequence:number,sql:string,scope:"batch"|"selection"|"all",start:number,end:number)=>
     invoke<SqlServerBatch>("sqlserver_execute",{sessionId,requestId,sequence,sql,scope,start,end}),

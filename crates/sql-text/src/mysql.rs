@@ -1,6 +1,7 @@
 //! Boundaries for a verified UTF-8 MySQL or MariaDB editor. SQL grammar and execution
 //! belong to the server, using one prepared statement per returned source range.
 use crate::{MAX_SQL_BYTES, MAX_STATEMENTS, Scope, Statement};
+use datastratum_core::{EditorRange, MysqlEditorOutline, MysqlEditorOutlineEntry};
 use std::{ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -551,6 +552,36 @@ pub fn plan(
     } else {
         Ok(result)
     }
+}
+
+/// Bounded UTF-16 coordinates for passive editor navigation. Execution and
+/// formatting still validate their explicit ranges on the native side.
+pub fn outline(source: &str, mode: &str) -> Result<MysqlEditorOutline, Error> {
+    let doc = Document::parse(source, Mode::parse(mode)?)?;
+    let offsets = Offsets::new(source);
+    Ok(MysqlEditorOutline {
+        entries: doc
+            .units
+            .iter()
+            .map(|unit| MysqlEditorOutlineEntry {
+                range: EditorRange {
+                    from: offsets.at(unit.dispatch.start).0,
+                    to: offsets.at(unit.dispatch.end).0,
+                    start_line: offsets.at(unit.core.start).1,
+                    end_line: offsets.at(unit.core.end - 1).1,
+                },
+                core_from: offsets.at(unit.core.start).0,
+                core_to: offsets.at(unit.core.end).0,
+                through: offsets.at(unit.through).0,
+            })
+            .collect(),
+        directives: doc
+            .tokens
+            .iter()
+            .filter(|token| token.kind == Kind::Directive)
+            .map(|token| [offsets.at(token.span.start).0, offsets.at(token.span.end).0])
+            .collect(),
+    })
 }
 
 // Use only common reserved clauses. Following a dot even a reserved word names an

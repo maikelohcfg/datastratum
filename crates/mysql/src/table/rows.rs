@@ -6,13 +6,14 @@ use datastratum_core::Value;
 use mysql_async::{Conn, Params, Value as Wire, prelude::Queryable};
 
 const ROWS: usize = 25;
-const CELL_BYTES: usize = 16 * 1024;
+pub(super) const CELL_BYTES: usize = 16 * 1024;
 const PAGE_BYTES: usize = 512 * 1024;
 
 #[derive(Copy, Clone)]
 pub(super) enum Lookup {
     Conflict,
     Committed,
+    Validate,
     Verify,
 }
 pub(super) enum Read<'a> {
@@ -84,6 +85,7 @@ pub(super) async fn rows(conn: &mut Conn, shape: &Shape, read: Read<'_>) -> Res<
             match verify {
                 Lookup::Conflict => "datastratum_table_conflict",
                 Lookup::Committed => "datastratum_table_committed",
+                Lookup::Validate => "datastratum_table_validate",
                 Lookup::Verify => "datastratum_table_verify",
             },
             Some(key),

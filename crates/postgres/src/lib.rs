@@ -480,6 +480,16 @@ impl Session {
         after: Option<&str>,
         limit: u16,
     ) -> Result<Vec<Relation>, Error> {
+        self.relations_matching(schema, after, limit, "").await
+    }
+
+    pub async fn relations_matching(
+        &mut self,
+        schema: &str,
+        after: Option<&str>,
+        limit: u16,
+        search: &str,
+    ) -> Result<Vec<Relation>, Error> {
         if !(1..=1000).contains(&limit) {
             return Err(Error::InvalidMetadataLimit);
         }
@@ -488,8 +498,9 @@ impl Session {
             "SELECT table_name::text, table_type::text FROM information_schema.tables
              WHERE table_schema::text = $1 AND pg_catalog.has_schema_privilege(table_schema::pg_catalog.text, 'USAGE')
              AND ($2::text IS NULL OR table_name::text COLLATE \"C\" > $2)
+             AND strpos(lower(table_name::text), lower($4::text)) > 0
              ORDER BY table_name::text COLLATE \"C\" LIMIT $3",
-            &[&schema, &after, &i64::from(limit)], PageLimits::default(),
+            &[&schema, &after, &i64::from(limit), &search], PageLimits::default(),
             |event| {
                 if let Event::Page(page) = event {
                     for row in page.rows {

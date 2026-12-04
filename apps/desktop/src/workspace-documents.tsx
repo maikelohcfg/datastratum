@@ -8,7 +8,7 @@ import { catalogText } from "./catalog-identifier";
 export type ExplorerAction =
   | { kind: "query" }
   | { kind: "object"; schema: string; object: ObjectSummary }
-  | { kind: "mysql-object"; after: string | null; name: string }
+  | { kind: "mysql-object"; after: string | null; name: string; search: string }
   | { kind: "schema"; schema: string }
   | { kind: "new-table"; schema: string }
   | { kind: "collection"; name: string }

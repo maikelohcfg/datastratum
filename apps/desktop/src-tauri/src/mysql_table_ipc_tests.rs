@@ -52,7 +52,7 @@ impl Tab<'_> {
     fn stage(&mut self, decimal: &str) {
         self.call(
             "mysql_table_stage",
-            json!({"rowIndex":0,"columnIndex":2,"decimal":decimal}),
+            json!({"rowIndex":0,"columnIndex":2,"proposed":{"kind":"decimal","value":decimal}}),
         );
     }
     fn review(&mut self) -> Value {
@@ -157,14 +157,17 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
     );
     let proposed = "12345678901234567890.123456789012345679";
     let changed = "12345678901234567890.123456789012345680";
-    let stale = tab.args(json!({"columnIndex":2,"rowIndex":0,"decimal":proposed}));
+    let stale = tab
+        .args(json!({"columnIndex":2,"rowIndex":0,"proposed":{"kind":"decimal","value":proposed}}));
     tab.stage(proposed);
     assert!(invoke(&main, "mysql_table_stage", stale).is_err());
     let review = tab.review();
     assert_eq!(
         tab.snapshot["draft"]["bindings"].as_array().unwrap().len(),
-        7
+        3
     );
+    assert_eq!(tab.snapshot["draft"]["bindings"][0]["value"], proposed);
+    assert_eq!(tab.snapshot["draft"]["bindings"][1]["value"], "1");
     assert!(
         tab.snapshot["draft"]["sql"]
             .as_str()

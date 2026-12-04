@@ -1,4 +1,5 @@
 import {DeferredEditor} from "./deferred-editor";
+import "./sql-dialog.css";
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { listen } from "@tauri-apps/api/event";
 import type {PortableController} from "./use-portable-workspace";

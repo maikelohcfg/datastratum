@@ -194,14 +194,27 @@ async fn schema_objects(
     schema: String,
     after: Option<String>,
     limit: u16,
+    search: Option<String>,
 ) -> Result<MetadataPage, String> {
+    let Some(search) = search.filter(|needle| !needle.is_empty()) else {
+        return workbench
+            .objects(
+                &session_id,
+                &schema,
+                after.as_deref(),
+                limit,
+                mode.connected_smoke,
+            )
+            .await;
+    };
     workbench
-        .objects(
+        .objects_matching(
             &session_id,
             &schema,
             after.as_deref(),
             limit,
             mode.connected_smoke,
+            &search,
         )
         .await
 }
@@ -544,6 +557,7 @@ fn main() {
             workbench::sqlite_tables::sqlite_table_resolve,
             workbench::sqlite_tables::sqlite_table_verify,
             workbench::sqlite_tables::sqlite_table_close,
+            workbench::sqlite_catalog::sqlite_catalog_complete,
             workbench::sqlite_catalog::sqlite_catalog_objects,
             workbench::sqlite_catalog::sqlite_catalog_columns,
             workbench::sqlite_editors::sqlite_editor_open,
@@ -586,6 +600,7 @@ fn main() {
             workbench::sqlite_files::sqlite_file_disconnect,
             schema_objects,
             schema_columns,
+            workbench::catalog::mysql_catalog_complete,
             workbench::catalog::mysql_catalog_objects,
             workbench::catalog::mysql_catalog_columns,
             workbench::mysql_tables::mysql_table_open,
@@ -599,6 +614,7 @@ fn main() {
             workbench::mysql_tables::mysql_table_fresh,
             workbench::mysql_tables::mysql_table_close,
             workbench::mysql_editors::mysql_editor_open,
+            workbench::mysql_editors::mysql_editor_outline,
             workbench::mysql_editors::mysql_editor_preview,
             workbench::mysql_editors::mysql_editor_validate_format,
             workbench::mysql_editors::mysql_editor_run,

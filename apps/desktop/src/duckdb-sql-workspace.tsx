@@ -1,4 +1,4 @@
-import {useEffect,useLayoutEffect,useRef,useState} from "react";
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import type {DuckdbEditorSnapshot} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {duckdbEditor} from "./duckdb-editor-native";
@@ -8,6 +8,7 @@ import {clamp,usePaneSize} from "./layout";
 import {SqlActionDialog} from "./sql-action-dialog";
 import {useLocalEditorRun} from "./use-local-editor-run";
 import {useLocalSqlDraft} from "./use-local-sql-draft";
+import type {CatalogCompletion} from "./sql-editor";
 import type {DuckdbQueryState} from "./use-duckdb-query-tabs";
 import "./sql-workspace.css";
 import "./mysql-sql.css";
@@ -20,8 +21,14 @@ export default function DuckdbSqlWorkspace({initial,sourceName,available,checkin
   const max=Math.max(76,size.height-99), min=Math.min(138,max), resultHeight=clamp(height??size.height*.51,min,max);
   const run=useLocalEditorRun(initial,available,duckdbEditor), {snapshot}=run;
   const busy=!!snapshot.batch?.active || run.working, lost=!snapshot.available;
+  const catalog=useMemo<CatalogCompletion>(()=>({dialect:"duckdb",schema:"main",lookup:async(scope,prefix)=>{
+    if (scope.schema!=="main" || !initial.relationName) return [];
+    const candidates=scope.kind==="tables" ? [{name:initial.relationName,nativeType:"Selected relation"}]
+      : scope.table===initial.relationName ? initial.columns : [];
+    return candidates.filter(column=>column.name.toLowerCase().startsWith(prefix.toLowerCase()));
+  }}),[initial]);
   const draft=useLocalSqlDraft({id,name,engine:"duckdb",starter:initial.starterSql,visible,available:available&&!checking,closing,busy,lost,
-    uncertain:run.uncertain,owner:run.owner,bridge:duckdbEditor,start:run.start});
+    uncertain:run.uncertain,owner:run.owner,bridge:duckdbEditor,start:run.start,catalog});
   const dirty=draft.draft.source!==initial.starterSql, hasBatch=!!snapshot.batch;
   useLayoutEffect(()=>{update(id,{dirty,busy:busy||run.uncertain,hasBatch});},[update,id,dirty,busy,run.uncertain,hasBatch]);
   const recheck=useRef(check);recheck.current=check;

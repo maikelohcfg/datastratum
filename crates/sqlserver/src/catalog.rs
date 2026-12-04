@@ -1,6 +1,7 @@
 use crate::{Error, Kind, Limits, Session};
 use datastratum_core::{Row, Value};
 use serde::Serialize;
+use std::fmt::Write;
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
@@ -34,11 +35,36 @@ pub struct CatalogColumn {
 }
 impl Session {
     pub async fn objects(&mut self, after_id: i32, limit: u16) -> Result<Objects, Error> {
+        self.objects_matching(after_id, limit, "", None, false)
+            .await
+    }
+
+    pub async fn objects_matching(
+        &mut self,
+        after_id: i32,
+        limit: u16,
+        search: &str,
+        schema: Option<&str>,
+        exact: bool,
+    ) -> Result<Objects, Error> {
         if after_id < 0 || !(1..=100).contains(&limit) {
             return Err(Error::new(Kind::Invalid));
         }
+        let mut filter = String::new();
+        if !search.is_empty() {
+            let value = metadata_literal(search)?;
+            if exact {
+                write!(filter, " AND o.name={value}").expect("string writer");
+            } else {
+                write!(filter, " AND CHARINDEX({value},o.name)>0").expect("string writer");
+            }
+        }
+        if let Some(schema) = schema {
+            let value = metadata_literal(schema)?;
+            write!(filter, " AND s.name={value}").expect("string writer");
+        }
         let sql = format!(
-            "SELECT TOP ({}) o.object_id,s.name,o.name,CONVERT(nvarchar(16),CASE o.type WHEN 'U' THEN 'table' ELSE 'view' END) FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id WHERE o.type IN ('U','V') AND o.is_ms_shipped=0 AND o.object_id>{after_id} ORDER BY o.object_id",
+            "SELECT TOP ({}) o.object_id,s.name,o.name,CONVERT(nvarchar(16),CASE o.type WHEN 'U' THEN 'table' ELSE 'view' END) FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id WHERE o.type IN ('U','V') AND o.is_ms_shipped=0 AND o.object_id>{after_id}{filter} ORDER BY o.object_id",
             limit + 1
         );
         let items = self
@@ -112,6 +138,23 @@ impl Session {
         }
         Ok(set.rows)
     }
+}
+
+fn metadata_literal(text: &str) -> Result<String, Error> {
+    // The TDS catalog uses the bounded simple-query path. Only hex digits from
+    // UTF-16LE can enter this literal, never the user's SQL text.
+    let chars: Vec<_> = text.encode_utf16().collect();
+    if chars.is_empty() || chars.len() > 128 || chars.contains(&0) {
+        return Err(Error::new(Kind::Invalid));
+    }
+    let mut literal = "CONVERT(nvarchar(128),0x".to_owned();
+    for unit in chars {
+        for byte in unit.to_le_bytes() {
+            write!(literal, "{byte:02X}").expect("string writer");
+        }
+    }
+    literal.push(')');
+    Ok(literal)
 }
 fn text(row: &Row, n: usize) -> Result<String, Error> {
     match row.get(n) {

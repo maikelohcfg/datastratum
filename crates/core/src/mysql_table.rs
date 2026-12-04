@@ -3,20 +3,34 @@ use crate::{MysqlCatalogError, MysqlCatalogSource, Value};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MysqlTableEditKind {
+    Int64,
+    #[serde(rename = "uint64")]
+    UInt64,
+    Decimal,
+    Text,
+    Date,
+    Datetime,
+}
+
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MysqlTableField {
     pub name: String,
     pub native_type: String,
     pub editable: bool,
+    pub nullable: bool,
+    pub edit_kind: Option<MysqlTableEditKind>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MysqlTableDraft {
-    pub row: Vec<Value>,
+    pub row: Vec<Option<Value>>,
     pub column: usize,
-    pub decimal: String,
+    pub proposed: Value,
     pub review_id: Option<String>,
     pub sql: Option<String>,
     pub bindings: Vec<Value>,
@@ -51,7 +65,7 @@ pub struct MysqlTableReceipt {
     pub message: String,
     pub code: Option<u16>,
     pub sqlstate: Option<String>,
-    pub current: Option<Vec<Value>>,
+    pub current: Option<Vec<Option<Value>>>,
     pub observed: bool,
     pub verification: Option<MysqlTableObservation>,
     pub verification_session: Option<String>,

@@ -1,5 +1,5 @@
 import { invoke } from "./native";
-import type { MysqlCatalogSource, MysqlTableSnapshot, Value } from "../../../packages/contracts/src/index";
+import type { MysqlCatalogSource, MysqlTableField, MysqlTableSnapshot, Value } from "../../../packages/contracts/src/index";
 import { sameMysqlSource } from "./mysql-sql-native";
 import { sqlValueText } from "./sql-result-grid";
 
@@ -12,8 +12,8 @@ export const mysqlTable = {
     call("open", { source, pageId, objectName, requestId }),
   status: (owner: Owner) => call("status", owner),
   page: (owner: Versioned, direction: "refresh" | "next" | "previous") => call("page", { ...owner, direction }),
-  stage: (owner: Versioned, rowIndex: number | null, columnIndex: number, decimal: string) =>
-    call("stage", { ...owner, rowIndex, columnIndex, decimal }),
+  stage: (owner: Versioned, rowIndex: number | null, columnIndex: number, proposed: Value) =>
+    call("stage", { ...owner, rowIndex, columnIndex, proposed }),
   review: (owner: Versioned) => call("review", owner),
   apply: (owner: Owner, reviewId: string) => call("apply", { ...owner, reviewId }),
   resolve: (owner: Versioned, action: "discard" | "rebase" | "archive") => call("resolve", { ...owner, action }),
@@ -51,12 +51,28 @@ export function dataError(reason: unknown) {
     diagnostic?.sqlstate && "SQLSTATE " + diagnostic.sqlstate].filter(item => item !== null && item !== undefined && item !== "").join(" · ");
 }
 
-// Match DECIMAL(38,18) precision exactly. Converting through Number loses significant digits.
-export function normalizedDecimal(input: string) {
-  if (input.length > 60 || !/^-?\d+(?:\.\d{1,18})?$/.test(input)) return null;
-  const [integral, fractional = ""] = input.replace(/^-/, "").split(".");
-  const whole = integral.replace(/^0+(?=\d)/, "");
-  if (whole.length > 20) return null;
-  const sign = input.startsWith("-") && /[1-9]/.test(whole + fractional) ? "-" : "";
-  return sign + whole + "." + fractional.padEnd(18, "0");
+export function typedTableInput(field: MysqlTableField, input: string, nullValue: boolean): Value | null {
+  if (nullValue) return field.nullable ? {kind:"null"} : null;
+  if (field.editKind === "text") return new TextEncoder().encode(input).length <= 16 * 1024 ? {kind:"text",value:input} : null;
+  if (input.length > 128) return null;
+  switch (field.editKind) {
+    case "int64": case "uint64":
+      return (field.editKind === "int64" ? /^-?\d+$/ : /^\d+$/).test(input) ? {kind:field.editKind,value:input} : null;
+    case "decimal":
+      if (!/^-?\d+(\.\d+)?$/.test(input)) return null;
+      {
+        const info=/^decimal\((\d+),(\d+)\)(?: (unsigned))?/i.exec(field.nativeType);
+        if(!info || info[3] && input.startsWith("-"))return null;
+        const scale=Number(info[2]), [whole,fraction=""]=input.replace(/^-/,"").split(".");
+        const digits=whole.replace(/^0+/,"");
+        if(digits.length>Number(info[1])-scale || fraction.length>scale)return null;
+        const sign=input.startsWith("-") && /[1-9]/.test(digits+fraction)?"-":"";
+        return {kind:"decimal",value:sign+(digits||"0")+(scale ? "."+fraction.padEnd(scale,"0") : "")};
+      }
+    case "date":
+      return /^\d{4}-\d{2}-\d{2}$/.test(input) ? {kind:"temporal",value:input} : null;
+    case "datetime":
+      return /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d{1,6})?$/.test(input) ? {kind:"temporal",value:input} : null;
+    default: return null;
+  }
 }

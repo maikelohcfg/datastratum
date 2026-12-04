@@ -1,9 +1,10 @@
-//! Bounded row browsing and reviewed fixed-point edits on a dedicated verified connection.
+//! Bounded row browsing and reviewed typed edits on a dedicated verified connection.
+mod input;
 mod rows;
 mod schema;
 
 use super::{CatalogObject, Error, Failure, IO_TIMEOUT, MysqlConnection, Report};
-use datastratum_core::Value;
+use datastratum_core::{MysqlTableEditKind, Value};
 use mysql_async::{Conn, prelude::Queryable};
 use rows::rows;
 use schema::{Shape, quoted};
@@ -55,7 +56,9 @@ impl From<mysql_async::Error> for TableError {
 impl fmt::Display for TableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.kind {
-            TableFailure::Invalid => "The selected row, field, cursor or decimal value is invalid.",
+            TableFailure::Invalid => {
+                "The selected row, field, cursor or proposed value is invalid."
+            }
             TableFailure::Denied => "The account lacks the required table privilege.",
             TableFailure::Changed => "The table definition, connection or saved target changed.",
             TableFailure::Limit => "The table data exceeds the supported metadata or value budget.",
@@ -74,6 +77,8 @@ pub struct TableColumn {
     pub name: String,
     pub native_type: String,
     pub editable: bool,
+    pub nullable: bool,
+    pub edit_kind: Option<MysqlTableEditKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,8 +116,8 @@ pub struct TableReview {
     shape: Shape,
     key: usize,
     column: usize,
-    original: Vec<Value>,
-    proposed: Vec<Value>,
+    original: Vec<Option<Value>>,
+    proposed: Vec<Option<Value>>,
     sql: String,
 }
 impl TablePage {
@@ -120,15 +125,22 @@ impl TablePage {
         self.source == review.source && self.shape.same_definition(&review.shape)
     }
     pub fn review(&self, row: usize, column: usize, proposed: &str) -> Res<TableReview> {
+        self.review_value(row, column, &Value::Decimal(proposed.to_owned()))
+    }
+    pub fn review_value(&self, row: usize, column: usize, proposed: &Value) -> Res<TableReview> {
         if self.read_only.is_some() || !self.columns.get(column).is_some_and(|c| c.editable) {
             return Err(TableFailure::Invalid.into());
         }
-        let original: Vec<_> = self
+        let key = self.key.ok_or(TableFailure::Invalid)?;
+        let original = self
             .rows
             .get(row)
-            .and_then(|row| row.iter().cloned().collect())
+            .filter(|row| {
+                row.get(key).is_some_and(Option::is_some)
+                    && row.get(column).is_some_and(Option::is_some)
+            })
+            .cloned()
             .ok_or(TableFailure::Invalid)?;
-        let key = self.key.ok_or(TableFailure::Invalid)?;
         let sql = self.shape.update_sql(column, key);
         let draft = TableReview {
             source: self.source.clone(),
@@ -139,7 +151,7 @@ impl TablePage {
             original,
             sql,
         };
-        draft.with_decimal(proposed)
+        draft.with_value(proposed)
     }
 }
 impl TableReview {
@@ -152,86 +164,65 @@ impl TableReview {
     pub fn column(&self) -> usize {
         self.column
     }
-    pub fn original(&self) -> &[Value] {
+    pub fn original(&self) -> &[Option<Value>] {
         &self.original
     }
-    pub fn proposed(&self) -> &[Value] {
+    pub fn proposed(&self) -> &[Option<Value>] {
         &self.proposed
     }
     pub fn bindings(&self) -> Vec<Value> {
-        std::iter::once(&self.proposed[self.column])
-            .chain(std::iter::once(&self.original[self.key]))
-            .chain(
-                self.original
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| *i != self.key)
-                    .map(|(_, v)| v),
-            )
-            .cloned()
-            .collect()
+        vec![
+            self.proposed_value().clone(),
+            self.original_key().clone(),
+            self.original_value().clone(),
+        ]
     }
-    pub fn with_decimal(&self, value: &str) -> Res<Self> {
-        let canonical = canonical_decimal(value).ok_or(TableFailure::Invalid)?;
-        if self.original[self.column] == Value::Decimal(canonical.clone()) {
+    fn original_key(&self) -> &Value {
+        self.original[self.key]
+            .as_ref()
+            .expect("captured table key")
+    }
+    pub fn original_value(&self) -> &Value {
+        self.original[self.column]
+            .as_ref()
+            .expect("captured edited field")
+    }
+    pub fn proposed_value(&self) -> &Value {
+        self.proposed[self.column]
+            .as_ref()
+            .expect("typed proposed value")
+    }
+    pub fn observed_value<'a>(&self, row: &'a [Option<Value>]) -> Option<&'a Value> {
+        if row.get(self.key)?.as_ref()? != self.original_key() {
+            return None;
+        }
+        row.get(self.column)?.as_ref()
+    }
+    pub fn with_value(&self, value: &Value) -> Res<Self> {
+        let canonical = input::canonical(&self.shape.fields[self.column], value)
+            .ok_or(TableFailure::Invalid)?;
+        if self.original_value() == &canonical {
             return Err(TableFailure::Invalid.into());
         }
         let mut updated = self.clone();
-        updated.proposed[self.column] = Value::Decimal(canonical);
+        updated.proposed[self.column] = Some(canonical);
         Ok(updated)
     }
-    pub fn rebase(&self, current: Vec<Value>) -> Res<Self> {
-        if current.len() != self.original.len()
-            || current[self.key] != self.original[self.key]
-            || !self.shape.accepts(&current)
-        {
+    pub fn rebase(&self, current: Vec<Option<Value>>) -> Res<Self> {
+        if current.len() != self.original.len() || self.observed_value(&current).is_none() {
             return Err(TableFailure::Invalid.into());
         }
-        let Value::Decimal(proposed) = &self.proposed[self.column] else {
-            return Err(TableFailure::Invalid.into());
-        };
         let mut updated = self.clone();
         updated.proposed = current.clone();
         updated.original = current;
-        updated.with_decimal(proposed)
+        updated.with_value(self.proposed_value())
     }
-}
-
-fn canonical_decimal(input: &str) -> Option<String> {
-    if input.len() > 60 {
-        return None;
-    }
-    let digits = input.strip_prefix('-').unwrap_or(input);
-    let (whole, frac) = match digits.split_once('.') {
-        Some((_, "")) => return None,
-        Some(parts) => parts,
-        None => (digits, ""),
-    };
-    if whole.is_empty()
-        || frac.len() > 18
-        || !whole
-            .bytes()
-            .chain(frac.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let whole = whole.trim_start_matches('0');
-    if whole.len() > 20 {
-        return None;
-    }
-    let negative = input.starts_with('-') && (!whole.is_empty() || frac.bytes().any(|b| b != b'0'));
-    Some(format!(
-        "{}{}.{frac:0<18}",
-        if negative { "-" } else { "" },
-        if whole.is_empty() { "0" } else { whole }
-    ))
 }
 
 #[derive(Clone, Debug)]
 pub enum TableApply {
     Committed,
-    Conflict(Option<Vec<Value>>),
+    Conflict(Option<Vec<Option<Value>>>),
     ConflictUnreadable(TableError),
     Unknown(TableError),
 }
@@ -300,7 +291,7 @@ impl MysqlConnection {
         result
     }
 
-    pub async fn table_verify(&mut self, review: &TableReview) -> Res<Option<Vec<Value>>> {
+    pub async fn table_verify(&mut self, review: &TableReview) -> Res<Option<Vec<Option<Value>>>> {
         let source = self.table_source();
         if !source.same_target(&review.source)
             || source.socket == review.source.socket
@@ -310,7 +301,10 @@ impl MysqlConnection {
         }
         self.table_observe(review, rows::Lookup::Verify).await
     }
-    pub async fn table_read_committed(&mut self, review: &TableReview) -> Res<Option<Vec<Value>>> {
+    pub async fn table_read_committed(
+        &mut self,
+        review: &TableReview,
+    ) -> Res<Option<Vec<Option<Value>>>> {
         if self.table_source() != review.source {
             return Err(TableFailure::Changed.into());
         }
@@ -320,7 +314,7 @@ impl MysqlConnection {
         &mut self,
         review: &TableReview,
         purpose: rows::Lookup,
-    ) -> Res<Option<Vec<Value>>> {
+    ) -> Res<Option<Vec<Option<Value>>>> {
         self.table_begin(false).await?;
         let result = bounded(async {
             let shape = Shape::load(&mut self.conn, &review.shape.db, &review.shape.object).await?;
@@ -330,17 +324,10 @@ impl MysqlConnection {
             let data = rows(
                 &mut self.conn,
                 &shape,
-                rows::Read::One(&review.original[review.key], purpose),
+                rows::Read::One(review.original_key(), purpose),
             )
             .await?;
-            let Some(first) = data.values.into_iter().next() else {
-                return Ok(None);
-            };
-            first
-                .into_iter()
-                .collect::<Option<Vec<Value>>>()
-                .map(Some)
-                .ok_or_else(|| TableFailure::Limit.into())
+            Ok(data.values.into_iter().next())
         })
         .await;
         self.table_rollback().await?;
@@ -375,7 +362,24 @@ impl MysqlConnection {
                 .map(rows::parameter)
                 .collect::<Res<Vec<_>>>()?;
             self.conn.exec_drop(review.sql(), params).await?;
-            Ok(self.conn.affected_rows())
+            let affected = self.conn.affected_rows();
+            if affected == 1 {
+                let observed = rows(
+                    &mut self.conn,
+                    &shape,
+                    rows::Read::One(review.original_key(), rows::Lookup::Validate),
+                )
+                .await?;
+                if observed
+                    .values
+                    .first()
+                    .and_then(|row| review.observed_value(row))
+                    != Some(review.proposed_value())
+                {
+                    return Err(TableFailure::Changed.into());
+                }
+            }
+            Ok(affected)
         })
         .await;
         match changed {

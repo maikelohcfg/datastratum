@@ -69,7 +69,7 @@ def exercise(fixture, binary, forwarding):
                 wait_for(child, (root / phase).is_file, phase)
                 if phase == "conflict":
                     assert updates() == 0 and balance() == [ORIGINAL]
-                    fixture._admin(f"UPDATE {TABLE} SET notes='' WHERE id=1")
+                    fixture._admin(f"UPDATE {TABLE} SET notes='',exact_value=0 WHERE id=1")
                 elif phase == "committed":
                     assert updates() == 2 and balance() == [PROPOSED]
                 elif phase == "schema_changed":
@@ -96,7 +96,7 @@ def exercise(fixture, binary, forwarding):
                         f"UPDATE {TABLE} SET exact_value={PROPOSED} WHERE id=1"
                     )
                 elif phase == "different":
-                    fixture._admin(f"UPDATE {TABLE} SET notes='different' WHERE id=1")
+                    fixture._admin(f"UPDATE {TABLE} SET exact_value=0 WHERE id=1")
                 elif phase == "missing":
                     fixture._admin(f"DELETE FROM {TABLE} WHERE id=1")
                 else:

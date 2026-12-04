@@ -1,3 +1,4 @@
+@import "./sql-dialog.css";
 .sql-document, .sql-editor-area, .sql-result-body, .sql-stored-result, .sql-plan-host {
   flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
 }
@@ -17,16 +18,9 @@
 .sql-target-line > :is(.target-connection, .target-schema, .target-database) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sql-target-line .icon, .sql-actions .icon { height: 13px; width: 13px; }
 .sql-actions { margin-left: auto; gap: 5px; flex-wrap: wrap; }
-.sql-button, .sql-more { height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; gap: 5px;
-  white-space: nowrap; color: var(--sub); background: var(--paper); font-size: 12px; font-weight: 600; }
-.sql-button:hover:enabled, .sql-more:hover:enabled { background: var(--soft); }
 .sql-format { border-color: transparent; }
 .sql-estimate-trigger:enabled { color: var(--emphasis); border-color: var(--tint-line); }
-.sql-button:disabled { color: var(--muted); background: var(--soft); }
 .sql-run-all { color: var(--emphasis); background: var(--tint); border-color: var(--tint-line); }
-.sql-primary, .sql-more { background: var(--dark-action-fill, var(--action)); color: white; border-color: var(--action); }
-.sql-primary:hover:enabled, .sql-more:hover:enabled { background: var(--dark-blue-fill, #193f99); }
-.sql-primary:disabled { border-color: var(--line); }
 .sql-run-group, .sql-action-menu { position: relative; }
 .sql-run-group .sql-primary { border-radius: 4px 0 0 4px; }
 .sql-run-group .sql-more { border-left-color: var(--dark-blue-edge, #8fa5df); border-radius: 0 4px 4px 0; }
@@ -77,13 +71,6 @@
 .sql-grid-footer button:enabled { color: var(--emphasis); }
 .sql-messages { overflow: auto; display: grid; grid-template-columns: max-content 1fr; align-content: start; gap: 8px 18px; padding: 16px; font-size: 12px; }
 .sql-messages dt { color: var(--sub); } .sql-messages dd { font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.sql-dialog { max-width: min(640px, 92vw); max-height: 85vh; background: var(--dark-paper, white); border: 1px solid var(--line); border-radius: 8px;
-  color: var(--ink); padding: 18px; box-shadow: 0 12px 42px #12254535; }
-.sql-dialog::backdrop { background: #16243d50; }
-.sql-dialog header, .sql-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.sql-dialog header { font-size: 16px; margin-bottom: 10px; } .sql-dialog footer { margin-top: 14px; justify-content: flex-end; }
-.sql-dialog .inspect-detail, .sql-dialog small { color: var(--sub); font-size: 12px; }
-.sql-dialog pre { max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--side); padding: 10px; }
 @media (max-width: 1150px) {
   .sql-toolbar { padding-inline: 10px; }
   .sql-run-group small { display: none; }

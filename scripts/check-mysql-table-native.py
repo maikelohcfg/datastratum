@@ -46,7 +46,7 @@ CREATE TABLE fixture_compare LIKE fixture_type_samples;
 INSERT INTO fixture_compare SELECT * FROM fixture_type_samples;
 UPDATE fixture_compare SET notes='Case ' WHERE id=1;
 GRANT UPDATE(exact_value) ON {DATABASE}.fixture_lock TO '{WRITER}'@'%';
-GRANT UPDATE(exact_value) ON {DATABASE}.fixture_compare TO '{WRITER}'@'%';
+GRANT UPDATE(exact_value,notes) ON {DATABASE}.fixture_compare TO '{WRITER}'@'%';
 CREATE VIEW fixture_view AS SELECT id, notes FROM fixture_type_samples;
 CREATE TABLE fixture_pages (id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB;
 INSERT INTO fixture_pages VALUES {",".join(f"({n})" for n in [*range(1, 27), 2**64 - 1])};
@@ -55,6 +55,13 @@ CREATE USER 'ds_table_partial'@'%' IDENTIFIED BY '{secret}' REQUIRE SSL;
 GRANT SELECT(id,exact_value), UPDATE(exact_value) ON {DATABASE}.fixture_secret TO 'ds_table_partial'@'%';
 CREATE TABLE fixture_big (id INT PRIMARY KEY,exact_value DECIMAL(38,18) NOT NULL,blob_value BLOB) ENGINE=InnoDB;
 INSERT INTO fixture_big VALUES (1,0,REPEAT('x',17000));
+CREATE TABLE fixture_typed_changes (id INT PRIMARY KEY,label VARCHAR(24) CHARACTER SET utf8mb4 NULL,
+  units MEDIUMINT UNSIGNED NOT NULL, amount DECIMAL(8,3) NULL, due DATE NULL, stamped DATETIME(3) NULL,
+  untouched BLOB NOT NULL) ENGINE=InnoDB;
+INSERT INTO fixture_typed_changes VALUES (1,NULL,2,1.000,'2026-12-04','2026-12-04 08:09:10.100',REPEAT('x',17000));
+CREATE TRIGGER fixture_typed_trigger BEFORE UPDATE ON fixture_typed_changes FOR EACH ROW
+  SET NEW.label=IF(NEW.label='trigger','changed',NEW.label);
+GRANT UPDATE(label,units,amount,due,stamped) ON {DATABASE}.fixture_typed_changes TO '{WRITER}'@'%';
 GRANT UPDATE(exact_value) ON {DATABASE}.fixture_big TO '{WRITER}'@'%'""")
             env = {
                 **os.environ,
@@ -109,7 +116,7 @@ GRANT UPDATE(exact_value) ON {DATABASE}.fixture_big TO '{WRITER}'@'%'""")
                             )
                         elif phase == "concurrent":
                             f._admin(
-                                f"UPDATE {DATABASE}.fixture_type_samples SET notes='' WHERE id=1"
+                                f"UPDATE {DATABASE}.fixture_type_samples SET notes='',exact_value=0 WHERE id=1"
                             )
                         elif phase == "revoke":
                             f._admin(
@@ -150,7 +157,8 @@ GRANT UPDATE(exact_value) ON {DATABASE}.fixture_big TO '{WRITER}'@'%'""")
             marker = "SUBSTRING_INDEX(user_host,'[',1)='" + WRITER + "'"
             assert f._admin(
                 f"SELECT COUNT(*) FROM mysql.general_log WHERE {marker} AND command_type='Query' AND argument='COMMIT'"
-            ) == ["2"]
+            ) == ["10"]
+            assert f._admin(f"SELECT OCTET_LENGTH(untouched) FROM {DATABASE}.fixture_typed_changes") == ["17000"]
             print(
                 f"{family} {f.version} native Table Data passed on {platform.system()} {platform.machine()}.",
                 flush=True,
