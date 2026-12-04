@@ -8,7 +8,8 @@ import {observeDuckdbEditorErrors} from "./duckdb-editor-native";
 import { DuckdbPreview } from "./duckdb-preview";
 import { duckdbSource, sameSource, sourceLabel, sourceProblem } from "./duckdb-source-native";
 import { Icon } from "./icons";
-import {CommandPalette,navigateTabs} from "./layout";
+import {CommandPalette} from "./layout";
+import {DocumentTabs,useExplorerAction,WorkspacePresentation} from "./workspace-documents";
 import {CloseReview} from "./workbench";
 import {useDuckdbQueryTabs} from "./use-duckdb-query-tabs";
 import "./sqlite-query-shell.css";
@@ -20,6 +21,8 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   accept: (next: WorkbenchContext) => void; reselect: () => void;
 }) {
   const workspace = useContext(WorkspaceKey);
+  const shared = useContext(WorkspacePresentation);
+  const [receiptOpen, setReceiptOpen] = useState(false);
   const [side, setSide] = useState(() => !window.matchMedia("(max-width:680px)").matches);
   const [checking, setChecking] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -103,6 +106,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     finally { working.current = false; if (mounted.current) setClosing(false); }
   }
   function focusReceipt() {
+    setReceiptOpen(true);
     if (window.matchMedia("(max-width:680px)").matches) setSide(false);
     queries.show("connection");
     requestAnimationFrame(()=>heading.current?.focus());
@@ -116,31 +120,36 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     if(window.matchMedia("(max-width:680px)").matches)setSide(false);
     void queries.open();
   }
-  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>setSide(open=>!open)});
+  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>shared ? shared.toggleExplorer() : setSide(open=>!open)});
   const problem = retired && sourceProblem(retired,receipt.kind);
   const status = retired ? "Session ended" : live ? "Connected" : "Session unconfirmed";
-  return <div className="workbench sqlite-shell duck-shell" data-side={side}>
+  useExplorerAction(action => {
+    if (action.kind === "receipt") { focusReceipt(); return true; }
+    if (action.kind === "query" && canOpen) { newQuery(); return true; }
+    return false;
+  });
+  return <div className="workbench sqlite-shell duck-shell" data-side={side} data-shared-explorer={!!shared}>
     <nav className="rail" aria-label="Workbench areas"><div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
-      <button className="rail-button" aria-controls="duck-explorer" aria-pressed={side} onClick={() => setSide(old => !old)}><Icon name="database"/>Explorer</button>
+      <button className="rail-button" aria-controls="duck-explorer" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(old => !old)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled={!canOpen&&!queries.docs.length} onClick={()=>queries.docs.length?visit(queries.docs.at(-1)!.initial.editorId):newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
     <ShortcutPreferences/></nav>
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span><div className="header-actions">
       <button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={()=>setPalette(true)}><Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
-      <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={side} onClick={() => setSide(old => !old)}><Icon name="side"/></button></div></header>
+      <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(old => !old)}><Icon name="side"/></button></div></header>
     <aside className="side-panel" id="duck-explorer" hidden={!side} aria-label="Workspace navigation">
       <SideHeading name="Explorer"><button className="icon-button" aria-label="New connection" disabled><Icon name="plus"/></button></SideHeading>
       <h2 className="side-section">Connections</h2><div className="duck-tree"><Icon name={database ? "database" : "table"}/><b>{title}</b></div>
       <div className="branch-children"><button className="tree-item" aria-current={queries.panel==="connection"?"page":undefined} onClick={focusReceipt}><Icon name="plug"/>Connection</button>
         <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button></div>
     </aside>
-    <main className="workspace-main" aria-label="DuckDB workspace"><div className="editor-tabs" role="tablist" aria-label="Documents" onKeyDown={navigateTabs}>
+    <main className="workspace-main" aria-label="DuckDB workspace"><DocumentTabs label="Documents" omit={receiptOpen ? [] : ["duck-tab"]}>
       <button id="duck-tab" role="tab" aria-selected={queries.panel==="connection"} tabIndex={queries.panel==="connection"?0:-1} aria-controls="duck-document" className="editor-tab" onClick={focusReceipt}><Icon name="plug"/>Connection</button>
       {queries.docs.map(doc=><span key={doc.initial.editorId} className="sqlite-query-tab">
         <button className="editor-tab" role="tab" id={"duckdb-tab-"+doc.initial.editorId} aria-controls={"duckdb-query-"+doc.initial.editorId}
           aria-selected={queries.panel===doc.initial.editorId} tabIndex={queries.panel===doc.initial.editorId?0:-1} onClick={()=>visit(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
         <button className="icon-button" aria-label={"Close "+doc.name} disabled={!!queries.closing||closing} onClick={()=>queries.askClose(doc)}><Icon name="close"/></button></span>)}
-      {queries.docs.length>0 && <button className="sqlite-new-tab" aria-label="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</div>
+      {queries.docs.length>0 && <button className="sqlite-new-tab" aria-label="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</DocumentTabs>
       {(queries.opening||queries.error) && <p className="sqlite-query-notice" role="status">{queries.error||"Opening query session…"}</p>}
       <div hidden={queries.panel!=="connection"} id="duck-document" className="sqlite-document" role="tabpanel" aria-labelledby="duck-tab">
         <section className="duck-receipt" aria-label="DuckDB connection receipt">
@@ -160,7 +169,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
             <div><dt>Session lifetime</dt><dd>{database ? "Disconnect closes the database connection." : "Disconnect discards the in-memory workspace."}</dd></div>
             <div><dt>Session</dt><dd className="duck-path">{receipt.sessionId} <span>· DuckDB {receipt.duckdbVersion}</span></dd></div>
           </dl>
-          {live && !closing && <DuckdbPreview receipt={receipt} checking={checking} check={check} tableId={tableId}
+          {live && !closing && (!shared || receiptOpen) && <DuckdbPreview receipt={receipt} checking={checking} check={check} tableId={tableId}
             choose={id=>{queries.invalidate();choose(id);}} newQuery={newQuery} canOpen={!!canOpen}/>}
         </section>
       </div>

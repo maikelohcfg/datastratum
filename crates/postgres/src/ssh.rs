@@ -14,7 +14,7 @@ pub use datastratum_ssh::{Channel, Route};
 // Keep the SSH output pipe open while tokio-postgres owns its cancel transport.
 // When the TLS stream drops, stdin closes. OpenSSH can then finish forwarding
 // the cancel packet and the remote EOF before its process is reaped.
-struct CancelOutput(Arc<Mutex<tokio::process::ChildStdout>>);
+pub(crate) struct CancelOutput(Arc<Mutex<tokio::process::ChildStdout>>);
 impl AsyncRead for CancelOutput {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -25,11 +25,14 @@ impl AsyncRead for CancelOutput {
         Pin::new(&mut *stdout).poll_read(cx, buf)
     }
 }
-pub(crate) async fn cancel(
+pub(crate) async fn cancel<T>(
     channel: Channel,
     token: &tokio_postgres::CancelToken,
-    tls: super::transport::Handshake,
-) -> Result<(), super::Error> {
+    tls: T,
+) -> Result<(), super::Error>
+where
+    T: tokio_postgres::tls::TlsConnect<tokio::io::Join<CancelOutput, tokio::process::ChildStdin>>,
+{
     let Channel { io, mut child } = channel;
     let (read, write) = io.into_inner();
     let output = Arc::new(Mutex::new(read));

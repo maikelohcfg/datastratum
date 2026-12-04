@@ -49,6 +49,7 @@ struct Scope {
 }
 struct Change {
     owner: String,
+    window_owner: String,
     session: String,
     source: Arc<ChangeSource>,
     view: McpChangeGrant,
@@ -329,7 +330,7 @@ pub(super) async fn invoke<R: Runtime>(
             Ok(notify)
         })
     };
-    let notify = if matches!(
+    if matches!(
         request,
         ChangeTool::Propose { .. } | ChangeTool::Request { .. }
     ) {
@@ -337,21 +338,22 @@ pub(super) async fn invoke<R: Runtime>(
             let id = r.grant_for_request(session, &request)?;
             Ok(r.change(session, &id)?.source.clone())
         })?;
-        source
-            .with_authority(
-                &app.state::<crate::workspaces::Workspaces>()
-                    .for_session(&source.target.session_id)
-                    .await
-                    .workbench,
-                &app.state::<Profiles>(),
-                call,
-            )
-            .await?
+        let workspace = app
+            .state::<crate::workspaces::Workspaces>()
+            .for_session(&source.target.session_id)
+            .await;
+        let notify = source
+            .with_authority(&workspace.workbench, &app.state::<Profiles>(), call)
+            .await?;
+        if let Some(owner) = notify {
+            let _ = app.emit_to(
+                workspace.owner(),
+                "mcp-change-request",
+                json!({"clientId":owner}),
+            );
+        }
     } else {
-        call()?
-    };
-    if let Some(owner) = notify {
-        let _ = app.emit_to("main", "mcp-change-request", json!({"clientId":owner}));
+        call()?;
     }
     Ok(())
 }

@@ -189,18 +189,26 @@ pub fn connection_from_environment(
         host,
         port,
         database,
-        username,
-        source,
     }
-    .open(password, tls, (identity, 1), ca_file, None)
+    .open(
+        Some(
+            Credential::builder()
+                .username(username)
+                .password(password)
+                .source(source)
+                .build(),
+        ),
+        tls,
+        (identity, 1),
+        ca_file,
+        None,
+    )
 }
 
 struct Endpoint {
     host: String,
     port: u16,
     database: String,
-    username: String,
-    source: String,
 }
 
 fn tls_failure(cause: &MongoError) -> bool {
@@ -216,7 +224,7 @@ fn tls_failure(cause: &MongoError) -> bool {
 impl Endpoint {
     fn open(
         self,
-        password: String,
+        credential: Option<Credential>,
         tls: Tls,
         owner: (Uuid, u32),
         ca_file: Option<NamedTempFile>,
@@ -226,8 +234,6 @@ impl Endpoint {
             host,
             port,
             database,
-            username,
-            source,
         } = self;
         // Server selection wraps a heartbeat failure in a text-only timeout.
         // Keep only the typed TLS observation for this single endpoint.
@@ -239,13 +245,7 @@ impl Endpoint {
                 port: Some(port),
             }])
             .app_name("DataStratum".to_owned())
-            .credential(
-                Credential::builder()
-                    .username(username)
-                    .password(password)
-                    .source(source)
-                    .build(),
-            )
+            .credential(credential)
             .tls(tls)
             .sdam_event_handler(EventHandler::callback(move |event| {
                 if let SdamEvent::ServerHeartbeatFailed(failure) = event {
@@ -305,7 +305,7 @@ pub struct MongoConnection {
 
 impl MongoConnection {
     /// The host supplies native credential material and the certificate bytes bound
-    /// to the profile. Saved sessions always verify TLS and the endpoint hostname.
+    /// to the profile.
     pub fn from_profile(
         fields: &ProfileFields,
         host: String,
@@ -326,8 +326,23 @@ impl MongoConnection {
         owner: (Uuid, u32),
         forward: Option<Arc<datastratum_ssh::Forward>>,
     ) -> Result<Self, Error> {
+        Self::connect_saved(fields, host, Some(password), ca, owner, forward)
+    }
+
+    pub fn connect_saved(
+        fields: &ProfileFields,
+        host: String,
+        password: Option<&str>,
+        ca: Option<&[u8]>,
+        owner: (Uuid, u32),
+        forward: Option<Arc<datastratum_ssh::Forward>>,
+    ) -> Result<Self, Error> {
         let settings = fields.mongo.as_ref().ok_or(Error::Configuration)?;
-        if fields.ssh.is_some() != forward.is_some() || password.is_empty() {
+        if fields.ssh.is_some() != forward.is_some()
+            || fields.uses_password() != password.is_some()
+            || password.is_some_and(str::is_empty)
+            || (!fields.uses_tls() && (settings.ca.is_some() || ca.is_some()))
+        {
             return Err(Error::Configuration);
         }
         validate_target(&host, ConnectionMode::VerifiedTls)?;
@@ -341,22 +356,35 @@ impl MongoConnection {
             }
             _ => return Err(Error::Configuration),
         };
-        let tls = Tls::Enabled(
-            TlsOptions::builder()
-                .ca_file_path(ca_file.as_ref().map(|file| file.path().to_owned()))
-                .build(),
-        );
+        let tls = if fields.uses_tls() {
+            Tls::Enabled(
+                TlsOptions::builder()
+                    .ca_file_path(ca_file.as_ref().map(|file| file.path().to_owned()))
+                    .build(),
+            )
+        } else {
+            Tls::Disabled
+        };
+        let credential = password
+            .map(|password| {
+                Ok::<_, Error>(
+                    Credential::builder()
+                        .username(fields.username.clone())
+                        .password(password.to_owned())
+                        .source(database_name(
+                            fields.authentication_database().to_owned(),
+                            "authentication database",
+                        )?)
+                        .build(),
+                )
+            })
+            .transpose()?;
         Endpoint {
             host,
             port: fields.port,
-            database: database_name(fields.database.clone(), "database")?,
-            username: fields.username.clone(),
-            source: database_name(
-                fields.authentication_database().to_owned(),
-                "authentication database",
-            )?,
+            database: database_name(fields.initial_database().to_owned(), "database")?,
         }
-        .open(password.to_owned(), tls, owner, ca_file, forward)
+        .open(credential, tls, owner, ca_file, forward)
     }
     pub fn host(&self) -> &str {
         &self.host
@@ -376,7 +404,11 @@ impl MongoConnection {
             .credential
             .as_ref()
             .and_then(|c| c.username.as_deref())
-            .expect("native MongoDB principal")
+            .unwrap_or_default()
+    }
+
+    pub fn uses_credentials(&self) -> bool {
+        self.options.credential.is_some()
     }
 
     pub fn aggregation(
@@ -396,12 +428,18 @@ impl MongoConnection {
         &self,
         collection: &str,
     ) -> datastratum_mongodb::edit::UpdatePermission {
-        let source = self
+        let Some(source) = self
             .options
             .credential
             .as_ref()
             .and_then(|c| c.source.as_deref())
-            .expect("native MongoDB authentication database");
+        else {
+            return datastratum_mongodb::edit::anonymous_update_permission(
+                &self.database,
+                collection,
+            )
+            .await;
+        };
         datastratum_mongodb::edit::update_permission(
             &self.database,
             collection,
@@ -452,10 +490,23 @@ impl MongoConnection {
         Ok(observed)
     }
 
-    /// Authenticate the pool connection before presenting it as connected.
+    /// Check the configured database before presenting the connection.
     pub async fn verify(&self) -> Result<(), Error> {
         tokio::time::timeout(Duration::from_secs(8), async {
-            self.database.run_command(doc! { "ping": 1 }).await
+            let request = if self.options.credential.is_some() {
+                doc! { "ping": 1 }
+            } else {
+                // MongoDB accepts ping before authentication. Verify collection
+                // access without fetching names or documents for a no-credential profile.
+                doc! {
+                    "listCollections": 1,
+                    "filter": { "name": "" },
+                    "nameOnly": true,
+                    "cursor": { "batchSize": 1 },
+                    "maxTimeMS": 5000
+                }
+            };
+            self.database.run_command(request).await
         })
         .await
         .map_err(|_| datastratum_mongodb::Error::TimedOut)?
@@ -485,6 +536,13 @@ impl MongoConnection {
             activity,
         )
         .await
+    }
+
+    pub async fn discover_databases(
+        &self,
+        after: Option<&str>,
+    ) -> Result<Vec<String>, datastratum_mongodb::Error> {
+        datastratum_mongodb::discover_databases(&self.database, after).await
     }
 
     /// Close the connection after its cursors have been released.

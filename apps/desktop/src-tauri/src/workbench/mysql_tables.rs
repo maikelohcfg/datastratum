@@ -71,6 +71,7 @@ fn diagnostic(e: TableError) -> Error {
 struct Owner {
     profiles: Profiles,
     revision: (Uuid, u32),
+    database: String,
     retired: Arc<AtomicBool>,
 }
 impl Owner {
@@ -96,9 +97,16 @@ impl Owner {
     async fn connect(&self) -> Result<(MysqlConnection, ReadActivity)> {
         self.current().await?;
         let revision = self.revision;
+        let database = self.database.clone();
         let material = self
             .profiles
-            .run(move |r| r.saved_material(revision))
+            .run(move |r| {
+                if database.is_empty() {
+                    r.saved_material(revision)
+                } else {
+                    r.saved_material_for_database(revision, &database)
+                }
+            })
             .await
             .map_err(|message| error(Kind::Read, message))?;
         let client = material
@@ -235,6 +243,7 @@ impl Workbench {
         let owner = Owner {
             profiles: session.profiles.clone(),
             revision: session.owner,
+            database: session.target.database.clone(),
             retired: Default::default(),
         };
         let (client, audit) = owner.connect().await?;

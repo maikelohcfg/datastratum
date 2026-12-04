@@ -199,7 +199,7 @@ fn endpoint(
         host: f.host.clone(),
         port: f.port,
         role: f.username.clone(),
-        database: f.database.clone(),
+        database: f.initial_database().into(),
         schema: schema.into(),
         table: table.into(),
         version: None,
@@ -248,9 +248,10 @@ async fn source_entry(
         &source.table.schema,
         &source.table.name,
     );
-    if e.database != source.table.database_name() {
+    if !f.allows_database(source.table.database_name()) {
         return Err(STALE.into());
     }
+    e.database = source.table.database_name().into();
     e.role = source.table.role.clone();
     Ok((source, e, auth))
 }
@@ -261,7 +262,10 @@ async fn open_pg(
     oid: u32,
 ) -> Result<Pinned> {
     let owner = (uuid(&e.profile_id)?, e.revision);
-    let m = profiles.run(move |r| r.saved_material(owner)).await?;
+    let database = e.database.clone();
+    let m = profiles
+        .run(move |r| r.saved_material_for_database(owner, &database))
+        .await?;
     #[cfg(test)]
     let ca = profiles.fixture_ca();
     #[cfg(not(test))]
@@ -278,7 +282,10 @@ async fn open_pg(
 }
 async fn mysql(profiles: &Profiles, e: &TransferEndpoint, auth: &str) -> Result<MysqlConnection> {
     let owner = (uuid(&e.profile_id)?, e.revision);
-    let m = profiles.run(move |r| r.saved_material(owner)).await?;
+    let database = e.database.clone();
+    let m = profiles
+        .run(move |r| r.saved_material_for_database(owner, &database))
+        .await?;
     let c = m.connect_mysql_editor().await.map_err(|e| e.message)?;
     profiles.check_migration_profile(owner, auth)?;
     Ok(c)
@@ -534,7 +541,8 @@ pub(crate) async fn transfer_prepare(
     };
     s.destination.role = target.role.clone();
     let oid = grant.table.oid;
-    let mut pinned = match open_pg(&profiles, &s.source, &source_auth, oid).await {
+    let source_profiles = grant.saved_profiles().ok_or(STALE)?;
+    let mut pinned = match open_pg(source_profiles, &s.source, &source_auth, oid).await {
         Ok(p) => p,
         Err(e) => return Ok(blocked(s, e)),
     };

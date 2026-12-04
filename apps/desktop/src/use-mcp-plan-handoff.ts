@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { isForegroundWorkspace, WorkspaceKey } from "./native";
+import { isForegroundWorkspace, workbenchWindowLabel, WorkspaceKey } from "./native";
 import type { McpComparisonOpen, SnapshotReceipt } from "../../../packages/contracts/src/index";
 import { comparisonGrantApi } from "./mcp-comparison-native";
 
@@ -39,7 +39,7 @@ export function useMcpPlanHandoff(manual:Pair|null, manualKey:string, active:str
         current.current=ticket;setRequest(ticket);state.show(key);
       } catch { /* Revoked or retired requests leave the current document in place. */ }
       finally {taking=false;}
-    },{target:"main"}).catch(()=>null);
+    },{target:workbenchWindowLabel()}).catch(()=>null);
     return ()=>{alive=false;current.current=null;void unsub.then(remove=>remove?.()).catch(()=>{});};
   },[manualKey,workspace]);
   useEffect(()=>{

@@ -3,6 +3,7 @@ import type { KeyHashSource } from "../../../packages/contracts/src/index";
 import { base64, escapedKey, hex } from "./key-bytes";
 import { ByteViews, KeyName, KeyState } from "./key-inspector";
 import { Icon, type IconName } from "./icons";
+import { keyAuthentication } from "./key-profile";
 import type { HashRead, HashView } from "./hash-read";
 import "./hash-browser.css";
 
@@ -49,12 +50,13 @@ function SourceDialog({source,ended,close}:{source:KeyHashSource;ended:boolean;c
     return () => { d.close(); if (origin instanceof HTMLElement && origin.isConnected && origin.getClientRects().length) origin.focus(); };
   },[]);
   const identity=t.engine.endsWith(" (configured)") ? t.engine.replace(" (configured)"," · configured only") : t.engine + " · reported";
+  const authentication = keyAuthentication(t.keyUsername);
   return <dialog className="kh-source" ref={ref} aria-labelledby="hash-source-title" onCancel={e=>{e.preventDefault();close();}}>
     <h2 id="hash-source-title">Hash source</h2><p>Field scans and reads use the exact key and logical database shown here.</p>
     <Facts className="kh-facts" items={[
       ["Profile",t.connectionName+" · revision "+t.connectionRevision],["Environment",t.environment.charAt(0).toUpperCase()+t.environment.slice(1)],
       [source.verifiedTls ? "TLS endpoint" : "Endpoint",host+":"+t.port],["Server identity",identity],["Logical database","DB "+t.database],
-      ["Field scan","HSCAN NOVALUES · COUNT 50 hint"],["ACL user",t.keyUsername ?? "Unavailable"],
+      ["Field scan","HSCAN NOVALUES · COUNT 50 hint"],[authentication.label,authentication.value],
       ["Key session",(ended ? "Ended session " : "Session ")+t.sessionId],["Key · escaped bytes",escapedKey(source.key)],
       ["Key · Hex",source.key.length ? hex(source.key) : "0 bytes","hash-source-key-hex"],["Key · Base64",source.key.length ? base64(source.key) : "0 bytes"],
     ]}/><footer><button className="kb-button" onClick={close}>Close</button></footer></dialog>;
@@ -88,7 +90,8 @@ function FieldDetail({s,reopen}:{s:HashView;reopen:() => void}) {
     <header><div><h3>Field value</h3><p id="hash-value-caption">{byteCount(value.bytes.length)} returned · RESP bulk string</p></div><span className="kb-range">HGET</span></header>
     <ByteViews bytes={value.bytes} field/></section>;
   else if (s.ended) display=<Notice title="Key session ended" body="Open a new session for this pinned source." icon="plug" warning>{retry}</Notice>;
-  const context=["Key session "+target.sessionId,"ACL user "+(target.keyUsername ?? "Unavailable"),"DB "+target.database];
+  const authentication = keyAuthentication(target.keyUsername);
+  const context=["Key session "+target.sessionId,authentication.label+" "+authentication.value,"DB "+target.database];
   return <><div className="kb-identity kh-identity"><p className="kb-identity-caption"><Icon name="table"/>Selected field<span>{byteCount(bytes.length)}</span></p>
     <h3 id="hash-field-name"><KeyName label={fieldLabel(bytes)} empty={!bytes.length} emptyLabel="Empty field name"/></h3>
     <details><summary>Field name bytes<Icon name="chevron"/></summary><Facts className="kh-facts" items={[

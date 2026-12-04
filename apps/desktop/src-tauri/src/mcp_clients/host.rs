@@ -58,7 +58,15 @@ impl<R: Runtime> Host<R> {
                 let target = w.saved_postgres_target().await;
                 target.map(|target| (w, target))
             }
-            None => registry.saved_postgres_profile(&a.grant.owner).await,
+            None => {
+                registry
+                    .saved_postgres_database(
+                        &a.grant.owner,
+                        a.grant.revision,
+                        &a.grant.native.database,
+                    )
+                    .await
+            }
         };
         let (w, target) = bound.ok_or(if a.binding.is_some() {
             STALE

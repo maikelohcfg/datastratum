@@ -44,6 +44,12 @@ export async function verifyMongoProfile(page) {
   assert.equal(await auth.inputValue(), "events");
   await test.click();
   await sheet.getByText("Connection test passed", { exact: true }).waitFor();
+  const entries = await count("profile_credential");
+  await working.fill("archive");
+  await test.click(); await sheet.getByText("Connection test passed", { exact: true }).waitFor();
+  assert.equal(await count("profile_credential"), entries);
+  assert.equal(await auth.inputValue(), "events");
+  await working.fill("events");
   await auth.fill("not.a.database");
   const tested = await count("profile_test");
   await test.click();

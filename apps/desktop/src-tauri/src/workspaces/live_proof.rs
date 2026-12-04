@@ -225,6 +225,7 @@ fn several_connections_stay_open_isolated_and_close_cleanly() {
     let draft = tauri::async_runtime::block_on(crate::profile_commands::profile_save(
         app.state(),
         app.state(),
+        crate::workbench_windows::WindowOwner::primary(),
         draft.draft_id.clone(),
         draft.fields.clone(),
     ))

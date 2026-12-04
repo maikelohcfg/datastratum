@@ -2,12 +2,13 @@ use crate::mongo_browser::MongoBrowser;
 use crate::profile_network::diagnostic;
 use crate::profiles::{Profiles, id};
 use crate::workbench::Workbench;
+use crate::workbench_windows::{WindowOwner, require_window};
 use crate::workspaces::{Scoped, Workspaces};
 use datastratum_core::{
     ProfileCheck, ProfileCheckStatus, ProfileDraft, ProfileEngine, ProfileFields, ProfileSummary,
     WorkbenchContext,
 };
-use tauri::State;
+use tauri::{Runtime, State, WebviewWindow};
 use uuid::Uuid;
 
 #[tauri::command]
@@ -20,23 +21,37 @@ pub async fn profiles_list(
 }
 
 #[tauri::command]
-pub async fn profile_open(
+pub async fn profile_open<R: Runtime>(
     profiles: State<'_, Profiles>,
+    window: WebviewWindow<R>,
     profile_id: Option<String>,
     engine: Option<ProfileEngine>,
 ) -> Result<ProfileDraft, String> {
     let profile = profile_id.as_deref().map(id).transpose()?;
+    let _action = profiles.actions.lock().await;
+    require_window(&window)?;
+    let owner = window.label().to_owned();
     profiles
         .run(move |r| {
             r.refresh_storage();
-            r.open_engine(profile, engine)
+            r.open_engine_for(&owner, profile, engine)
         })
         .await
 }
 
 /// A saved profile stays read-only while any connection workspace holds it open.
-async fn editable(profiles: &Profiles, workspaces: &Workspaces, draft: Uuid) -> Result<(), String> {
-    let owner = profiles.run(move |r| r.current_profile_id(draft)).await?;
+async fn editable(
+    profiles: &Profiles,
+    workspaces: &Workspaces,
+    draft: Uuid,
+    window_owner: String,
+) -> Result<(), String> {
+    let owner = profiles
+        .run(move |r| {
+            r.require_window_draft(draft, &window_owner)?;
+            r.current_profile_id(draft)
+        })
+        .await?;
     if owner.is_some() && workspaces.has_active(owner).await {
         return Err("Disconnect this profile before editing it.".into());
     }
@@ -47,38 +62,45 @@ async fn editable(profiles: &Profiles, workspaces: &Workspaces, draft: Uuid) -> 
 pub async fn profile_save(
     profiles: State<'_, Profiles>,
     workspaces: State<'_, Workspaces>,
+    owner: WindowOwner,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workspaces, draft).await?;
+    editable(&profiles, &workspaces, draft, owner.into_label()).await?;
     profiles.run(move |r| r.save(draft, fields)).await
 }
 
 #[tauri::command]
 pub async fn profile_discard(
     profiles: State<'_, Profiles>,
+    owner: WindowOwner,
     draft_id: String,
 ) -> Result<(), String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    profiles.run(move |r| r.discard(draft)).await
+    profiles
+        .run(move |r| r.discard_for(draft, owner.label()))
+        .await
 }
 
 #[tauri::command]
 pub async fn profile_test(
     profiles: State<'_, Profiles>,
     workspaces: State<'_, Workspaces>,
+    owner: WindowOwner,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileCheck, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workspaces, draft).await?;
+    editable(&profiles, &workspaces, draft, owner.into_label()).await?;
     let (material, owner) = profiles
         .run(move |r| r.material(draft, &fields, false))
         .await?;
+    let transport = material.connection_test_transport();
+    let password = material.fields.uses_password();
     let check = if material.fields.mysql.is_some() {
         crate::profile_network::mysql::test(material).await
     } else if let Some(key) = &material.fields.key {
@@ -94,13 +116,20 @@ pub async fn profile_test(
                     format!("SELECT {db} succeeded.")
                 };
                 let identity = if version.is_some() {
-                    "Verified TLS and ACL authentication succeeded."
+                    ""
                 } else {
-                    "INFO returned NOPERM. Only the configured engine is known."
+                    " INFO returned NOPERM. Only the configured engine is known."
+                };
+                let auth = if password {
+                    "ACL authentication succeeded."
+                } else {
+                    "No credentials were sent."
                 };
                 let mut check = diagnostic(
                     ProfileCheckStatus::Ok,
-                    &format!("{db_observation} {identity} The temporary connection closed."),
+                    &format!(
+                        "{db_observation} Connected over {transport}. {auth}{identity} The temporary connection closed."
+                    ),
                 );
                 check.key_identity = Some(Box::new(datastratum_core::KeyProfileIdentity {
                     engine,
@@ -134,7 +163,9 @@ pub async fn profile_test(
             .map(|()| {
                 diagnostic(
                     ProfileCheckStatus::Ok,
-                    "The verified test connection succeeded and its session closed.",
+                    &format!(
+                        "The test connection succeeded over {transport} and its session closed."
+                    ),
                 )
             })
             .unwrap_or_else(|check| check)
@@ -155,7 +186,8 @@ pub async fn profile_select_ca(
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workspaces, draft).await?;
+    require_window(&window)?;
+    editable(&profiles, &workspaces, draft, window.label().to_owned()).await?;
     let before = fields.clone();
     profiles
         .run(move |registry| registry.can_select_ca(draft, &before))
@@ -180,13 +212,14 @@ pub async fn profile_select_ca(
 pub async fn profile_pin(
     profiles: State<'_, Profiles>,
     workspaces: State<'_, Workspaces>,
+    owner: WindowOwner,
     draft_id: String,
     fields: ProfileFields,
     fingerprint: String,
 ) -> Result<ProfileCheck, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workspaces, draft).await?;
+    editable(&profiles, &workspaces, draft, owner.into_label()).await?;
     let requested = fields.clone();
     profiles.run(move |r| r.can_pin(draft, &requested)).await?;
     let bastion = fields
@@ -220,31 +253,187 @@ pub async fn profile_connect(
     profiles: State<'_, Profiles>,
     workspaces: State<'_, Workspaces>,
     workbench: Scoped<Workbench>,
-    mongo: Scoped<MongoBrowser>,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<WorkbenchContext, serde_json::Value> {
-    let _action = workbench.profile_action(&profiles.actions).await;
-    if workbench.workspace().is_closing() {
+    connect_workspace(
+        &profiles,
+        &workspaces,
+        workbench.workspace(),
+        draft_id,
+        fields,
+    )
+    .await
+}
+
+pub(crate) async fn connect_workspace(
+    profiles: &Profiles,
+    workspaces: &Workspaces,
+    workspace: &std::sync::Arc<crate::workspaces::Workspace>,
+    draft_id: String,
+    fields: ProfileFields,
+) -> Result<WorkbenchContext, serde_json::Value> {
+    let _action = workspace.profile_action(&profiles.actions).await;
+    let _route = workspace.mongo.route.lock().await;
+    if workspace.is_closing() {
         return Err("This connection is closing.".into());
     }
-    let _route = mongo.route.lock().await;
+    if workspace.is_database_target() {
+        return Err("Open the saved profile from a server workspace.".into());
+    }
+    if workspace.has_active(None).await || workspace.mongo.has_active(None).await {
+        return Err("Disconnect the active session before connecting to this profile.".into());
+    }
+    workspace.clear_server_login();
+    let draft = id(&draft_id)?;
+    let window_owner = workspace.owner().to_owned();
+    let (material, owner) = profiles
+        .run(move |r| {
+            r.require_window_draft(draft, &window_owner)?;
+            r.material(draft, &fields, true)
+        })
+        .await?;
+    let owner = owner.ok_or("Save the profile before connecting.")?;
+    workspaces.check_database_owner(workspace.key(), owner)?;
+    if workspaces.open_elsewhere(owner.0, workspace.key()).await {
+        return Err("This server is already connected in this window.".into());
+    }
+    let login = crate::profiles::ServerLogin::capture(owner, &material);
+    let scoped_profiles = profiles.with_login_from(workspace);
+    let context = connect_material(workspace, &scoped_profiles, material, owner, None).await?;
+    workspace.retain_server_login(login);
+    Ok(context)
+}
+
+#[tauri::command]
+pub(crate) async fn workspace_open_database(
+    profiles: State<'_, Profiles>,
+    workspaces: State<'_, Workspaces>,
+    workbench: Scoped<Workbench>,
+    session_id: String,
+    database: String,
+) -> Result<datastratum_core::DatabaseWorkspace, serde_json::Value> {
+    let parent = workbench.workspace();
+    let parent_route = parent.mongo.route.lock().await;
+    if parent.is_closing() || parent.is_database_target() {
+        return Err("Open databases from an active server connection.".into());
+    }
+    if database.is_empty() || database.len() > 1024 || database.contains('\0') {
+        return Err("Enter a valid database name.".into());
+    }
+    let owner = parent
+        .saved_session(&session_id)
+        .ok_or("This server session is no longer active.")?;
+    profiles.run(move |r| r.check_revision(owner)).await?;
+    let context = saved_context(parent, owner, Some(&session_id))
+        .await?
+        .ok_or("This server session is no longer active.")?;
+    if matches!(&context, WorkbenchContext::Connected { target } if target.database == database) {
+        profiles.run(move |r| r.check_revision(owner)).await?;
+        if !workspaces.database_session_current(parent, &session_id, owner) {
+            return Err("This server session is no longer active.".into());
+        }
+        return Ok(datastratum_core::DatabaseWorkspace {
+            workspace_key: parent.key().to_string(),
+            context,
+        });
+    }
+
+    let workspace = workspaces.database_target(parent, owner, &database)?;
+    drop(parent_route);
+    let route = workspace.mongo.route.lock().await;
+    if workspace.is_closing() || !workspaces.database_session_current(parent, &session_id, owner) {
+        if !workspace.is_closing()
+            && !workspace.has_active(None).await
+            && !workspace.mongo.has_active(None).await
+        {
+            workspaces.retire_database_target(&workspace);
+        }
+        return Err("This server session is no longer active.".into());
+    }
+    let scoped_profiles = profiles.with_login_from(parent);
+    let mut reused = false;
+    let connected = async {
+        let context = if let Some(context) = saved_context(&workspace, owner, None).await? {
+            reused = true;
+            context
+        } else {
+            let selected = database.clone();
+            let material = scoped_profiles
+                .run(move |r| r.saved_material_for_database(owner, &selected))
+                .await?;
+            connect_material(
+                &workspace,
+                &scoped_profiles,
+                material,
+                owner,
+                Some(database.clone()),
+            )
+            .await?
+        };
+        let WorkbenchContext::Connected { target } = &context else {
+            return Err("The database session is no longer active.".into());
+        };
+        if target.database != database {
+            return Err("The server opened a different database.".into());
+        }
+        profiles.run(move |r| r.check_revision(owner)).await?;
+        if !workspaces.database_session_current(parent, &session_id, owner)
+            || !workspaces.database_session_current(&workspace, &target.session_id, owner)
+        {
+            return Err("The connection changed while the database was opening.".into());
+        }
+        Ok(context)
+    }
+    .await;
+    match connected {
+        Ok(context) => Ok(datastratum_core::DatabaseWorkspace {
+            workspace_key: workspace.key().to_string(),
+            context,
+        }),
+        Err(error) if !reused => {
+            workspaces.retire_database_target(&workspace);
+            drop(route);
+            let _ = workspaces
+                .close_for(workspace.owner(), workspace.key())
+                .await;
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn saved_context(
+    workspace: &crate::workspaces::Workspace,
+    owner: (Uuid, u32),
+    session: Option<&str>,
+) -> Result<Option<WorkbenchContext>, String> {
+    let context = if workspace.keys.has_active(Some(owner.0)).await {
+        workspace.keys.context(false).await?
+    } else if workspace.mongo.has_active(Some(owner.0)).await {
+        workspace.mongo.context(false).await?
+    } else {
+        Some(workspace.context(false).await?)
+    };
+    Ok(context.filter(|context| {
+        matches!(context, WorkbenchContext::Connected { target }
+        if session.is_none_or(|session| target.session_id == session)
+            && workspace.saved_session(&target.session_id) == Some(owner)
+            && !workspace.is_closing())
+    }))
+}
+
+async fn connect_material(
+    workspace: &crate::workspaces::Workspace,
+    profiles: &Profiles,
+    material: crate::profile_network::Material,
+    owner: (Uuid, u32),
+    database: Option<String>,
+) -> Result<WorkbenchContext, serde_json::Value> {
+    let workbench = &workspace.workbench;
+    let mongo = &workspace.mongo;
+    let fields = material.fields.clone();
     let connected: Result<WorkbenchContext, serde_json::Value> = async {
-        // Each workspace holds one connection. Other workspaces keep theirs open.
-        if workbench.has_active(None).await || mongo.has_active(None).await {
-            return Err("Disconnect the active session before connecting to this profile.".into());
-        }
-        let draft = id(&draft_id)?;
-        let requested = fields.clone();
-        let (material, owner) = profiles
-            .run(move |r| r.material(draft, &requested, true))
-            .await?;
-        let owner = owner.ok_or("Save the profile before connecting.")?;
-        // One workspace per saved profile keeps every grant, job and disconnect bound to
-        // exactly one open connection of that profile.
-        if workspaces.open_elsewhere(owner.0, workbench.key()).await {
-            return Err("This profile is already open in another connection tab.".into());
-        }
         if fields.mysql.is_some() {
             let client = match material.connect_mysql().await {
                 Ok(client) => client,
@@ -254,7 +443,7 @@ pub async fn profile_connect(
                 }
             };
             let context = workbench
-                .connect_mysql(client, owner, fields, &profiles)
+                .connect_mysql(client, owner, fields, profiles)
                 .await?;
             mongo.selected_other().await;
             workbench.keys.selected_other().await;
@@ -263,14 +452,14 @@ pub async fn profile_connect(
             let client = match material.connect_key().await {
                 Ok(client) => client,
                 Err(cause) => {
-                    return Err(connect_failure(&profiles, owner, cause.diagnostic())
+                    return Err(connect_failure(profiles, owner, cause.diagnostic())
                         .await
                         .into());
                 }
             };
             let result = workbench
                 .keys
-                .connect_saved(client, owner, fields, profiles.inner().clone())
+                .connect_saved(client, owner, fields, profiles.clone())
                 .await?;
             let _ = workbench.close().await;
             mongo.selected_other().await;
@@ -278,36 +467,48 @@ pub async fn profile_connect(
         } else if fields.mongo.is_some() {
             let client = match material.connect_mongo(owner).await {
                 Ok(client) => client,
-                Err(check) => return Err(connect_failure(&profiles, owner, check).await.into()),
+                Err(check) => return Err(connect_failure(profiles, owner, check).await.into()),
             };
             let result = mongo
-                .connect_saved(client, owner, fields, profiles.inner().clone())
+                .connect_saved(client, owner, fields, profiles.clone())
                 .await?;
             let _ = workbench.close().await;
             workbench.keys.selected_other().await;
             Ok(result)
         } else {
-            let live = match material.connect(None).await {
+            #[cfg(test)]
+            let ca = profiles.fixture_ca();
+            #[cfg(not(test))]
+            let ca = None;
+            let live = match material.connect(ca).await {
                 Ok(live) => live,
-                Err(check) => return Err(connect_failure(&profiles, owner, check).await.into()),
+                Err(check) => return Err(connect_failure(profiles, owner, check).await.into()),
             };
-            let result = workbench
-                .connect_saved(live, owner, fields, profiles.inner())
-                .await?;
+            let result = if let Some(database) = database.as_deref() {
+                workbench
+                    .connect_saved_at(live, owner, fields, profiles, Some(database))
+                    .await?
+            } else {
+                workbench
+                    .connect_saved(live, owner, fields, profiles)
+                    .await?
+            };
             mongo.selected_other().await;
             workbench.keys.selected_other().await;
             Ok(result)
         }
     }
     .await;
-    // A close that ran while this connect waited leaves the new session in a workspace
-    // that has left. End it, so its end is recorded, and report that instead.
+    // A concurrent close can finish while the connection is opening.
     if let Some(mut message) = workbench.closed_meanwhile().await {
         if let Err(error) = mongo.shutdown().await {
             message.push(' ');
             message.push_str(&error);
         }
         return Err(message.into());
+    }
+    if workspace.is_closing() {
+        return Err("This connection is closing.".into());
     }
     connected
 }
@@ -326,23 +527,54 @@ async fn connect_failure(profiles: &Profiles, owner: (Uuid, u32), check: Profile
 #[tauri::command]
 pub async fn profile_disconnect(
     profiles: State<'_, Profiles>,
+    workspaces: State<'_, Workspaces>,
     workbench: Scoped<Workbench>,
     mongo: Scoped<MongoBrowser>,
     profile_id: String,
     session_id: String,
 ) -> Result<(), String> {
     let action = workbench.profile_action(&profiles.actions).await;
-    let _route = mongo.route.lock().await;
+    let route = mongo.route.lock().await;
     let (profile, session) = (id(&profile_id)?, id(&session_id)?);
-    if workbench.keys.has_active(Some(profile)).await {
-        workbench.keys.disconnect(profile, session).await
-    } else if mongo.has_active(Some(profile)).await {
-        mongo.disconnect(profile, session).await
-    } else {
-        workbench
-            .disconnect_releasing(profile, session, Some(action))
-            .await
+    if workbench
+        .workspace()
+        .saved_session(&session.to_string())
+        .is_none_or(|(owner, _)| owner != profile)
+    {
+        return Err("This session is no longer active.".into());
     }
+    if workbench.workspace().is_database_target() {
+        workspaces.retire_database_target(workbench.workspace());
+        drop(route);
+        drop(action);
+        return workspaces
+            .close_for(workbench.workspace().owner(), workbench.key())
+            .await
+            .map(|_| ());
+    }
+    let disconnect = async {
+        if workbench.keys.has_active(Some(profile)).await {
+            workbench.keys.disconnect(profile, session).await
+        } else if mongo.has_active(Some(profile)).await {
+            mongo.disconnect(profile, session).await
+        } else {
+            workbench
+                .disconnect_releasing(profile, session, Some(action))
+                .await
+        }
+    };
+    // Retire child command routing as soon as disconnect starts, and wait for each
+    // audited session to close before releasing this server's profile route.
+    let (children, parent) =
+        tokio::join!(workspaces.disconnect_children(workbench.key()), disconnect);
+    if workbench
+        .workspace()
+        .saved_session(&session.to_string())
+        .is_none()
+    {
+        workbench.workspace().clear_server_login();
+    }
+    crate::workspaces::database_targets::combine(children, parent)
 }
 
 #[tauri::command]
@@ -355,7 +587,8 @@ pub async fn profile_credential(
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workspaces, draft).await?;
+    require_window(&window)?;
+    editable(&profiles, &workspaces, draft, window.label().to_owned()).await?;
     let target = fields.clone();
     let context = profiles
         .run(move |r| {
@@ -373,12 +606,13 @@ pub async fn profile_credential(
 pub async fn profile_reconcile(
     profiles: State<'_, Profiles>,
     workspaces: State<'_, Workspaces>,
+    owner: WindowOwner,
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<ProfileDraft, String> {
     let _action = profiles.actions.lock().await;
     let draft = id(&draft_id)?;
-    editable(&profiles, &workspaces, draft).await?;
+    editable(&profiles, &workspaces, draft, owner.into_label()).await?;
     profiles
         .run(move |r| {
             r.refresh_storage();

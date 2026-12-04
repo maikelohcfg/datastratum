@@ -9,6 +9,7 @@ mod ai_index_integration;
 mod ai_providers;
 mod background_jobs;
 mod backup_commands;
+mod database_discovery;
 mod draft_commands;
 #[cfg(test)]
 mod duckdb_editor_ipc_tests;
@@ -83,6 +84,8 @@ mod profile_network;
 mod profiles;
 mod schedules;
 #[cfg(test)]
+mod server_explorer_ipc_tests;
+#[cfg(test)]
 mod sqlite_catalog_ipc_tests;
 #[cfg(test)]
 mod sqlite_editor_ipc_tests;
@@ -95,6 +98,7 @@ mod table_commands;
 mod transfer_commands;
 mod tunnel;
 mod workbench;
+mod workbench_windows;
 mod workspaces;
 
 use datastratum_application::connection::ConnectionMode;
@@ -343,16 +347,29 @@ fn main() {
             // A launcher connection opens in the first workspace. Saved profiles and local
             // files can open further workspaces in the same window.
             app.manage(Workspaces::new(shared, first));
+            app.manage(workbench_windows::WorkbenchWindows::default());
             schedules::start(app.handle().clone());
             mcp_clients::start_mcp_host(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                workbench_windows::destroyed(window.app_handle(), window.label());
+            }
+        })
+        .invoke_handler(workbench_windows::authorize(tauri::generate_handler![
             shell_ready,
             workbench_context,
             workspaces::workspaces_list,
             workspaces::workspace_open,
             workspaces::workspace_close,
+            profile_commands::workspace_open_database,
+            database_discovery::connection_databases,
+            database_discovery::connection_collections,
+            database_discovery::connection_schemas,
+            workbench_windows::workbench_window_open,
+            workbench_windows::workbench_window_start,
+            workbench_windows::workbench_window_close,
             workbench::snapshots::snapshot_schemas,
             workbench::snapshots::snapshot_start,
             workbench::snapshots::snapshot_status,
@@ -703,7 +720,7 @@ fn main() {
             profile_commands::profile_disconnect,
             profile_commands::profile_credential,
             profile_commands::profile_reconcile
-        ])
+        ]))
         .build(context)
         .expect("DataStratum could not start its native shell")
         .run(|app, event| {
@@ -712,15 +729,25 @@ fn main() {
                     label,
                     event: tauri::WindowEvent::CloseRequested { api, .. },
                     ..
-                } if label == "main" && app.state::<schedules::Schedules>().closing_request() => {
+                } if app.state::<Workspaces>().is_last_window(label)
+                    && app.state::<schedules::Schedules>().closing_request() =>
+                {
                     api.prevent_close();
-                    let _ = tauri::Emitter::emit_to(app, "main", "schedule-close-request", ());
+                    let _ =
+                        tauri::Emitter::emit_to(app, label.as_str(), "schedule-close-request", ());
                 }
                 tauri::RunEvent::ExitRequested { api, .. }
                     if app.state::<schedules::Schedules>().closing_request() =>
                 {
-                    api.prevent_exit();
-                    let _ = tauri::Emitter::emit_to(app, "main", "schedule-close-request", ());
+                    if let Some(label) = workbench_windows::hold_scheduled_exit(app) {
+                        api.prevent_exit();
+                        let _ = tauri::Emitter::emit_to(
+                            app,
+                            label.as_str(),
+                            "schedule-close-request",
+                            (),
+                        );
+                    }
                 }
                 _ => {}
             }

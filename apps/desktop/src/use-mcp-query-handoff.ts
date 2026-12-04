@@ -1,5 +1,5 @@
 import { invoke } from "./native";
-import { isForegroundWorkspace, WorkspaceKey } from "./native";
+import { isForegroundWorkspace, workbenchWindowLabel, WorkspaceKey } from "./native";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { McpQueryOpen } from "../../../packages/contracts/src/index";
@@ -64,7 +64,7 @@ export function useMcpQueryHandoff(options:Options) {
     const unsub=listen<string>("mcp-query-editor-request",({payload:id})=>{
       // Taking a request consumes it: only the connection on screen may take one.
       if(typeof id==="string" && isForegroundWorkspace(workspace))void receive(async()=>({requestId:id,open:await queryApi.take(id)})).catch(()=>{});
-    },{target:"main"}).catch(()=>null);
+    },{target:workbenchWindowLabel()}).catch(()=>null);
     return ()=>{alive.current=false;current.current?.release?.();current.current=null;void unsub.then(remove=>remove?.()).catch(()=>{});};
   },[receive,workspace]);
   useEffect(()=>{

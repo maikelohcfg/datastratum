@@ -34,14 +34,18 @@ impl Origin {
             && self.target.connection_revision == other.target.connection_revision
             && self.auth == other.auth
     }
-    pub async fn live(&self, p: &Profiles) -> Result<LiveDatabase> {
+    pub async fn live(&self, w: &Workbench) -> Result<LiveDatabase> {
+        let profiles = w.saved_postgres_profiles(&self.target).await.ok_or(STALE)?;
         let owner = (
             parse(&self.target.connection_id)?,
             self.target.connection_revision,
         );
-        let m = p.run(move |r| r.saved_material(owner)).await?;
+        let database = self.target.database.clone();
+        let m = profiles
+            .run(move |r| r.saved_material_for_database(owner, &database))
+            .await?;
         #[cfg(test)]
-        let ca = p.fixture_ca();
+        let ca = profiles.fixture_ca();
         #[cfg(not(test))]
         let ca = None;
         m.connect(ca).await.map_err(|e| match e.sqlstate {

@@ -9,6 +9,13 @@ const PAGE_BYTES: usize = 256 * 1024;
 const OBJECT_ROWS: usize = 25;
 const COLUMN_ROWS: usize = 50;
 
+const DATABASES: &str = r"
+SELECT CAST(SCHEMA_NAME AS BINARY)
+FROM information_schema.SCHEMATA
+WHERE CAST(SCHEMA_NAME AS BINARY) > CAST(? AS BINARY)
+ORDER BY CAST(SCHEMA_NAME AS BINARY)
+LIMIT 41";
+
 // Casting the returned text to binary prevents character-set rewriting in
 // transport. Metadata names are bounded by the server's identifier limit.
 const OBJECTS: &str = r"
@@ -259,6 +266,21 @@ impl MysqlConnection {
         }
         let next = objects.last().filter(|_| more).map(|o| o.name.clone());
         Ok(ObjectPage { objects, next })
+    }
+
+    /// MySQL and MariaDB expose only schemas visible to the authenticated account.
+    pub async fn discover_databases(
+        &mut self,
+        after: Option<&str>,
+    ) -> Result<Vec<String>, CatalogError> {
+        if after.is_some_and(|name| !name_ok(name)) {
+            return Err(CatalogFailure::Invalid.into());
+        }
+        self.catalog_rows(DATABASES, (after.unwrap_or(""),).into(), 41)
+            .await?
+            .iter()
+            .map(|row| string(row, 0, NAME_BYTES))
+            .collect()
     }
 
     pub async fn list_columns(

@@ -45,7 +45,7 @@ impl Fixture {
             .unwrap();
         Editor::create(
             native,
-            self.connection,
+            self.connection.into(),
             3,
             self.activity.clone(),
             self.results.clone(),

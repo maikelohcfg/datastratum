@@ -117,9 +117,26 @@ struct Handle {
     finished: watch::Receiver<Option<Result<(), EditorError>>>,
 }
 
+/// The saved profile identifies an editor to its caller. Its journal owner
+/// separates locally retained SQL for databases opened from the same profile.
+#[derive(Clone, Copy)]
+pub struct EditorConnection {
+    pub profile: Uuid,
+    pub journal: Uuid,
+}
+
+impl From<Uuid> for EditorConnection {
+    fn from(profile: Uuid) -> Self {
+        Self {
+            profile,
+            journal: profile,
+        }
+    }
+}
+
 struct Shared {
     runtime: tokio::runtime::Handle,
-    connection: Uuid,
+    connection: EditorConnection,
     revision: u32,
     replay_salt: Uuid,
     lease: Arc<SessionLease>,
@@ -325,7 +342,7 @@ impl Shared {
     fn snapshot(&self, state: &State) -> EditorSnapshot {
         EditorSnapshot {
             editor_id: self.lease.id().to_string(),
-            connection_id: self.connection.to_string(),
+            connection_id: self.connection.profile.to_string(),
             connection_revision: self.revision,
             transaction: state.transaction,
             batch: state.batch.as_ref().map(|batch| batch.view.clone()),
@@ -404,7 +421,7 @@ impl Shared {
     fn context(&self, id: Uuid) -> OperationContext {
         OperationContext {
             operation_id: id.to_string(),
-            connection_id: self.connection.to_string(),
+            connection_id: self.connection.journal.to_string(),
             connection_revision: self.revision,
             session_id: self.lease.id().to_string(),
         }
@@ -525,23 +542,31 @@ impl Editor {
         activity: Activity,
         results: EditorResults,
     ) -> Result<Self, EditorError> {
-        Self::create(native, connection, revision, activity, results, None).await
+        Self::create(native, connection.into(), revision, activity, results, None).await
     }
 
     pub async fn new_guarded(
         native: Session,
-        connection: Uuid,
+        connection: impl Into<EditorConnection>,
         revision: u32,
         activity: Activity,
         results: EditorResults,
         guard: EditorGuard,
     ) -> Result<Self, EditorError> {
-        Self::create(native, connection, revision, activity, results, Some(guard)).await
+        Self::create(
+            native,
+            connection.into(),
+            revision,
+            activity,
+            results,
+            Some(guard),
+        )
+        .await
     }
 
     async fn create(
         native: Session,
-        connection: Uuid,
+        connection: EditorConnection,
         revision: u32,
         activity: Activity,
         results: EditorResults,

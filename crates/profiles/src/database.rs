@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = 0x44535046; // DSPF
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 // A v2 process can keep its SQLite handle open during an upgrade. Retiring
 // its table name prevents it from resolving a MongoDB credential as PostgreSQL.
@@ -44,6 +44,16 @@ UPDATE saved_profile SET engine=previous_engine WHERE previous_engine!='postgres
 ALTER TABLE saved_profile DROP COLUMN previous_engine;
 CREATE TRIGGER immutable_profile_engine BEFORE UPDATE OF engine ON saved_profile
     WHEN OLD.engine != NEW.engine BEGIN SELECT RAISE(ABORT,'immutable profile engine'); END;";
+
+// A running v5 client must never interpret the new settings as its old
+// mandatory-TLS, database-bound password profile.
+const SERVER_PROFILES: &str = "ALTER TABLE saved_profile RENAME TO server_profile;
+ALTER TABLE server_profile ADD COLUMN transport TEXT
+    CHECK(transport IN ('verified_tls','plain'));
+ALTER TABLE server_profile ADD COLUMN authentication TEXT
+    CHECK(authentication IN ('password','none') AND (authentication != 'none' OR native_ref IS NULL));
+ALTER TABLE server_profile ADD COLUMN credential_scope TEXT
+    CHECK(credential_scope IN ('database','server'));";
 
 const RESERVATIONS: &str = "CREATE TABLE reserved_native (
     reference TEXT PRIMARY KEY CHECK(reference GLOB 'native:*')
@@ -90,6 +100,7 @@ fn initialize(parent: &Path, path: &Path) -> Result<(), Error> {
     tx.execute_batch(MONGO)?;
     tx.execute_batch(KEY_PROFILES)?;
     tx.execute_batch(MYSQL_PROFILES)?;
+    tx.execute_batch(SERVER_PROFILES)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
@@ -202,7 +213,7 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
         return Err(Error::WrongDatabase);
     }
     match tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? {
-        old @ 1..=4 => {
+        old @ 1..=5 => {
             if old == 1 {
                 tx.execute_batch(RESERVATIONS)?;
             }
@@ -212,7 +223,10 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
             if old < 4 {
                 tx.execute_batch(KEY_PROFILES)?;
             }
-            tx.execute_batch(MYSQL_PROFILES)?;
+            if old < 5 {
+                tx.execute_batch(MYSQL_PROFILES)?;
+            }
+            tx.execute_batch(SERVER_PROFILES)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         }
         VERSION => {}
@@ -228,9 +242,74 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
 mod tests {
     use super::*;
     use crate::{ProfileStore, SelectedCa};
-    use datastratum_core::{KeyProfileEngine, KeyProfileSettings, ProfileEngine};
+    use datastratum_core::{
+        KeyProfileEngine, KeyProfileSettings, ProfileAuthentication, ProfileCredentialScope,
+        ProfileEngine, ProfileTransport,
+    };
     use rusqlite::params;
     use uuid::Uuid;
+
+    #[test]
+    fn version_five_keeps_the_same_server_credential_during_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.sqlite");
+        let mut old = Connection::open(&path).unwrap();
+        let id = Uuid::new_v4();
+        let reference = format!("native:{}", Uuid::new_v4());
+        let tx = old.transaction().unwrap();
+        for ddl in [SCHEMA, RESERVATIONS, MONGO, KEY_PROFILES, MYSQL_PROFILES] {
+            tx.execute_batch(ddl).unwrap();
+        }
+        tx.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        tx.pragma_update(None, "user_version", 5).unwrap();
+        tx.execute(
+            "INSERT INTO saved_profile(id,revision,name,environment,host,port,db_name,username,storage,native_ref)
+             VALUES(?1,3,'Legacy','staging','pg.invalid',5432,'old','reader','native',?2)",
+            params![id.to_string(), reference],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let mut store = ProfileStore::open(&path).unwrap();
+        let legacy = store.get(id).unwrap();
+        assert!(legacy.fields.uses_tls());
+        assert!(legacy.fields.uses_password());
+        assert!(legacy.fields.allows_database("old"));
+        assert!(legacy.fields.allows_database("other"));
+        assert_eq!(legacy.credential.unwrap().to_string(), reference);
+        assert!(
+            old.query_row("SELECT native_ref FROM saved_profile", [], |row| row
+                .get::<_, String>(0))
+                .is_err()
+        );
+
+        let mut updated = legacy.fields;
+        updated.transport = Some(ProfileTransport::Plain);
+        let mut broadened = updated.clone();
+        broadened.credential_scope = Some(ProfileCredentialScope::Server);
+        assert!(crate::same_credential_target(&broadened, &updated));
+        let mut verified = updated.clone();
+        verified.transport = Some(ProfileTransport::VerifiedTls);
+        assert!(!crate::same_credential_target(&verified, &updated));
+        updated.authentication = Some(ProfileAuthentication::None);
+        updated.credential_scope = Some(ProfileCredentialScope::Server);
+        updated.database.clear();
+        assert!(
+            store
+                .save(Some((id, 3)), updated.clone(), legacy.credential)
+                .is_err()
+        );
+        let saved = store.save(Some((id, 3)), updated.clone(), None).unwrap();
+        assert_eq!(saved.retired_credential, legacy.credential);
+        assert!(saved.profile.credential.is_none());
+        assert_eq!(store.get(id).unwrap().fields, updated);
+        assert!(updated.allows_database("other"));
+        assert_eq!(updated.initial_database(), "postgres");
+        assert_eq!(
+            store.pending_native_cleanup(1).unwrap(),
+            [legacy.credential.unwrap()]
+        );
+    }
 
     #[test]
     fn version_four_preserves_key_profiles_authorities_and_pending_native_recovery() {

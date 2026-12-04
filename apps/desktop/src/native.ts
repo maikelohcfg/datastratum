@@ -1,12 +1,20 @@
 import { invoke as nativeInvoke, isTauri, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MetadataColumns, MetadataPage, WorkbenchContext } from "../../../packages/contracts/src/index";
 
 // Each open connection lives in its own native workspace. Every command names
 // exactly one through this header; Rust refuses a missing or closed workspace.
 export const workspaceHeader = "datastratum-workspace";
+
+export function workbenchWindowLabel() {
+  // Browser previews use the primary shell and have no native window metadata.
+  try { return getCurrentWindow().label; } catch { return "main"; }
+}
 let foreground: string | null = null;
 const owners = new Map<string, string>();
+// Route cleanup to its original owner even if native has already closed that workspace.
+const retiredOwners = new Map<string, string>();
 const held = new Map<string, string[]>();
 /** The workspace key of the connection pane a component renders in, or null in a single-connection shell. */
 export const WorkspaceKey = createContext<string | null>(null);
@@ -23,7 +31,7 @@ function subscribeForeground(listener: () => void) {
   return () => { foregroundListeners.delete(listener); };
 }
 /** Global native events (MCP hand-offs) are taken only by the connection on screen. */
-export function isForegroundWorkspace(key: string | null) { return key === null || foreground === null || key === foreground; }
+export function isForegroundWorkspace(key: string | null) { return key === null || key === foreground; }
 /**
  * Whether the connection pane this component renders in is on screen. Window-level
  * shortcuts and polling timers act only then; a hidden pane stays mounted but idle.
@@ -35,9 +43,15 @@ export function useOnScreen() {
 }
 /** Record which session and analytics ids a workspace has confirmed, replacing its earlier ones. */
 export function bindWorkspace(key: string, ids: string[]) {
-  for (const id of held.get(key) ?? []) if (owners.get(id) === key) owners.delete(id);
+  for (const id of held.get(key) ?? []) {
+    if (ids.includes(id) || owners.get(id) !== key) continue;
+    owners.delete(id);
+    retiredOwners.set(id, key);
+  }
+  const oldest = retiredOwners.keys().next().value;
+  if (retiredOwners.size > 2048 && oldest !== undefined) retiredOwners.delete(oldest);
   if (ids.length) held.set(key, ids); else held.delete(key);
-  for (const id of ids) owners.set(id, key);
+  for (const id of ids) { retiredOwners.delete(id); owners.set(id, key); }
 }
 export function forgetWorkspace(key: string) { bindWorkspace(key, []); }
 
@@ -60,7 +74,7 @@ function boundId(args: InvokeArgs | undefined): string | undefined {
 export function invoke<T>(command: string, args?: InvokeArgs, options?: Partial<InvokeOptions> & { workspace?: string | null }): Promise<T> {
   const { workspace, headers: given } = options ?? {};
   const id = boundId(args);
-  const key = workspace ?? (id === undefined ? undefined : owners.get(id)) ?? foreground;
+  const key = workspace ?? (id === undefined ? undefined : (owners.get(id) ?? retiredOwners.get(id))) ?? foreground;
   if (!key) return nativeInvoke<T>(command, args, given ? { headers: given } : undefined);
   const headers = new Headers(given);
   headers.set(workspaceHeader, key);
@@ -91,9 +105,9 @@ export function nativeSqlstate(error: unknown): string | undefined {
   return typeof error === "string" ? /\bSQLSTATE ([0-9A-Z]{5})\b/.exec(error)?.[1] : undefined;
 }
 
-export function useWorkbenchContext(workspace: string | null = null) {
+export function useWorkbenchContext(workspace: string | null = null, initial?: WorkbenchContext) {
   const native = isTauri();
-  const [context, setContext] = useState<SessionContext>({ state: native ? "loading" : "disconnected" });
+  const [context, setContext] = useState<SessionContext>(initial ?? { state: native ? "loading" : "disconnected" });
   const [attempt, setAttempt] = useState(0);
   const request = useRef(0);
   const refresh = useCallback(() => setAttempt(n => n + 1), []);
@@ -122,7 +136,7 @@ export function useWorkbenchContext(workspace: string | null = null) {
     );
   }, [native, workspace]);
   useEffect(() => {
-    read(attempt > 0, true);
+    read(attempt > 0, attempt > 0 || !initial);
     return () => { request.current++; };
   }, [read, attempt]);
 

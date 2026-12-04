@@ -20,6 +20,7 @@ export function DirectCredentialCard({ attached, previous, pending, session, loc
 export function DirectTransportPanel({ fields, locked, pick, reset }: {
   fields: ProfileFields; locked: boolean; pick: () => void; reset: () => void;
 }) {
+  if (fields.transport === "plain") return null;
   const ca = fields.key?.ca ?? fields.mysql?.ca ?? fields.mongo?.ca;
   const publicRoots = !!(fields.key || fields.mysql);
   return <>

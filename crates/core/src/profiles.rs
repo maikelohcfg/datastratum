@@ -16,6 +16,30 @@ pub enum ProfileStorage {
     Session,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileTransport {
+    #[default]
+    VerifiedTls,
+    Plain,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileAuthentication {
+    #[default]
+    Password,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileCredentialScope {
+    #[default]
+    Database,
+    Server,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum ProfileEngine {
@@ -125,6 +149,16 @@ pub struct ProfileFields {
     pub username: String,
     pub storage: ProfileStorage,
     pub ssh: Option<SshSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub transport: Option<ProfileTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub authentication: Option<ProfileAuthentication>,
+    /// Retained for compatibility with profiles and receipts that encoded this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub credential_scope: Option<ProfileCredentialScope>,
     /// Absent in earlier PostgreSQL profiles and clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -166,11 +200,42 @@ impl ProfileFields {
         }
     }
 
+    pub fn uses_tls(&self) -> bool {
+        self.transport.unwrap_or_default() == ProfileTransport::VerifiedTls
+    }
+
+    pub fn uses_password(&self) -> bool {
+        self.authentication.unwrap_or_default() == ProfileAuthentication::Password
+    }
+
+    pub fn credential_scope(&self) -> ProfileCredentialScope {
+        self.credential_scope.unwrap_or_default()
+    }
+
+    /// Saved logins may attempt a named database on the same server. The
+    /// driver validates the name and the server authorizes the connection.
+    pub fn allows_database(&self, database: &str) -> bool {
+        !database.is_empty()
+    }
+
+    /// The database used to establish a connection when the profile has no default.
+    pub fn initial_database(&self) -> &str {
+        if !self.database.is_empty() {
+            return &self.database;
+        }
+        match self.engine() {
+            ProfileEngine::Postgresql => "postgres",
+            ProfileEngine::Mongodb => "admin",
+            ProfileEngine::Redis | ProfileEngine::Valkey => "0",
+            ProfileEngine::Mysql | ProfileEngine::Mariadb => "",
+        }
+    }
+
     pub fn authentication_database(&self) -> &str {
         self.mongo
             .as_ref()
             .and_then(|mongo| mongo.auth_database.as_deref())
-            .unwrap_or(&self.database)
+            .unwrap_or_else(|| self.initial_database())
     }
 }
 

@@ -10,7 +10,7 @@ pub(super) fn endpoint(id: Uuid, revision: u32, f: &ProfileFields) -> BackupEndp
         name: f.name.clone(),
         host: f.host.clone(),
         port: f.port,
-        database: f.database.clone(),
+        database: f.initial_database().into(),
         role: f.username.clone(),
         version: None,
     }
@@ -62,28 +62,31 @@ pub(super) struct BoundSource {
     pub endpoint: BackupEndpoint,
     pub auth: String,
     pub origin: Result<pg::Database>,
+    pub profiles: Profiles,
 }
 impl BoundSource {
     pub async fn get(w: &Workbench, profiles: &Profiles, id: &str) -> Result<Self> {
-        let (context, origin) = w.backup_source(uuid(id)?).await?;
-        let (_, mut endpoint, auth, _) = profile(
+        let (context, origin, source_profiles) = w.backup_source(uuid(id)?).await?;
+        let (fields, mut endpoint, auth, _) = profile(
             profiles,
             uuid(&context.connection_id)?,
             Some(context.connection_revision),
         )
         .await?;
-        if context.database != endpoint.database
+        if !fields.allows_database(&context.database)
             || origin
                 .as_ref()
-                .is_ok_and(|db| db.name != endpoint.database || db.role != endpoint.role)
+                .is_ok_and(|db| db.name != context.database || db.role != endpoint.role)
         {
             return Err(STALE.into());
         }
+        endpoint.database = context.database;
         endpoint.version = Some(context.engine);
         Ok(Self {
             endpoint,
             auth,
             origin,
+            profiles: source_profiles,
         })
     }
 }
@@ -111,13 +114,17 @@ pub(crate) async fn open_connection(
     for_dump: bool,
 ) -> Result<Connection> {
     let id = uuid(&endpoint.profile_id)?;
-    let (fields, e, auth, _) =
+    let (fields, mut e, auth, _) =
         profile(profiles, id, (!allow_rename).then_some(endpoint.revision)).await?;
-    if auth != expected || e.database != endpoint.database || e.role != endpoint.role {
+    if auth != expected || !fields.allows_database(&endpoint.database) || e.role != endpoint.role {
         return Err(STALE.into());
     }
+    e.database.clone_from(&endpoint.database);
+    let database = endpoint.database.clone();
     let owner = (id, e.revision);
-    let m = profiles.run(move |r| r.saved_material(owner)).await?;
+    let m = profiles
+        .run(move |r| r.saved_material_for_database(owner, &database))
+        .await?;
     let secret = m
         .secret
         .as_ref()

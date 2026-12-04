@@ -10,7 +10,7 @@ export function mysqlProfileHost() {
   const comments = { mysql:"MySQL Community Server - GPL", mariadb:"mariadb.org binary distribution" };
   const ca = {name:"commerce-roots.pem",sha256:"e1f20000".repeat(8)};
   let seq = 0;
-  const scope = p => JSON.stringify([p.mysql.engine,p.host.toLowerCase(),p.port,p.database,p.username,p.mysql.ca?.sha256,p.storage]);
+  const scope = p => JSON.stringify([p.mysql.engine,p.host.toLowerCase(),p.port,p.username,p.mysql.ca?.sha256,p.storage]);
   const receipt = d => {
     const {binding,...rest} = d;
     return clone({...rest,credentialAttached:binding === scope(d.fields)});

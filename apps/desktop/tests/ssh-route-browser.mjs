@@ -13,7 +13,7 @@ export function sshRouteHost() {
   let seq = 0;
   const engineOf = p => p.mysql?.engine ?? p.key?.engine ?? (p.mongo ? "mongodb" : "postgresql");
   const route = p => p.ssh ? JSON.stringify([p.ssh.host.toLowerCase(), p.ssh.port, p.ssh.username]) : null;
-  const scope = p => JSON.stringify([engineOf(p), p.host.toLowerCase(), p.port, p.database, p.username, p.storage, route(p)]);
+  const scope = p => JSON.stringify([engineOf(p), p.host.toLowerCase(), p.port, p.mongo ? p.mongo.authDatabase ?? p.database : null, p.username, p.storage, route(p)]);
   const receipt = d => { const { binding, pins, ...rest } = d; return clone({ ...rest, credentialAttached: binding === scope(d.fields),
     pinnedFingerprint: d.fields.ssh ? pins.get(route(d.fields)) ?? null : null }); };
   const pins = new Map();

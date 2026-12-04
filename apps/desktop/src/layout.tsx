@@ -88,10 +88,10 @@ export function Splitter({ side, min, max, value, onResize, controls }: Splitter
   );
 }
 
-export function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
+export function navigateTabs(event: KeyboardEvent<HTMLDivElement>, root: HTMLElement = event.currentTarget) {
   const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
   if (!keys.includes(event.key)) return;
-  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+  const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
   const index = tabs.indexOf(event.target as HTMLButtonElement);
   if (index < 0) return;
   event.preventDefault();

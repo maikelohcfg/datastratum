@@ -1,8 +1,9 @@
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
-import { CommandPalette, navigateTabs, type Command } from "./layout";
+import { CommandPalette, type Command } from "./layout";
+import { DocumentTabs, useExplorerAction, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { ErrorState, MongoCollection, MongoIcon, MongoState } from "./mongo-collection";
 import { hasNext, useMongoRead } from "./mongo-read";
 import { useMongoEdit } from "./mongo-edit";
@@ -21,6 +22,9 @@ let previousAggregation: AggregateTab | null = null;
 export default function MongoWorkbench({ target, checkCurrent, sessionChanged = false, profiles: list }: {
   target: Target; checkCurrent: () => void; sessionChanged?: boolean; profiles?: ExplorerProfiles;
 }) {
+  const shared = useContext(WorkspacePresentation);
+  const workspaceElement = useWorkspaceElements();
+  const [catalogOpen, setCatalogOpen] = useState(!shared);
   const catalogKey = JSON.stringify([target.connectionId, target.connectionRevision, target.database]);
   const edit = useMongoEdit(target);
   const editRef = useRef(edit); editRef.current = edit;
@@ -40,7 +44,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   const [palette, setPalette] = useState(false);
   const focusTab = useRef(false);
   useLayoutEffect(() => {
-    if (!target.environmentLaunched && !document.querySelector("dialog[open]")) document.getElementById("mongo-catalog-title")?.focus();
+    if (!shared && !target.environmentLaunched && !document.querySelector("dialog[open]")) workspaceElement("mongo-catalog-title")?.focus();
   }, [target.sessionId, target.environmentLaunched]);
   const catalog = useMongoRead(target.sessionId, "catalog");
   const { open, reset } = catalog;
@@ -50,8 +54,8 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   const readyName = useRef("");
   const stale = useCallback(() => { editRef.current.invalidate(); setHold(true); checkCurrent(); }, [checkCurrent]);
   useEffect(() => {
-    if (hold) reset(); else void open(100);
-  }, [hold, open, reset]);
+    if (hold) reset(); else if (catalogOpen) void open(100);
+  }, [hold, catalogOpen, open, reset]);
   useEffect(() => { if (catalog.error?.kind === "stale") stale(); }, [catalog.error, stale]);
   useEffect(() => {
     if (first && !hold && (view === "catalog" || side && serverExpanded && dbExpanded) && readyName.current !== target.sessionId) {
@@ -65,10 +69,10 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>setSide(open=>!open)});
+  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>shared ? shared.toggleExplorer() : setSide(open=>!open)});
   useLayoutEffect(() => {
     if (focusTab.current) {
-      document.getElementById("tab-" + view)?.focus();
+      workspaceElement("tab-" + view)?.focus();
       focusTab.current = false;
     }
   }, [view, name]);
@@ -85,11 +89,12 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   const showCatalog = () => edit.beforeLeave(() => {
     previousTab = null;
     focusTab.current = view !== "catalog";
+    setCatalogOpen(true);
     setView("catalog");
     if (matchMedia("(max-width: 980px)").matches) setSide(false);
   });
   const refreshCatalog = () => { void open(100); };
-  const toggleSide = () => setSide(s => !s);
+  const toggleSide = () => shared ? shared.toggleExplorer() : setSide(s => !s);
   const reopen = () => { checkCurrent(); setHold(false); };
   function showAggregation() {
     if (!name) return;
@@ -116,7 +121,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     names.forEach(collection => commands.push({ label: "Open " + collection + " collection", run: () => showCollection(collection) }));
     if (view === "catalog" && hasNext(catalog.page) && !catalog.busy) commands.push({ label: "Next collection names", run: catalog.next });
     if (view === "collection") for (const [id, label] of [["filter", "Filter documents"], ["refresh", "Refresh collection"], ["next", "Next page"]]) {
-      const button = document.getElementById(id);
+      const button = workspaceElement(id);
       if (button instanceof HTMLButtonElement && !button.disabled) commands.push({ label, run: () => button.click() });
     }
     if (view === "collection") commands.push({ label: "Aggregation…", run: showAggregation });
@@ -124,10 +129,27 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   const displayTarget = view === "aggregation" && aggregation ? aggregation.owner : target;
   const session = view === "aggregation" && lease ? lease : displayTarget.sessionId;
   const environment = displayTarget.environment.charAt(0).toUpperCase() + displayTarget.environment.slice(1);
-  return <div className="workbench mg-shell" data-side={side}>
+  useExplorerAction(action => {
+    if (action.kind === "catalog") { showCatalog(); return true; }
+    if (action.kind === "collection") { showCollection(action.name); return true; }
+    return false;
+  });
+  function closeDocument(document: "catalog" | "collection" | "aggregation") {
+    edit.beforeLeave(() => {
+      if (document === "catalog") setCatalogOpen(false);
+      if (document === "collection") { setName(null); setAggregation(null); setLease(null); setSourceReady(false); }
+      if (document === "aggregation") { setAggregation(null); setLease(null); }
+      if (view === document) {
+        if (document === "aggregation" && name) { setView("collection"); return; }
+        setView("catalog");
+        if (document === "catalog" || !catalogOpen) shared?.dismiss();
+      }
+    });
+  }
+  return <div className="workbench mg-shell" data-side={side} data-shared-explorer={!!shared}>
     <nav className="rail" aria-label="Workbench areas">
       <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b /><b /><b /></span></div>
-      <button className="rail-button" aria-pressed={side} onClick={toggleSide}><Icon name="database" />Explorer</button>
+      <button className="rail-button" aria-pressed={shared?.explorerOpen ?? side} onClick={toggleSide}><Icon name="database" />Explorer</button>
       <button className="rail-button" disabled title="SQL editors are unavailable for this target"><Icon name="code" />Queries</button>
       <button className="rail-button" disabled><Icon name="activity" />Activity</button>
     <ShortcutPreferences/></nav>
@@ -135,7 +157,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
       <span className="workspace-name"><Icon name="workspace" />Local workspace</span>
       <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)}
         onClick={() => setPalette(true)}><Icon name="search" /><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
-        <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={side}
+        <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={shared?.explorerOpen ?? side}
           aria-controls="mg-side" onClick={toggleSide}><Icon name="side" /></button></div></div>
     </header>
     <aside id="mg-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>
@@ -160,20 +182,23 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
       {profiles && <SavedProfiles profiles={profiles} activeId={target.connectionId} />}
     </aside>
     <main className="workspace-main">
-      <div className="editor-tabs" role="tablist" aria-label="Open documents" onKeyDown={navigateTabs}>
-        <button className="editor-tab" id="tab-catalog" role="tab" aria-controls="catalog-view" aria-selected={view === "catalog"}
+      <DocumentTabs label="Open documents">
+        {catalogOpen && <div className="table-doc-tab"><button className="editor-tab" id="tab-catalog" role="tab" aria-controls="catalog-view" aria-selected={view === "catalog"}
           tabIndex={view === "catalog" ? 0 : -1} onClick={showCatalog}><Icon name="folder" /><span>Collections</span></button>
-        {name !== null && <button className="editor-tab" id="tab-collection" role="tab" aria-controls="collection-view" aria-selected={view === "collection"}
+          {shared && <button className="table-close-tab" aria-label="Close collections" onClick={() => closeDocument("catalog")}><Icon name="close"/></button>}</div>}
+        {name !== null && <div className="table-doc-tab"><button className="editor-tab" id="tab-collection" role="tab" aria-controls="collection-view" aria-selected={view === "collection"}
           tabIndex={view === "collection" ? 0 : -1} onClick={() => {
             if (hold) setView("collection"); else showCollection(name);
-          }}><MongoIcon name="collection" /><span>{name}</span></button>}
-        {aggregation && <button className="editor-tab" id="tab-aggregation" role="tab" aria-controls="aggregation-view"
-          aria-selected={view === "aggregation"} tabIndex={view === "aggregation" ? 0 : -1} onClick={showAggregation}><MongoIcon name="pipeline" /><span>Aggregation</span></button>}
-      </div>
+          }}><MongoIcon name="collection" /><span>{name}</span></button>
+          {shared && <button className="table-close-tab" aria-label={"Close " + name} onClick={() => closeDocument("collection")}><Icon name="close"/></button>}</div>}
+        {aggregation && <div className="table-doc-tab"><button className="editor-tab" id="tab-aggregation" role="tab" aria-controls="aggregation-view"
+          aria-selected={view === "aggregation"} tabIndex={view === "aggregation" ? 0 : -1} onClick={showAggregation}><MongoIcon name="pipeline" /><span>Aggregation</span></button>
+          {shared && <button className="table-close-tab" aria-label="Close aggregation" onClick={() => closeDocument("aggregation")}><Icon name="close"/></button>}</div>}
+      </DocumentTabs>
       <div className="target-bar" aria-label="Collection target"><span className="target-tag"><span className="connection-dot" />{environment}</span>
         <strong className="target-connection" title={displayTarget.connectionName}>{displayTarget.connectionName}</strong><Icon name="database" />
         <span className="target-database" title={displayTarget.database}>{displayTarget.database}</span><span className="mg-engine">MongoDB</span></div>
-      <section className="mg-panel" id="catalog-view" role="tabpanel" aria-labelledby="tab-catalog" hidden={view !== "catalog"}>
+      <section className="mg-panel" id="catalog-view" role="tabpanel" aria-labelledby="tab-catalog" hidden={view !== "catalog" || !catalogOpen}>
         <header className="mg-heading"><div><h1 id="mongo-catalog-title" tabIndex={-1}>Collections</h1><p>Collections visible to this account in {target.database}.</p></div>
           <div className="mg-catalog-actions">{profiles?.available &&
             <button className="mg-button" onClick={() => profiles.open(target.connectionId)}>Connection profile</button>}

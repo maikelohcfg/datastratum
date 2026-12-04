@@ -201,7 +201,11 @@ impl Edits {
                 client.update_permission(collection).await,
             ));
         }
-        !matches!(&self.permission, Some((_, UpdatePermission::Denied)))
+        match &self.permission {
+            Some((_, UpdatePermission::Allowed)) => true,
+            Some((_, UpdatePermission::Unknown)) => client.uses_credentials(),
+            _ => false,
+        }
     }
 
     fn reserve_receipt(&mut self) -> Result<(), MongoDesktopError> {
@@ -291,7 +295,9 @@ pub async fn mongo_edit_field(
         return Ok(response);
     }
     edits.capture = None;
-    let reason = if read_only {
+    let reason = if read_only && !client.uses_credentials() {
+        "MongoDB did not confirm update permission for this collection."
+    } else if read_only {
         "The current account has read-only access to this collection."
     } else if needs_reload {
         "Read this document again before staging another change."

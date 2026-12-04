@@ -116,6 +116,12 @@ impl Schedules {
         s.closing = true;
         !s.exiting && !s.workers.is_empty()
     }
+
+    pub(crate) fn exit_confirmed(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|s| s.closing && (s.exiting || s.workers.is_empty()))
+    }
 }
 impl State {
     fn db(&self) -> Result<&ledger::Ledger> {

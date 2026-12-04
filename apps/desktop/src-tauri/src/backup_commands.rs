@@ -339,7 +339,7 @@ pub(crate) async fn backup_start(
     if actual.oid != r.origin.oid || actual.cluster != r.origin.cluster {
         return Err(STALE.into());
     }
-    worker::launch(app.inner(), profiles.inner(), &w.jobs, id, r, lease).await
+    worker::launch(app.inner(), &source.profiles, &w.jobs, id, r, lease).await
 }
 
 #[tauri::command]

@@ -16,8 +16,9 @@ pub use reservations::NativeReservation;
 
 use datastratum_core::{
     KeyProfileEngine, KeyProfileSettings, MongoProfileSettings, MysqlProfileEngine,
-    MysqlProfileSettings, ProfileCaIdentity, ProfileEngine, ProfileEnvironment, ProfileFields,
-    ProfileStorage, SshSettings,
+    MysqlProfileSettings, ProfileAuthentication, ProfileCaIdentity, ProfileCredentialScope,
+    ProfileEngine, ProfileEnvironment, ProfileFields, ProfileStorage, ProfileTransport,
+    SshSettings,
 };
 use datastratum_credentials::{CredentialRef, CredentialStorage};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -100,8 +101,8 @@ pub struct ProfileStore {
 }
 
 const PROFILE_SELECT: &str = "SELECT id,revision,name,environment,host,port,db_name,username,storage,ssh_host,ssh_port,ssh_user,native_ref,
-    d.profile_id,d.auth_database,d.ca_name,d.ca_sha256,engine,length(d.ca_pem)
-    FROM saved_profile p LEFT JOIN direct_profile d ON d.profile_id=p.id";
+    d.profile_id,d.auth_database,d.ca_name,d.ca_sha256,engine,length(d.ca_pem),p.transport,p.authentication,p.credential_scope
+    FROM server_profile p LEFT JOIN direct_profile d ON d.profile_id=p.id";
 
 /// Any stored network engine may carry an SSH route. Earlier releases treated
 /// a direct-engine route as corrupt. Their list fails at the first such row,
@@ -193,6 +194,24 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
         database: row.get(6)?,
         username: row.get(7)?,
         storage,
+        transport: match row.get::<_, Option<String>>(19)?.as_deref() {
+            None => None,
+            Some("verified_tls") => Some(ProfileTransport::VerifiedTls),
+            Some("plain") => Some(ProfileTransport::Plain),
+            _ => return Err(Error::Corrupt),
+        },
+        authentication: match row.get::<_, Option<String>>(20)?.as_deref() {
+            None => None,
+            Some("password") => Some(ProfileAuthentication::Password),
+            Some("none") => Some(ProfileAuthentication::None),
+            _ => return Err(Error::Corrupt),
+        },
+        credential_scope: match row.get::<_, Option<String>>(21)?.as_deref() {
+            None => None,
+            Some("database") => Some(ProfileCredentialScope::Database),
+            Some("server") => Some(ProfileCredentialScope::Server),
+            _ => return Err(Error::Corrupt),
+        },
         ssh,
         mongo: None,
         key: None,
@@ -224,7 +243,10 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
         .as_deref()
         .map(native_reference)
         .transpose()?;
-    if revision == 0 || (credential.is_some() && fields.storage != ProfileStorage::Native) {
+    if revision == 0
+        || (credential.is_some()
+            && (fields.storage != ProfileStorage::Native || !fields.uses_password()))
+    {
         return Err(Error::Corrupt);
     }
     Ok(StoredProfile {
@@ -242,7 +264,8 @@ fn fetch(db: &Connection, id: Uuid) -> Result<StoredProfile, Error> {
 }
 
 fn attach_local(session: &HashMap<Uuid, (u32, CredentialRef)>, profile: &mut StoredProfile) {
-    if profile.fields.storage == ProfileStorage::Session
+    if profile.fields.uses_password()
+        && profile.fields.storage == ProfileStorage::Session
         && let Some((revision, reference)) = session.get(&profile.id)
         && *revision == profile.revision
     {
@@ -346,7 +369,9 @@ impl ProfileStore {
         selected: Option<&SelectedCa>,
     ) -> Result<SavedProfile, Error> {
         validate(&fields)?;
-        if credential.is_some_and(|c| c.storage() != storage(&fields.storage)) {
+        if credential
+            .is_some_and(|c| !fields.uses_password() || c.storage() != storage(&fields.storage))
+        {
             return Err(Error::CredentialTarget);
         }
         let tx = self
@@ -401,7 +426,7 @@ impl ProfileStore {
             match new.storage() {
                 CredentialStorage::Native => {
                     let used: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM saved_profile WHERE native_ref=?1 UNION ALL
+                        "SELECT EXISTS(SELECT 1 FROM server_profile WHERE native_ref=?1 UNION ALL
                                        SELECT 1 FROM retired_native WHERE reference=?1)",
                         [new.to_string()],
                         |r| r.get(0),
@@ -452,14 +477,26 @@ impl ProfileStore {
                 ProfileEngine::Valkey => "valkey",
                 ProfileEngine::Mysql => "mysql",
                 ProfileEngine::Mariadb => "mariadb",
-            }
+            },
+            fields.transport.map(|mode| match mode {
+                ProfileTransport::VerifiedTls => "verified_tls",
+                ProfileTransport::Plain => "plain",
+            }),
+            fields.authentication.map(|mode| match mode {
+                ProfileAuthentication::Password => "password",
+                ProfileAuthentication::None => "none",
+            }),
+            fields.credential_scope.map(|scope| match scope {
+                ProfileCredentialScope::Database => "database",
+                ProfileCredentialScope::Server => "server",
+            }),
         ];
         if previous.is_some() {
-            tx.execute("UPDATE saved_profile SET revision=?2,name=?3,environment=?4,host=?5,port=?6,db_name=?7,
-                username=?8,storage=?9,ssh_host=?10,ssh_port=?11,ssh_user=?12,native_ref=?13 WHERE id=?1 AND engine=?14", values)?;
+            tx.execute("UPDATE server_profile SET revision=?2,name=?3,environment=?4,host=?5,port=?6,db_name=?7,
+                username=?8,storage=?9,ssh_host=?10,ssh_port=?11,ssh_user=?12,native_ref=?13,transport=?15,authentication=?16,credential_scope=?17 WHERE id=?1 AND engine=?14", values)?;
         } else {
-            tx.execute("INSERT INTO saved_profile(id,revision,name,environment,host,port,db_name,username,storage,ssh_host,
-                ssh_port,ssh_user,native_ref,engine) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)", values)?;
+            tx.execute("INSERT INTO server_profile(id,revision,name,environment,host,port,db_name,username,storage,ssh_host,
+                ssh_port,ssh_user,native_ref,engine,transport,authentication,credential_scope) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)", values)?;
         }
         if fields.engine() != ProfileEngine::Postgresql {
             tx.execute(
@@ -541,7 +578,7 @@ fn load_ca(db: &Connection, (id, revision): (Uuid, u32)) -> Result<Option<Select
            CASE WHEN length(m.ca_pem) BETWEEN 1 AND ?2 THEN m.ca_pem END,
            p.engine,m.profile_id,m.auth_database IS NOT NULL,length(m.ca_pem),
            (p.ssh_host IS NOT NULL OR p.ssh_port IS NOT NULL OR p.ssh_user IS NOT NULL)
-         FROM saved_profile p LEFT JOIN direct_profile m ON p.id=m.profile_id WHERE p.id=?1",
+         FROM server_profile p LEFT JOIN direct_profile m ON p.id=m.profile_id WHERE p.id=?1",
     )?;
     let mut rows = stmt.query(params![id.to_string(), MAX_CA_BYTES as i64])?;
     let row = rows.next()?.ok_or(Error::NotFound)?;

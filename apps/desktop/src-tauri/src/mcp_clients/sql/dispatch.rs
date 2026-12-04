@@ -155,11 +155,16 @@ pub(super) async fn connect<R: Runtime>(
             message,
             infrastructure: true,
         };
-    // The grant names a saved connection. It runs only while a desktop workspace holds
-    // that exact revision, and fails closed once the connection is closed.
-    if !connection_open(app, owner, revision).await {
-        return Err(unavailable(CLOSED.into(), None, None));
-    }
+    // A profile-level grant targets the configured default database and cannot borrow
+    // authority from one of the database targets opened underneath it.
+    let registry = app
+        .try_state::<crate::workspaces::Workspaces>()
+        .ok_or_else(|| unavailable(CLOSED.into(), None, None))?;
+    let workspace = registry
+        .holding_profile(owner, revision)
+        .await
+        .ok_or_else(|| unavailable(CLOSED.into(), None, None))?;
+    let binding = workspace.workbench.held();
     let p = app.state::<Profiles>();
     p.check_migration_profile((owner, revision), authority)
         .map_err(|_| changed())?;
@@ -167,7 +172,10 @@ pub(super) async fn connect<R: Runtime>(
         .run(move |r| r.saved_material((owner, revision)))
         .await
         .map_err(|e| unavailable(e, None, None))?;
-    match material.fields.engine() {
+    if binding.database.as_deref() != Some(material.fields.initial_database()) {
+        return Err(changed());
+    }
+    let target = match material.fields.engine() {
         ProfileEngine::Postgresql => {
             #[cfg(test)]
             let ca = p.fixture_ca().map(<[u8]>::to_vec);
@@ -193,5 +201,13 @@ pub(super) async fn connect<R: Runtime>(
             )
             .infrastructure())
         }
+    }?;
+    let current = registry.holding_profile(owner, revision).await;
+    if !current.is_some_and(|current| {
+        current.key() == workspace.key() && current.workbench.held() == binding
+    }) {
+        target.close();
+        return Err(unavailable(CLOSED.into(), None, None));
     }
+    Ok(target)
 }

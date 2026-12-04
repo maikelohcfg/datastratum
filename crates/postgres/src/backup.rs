@@ -186,10 +186,7 @@ pub async fn dump(
     path: &Path,
     stop: &AtomicBool,
 ) -> Result<Archive> {
-    let route = match &s.transport {
-        crate::Transport::Ssh(_, _, route) => Some(route.clone()),
-        _ => None,
-    };
+    let transport = s.transport.clone();
     let c = readonly(s).await?;
     let res = async {
         check_stop(stop)?;
@@ -208,7 +205,8 @@ pub async fn dump(
             .await?
             .get(0);
         let baseline = capture(c).await?;
-        let (bytes, sha256) = utility::create(c, path, &snap, tools, access, stop, route).await?;
+        let (bytes, sha256) =
+            utility::create(c, path, &snap, tools, access, stop, transport).await?;
         Ok(Archive {
             path: path.to_owned(),
             bytes,

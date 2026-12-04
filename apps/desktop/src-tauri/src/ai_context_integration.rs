@@ -13,7 +13,21 @@ use uuid::Uuid;
 fn saved_profile_two_disclosures() {
     let root = PathBuf::from(env::var_os("DS_AI_ACCEPTANCE_ROOT").unwrap());
     let state = root.join("state");
+    let streamed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let fragments_received = streamed.clone();
     let app = mock_builder()
+        .channel_interceptor(move |webview, callback, _, payload| {
+            assert_eq!(webview.label(), "main");
+            assert_eq!(callback.0, 42);
+            let tauri::ipc::InvokeResponseBody::Json(fragment) = payload else {
+                panic!("expected a JSON fragment");
+            };
+            fragments_received
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(fragment).unwrap());
+            true
+        })
         .manage(Profiles::with_fixture_ca(
             state.clone(),
             fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
@@ -49,18 +63,6 @@ fn saved_profile_two_disclosures() {
         &app.state::<Profiles>(),
         None,
     ));
-    // Reply text streamed to the window, as the WebView would receive it.
-    let streamed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-    {
-        use tauri::Listener;
-        let streamed = streamed.clone();
-        window.listen(datastratum_core::AI_STREAM_EVENT, move |event| {
-            streamed
-                .lock()
-                .unwrap()
-                .push(serde_json::from_str(event.payload()).unwrap());
-        });
-    }
     // The fragments received for one request of one turn. Their offsets must be contiguous.
     let fragments = |turn: &Value, request: u64| -> Vec<String> {
         let mut units = 0;
@@ -116,7 +118,7 @@ fn saved_profile_two_disclosures() {
     };
     let review = |text: &str| call("ai_context_review", review_args(text, json!(names)));
     let turn_args = |turn: &Value| json!({"sessionId":session,"turnId":turn["id"]});
-    let dispatch = |turn: &Value| json!({"sessionId":session,"turnId":turn["id"],"consentId":turn["disclosure"]["id"]});
+    let dispatch = |turn: &Value| json!({"sessionId":session,"turnId":turn["id"],"consentId":turn["disclosure"]["id"],"reply":"__CHANNEL__:42"});
     assert!(
         invoke(
             "ai_context_review",
@@ -129,7 +131,7 @@ fn saved_profile_two_disclosures() {
     assert!(
         invoke(
             "ai_context_send",
-            json!({"sessionId":session,"turnId":first["id"],"consentId":Uuid::new_v4()})
+            json!({"sessionId":session,"turnId":first["id"],"consentId":Uuid::new_v4(),"reply":"__CHANNEL__:42"})
         )
         .is_err()
     );

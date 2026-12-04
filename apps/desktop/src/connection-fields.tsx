@@ -4,7 +4,7 @@ import { DirectCredentialCard } from "./direct-profile-fields";
 import { checkedKeyIdentity, connectedKeyIdentity } from "./key-profile";
 import { MysqlIdentityCard } from "./mysql-profile";
 import { keyFamily, type Target } from "./native";
-import { engineLabels, environmentLabels, profileEngine } from "./profiles";
+import { engineLabels, environmentLabels, initialDatabase, legacyPostgresLogin, profileEngine } from "./profiles";
 
 export type SettingsTab = "profile" | "trust";
 export type FieldIssue = { id: string; tab: SettingsTab; message: string };
@@ -29,26 +29,26 @@ export function validateFields(fields: ProfileFields): FieldIssue | undefined {
   if (!fields.name.trim() || (fields.key || fields.mysql) && !cleanText(fields.name)) return { tab: "profile", id: "profile-name", message: "Enter a profile name." };
   if (fields.key || fields.mysql ? !standaloneHost(fields.host) : !host(fields.host)) return { tab: "profile", id: "db-host", message: "Enter one database hostname or IP address." };
   if (!port(fields.port)) return { tab: "profile", id: "db-port", message: "Enter a database port from 1 to 65535." };
+  const needsUser = fields.authentication !== "none" || !(fields.mongo || fields.key);
   if (fields.key) {
-    if (!/^(?:0|[1-9]\d{0,9})$/.test(fields.database) || fields.database.length === 10 && fields.database > "2147483647") {
+    if (fields.database && (!/^(?:0|[1-9]\d{0,9})$/.test(fields.database) || fields.database.length === 10 && fields.database > "2147483647")) {
       return { tab: "profile", id: "db-name", message: "Enter a decimal database index between 0 and 2147483647." };
     }
-    if (!fields.username || fields.username.trim() !== fields.username || /[\u0000-\u001f\u007f]/.test(fields.username)) {
+    if (needsUser && !cleanText(fields.username)) {
       return { tab: "profile", id: "db-user", message: "Enter the ACL username." };
     }
   } else if (fields.mysql) {
-    if (!cleanText(fields.database) || Array.from(fields.database).length > 64) return { tab: "profile", id: "db-name", message: "Enter a database name of up to 64 characters." };
+    if (fields.database && (!cleanText(fields.database) || Array.from(fields.database).length > 64)) return { tab: "profile", id: "db-name", message: "Enter a database name of up to 64 characters." };
     const limit = fields.mysql.engine === "mysql" ? 32 : 128;
     if (!cleanText(fields.username) || Array.from(fields.username).length > limit) return { tab: "profile", id: "db-user", message: "Enter a database user of up to " + limit + " characters." };
   } else {
-    if (!fields.database.trim()) return { tab: "profile", id: "db-name", message: "Enter a database name." };
-    if (!fields.username.trim()) return { tab: "profile", id: "db-user", message: "Enter the database user." };
+    if (needsUser && !fields.username.trim()) return { tab: "profile", id: "db-user", message: "Enter the database user." };
   }
   if (fields.mongo) {
     const database = (name: string) => name.length > 0 && name.trim() === name && new TextEncoder().encode(name).length < 64
       && !/[ .$"/\\\u0000-\u001f\u007f]/.test(name);
-    if (!database(fields.database)) return { tab: "profile", id: "db-name", message: "Enter a valid MongoDB database name." };
-    if (!database(fields.mongo.authDatabase ?? fields.database)) {
+    if (fields.database && !database(fields.database)) return { tab: "profile", id: "db-name", message: "Enter a valid MongoDB database name." };
+    if (needsUser && !database(fields.mongo.authDatabase ?? initialDatabase(fields))) {
       return { tab: "profile", id: "auth-db", message: "Enter a valid authentication database." };
     }
   }
@@ -59,9 +59,9 @@ export function validateFields(fields: ProfileFields): FieldIssue | undefined {
   }
 }
 
-function Field({ label, id, value, change, disabled, readOnly, invalidField, placeholder, maxLength, reject, host, mono = true, digits, help }: {
+function Field({ label, id, value, change, disabled, readOnly, invalidField, placeholder, maxLength, reject, host, mono = true, digits, help, required = true }: {
   label: string; id: string; value: string | number; change: (value: string) => void; disabled: boolean;
-  placeholder?: string; maxLength?: number; reject: () => void; host?: boolean; mono?: boolean; readOnly?: boolean; invalidField?: string; digits?: boolean; help?: string;
+  placeholder?: string; maxLength?: number; reject: () => void; host?: boolean; mono?: boolean; readOnly?: boolean; invalidField?: string; digits?: boolean; help?: string; required?: boolean;
 }) {
   const numeric = typeof value === "number";
   function unsupported(text: string) {
@@ -70,7 +70,7 @@ function Field({ label, id, value, change, disabled, readOnly, invalidField, pla
   return <label htmlFor={id}>{label}<input id={id} className={mono ? "mono" : undefined} disabled={disabled} readOnly={readOnly}
     aria-invalid={invalidField === id || undefined} aria-describedby={invalidField === id ? "profile-note-message" : help} inputMode={digits ? "numeric" : undefined}
     type={numeric ? "number" : "text"} value={numeric && value === 0 ? "" : value} min={numeric ? 1 : undefined}
-    max={numeric ? 65535 : undefined} step={numeric ? 1 : undefined} maxLength={maxLength} required autoComplete="off"
+    max={numeric ? 65535 : undefined} step={numeric ? 1 : undefined} maxLength={maxLength} required={required} autoComplete="off"
     spellCheck={false} placeholder={placeholder} onPaste={event => {
       if (unsupported(event.clipboardData.getData("text/plain"))) { event.preventDefault(); reject(); }
     }} onChange={event => { if (unsupported(event.target.value)) reject(); else change(event.target.value); }} /></label>;
@@ -88,6 +88,10 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
   const entry = { disabled: locked, invalidField, reject };
   const session = fields.storage === "session";
   const missing = !session && !vaultAvailable;
+  const usesPassword = fields.authentication !== "none";
+  const needsUser = usesPassword || !(fields.mongo || fields.key);
+  const legacyPostgres = legacyPostgresLogin(fields);
+  const sameAuthDatabase = fields.mongo?.authDatabase == null;
   return <>
     <div className="section-title"><h2>Profile details</h2></div>
     <div className="fields identity-fields">
@@ -103,23 +107,39 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
         host maxLength={253} placeholder={fields.key ? "cache.example.test" : fields.mongo ? "mongo.example.test" : fields.mysql ? "reports.example.test" : "db.example.test"} />
       <Field {...entry} label="Port" id="db-port" value={fields.port} change={value => change({ ...fields, port: Number(value) })} />
     </div>
-    {fields.key ? <><div className="fields account-fields">
-      <Field {...entry} label="ACL user" id="db-user" value={fields.username} change={username => change({ ...fields, username })} placeholder="default" />
-      <Field {...entry} label="Logical database" id="db-name" value={fields.database} digits help="db-help"
-        change={value => change({ ...fields, database: /^\d+$/.test(value) ? value.replace(/^0+(?=\d)/, "") : value })} placeholder="0" />
-    </div><p className="db-help" id="db-help">{fields.database === "0" ? "DB 0 is the default on a fresh connection."
-      : "Test and Connect request SELECT for the specified database."}</p></> : <div className="fields">
-      <Field {...entry} label={fields.mysql ? "Target database" : "Database"} id="db-name" value={fields.database} change={database => change({ ...fields, database })} placeholder={fields.mysql ? "datastratum_fixture" : "Database name"} />
-      <Field {...entry} label="Database user" id="db-user" value={fields.username} change={username => change({ ...fields, username })} placeholder={fields.mysql ? "report_reader" : fields.mongo ? "Database user" : "Role name"} />
+    <div className="fields account-fields">
+      <Field {...entry} label={fields.key ? "Logical database" : fields.mysql ? "Target database" : "Database"} id="db-name" value={fields.database}
+        digits={!!fields.key} help="db-help" required={false}
+        change={value => change({ ...fields, database: fields.key && /^\d+$/.test(value) ? value.replace(/^0+(?=\d)/, "") : value })}
+        placeholder={fields.key ? "0" : fields.mongo ? "admin" : fields.mysql ? "No default database" : "postgres"} />
+      <label>Authentication<select id="authentication-mode" value={legacyPostgres ? "legacy" : fields.authentication ?? "password"} disabled={locked || unconfirmed}
+        onChange={event => {
+          const authentication = event.target.value as "none" | "password";
+          const anonymous = authentication === "none" && (fields.key || fields.mongo);
+          change({ ...fields, authentication, username: anonymous ? "" : fields.username,
+            ...(anonymous && fields.mongo ? { mongo: { ...fields.mongo, authDatabase: null } } : {}) });
+        }}>
+        {legacyPostgres && <option value="legacy" disabled>Existing PostgreSQL settings</option>}
+        <option value="password">Password</option>
+        <option value="none">{fields.key || fields.mongo ? "No authentication" : "Connect without a password"}</option>
+      </select></label>
+    </div>
+    <p className="db-help" id="db-help">{fields.key ? initialDatabase(fields) === "0" ? "DB 0 is the default on a fresh connection."
+      : "Test and Connect request SELECT for the specified database." : fields.mysql ? "Leave the database blank to connect without selecting one."
+      : "Leave the database blank to connect to " + (fields.mongo ? "admin." : "postgres.")}</p>
+    {legacyPostgres && <p className="caption">Uses the attached password when available. PostgreSQL may allow this account without a password.</p>}
+    {needsUser && <div className="fields">
+      <Field {...entry} label={fields.key ? "ACL user" : "Database user"} id="db-user" value={fields.username}
+        change={username => change({ ...fields, username })} placeholder={fields.key ? "default" : fields.mysql ? "report_reader" : fields.mongo ? "Database user" : "Role name"} />
     </div>}
-    {fields.mongo && <div className="auth-row">
-      <Field {...entry} label="Authentication database" id="auth-db" value={fields.mongo.authDatabase ?? fields.database}
-        readOnly={fields.mongo.authDatabase === null} change={authDatabase => change({ ...fields, mongo: { ...fields.mongo!, authDatabase } })} />
-      <label className="same-database"><input type="checkbox" id="same-auth" disabled={locked} checked={fields.mongo.authDatabase === null}
-        onChange={event => change({ ...fields, mongo: { ...fields.mongo!, authDatabase: event.target.checked ? null : fields.database } })} />Same as database</label>
+    {fields.mongo && usesPassword && <div className="auth-row">
+      <Field {...entry} label="Authentication database" id="auth-db" value={fields.mongo.authDatabase ?? initialDatabase(fields)}
+        readOnly={sameAuthDatabase} change={authDatabase => change({ ...fields, mongo: { ...fields.mongo!, authDatabase } })} />
+      <label className="same-database"><input type="checkbox" id="same-auth" disabled={locked} checked={sameAuthDatabase}
+        onChange={event => change({ ...fields, mongo: { ...fields.mongo!, authDatabase: event.target.checked ? null : initialDatabase(fields) } })} />Same as database</label>
     </div>}
-    <div className="section-title ruled"><h2>{fields.key || fields.mongo || fields.mysql ? "Credential" : "Database credential"}</h2></div>
-    {fields.key || fields.mongo || fields.mysql ? <DirectCredentialCard attached={attached} previous={previousCredential} pending={credentialPending}
+    {usesPassword && <div className="section-title ruled"><h2>{fields.key || fields.mongo || fields.mysql ? "Credential" : "Database credential"}</h2></div>}
+    {usesPassword && (fields.key || fields.mongo || fields.mysql ? <DirectCredentialCard attached={attached} previous={previousCredential} pending={credentialPending}
       kind={fields.key ? "key" : fields.mysql ? "mysql" : "mongo"} session={session || sessionOverride} locked={locked || unconfirmed} open={credential} /> : <>
     <div className="credential-card"><span className="credential-icon"><Icon name="key" /></span>
       <div><strong>{sessionOverride ? "Session-only override" : missing ? "System keychain unavailable" : session ? "Session only" : "System keychain"}</strong>
@@ -137,7 +157,7 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
         <option value="session">Session only · Until app exit</option>
       </select><p className="caption">{session ? "The credential is cleared when DataStratum exits. Profile settings stay on this device."
         : missing ? "The system keychain is unavailable. You can explicitly choose session-only storage."
-          : "The operating system stores the credential on this device."}</p></div>}</>}
+          : "The operating system stores the credential on this device."}</p></div>}</>)}
   </>;
 }
 
@@ -148,11 +168,13 @@ type RouteProps = SharedFields & {
 export function TransportPanel(props: RouteProps) {
   const { fields } = props;
   return <>
+    {fields.transport !== "plain" && <>
     <div className="section-title"><h2>Database TLS</h2><span className="plain-status"><Icon name="lock" />Full verification</span></div>
     <p className="section-copy">Verify the server certificate chain and the logical database hostname on every connection.</p>
     <div className="info-list"><div><span>Certificate hostname</span><strong className="mono">{fields.host || "Enter database host"}</strong></div>
       <div><span>Trusted authorities</span><strong>System trust store</strong></div></div>
     <p className="helper">An SSH tunnel changes the route. The certificate must still match the database host.</p>
+    </>}
     <SshRoutePanel {...props} />
   </>;
 }
@@ -190,13 +212,18 @@ export function SshRoutePanel({ fields, change, locked, invalidField, reject, pi
           <button className="btn small" disabled={locked || !expected.trim()} onClick={pin}>Compare and trust this host</button></div>}
       </div>
       {(fields.key || fields.mysql || fields.mongo) && <p className="helper">Every session this profile opens, including query and data tabs, uses its own channel through this bastion.</p>}
-    </> : <p className="helper direct-note">Traffic goes directly to the database endpoint using verified TLS.</p>}
+    </> : <p className="helper direct-note">{fields.transport === "plain" ? "Direct connection over unencrypted TCP."
+      : "Traffic goes directly to the database endpoint using verified TLS."}</p>}
   </>;
 }
 
 export function ConnectionPath({ fields, active, activeTarget, anotherRevision, unknown, tested, pinned, check }: {
   fields: ProfileDraft["fields"]; active: boolean; activeTarget: Target | null; anotherRevision: boolean; unknown: boolean; tested: boolean; pinned: string | null; check: ProfileCheck | null;
 }) {
+  const database = initialDatabase(fields);
+  const usesPassword = fields.authentication !== "none";
+  const route = fields.ssh ? "Through bastion" : "Direct";
+  const transport = fields.transport === "plain" ? (fields.ssh ? "No database TLS" : "Unencrypted TCP") : "Verified TLS";
   const address = fields.host.includes(":") && !fields.host.startsWith("[") ? `[${fields.host}]` : fields.host;
   const keyIdentity = fields.key && (active && activeTarget ? connectedKeyIdentity(activeTarget.engine) : checkedKeyIdentity(check, fields.key.engine));
   const pinnedTarget = activeTarget && (keyFamily(activeTarget.engine) ? "DB " : "") + activeTarget.database + " · revision " + activeTarget.connectionRevision;
@@ -211,16 +238,16 @@ export function ConnectionPath({ fields, active, activeTarget, anotherRevision, 
         <code>{fields.ssh.host || "Enter bastion host"}</code><small>{check?.status === "changed_host_key" ? "Host key mismatch"
           : pinned ? "Pinned SSH host key" : "Host key trust required"}</small></div></li>}
       <li><span className="route-point end"><Icon name={fields.key ? "stack" : fields.mongo ? "collection" : "database"} /></span><div><strong>{engineLabels[profileEngine(fields)]}</strong>
-        <code>{fields.host ? address + ":" + (fields.port || "…") : "Enter database host"}</code><small>{fields.key || fields.mongo || fields.mysql ? (fields.ssh ? "Through bastion · Verified TLS" : "Direct · Verified TLS") : "Verify certificate & hostname"}</small></div></li>
+        <code>{fields.host ? address + ":" + (fields.port || "…") : "Enter database host"}</code><small>{route} · {transport}</small></div></li>
     </ol>
     {fields.mongo && <dl className="mongo-target-summary">
-      <dt>Database</dt><dd><bdi>{fields.database || "—"}</bdi></dd>
-      <dt>Authenticate in</dt><dd><bdi>{(fields.mongo.authDatabase ?? fields.database) || "—"}</bdi></dd>
-      <dt>Database user</dt><dd><bdi>{fields.username || "—"}</bdi></dd></dl>}
-    {keyIdentity && <dl className="key-target-summary"><dt>Logical database</dt><dd><bdi>{fields.database ? "DB " + fields.database : "—"}</bdi></dd>
-      <dt>ACL user</dt><dd><bdi>{fields.username || "—"}</bdi></dd><dt>Server identity</dt><dd id="summary-identity" data-state={keyIdentity.state}>{keyIdentity.text}</dd></dl>}
+      <dt>Database</dt><dd><bdi>{database}</bdi></dd>
+      {usesPassword ? <><dt>Authenticate in</dt><dd><bdi>{fields.mongo.authDatabase ?? database}</bdi></dd>
+        <dt>Database user</dt><dd><bdi>{fields.username || "—"}</bdi></dd></> : <><dt>Authentication</dt><dd>No authentication</dd></>}</dl>}
+    {keyIdentity && <dl className="key-target-summary"><dt>Logical database</dt><dd><bdi>DB {database}</bdi></dd>
+      {usesPassword ? <><dt>ACL user</dt><dd><bdi>{fields.username || "—"}</bdi></dd></> : <><dt>Authentication</dt><dd>No authentication</dd></>}<dt>Server identity</dt><dd id="summary-identity" data-state={keyIdentity.state}>{keyIdentity.text}</dd></dl>}
     {fields.mysql && <>
-      <dl className="key-target-summary mysql-target-summary"><dt>Target database</dt><dd id="summary-db"><bdi>{fields.database || "—"}</bdi></dd>
+      <dl className="key-target-summary mysql-target-summary"><dt>Target database</dt><dd id="summary-db"><bdi>{database || "No default database"}</bdi></dd>
         <dt>Database user</dt><dd id="summary-user"><bdi>{fields.username || "—"}</bdi></dd></dl>
       <MysqlIdentityCard engine={fields.mysql.engine} identity={active ? activeTarget?.mysqlIdentity : check?.mysqlIdentity} />
     </>}

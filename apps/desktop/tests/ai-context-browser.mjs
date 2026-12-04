@@ -16,7 +16,7 @@ export function aiContextBridge() {
   f.proposals = proposals;
   f.draft = 'SELECT "id", "placed_at"\nFROM public.orders\nWHERE "customer_id" = $1\nORDER BY "placed_at" DESC\nLIMIT 20;';
   const body = (id, value) => { const raw = JSON.stringify(value); return {id, body:raw, bytes:new TextEncoder().encode(raw).length}; };
-  window.__TAURI_INTERNALS__ = {async invoke(cmd, a = {}) {
+  window.__TAURI_INTERNALS__ = {transformCallback: () => 0, async invoke(cmd, a = {}) {
     if (cmd === "workbench_context") return f.offline ? {state:"unavailable"} : {state:"connected", target};
     if (["profiles_list","shell_ready","export_list","table_close","table_release"].includes(cmd)) return [];
     if (cmd === "schema_objects") return {context:target,schema:"public",objects:[{name:"orders",kind:"BASE TABLE"},{name:"restricted",kind:"BASE TABLE"}],nextAfter:null};
@@ -107,7 +107,7 @@ export function aiContextBridge() {
       // Mode "stream": reply text arrives while the request is in flight. One fragment is out of
       // order and one belongs to another turn; neither may reach the panel.
       if (f.mode === "stream") {
-        const emit = (turnId,offset,text) => window.emitMcpFixture?.("ai-context-stream",{turnId,request:first ? 1 : 2,offset,text});
+        const emit = (turnId,offset,text) => a.reply.onmessage({turnId,request:first ? 1 : 2,offset,text});
         emit(t.id,0,"The selected ");emit(t.id,13,"columns are ");emit(t.id,99,"out of order");emit("another-turn",0,"another turn");
       }
       if (f.mode === "pause" || f.mode === "stream") {

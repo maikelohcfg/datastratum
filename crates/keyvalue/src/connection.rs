@@ -24,6 +24,8 @@ use tokio_rustls::{
 };
 use zeroize::Zeroizing;
 
+mod discovery;
+pub use discovery::DatabaseIndexes;
 mod edit;
 pub use edit::{StringConflict, StringEditOutcome};
 mod hash;
@@ -40,8 +42,7 @@ struct Endpoint {
     engine: KeyEngine,
     host: String,
     port: u16,
-    username: String,
-    password: Zeroizing<Vec<u8>>,
+    credentials: Option<(String, Zeroizing<Vec<u8>>)>,
     database: u32,
     tls: Option<TlsConnector>,
     /// Each socket of this endpoint, including reopened and verification
@@ -56,6 +57,7 @@ const MAX_PASSWORD_BYTES: usize = 16 * 1024;
 struct Identity {
     version: Option<String>,
     run_id: Option<String>,
+    standalone: Option<bool>,
 }
 
 fn input_file(
@@ -179,8 +181,7 @@ impl Endpoint {
             engine,
             host,
             port,
-            username,
-            password,
+            credentials: Some((username, password)),
             database: 0,
             tls,
             route: None,
@@ -190,20 +191,19 @@ impl Endpoint {
     async fn open(&self) -> Result<(Wire, Identity), Error> {
         timeout(IO_DEADLINE, async {
             let mut wire = if let Some(route) = &self.route {
-                // Only verified TLS is offered through a bastion. The server
-                // name stays the logical host the bastion forwards to.
-                let tls = self.tls.as_ref().ok_or(Error::Tls)?;
                 let channel = route.open().map_err(|_| Error::Connection)?;
-                let name = ServerName::try_from(self.host.clone()).map_err(|_| Error::Tls)?;
-                // A rejected certificate is invalid data. A channel that ends
-                // before the server answers is a lost route, not a TLS failure.
-                Wire::new(tls.connect(name, channel).await.map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::InvalidData {
-                        Error::Tls
-                    } else {
-                        Error::Connection
-                    }
-                })?)
+                if let Some(tls) = &self.tls {
+                    let name = ServerName::try_from(self.host.clone()).map_err(|_| Error::Tls)?;
+                    Wire::new(tls.connect(name, channel).await.map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::InvalidData {
+                            Error::Tls
+                        } else {
+                            Error::Connection
+                        }
+                    })?)
+                } else {
+                    Wire::new(channel)
+                }
             } else {
                 let socket = TcpStream::connect((self.host.as_str(), self.port))
                     .await
@@ -215,14 +215,16 @@ impl Endpoint {
                     Wire::new(socket)
                 }
             };
-            match wire
-                .reply("AUTH", &[b"AUTH", self.username.as_bytes(), &self.password])
-                .await?
-            {
-                Header::Text(text) if text == b"OK" => (),
-                _ => return Err(Error::Protocol),
+            if let Some((username, password)) = &self.credentials {
+                match wire
+                    .reply("AUTH", &[b"AUTH", username.as_bytes(), password])
+                    .await?
+                {
+                    Header::Text(text) if text == b"OK" => (),
+                    _ => return Err(Error::Protocol),
+                }
             }
-            // Each authenticated socket starts in DB 0. Restricted accounts can
+            // Each fresh socket starts in DB 0. Restricted accounts can
             // browse it without SELECT. A rejected selection drops this socket.
             if self.database != 0 {
                 let index = self.database.to_string();
@@ -238,6 +240,7 @@ impl Endpoint {
                 Err(Error::Server { code, .. }) if code == "NOPERM" => Identity {
                     version: None,
                     run_id: None,
+                    standalone: None,
                 },
                 Err(error) => return Err(error),
                 _ => return Err(Error::Protocol),
@@ -254,6 +257,8 @@ fn parse_identity(expected: KeyEngine, server: &[u8]) -> Result<Identity, Error>
     let mut valkey = None;
     let mut redis = None;
     let mut id = None;
+    let mut redis_mode = None;
+    let mut server_mode = None;
     for line in server.split(|b| *b == b'\n') {
         if let Some(at) = line.iter().position(|b| *b == b':') {
             let target = match &line[..at] {
@@ -261,6 +266,8 @@ fn parse_identity(expected: KeyEngine, server: &[u8]) -> Result<Identity, Error>
                 b"valkey_version" => &mut valkey,
                 b"redis_version" => &mut redis,
                 b"run_id" => &mut id,
+                b"redis_mode" => &mut redis_mode,
+                b"server_mode" => &mut server_mode,
                 _ => continue,
             };
             // An unrelated INFO field can contain a non-UTF-8 path.
@@ -286,6 +293,9 @@ fn parse_identity(expected: KeyEngine, server: &[u8]) -> Result<Identity, Error>
     if engine != expected {
         return Err(Error::EngineMismatch);
     }
+    if redis_mode.is_some() && server_mode.is_some() && redis_mode != server_mode {
+        return Err(Error::Protocol);
+    }
     let id = id
         .filter(|v| v.len() == 40 && v.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or(Error::Protocol)?;
@@ -301,6 +311,7 @@ fn parse_identity(expected: KeyEngine, server: &[u8]) -> Result<Identity, Error>
     Ok(Identity {
         version: Some(version.to_owned()),
         run_id: Some(id.to_owned()),
+        standalone: server_mode.or(redis_mode).map(|mode| mode == "standalone"),
     })
 }
 
@@ -384,40 +395,74 @@ impl KeyConnection {
         ca: Option<&[u8]>,
         route: Option<Arc<dyn datastratum_ssh::Route>>,
     ) -> Result<Self, Error> {
+        Self::connect_saved(
+            engine,
+            host,
+            port,
+            Some((username, password)),
+            database,
+            true,
+            ca,
+            route,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_saved(
+        engine: KeyEngine,
+        host: String,
+        port: u16,
+        credentials: Option<(String, &[u8])>,
+        database: u32,
+        tls: bool,
+        ca: Option<&[u8]>,
+        route: Option<Arc<dyn datastratum_ssh::Route>>,
+    ) -> Result<Self, Error> {
         if !valid_host(&host) {
             return Err(Error::Setting("host"));
         }
         if port == 0 {
             return Err(Error::Setting("port"));
         }
-        if !valid_username(&username) {
-            return Err(Error::Setting("ACL user"));
-        }
-        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
-            return Err(Error::Setting("password"));
-        }
+        let credentials = credentials
+            .map(|(username, password)| {
+                if !valid_username(&username) {
+                    return Err(Error::Setting("ACL user"));
+                }
+                if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+                    return Err(Error::Setting("password"));
+                }
+                Ok((username, Zeroizing::new(password.to_vec())))
+            })
+            .transpose()?;
         if database > i32::MAX as u32 {
             return Err(Error::Setting("logical database"));
         }
-        if ca.is_some_and(|pem| pem.len() > MAX_CA_BYTES) {
+        if ca.is_some_and(|pem| !tls || pem.len() > MAX_CA_BYTES) {
             return Err(Error::Setting("private CA"));
         }
-        let ca = ca.map(<[u8]>::to_vec);
-        let tls = timeout(
-            IO_DEADLINE,
-            tokio::task::spawn_blocking(move || tls_config(ca.as_deref(), "private CA")),
-        )
-        .await
-        .map_err(|_| Error::TimedOut)?
-        .map_err(|_| Error::Tls)??;
+        let tls = if tls {
+            let ca = ca.map(<[u8]>::to_vec);
+            Some(
+                timeout(
+                    IO_DEADLINE,
+                    tokio::task::spawn_blocking(move || tls_config(ca.as_deref(), "private CA")),
+                )
+                .await
+                .map_err(|_| Error::TimedOut)?
+                .map_err(|_| Error::Tls)??,
+            )
+        } else {
+            None
+        };
         Self::open(Arc::new(Endpoint {
             engine,
             host,
             port,
-            username,
-            password: Zeroizing::new(password.to_vec()),
+            credentials,
             database,
-            tls: Some(tls),
+            tls,
             route,
         }))
         .await
@@ -462,7 +507,10 @@ impl KeyConnection {
         self.endpoint.database
     }
     pub fn username(&self) -> &str {
-        &self.endpoint.username
+        self.endpoint
+            .credentials
+            .as_ref()
+            .map_or("", |(username, _)| username.as_str())
     }
     pub fn engine(&self) -> KeyEngine {
         self.endpoint.engine

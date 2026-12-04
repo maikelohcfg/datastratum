@@ -1,6 +1,6 @@
 import { invoke } from "./native";
-import { listen } from "@tauri-apps/api/event";
-import { AI_STREAM_EVENT, MAX_AI_EXPLORE_BYTES, MAX_AI_EXPLORE_READS, MAX_AI_EXPLORE_REQUESTS, MAX_AI_EXPLORE_TABLES, MAX_AI_REPLY_BYTES, MAX_AI_SQL_DRAFT_BYTES } from "../../../packages/contracts/src/index";
+import { Channel } from "@tauri-apps/api/core";
+import { MAX_AI_EXPLORE_BYTES, MAX_AI_EXPLORE_READS, MAX_AI_EXPLORE_REQUESTS, MAX_AI_EXPLORE_TABLES, MAX_AI_REPLY_BYTES, MAX_AI_SQL_DRAFT_BYTES } from "../../../packages/contracts/src/index";
 import type { AiContextEntry, AiIndexQuery, AiPhase, AiRecipient, AiStreamEvent, AiTableList, AiTask, AiTool, AiTurn } from "../../../packages/contracts/src/index";
 
 import { validIndexPlan } from "./index-proposal-native";
@@ -127,10 +127,16 @@ export async function reviewContext(sessionId: string, entry: AiContextEntry, ch
   return checked(turn, entry, choice);
 }
 
-export async function takeAction(action: "send" | "allow" | "stop" | "status", sessionId: string, entry: AiContextEntry, turn: AiTurn) {
+export async function takeAction(action: "send" | "allow" | "stop" | "status", sessionId: string, entry: AiContextEntry, turn: AiTurn,
+  receive?: (event: AiStreamEvent) => void) {
   const args = { sessionId, turnId: turn.id };
-  if (action === "send") ensure((turn.phase === "firstReview" || turn.phase === "metadataReview" || turn.phase === "followupReview") && turn.disclosure?.id);
-  const next = await invoke<AiTurn>("ai_context_" + action, action === "send" ? { ...args, consentId: turn.disclosure!.id } : args);
+  if (action !== "send") return checked(await invoke<AiTurn>("ai_context_" + action, args), entry, same(turn), turn.id);
+  ensure((turn.phase === "firstReview" || turn.phase === "metadataReview" || turn.phase === "followupReview") && turn.disclosure?.id);
+  const reply = new Channel<AiStreamEvent>(event => {
+    if (event && typeof event.turnId === "string" && typeof event.text === "string" && event.text.length > 0 && event.text.length <= MAX_AI_REPLY_BYTES &&
+      Number.isSafeInteger(event.request) && event.request >= 1 && Number.isSafeInteger(event.offset) && event.offset >= 0) receive?.(event);
+  });
+  const next = await invoke<AiTurn>("ai_context_send", { ...args, consentId: turn.disclosure!.id, reply });
   return checked(next, entry, same(turn), turn.id);
 }
 // A later view of one turn keeps its recipient, task, columns and number of approved tables.
@@ -151,15 +157,6 @@ export function streamed(shown: ReplyStream | null, event: AiStreamEvent, turnId
   const text = shown?.turnId === turnId && shown.request === event.request ? shown.text : "";
   if (event.offset !== text.length || encoder.encode(text + event.text).byteLength > MAX_AI_REPLY_BYTES) return shown;
   return { turnId, request: event.request, text: text + event.text };
-}
-
-/** Receive reply text for requests this window sent. Returns the function that stops listening. */
-export function watchReplyStream(receive: (event: AiStreamEvent) => void) {
-  const registration = listen<AiStreamEvent>(AI_STREAM_EVENT, ({ payload: e }) => {
-    if (e && typeof e.turnId === "string" && typeof e.text === "string" && e.text.length > 0 && e.text.length <= MAX_AI_REPLY_BYTES &&
-      Number.isSafeInteger(e.request) && e.request >= 1 && Number.isSafeInteger(e.offset) && e.offset >= 0) receive(e);
-  }).catch(() => null);
-  return () => { void registration.then(remove => remove?.()).catch(() => {}); };
 }
 
 export function issue(error: unknown, fallback: string) {

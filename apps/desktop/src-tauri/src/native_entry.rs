@@ -94,17 +94,30 @@ impl Prompt {
             ProfileEnvironment::Staging => "Staging",
             ProfileEnvironment::Production => "Production",
         };
-        let route = fields.ssh.as_ref().map_or_else(
-            || "Direct · verified TLS".into(),
-            |ssh| {
-                format!(
-                    "SSH via {}@{} · verified database TLS",
-                    literal(&ssh.username),
-                    endpoint(&ssh.host, ssh.port)
-                )
-            },
-        );
+        let route = match (&fields.ssh, fields.uses_tls()) {
+            (None, true) => "Direct · verified TLS".into(),
+            (None, false) => "Direct · unencrypted TCP".into(),
+            (Some(ssh), tls) => format!(
+                "SSH via {}@{} · {}",
+                literal(&ssh.username),
+                endpoint(&ssh.host, ssh.port),
+                if tls {
+                    "verified database TLS"
+                } else {
+                    "no database TLS after the bastion"
+                }
+            ),
+        };
+        let database = fields.initial_database();
+        let database = if database.is_empty() {
+            "No default database"
+        } else {
+            database
+        };
         let trust = |default: &str| {
+            if !fields.uses_tls() {
+                return "Database TLS is disabled".into();
+            }
             fields.ca().map_or_else(
                 || default.to_owned(),
                 |ca| format!("{}\nSHA-256    {}", literal(&ca.name), literal(&ca.sha256)),
@@ -116,7 +129,7 @@ impl Prompt {
                 mysql.engine.label(),
                 literal(&fields.name),
                 literal(&fields.username),
-                literal(&fields.database),
+                literal(database),
                 endpoint(&fields.host, fields.port),
                 trust("Public certificate authorities"),
             )
@@ -130,7 +143,7 @@ impl Prompt {
                 literal(&fields.name),
                 literal(&fields.username),
                 endpoint(&fields.host, fields.port),
-                literal(&fields.database),
+                literal(database),
                 trust("Mozilla public certificate authorities"),
             )
         } else if fields.mongo.is_some() {
@@ -139,7 +152,7 @@ impl Prompt {
                 "MongoDB · {} · {environment}\nDatabase user    {}\nDatabase    {}\nAuthentication database    {}\nHost and port    {}\nRoute    {route}\nCertificate authority    {trust}",
                 literal(&fields.name),
                 literal(&fields.username),
-                literal(&fields.database),
+                literal(database),
                 literal(fields.authentication_database()),
                 endpoint(&fields.host, fields.port)
             )
@@ -148,12 +161,12 @@ impl Prompt {
                 "PostgreSQL · {} · {environment}\nDatabase role    {}\nDatabase    {}\nHost and port    {}\nRoute    {route}",
                 literal(&fields.name),
                 literal(&fields.username),
-                literal(&fields.database),
+                literal(database),
                 endpoint(&fields.host, fields.port)
             )
         };
         Self {
-            target,
+            target: format!("{target}\nCredential scope    Permitted databases on this server"),
             context,
             initial_session: context.native_available && fields.storage == ProfileStorage::Session,
             api_key: false,
@@ -265,6 +278,9 @@ mod tests {
             database: "3".into(),
             username: "acl-reader".into(),
             storage: ProfileStorage::Session,
+            transport: None,
+            authentication: None,
+            credential_scope: None,
             ssh: None,
             mongo: None,
             mysql: None,
@@ -281,6 +297,7 @@ mod tests {
             "Logical database    DB 3",
             "Route    Direct · verified TLS",
             "TLS trust    Mozilla public certificate authorities",
+            "Credential scope    Permitted databases on this server",
         ] {
             assert!(public.lines().any(|s| s == line));
         }
@@ -294,6 +311,8 @@ mod tests {
         });
         let private = Prompt::new(&f, context).target;
         assert!(private.starts_with("Valkey · Cache · Production\n"));
-        assert!(private.ends_with(&format!("TLS trust    private.pem\nSHA-256    {digest}")));
+        assert!(private.ends_with(&format!(
+            "TLS trust    private.pem\nSHA-256    {digest}\nCredential scope    Permitted databases on this server"
+        )));
     }
 }

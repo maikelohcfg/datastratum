@@ -68,9 +68,17 @@ impl Source {
         .map_err(|_| STALE.into())
     }
 
+    pub async fn connect_live(&self, w: &Workbench) -> Result<LiveDatabase> {
+        let profiles = w.saved_postgres_profiles(&self.target).await.ok_or(STALE)?;
+        self.connect(&profiles).await
+    }
+
     pub async fn connect(&self, p: &Profiles) -> Result<LiveDatabase> {
         let owner = (self.owner, self.target.connection_revision);
-        let material = p.run(move |r| r.saved_material(owner)).await?;
+        let database = self.target.database.clone();
+        let material = p
+            .run(move |r| r.saved_material_for_database(owner, &database))
+            .await?;
         #[cfg(test)]
         let ca = p.fixture_ca();
         #[cfg(not(test))]

@@ -327,7 +327,7 @@ const OPTIONS: &[&str] = &[
     "--no-publications",
     "--no-subscriptions",
 ];
-fn connection(c: &mut Command, a: &Access<'_>) -> Result<()> {
+fn connection(c: &mut Command, a: &Access<'_>, tls: bool) -> Result<()> {
     if [a.host, a.database, a.user]
         .iter()
         .any(|v| v.is_empty() || v.contains('\0'))
@@ -336,14 +336,14 @@ fn connection(c: &mut Command, a: &Access<'_>) -> Result<()> {
             .is_some_and(|ip| ip.parse::<std::net::IpAddr>().is_err())
     {
         return Err(Error::new(
-            "The utility needs a single explicit TLS endpoint.",
+            "The utility needs a single explicit database endpoint.",
         ));
     }
     c.env("PGHOST", a.host)
         .env("PGPORT", a.port.to_string())
         .env("PGUSER", a.user)
         .env("PGDATABASE", a.database)
-        .env("PGSSLMODE", "verify-full")
+        .env("PGSSLMODE", if tls { "verify-full" } else { "disable" })
         .env("PGSSLNEGOTIATION", "postgres")
         .env("PGGSSENCMODE", "disable")
         .env("PGCONNECT_TIMEOUT", "8")
@@ -454,7 +454,7 @@ pub(super) async fn create(
     tools: &Utilities,
     access: &Access<'_>,
     stop: &AtomicBool,
-    route: Option<Arc<dyn Route>>,
+    transport: crate::Transport,
 ) -> Result<(u64, String)> {
     check_tools(tools).await?;
     safe_path(path)?;
@@ -473,7 +473,13 @@ pub(super) async fn create(
         })
         .map_err(io)?;
     let mut c = command(&tools.dump);
-    connection(&mut c, access)?;
+    let (tls, route) = match transport {
+        crate::Transport::Verified(_) => (true, None),
+        crate::Transport::Ssh(_, _, route) => (true, Some(route)),
+        crate::Transport::Plain(_) => (false, None),
+        crate::Transport::PlainSsh(route) => (false, Some(route)),
+    };
+    connection(&mut c, access, tls)?;
     let forward = if let Some(route) = route {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
@@ -489,7 +495,9 @@ pub(super) async fn create(
     let tag = format!("ds_backup_{}", Uuid::new_v4().simple());
     c.env("PGAPPNAME", &tag);
     let _pass = attach(&mut c, "PGPASSFILE", &passline(access.password)?)?;
-    let _ca = if let Some(ca) = access.ca_pem {
+    let _ca = if !tls {
+        None
+    } else if let Some(ca) = access.ca_pem {
         Some(attach(&mut c, "PGSSLROOTCERT", ca)?)
     } else {
         c.env("PGSSLROOTCERT", "system");

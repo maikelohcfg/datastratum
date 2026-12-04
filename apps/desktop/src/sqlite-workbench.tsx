@@ -2,7 +2,8 @@ import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} fro
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
 import type { SqliteFileError, WorkbenchContext } from "../../../packages/contracts/src/index";
-import { CommandPalette, navigateTabs } from "./layout";
+import { CommandPalette } from "./layout";
+import { DocumentTabs, useExplorerAction, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { SqliteCatalog } from "./sqlite-catalog";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
@@ -24,6 +25,9 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   accept: (value: WorkbenchContext) => void; checkCurrent: () => void; reselect: () => void;
 }) {
   const workspace = useContext(WorkspaceKey);
+  const shared = useContext(WorkspacePresentation);
+  const workspaceElement = useWorkspaceElements();
+  const [receiptOpen, setReceiptOpen] = useState(false);
   const [side, setSide] = useState(() => !window.matchMedia("(max-width:680px)").matches);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -42,13 +46,14 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   }
   const [version,setVersion] = useState<number|null>(null);
   function visit(next:string) {
+    if (next === "connection") setReceiptOpen(true);
     if (next === "catalog") {
       if (!catalogOpen && !confirmed) return;
       setCatalogOpen(true);
     }
     queries.show(next);
     if (window.matchMedia("(max-width:960px)").matches) setSide(false);
-    if (next==="catalog" || next==="connection") requestAnimationFrame(()=>document.getElementById("sqlite-"+next+"-tab")?.focus({preventScroll:true}));
+    if (next==="catalog" || next==="connection") requestAnimationFrame(()=>workspaceElement("sqlite-"+next+"-tab")?.focus({preventScroll:true}));
   }
   const [error, setError] = useState("");
   const busy = useRef(false);
@@ -66,7 +71,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
     compact.addEventListener("change", resize);
     return () => compact.removeEventListener("change", resize);
   }, []);
-  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>setSide(open=>!open)});
+  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>shared ? shared.toggleExplorer() : setSide(open=>!open)});
   function requestDisconnect() {
     if (queries.unsafe || tables.atRisk) setDisconnectReview(true); else void disconnect();
   }
@@ -91,16 +96,22 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   const title = retired ? "Session closed" : !confirmed ? "File session unconfirmed" : receipt.created ? "New database open" : "Session open";
   const status = retired ? "Disconnected" : confirmed ? "Connected · SQLite" : "Session unconfirmed";
   const bytes = /^\d+$/.test(receipt.sizeBytes) ? BigInt(receipt.sizeBytes).toLocaleString() + " bytes" : "Unavailable";
-  return <div className="workbench sqlite-shell" data-side={side}>
+  useExplorerAction(action => {
+    if (action.kind === "receipt") { visit("connection"); return true; }
+    if (action.kind === "catalog" && confirmed) { visit("catalog"); return true; }
+    if (action.kind === "query" && canOpen) { newQuery(); return true; }
+    return false;
+  });
+  return <div className="workbench sqlite-shell" data-side={side} data-shared-explorer={!!shared}>
     <nav className="rail" aria-label="Workbench areas">
       <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
-      <button className="rail-button" aria-controls="sqlite-explorer" aria-pressed={side} onClick={() => setSide(value => !value)}><Icon name="database"/>Explorer</button>
+      <button className="rail-button" aria-controls="sqlite-explorer" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(value => !value)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled={!queries.docs.length && !canOpen} onClick={()=>queries.docs.length ? visit(queries.docs.at(-1)!.initial.editorId) : newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
     <ShortcutPreferences/></nav>
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span><div className="header-actions">
         <button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={()=>setPalette(true)}><Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
-        <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={side} onClick={()=>setSide(old=>!old)}><Icon name="side"/></button></div></header>
+        <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={shared?.explorerOpen ?? side} onClick={()=>shared ? shared.toggleExplorer() : setSide(old=>!old)}><Icon name="side"/></button></div></header>
     <aside className="side-panel" id="sqlite-explorer" hidden={!side} aria-label="Workspace navigation">
       <SideHeading name="Explorer"><NewConnection profiles={profiles}/></SideHeading><h2 className="side-section">Connections</h2>
       <div className="tree-line connection-line"><Icon name="database"/><div className="server-name">
@@ -114,7 +125,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       <SavedProfiles profiles={profiles}/>
     </aside>
     <main className="workspace-main" aria-label="SQLite workspace">
-      <div className="editor-tabs" role="tablist" aria-label="Open documents" onKeyDown={navigateTabs}><button role="tab" aria-selected={panel==="connection"} tabIndex={panel==="connection" ? 0 : -1} onClick={()=>visit("connection")}
+      <DocumentTabs label="Open documents" omit={receiptOpen ? [] : ["sqlite-connection-tab"]}><button role="tab" aria-selected={panel==="connection"} tabIndex={panel==="connection" ? 0 : -1} onClick={()=>visit("connection")}
         className="editor-tab" id="sqlite-connection-tab" aria-controls="sqlite-connection"><Icon name="plug"/>Connection</button>
         {catalogOpen && <button role="tab" aria-selected={panel==="catalog"} tabIndex={panel==="catalog" ? 0 : -1} onClick={()=>visit("catalog")}
           className="editor-tab" id="sqlite-catalog-tab" aria-controls="sqlite-catalog"><Icon name="schema"/>Database catalog</button>}
@@ -129,7 +140,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
           <button role="tab" className="editor-tab" id={"sqlite-tab-"+doc.initial.editorId} aria-label={doc.name} tabIndex={panel===doc.initial.editorId?0:-1}
             aria-selected={panel===doc.initial.editorId} aria-controls={"sqlite-query-"+doc.initial.editorId} onClick={()=>visit(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
           <button className="icon-button" aria-label={"Close "+doc.name} disabled={!!queries.closing || pending} onClick={()=>queries.askClose(doc)}><Icon name="close"/></button></span>)}
-        {queries.docs.length>0 && <button className="sqlite-new-tab" aria-label="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</div>
+        {queries.docs.length>0 && <button className="sqlite-new-tab" aria-label="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</DocumentTabs>
       {tables.error && <div className="sqlite-query-notice" role="status">{tables.error}</div>}
       {(queries.opening || queries.openError || queries.closeError || queries.closeWarning) && <div className="sqlite-query-notice" role="status">
         {queries.closeError || queries.closeWarning || queries.openError || "Opening query session…"}

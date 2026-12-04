@@ -314,7 +314,7 @@ pub(crate) async fn private_fixture_preview(
     let (key, secret) =
         blocking(move || keys.resolve(&Store::open(&dir)?, &profile, &key_id)).await?;
     let bytes = keys::key_bytes(&secret, &source.target.connection_id, &key.id)?;
-    let live = source.live(&profiles).await?;
+    let live = source.live(&w).await?;
     let limit = match preset {
         FixturePreset::Small => 3,
         FixturePreset::Standard => 6,

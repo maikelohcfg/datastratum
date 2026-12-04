@@ -1,4 +1,4 @@
-//! Independently open connection workspaces in one desktop window.
+//! Independently open connection workspaces owned by desktop windows.
 //!
 //! Each workspace owns one instance of the existing per-connection state machines: the
 //! relational, file and analytical [`Workbench`] (with its key-value browser) and the
@@ -13,12 +13,13 @@
 //! sessions are shared by every open workspace.
 use crate::background_jobs::Jobs;
 use crate::mongo_browser::MongoBrowser;
+use crate::profiles::ServerLogin;
 use crate::workbench::Workbench;
 use datastratum_application::connection::ConnectionMode;
 use datastratum_core::WorkspaceList;
 use held::Held;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     marker::PhantomData,
     ops::Deref,
     path::PathBuf,
@@ -34,6 +35,7 @@ use uuid::Uuid;
 
 /// The invoke header that carries the target workspace key.
 pub(crate) const HEADER: &str = "datastratum-workspace";
+pub(crate) const MAIN_WINDOW: &str = "main";
 /// Live PostgreSQL editor sessions across every open workspace.
 pub(crate) const EDITOR_SLOTS: usize = 20;
 /// Open connection workspaces in one window.
@@ -53,10 +55,11 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const UNNAMED: &str = "This request does not identify an open connection.";
 const CLOSED: &str = "That connection workspace is no longer open.";
 const CLOSING: &str = "This connection is closing. Wait until its close is confirmed.";
-fn empty(shared: &Shared) -> Arc<Workspace> {
+fn empty(shared: &Shared, owner: &str) -> Arc<Workspace> {
     Arc::new(Workspace::new(
         Workbench::with_shared(None, shared),
         MongoBrowser::new(None),
+        owner,
     ))
 }
 
@@ -105,25 +108,35 @@ type Outcome = Option<Result<(), String>>;
 /// One connection workspace: its own relational/key-value and document state machines.
 pub(crate) struct Workspace {
     key: Uuid,
+    owner: String,
+    pub(crate) database: Option<database_targets::DatabaseTarget>,
     pub(crate) workbench: Workbench,
     pub(crate) mongo: MongoBrowser,
+    server_login: Mutex<Option<Arc<ServerLogin>>>,
     /// Set once a close starts. Commands are refused from then on; the workspace keeps
     /// its sessions and profile until the close has finished.
     closing: Mutex<Option<watch::Receiver<Outcome>>>,
 }
 
 impl Workspace {
-    fn new(workbench: Workbench, mongo: MongoBrowser) -> Self {
+    fn new(workbench: Workbench, mongo: MongoBrowser, owner: &str) -> Self {
         Self {
             key: Uuid::new_v4(),
+            owner: owner.into(),
+            database: None,
             workbench,
             mongo,
+            server_login: Mutex::default(),
             closing: Mutex::default(),
         }
     }
 
     pub(crate) fn key(&self) -> Uuid {
         self.key
+    }
+
+    pub(crate) fn owner(&self) -> &str {
+        &self.owner
     }
 
     /// What each state machine held when its state lock was last released.
@@ -137,6 +150,45 @@ impl Workspace {
 
     pub(crate) fn is_closing(&self) -> bool {
         self.closing.lock().expect("workspace close").is_some()
+    }
+
+    pub(crate) fn holds_saved_revision(&self, owner: (Uuid, u32)) -> bool {
+        self.held()
+            .iter()
+            .any(|held| held.active && held.holds(owner.0, owner.1))
+    }
+
+    pub(crate) fn retain_server_login(&self, login: Option<Arc<ServerLogin>>) {
+        let Some(login) = login else {
+            return;
+        };
+        let closing = self.closing.lock().expect("workspace close");
+        if closing.is_none() && !self.is_database_target() && self.holds_saved_revision(login.owner)
+        {
+            *self.server_login.lock().expect("workspace server login") = Some(login);
+        }
+    }
+
+    pub(crate) fn server_login(&self) -> Option<Arc<ServerLogin>> {
+        let closing = self.closing.lock().expect("workspace close");
+        if closing.is_some() {
+            return None;
+        }
+        let mut entry = self.server_login.lock().expect("workspace server login");
+        if entry
+            .as_ref()
+            .is_some_and(|login| !self.holds_saved_revision(login.owner))
+        {
+            entry.take();
+        }
+        entry.clone()
+    }
+
+    pub(crate) fn clear_server_login(&self) {
+        self.server_login
+            .lock()
+            .expect("workspace server login")
+            .take();
     }
 
     /// Report whether a native session identifier belongs to this workspace's relational,
@@ -156,6 +208,7 @@ impl Workspace {
     fn begin_close(
         self: &Arc<Self>,
         retire: impl FnOnce(&Result<(), String>) + Send + 'static,
+        children: Vec<watch::Receiver<Outcome>>,
     ) -> watch::Receiver<Outcome> {
         let mut closing = self.closing.lock().expect("workspace close");
         if let Some(outcome) = &*closing {
@@ -164,17 +217,25 @@ impl Workspace {
         let (sender, receiver) = watch::channel(None);
         let workspace = self.clone();
         tokio::spawn(async move {
-            let outcome = workspace.shutdown().await;
+            let (own, children) =
+                tokio::join!(workspace.shutdown(), database_targets::wait_for(children));
+            let outcome = database_targets::combine(own, children);
             retire(&outcome);
             let _ = sender.send(Some(outcome));
         });
         *closing = Some(receiver.clone());
+        self.clear_server_login();
         receiver
     }
 
     /// Close every connection this workspace holds. An error names what did not confirm
     /// that it closed.
     async fn shutdown(&self) -> Result<(), String> {
+        let _opening = if self.is_database_target() {
+            Some(self.mongo.route.lock().await)
+        } else {
+            None
+        };
         let mut unconfirmed = Vec::new();
         let keys = &self.workbench.keys;
         if keys.shutdown().await.is_err() {
@@ -210,11 +271,13 @@ impl Deref for Workspace {
 }
 
 /// Close outcomes by workspace key, with when each close finished.
-type KeptOutcomes = HashMap<Uuid, (Instant, Result<(), String>)>;
+type KeptOutcomes = HashMap<(String, Uuid), (Instant, Result<(), String>)>;
 
 /// The registry of open connection workspaces, in the order they were opened.
 pub struct Workspaces {
     shared: Shared,
+    /// Native registrations only. Lock before `entries` when taking both locks.
+    owners: Arc<Mutex<HashSet<String>>>,
     entries: Arc<Mutex<Vec<Arc<Workspace>>>>,
     /// Outcomes of closes that finished after their `workspace_close` stopped waiting,
     /// kept until a later `workspace_close` for the same key reports them, for at most
@@ -235,9 +298,11 @@ impl Workspaces {
                 ..Workspace::new(
                     Workbench::with_shared(None, &shared),
                     MongoBrowser::new(None),
+                    MAIN_WINDOW,
                 )
             }),
             shared,
+            owners: Arc::new(Mutex::new(HashSet::from([MAIN_WINDOW.into()]))),
             entries: Arc::default(),
             finished: Arc::default(),
         };
@@ -275,7 +340,7 @@ impl Workspaces {
     }
 
     fn insert(&self, workbench: Workbench, mongo: MongoBrowser) -> Arc<Workspace> {
-        let workspace = Arc::new(Workspace::new(workbench, mongo));
+        let workspace = Arc::new(Workspace::new(workbench, mongo, MAIN_WINDOW));
         self.entries
             .lock()
             .expect("workspace registry")
@@ -284,14 +349,59 @@ impl Workspaces {
     }
 
     /// Open an empty workspace that can connect any saved profile or local file.
+    #[cfg(test)]
     pub(crate) fn open(&self) -> Result<Arc<Workspace>, String> {
-        let mut entries = self.entries.lock().expect("workspace registry");
-        if entries.len() >= MAX_WORKSPACES {
-            return Err(full());
+        self.open_for(MAIN_WINDOW)
+    }
+
+    pub(crate) fn is_window(&self, owner: &str) -> bool {
+        self.owners
+            .lock()
+            .expect("workspace owners")
+            .contains(owner)
+    }
+
+    pub(crate) fn is_last_window(&self, owner: &str) -> bool {
+        let owners = self.owners.lock().expect("workspace owners");
+        owners.len() == 1 && owners.contains(owner)
+    }
+
+    /// Register a native workbench and reserve its initial workspace before the page loads.
+    pub(crate) fn register_window(&self, owner: &str) -> Result<Arc<Workspace>, String> {
+        let mut owners = self.owners.lock().expect("workspace owners");
+        if !owners.insert(owner.to_owned()) {
+            return Err("That workbench window already exists.".into());
         }
-        let workspace = self.empty();
-        entries.push(workspace.clone());
+        let workspace = self.empty_for(owner);
+        self.entries
+            .lock()
+            .expect("workspace registry")
+            .push(workspace.clone());
         Ok(workspace)
+    }
+
+    pub(crate) fn open_for(&self, owner: &str) -> Result<Arc<Workspace>, String> {
+        self.open_for_with(owner, |entries| {
+            if entries.iter().filter(|w| w.owner() == owner).count() >= MAX_WORKSPACES {
+                return Err(full());
+            }
+            let workspace = self.empty_for(owner);
+            entries.push(workspace.clone());
+            Ok(workspace)
+        })
+    }
+
+    fn open_for_with(
+        &self,
+        owner: &str,
+        make: impl FnOnce(&mut Vec<Arc<Workspace>>) -> Result<Arc<Workspace>, String>,
+    ) -> Result<Arc<Workspace>, String> {
+        let owners = self.owners.lock().expect("workspace owners");
+        if !owners.contains(owner) {
+            return Err(CLOSED.into());
+        }
+        let mut entries = self.entries.lock().expect("workspace registry");
+        make(&mut entries)
     }
 
     pub(crate) fn get(&self, key: Uuid) -> Option<Arc<Workspace>> {
@@ -303,41 +413,99 @@ impl Workspaces {
             .cloned()
     }
 
+    pub(crate) fn get_for(&self, owner: &str, key: Uuid) -> Option<Arc<Workspace>> {
+        let owners = self.owners.lock().expect("workspace owners");
+        if !owners.contains(owner) {
+            return None;
+        }
+        self.get(key).filter(|w| w.owner() == owner)
+    }
+
+    #[cfg(test)]
     pub(crate) fn keys(&self) -> Vec<Uuid> {
+        self.keys_for(MAIN_WINDOW)
+    }
+
+    fn entries_for(&self, owner: &str) -> Vec<Arc<Workspace>> {
+        let owners = self.owners.lock().expect("workspace owners");
+        if !owners.contains(owner) {
+            return Vec::new();
+        }
         self.entries
             .lock()
             .expect("workspace registry")
             .iter()
-            .map(|w| w.key)
+            .filter(|w| w.owner() == owner)
+            .cloned()
             .collect()
+    }
+
+    fn keys_for(&self, owner: &str) -> Vec<Uuid> {
+        self.entries_for(owner).iter().map(|w| w.key).collect()
+    }
+
+    fn list_for(&self, owner: &str) -> WorkspaceList {
+        let entries = self.entries_for(owner);
+        WorkspaceList {
+            keys: entries
+                .iter()
+                .map(|workspace| workspace.key.to_string())
+                .collect(),
+            limit: MAX_WORKSPACES as u16,
+            database_parents: entries
+                .iter()
+                .filter_map(|workspace| {
+                    let database = workspace.database.as_ref()?;
+                    Some((workspace.key.to_string(), database.parent.to_string()))
+                })
+                .collect(),
+        }
     }
 
     fn all(&self) -> Vec<Arc<Workspace>> {
         self.entries.lock().expect("workspace registry").clone()
     }
 
-    fn empty(&self) -> Arc<Workspace> {
-        empty(&self.shared)
+    fn routable(&self) -> Vec<Arc<Workspace>> {
+        let owners = self.owners.lock().expect("workspace owners");
+        self.entries
+            .lock()
+            .expect("workspace registry")
+            .iter()
+            .filter(|w| owners.contains(w.owner()) && !w.is_closing())
+            .cloned()
+            .collect()
+    }
+
+    fn empty_for(&self, owner: &str) -> Arc<Workspace> {
+        empty(&self.shared, owner)
     }
 
     /// What a finished close of `key` does to the registry: the workspace leaves it (the
     /// last one is replaced by an empty workspace) and the outcome is kept for a later
     /// `workspace_close` to report.
-    fn retirement(&self, key: Uuid) -> impl FnOnce(&Result<(), String>) + Send + 'static {
-        let (entries, finished, shared) = (
+    fn retirement(
+        &self,
+        workspace: &Workspace,
+    ) -> impl FnOnce(&Result<(), String>) + Send + 'static {
+        let key = workspace.key();
+        let owner = workspace.owner().to_owned();
+        let (owners, entries, finished, shared) = (
+            self.owners.clone(),
             self.entries.clone(),
             self.finished.clone(),
             self.shared.clone(),
         );
         move |outcome| {
+            let owners = owners.lock().expect("workspace owners");
             let mut entries = entries.lock().expect("workspace registry");
             let before = entries.len();
             entries.retain(|w| w.key != key);
-            if entries.len() == before {
+            if entries.len() == before || !owners.contains(&owner) {
                 return;
             }
-            if entries.is_empty() {
-                entries.push(empty(&shared));
+            if entries.iter().all(|w| w.owner() != owner) {
+                entries.push(empty(&shared, &owner));
             }
             let mut finished = finished.lock().expect("finished closes");
             // A renderer that follows a close asks within seconds. Outcomes nobody asked
@@ -347,13 +515,13 @@ impl Workspaces {
                 let Some(oldest) = finished
                     .iter()
                     .min_by_key(|(_, (at, _))| *at)
-                    .map(|(k, _)| *k)
+                    .map(|(k, _)| k.clone())
                 else {
                     break;
                 };
                 finished.remove(&oldest);
             }
-            finished.insert(key, (Instant::now(), outcome.clone()));
+            finished.insert((owner, key), (Instant::now(), outcome.clone()));
         }
     }
 
@@ -365,8 +533,14 @@ impl Workspaces {
     /// An error means the close was not confirmed: either it is still running and the
     /// workspace stays open, or it finished without every session confirming its end
     /// and the workspace has left the registry. The registry's key list tells them apart.
+    #[cfg(test)]
     pub(crate) async fn close(&self, key: Uuid) -> Result<Vec<Uuid>, String> {
-        let Some(workspace) = self.get(key) else {
+        self.close_for(MAIN_WINDOW, key).await
+    }
+
+    pub(crate) async fn close_for(&self, owner: &str, key: Uuid) -> Result<Vec<Uuid>, String> {
+        let receipt = (owner.to_owned(), key);
+        let Some(workspace) = self.get_for(owner, key) else {
             // A close that finished on its own after an earlier call stopped waiting. An
             // outcome older than KEPT_OUTCOME is no longer reported, whether or not a later
             // close has pruned it yet.
@@ -374,13 +548,13 @@ impl Workspaces {
                 .finished
                 .lock()
                 .expect("finished closes")
-                .remove(&key)
+                .remove(&receipt)
                 .filter(|(at, _)| at.elapsed() < KEPT_OUTCOME)
                 .map(|(_, outcome)| outcome)
                 .ok_or(CLOSED)?;
-            return outcome.map(|()| self.keys()).map_err(unconfirmed);
+            return outcome.map(|()| self.keys_for(owner)).map_err(unconfirmed);
         };
-        let mut outcome = workspace.begin_close(self.retirement(key));
+        let mut outcome = self.begin_workspace_close(&workspace);
         let finished = tokio::time::timeout(CLOSE_WAIT, outcome.wait_for(Option::is_some))
             .await
             .ok()
@@ -388,16 +562,51 @@ impl Workspaces {
             .and_then(|done| done.clone());
         let result = finished.ok_or(STILL_CLOSING)?;
         // The close task has already removed the workspace; this call reports it.
-        self.finished.lock().expect("finished closes").remove(&key);
-        result.map(|()| self.keys()).map_err(unconfirmed)
+        self.finished
+            .lock()
+            .expect("finished closes")
+            .remove(&receipt);
+        result.map(|()| self.keys_for(owner)).map_err(unconfirmed)
     }
 
     /// Close every workspace concurrently when the desktop exits, waiting a bounded time.
     pub(crate) async fn close_all(&self) {
+        self.owners.lock().expect("workspace owners").clear();
         let all = std::mem::take(&mut *self.entries.lock().expect("workspace registry"));
+        Self::wait_for_closes(
+            all.into_iter()
+                .map(|workspace| workspace.begin_close(|_| {}, Vec::new())),
+        )
+        .await;
+    }
+
+    /// Revoke renderer access synchronously when the native window is destroyed.
+    pub(crate) fn revoke_window(&self, owner: &str) -> bool {
+        let mut owners = self.owners.lock().expect("workspace owners");
+        let removed = owners.remove(owner);
+        if removed {
+            self.finished
+                .lock()
+                .expect("finished closes")
+                .retain(|(label, _), _| label != owner);
+        }
+        removed
+    }
+
+    /// End only the destroyed window's sessions. Closing entries remain alive until they retire.
+    pub(crate) async fn close_window(&self, owner: &str) {
+        let closes = self
+            .all()
+            .iter()
+            .filter(|w| w.owner() == owner)
+            .map(|workspace| self.begin_workspace_close(workspace))
+            .collect::<Vec<_>>();
+        Self::wait_for_closes(closes).await;
+    }
+
+    async fn wait_for_closes(closes: impl IntoIterator<Item = watch::Receiver<Outcome>>) {
         let mut closing = tokio::task::JoinSet::new();
-        for workspace in all {
-            let mut outcome = workspace.begin_close(|_| {});
+        for mut outcome in closes {
             closing.spawn(async move {
                 let _ = tokio::time::timeout(CLOSE_WAIT, outcome.wait_for(Option::is_some)).await;
             });
@@ -414,9 +623,18 @@ impl Workspaces {
     /// Whether a saved profile is open in a workspace other than `except`, including one
     /// that is still closing. Never waits on a connection's I/O.
     pub(crate) async fn open_elsewhere(&self, profile: Uuid, except: Uuid) -> bool {
-        self.all()
-            .iter()
-            .any(|w| w.key != except && w.holds_active(Some(profile)))
+        let entries = self.entries.lock().expect("workspace registry");
+        let Some(workspace) = entries.iter().find(|w| w.key() == except) else {
+            return false;
+        };
+        entries.iter().any(|w| {
+            w.owner() == workspace.owner()
+                && w.key() != except
+                && w.database
+                    .as_ref()
+                    .is_none_or(|target| target.parent != except)
+                && w.holds_active(Some(profile))
+        })
     }
 
     /// The workspace whose current connection issued this native session. Work bound to
@@ -424,42 +642,49 @@ impl Workspaces {
     /// detached workspace that never connects, so its binding checks fail rather than
     /// reach another connection. Never waits on a connection's I/O.
     pub(crate) async fn for_session(&self, session: &str) -> Arc<Workspace> {
-        self.all()
+        self.routable()
             .into_iter()
-            .find(|w| !w.is_closing() && w.owns_session(session))
+            .find(|w| w.owns_session(session))
             .unwrap_or_else(|| self.detached.clone())
     }
 
-    /// The open workspace holding this saved relational profile at this revision, if any.
-    /// Grants that name a saved connection rather than a session resolve through this.
+    /// Profile-only authorities belong to the original, default target. Refuse them if
+    /// multiple windows have opened the profile because no window was named by the grant.
     pub(crate) async fn holding_profile(
         &self,
         profile: Uuid,
         revision: u32,
     ) -> Option<Arc<Workspace>> {
-        self.all()
+        let mut candidates = self
+            .routable()
             .into_iter()
-            .find(|w| !w.is_closing() && w.workbench.held().holds(profile, revision))
+            .filter(|w| !w.is_database_target() && w.workbench.held().holds(profile, revision));
+        let workspace = candidates.next()?;
+        candidates.next().is_none().then_some(workspace)
     }
 
-    /// The workspace and idle saved PostgreSQL target of one saved profile, if open.
-    pub(crate) async fn saved_postgres_profile(
+    /// A restored registration may reattach to a unique open copy of its exact database.
+    pub(crate) async fn saved_postgres_database(
         &self,
         profile: &str,
+        revision: u32,
+        database: &str,
     ) -> Option<(Arc<Workspace>, datastratum_core::WorkbenchTarget)> {
-        // Only the workspace that holds this profile is asked, so another connection's
-        // network I/O cannot delay the answer.
-        let workspace = self.all().into_iter().find(|w| {
-            !w.is_closing()
-                && w.workbench.held().saved
-                && w.workbench
-                    .held()
-                    .profile
-                    .as_ref()
-                    .is_some_and(|(id, _)| id == profile)
-        })?;
-        let target = workspace.workbench.saved_postgres_profile(profile).await?;
-        Some((workspace, target))
+        let owner = profile.parse().ok()?;
+        let mut candidates = self.routable().into_iter().filter(|w| {
+            let held = w.workbench.held();
+            held.holds(owner, revision) && held.database.as_deref() == Some(database)
+        });
+        let workspace = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        let target = workspace.workbench.saved_postgres_target().await?;
+        (target.connection_id == profile
+            && target.connection_revision == revision
+            && target.database == database
+            && !workspace.is_closing())
+        .then_some((workspace, target))
     }
 
     /// Whether any workspace's current catalog confirms the smoke test's rendered object.
@@ -569,12 +794,21 @@ pub(crate) fn header_key(value: Option<&[u8]>) -> Result<Uuid, &'static str> {
     Uuid::parse_str(text).map_err(|_| UNNAMED)
 }
 
+#[cfg(test)]
 pub(crate) fn resolve(
     registry: &Workspaces,
     value: Option<&[u8]>,
 ) -> Result<Arc<Workspace>, &'static str> {
+    resolve_for(registry, MAIN_WINDOW, value)
+}
+
+fn resolve_for(
+    registry: &Workspaces,
+    owner: &str,
+    value: Option<&[u8]>,
+) -> Result<Arc<Workspace>, &'static str> {
     let key = header_key(value)?;
-    registry.get(key).ok_or(CLOSED)
+    registry.get_for(owner, key).ok_or(CLOSED)
 }
 
 /// Commands that may still reach a workspace whose close has started: retrying the close
@@ -583,9 +817,8 @@ const WHILE_CLOSING: [&str; 1] = ["workbench_context"];
 
 impl<'de, R: Runtime, T: Part> CommandArg<'de, R> for Scoped<T> {
     fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
-        let registry = command
-            .message
-            .webview_ref()
+        let window = command.message.webview_ref();
+        let registry = window
             .try_state::<Workspaces>()
             .ok_or_else(|| InvokeError::from(CLOSED))?;
         let header = command
@@ -593,7 +826,8 @@ impl<'de, R: Runtime, T: Part> CommandArg<'de, R> for Scoped<T> {
             .headers()
             .get(HEADER)
             .map(|value| value.as_bytes());
-        let workspace = resolve(&registry, header).map_err(InvokeError::from)?;
+        let workspace =
+            resolve_for(&registry, window.label(), header).map_err(InvokeError::from)?;
         if workspace.is_closing() && !WHILE_CLOSING.contains(&command.name) {
             return Err(InvokeError::from(CLOSING));
         }
@@ -606,17 +840,20 @@ impl<'de, R: Runtime, T: Part> CommandArg<'de, R> for Scoped<T> {
 
 /// List the open workspaces, in the order they were opened, and how many may be open.
 #[tauri::command]
-pub(crate) fn workspaces_list(workspaces: tauri::State<'_, Workspaces>) -> WorkspaceList {
-    WorkspaceList {
-        keys: workspaces.keys().iter().map(Uuid::to_string).collect(),
-        limit: MAX_WORKSPACES as u16,
-    }
+pub(crate) fn workspaces_list(
+    workspaces: tauri::State<'_, Workspaces>,
+    owner: crate::workbench_windows::WindowOwner,
+) -> WorkspaceList {
+    workspaces.list_for(owner.label())
 }
 
 /// Open an empty workspace for another connection.
 #[tauri::command]
-pub(crate) fn workspace_open(workspaces: tauri::State<'_, Workspaces>) -> Result<String, String> {
-    Ok(workspaces.open()?.key.to_string())
+pub(crate) fn workspace_open(
+    workspaces: tauri::State<'_, Workspaces>,
+    owner: crate::workbench_windows::WindowOwner,
+) -> Result<String, String> {
+    Ok(workspaces.open_for(owner.label())?.key.to_string())
 }
 
 /// The workspace key an invoke names, whether or not that workspace is still open.
@@ -643,10 +880,11 @@ impl<'de, R: Runtime> CommandArg<'de, R> for Named {
 #[tauri::command]
 pub(crate) async fn workspace_close(
     workspaces: tauri::State<'_, Workspaces>,
+    owner: crate::workbench_windows::WindowOwner,
     workspace: Named,
 ) -> Result<Vec<String>, String> {
     Ok(workspaces
-        .close(workspace.0)
+        .close_for(owner.label(), workspace.0)
         .await?
         .iter()
         .map(Uuid::to_string)
@@ -659,7 +897,7 @@ pub(crate) async fn workspace_close(
 pub(crate) fn test_headers<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::http::HeaderMap {
     let mut headers = tauri::http::HeaderMap::new();
     if let Some(registry) = window.try_state::<Workspaces>()
-        && let [key] = registry.keys().as_slice()
+        && let [key] = registry.keys_for(window.label()).as_slice()
     {
         headers.insert(HEADER, key.to_string().parse().expect("workspace header"));
     }
@@ -675,8 +913,9 @@ impl Workspaces {
     }
 }
 
+pub(crate) mod database_targets;
 pub(crate) mod held;
 #[cfg(all(test, feature = "fixtures"))]
 mod live_proof;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

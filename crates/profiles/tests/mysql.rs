@@ -18,6 +18,9 @@ fn fields(engine: MysqlProfileEngine) -> ProfileFields {
         database: "sales-月".into(),
         username: "analytic reader".into(),
         storage: ProfileStorage::Native,
+        transport: None,
+        authentication: None,
+        credential_scope: None,
         ssh: None,
         mongo: None,
         key: None,
@@ -124,10 +127,6 @@ fn configured_family_database_login_endpoint_and_trust_bind_the_saved_reference(
         public_roots.mysql.as_mut().unwrap().ca = None;
         for changed in [
             ProfileFields {
-                database: "Sales-月".into(),
-                ..f.clone()
-            },
-            ProfileFields {
                 username: "reader".into(),
                 ..f.clone()
             },
@@ -155,6 +154,7 @@ fn configured_family_database_login_endpoint_and_trust_bind_the_saved_reference(
         }
         let labels = ProfileFields {
             name: "Renamed".into(),
+            database: "Sales-月".into(),
             host: "db.example.invalid".into(),
             ..f.clone()
         };
@@ -204,13 +204,13 @@ fn damaged_direct_metadata_cannot_return_a_reference_or_trust_bundle() {
     let other = Connection::open(&path).unwrap();
     // A bastion route is valid for every network engine.
     other.execute(
-        "UPDATE saved_profile SET ssh_host='jump.invalid',ssh_port=22,ssh_user='tunnel' WHERE id=?1",
+        "UPDATE server_profile SET ssh_host='jump.invalid',ssh_port=22,ssh_user='tunnel' WHERE id=?1",
         [profile.id.to_string()],
     ).unwrap();
     assert_eq!(store.get(profile.id).unwrap().fields.ssh.unwrap().port, 22);
     other
         .execute(
-            "UPDATE saved_profile SET ssh_host=NULL,ssh_port=NULL,ssh_user=NULL WHERE id=?1",
+            "UPDATE server_profile SET ssh_host=NULL,ssh_port=NULL,ssh_user=NULL WHERE id=?1",
             [profile.id.to_string()],
         )
         .unwrap();
@@ -235,7 +235,7 @@ fn damaged_direct_metadata_cannot_return_a_reference_or_trust_bundle() {
     assert!(
         other
             .execute(
-                "UPDATE saved_profile SET engine='mysql' WHERE id=?1",
+                "UPDATE server_profile SET engine='mysql' WHERE id=?1",
                 [profile.id.to_string()]
             )
             .is_err()

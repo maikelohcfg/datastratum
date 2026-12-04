@@ -42,7 +42,7 @@ pub(super) async fn estimate(
             .map_err(|_| "The equality parameter must be a signed bigint.")?,
     };
     t.context.source.check(w, p).await?;
-    let mut live = t.context.source.connect(p).await?;
+    let mut live = t.context.source.connect_live(w).await?;
     let result =
         index_proposal::review(&mut live.session, &t.context.source.native, &expected).await?;
     t.context.source.check(w, p).await?;

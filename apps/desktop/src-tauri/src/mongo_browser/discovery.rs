@@ -1,0 +1,109 @@
+use super::{MongoBrowser, Request, driver_error, stale};
+use crate::database_discovery::{limited, names_page, validate_cursor};
+use datastratum_activity::Action;
+use datastratum_application::read_activity::ReadActivity;
+use datastratum_core::{
+    ConnectionDiscoveryPage, MongoDesktopData, MongoErrorKind, MongoSlot, OperationState,
+};
+use uuid::Uuid;
+
+const JOURNAL: &str = "The local activity journal is unavailable for MongoDB database discovery.";
+
+impl MongoBrowser {
+    pub(crate) async fn discover_databases(
+        &self,
+        session_id: &str,
+        after: Option<&str>,
+    ) -> Result<ConnectionDiscoveryPage, String> {
+        validate_cursor(after, 63)?;
+        let connection = self.connection(session_id).await.map_err(|e| e.message)?;
+        let owner =
+            Uuid::parse_str(&connection.target.connection_id).map_err(|_| stale().message)?;
+        let guard = connection.client.lock().await;
+        connection.ensure_open().map_err(|e| e.message)?;
+        let client = guard.as_ref().ok_or_else(|| stale().message)?;
+        let mut audit = ReadActivity::open(
+            connection.activity.clone(),
+            owner,
+            connection.target.connection_revision,
+        )
+        .await
+        .map_err(|_| JOURNAL)?;
+        audit.begin(Action::Metadata).await.map_err(|_| JOURNAL)?;
+        let result = client.discover_databases(after).await;
+        let observation = if result.is_ok() {
+            OperationState::Completed
+        } else {
+            OperationState::Failed
+        };
+        let recorded = audit.finish(observation).await;
+        let closed = audit.close().await;
+        drop(guard);
+        self.validate(&connection).await.map_err(|e| e.message)?;
+        match result {
+            Ok(names) if recorded.is_ok() && closed.is_ok() => Ok(names_page(names)),
+            Ok(_) => Err(JOURNAL.into()),
+            Err(cause) => {
+                let error = driver_error(cause);
+                if recorded.is_err() || closed.is_err() {
+                    return Err(format!("{} {JOURNAL}", error.message));
+                }
+                if error.kind == MongoErrorKind::PermissionDenied || error.code == Some(59) {
+                    return Ok(limited(&connection.target.database, after, error.message));
+                }
+                Err(error.message)
+            }
+        }
+    }
+
+    pub(crate) async fn discover_collections(
+        &self,
+        session_id: &str,
+        after: Option<&str>,
+    ) -> Result<ConnectionDiscoveryPage, String> {
+        validate_cursor(after, 36)?;
+        let connection = self.connection(session_id).await.map_err(|e| e.message)?;
+        let mut slot = connection.discovery_catalog.lock().await;
+        let result = if let Some(page_id) = after {
+            let generation = slot.generation;
+            slot.next(&connection, session_id, generation, page_id)
+                .await
+        } else {
+            let generation = slot
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| stale().message)?;
+            let request = Request::new(
+                MongoSlot::Catalog,
+                None,
+                None,
+                crate::database_discovery::NAME_PAGE_SIZE as u16,
+            )
+            .map_err(|e| e.message)?;
+            slot.begin(&connection, session_id, generation, request)
+                .await
+        };
+        drop(slot);
+        self.validate(&connection).await.map_err(|e| e.message)?;
+        let page = match result {
+            Ok(page) => page,
+            Err(error) if error.kind == MongoErrorKind::PermissionDenied => {
+                return Ok(limited("", after, error.message));
+            }
+            Err(error) => return Err(error.message),
+        };
+        let MongoDesktopData::Catalog {
+            collections,
+            has_more,
+        } = page.data
+        else {
+            return Err(stale().message);
+        };
+        Ok(ConnectionDiscoveryPage {
+            names: collections,
+            next: has_more.then_some(page.page_id),
+            limited: false,
+            message: None,
+        })
+    }
+}

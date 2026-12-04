@@ -181,7 +181,7 @@ async fn run<R: Runtime>(app: &AppHandle<R>, source: Source, r: Record) {
     let i = &r.intent;
     let operation = async {
         source.check(&w, &p).await?;
-        let mut live = source.connect(&p).await?;
+        let mut live = source.connect_live(&w).await?;
         if metadata_authority(&source, &mut live, &i.review.spec).await? != i.metadata_authority {
             return Err(STALE.into());
         }
@@ -266,7 +266,7 @@ pub(crate) async fn index_proposal_verify(
         .try_acquire()
         .map_err(|_| "Index verification is busy. Try again shortly.")?;
     let verify = async {
-        let mut live = source.connect(&profiles).await?;
+        let mut live = source.connect_live(&workbench).await?;
         driver::verify(
             &mut live.session,
             &r.intent.native,

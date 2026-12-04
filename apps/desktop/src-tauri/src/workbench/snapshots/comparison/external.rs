@@ -96,13 +96,17 @@ async fn observe(
     receipt: &SnapshotReceipt,
 ) -> Result<Current> {
     let (id, revision) = (origin.profile, origin.revision);
+    let database = receipt.database.clone();
     let (material, authority) = profiles
         .run(move |registry| {
             let (current, _, _, authority) = registry.migration_profile(id)?;
             if current != revision {
                 return Err(CHANGED.into());
             }
-            Ok((registry.saved_material((id, revision))?, authority))
+            Ok((
+                registry.saved_material_for_database((id, revision), &database)?,
+                authority,
+            ))
         })
         .await?;
     let f = &material.fields;

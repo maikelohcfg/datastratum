@@ -1,0 +1,314 @@
+//! Native workbench windows and the ownership of their IPC requests.
+use crate::profile_commands::connect_workspace;
+use crate::profiles::{Profiles, id};
+use crate::workspaces::{MAIN_WINDOW, Workspaces};
+use std::{collections::HashMap, sync::Mutex};
+use tauri::{
+    AppHandle, Manager, Runtime, State, Webview, WebviewWindow, WebviewWindowBuilder,
+    ipc::{CommandArg, CommandItem, Invoke, InvokeError},
+    webview::NewWindowResponse,
+};
+use uuid::Uuid;
+
+const REFUSED: &str = "Use an open DataStratum workbench window.";
+
+/// A pending setup request for a newly created window whose profile needs attention.
+#[derive(Default)]
+pub(crate) struct WorkbenchWindows {
+    setup: Mutex<HashMap<String, (Uuid, serde_json::Value)>>,
+    exit_host: Mutex<Option<String>>,
+}
+
+impl WorkbenchWindows {
+    fn release_exit(&self, owner: &str) -> bool {
+        self.exit_host
+            .lock()
+            .expect("scheduled exit review")
+            .take_if(|host| host.as_str() == owner)
+            .is_some()
+    }
+
+    fn close_app(&self, owner: &str, confirmed: bool) -> Result<bool, String> {
+        let mut pending = self.exit_host.lock().expect("scheduled exit review");
+        if pending.as_deref() != Some(owner) {
+            return Ok(false);
+        }
+        if !confirmed {
+            return Err("Review the running jobs before exiting DataStratum.".into());
+        }
+        *pending = None;
+        Ok(true)
+    }
+}
+
+fn registered<R: Runtime>(manager: &impl Manager<R>, label: &str) -> bool {
+    manager
+        .try_state::<Workspaces>()
+        .map_or(label == MAIN_WINDOW, |workspaces| {
+            workspaces.is_window(label)
+        })
+}
+
+pub(crate) fn require_window<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
+    if registered(window, window.label()) {
+        Ok(())
+    } else {
+        Err(REFUSED.into())
+    }
+}
+
+fn is_workbench<R: Runtime>(webview: &Webview<R>) -> bool {
+    // A workbench uses a single webview with the same label as its native window.
+    webview.window().label() == webview.label() && registered(webview, webview.label())
+}
+
+/// Grant the application's IPC surface only to the primary shell or a native registration.
+/// The Tauri capability also restricts it to the local app origin and label namespace.
+pub(crate) fn authorize<R: Runtime>(
+    handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if !is_workbench(invoke.message.webview_ref()) {
+            invoke.resolver.reject(REFUSED);
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
+/// A validated caller, derived from Tauri rather than from the invoke payload.
+pub struct WindowOwner(String);
+
+impl WindowOwner {
+    pub(crate) fn label(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn into_label(self) -> String {
+        self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn primary() -> Self {
+        Self(MAIN_WINDOW.into())
+    }
+}
+
+impl<'de, R: Runtime> CommandArg<'de, R> for WindowOwner {
+    fn from_command(item: CommandItem<'de, R>) -> Result<Self, InvokeError> {
+        let webview = item.message.webview_ref();
+        if !is_workbench(webview) {
+            return Err(InvokeError::from(REFUSED));
+        }
+        Ok(Self(webview.label().into()))
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn workbench_window_open<R: Runtime>(
+    app: AppHandle<R>,
+    caller: WindowOwner,
+    profile_id: String,
+) -> Result<(), String> {
+    let profile = id(&profile_id)?;
+    let label = format!("workbench-{}", Uuid::new_v4());
+    let profiles = app.state::<Profiles>();
+    let workspaces = app.state::<Workspaces>();
+    if !workspaces.is_window(caller.label()) {
+        return Err(REFUSED.into());
+    }
+    let workspace = workspaces.register_window(&label)?;
+    let windows = app.state::<WorkbenchWindows>();
+
+    let target_label = label.clone();
+    let draft = match profiles
+        .run(move |r| {
+            r.refresh_storage();
+            r.open_engine_for(&target_label, Some(profile), None)
+        })
+        .await
+    {
+        Ok(draft) => draft,
+        Err(error) => {
+            workspaces.revoke_window(&label);
+            workspaces.close_window(&label).await;
+            return Err(error);
+        }
+    };
+    // The explicit Open in New Window action authorizes a fresh native connection to the
+    // selected saved profile. If it needs attention, open its setup in the new window.
+    let key = id(&draft.draft_id)?;
+    let connected = connect_workspace(
+        &profiles,
+        &workspaces,
+        &workspace,
+        draft.draft_id,
+        draft.fields,
+    )
+    .await;
+    let _ = profiles.run(move |r| r.discard(key)).await;
+    if let Err(diagnostic) = connected {
+        windows
+            .setup
+            .lock()
+            .expect("new workbench setup")
+            .insert(label.clone(), (profile, diagnostic));
+    }
+
+    let window = WebviewWindowBuilder::new(&app, &label, Default::default())
+        .title("DataStratum")
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(760.0, 500.0)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build();
+    match window {
+        Ok(_window) => {
+            #[cfg(target_os = "macos")]
+            let _ = _window
+                .with_webview(|view| unsafe { crate::ds_install_editor_history(view.inner()) });
+            Ok(())
+        }
+        Err(_) => {
+            windows
+                .setup
+                .lock()
+                .expect("new workbench setup")
+                .remove(&label);
+            workspaces.revoke_window(&label);
+            workspaces.close_window(&label).await;
+            Err("The new workbench window could not be opened.".into())
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn workbench_window_start(
+    windows: State<'_, WorkbenchWindows>,
+    caller: WindowOwner,
+) -> Option<(String, serde_json::Value)> {
+    windows
+        .setup
+        .lock()
+        .expect("new workbench setup")
+        .remove(caller.label())
+        .map(|(profile, diagnostic)| (profile.to_string(), diagnostic))
+}
+
+#[tauri::command]
+pub(crate) async fn workbench_window_close<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<(), String> {
+    require_window(&window)?;
+    let app = window.app_handle();
+    if let Some(windows) = app.try_state::<WorkbenchWindows>() {
+        let confirmed = app
+            .try_state::<crate::schedules::Schedules>()
+            .is_some_and(|schedules| schedules.exit_confirmed());
+        if windows.close_app(window.label(), confirmed)? {
+            app.exit(0);
+            return Ok(());
+        }
+    }
+    window
+        .close()
+        .map_err(|_| "The workbench window could not be closed.".into())
+}
+
+pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if !app.state::<Workspaces>().revoke_window(label) {
+        return;
+    }
+    let windows = app.state::<WorkbenchWindows>();
+    windows
+        .setup
+        .lock()
+        .expect("new workbench setup")
+        .remove(label);
+    if windows.release_exit(label)
+        && let Some(host) = hold_scheduled_exit(app)
+    {
+        let _ = tauri::Emitter::emit_to(app, host.as_str(), "schedule-close-request", ());
+    }
+    let app = app.clone();
+    let label = label.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let profiles = app.state::<Profiles>();
+        let workspaces = app.state::<Workspaces>();
+        let drafts = async {
+            let _action = profiles.actions.lock().await;
+            let owner = label.clone();
+            let _ = profiles
+                .run(move |registry| {
+                    registry.discard_window(&owner);
+                    Ok(())
+                })
+                .await;
+        };
+        tokio::join!(workspaces.close_window(&label), drafts);
+    });
+}
+
+/// Keep the app-wide exit request with the workbench that hosts its scheduled-job decision.
+pub(crate) fn hold_scheduled_exit<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let state = app.state::<WorkbenchWindows>();
+    let mut pending = state.exit_host.lock().expect("scheduled exit review");
+    if let Some(owner) = pending.as_ref()
+        && registered(app, owner)
+    {
+        return Some(owner.clone());
+    }
+    let windows = app.webview_windows();
+    let mut workbenches = windows
+        .values()
+        .filter(|window| registered(app, window.label()));
+    *pending = workbenches
+        .clone()
+        .find(|window| window.is_focused().unwrap_or(false))
+        .or_else(|| workbenches.next())
+        .map(|window| window.label().to_owned());
+    pending.clone()
+}
+
+pub(crate) fn decline_scheduled_exit<R: Runtime>(app: &AppHandle<R>, caller: &WindowOwner) {
+    if let Some(windows) = app.try_state::<WorkbenchWindows>() {
+        windows.release_exit(caller.label());
+    }
+}
+
+pub(crate) fn require_exit_review_owner<R: Runtime>(
+    app: &AppHandle<R>,
+    caller: &WindowOwner,
+) -> Result<(), String> {
+    if let Some(windows) = app.try_state::<WorkbenchWindows>()
+        && windows
+            .exit_host
+            .lock()
+            .expect("scheduled exit review")
+            .as_deref()
+            .is_some_and(|owner| owner != caller.label())
+    {
+        return Err("Use the workbench showing the scheduled-job exit review.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scheduled_quit_can_only_resume_from_its_review_window_after_confirmation() {
+        let windows = WorkbenchWindows::default();
+        assert_eq!(windows.close_app(MAIN_WINDOW, true), Ok(false));
+        *windows.exit_host.lock().unwrap() = Some("workbench-review".into());
+        assert_eq!(windows.close_app(MAIN_WINDOW, true), Ok(false));
+        assert!(windows.close_app("workbench-review", false).is_err());
+        assert!(!windows.release_exit(MAIN_WINDOW));
+        assert_eq!(windows.close_app("workbench-review", true), Ok(true));
+        assert_eq!(windows.close_app("workbench-review", true), Ok(false));
+
+        *windows.exit_host.lock().unwrap() = Some(MAIN_WINDOW.into());
+        assert!(windows.release_exit(MAIN_WINDOW));
+        assert_eq!(windows.close_app(MAIN_WINDOW, true), Ok(false));
+    }
+}

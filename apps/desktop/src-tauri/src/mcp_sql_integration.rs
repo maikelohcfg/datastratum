@@ -637,6 +637,7 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
     // and never reaches B. Reopening the same revision makes it usable again.
     block_on(crate::profile_commands::profile_disconnect(
         app.state(),
+        app.state(),
         crate::workspaces::Scoped::of(reader_space.clone()),
         crate::workspaces::Scoped::of(reader_space.clone()),
         reader.to_string(),
@@ -1238,6 +1239,7 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
     };
     let before = spent(&desktop("mcp_sql_state", json!({})));
     block_on(crate::profile_commands::profile_disconnect(
+        app.state(),
         app.state(),
         crate::workspaces::Scoped::of(reader_space.clone()),
         crate::workspaces::Scoped::of(reader_space.clone()),

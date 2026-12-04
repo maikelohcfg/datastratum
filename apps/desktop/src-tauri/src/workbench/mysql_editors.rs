@@ -147,8 +147,15 @@ impl Workbench {
         }
         let owner = session.owner;
         let profiles = session.profiles.clone();
+        let database = session.target.database.clone();
         let material = profiles
-            .run(move |registry| registry.saved_material(owner))
+            .run(move |registry| {
+                if database.is_empty() {
+                    registry.saved_material(owner)
+                } else {
+                    registry.saved_material_for_database(owner, &database)
+                }
+            })
             .await?;
         let connection = material.connect_mysql_editor().await.map_err(|check| {
             match (check.server_code, check.sqlstate) {

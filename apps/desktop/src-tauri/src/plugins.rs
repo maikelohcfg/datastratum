@@ -111,9 +111,7 @@ pub(crate) async fn plugin_choose(
     window: tauri::WebviewWindow,
     plugins: State<'_, Plugins>,
 ) -> Result<Option<PluginReview>, String> {
-    if window.label() != "main" {
-        return Err("Choose a package in the main desktop window.".into());
-    }
+    crate::workbench_windows::require_window(&window)?;
     let Some(path) = crate::export_picker::choose_plugin(window).await? else {
         return Ok(None);
     };
@@ -208,9 +206,7 @@ pub(crate) async fn plugin_destination(
     statement: u32,
     index: u32,
 ) -> Result<Option<datastratum_core::PluginExportReview>, String> {
-    if window.label() != "main" {
-        return Err("Choose a destination in the main desktop window.".into());
-    }
+    crate::workbench_windows::require_window(&window)?;
     let key = export::Source::new(&session_id, &editor_id, &run_id, statement, index)?;
     let summary = export::enabled(&plugins, &id, &fingerprint)?;
     let Some(path) = crate::export_picker::choose_plugin_output(

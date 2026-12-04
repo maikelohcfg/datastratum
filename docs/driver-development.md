@@ -122,7 +122,7 @@ Bound cell sizes as well as totals, drain or discard excess rows on the wire rat
 
 ### Handle credentials and transport safely
 
-Accept the password in memory from the host and zeroize it when done; never read secrets from command-line arguments or log them. Verify TLS certificates and hostnames by default, and accept an additional private CA only as an explicit option. Plaintext transports are allowed only for loopback development fixtures, behind the crate's `fixtures` feature (see `crates/postgres/Cargo.toml` and `crates/keyvalue`). SSH tunnels are owned by the desktop host (`apps/desktop/src-tauri/src/tunnel`) and verify pinned host keys.
+Accept the password in memory from the host and zeroize it when done; never read secrets from command-line arguments or log them. Verify TLS certificates and hostnames by default, and accept an additional private CA only as an explicit option. A saved network profile can explicitly select plain text. Test, Connect, cancellation and additional sessions must use the selected transport. A TLS failure ends the connection attempt. When the profile selects passwordless access, skip credential resolution and use the authentication supported by that engine. SSH tunnels are owned by the desktop host (`apps/desktop/src-tauri/src/tunnel`) and verify pinned host keys.
 
 ## Tests and fixtures
 
@@ -156,7 +156,7 @@ Extending an existing engine follows the same steps, starting at the crate: add 
 - [ ] Cancellation uses the engine's out-of-band mechanism and reports the real outcome, including `OutcomeUnknown`.
 - [ ] Writes with a lost acknowledgement report an uncertain outcome and can be verified on a fresh connection; nothing retries them automatically.
 - [ ] Reads are bounded by rows, bytes and cell size, with truncation marked.
-- [ ] TLS verifies certificates and hostnames by default; plaintext is limited to loopback fixtures; passwords are zeroized.
+- [ ] TLS verifies certificates and hostnames by default. An explicit profile selection enables plain text. Passwords are zeroized.
 - [ ] Generated TypeScript contracts are regenerated and their `--check` runs in CI.
 - [ ] Live fixture tests cover types, errors, transactions, cancellation, limits and permissions on each supported version.
 - [ ] `cargo fmt`, `cargo clippy` with `-D warnings`, `cargo test`, the bindings checks and `pnpm desktop:build` pass, as listed in [CONTRIBUTING.md](../CONTRIBUTING.md#run-the-checks).

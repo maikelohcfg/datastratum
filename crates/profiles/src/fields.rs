@@ -97,6 +97,9 @@ pub fn validate_transport(fields: &ProfileFields) -> Result<(), Error> {
     if engines.into_iter().filter(|enabled| *enabled).count() > 1 {
         return Err(Error::InvalidField("database engine settings"));
     }
+    if !fields.uses_tls() && fields.ca().is_some() {
+        return Err(Error::InvalidField("certificate authority without TLS"));
+    }
     // Every saved network engine may route through a pinned bastion. Local
     // file engines (SQLite, DuckDB) are not saved profiles and have no route.
     Ok(())
@@ -117,17 +120,25 @@ pub fn validate(fields: &ProfileFields) -> Result<(), Error> {
         return Err(Error::InvalidCa);
     }
     let username_too_long = if fields.key.is_some() {
-        logical_database(&fields.database)?;
+        logical_database(fields.initial_database())?;
         fields.username.len() > 255
     } else if let Some(mongo) = &fields.mongo {
-        for name in std::iter::once(&fields.database).chain(mongo.auth_database.as_ref()) {
+        for name in std::iter::once(fields.initial_database()).chain(mongo.auth_database.as_deref())
+        {
             if name.len() > 63 || !plain(name) || name.contains(['/', '\\', '.', ' ', '"', '$']) {
                 return Err(Error::InvalidField("MongoDB database name"));
             }
         }
+        if !fields.uses_password() && mongo.auth_database.is_some() {
+            return Err(Error::InvalidField(
+                "authentication database without credentials",
+            ));
+        }
         fields.username.len() > 256
     } else if let Some(mysql) = &fields.mysql {
-        if fields.database.chars().count() > 64 || !plain(&fields.database) {
+        if !fields.database.is_empty()
+            && (fields.database.chars().count() > 64 || !plain(&fields.database))
+        {
             return Err(Error::InvalidField("database name"));
         }
         let limit = match mysql.engine {
@@ -136,12 +147,18 @@ pub fn validate(fields: &ProfileFields) -> Result<(), Error> {
         };
         fields.username.chars().count() > limit
     } else {
-        if fields.database.len() > 63 || !plain(&fields.database) {
+        if fields.database.len() > 63 || !plain(fields.initial_database()) {
             return Err(Error::InvalidField("database name"));
         }
         fields.username.len() > 63
     };
-    if username_too_long || !plain(&fields.username) {
+    let anonymous = !fields.uses_password() && (fields.key.is_some() || fields.mongo.is_some());
+    let valid_username = if anonymous {
+        fields.username.is_empty()
+    } else {
+        !username_too_long && plain(&fields.username)
+    };
+    if !valid_username {
         return Err(Error::InvalidField("database user"));
     }
     if let Some(ssh) = &fields.ssh {
@@ -172,16 +189,18 @@ fn same_route(a: Option<&SshSettings>, b: Option<&SshSettings>) -> bool {
     }
 }
 
-/// The environment and display name are labels. Database destination, login,
-/// route and storage mode determine whether a credential can be carried over.
+/// Passwords belong to the server login and its trust settings. MongoDB's
+/// authentication database is part of that login even when its working database changes.
 pub fn same_credential_target(a: &ProfileFields, b: &ProfileFields) -> bool {
     validate_transport(a).is_ok()
         && validate_transport(b).is_ok()
         && a.engine() == b.engine()
-        && a.authentication_database() == b.authentication_database()
+        && a.uses_password()
+        && b.uses_password()
+        && a.uses_tls() == b.uses_tls()
+        && (a.mongo.is_none() || a.authentication_database() == b.authentication_database())
         && a.ca().map(|ca| &ca.sha256) == b.ca().map(|ca| &ca.sha256)
         && a.port == b.port
-        && a.database == b.database
         && a.username == b.username
         && a.storage == b.storage
         && same_host(&a.host, &b.host)

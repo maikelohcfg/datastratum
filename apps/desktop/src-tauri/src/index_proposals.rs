@@ -144,7 +144,7 @@ impl IndexProposals {
         let id = Uuid::new_v4();
         let writer_key = i64::from_be_bytes(id.as_bytes()[..8].try_into().unwrap());
         source.check(w, p).await?;
-        let mut reader = source.connect(p).await?;
+        let mut reader = source.connect_live(w).await?;
         let metadata_authority = metadata_authority(source, &mut reader, &review.spec).await?;
         if expected_metadata != metadata_authority {
             return Err(STALE.into());

@@ -47,6 +47,7 @@ fn add(r: &mut Registry, c: &Clock, session: &str, owner: &str) -> String {
         id.clone(),
         Change {
             owner: owner.into(),
+            window_owner: crate::workspaces::MAIN_WINDOW.into(),
             session: session.into(),
             source: Arc::new(source),
             view: McpChangeGrant {
@@ -171,6 +172,7 @@ async fn desktop_refuses_an_unchanged_write_and_can_decline_the_pending_proposal
     let decide = |approve| {
         commands::mcp_change_decide(
             app.handle().clone(),
+            crate::workbench_windows::WindowOwner::primary(),
             owner.clone(),
             approval.clone(),
             digest.clone(),
@@ -385,6 +387,7 @@ async fn desktop_decisions_are_bound_to_the_client_approval_digest_and_deadline(
     let decide = |client: &str, approval: &str, digest: &str, approve| {
         commands::mcp_change_decide(
             app.handle().clone(),
+            crate::workbench_windows::WindowOwner::primary(),
             client.into(),
             approval.into(),
             digest.into(),
