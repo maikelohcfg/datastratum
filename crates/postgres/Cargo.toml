@@ -41,7 +41,7 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-base64 = "0.22"
+base64 = "0.23"
 datastratum-workspace = { path = "../workspace" }
 
 [dev-dependencies]

@@ -1451,7 +1451,7 @@ dependencies = [
 name = "datastratum-postgres"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "datastratum-core",
  "datastratum-import",
@@ -1483,7 +1483,7 @@ dependencies = [
 name = "datastratum-profiles"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "datastratum-core",
  "datastratum-credentials",
  "datastratum-workspace",

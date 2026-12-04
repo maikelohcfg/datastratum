@@ -10,7 +10,7 @@ publish.workspace = true
 description = "Local connection profiles, certificate authorities and pinned bastion public keys"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 datastratum-core.workspace = true
 datastratum-credentials = { path = "../credentials" }
 rusqlite = { version = "0.41", features = ["bundled"] }
