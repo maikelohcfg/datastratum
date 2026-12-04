@@ -47,7 +47,7 @@ export function EditorResultPages({readPage,statement,summary,visible,canRead,qu
       <span className="readonly"><Icon name="lock"/>Read-only result</span><span>{range}{retained && " retained"}</span>
       {choosePageSize && <label className="sql-page-size">Rows per page <select aria-label="Rows per page" value={pageSize} onChange={event=>{
         setWanted(0);setInspecting(false);choosePageSize(Number(event.target.value));
-      }}>{[25,50,100,250,500].map(size=><option key={size}>{size}</option>)}</select></label>}
+      }}>{[25,50,100,250,500,1000].map(size=><option key={size}>{size}</option>)}</select></label>}
       <span className="sql-page-actions"><button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search"/>Inspect value</button>
         <button aria-label="Previous result page" disabled={!canRead || pos===0 || !!choosePageSize && !currentPage} onClick={()=>turn(-1)}>‹</button><span>{pageLabel}</span>
         <button aria-label="Next result page" disabled={!canRead || pos+1>=pages || !!choosePageSize && !currentPage} onClick={()=>turn(1)}>›</button></span></div>

@@ -211,14 +211,26 @@ async function exercise(browser,origin,watch,family) {
       await setText(1,"SELECT seq, payload FROM fixture_large_result");await run();
       await page.getByText("Rows 1–50 of 1260",{exact:true}).waitFor();
       const runId=(await starts()).length;
-      await page.getByLabel("Rows per page",{exact:true}).selectOption("500");
+      const sizes=page.getByLabel("Rows per page",{exact:true});
+      assert.deepEqual(await sizes.evaluate(select=>Array.from(select.options,option=>option.value)),["25","50","100","250","500","1000"]);
+      await sizes.selectOption("500");
       await page.getByText("Rows 1–500 of 1260",{exact:true}).waitFor();
       await button("Next result page").click();await page.getByText("Rows 501–1000 of 1260",{exact:true}).waitFor();
       await button("Next result page").click();await page.getByText("Rows 1001–1260 of 1260",{exact:true}).waitFor();
       await by("payload","1002, Value omitted · 9,437,184 bytes").waitFor();
       await by("payload","1003, row 1003").waitFor();
+      await sizes.selectOption("1000");
+      await page.getByText("Rows 1–1000 of 1260",{exact:true}).waitFor();
+      assert.ok(await button("Previous result page").isDisabled());
+      await button("Next result page").click();
+      await page.getByText("Rows 1001–1260 of 1260",{exact:true}).waitFor();
+      assert.ok(await button("Next result page").isDisabled());
+      await button("Previous result page").click();
+      await page.getByText("Rows 1–1000 of 1260",{exact:true}).waitFor();
       assert.equal((await starts()).length,runId);
-      assert.equal(new Set((await calls("page")).slice(-4).map(call=>call.runId)).size,1);
+      const resized=(await calls("page")).slice(-3);
+      assert.equal(new Set((await calls("page")).slice(-7).map(call=>call.runId)).size,1);
+      assert.deepEqual(resized.map(call=>[call.pageSize,call.page]),[[1000,0],[1000,1],[1000,0]]);
       assert.equal(await page.getByText(/Result retention ended|Result packet too large/).count(),0);
 
       await setText(1,"SELECT 1");
