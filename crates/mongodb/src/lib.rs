@@ -1,6 +1,7 @@
 //! Bounded native reads on an already authorized MongoDB database.
 
 pub mod aggregation;
+mod discovery;
 mod document;
 pub mod edit;
 mod filter;
@@ -8,6 +9,8 @@ pub mod inspector;
 mod pages;
 #[cfg(test)]
 mod tests;
+
+pub use discovery::discover_databases;
 
 use datastratum_core::{
     Document, MongoCollectionPage, MongoDocumentPage, MongoEqualityFilter, MongoPageEnd,

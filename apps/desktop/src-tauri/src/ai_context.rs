@@ -12,8 +12,8 @@ use crate::{profile_network::LiveDatabase, profiles::Profiles, workbench::Workbe
 use audit::Audit;
 use datastratum_ai_provider::{Envelope, RateLimit, Scope, ToolCall, Usage};
 use datastratum_core::{
-    AI_STREAM_EVENT, AiContextEntry, AiDisclosure, AiFailure, AiPhase, AiRateLimit, AiRecipient,
-    AiStreamEvent, AiTask, AiTurn, AiUsage, MAX_AI_REPLY_BYTES,
+    AiContextEntry, AiDisclosure, AiFailure, AiPhase, AiRateLimit, AiRecipient, AiStreamEvent,
+    AiTask, AiTurn, AiUsage, MAX_AI_REPLY_BYTES,
 };
 use datastratum_postgres::ai_context as catalog;
 use routes::Route;
@@ -480,7 +480,7 @@ pub(crate) async fn ai_context_open(
         .try_acquire()
         .map_err(|_| "Other AI metadata reads are in progress.")?;
     let source = Source::capture(&workbench, &profiles, &session_id).await?;
-    let mut live = source.connect(&profiles).await?;
+    let mut live = source.connect_live(&workbench).await?;
     let table = source.observe(&mut live, &schema, &table, None).await?;
     drop(live);
     source.check(&workbench, &profiles).await?;
@@ -521,7 +521,7 @@ pub(crate) async fn ai_context_tables(
         .map_err(|_| "Other AI metadata reads are in progress.")?;
     let context = state.slot(uuid(&context_id)?, &session_id)?;
     context.source.check(&workbench, &profiles).await?;
-    let mut live = context.source.connect(&profiles).await?;
+    let mut live = context.source.connect_live(&workbench).await?;
     let found = explore::listed(&context.source, &mut live, &context.table).await;
     drop(live);
     context.source.check(&workbench, &profiles).await?;
@@ -602,7 +602,7 @@ pub(crate) async fn ai_context_review(
         (Request::Fixed(envelope), columns)
     };
     context.source.check(&workbench, &profiles).await?;
-    let mut live = context.source.connect(&profiles).await?;
+    let mut live = context.source.connect_live(&workbench).await?;
     let (selected, expected) = if columns.is_empty() {
         (None, context.table.clone())
     } else {
@@ -687,6 +687,7 @@ pub(crate) async fn ai_context_review(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_context_send<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: State<'_, AiContexts>,
@@ -695,14 +696,15 @@ pub(crate) async fn ai_context_send<R: tauri::Runtime>(
     session_id: String,
     turn_id: String,
     consent_id: String,
+    reply: tauri::ipc::Channel<AiStreamEvent>,
 ) -> Result<AiTurn> {
     let turn = state.turn(uuid(&turn_id)?, &session_id)?;
     use tauri::Manager;
     let proposals = window.try_state::<crate::index_proposals::IndexProposals>();
-    // Reply text goes only to the window that sent this request. A failed emit loses that
+    // Reply text goes only to the WebView that opened this channel. A failed send loses that
     // fragment on screen; the settled turn still carries the complete reply.
     let progress = |event: AiStreamEvent| {
-        let _ = tauri::Emitter::emit_to(&window, window.label(), AI_STREAM_EVENT, event);
+        let _ = reply.send(event);
     };
     exchange::send(
         &turn,
@@ -796,7 +798,7 @@ pub(crate) async fn ai_context_status(
             async {
                 turn.current_route()?;
                 turn.context.source.check(&workbench, &profiles).await?;
-                let mut live = turn.context.source.connect(&profiles).await?;
+                let mut live = turn.context.source.connect_live(&workbench).await?;
                 let observed = turn
                     .context
                     .source

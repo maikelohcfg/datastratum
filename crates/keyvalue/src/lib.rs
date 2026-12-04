@@ -6,7 +6,9 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
-pub use connection::{HashValue, KeyConnection, StringConflict, StringEditOutcome, Transport};
+pub use connection::{
+    DatabaseIndexes, HashValue, KeyConnection, StringConflict, StringEditOutcome, Transport,
+};
 use datastratum_core::{KeyObservation, KeyStringPreview};
 pub use scan::{KeyScan, ScanBatch};
 

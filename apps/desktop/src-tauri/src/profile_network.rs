@@ -2,7 +2,7 @@ pub(crate) mod mysql;
 #[cfg(test)]
 mod ssh_fixture;
 use crate::tunnel::{self, Tunnel};
-use datastratum_core::{ProfileCheck, ProfileCheckStatus, ProfileFields};
+use datastratum_core::{ProfileCheck, ProfileCheckStatus, ProfileCredentialScope, ProfileFields};
 use datastratum_credentials::SecretValue;
 use datastratum_postgres::{Config, Error, Session};
 use std::{sync::Arc, time::Duration};
@@ -32,6 +32,32 @@ pub fn diagnostic(status: ProfileCheckStatus, message: &str) -> ProfileCheck {
 }
 
 impl Material {
+    pub(crate) fn connection_test_transport(&self) -> &'static str {
+        match (self.fields.uses_tls(), self.fields.ssh.is_some()) {
+            (true, false) => "verified TLS",
+            (true, true) => "verified TLS through the pinned SSH route",
+            (false, false) => "unencrypted TCP",
+            (false, true) => "the pinned SSH route without database TLS",
+        }
+    }
+
+    fn password(&self) -> Result<Option<&[u8]>, Box<ProfileCheck>> {
+        if !self.fields.uses_password() {
+            return Ok(None);
+        }
+        self.secret
+            .as_ref()
+            .map(SecretValue::expose)
+            .filter(|password| !password.is_empty())
+            .map(Some)
+            .ok_or_else(|| {
+                Box::new(diagnostic(
+                    ProfileCheckStatus::AuthError,
+                    "Use native entry to attach a credential for this target.",
+                ))
+            })
+    }
+
     /// Compare the bastion's presented key with this profile's pin and build
     /// the route to the profile's logical database endpoint. Every session the
     /// profile opens calls this, so a changed key blocks each new connection.
@@ -86,7 +112,7 @@ impl Material {
             KeyProfileEngine::Redis => KeyEngine::Redis,
             KeyProfileEngine::Valkey => KeyEngine::Valkey,
         };
-        let database = datastratum_profiles::logical_database(&self.fields.database)
+        let database = datastratum_profiles::logical_database(self.fields.initial_database())
             .map_err(|_| error("Invalid logical database."))?;
         let host = datastratum_profiles::canonical_host(&self.fields.host)
             .ok_or_else(|| error("Invalid database host."))?;
@@ -94,14 +120,17 @@ impl Material {
             .route()
             .await
             .map_err(|check| KeyProfileError::Route(Box::new(check)))?;
-        let password = self.secret.ok_or(KeyProfileError::CredentialRequired)?;
-        KeyConnection::from_profile_via(
+        let credentials = self
+            .password()
+            .map_err(|_| KeyProfileError::CredentialRequired)?
+            .map(|password| (self.fields.username.clone(), password));
+        KeyConnection::connect_saved(
             engine,
             host,
             self.fields.port,
-            self.fields.username,
-            password.expose(),
+            credentials,
             database,
+            self.fields.uses_tls(),
             self.ca.as_deref(),
             route.map(|route| route as Arc<dyn datastratum_ssh::Route>),
         )
@@ -138,17 +167,16 @@ impl Material {
             let host = datastratum_profiles::canonical_host(&self.fields.host)
                 .ok_or_else(|| diagnostic(ProfileCheckStatus::Error, "Invalid MongoDB host."))?;
             let password = self
-                .secret
-                .as_ref()
-                .and_then(|secret| std::str::from_utf8(secret.expose()).ok())
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    diagnostic(
+                .password()?
+                .map(std::str::from_utf8)
+                .transpose()
+                .map_err(|_| {
+                    Box::new(diagnostic(
                         ProfileCheckStatus::AuthError,
-                        "Use native entry to attach a credential for this MongoDB target.",
-                    )
+                        "The native MongoDB credential is not valid text.",
+                    ))
                 })?;
-            MongoConnection::from_profile_via(
+            MongoConnection::connect_saved(
                 &self.fields,
                 host,
                 password,
@@ -181,24 +209,43 @@ impl Material {
                 "This profile requires its selected database driver.",
             ));
         }
+        datastratum_profiles::validate(&self.fields)
+            .map_err(|_| diagnostic(Error, "Invalid PostgreSQL profile settings."))?;
         let mut config = Config::new();
         let host = datastratum_profiles::canonical_host(&self.fields.host)
             .ok_or_else(|| diagnostic(Error, "Invalid database host."))?;
         config
             .host(host)
-            .dbname(&self.fields.database)
+            .dbname(self.fields.initial_database())
             .user(&self.fields.username)
             .connect_timeout(Duration::from_secs(6));
         let tunnel = self.route().await?;
         if tunnel.is_none() {
             config.port(self.fields.port);
         }
-        if let Some(secret) = &self.secret {
-            config.password(secret.expose());
+        let legacy_passwordless = self.fields.authentication.is_none()
+            && self.fields.uses_tls()
+            && self.fields.credential_scope() == ProfileCredentialScope::Database;
+        let password = if legacy_passwordless && self.secret.is_none() {
+            // Old PostgreSQL profiles could authenticate without an attachment.
+            None
+        } else {
+            self.password().map_err(|check| *check)?
+        };
+        if let Some(password) = password {
+            config.password(password);
         }
-        let session = match tunnel {
-            Some(route) => Session::connect_ssh(config, ca, route).await,
-            None => Session::connect(config, ca).await,
+        let session = if self.fields.uses_tls() {
+            match tunnel {
+                Some(route) => Session::connect_ssh(config, ca, route).await,
+                None => Session::connect(config, ca).await,
+            }
+        } else {
+            Session::connect_plain(
+                config,
+                tunnel.map(|route| route as Arc<dyn datastratum_ssh::Route>),
+            )
+            .await
         }
         .map_err(pg_diagnostic)?;
         Result::Ok(LiveDatabase { session })
@@ -216,6 +263,8 @@ pub fn mongo_diagnostic(error: datastratum_application::mongo::Error) -> Profile
                     AuthError,
                     "MongoDB rejected authentication. Check the database user, authentication database and credential.",
                 )
+            } else if code == 13 {
+                diagnostic(AuthError, "MongoDB denied access to the selected database.")
             } else {
                 diagnostic(
                     ProfileCheckStatus::Error,
@@ -243,7 +292,7 @@ pub fn mongo_diagnostic(error: datastratum_application::mongo::Error) -> Profile
         ),
         _ => diagnostic(
             Unavailable,
-            "A verified MongoDB connection could not be opened. Check the endpoint and network.",
+            "The MongoDB connection could not be opened. Check the endpoint and network.",
         ),
     }
 }
@@ -271,7 +320,7 @@ pub fn pg_diagnostic(error: Error) -> ProfileCheck {
         ),
         _ => diagnostic(
             ProfileCheckStatus::Unavailable,
-            "A verified database session could not be opened. Check the endpoint, authentication and route.",
+            "The database session could not be opened. Check the endpoint, authentication and route.",
         ),
     }
 }
@@ -322,6 +371,10 @@ fn key_diagnostic(cause: datastratum_keyvalue::Error) -> ProfileCheck {
         } => diagnostic(
             AuthError,
             &format!("ACL authentication rejected ({code}). Check the ACL user and credential."),
+        ),
+        KeyError::Server { code, .. } if code == "NOAUTH" => diagnostic(
+            AuthError,
+            "The server requires ACL authentication (NOAUTH).",
         ),
         KeyError::Server {
             command: "SELECT",

@@ -7,6 +7,7 @@ import {AnalyticsDialog,CopyReview,DatasetDetails,SaveDefinition} from "./analyt
 import {defaultConfig,JoinForm,sameConfig} from "./analytics-join";
 import {JoinResult} from "./analytics-results";
 import {running,useAnalyticsWorkspace} from "./use-analytics-workspace";
+import {DocumentTabs,WorkspacePresentation} from "./workspace-documents";
 import {Icon} from "./icons";
 import "./analytics.css";
 
@@ -18,6 +19,7 @@ const isCompact=()=>window.matchMedia("(max-width:760px)").matches;
 type Dialog={kind:"copy";selection:AnalyticsSelection}|{kind:"detail";dataset:AnalyticsDataset}|{kind:"save"}|{kind:"close"};
 
 export default function AnalyticsWorkbench({workspaceId,opened,closed,exit}:Props) {
+  const shared = useContext(WorkspacePresentation);
   const workspace = useContext(WorkspaceKey);
   const [definitions,setDefinitions]=useState<AnalyticsDefinition[]>([]),[listError,setListError]=useState("");
   const [dialog,setDialog]=useState<Dialog|null>(null),[side,setSide]=useState(()=>!isCompact());
@@ -155,7 +157,7 @@ export default function AnalyticsWorkbench({workspaceId,opened,closed,exit}:Prop
   const completedCopy=job?.operation==="copy" && job.state==="completed"?snapshot?.datasets.find(d=>d.kind===job.kind):null;
   const jobNote=job?.message || (completedCopy?`Copied ${completedCopy.rows} rows into ${completedCopy.alias}. The source file was released.`:
     job?.state==="cancelled"?"Operation cancelled.":job?.state==="failed"?"The operation failed.":null);
-  return <div className="workbench analytics-shell" style={{"--side-width":side?"214px":"0px"} as CSSProperties}>
+  return <div className="workbench analytics-shell" data-shared-explorer={!!shared && !side} style={{"--side-width":side?"214px":"0px"} as CSSProperties}>
     <nav className="rail" aria-label="Workbench areas"><div className="brand" aria-label="DataStratum"><span className="brand-mark"><b/><b/><b/></span></div>
       <button className="rail-button" aria-pressed={side} aria-controls="analytics-nav" onClick={showSide}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
@@ -174,8 +176,10 @@ export default function AnalyticsWorkbench({workspaceId,opened,closed,exit}:Prop
       {definitions.map(d=><button key={d.id} className="tree-item" disabled={pending || !!workspaceId} onClick={()=>open(d.id)}><Icon name="code"/><bdi>{d.name}</bdi></button>)}
       {listError && <p className="an-side-note" role="alert">{listError} <button className="text-action" onClick={()=>void loadDefinitions()}>Retry definitions</button></p>}
     </aside>
-    <main className="workspace-main" aria-label="DuckDB local analytics"><div className="editor-tabs">
-      <span className="editor-tab an-tab"><Icon name="activity"/>Local analytics</span></div>
+    <main className="workspace-main" aria-label="DuckDB local analytics"><DocumentTabs label="Documents"><div className="table-doc-tab">
+      <button id="analytics-tab" className="editor-tab an-tab" role="tab" aria-selected tabIndex={0}><Icon name="activity"/>Local analytics</button>
+      {shared && !workspaceId && <button className="table-close-tab" aria-label="Close local analytics" disabled={pending} onClick={exit}><Icon name="close"/></button>}
+      </div></DocumentTabs>
       <div className="an-body">
         <header className="an-header"><div><p className="an-crumb">Local workspace <span>/</span> Analytics</p><h1 ref={heading} tabIndex={-1}>{title}</h1></div>
           <div className="an-actions">{workspaceId?<><button className="an-button" disabled={busy||!output} onClick={()=>{setModalError("");setDialog({kind:"save"});}}>Save definition</button>

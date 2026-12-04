@@ -410,6 +410,46 @@ pub async fn update_permission(
     })
 }
 
+/// A planner-only update confirms authorization on this ordinary collection
+/// without matching documents or executing the update.
+pub async fn anonymous_update_permission(db: &Database, collection: &str) -> UpdatePermission {
+    if !valid_collection(collection)
+        || collection.starts_with("system.")
+        || collection.contains('$')
+    {
+        return UpdatePermission::Denied;
+    }
+    let command = doc! {
+        "explain": {
+            "update": collection,
+            "updates": [{
+                "q": { "$expr": { "$eq": [1, 0] } },
+                "u": { "$set": { "datastratumPermissionCheck": true } },
+                "upsert": false,
+                "multi": false,
+            }],
+        },
+        "verbosity": "queryPlanner",
+        "maxTimeMS": SERVER_TIME.as_millis() as i64,
+    };
+    let result = bounded(async { Ok(db.run_command(command).await?) }).await;
+    match result {
+        Ok(reply) => {
+            let namespace = format!("{}.{collection}", db.name());
+            if reply
+                .get_document("queryPlanner")
+                .is_ok_and(|planner| planner.get_str("namespace") == Ok(namespace.as_str()))
+            {
+                UpdatePermission::Allowed
+            } else {
+                UpdatePermission::Unknown
+            }
+        }
+        Err(Error::Server(13 | 18)) => UpdatePermission::Denied,
+        Err(_) => UpdatePermission::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -19,6 +19,10 @@ export function connectedKeyIdentity(label: string): Identity {
   if (!reported) return unchecked;
   return reported[2] === "(configured)" ? limited : { text: label + " · reported", state: "reported" };
 }
+export function keyAuthentication(username: string | null | undefined) {
+  return username === "" ? { label: "Authentication", value: "No authentication" }
+    : { label: "ACL user", value: username ?? "Unavailable" };
+}
 export function keyFailure(message: string, fields: ProfileFields): ProfileNote | undefined {
   if (!fields.key) return;
   const tone = "error" as const;
@@ -30,6 +34,9 @@ export function keyFailure(message: string, fields: ProfileFields): ProfileNote 
     message: "This server rejected logical database " + fields.database + ". The connection closed. Choose a database configured on this server." };
   if (message.startsWith("TLS verification failed.")) return { tone, title: "TLS verification failed", action: "trust",
     message: "The certificate chain or database hostname could not be verified. The connection closed before authentication." };
+  if (message.startsWith("The server requires ACL authentication (NOAUTH).")) return {
+    tone, title: "Authentication required · NOAUTH", message: "Choose Password and enter an ACL credential for this server.", action: "profile"
+  };
   const auth = /^ACL authentication rejected \((WRONGPASS|NOAUTH)\)\./.exec(message);
   if (auth) return { tone, title: "ACL authentication rejected · " + auth[1], action: "credential",
     message: "The server rejected this ACL user or credential. The connection closed." };

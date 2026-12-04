@@ -159,7 +159,7 @@ impl Source {
                 if !matches!(&*state, State::Connected(c) if c.metadata.transaction_status() != TransactionStatus::Unknown) {
                     return Err(interrupted());
                 }
-                if let EditorSource::Saved(profiles, owner) = connector {
+                if let EditorSource::Saved(profiles, owner, _) = connector {
                     profiles.check_open_revision(owner).map_err(|_| stale())?;
                 }
                 Ok(())

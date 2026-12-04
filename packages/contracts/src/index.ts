@@ -997,13 +997,27 @@ environmentLaunched: boolean, keyUsername?: string | null, mysqlIdentity?: Mysql
 
 export type WorkbenchContext = { "state": "disconnected" } | { "state": "profile_closed", changed: boolean, } | { "state": "analytics", workspaceId: string, } | { "state": "duckdb", receipt: DuckdbSourceReceipt, } | { "state": "duckdb_closed", receipt: DuckdbSourceReceipt, error: DuckdbSourceError, } | { "state": "sqlite", receipt: SqliteFileReceipt, } | { "state": "sqlite_closed", receipt: SqliteFileReceipt, error: SqliteFileError, } | { "state": "connected", target: WorkbenchTarget, };
 
+export type ConnectionDiscoveryPage = { names: Array<string>, next: string | null, limited: boolean, message: string | null, };
+
 export type WorkspaceList = { keys: Array<string>,
+/**
+ * Child workspace key to its server workspace, restricted to this window.
+ */
+databaseParents: { [key in string]: string },
 /**
  * How many workspaces may be open at once.
  */
 limit: number, };
 
+export type DatabaseWorkspace = { workspaceKey: string, context: WorkbenchContext, };
+
 export type ProfileEnvironment = "development" | "staging" | "production";
+
+export type ProfileTransport = "verified_tls" | "plain";
+
+export type ProfileAuthentication = "password" | "none";
+
+export type ProfileCredentialScope = "database" | "server";
 
 export type ProfileEngine = "postgresql" | "mysql" | "mariadb" | "mongodb" | "redis" | "valkey";
 
@@ -1021,7 +1035,11 @@ export type ProfileStorage = "native" | "session";
 
 export type SshSettings = { host: string, port: number, username: string, };
 
-export type ProfileFields = { name: string, environment: ProfileEnvironment, host: string, port: number, database: string, username: string, storage: ProfileStorage, ssh: SshSettings | null,
+export type ProfileFields = { name: string, environment: ProfileEnvironment, host: string, port: number, database: string, username: string, storage: ProfileStorage, ssh: SshSettings | null, transport?: ProfileTransport | null, authentication?: ProfileAuthentication | null,
+/**
+ * Retained for compatibility with profiles and receipts that encoded this field.
+ */
+credentialScope?: ProfileCredentialScope | null,
 /**
  * Absent in earlier PostgreSQL profiles and clients.
  */

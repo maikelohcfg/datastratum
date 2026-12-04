@@ -19,6 +19,8 @@ pub(crate) struct Held {
     pub(crate) session: Option<String>,
     /// The saved profile, or launcher identity, and revision of the current connection.
     pub(crate) profile: Option<(String, u32)>,
+    /// Current database of a saved relational session.
+    pub(crate) database: Option<String>,
     /// Whether that connection was opened from a saved profile rather than a launcher.
     pub(crate) saved: bool,
 }
@@ -30,8 +32,14 @@ impl Held {
             active: true,
             session: Some(session),
             profile: Some((profile, revision)),
+            database: None,
             saved,
         }
+    }
+
+    pub(crate) fn in_database(mut self, database: &str) -> Self {
+        self.database = Some(database.into());
+        self
     }
 
     /// A local file or analytical session, which holds no saved profile.

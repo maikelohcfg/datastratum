@@ -11,10 +11,11 @@ import { CatalogExplorer, SideHeading, type CatalogRead } from "./catalog";
 import { PrivateDraftSession } from "./private-draft-session";
 import { Icon, type IconName } from "./icons";
 import { clamp, CommandPalette, navigateTabs, Splitter, useLayout, usePaneSize, type Command } from "./layout";
+import { DocumentTabs, useExplorerAction, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { editorAdoption, useMcpQueryHandoff } from "./use-mcp-query-handoff";
 import { useMcpPlanHandoff } from "./use-mcp-plan-handoff";
 import { closeApply } from "./migration-apply-native";
-import { closedProfileMessage, isForegroundWorkspace, WorkspaceKey, type SessionContext, type Target } from "./native";
+import { closedProfileMessage, isForegroundWorkspace, workbenchWindowLabel, WorkspaceKey, type SessionContext, type Target } from "./native";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 const ExportDock=lazy(()=>import("./export-jobs").then(m=>({default:m.ExportDock})));
 const ExportHistory=lazy(()=>import("./export-jobs").then(m=>({default:m.ExportHistory})));
@@ -174,6 +175,8 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   disconnect: (target: Target) => Promise<boolean>; editorRisk: RefObject<boolean>; flushDrafts: RefObject<(() => Promise<void>) | null>; sessionNotice: string; setSessionNotice: (text: string) => void;
 }) {
   const target = context.state === "connected" ? context.target : null;
+  const shared = useContext(WorkspacePresentation);
+  const workspaceElement = useWorkspaceElements();
   const [layout, setLayout] = useLayout();
   const [area, setArea] = useState<Area>("Explorer");
   const [exportSource, setExportSource] = useState<ExportSource | null>(null);
@@ -196,7 +199,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     const registration=listen<{clientId:string}>("mcp-change-request",({payload})=>{
       // Several connection panes stay mounted; only the one on screen opens the review.
       if(alive && isForegroundWorkspace(workspace) && typeof payload?.clientId==="string" && payload.clientId)setQueuedChange(payload.clientId);
-    },{target:"main"}).catch(()=>null);
+    },{target:workbenchWindowLabel()}).catch(()=>null);
     return ()=>{alive=false;void registration.then(remove=>remove?.()).catch(()=>{});};
   },[workspace]);
   const [proposalCell,setProposalCell]=useState<ProposalCell|null>(null);
@@ -295,7 +298,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const externalActive = !activeQuery && externalOpen && activeName === externalClientsDocument;
   const snapshotPanel = !!mcpPlans.activeTab || !!activeIndex || externalActive || !!designer.active || fixtureActive || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
   const compactSnapshot = (snapshotPanel || !!activeAi || !!activeCustomerCompare || !!activeTransfer) && window.matchMedia("(max-width:820px)").matches;
-  const sideShown = compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
+  const sideShown = shared && area === "Explorer" ? shared.explorerOpen : compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
   const portableActive=portable.opened && !activeQuery && activeName===null;
   const utilityActive=!activeQuery && !!activeName && utilities.includes(activeName);
   const dedicatedPanel = utilityActive || portableActive || snapshotPanel || !!activeAi || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
@@ -318,12 +321,12 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     if (backup) setBackupOpen(true); else setDatabaseOpen(true);
     setSnapshotNavigation(false);
     showObject(backup ? backupDocument : databaseDocument);
-    requestAnimationFrame(() => document.getElementById((backup ? backupDocument : databaseDocument) + "-tab")?.focus());
+    requestAnimationFrame(() => workspaceElement((backup ? backupDocument : databaseDocument) + "-tab")?.focus());
   }
   function showFixture() {
     if (!target || target.environmentLaunched) return;
     setFixtureOpen(true); setSnapshotNavigation(false); showObject(fixtureDocument);
-    requestAnimationFrame(() => document.getElementById(fixtureDocument + "-tab")?.focus());
+    requestAnimationFrame(() => workspaceElement(fixtureDocument + "-tab")?.focus());
   }
   function closeFixture() {
     setFixtureOpen(false);
@@ -335,11 +338,11 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     setAdminOpening(n => n + 1);
     setSnapshotNavigation(false);
     showObject(adminDocument);
-    requestAnimationFrame(() => document.getElementById(adminDocument + "-tab")?.focus());
+    requestAnimationFrame(() => workspaceElement(adminDocument + "-tab")?.focus());
   }
   function returnToDatabase() {
     setDatabaseOpen(true); showObject(databaseDocument);
-    requestAnimationFrame(() => document.getElementById(databaseDocument + "-tab")?.focus());
+    requestAnimationFrame(() => workspaceElement(databaseDocument + "-tab")?.focus());
   }
   function closeAdministration() {
     setAdminTarget(null);
@@ -347,7 +350,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       if (databaseOpen) returnToDatabase();
       else {
         showObject(null);
-        requestAnimationFrame(() => document.getElementById("workspace-tab")?.focus());
+        requestAnimationFrame(() => workspaceElement("workspace-tab")?.focus());
       }
     }
   }
@@ -356,7 +359,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     if (backup ? backupActive : databaseActive) {
       const next = backup && databaseOpen ? databaseDocument : !backup && backupOpen ? backupDocument : null;
       showObject(next);
-      requestAnimationFrame(() => document.getElementById((next ?? "workspace") + "-tab")?.focus());
+      requestAnimationFrame(() => workspaceElement((next ?? "workspace") + "-tab")?.focus());
     }
   }
   function showSchema(schema = chosenSchema || target?.schema) {
@@ -383,7 +386,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     if (diagramActive) {
       const next = snapshotsOpen ? snapshotDocument : null;
       showObject(next);
-      requestAnimationFrame(() => document.getElementById((next ?? "workspace") + "-tab")?.focus());
+      requestAnimationFrame(() => workspaceElement((next ?? "workspace") + "-tab")?.focus());
     }
   }
   function showPlan() {
@@ -413,9 +416,9 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     setComparison(null);
     if (comparisonActive || planActive) showObject(snapshotsOpen ? snapshotDocument : null);
   }
-  function newTable() {
-    if (!target) return;
-    setSnapshotNavigation(false); designer.create(target, target.schema);
+  function newTable(schema = target?.schema) {
+    if (!target || !schema) return;
+    setSnapshotNavigation(false); designer.create(target, schema);
   }
   function closeSnapshotTab(schema: boolean) {
     if (schema) setSchemaOpen(false); else setSnapshotsOpen(false);
@@ -432,25 +435,25 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     showArea("Queries");
     setHistoryOpen(true);
     showObject(historyDocument);
-    requestAnimationFrame(() => document.getElementById("history-tab")?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => workspaceElement("history-tab")?.focus({ preventScroll: true }));
   }
   function closeHistory() {
     setHistoryOpen(false);
     if (historyActive) {
       showObject(null);
-      requestAnimationFrame(() => document.getElementById("workspace-tab")?.focus());
+      requestAnimationFrame(() => workspaceElement("workspace-tab")?.focus());
     }
   }
   function showDrafts() {
     if (!target) return;
     showArea("Queries"); setDraftsOpen(true); showObject(draftsDocument);
-    requestAnimationFrame(() => document.getElementById("private-drafts-tab")?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => workspaceElement("private-drafts-tab")?.focus({ preventScroll: true }));
   }
   function closeDrafts() {
     setDraftsOpen(false);
     if (draftsActive) {
       showObject(null);
-      requestAnimationFrame(() => document.getElementById("workspace-tab")?.focus());
+      requestAnimationFrame(() => workspaceElement("workspace-tab")?.focus());
     }
   }
   const toggleSide = useCallback(() => {
@@ -460,21 +463,21 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       return;
     }
     const focus = document.activeElement;
-    if (document.getElementById("side-panel")?.contains(focus)
+    if (workspaceElement("side-panel")?.contains(focus)
       || (focus?.getAttribute("aria-controls") === "side-panel" && focus.getAttribute("role") === "separator")) {
-      document.getElementById("toggle-side")?.focus();
+      workspaceElement("toggle-side")?.focus();
     }
     setLayout(previous => ({ ...previous, sideOpen: !previous.sideOpen }));
   }, [setLayout, compactSnapshot]);
   const toggleResults = useCallback(() => {
     if (dedicatedPanel) return;
     if (activeObject?.table) {
-      if (document.getElementById("background-job-body")?.contains(document.activeElement)) document.getElementById("toggle-results")?.focus();
+      if (workspaceElement("background-job-body")?.contains(document.activeElement)) workspaceElement("toggle-results")?.focus();
       expandJobs(open => !open);
       return;
     }
     if (activeObject) return;
-    if (document.getElementById(activeQuery ? `sql-results-${activeQuery}` : "results-panel")?.contains(document.activeElement)) document.getElementById("toggle-results")?.focus();
+    if (workspaceElement(activeQuery ? `sql-results-${activeQuery}` : "results-panel")?.contains(document.activeElement)) workspaceElement("toggle-results")?.focus();
     setLayout(previous => ({ ...previous, resultsOpen: !previous.resultsOpen }));
   }, [activeObject, activeQuery, dedicatedPanel, expandJobs, setLayout]);
   const revealResults = useCallback(() => setLayout(previous => previous.resultsOpen ? previous : { ...previous, resultsOpen: true }), [setLayout]);
@@ -521,7 +524,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   function showIndex(id: string) {
     setSnapshotNavigation(false);
     showObject(indexDocKey(id));
-    requestAnimationFrame(() => document.getElementById("tab-" + indexDocKey(id))?.focus());
+    requestAnimationFrame(() => workspaceElement("tab-" + indexDocKey(id))?.focus());
   }
   function openIndex(doc: TableDocument, id: string) {
     if (!importAvailable(doc)) return;
@@ -536,20 +539,20 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     const key = source?.aiOpen ? aiContextKey(source.key) : source?.key ?? null;
     showObject(key);
     const tab = source?.aiOpen ? "tab-" + key : source ? "object-tab-" + source.key : "workspace-tab";
-    requestAnimationFrame(() => document.getElementById(tab)?.focus());
+    requestAnimationFrame(() => workspaceElement(tab)?.focus());
   }
   function openAi(doc: TableDocument) {
     if (doc.target.environmentLaunched || !importAvailable(doc)) return;
     data.report(doc.key, "aiOpen", true);
     setSnapshotNavigation(false);
     showObject(aiContextKey(doc.key));
-    requestAnimationFrame(() => document.getElementById("tab-" + aiContextKey(doc.key))?.focus());
+    requestAnimationFrame(() => workspaceElement("tab-" + aiContextKey(doc.key))?.focus());
   }
   function closeAi(doc: TableDocument) {
     data.report(doc.key, "aiOpen", false);
     if (activeAi?.key === doc.key) {
       showObject(doc.key);
-      requestAnimationFrame(() => document.getElementById("object-tab-" + doc.key)?.focus());
+      requestAnimationFrame(() => workspaceElement("object-tab-" + doc.key)?.focus());
     }
   }
   function openCustomerCompare(doc: TableDocument) {
@@ -557,13 +560,13 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     data.report(doc.key, "compareOpen", true);
     setSnapshotNavigation(false);
     showObject(customerCompareKey(doc.key));
-    requestAnimationFrame(() => document.getElementById("tab-" + customerCompareKey(doc.key))?.focus());
+    requestAnimationFrame(() => workspaceElement("tab-" + customerCompareKey(doc.key))?.focus());
   }
   function closeCustomerCompare(doc: TableDocument) {
     data.report(doc.key, "compareOpen", false);
     if (activeCustomerCompare?.key === doc.key) {
       showObject(doc.key);
-      requestAnimationFrame(() => document.getElementById("table-compare-" + doc.table?.tabId)?.focus());
+      requestAnimationFrame(() => workspaceElement("table-compare-" + doc.table?.tabId)?.focus());
     }
   }
   function openTransfer(doc: TableDocument) {
@@ -571,13 +574,13 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     data.report(doc.key, "transferOpen", true);
     setSnapshotNavigation(false);
     showObject(transferKey(doc.key));
-    requestAnimationFrame(() => document.getElementById("tab-" + transferKey(doc.key))?.focus());
+    requestAnimationFrame(() => workspaceElement("tab-" + transferKey(doc.key))?.focus());
   }
   function closeTransfer(doc: TableDocument) {
     data.report(doc.key, "transferOpen", false);
     if (activeTransfer?.key === doc.key) {
       showObject(doc.key);
-      requestAnimationFrame(() => document.getElementById("table-transfer-" + doc.table?.tabId)?.focus());
+      requestAnimationFrame(() => workspaceElement("table-transfer-" + doc.table?.tabId)?.focus());
     }
   }
   function openImport(doc: TableDocument) {
@@ -585,20 +588,20 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     data.report(doc.key,"importOpen",true);
     showObject(importKey(doc.key));
     if(width<=760)setLayout(previous=>({...previous,sideOpen:false}));
-    requestAnimationFrame(()=>document.getElementById("tab-"+importKey(doc.key))?.focus());
+    requestAnimationFrame(()=>workspaceElement("tab-"+importKey(doc.key))?.focus());
   }
   function closeImport(doc:TableDocument) {
     data.report(doc.key,"importOpen",false);
     if(activeImport?.key===doc.key){
       showObject(doc.key);
-      requestAnimationFrame(()=>document.getElementById("table-import-"+doc.table?.tabId)?.focus());
+      requestAnimationFrame(()=>workspaceElement("table-import-"+doc.table?.tabId)?.focus());
     }
   }
   function openBuilder(doc: TableDocument) {
     if (!target || !doc.table || doc.closing) return;
     data.setBuilder(doc.key, true);
     showObject(builderKey(doc.key));
-    requestAnimationFrame(() => document.getElementById(`tab-${builderKey(doc.key)}`)?.focus());
+    requestAnimationFrame(() => workspaceElement(`tab-${builderKey(doc.key)}`)?.focus());
   }
   function closeBuilder(doc: TableDocument, discard = false) {
     if (doc.builderDirty && !discard) { setConfirmBuilder(doc.key); return; }
@@ -606,7 +609,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     data.setBuilder(doc.key, false);
     if (activeBuilder?.key === doc.key) {
       showObject(doc.key);
-      requestAnimationFrame(() => document.getElementById("table-builder-" + doc.table?.tabId)?.focus());
+      requestAnimationFrame(() => workspaceElement("table-builder-" + doc.table?.tabId)?.focus());
     }
   }
   async function newQuery(verification=false) {
@@ -654,7 +657,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     if (selectedId.current !== tab.id) return;
     const next = latestTabs.current.filter(t => t.id !== tab.id && !t.closing).at(-1)?.id ?? null;
     setActiveQuery(next); setActiveName(null);
-    requestAnimationFrame(() => document.getElementById(next ? `sql-tab-${next}` : "workspace-tab")?.focus());
+    requestAnimationFrame(() => workspaceElement(next ? `sql-tab-${next}` : "workspace-tab")?.focus());
   }
   async function checkClosure(tab: QueryTab) {
     if (closing.current.has(tab.id)) return;
@@ -719,7 +722,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     setExternalOpen(true);
     setSnapshotNavigation(false);
     showObject(externalClientsDocument);
-    requestAnimationFrame(() => document.getElementById("external-clients-tab")?.focus());
+    requestAnimationFrame(() => workspaceElement("external-clients-tab")?.focus());
   }
   function closeExternalClients() {
     setExternalOpen(false);
@@ -727,9 +730,29 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     setPreferredTable(null);
     if (externalActive) {
       showObject(null);
-      requestAnimationFrame(() => document.getElementById("workspace-tab")?.focus());
+      requestAnimationFrame(() => workspaceElement("workspace-tab")?.focus());
     }
   }
+  useExplorerAction(action => {
+    switch (action.kind) {
+      case "query": if (!target) return false; void newQuery(); break;
+      case "object": if (!target) return false; data.inspect(action.object, false, action.schema); break;
+      case "schema": if (!target) return false; showSchema(action.schema); break;
+      case "new-table": if (!target) return false; newTable(action.schema); break;
+      case "database": if (!target) return false; showDatabase(false); break;
+      case "administration": if (!target) return false; openAdministration(); break;
+      case "history": if (!target) return false; showHistory(); break;
+      case "drafts": if (!target) return false; showDrafts(); break;
+      case "portable": showObject(null); portable.choose(); break;
+      case "snapshots": showSnapshots(true); break;
+      case "plugins": openUtility("export-plugins"); break;
+      case "schedules": openUtility("workspace-schedules"); break;
+      case "clients": openExternalClients(); break;
+      case "activity": showArea("Activity"); break;
+      default: return false;
+    }
+    return true;
+  });
   const commands: Command[] = [
     { label: "Open external MCP clients", run: openExternalClients },
     { label: "Show Explorer", run: () => showArea("Explorer") },
@@ -741,11 +764,11 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     ...(profiles.available ? [{ label: "New connection", run: () => profiles.open(null) }] : []),
     ...(target ? [{ label: "Open query history", run: showHistory }, { label: "Open private drafts", run: showDrafts }, { label: "New SQL editor", run: () => void newQuery() }, { label: "Disconnect current session", run: () => void disconnectCurrent() }] : []),
     { label: "Toggle side panel", shortcut: shortcutText(keys.side), run: toggleSide },
-    ...(activeObject?.table && target ? [{label:"Query builder", run:() => document.getElementById("table-builder-"+activeObject.table!.tabId)?.click()},
-      {label:"Compare with MySQL…", run:() => document.getElementById("table-compare-"+activeObject.table!.tabId)?.click()},
-      {label:"Transfer to MySQL…", run:() => document.getElementById("table-transfer-"+activeObject.table!.tabId)?.click()},
-      {label:"Import…", run:() => document.getElementById("table-import-"+activeObject.table!.tabId)?.click()},
-      {label:"Export…", run:() => document.getElementById("table-export-"+activeObject.table!.tabId)?.click()},
+    ...(activeObject?.table && target ? [{label:"Query builder", run:() => workspaceElement("table-builder-"+activeObject.table!.tabId)?.click()},
+      {label:"Compare with MySQL…", run:() => workspaceElement("table-compare-"+activeObject.table!.tabId)?.click()},
+      {label:"Transfer to MySQL…", run:() => workspaceElement("table-transfer-"+activeObject.table!.tabId)?.click()},
+      {label:"Import…", run:() => workspaceElement("table-import-"+activeObject.table!.tabId)?.click()},
+      {label:"Export…", run:() => workspaceElement("table-export-"+activeObject.table!.tabId)?.click()},
       {label:"Toggle background jobs",shortcut:shortcutText(keys.results),run:toggleResults}] : []),
     ...(profiles.available ? [{label:"Open workspace…",run:()=>{showObject(null);portable.choose();}}] : []),
     ...(profiles.available ? [{label:"Export plugins",run:()=>openUtility("export-plugins")}] : []),
@@ -755,11 +778,11 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   ];
 
   return (
-    <div className={`workbench${activeQuery ? " sql-active" : ""}${libraryActive ? " history-active" : ""}${(snapshotPanel || activeTransfer || activeCustomerCompare) ? " snapshot-active" : ""}${snapshotNavigation ? " snapshot-nav-open" : ""}`} style={{ "--side-width": (layout.sideOpen ? sideWidth : 0) + "px" } as CSSProperties}>
+    <div className={`workbench${activeQuery ? " sql-active" : ""}${libraryActive ? " history-active" : ""}${(snapshotPanel || activeTransfer || activeCustomerCompare) ? " snapshot-active" : ""}${snapshotNavigation ? " snapshot-nav-open" : ""}`} data-shared-explorer={!!shared && area === "Explorer"} style={{ "--side-width": (layout.sideOpen ? sideWidth : 0) + "px" } as CSSProperties}>
       <nav className="rail" aria-label="Workbench areas">
         <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b /><b /><b /></span></div>
         {areas.map(name => <button className="rail-button" key={name} aria-controls="side-panel"
-          aria-pressed={area === name && sideShown} onClick={() => openRailArea(name)}><Icon name={areaIcons[name]} />{name}</button>)}
+          aria-pressed={area === name && sideShown} onClick={() => { if (shared && name === "Explorer" && area === "Explorer") shared.toggleExplorer(); else openRailArea(name); }}><Icon name={areaIcons[name]} />{name}</button>)}
         <ShortcutPreferences/>
       </nav>
       <header className="top-bar">
@@ -779,7 +802,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         </div>
       </header>
       <aside id="side-panel" className="side-panel" aria-label="Workspace navigation" hidden={!layout.sideOpen}>
-        {target && <CatalogExplorer target={target} visible={explorerVisible} selected={explorerSelection?.schema === target.schema ? explorerSelection.name : null} inspect={data.inspect} inspectSchema={showSchema} newTable={newTable} reload={catalogReload} inspectDatabase={() => showDatabase(false)} openAdministration={openAdministration} fixture={fixtureOpen ? {active:fixtureActive,open:showFixture} : undefined}
+        {!shared && target && <CatalogExplorer target={target} visible={explorerVisible} selected={explorerSelection?.schema === target.schema ? explorerSelection.name : null} inspect={data.inspect} inspectSchema={showSchema} newTable={() => newTable(target.schema)} reload={catalogReload} inspectDatabase={() => showDatabase(false)} openAdministration={openAdministration} fixture={fixtureOpen ? {active:fixtureActive,open:showFixture} : undefined}
           onRead={setLatest} checkCurrent={checkCurrent} profiles={profiles} />}
         {!target && area === "Explorer" && <>
           <SideHeading name="Explorer"><NewConnection profiles={profiles} /></SideHeading><h2 className="side-section">Connections</h2>
@@ -823,7 +846,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       {layout.sideOpen && <Splitter side value={sideWidth} min={sideMin} max={sideMax}
         onResize={sideWidth => setLayout(previous => ({ ...previous, sideWidth }))} />}
       <main className="workspace-main" aria-label="Workbench">
-        <div className="editor-tabs" role="tablist" aria-label="Workspace tabs" onKeyDown={navigateTabs}>
+        <DocumentTabs label="Workspace tabs" omit={portable.opened ? [] : ["workspace-tab"]}>
           <button role="tab" className="editor-tab" id="workspace-tab" aria-selected={portableActive || !activeObject && !activeQuery && !dedicatedPanel}
             tabIndex={portableActive || !activeObject && !activeQuery && !dedicatedPanel ? 0 : -1} aria-controls={portable.opened?"portable-workspace-panel":"workspace-panel"} onClick={() => showObject(null)}>
             <Icon name="workspace" />Workspace</button>
@@ -977,7 +1000,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
               onClick={() => void closeQuery(tab.id)}><Icon name="close" /></button></div>)}
           {target && <button className="new-sql-tab" disabled={opening} aria-label="New SQL editor" title="New SQL editor" onClick={() => void newQuery()}>
             <Icon name="plus" /><span>New SQL</span></button>}
-        </div>
+        </DocumentTabs>
         {sessionNotice && <div className="session-notice" role="status">{sessionNotice}
           <button className="text-action" aria-label="Dismiss session notice" onClick={() => setSessionNotice("")}>Dismiss</button></div>}
         {sqlError && <div className="sql-warning" role="status">{sqlError}<button className="text-action" onClick={() => setSqlError("")}>Dismiss</button></div>}

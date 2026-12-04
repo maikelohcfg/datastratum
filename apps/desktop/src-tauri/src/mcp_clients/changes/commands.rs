@@ -1,9 +1,11 @@
 use super::*;
+use crate::workbench_windows::WindowOwner;
 use tauri::State;
 
 #[tauri::command]
 pub(crate) async fn mcp_change_scope<R: Runtime>(
     app: AppHandle<R>,
+    caller: WindowOwner,
     client_id: String,
     session_id: String,
     tab_id: String,
@@ -11,6 +13,13 @@ pub(crate) async fn mcp_change_scope<R: Runtime>(
     column: i16,
 ) -> Result<McpChangeScope> {
     let clients = app.state::<McpClients>();
+    let workspace = app
+        .state::<crate::workspaces::Workspaces>()
+        .for_session(&session_id)
+        .await;
+    if workspace.owner() != caller.label() || !workspace.owns_session(&session_id) {
+        return Err(CHANGED.into());
+    }
     let ticket = new_id();
     let session = clients.access(|r, _| {
         let session = r.comparison_session(&client_id)?;
@@ -43,10 +52,7 @@ pub(crate) async fn mcp_change_scope<R: Runtime>(
         .try_acquire()
         .map_err(|_| "Other source checks are in progress.")?;
     let (source, view) = ChangeSource::capture(
-        &app.state::<crate::workspaces::Workspaces>()
-            .for_session(&session_id)
-            .await
-            .workbench,
+        &workspace.workbench,
         &app.state::<Profiles>(),
         &session_id,
         &tab_id,
@@ -77,6 +83,7 @@ pub(crate) async fn mcp_change_scope<R: Runtime>(
 #[tauri::command]
 pub(crate) async fn mcp_change_grant<R: Runtime>(
     app: AppHandle<R>,
+    caller: WindowOwner,
     client_id: String,
     scope_id: String,
     consent: bool,
@@ -100,76 +107,73 @@ pub(crate) async fn mcp_change_grant<R: Runtime>(
         .readers
         .try_acquire()
         .map_err(|_| "Other source checks are in progress.")?;
+    let workspace = app
+        .state::<crate::workspaces::Workspaces>()
+        .for_session(&scope.source.target.session_id)
+        .await;
+    if workspace.owner() != caller.label()
+        || !workspace.owns_session(&scope.source.target.session_id)
+    {
+        return Err(CHANGED.into());
+    }
     scope
         .source
-        .recheck_scope(
-            &app.state::<crate::workspaces::Workspaces>()
-                .for_session(&scope.source.target.session_id)
-                .await
-                .workbench,
-            &app.state::<Profiles>(),
-        )
+        .recheck_scope(&workspace.workbench, &app.state::<Profiles>())
         .await?;
     scope
         .source
-        .with_authority(
-            &app.state::<crate::workspaces::Workspaces>()
-                .for_session(&scope.source.target.session_id)
-                .await
-                .workbench,
-            &app.state::<Profiles>(),
-            || {
-                clients.access(|r, now| {
-                    if r.comparison_session(&client_id)? != session {
-                        return Err(CHANGED.into());
-                    }
-                    let slot = r
-                        .changes
-                        .slots
-                        .get_mut(&session)
-                        .filter(|s| {
-                            s.pending
-                                .as_ref()
-                                .is_some_and(|pending| Arc::ptr_eq(pending, &scope))
-                        })
-                        .ok_or(CHANGED)?;
-                    let deadline = clients.clock.deadline(now, LIFE);
-                    let id = new_id();
-                    let g = Change {
-                        owner: client_id,
-                        session: session.clone(),
-                        source: scope.source.clone(),
-                        view: McpChangeGrant {
-                            id: id.clone(),
-                            scope: scope.view.clone(),
-                            phase: "granted".into(),
-                            can_revoke: true,
-                            expires_at: deadline.expires()?,
-                            proposal_id: None,
-                            approval_id: None,
-                            job_id: None,
-                            digest: None,
-                            decision_expires_at: None,
-                            replacement: None,
-                            observed: None,
-                            observation: None,
-                        },
-                        deadline,
-                        decision: None,
-                        enabled: true,
-                    };
-                    r.store.scoped(
-                        &g.audit(None, "propose_data_changes"),
-                        "One staging proposal allowed",
-                        0,
-                    )?;
-                    slot.pending = None;
-                    slot.latest = Some(id.clone());
-                    r.changes.grants.insert(id, g);
-                    Ok(())
-                })
-            },
-        )
+        .with_authority(&workspace.workbench, &app.state::<Profiles>(), || {
+            clients.access(|r, now| {
+                if r.comparison_session(&client_id)? != session {
+                    return Err(CHANGED.into());
+                }
+                let slot = r
+                    .changes
+                    .slots
+                    .get_mut(&session)
+                    .filter(|s| {
+                        s.pending
+                            .as_ref()
+                            .is_some_and(|pending| Arc::ptr_eq(pending, &scope))
+                    })
+                    .ok_or(CHANGED)?;
+                let deadline = clients.clock.deadline(now, LIFE);
+                let id = new_id();
+                let g = Change {
+                    owner: client_id,
+                    window_owner: caller.into_label(),
+                    session: session.clone(),
+                    source: scope.source.clone(),
+                    view: McpChangeGrant {
+                        id: id.clone(),
+                        scope: scope.view.clone(),
+                        phase: "granted".into(),
+                        can_revoke: true,
+                        expires_at: deadline.expires()?,
+                        proposal_id: None,
+                        approval_id: None,
+                        job_id: None,
+                        digest: None,
+                        decision_expires_at: None,
+                        replacement: None,
+                        observed: None,
+                        observation: None,
+                    },
+                    deadline,
+                    decision: None,
+                    enabled: true,
+                };
+                r.store.scoped(
+                    &g.audit(None, "propose_data_changes"),
+                    "One staging proposal allowed",
+                    0,
+                )?;
+                slot.pending = None;
+                slot.latest = Some(id.clone());
+                r.changes.grants.insert(id, g);
+                Ok(())
+            })
+        })
         .await?;
     clients.view()
 }
@@ -203,6 +207,7 @@ pub(crate) fn mcp_change_revoke(
 #[tauri::command]
 pub(crate) async fn mcp_change_decide<R: Runtime>(
     app: AppHandle<R>,
+    caller: WindowOwner,
     client_id: String,
     approval_id: String,
     digest: String,
@@ -217,6 +222,7 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
             .find(|g| {
                 g.enabled
                     && g.owner == client_id
+                    && g.window_owner == caller.label()
                     && g.view.approval_id.as_ref() == Some(&approval_id)
                     && g.view.phase == "review"
             })

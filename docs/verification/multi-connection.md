@@ -2,7 +2,23 @@
 
 One desktop window holds several connections, each in its own native workspace. Every command names exactly one workspace, and background grants resolve only the session they were issued for. [Decision](../adr/0022-sessions-and-transactions.md) · [Desktop guide](../../apps/desktop/README.md#work-with-several-connections)
 
-## Live proof
+## Saved server Explorer
+
+The shared Explorer was exercised on Linux x86_64. The Chromium 156 browser checks opened documents on different databases, switched between them with a transaction active, and disconnected and reopened one database. They also exercised restricted discovery, manual database entry, and opening a separate window. The desktop command tests checked that a window cannot take another window's workspace or setup draft. [Explorer decision](../adr/0023-server-explorer.md)
+
+![Chromium screenshot of the Explorer showing two synthetic PostgreSQL servers and one open query document](server-explorer-linux.png)
+
+Run `python3 scripts/check-server-explorer.py` for the disposable PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Valkey desktop-command fixtures. They put different values in identically named objects so a query sent to the wrong database fails the check. Each can be selected with `--engine`.
+
+On PostgreSQL 16.16, a profile saved without a credential-scope field connected with one password. The test removed the password from the session vault while the connection was open. The same login opened an editor and a dedicated metadata connection on another permitted database. PostgreSQL returned SQLSTATE `42501` for a database where the role lacked CONNECT. A transaction retained its backend and transaction ID while a second database was in use. Query history consent and private drafts stayed with their database. In a separate smoke check, the built Linux WebView displayed a real PostgreSQL object over verified TLS and the local activity journal recorded the metadata read. MySQL 8.4.13 and MariaDB 11.4.8 each ran with two restricted accounts, one password-authenticated and one passwordless. Both accounts connected without an initial database, read the expected rows on two permitted databases and were refused access to a third.
+
+MongoDB 8.0.20 opened on localhost with plain text, no credentials and an empty initial database. The Explorer returned the correct BSON document for each of two databases with the same collection name and ObjectId. Closing one database left the other usable. The edit review captured the exact Int64 value `9007199254740993`. The same fixture also ran with authentication enabled. An account defined in `admin` opened both databases with a single password entry.
+
+Driver checks exercised MongoDB 8.0.20 with a restricted login across more than 40 databases, and Redis 7.4.12 and Valkey 8.1.3 with 64 configured logical databases. When Redis or Valkey denied access to its database count, discovery reported the limit and included the active database and indexes visible through keyspace metadata. A plaintext, unauthenticated session reopened DB 3 and read its distinct value. The desktop-command fixtures for both engines also opened DB 3 from a password-authenticated connection to DB 0, rejected an out-of-range index, and scanned the expected keys on both databases.
+
+On Linux, the native credential tests also exercised storage, reconciliation and session overrides against an isolated GNOME Keyring. A separate test removed the saved password and checked that only the window holding the established login could continue using it.
+
+## Earlier multi-connection proof
 
 The proof ran on December 3, 2026, on macOS 27.2.1 arm64 with Docker 29.9.2 (arm64), Rust 1.96.1 and Node 24.21.0. One process drove the real Tauri command handlers through the IPC ACL, naming each workspace in the invoke header. It held four connections open together:
 

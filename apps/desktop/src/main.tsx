@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import {initializeAppearance} from "./appearance";
 import { isTauri } from "@tauri-apps/api/core";
 import { invoke } from "./native";
 import { createRoot } from "react-dom/client";
+import { createPortal } from "react-dom";
 import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./native";
 import type { HeldDesigner } from "./use-designer-documents";
 import {usePortableWorkspace} from "./use-portable-workspace";
@@ -15,7 +16,8 @@ import { nativeMessage } from "./sql-native";
 import { useExportJobs } from "./use-export-jobs";
 import type { DuckdbSourceReceipt, DuckdbSourceKind } from "./duckdb-source-native";
 import type { FileReceipt } from "./sqlite-file-native";
-import { ConnectionShell, summarize, type PaneProps } from "./connection-shell";
+import { ConnectionShell, type PaneProps } from "./connection-shell";
+import { useExplorerAction, WorkspacePresentation } from "./workspace-documents";
 import "./workbench.css";
 
 const ConnectionSheet=lazy(()=>import("./connection-sheet").then(m=>({default:m.ConnectionSheet})));
@@ -30,15 +32,21 @@ const MysqlWorkbench = lazy(() => import("./mysql-workbench"));
 
 type Pane = Partial<PaneProps>;
 
-function Desktop({ workspace, report, request = null, routeProfile, prepareClose }: Pane) {
-  const workbench = useWorkbenchContext(workspace ?? null);
-  useEffect(() => { report?.(summarize(workbench.context)); }, [report, workbench.context]);
+function Desktop({ workspace, initial, report, request = null, profiles, prepareClose }: Pane) {
+  const workbench = useWorkbenchContext(workspace ?? null, initial);
+  useEffect(() => { report?.(workbench.context); }, [report, workbench.context]);
+  const shared = useContext(WorkspacePresentation);
   const [analyticsLobby,setAnalyticsLobby]=useState(false);
   const { context, refresh, checkCurrent } = workbench;
+  useExplorerAction(action => {
+    if (action.kind !== "analytics") return false;
+    setAnalyticsLobby(true);
+    return true;
+  });
   const lastMongo = useRef<{session: string; changed: boolean} | null>(null);
   const lastKey = useRef<Target | null>(null);
   useEffect(() => { signalReady(); }, []);
-  const key = context.state === "connected" && context.target.environmentLaunched && keyFamily(context.target.engine) ? context.target : null;
+  const key = !shared && context.state === "connected" && context.target.environmentLaunched && keyFamily(context.target.engine) ? context.target : null;
   if (key) { lastKey.current = key; lastMongo.current = null; }
   else if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastKey.current = null;
   if (context.state==="analytics" || (analyticsLobby && (context.state==="disconnected" || context.state==="profile_closed"))) {
@@ -46,7 +54,7 @@ function Desktop({ workspace, report, request = null, routeProfile, prepareClose
       <AnalyticsWorkbench workspaceId={context.state==="analytics"?context.workspaceId:null}
         opened={id=>{setAnalyticsLobby(true);workbench.accept({state:"analytics",workspaceId:id});}}
         closed={()=>{setAnalyticsLobby(true);workbench.accept({state:"disconnected"});}}
-        exit={()=>setAnalyticsLobby(false)}/>
+        exit={()=>{setAnalyticsLobby(false);shared?.dismiss();}}/>
     </Suspense>;
   }
   if (key) return <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
@@ -58,7 +66,7 @@ function Desktop({ workspace, report, request = null, routeProfile, prepareClose
     return <main className="empty-workspace" aria-label={family + " connection"}><h2>{family} connection unavailable</h2>
       <p role="status">{context.message ?? "The native workbench could not verify this connection."}</p><button className="text-action" onClick={refresh}>Try again</button></main>;
   }
-  if (context.state === "connected" && context.target.engine === "MongoDB" && context.target.environmentLaunched) {
+  if (!shared && context.state === "connected" && context.target.engine === "MongoDB" && context.target.environmentLaunched) {
     const session = context.target.sessionId;
     if (lastMongo.current?.session !== session) lastMongo.current = { session, changed: lastMongo.current !== null };
     return <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
@@ -72,12 +80,20 @@ function Desktop({ workspace, report, request = null, routeProfile, prepareClose
     </main>;
   }
   if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastMongo.current = null;
-  return <ProfileDesktop workbench={workbench} openAnalytics={()=>setAnalyticsLobby(true)} request={request} routeProfile={routeProfile} prepareClose={prepareClose}/>;
+  return <ProfileDesktop workbench={workbench} openAnalytics={()=>setAnalyticsLobby(true)} request={request} sharedProfiles={profiles} prepareClose={prepareClose}/>;
 }
 
-function ProfileDesktop({ workbench,openAnalytics,request,routeProfile,prepareClose }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void } & Pick<Pane,"request"|"routeProfile"|"prepareClose">) {
+function ProfileDesktop({ workbench,openAnalytics,request,sharedProfiles,prepareClose }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void; sharedProfiles:Pane["profiles"] } & Pick<Pane,"request"|"prepareClose">) {
   const { context, refresh, checkCurrent, accept } = workbench;
-  const profiles = useProfileList();
+  const soloProfiles = useProfileList(!sharedProfiles);
+  const profiles = sharedProfiles ?? soloProfiles;
+  const shared = useContext(WorkspacePresentation);
+  const [keyBrowserOpen, setKeyBrowserOpen] = useState(false);
+  useExplorerAction(action => {
+    if (action.kind !== "keys" || keyBrowserOpen) return false;
+    setKeyBrowserOpen(true);
+    return true;
+  });
   const jobs = useExportJobs();
   const portable=usePortableWorkspace();
   const [sheet, setSheet] = useState<{ id: string | null; sqlite?: boolean; duckdb?: DuckdbSourceKind } | null>(null);
@@ -136,9 +152,7 @@ function ProfileDesktop({ workbench,openAnalytics,request,routeProfile,prepareCl
   // Keep the in-memory query documents during a status transport failure.
   // A confirmed generation change unmounts the old workbench and its sessions.
   const key = currentKey ?? lastConfirmedKey.current ?? context.state;
-  // A workspace holds one connection. Another profile opens beside it in its own workspace.
-  const holding = context.state !== "disconnected" && context.state !== "profile_closed";
-  const explorerProfiles = { ...profiles, open: (id: string | null) => { if (!(holding && routeProfile?.(id))) setSheet({ id }); } };
+  const explorerProfiles = sharedProfiles ?? { ...profiles, open: (id: string | null) => setSheet({ id }) };
   const requested = request?.serial;
   useEffect(() => { if (request) setSheet({ id: request.profile }); }, [requested]);
   const mongo = context.state === "connected" && context.target.engine === "MongoDB" ? context.target : null;
@@ -151,6 +165,8 @@ function ProfileDesktop({ workbench,openAnalytics,request,routeProfile,prepareCl
   const mysql = connectedMysql ?? browsedMysql.current;
   const mysqlStatus: SourceStatus = connectedMysql ? "active" : context.state === "profile_closed" && context.changed ? "revised"
     : context.state === "profile_closed" || context.state === "disconnected" ? "closed" : "unconfirmed";
+  const profileSheet = sheet && <Suspense fallback={<p role="status">Opening connection profile…</p>}><ConnectionSheet profileId={sheet.id} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
+    reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} /></Suspense>;
   return <>
     {duck ? <Suspense fallback={<div className="empty-workspace" role="status">Opening local source…</div>}>
       <DuckdbWorkbench key={duck.sessionId} receipt={duck} confirmed={context.state === "duckdb"} accept={accept}
@@ -160,22 +176,21 @@ function ProfileDesktop({ workbench,openAnalytics,request,routeProfile,prepareCl
       reselect={() => setSheet({ id: null, sqlite: true })}/></Suspense> : mysql ? <Suspense fallback={<div className="empty-workspace" role="status">Opening database connection…</div>}>
       <MysqlWorkbench key={JSON.stringify([mysql.connectionId,mysql.connectionRevision,mysql.database,mysql.sessionId])}
         target={mysql} profiles={explorerProfiles} editorRisk={editorRisk} status={mysqlStatus} checkCurrent={checkCurrent} onBrowse={() => { browsedMysql.current = mysql; }}/>
-    </Suspense> : keys ? <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
+    </Suspense> : keys && (!shared || keyBrowserOpen) ? <Suspense fallback={<div className="empty-workspace" role="status">Opening key browser…</div>}>
       <KeyWorkbench key={JSON.stringify([keys.connectionId, keys.connectionRevision, keys.host, keys.port, keys.database, keys.keyUsername, keyFamily(keys.engine)])}
         target={keys} adopt={target => accept({ state: "connected", target })} profiles={explorerProfiles}
-        checkCurrent={checkCurrent} />
-    </Suspense> : mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
+        checkCurrent={checkCurrent} dismiss={() => { setKeyBrowserOpen(false); shared?.dismiss(); }} />
+    </Suspense> : (keys && shared) ? <div className="window-workspace-empty"><h2>Open the key browser from Explorer</h2></div> : mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
       <MongoWorkbench key={key} target={mongo} checkCurrent={checkCurrent} profiles={explorerProfiles} />
     </Suspense> : <Workbench key={key} portable={portable} acceptTarget={target=>accept({state:"connected",target})} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
       profiles={explorerProfiles} administrationTab={administrationTab} designerTab={designerTab} openAnalytics={openAnalytics} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}
       sessionNotice={sessionNotice} setSessionNotice={setSessionNotice} />}
     {jobs.detailsId && <Suspense fallback={<p role="status">Opening export details…</p>}><ExportDetails store={jobs}/></Suspense>}
-    {sheet && <Suspense fallback={<p role="status">Opening connection profile…</p>}><ConnectionSheet profileId={sheet.id} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
-      reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} /></Suspense>}
-    {disconnectReview && <CloseReview title="Disconnect this session?" action="Disconnect"
+    {shared ? createPortal(profileSheet, document.body) : profileSheet}
+    {disconnectReview && createPortal(<CloseReview title="Disconnect this session?" action="Disconnect"
       body={mysql ? "Disconnecting closes this profile’s query and Table Data sessions. Unsent SQL, stored results and staged edits will be discarded. An open transaction may roll back. Verify changes whose acknowledgements are unavailable." :
         "Disconnecting closes this target’s tabs and discards temporary text, unconfirmed edits, staged changes and results. Confirmed private drafts stay on this device. PostgreSQL rolls back open transactions when those sessions end."}
-      dismiss={() => finishDisconnect(false)} apply={() => finishDisconnect(true)} />}
+      dismiss={() => finishDisconnect(false)} apply={() => finishDisconnect(true)} />, document.body)}
   </>;
 }
 

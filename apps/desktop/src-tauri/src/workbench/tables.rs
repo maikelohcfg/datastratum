@@ -33,6 +33,13 @@ pub(crate) struct TableExportSource {
 }
 
 impl TableExportSource {
+    pub(crate) fn saved_profiles(&self) -> Option<&crate::profiles::Profiles> {
+        match &self.source {
+            EditorSource::Saved(profiles, ..) => Some(profiles),
+            EditorSource::Launcher(_) => None,
+        }
+    }
+
     pub async fn check_revision(&self) -> Result<(), String> {
         if let Some(check) = self.source.revision_guard() {
             check().await?;

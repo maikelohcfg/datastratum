@@ -1,3 +1,4 @@
+mod discovery;
 pub(crate) mod editing;
 pub(crate) mod hash;
 use crate::workspaces::held::{Held, Ledger};
@@ -670,8 +671,9 @@ impl KeyBrowser {
         let source = old.source.clone();
         let client = if let Some(profiles) = &source.profiles {
             let owner = source.owner;
+            let database = old.target.database.clone();
             let result = profiles
-                .run(move |r| r.saved_material(owner))
+                .run(move |r| r.saved_material_for_database(owner, &database))
                 .await
                 .map_err(|msg| fault(KeyErrorKind::Read, msg))?
                 .connect_key()

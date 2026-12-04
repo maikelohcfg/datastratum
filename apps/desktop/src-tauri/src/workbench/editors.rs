@@ -5,7 +5,7 @@ use datastratum_application::{
     Activity,
     connection::LauncherConnection,
     drafts::PrivateDrafts,
-    editor::{Editor, EditorGuard, EditorResults},
+    editor::{Editor, EditorConnection, EditorGuard, EditorResults},
     history::QueryHistory,
     table::TableTab,
 };
@@ -29,7 +29,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub(super) enum EditorSource {
     Launcher(Arc<LauncherConnection>),
-    Saved(Profiles, (Uuid, u32)),
+    Saved(Profiles, (Uuid, u32), Option<String>),
 }
 
 pub(super) struct ConnectionFailure {
@@ -38,6 +38,14 @@ pub(super) struct ConnectionFailure {
 }
 
 impl EditorSource {
+    fn journal_owner(&self, profile: Uuid) -> Uuid {
+        match self {
+            Self::Saved(_, _, Some(database)) => database_journal_owner(profile, database),
+            // The original database keeps its existing history consent and private drafts.
+            _ => profile,
+        }
+    }
+
     pub(super) async fn open(&self) -> Result<LiveDatabase, String> {
         self.open_with_diagnostic().await.map_err(|e| e.message)
     }
@@ -55,10 +63,14 @@ impl EditorSource {
                     message: e.to_string(),
                 })?,
             }),
-            Self::Saved(profiles, owner) => {
+            Self::Saved(profiles, owner, database) => {
                 let owner = *owner;
+                let database = database.clone();
                 let material = profiles
-                    .run(move |r| r.saved_material(owner))
+                    .run(move |r| match database {
+                        Some(database) => r.saved_material_for_database(owner, &database),
+                        None => r.saved_material(owner),
+                    })
                     .await
                     .map_err(|message| ConnectionFailure {
                         message,
@@ -83,7 +95,7 @@ impl EditorSource {
     }
 
     pub(super) fn revision_guard(&self) -> Option<EditorGuard> {
-        let Self::Saved(profiles, owner) = self else {
+        let Self::Saved(profiles, owner, _) = self else {
             return None;
         };
         let profiles = profiles.clone();
@@ -93,6 +105,18 @@ impl EditorSource {
             Box::pin(async move { profiles.run(move |r| r.check_revision(owner)).await })
         }))
     }
+}
+
+fn database_journal_owner(profile: Uuid, database: &str) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"datastratum/database-journal/v1");
+    hash.update(profile.as_bytes());
+    hash.update(database.as_bytes());
+    let digest = hash.finalize();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
 
 struct OpenEditor {
@@ -156,7 +180,8 @@ impl EditorRegistry {
     }
 
     pub(super) fn history(&self) -> QueryHistory {
-        self.activity.query_history(self.connection, self.revision)
+        self.activity
+            .query_history(self.source.journal_owner(self.connection), self.revision)
     }
 
     pub(super) fn private_drafts(&self) -> Result<PrivateDrafts, PrivateDraftError> {
@@ -166,7 +191,9 @@ impl EditorRegistry {
                 "Connect with a saved profile to keep or recover private drafts.",
             ));
         }
-        Ok(self.activity.private_drafts(self.connection, self.revision))
+        Ok(self
+            .activity
+            .private_drafts(self.source.journal_owner(self.connection), self.revision))
     }
 }
 
@@ -351,8 +378,11 @@ impl Workbench {
         } = opening;
         let editor = match source.revision_guard() {
             Some(guard) => {
-                Editor::new_guarded(live.session, connection, revision, activity, results, guard)
-                    .await
+                let owner = EditorConnection {
+                    profile: connection,
+                    journal: source.journal_owner(connection),
+                };
+                Editor::new_guarded(live.session, owner, revision, activity, results, guard).await
             }
             None => Editor::new(live.session, connection, revision, activity, results).await,
         }

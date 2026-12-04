@@ -48,6 +48,15 @@ pub struct MetadataColumns {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDiscoveryPage {
+    pub names: Vec<String>,
+    pub next: Option<String>,
+    pub limited: bool,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbenchTarget {
@@ -76,11 +85,23 @@ pub struct WorkbenchTarget {
     pub transaction: String,
 }
 
+/// A database target opened from a connected server. Commands for this target
+/// use its workspace key even when Explorer has a different selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseWorkspace {
+    pub workspace_key: String,
+    pub context: WorkbenchContext,
+}
+
 /// The open connection workspaces of one window, in the order they were opened.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceList {
     pub keys: Vec<String>,
+    /// Child workspace key to its server workspace, restricted to this window.
+    #[serde(default)]
+    pub database_parents: std::collections::BTreeMap<String, String>,
     /// How many workspaces may be open at once.
     pub limit: u16,
 }

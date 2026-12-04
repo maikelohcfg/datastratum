@@ -1,24 +1,31 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { invoke } from "./native";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke, WorkspaceKey } from "./native";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ProfileCheck, ProfileDraft, ProfileEngine, ProfileFields, ProfileSummary, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 
-export const profileApi = {
-  open: (profileId: string | null, engine?: ProfileEngine) => invoke<ProfileDraft>("profile_open", { profileId, engine }),
-  selectCA: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_select_ca", { draftId, fields }),
-  save: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_save", { draftId, fields }),
-  credential: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_credential", { draftId, fields }),
-  reconcile: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_reconcile", { draftId, fields }),
-  test: (draftId: string, fields: ProfileFields) => invoke<ProfileCheck>("profile_test", { draftId, fields }),
-  pin: (draftId: string, fields: ProfileFields, fingerprint: string) => invoke<ProfileCheck>("profile_pin", { draftId, fields, fingerprint }),
-  connect: (draftId: string, fields: ProfileFields) => invoke<WorkbenchContext>("profile_connect", { draftId, fields }),
-  disconnect: (profileId: string, sessionId: string) => invoke<void>("profile_disconnect", { profileId, sessionId }),
-  discard: (draftId: string) => invoke<void>("profile_discard", { draftId }),
-};
+const scopedProfileApi = (workspace?: string | null) => ({
+  open: (profileId: string | null, engine?: ProfileEngine) => invoke<ProfileDraft>("profile_open", { profileId, engine }, { workspace }),
+  selectCA: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_select_ca", { draftId, fields }, { workspace }),
+  save: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_save", { draftId, fields }, { workspace }),
+  credential: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_credential", { draftId, fields }, { workspace }),
+  reconcile: (draftId: string, fields: ProfileFields) => invoke<ProfileDraft>("profile_reconcile", { draftId, fields }, { workspace }),
+  test: (draftId: string, fields: ProfileFields) => invoke<ProfileCheck>("profile_test", { draftId, fields }, { workspace }),
+  pin: (draftId: string, fields: ProfileFields, fingerprint: string) => invoke<ProfileCheck>("profile_pin", { draftId, fields, fingerprint }, { workspace }),
+  connect: (draftId: string, fields: ProfileFields) => invoke<WorkbenchContext>("profile_connect", { draftId, fields }, { workspace }),
+  disconnect: (profileId: string, sessionId: string) => invoke<void>("profile_disconnect", { profileId, sessionId }, { workspace }),
+  discard: (draftId: string) => invoke<void>("profile_discard", { draftId }, { workspace }),
+});
 
-export function useProfileList() {
-  const available = isTauri();
+export const profileApi = scopedProfileApi();
+
+export function useScopedProfileApi() {
+  const workspace = useContext(WorkspaceKey);
+  return useMemo(() => scopedProfileApi(workspace), [workspace]);
+}
+
+export function useProfileList(enabled = true) {
+  const available = isTauri() && enabled;
   const [list, setList] = useState<ProfileSummary[]>([]);
   const [failed, setFailed] = useState(false);
   const [after, setAfter] = useState<string | null>(null);
@@ -55,6 +62,15 @@ export const environmentLabels = { development: "Development", staging: "Staging
 export const engineLabels = { postgresql: "PostgreSQL", mysql: "MySQL", mariadb: "MariaDB", mongodb: "MongoDB", redis: "Redis", valkey: "Valkey" } as const;
 export function profileEngine(fields: ProfileFields): ProfileEngine {
   return fields.key?.engine ?? fields.mysql?.engine ?? (fields.mongo ? "mongodb" : "postgresql");
+}
+
+export function initialDatabase(fields: ProfileFields): string {
+  return fields.database || (fields.key ? "0" : fields.mongo ? "admin" : fields.mysql ? "" : "postgres");
+}
+
+export function legacyPostgresLogin(fields: ProfileFields): boolean {
+  return profileEngine(fields) === "postgresql" && fields.authentication == null
+    && fields.transport !== "plain" && fields.credentialScope !== "server";
 }
 
 export function NewConnection({ profiles }: { profiles: ExplorerProfiles }) {

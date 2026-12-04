@@ -265,6 +265,14 @@ impl MetadataSession {
         })
     }
 
+    pub async fn discover_databases(&mut self, after: Option<&str>) -> Result<Vec<String>, Error> {
+        self.inspect(Actor::Desktop, async |native| {
+            native.discover_databases(after).await
+        })
+        .await
+        .map(|(_, names)| names)
+    }
+
     async fn inspect<T>(
         &mut self,
         actor: Actor,

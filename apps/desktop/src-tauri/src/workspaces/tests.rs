@@ -1,7 +1,7 @@
 //! Registry, routing and cross-workspace isolation through the packaged IPC ACLs.
 use super::*;
 use crate::{desktop_context, profiles::Profiles, workbench::sqlite_files};
-use datastratum_core::SqliteFileIntent;
+use datastratum_core::{ProfileAuthentication, ProfileTransport, SqliteFileIntent};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
@@ -60,19 +60,26 @@ impl Desktop {
         let app = mock_builder()
             .manage(Profiles::new(private.path().to_owned()))
             .manage(Workspaces::new(shared, first))
-            .invoke_handler(tauri::generate_handler![
-                crate::workbench_context,
-                workspaces_list,
-                workspace_open,
-                workspace_close,
-                sqlite_files::sqlite_file_admit,
-                sqlite_files::sqlite_file_disconnect,
-                crate::workbench::sqlite_catalog::sqlite_catalog_objects,
-                crate::workbench::sqlite_editors::sqlite_editor_open,
-                crate::workbench::sqlite_editors::sqlite_editor_run,
-                crate::workbench::sqlite_editors::sqlite_editor_status,
-                crate::workbench::sqlite_editors::sqlite_editor_page,
-            ])
+            .manage(crate::workbench_windows::WorkbenchWindows::default())
+            .invoke_handler(crate::workbench_windows::authorize(
+                tauri::generate_handler![
+                    crate::workbench_context,
+                    workspaces_list,
+                    workspace_open,
+                    workspace_close,
+                    crate::profile_commands::profile_open,
+                    crate::profile_commands::profile_discard,
+                    crate::workbench_windows::workbench_window_open,
+                    crate::workbench_windows::workbench_window_start,
+                    sqlite_files::sqlite_file_admit,
+                    sqlite_files::sqlite_file_disconnect,
+                    crate::workbench::sqlite_catalog::sqlite_catalog_objects,
+                    crate::workbench::sqlite_editors::sqlite_editor_open,
+                    crate::workbench::sqlite_editors::sqlite_editor_run,
+                    crate::workbench::sqlite_editors::sqlite_editor_status,
+                    crate::workbench::sqlite_editors::sqlite_editor_page,
+                ],
+            ))
             .build(desktop_context())
             .unwrap();
         let main = WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -101,8 +108,14 @@ impl Desktop {
 
     /// Admit a local file through the workspace's own native choice, as the picker does.
     fn admit(&self, key: &str, path: &Path) -> String {
+        self.admit_in(&self.main, key, path)
+    }
+
+    fn admit_in(&self, window: &WebviewWindow<MockRuntime>, key: &str, path: &Path) -> String {
         let registry = self.app.state::<Workspaces>();
-        let workspace = registry.get(Uuid::parse_str(key).unwrap()).unwrap();
+        let workspace = registry
+            .get_for(window.label(), Uuid::parse_str(key).unwrap())
+            .unwrap();
         let choice = tauri::async_runtime::block_on(workspace.workbench.capture_sqlite_file(
             path.to_owned(),
             self.private.path().to_owned(),
@@ -110,7 +123,7 @@ impl Desktop {
         ))
         .unwrap();
         let opened = call(
-            &self.main,
+            window,
             Some(key),
             "sqlite_file_admit",
             json!({"selectionId":choice.selection_id,"requestId":Uuid::new_v4().to_string(),"access":"read_only"}),
@@ -153,6 +166,140 @@ impl Desktop {
                 .clone(),
         );
         call(&self.main, Some(key), "sqlite_editor_page", page)
+    }
+}
+
+#[test]
+fn native_window_sees_only_its_own_workspaces_and_setup_drafts() {
+    let desktop = Desktop::new();
+    let registry = desktop.app.state::<Workspaces>();
+    let main = desktop.keys()[0].clone();
+    let independent = registry.register_window("workbench-review").unwrap();
+    let secondary =
+        WebviewWindowBuilder::new(&desktop.app, independent.owner(), Default::default())
+            .build()
+            .unwrap();
+    let foreign =
+        WebviewWindowBuilder::new(&desktop.app, "workbench-unregistered", Default::default())
+            .build()
+            .unwrap();
+    let key = independent.key().to_string();
+    assert_eq!(
+        call(&secondary, None, "workspaces_list", json!({})).unwrap()["keys"],
+        json!([key])
+    );
+    assert_eq!(desktop.keys().as_slice(), std::slice::from_ref(&main));
+    assert!(call(&foreign, None, "workspaces_list", json!({})).is_err());
+    assert!(call(&foreign, None, "profile_open", json!({})).is_err());
+    assert!(call(&secondary, Some(&main), "workbench_context", json!({})).is_err());
+    assert!(call(&desktop.main, Some(&key), "workspace_close", json!({})).is_err());
+    let files = tempfile::tempdir().unwrap();
+    let main_session = desktop.admit(&main, &file(files.path(), "primary.sqlite", 1));
+    let other_session =
+        desktop.admit_in(&secondary, &key, &file(files.path(), "secondary.sqlite", 2));
+    assert_ne!(main_session, other_session);
+
+    let draft = call(&secondary, None, "profile_open", json!({})).unwrap();
+    let id = crate::profiles::id(draft["draftId"].as_str().unwrap()).unwrap();
+    assert!(
+        call(
+            &desktop.main,
+            None,
+            "profile_discard",
+            json!({"draftId":id})
+        )
+        .is_err()
+    );
+    let primary = call(&desktop.main, None, "profile_open", json!({})).unwrap();
+    let primary = crate::profiles::id(primary["draftId"].as_str().unwrap()).unwrap();
+
+    crate::workbench_windows::destroyed(desktop.app.handle(), secondary.label());
+    assert!(
+        registry
+            .get_for(secondary.label(), independent.key())
+            .is_none()
+    );
+    assert!(call(&secondary, None, "workspace_open", json!({})).is_err());
+    assert_eq!(desktop.keys(), [main.as_str()]);
+    let profiles = desktop.app.state::<Profiles>();
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let exists = profiles
+                    .run(move |r| {
+                        r.require_window_draft(primary, MAIN_WINDOW)?;
+                        Ok(r.require_window_draft(id, "workbench-review").is_ok())
+                    })
+                    .await
+                    .unwrap();
+                if !exists && registry.get(independent.key()).is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    });
+    assert_eq!(
+        first_value(
+            &desktop
+                .query(&main, &main_session, "SELECT n FROM marker")
+                .unwrap()
+        ),
+        "1"
+    );
+}
+
+#[test]
+fn window_attempts_passwordless_connections_and_preserves_connection_diagnostics() {
+    let desktop = Desktop::new();
+    let profiles = desktop.app.state::<Profiles>();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    for (authentication, expected) in [
+        (ProfileAuthentication::None, "session could not be opened"),
+        (ProfileAuthentication::Password, "attach a credential"),
+    ] {
+        let profile = tauri::async_runtime::block_on(profiles.run(move |r| {
+            let draft = r.open(None)?;
+            let mut fields = draft.fields;
+            fields.name = format!("New window {authentication:?}");
+            fields.host = "127.0.0.1".into();
+            fields.port = port;
+            fields.database = "postgres".into();
+            fields.username = "fixture".into();
+            fields.authentication = Some(authentication);
+            fields.transport = Some(ProfileTransport::Plain);
+            r.save(crate::profiles::id(&draft.draft_id)?, fields)?
+                .profile_id
+                .ok_or_else(|| "Missing saved profile".into())
+        }))
+        .unwrap();
+        call(
+            &desktop.main,
+            None,
+            "workbench_window_open",
+            json!({"profileId":profile}),
+        )
+        .unwrap();
+        let windows = desktop.app.webview_windows();
+        let opened = windows.values().find(|w| {
+            w.label() != MAIN_WINDOW && {
+                call(w, None, "workbench_window_start", json!({})).is_ok_and(|startup| {
+                    if startup[0] != profile {
+                        return false;
+                    }
+                    assert!(
+                        startup[1].to_string().to_lowercase().contains(expected),
+                        "{startup}"
+                    );
+                    true
+                })
+            }
+        });
+        assert!(opened.is_some());
     }
 }
 
@@ -266,7 +413,12 @@ async fn work_bound_to_a_closed_session_resolves_to_no_connection() {
     assert!(registry.for_session("").await.key().is_nil());
     assert!(detached.saved_postgres_target().await.is_none());
     assert!(!detached.owns_session(""));
-    assert!(registry.saved_postgres_profile("any").await.is_none());
+    assert!(
+        registry
+            .saved_postgres_database("any", 1, "any")
+            .await
+            .is_none()
+    );
 }
 
 #[test]

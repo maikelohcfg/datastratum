@@ -62,11 +62,14 @@ pub(super) async fn run(
 }
 
 async fn compare(job: &Job, w: &Workbench, p: &Profiles) -> Result<CustomerCompareResult> {
+    job.validate(w, p).await?;
     let scope = &job.scope;
+    let source_profiles = scope.table.saved_profiles().ok_or_else(super::stale)?;
     let source_owner = (scope.table.connection, scope.table.revision);
     let target_owner = (scope.selection.target, scope.selection.target_revision);
-    let source = p
-        .run(move |r| r.saved_material(source_owner))
+    let source_database = scope.table.table.database_name().to_owned();
+    let source = source_profiles
+        .run(move |r| r.saved_material_for_database(source_owner, &source_database))
         .await
         .map_err(|_| super::stale())?;
     let target = p

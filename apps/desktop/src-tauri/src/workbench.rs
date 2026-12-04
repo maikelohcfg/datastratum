@@ -4,6 +4,7 @@ mod builder;
 #[cfg(all(test, feature = "fixtures"))]
 mod builder_tests;
 pub(crate) mod catalog;
+mod discovery;
 #[cfg(test)]
 mod draft_tests;
 pub(crate) mod duckdb_editors;
@@ -106,13 +107,15 @@ fn held(state: &State) -> Held {
             c.target.connection_revision,
             c.target.session_id.clone(),
             !c.target.environment_launched,
-        ),
+        )
+        .in_database(&c.target.database),
         State::Mysql(c) => Held::connection(
             c.owner.0.to_string(),
             c.owner.1,
             c.target.session_id.clone(),
             true,
-        ),
+        )
+        .in_database(&c.target.database),
         State::Analytics(local) => Held::local(local.id().to_owned()),
         State::Duckdb(c) => Held::local(c.receipt.session_id.clone()),
         State::Sqlite(c) => Held::local(c.receipt.session_id.clone()),
@@ -126,6 +129,14 @@ struct Connected {
     administration: Arc<Mutex<Option<administration::Receipt>>>,
     smoke_objects: Vec<String>,
     editors: EditorRegistry,
+}
+
+fn accepts_catalog_schema(target: &WorkbenchTarget, schema: &str) -> bool {
+    schema == target.schema
+        || !target.environment_launched
+            && !schema.is_empty()
+            && schema.len() <= 63
+            && !schema.contains('\0')
 }
 
 struct Origin {
@@ -238,7 +249,8 @@ impl Workbench {
         let State::Connected(connection) = &mut *state else {
             return Err("No active PostgreSQL session.".into());
         };
-        if id != connection.target.session_id || schema != connection.target.schema {
+        if id != connection.target.session_id || !accepts_catalog_schema(&connection.target, schema)
+        {
             return Err("The catalog session or selected schema changed.".into());
         }
         if connection.metadata.expired() {
@@ -262,7 +274,7 @@ impl Workbench {
     ) -> Result<MetadataPage, String> {
         let mut state = self.state.lock().await;
         self.check_saved_source(&mut state).await?;
-        if !matches!(&*state, State::Connected(c) if session_id == c.target.session_id && schema == c.target.schema)
+        if !matches!(&*state, State::Connected(c) if session_id == c.target.session_id && accepts_catalog_schema(&c.target, schema))
         {
             return Err(match &*state {
                 State::Connected(_) => {
@@ -272,7 +284,7 @@ impl Workbench {
             }
             .into());
         }
-        if !(1..=500).contains(&limit) || after.is_some_and(|s| s.len() > 63) {
+        if !(1..=500).contains(&limit) || after.is_some_and(|s| s.len() > 63 || s.contains('\0')) {
             return Err("Invalid metadata page request.".into());
         }
         // Listing objects is how the Explorer loads or refreshes, so it reopens a catalog
@@ -384,11 +396,30 @@ impl Workbench {
         Self::saved_binding(&state, target).then(action)
     }
 
+    /// Borrow the native login handle only from the exact live PostgreSQL
+    /// workspace already named by this operation's authority.
+    pub(crate) async fn saved_postgres_profiles(
+        &self,
+        target: &WorkbenchTarget,
+    ) -> Option<Profiles> {
+        let state = self.state.lock().await;
+        Self::saved_profiles(&state, target).cloned()
+    }
+
     fn saved_binding(state: &State, target: &WorkbenchTarget) -> bool {
-        matches!(state, State::Connected(connection)
-            if connection.target == *target
-                && matches!(connection.editors.source, EditorSource::Saved(_, _))
-                && connection.metadata.transaction_status() == TransactionStatus::Idle)
+        Self::saved_profiles(state, target).is_some()
+    }
+
+    fn saved_profiles<'a>(state: &'a State, target: &WorkbenchTarget) -> Option<&'a Profiles> {
+        let State::Connected(connection) = state else {
+            return None;
+        };
+        let EditorSource::Saved(profiles, ..) = &connection.editors.source else {
+            return None;
+        };
+        (connection.target == *target
+            && connection.metadata.transaction_status() == TransactionStatus::Idle)
+            .then_some(profiles)
     }
 
     pub(crate) async fn saved_postgres_origin(
@@ -432,6 +463,7 @@ impl Workbench {
         (
             WorkbenchTarget,
             Result<datastratum_postgres::backup::Database, String>,
+            Profiles,
         ),
         String,
     > {
@@ -440,9 +472,11 @@ impl Workbench {
         let State::Connected(c) = &mut *state else {
             return Err("Open a saved PostgreSQL database to back it up.".into());
         };
+        let EditorSource::Saved(profiles, ..) = &c.editors.source else {
+            return Err("Reopen the database through its saved PostgreSQL profile.".into());
+        };
         if c.metadata.session_id() != session
             || c.metadata.transaction_status() == TransactionStatus::Unknown
-            || c.editors.source.revision_guard().is_none()
         {
             return Err("Reopen the database through its saved PostgreSQL profile.".into());
         }
@@ -454,7 +488,7 @@ impl Workbench {
                 Some(code) => format!("{} [PostgreSQL SQLSTATE {code}]", e.message),
                 None => e.message,
             });
-        Ok((c.target.clone(), origin))
+        Ok((c.target.clone(), origin, profiles.clone()))
     }
 
     pub async fn confirms_rendered_object(&self, session_id: &str, first: &str) -> bool {
@@ -474,13 +508,6 @@ impl Workbench {
     /// Key-value and document sessions are published by their own browsers.
     pub(crate) fn held(&self) -> Held {
         self.state.held()
-    }
-
-    /// The saved PostgreSQL target this workspace holds, if its catalog session is idle.
-    pub(crate) async fn saved_postgres_profile(&self, profile: &str) -> Option<WorkbenchTarget> {
-        self.saved_postgres_target()
-            .await
-            .filter(|target| target.connection_id == profile)
     }
 
     /// Take the desktop-wide profile action lock once this workspace's own state is free,
@@ -627,7 +654,19 @@ impl Workbench {
         fields: ProfileFields,
         profiles: &Profiles,
     ) -> Result<WorkbenchContext, String> {
-        self.connect_saved_when(live, owner, fields, profiles, |_, publish| {
+        self.connect_saved_at(live, owner, fields, profiles, None)
+            .await
+    }
+
+    pub(crate) async fn connect_saved_at(
+        &self,
+        live: LiveDatabase,
+        owner: (Uuid, u32),
+        fields: ProfileFields,
+        profiles: &Profiles,
+        database: Option<&str>,
+    ) -> Result<WorkbenchContext, String> {
+        self.connect_saved_at_when(live, owner, fields, profiles, database, |_, publish| {
             publish();
             Ok(())
         })
@@ -640,6 +679,19 @@ impl Workbench {
         owner: (Uuid, u32),
         fields: ProfileFields,
         profiles: &Profiles,
+        admit: impl FnOnce(&WorkbenchTarget, Box<dyn FnOnce() + '_>) -> Result<(), String>,
+    ) -> Result<WorkbenchContext, String> {
+        self.connect_saved_at_when(live, owner, fields, profiles, None, admit)
+            .await
+    }
+
+    async fn connect_saved_at_when(
+        &self,
+        live: LiveDatabase,
+        owner: (Uuid, u32),
+        fields: ProfileFields,
+        profiles: &Profiles,
+        database: Option<&str>,
         admit: impl FnOnce(&WorkbenchTarget, Box<dyn FnOnce() + '_>) -> Result<(), String>,
     ) -> Result<WorkbenchContext, String> {
         let mut state = self.state.lock().await;
@@ -667,7 +719,7 @@ impl Workbench {
             host: datastratum_profiles::canonical_host(&fields.host)
                 .ok_or("Invalid database host.")?,
             port: fields.port,
-            source: EditorSource::Saved(profiles.clone(), owner),
+            source: EditorSource::Saved(profiles.clone(), owner, database.map(str::to_owned)),
         };
         let connected = Connected::adopt(
             live,
@@ -676,6 +728,10 @@ impl Workbench {
             self.editor_slots.clone(),
         )
         .await?;
+        if database.is_some_and(|database| connected.target.database != database) {
+            let _ = connected.close(&self.handles, &self.tables).await;
+            return Err("The server opened a different database.".into());
+        }
         profiles.run(move |r| r.check_revision(owner)).await?;
         let target = Box::new(connected.target.clone());
         let mut choices = self.duck_choices.lock().await;
@@ -693,7 +749,7 @@ impl Workbench {
         let source = match &*state {
             State::Mysql(c) => Some((&c.profiles, c.owner)),
             State::Connected(c) => match &c.editors.source {
-                EditorSource::Saved(profiles, owner) => Some((profiles, *owner)),
+                EditorSource::Saved(profiles, owner, _) => Some((profiles, *owner)),
                 _ => None,
             },
             _ => None,

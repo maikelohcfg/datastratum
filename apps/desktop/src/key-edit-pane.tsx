@@ -3,6 +3,7 @@ import type { KeyEditObservation, KeyEditReceipt } from "../../../packages/contr
 import { base64, byteCount, escapedKey, formatBytes, hex, replacementBytes, sameBytes, type ByteFormat } from "./key-bytes";
 import { Icon } from "./icons";
 import { KeyName, Observation } from "./key-inspector";
+import { keyAuthentication } from "./key-profile";
 import type { KeyEditing, StringEdit } from "./key-edit";
 import "./key-edit.css";
 
@@ -10,10 +11,11 @@ function KeyTarget({ edit, compact }: { edit: StringEdit; compact?: boolean }) {
   const review = edit.review, target = review?.target ?? edit.source.target, key = review?.key ?? edit.source.key;
   const address = target.host.includes(":") && !target.host.startsWith("[") ? "[" + target.host + "]" : target.host;
   const identity = target.engine.endsWith(" (configured)") ? target.engine.replace(" (configured)"," · configured only") : target.engine + " · reported";
+  const authentication = keyAuthentication(target.keyUsername);
   return <div className="ks-key"><p className="ks-key-caption"><Icon name="key"/>Selected key<span>{byteCount(key.length)}</span></p>
     <h3 id="key-edit-name"><KeyName label={escapedKey(key)} empty={!key.length}/></h3>
-    {!compact && <div role="group" aria-label={`Reviewed target · ${target.environment} · ${target.connectionName} · DB ${target.database} · ACL user ${target.keyUsername ?? "Unavailable"} · Key session ${target.sessionId} · revision ${target.connectionRevision} · ${identity}`}><div className="ks-target"><span className="target-tag">{target.environment}</span><strong>{target.connectionName}</strong><span>·</span><span>DB {target.database}</span></div>
-      <div className="ks-target-facts"><span>ACL user <bdi>{target.keyUsername ?? "Unavailable"}</bdi></span><span>Key session {target.sessionId} · revision {target.connectionRevision}</span><span>{identity}</span></div></div>}
+    {!compact && <div role="group" aria-label={`Reviewed target · ${target.environment} · ${target.connectionName} · DB ${target.database} · ${authentication.label} ${authentication.value} · Key session ${target.sessionId} · revision ${target.connectionRevision} · ${identity}`}><div className="ks-target"><span className="target-tag">{target.environment}</span><strong>{target.connectionName}</strong><span>·</span><span>DB {target.database}</span></div>
+      <div className="ks-target-facts"><span>{authentication.label} <bdi>{authentication.value}</bdi></span><span>Key session {target.sessionId} · revision {target.connectionRevision}</span><span>{identity}</span></div></div>}
     <details><summary>{compact ? "Key bytes" : "Key and endpoint details"}</summary><dl><dt>Key · Hex</dt><dd>{key.length ? hex(key) : "0 bytes"}</dd>
       <dt>Key · Base64</dt><dd>{key.length ? base64(key) : "0 bytes"}</dd>
       {!compact && <><dt>{review?.verifiedTls ? "Verified TLS endpoint" : "Endpoint"}</dt><dd>{address}:{target.port}</dd></>}</dl></details></div>;

@@ -1,5 +1,6 @@
 use crate::native_entry::{EntryChoice, EntryContext};
 use crate::profile_network::Material;
+use crate::workspaces::Workspace;
 use datastratum_core::{
     KeyProfileEngine, KeyProfileSettings, ProfileDraft, ProfileEngine, ProfileEnvironment,
     ProfileFields, ProfileStorage, ProfileSummary,
@@ -11,7 +12,7 @@ use datastratum_profiles::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -21,6 +22,7 @@ mod credential_tests;
 pub struct Profiles {
     directory: PathBuf,
     state: Arc<Mutex<Option<Registry>>>,
+    login_workspace: Option<Weak<Workspace>>,
     pub actions: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     fixture_ca: Option<Arc<[u8]>>,
@@ -32,9 +34,32 @@ pub struct Registry {
     session: CredentialVault,
     drafts: HashMap<Uuid, Draft>,
     overrides: HashMap<Uuid, (u32, SecretValue)>,
+    login: Option<Arc<ServerLogin>>,
+}
+
+/// An authenticated server workspace owns this lease. The profile worker may
+/// borrow it while opening a session for that workspace's exact profile revision.
+pub(crate) struct ServerLogin {
+    pub(crate) owner: (Uuid, u32),
+    fields: ProfileFields,
+    pinned: Option<String>,
+    secret: SecretValue,
+}
+
+impl ServerLogin {
+    pub(crate) fn capture(owner: (Uuid, u32), material: &Material) -> Option<Arc<Self>> {
+        let secret = material.secret.as_ref()?;
+        Some(Arc::new(Self {
+            owner,
+            fields: material.fields.clone(),
+            pinned: material.pinned.clone(),
+            secret: SecretValue::new(secret.expose().to_vec()),
+        }))
+    }
 }
 
 struct Draft {
+    window_owner: String,
     engine: ProfileEngine,
     selected_ca: Option<SelectedCa>,
     base: Option<StoredProfile>,
@@ -85,6 +110,7 @@ impl Profiles {
         Self {
             directory,
             state: Arc::new(Mutex::new(None)),
+            login_workspace: None,
             actions: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             fixture_ca: None,
@@ -170,12 +196,22 @@ impl Profiles {
         Ok(action())
     }
 
+    /// This native handle may use only the login established by its own
+    /// server workspace. Independent background and window opens use the base handle.
+    pub(crate) fn with_login_from(&self, workspace: &Arc<Workspace>) -> Self {
+        Self {
+            login_workspace: Some(Arc::downgrade(workspace)),
+            ..self.clone()
+        }
+    }
+
     pub async fn run<T: Send + 'static>(
         &self,
         action: impl FnOnce(&mut Registry) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         let state = self.state.clone();
         let directory = self.directory.clone();
+        let login_workspace = self.login_workspace.clone();
         tokio::task::spawn_blocking(move || {
             let mut state = state
                 .lock()
@@ -198,11 +234,18 @@ impl Profiles {
                     session: CredentialVault::session_only(),
                     drafts: HashMap::new(),
                     overrides: HashMap::new(),
+                    login: None,
                 };
                 registry.cleanup();
                 *state = Some(registry);
             }
-            action(state.as_mut().expect("profile service initialized"))
+            let registry = state.as_mut().expect("profile service initialized");
+            registry.login = login_workspace
+                .and_then(|workspace| workspace.upgrade())
+                .and_then(|workspace| workspace.server_login());
+            let result = action(registry);
+            registry.login = None;
+            result
         })
         .await
         .map_err(|_| "The native profile worker stopped.")?
@@ -229,6 +272,9 @@ fn initial_fields(engine: ProfileEngine) -> ProfileFields {
         database: database.into(),
         username: String::new(),
         storage: ProfileStorage::Native,
+        transport: None,
+        authentication: Some(datastratum_core::ProfileAuthentication::Password),
+        credential_scope: None,
         ssh: None,
         mongo: (engine == ProfileEngine::Mongodb).then(Default::default),
         mysql: match engine {
@@ -261,6 +307,26 @@ impl Registry {
             .get(&id)
             .ok_or_else(|| "The profile draft has closed.".into())
     }
+
+    pub(crate) fn require_window_draft(&self, id: Uuid, window_owner: &str) -> Result<(), String> {
+        if self.draft(id)?.window_owner != window_owner {
+            return Err("The profile draft has closed.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn discard_window(&mut self, window_owner: &str) {
+        let owned = self
+            .drafts
+            .iter()
+            .filter(|(_, draft)| draft.window_owner == window_owner)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for id in owned {
+            // Preserve any unresolved credential reservation for reconciliation.
+            let _ = self.discard(id);
+        }
+    }
     fn vault(&self, storage: ProfileStorage) -> Result<&CredentialVault, String> {
         match storage {
             ProfileStorage::Native => self.native.as_ref().ok_or_else(|| {
@@ -292,12 +358,28 @@ impl Registry {
         self.open_engine(profile, None)
     }
 
+    #[cfg(test)]
     pub fn open_engine(
         &mut self,
         profile: Option<Uuid>,
         engine: Option<ProfileEngine>,
     ) -> Result<ProfileDraft, String> {
-        if self.drafts.len() >= 8 {
+        self.open_engine_for(crate::workspaces::MAIN_WINDOW, profile, engine)
+    }
+
+    pub(crate) fn open_engine_for(
+        &mut self,
+        window_owner: &str,
+        profile: Option<Uuid>,
+        engine: Option<ProfileEngine>,
+    ) -> Result<ProfileDraft, String> {
+        if self
+            .drafts
+            .values()
+            .filter(|draft| draft.window_owner == window_owner)
+            .count()
+            >= 8
+        {
             return Err("Close an existing profile draft first.".into());
         }
         let base = profile
@@ -329,6 +411,7 @@ impl Registry {
         self.drafts.insert(
             id,
             Draft {
+                window_owner: window_owner.into(),
                 engine: fields.engine(),
                 selected_ca: None,
                 base,
@@ -435,6 +518,12 @@ impl Registry {
         }
         Ok(())
     }
+    pub(crate) fn discard_for(&mut self, id: Uuid, window_owner: &str) -> Result<(), String> {
+        if self.drafts.contains_key(&id) {
+            self.require_window_draft(id, window_owner)?;
+        }
+        self.discard(id)
+    }
     pub fn pinned(&self, fields: &ProfileFields) -> Result<Option<String>, String> {
         match &fields.ssh {
             None => Ok(None),
@@ -472,6 +561,9 @@ impl Registry {
         fields: &ProfileFields,
     ) -> Result<EntryContext, String> {
         validate(fields).map_err(|e| e.to_string())?;
+        if !fields.uses_password() {
+            return Err("This profile does not use a password.".into());
+        }
         let draft = self.draft(draft)?;
         self.resolve_ca(draft, fields)?;
         if draft.unconfirmed.is_some() {
@@ -597,15 +689,52 @@ impl Registry {
     }
 
     pub fn saved_material(&self, owner: (Uuid, u32)) -> Result<Material, String> {
-        let saved = self.store.get(owner.0).map_err(|e| e.to_string())?;
+        self.saved_material_for_target(owner, None)
+    }
+
+    pub fn saved_material_for_database(
+        &self,
+        owner: (Uuid, u32),
+        database: &str,
+    ) -> Result<Material, String> {
+        if database.is_empty() {
+            return Err("Select a database before opening a session.".into());
+        }
+        self.saved_material_for_target(owner, Some(database))
+    }
+
+    fn saved_material_for_target(
+        &self,
+        owner: (Uuid, u32),
+        database: Option<&str>,
+    ) -> Result<Material, String> {
+        let mut saved = self.store.get(owner.0).map_err(|e| e.to_string())?;
         if saved.revision != owner.1 {
             return Err("This profile changed. Reopen it before continuing.".into());
         }
-        let temporary = self
-            .overrides
-            .get(&saved.id)
-            .filter(|(rev, _)| *rev == saved.revision)
-            .map(|(_, value)| value);
+        if let Some(database) = database {
+            if saved.fields.uses_password() && saved.fields.mongo.is_some() {
+                let source = saved.fields.authentication_database().to_owned();
+                if let Some(mongo) = &mut saved.fields.mongo {
+                    mongo.auth_database = Some(source);
+                }
+            }
+            saved.fields.database = database.to_owned();
+            validate(&saved.fields).map_err(|e| e.to_string())?;
+        }
+        let login = self.login.as_ref().filter(|login| login.owner == owner);
+        if let Some(login) = login
+            && (!same_credential_target(&login.fields, &saved.fields)
+                || login.pinned != self.pinned(&saved.fields)?)
+        {
+            return Err("The saved settings no longer match the established server login.".into());
+        }
+        let temporary = login.map(|login| &login.secret).or_else(|| {
+            self.overrides
+                .get(&saved.id)
+                .filter(|(rev, _)| *rev == saved.revision)
+                .map(|(_, value)| value)
+        });
         let ca = if let Some(requested) = saved.fields.ca() {
             let ca = self.store.selected_ca(owner).map_err(|e| e.to_string())?;
             if ca.as_ref().map(SelectedCa::identity) != Some(requested) {
@@ -625,7 +754,9 @@ impl Registry {
         reference: Option<CredentialRef>,
         ca: Option<&SelectedCa>,
     ) -> Result<Material, String> {
-        let secret = if let Some(s) = staged {
+        let secret = if !fields.uses_password() {
+            None
+        } else if let Some(s) = staged {
             Some(SecretValue::new(s.expose().to_vec()))
         } else if let Some(reference) = reference {
             Some(
@@ -679,8 +810,8 @@ impl Registry {
         self.current_profile_id(id)?;
         let draft = self.draft(id)?;
         draft.check_settings(fields)?;
-        if draft.engine == ProfileEngine::Postgresql {
-            return Err("This profile does not support selecting a certificate authority.".into());
+        if draft.engine == ProfileEngine::Postgresql || !fields.uses_tls() {
+            return Err("Select a profile using a configurable TLS certificate authority.".into());
         }
         if draft.unconfirmed.is_some() {
             return Err("Check the previous credential operation before changing trust.".into());
@@ -901,6 +1032,7 @@ impl Registry {
         saved: SavedProfile,
     ) -> Result<ProfileDraft, String> {
         let draft = self.drafts.get_mut(&id).expect("validated draft");
+        let window_owner = draft.window_owner.clone();
         let carry_override = draft
             .base
             .as_ref()
@@ -937,6 +1069,7 @@ impl Registry {
         self.drafts.insert(
             id,
             Draft {
+                window_owner,
                 engine: fields.engine(),
                 selected_ca: None,
                 base: Some(saved.profile),

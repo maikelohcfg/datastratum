@@ -67,7 +67,7 @@ async fn admit(
     let snapshot = EditorPlanSnapshot {
         id: id.to_string(),
         editor_id: shared.lease.id().to_string(),
-        connection_id: shared.connection.to_string(),
+        connection_id: shared.connection.profile.to_string(),
         connection_revision: shared.revision,
         scope,
         range: EditorRange {

@@ -48,6 +48,12 @@ function validObjects(page: MysqlCatalogObjects, source: MysqlCatalogSource, aft
     && new Set(page.objects.map(object => object.name)).size === page.objects.length
     && (page.nextAfter === null || page.nextAfter !== after && page.nextAfter === page.objects.at(-1)?.name);
 }
+export async function mysqlObjects(source: MysqlCatalogSource, after: string | null, workspace?: string) {
+  const page = await invoke<MysqlCatalogObjects>("mysql_catalog_objects", { source, after }, { workspace });
+  if (!validObjects(page, source, after)) throw invalid("The returned object page did not match this catalog request.");
+  return page;
+}
+
 function validColumns(page: MysqlCatalogColumns, source: MysqlCatalogSource, pageId: string, object: MysqlCatalogObject, after: number | null) {
   return sameSource(source, page?.source) && page.pageId === pageId && page.after === after && sameObject(object, page.object)
     && Array.isArray(page.columns) && page.columns.length <= 50 && page.columns.every((col, index, cols) =>
@@ -86,9 +92,8 @@ export function useMysqlCatalog(target: Target, availability: SourceStatus, chec
     const issued = ++ticket.current; listingInFlight.current = true;
     setData({...emptyCatalog(), objectsCursor:cursor, pending:"objects"});
     try {
-      const page = await invoke<MysqlCatalogObjects>("mysql_catalog_objects", {source, after:cursor.after});
+      const page = await mysqlObjects(source, cursor.after);
       if (!current(issued)) return;
-      if (!validObjects(page, source, cursor.after)) throw invalid("The returned object page did not match this catalog request.");
       setData(value => ({...value, listing:page, pending:null, finished:"objects"}));
     } catch (error) { failure(error, "objects", issued); }
     finally { if (ticket.current === issued) listingInFlight.current = false; }

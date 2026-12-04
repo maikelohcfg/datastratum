@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AiContextEntry, AiTableList, AiTurn } from "../../../packages/contracts/src/index";
-import { followUp, issue, listTables, openContext, releaseContext, reviewContext, streamed, takeAction, watchReplyStream, type Choice, type ReplyStream } from "./ai-context-native";
+import { followUp, issue, listTables, openContext, releaseContext, reviewContext, streamed, takeAction, type Choice, type ReplyStream } from "./ai-context-native";
 
 export function useAiContext(sessionId: string, schema: string, table: string) {
   const [entry, setEntry] = useState<AiContextEntry | null>(null);
@@ -18,7 +18,6 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
   // The tables a multi-step turn can approve. Not read until the operator picks that task.
   const [tables, setTables] = useState<AiTableList | null>(null);
   const [unlisted, setUnlisted] = useState(false);
-  useEffect(() => watchReplyStream(event => setStream(shown => streamed(shown, event, waiting.current))), []);
   useEffect(() => {
     let current = true;
     let contextId: string | undefined;
@@ -65,7 +64,9 @@ export function useAiContext(sessionId: string, schema: string, table: string) {
     // Only a request sent from here can show reply text, and only until that request settles.
     if (op !== "status") { waiting.current = op === "send" ? turn.id : null; setStream(null); }
     try {
-      const next = await takeAction(op, sessionId, entry, turn);
+      const next = await takeAction(op, sessionId, entry, turn, event => {
+        if (request === epoch.current) setStream(shown => streamed(shown, event, waiting.current));
+      });
       if (request === epoch.current) { setTurn(next); setUnknown(false); if (op !== "status") { waiting.current = null; setStream(null); } }
     } catch (e) {
       if (request !== epoch.current) return;

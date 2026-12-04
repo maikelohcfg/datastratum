@@ -14,6 +14,9 @@ fn base(host: &str, port: u16, database: &str) -> ProfileFields {
         database: database.into(),
         username: "reader".into(),
         storage: ProfileStorage::Session,
+        transport: None,
+        authentication: None,
+        credential_scope: None,
         ssh: Some(SshSettings {
             host: "Jump.Example.Test".into(),
             port: 2222,

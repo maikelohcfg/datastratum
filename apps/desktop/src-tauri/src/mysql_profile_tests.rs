@@ -90,7 +90,6 @@ async fn connect(
         app.state(),
         app.state(),
         crate::workspaces::Scoped::sole(app.handle()),
-        crate::workspaces::Scoped::sole(app.handle()),
         draft.draft_id.clone(),
         draft.fields.clone(),
     )
@@ -100,6 +99,7 @@ async fn save(app: &App<MockRuntime>, draft: &ProfileDraft) -> ProfileDraft {
     profile_save(
         app.state(),
         app.state(),
+        crate::workbench_windows::WindowOwner::primary(),
         draft.draft_id.clone(),
         draft.fields.clone(),
     )
@@ -142,6 +142,7 @@ fn saved_family_has_one_owned_socket_and_never_routes_to_postgres() {
         let tested = profile_test(
             app.state(),
             app.state(),
+            crate::workbench_windows::WindowOwner::primary(),
             good.draft_id.clone(),
             good.fields.clone(),
         )
@@ -176,6 +177,7 @@ fn saved_family_has_one_owned_socket_and_never_routes_to_postgres() {
         let check = profile_test(
             app.state(),
             app.state(),
+            crate::workbench_windows::WindowOwner::primary(),
             wrong.draft_id.clone(),
             wrong.fields.clone(),
         )
@@ -219,6 +221,7 @@ fn saved_family_has_one_owned_socket_and_never_routes_to_postgres() {
         assert_ne!(second.session_id, target.session_id);
         assert!(
             profile_disconnect(
+                app.state(),
                 app.state(),
                 crate::workspaces::Scoped::sole(app.handle()),
                 crate::workspaces::Scoped::sole(app.handle()),

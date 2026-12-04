@@ -1,4 +1,5 @@
 use super::*;
+use crate::workbench_windows::WindowOwner;
 use datastratum_core::{McpComparisonOpen, SnapshotReceiptPage};
 use sha2::{Digest, Sha256};
 use tauri::State;
@@ -33,6 +34,7 @@ pub(crate) async fn mcp_comparison_captures(
 #[tauri::command]
 pub(crate) async fn mcp_comparison_review<R: Runtime>(
     app: AppHandle<R>,
+    caller: WindowOwner,
     client_id: String,
     reference_id: String,
     target_id: String,
@@ -60,6 +62,7 @@ pub(crate) async fn mcp_comparison_review<R: Runtime>(
     let review = Arc::new(Review {
         view: view.clone(),
         pair,
+        window_owner: caller.into_label(),
         started: Instant::now(),
     });
     review.pair.with_authority(&app.state::<Profiles>(), || {
@@ -81,6 +84,7 @@ pub(crate) async fn mcp_comparison_review<R: Runtime>(
 #[tauri::command]
 pub(crate) async fn mcp_comparison_grant<R: Runtime>(
     app: AppHandle<R>,
+    caller: WindowOwner,
     client_id: String,
     review_id: String,
     minutes: u32,
@@ -97,7 +101,11 @@ pub(crate) async fn mcp_comparison_grant<R: Runtime>(
             .comparisons
             .get(&session)
             .and_then(|slot| slot.review.clone())
-            .filter(|r| r.view.id == review_id && (!allow_proposal || r.view.can_propose))
+            .filter(|r| {
+                r.view.id == review_id
+                    && r.window_owner == caller.label()
+                    && (!allow_proposal || r.view.can_propose)
+            })
             .ok_or(CHANGED)?;
         Ok((session, review))
     })?;
@@ -167,10 +175,14 @@ pub(crate) fn mcp_comparison_revoke(
 #[tauri::command]
 pub(crate) async fn mcp_comparison_take<R: Runtime>(
     app: AppHandle<R>,
+    caller: WindowOwner,
     request_id: String,
 ) -> Result<McpComparisonOpen> {
     let clients = app.state::<McpClients>();
     let (session, grant_id, review) = clients.access(|r, _| r.open_request(&request_id))?;
+    if review.window_owner != caller.label() {
+        return Err(CHANGED.into());
+    }
     dispatch::validate(&app, &session, &grant_id, &review).await?;
     review.pair.with_authority(&app.state::<Profiles>(), || {
         clients.access(|r, _| {
@@ -198,10 +210,14 @@ pub(crate) async fn mcp_comparison_take<R: Runtime>(
 #[tauri::command]
 pub(crate) async fn mcp_comparison_opened<R: Runtime>(
     app: AppHandle<R>,
+    caller: WindowOwner,
     request_id: String,
 ) -> Result<()> {
     let clients = app.state::<McpClients>();
     let (session, grant_id, review) = clients.access(|r, _| r.open_request(&request_id))?;
+    if review.window_owner != caller.label() {
+        return Err(CHANGED.into());
+    }
     dispatch::validate(&app, &session, &grant_id, &review).await?;
     review.pair.with_authority(&app.state::<Profiles>(), || {
         clients.access(|r, _| {

@@ -175,7 +175,8 @@ fn validate(configured: Family, requested: &str, mut report: Report) -> Result<R
             report.family = Some(family);
             if family != configured {
                 Failure::Mismatch
-            } else if report.database.as_deref() != Some(requested) {
+            } else if report.database.as_deref() != Some(requested).filter(|name| !name.is_empty())
+            {
                 Failure::DatabaseMismatch
             } else {
                 return Ok(report);
@@ -299,7 +300,8 @@ impl MysqlConnection {
             port,
             database,
             username,
-            password,
+            Some(password),
+            true,
             ca_pem,
             16 * 1024,
             None,
@@ -327,7 +329,8 @@ impl MysqlConnection {
             port,
             database,
             username,
-            password,
+            Some(password),
+            true,
             ca_pem,
             packets.limit(),
             forward,
@@ -350,10 +353,39 @@ impl MysqlConnection {
             port,
             database,
             username,
-            password,
+            Some(password),
+            true,
             ca_pem,
             8 * 1024 * 1024,
             None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_saved(
+        family: Family,
+        host: &str,
+        port: u16,
+        database: &str,
+        username: &str,
+        password: Option<&[u8]>,
+        tls: bool,
+        ca_pem: Option<&[u8]>,
+        forward: Option<Arc<datastratum_ssh::Forward>>,
+        packets: Packets,
+    ) -> Result<Self, Error> {
+        Self::admit(
+            family,
+            host,
+            port,
+            database,
+            username,
+            password,
+            tls,
+            ca_pem,
+            packets.limit(),
+            forward,
         )
         .await
     }
@@ -365,7 +397,8 @@ impl MysqlConnection {
         port: u16,
         database: &str,
         username: &str,
-        password: &[u8],
+        password: Option<&[u8]>,
+        tls: bool,
         ca_pem: Option<&[u8]>,
         packet_limit: usize,
         forward: Option<Arc<datastratum_ssh::Forward>>,
@@ -374,19 +407,24 @@ impl MysqlConnection {
         if host.is_empty()
             || host.len() > 253
             || port == 0
+            || username.is_empty()
             || [host, database, username]
                 .iter()
-                .any(|s| s.is_empty() || s.chars().any(char::is_control))
+                .any(|s| s.chars().any(char::is_control))
             || database.len() > MAX_REPORT_BYTES
+            || (!tls && ca_pem.is_some())
         {
             return Err(Error::new(Failure::Connection));
         }
-        if password.is_empty() || password.contains(&0) {
-            return Err(Error::new(Failure::Authentication));
-        }
-        let pass =
-            std::str::from_utf8(password).map_err(|_| Error::new(Failure::Authentication))?;
-        let ssl = verified_tls(ca_pem)?;
+        let pass = password
+            .map(|password| {
+                if password.is_empty() || password.contains(&0) {
+                    return Err(Error::new(Failure::Authentication));
+                }
+                std::str::from_utf8(password).map_err(|_| Error::new(Failure::Authentication))
+            })
+            .transpose()?;
+        let ssl = tls.then(|| verified_tls(ca_pem)).transpose()?;
         // The TLS server name is always `host`. A forward only replaces the
         // resolved address and port the driver dials.
         let (dial_ips, dial_port) = match &forward {
@@ -398,9 +436,9 @@ impl MysqlConnection {
             .resolved_ips(dial_ips)
             .tcp_port(dial_port)
             .prefer_socket(false)
-            .db_name(Some(database))
+            .db_name(Some(database).filter(|name| !name.is_empty()))
             .user(Some(username))
-            .pass(Some(pass))
+            .pass(pass)
             .ssl_opts(ssl)
             .max_allowed_packet(Some(packet_limit))
             .wait_timeout(Some(28_800))

@@ -27,9 +27,9 @@ use datastratum_core::{
     BuilderQuery, BuilderRelationInfo, BuilderRelationship, BuilderSide, BuilderSort,
 };
 use datastratum_core::{
-    CapabilityStatus, Column, Document, KeyExpiry, KeyMetadata, MetadataColumns, MetadataPage,
-    ObjectSummary, OperationContext, OperationState, ResultPage, Value, WIRE_VERSION,
-    WorkbenchContext, WorkbenchTarget, WorkspaceList,
+    CapabilityStatus, Column, ConnectionDiscoveryPage, DatabaseWorkspace, Document, KeyExpiry,
+    KeyMetadata, MetadataColumns, MetadataPage, ObjectSummary, OperationContext, OperationState,
+    ResultPage, Value, WIRE_VERSION, WorkbenchContext, WorkbenchTarget, WorkspaceList,
 };
 use datastratum_core::{
     ComparisonClass, ComparisonCounts, ComparisonDetail, ComparisonEvidence, ComparisonKind,
@@ -85,8 +85,9 @@ use datastratum_core::{
 use datastratum_core::{
     KeyProfileEngine, KeyProfileIdentity, KeyProfileSettings, MongoProfileSettings,
     MysqlIdentityState, MysqlProfileEngine, MysqlProfileIdentity, MysqlProfileSettings,
-    ProfileCaIdentity, ProfileCheck, ProfileCheckStatus, ProfileDraft, ProfileEngine,
-    ProfileEnvironment, ProfileFields, ProfileStorage, ProfileSummary, SshSettings,
+    ProfileAuthentication, ProfileCaIdentity, ProfileCheck, ProfileCheckStatus,
+    ProfileCredentialScope, ProfileDraft, ProfileEngine, ProfileEnvironment, ProfileFields,
+    ProfileStorage, ProfileSummary, ProfileTransport, SshSettings,
 };
 use datastratum_core::{
     MONGO_MAX_DOCUMENT_BYTES, MONGO_MAX_FILTER_BYTES, MONGO_MAX_PAGE_BYTES, MONGO_MAX_PAGE_ROWS,
@@ -495,8 +496,13 @@ fn main() -> io::Result<()> {
         MysqlTableResolution::decl(&config),
         WorkbenchTarget::decl(&config),
         WorkbenchContext::decl(&config),
+        ConnectionDiscoveryPage::decl(&config),
         WorkspaceList::decl(&config),
+        DatabaseWorkspace::decl(&config),
         ProfileEnvironment::decl(&config),
+        ProfileTransport::decl(&config),
+        ProfileAuthentication::decl(&config),
+        ProfileCredentialScope::decl(&config),
         ProfileEngine::decl(&config),
         KeyProfileEngine::decl(&config),
         KeyProfileSettings::decl(&config),

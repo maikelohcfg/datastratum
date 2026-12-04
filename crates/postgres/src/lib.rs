@@ -9,6 +9,7 @@ pub mod ai_context;
 pub mod backup;
 pub mod comparison;
 pub mod designer;
+mod discovery;
 mod estimate;
 pub mod index_proposal;
 pub mod migration;
@@ -181,8 +182,8 @@ impl Error {
 enum Transport {
     Verified(transport::VerifiedTls),
     Ssh(transport::VerifiedTls, String, Arc<dyn ssh::Route>),
-    #[cfg(feature = "fixtures")]
-    Fixture(std::net::SocketAddr),
+    Plain(std::net::SocketAddr),
+    PlainSsh(Arc<dyn ssh::Route>),
 }
 
 pub struct Session {
@@ -325,49 +326,88 @@ impl Session {
         })
     }
 
-    #[cfg(feature = "fixtures")]
-    pub async fn connect_loopback_fixture(mut config: Config) -> Result<Self, Error> {
-        use std::net::{IpAddr, SocketAddr};
-
-        let [Host::Tcp(name)] = config.get_hosts() else {
-            return Err(Error::InvalidFixtureHost);
+    /// Open the operator-selected non-TLS transport with the same bounded
+    /// protocol stream and cancellation handling as a verified session.
+    pub async fn connect_plain(
+        mut config: Config,
+        route: Option<Arc<dyn ssh::Route>>,
+    ) -> Result<Self, Error> {
+        let [Host::Tcp(host)] = config.get_hosts() else {
+            return Err(Error::Connection);
         };
-        let address: IpAddr = name.parse().map_err(|_| Error::InvalidFixtureHost)?;
-        if !address.is_loopback()
-            || !config.get_hostaddrs().is_empty()
-            || config.get_ports().len() > 1
-        {
-            return Err(Error::InvalidFixtureHost);
+        if host.is_empty() || !config.get_hostaddrs().is_empty() || config.get_ports().len() > 1 {
+            return Err(Error::Connection);
         }
-        let address = SocketAddr::new(address, config.get_ports().first().copied().unwrap_or(5432));
+        let host = host.clone();
+        let port = config.get_ports().first().copied().unwrap_or(5432);
         let deadline = config
             .get_connect_timeout()
             .copied()
             .unwrap_or(Duration::from_secs(10));
         config.ssl_mode(SslMode::Disable);
         let wire = Arc::new(transport::WireState::default());
-        let (client, connection) = tokio::time::timeout(deadline, async {
-            let socket = tokio::net::TcpStream::connect(address)
+        let (client, connection, transport) = tokio::time::timeout(deadline, async {
+            if let Some(route) = route {
+                let channel = route.open().map_err(|_| Error::Connection)?;
+                let (client, connection) = config
+                    .connect_raw(
+                        transport::LimitedStream::new(channel.io, wire.clone()),
+                        tokio_postgres::NoTls,
+                    )
+                    .await
+                    .map_err(|e| Error::native(e, false))?;
+                return Ok::<_, Error>((
+                    client,
+                    tokio::spawn(async move {
+                        let _ssh = channel.child;
+                        drive_connection(connection).await
+                    }),
+                    Transport::PlainSsh(route),
+                ));
+            }
+            let socket = tokio::net::TcpStream::connect((host.as_str(), port))
                 .await
                 .map_err(|_| Error::Connection)?;
-            config
+            let address = socket.peer_addr().map_err(|_| Error::Connection)?;
+            let (client, connection) = config
                 .connect_raw(
                     transport::LimitedStream::new(socket, wire.clone()),
                     tokio_postgres::NoTls,
                 )
                 .await
-                .map_err(|e| Error::native(e, false))
+                .map_err(|e| Error::native(e, false))?;
+            Ok((
+                client,
+                tokio::spawn(drive_connection(connection)),
+                Transport::Plain(address),
+            ))
         })
         .await
         .map_err(|_| Error::Connection)??;
         Ok(Self {
             client: Some(client),
-            connection: tokio::spawn(drive_connection(connection)),
-            transport: Transport::Fixture(address),
+            connection,
+            transport,
             wire,
             ending: None,
             cancel_abandoned: false,
         })
+    }
+
+    #[cfg(feature = "fixtures")]
+    pub async fn connect_loopback_fixture(config: Config) -> Result<Self, Error> {
+        let [Host::Tcp(name)] = config.get_hosts() else {
+            return Err(Error::InvalidFixtureHost);
+        };
+        if !name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+            || !config.get_hostaddrs().is_empty()
+            || config.get_ports().len() > 1
+        {
+            return Err(Error::InvalidFixtureHost);
+        }
+        Self::connect_plain(config, None).await
     }
 
     /// A cancel request for whatever statement this session is running when it reaches
@@ -446,7 +486,8 @@ impl Session {
         let mut result = Vec::new();
         self.operation()?.run(
             "SELECT table_name::text, table_type::text FROM information_schema.tables
-             WHERE table_schema::text = $1 AND ($2::text IS NULL OR table_name::text COLLATE \"C\" > $2)
+             WHERE table_schema::text = $1 AND pg_catalog.has_schema_privilege(table_schema::pg_catalog.text, 'USAGE')
+             AND ($2::text IS NULL OR table_name::text COLLATE \"C\" > $2)
              ORDER BY table_name::text COLLATE \"C\" LIMIT $3",
             &[&schema, &after, &i64::from(limit)], PageLimits::default(),
             |event| {
@@ -756,8 +797,11 @@ async fn cancel_backend(token: &CancelToken, transport: &Transport) -> Result<()
                 .cancel_query(tls.clone())
                 .await
                 .map_err(|_| Error::OutcomeUnknown),
-            #[cfg(feature = "fixtures")]
-            Transport::Fixture(address) => {
+            Transport::PlainSsh(route) => {
+                let channel = route.open().map_err(|_| Error::OutcomeUnknown)?;
+                ssh::cancel(channel, token, tokio_postgres::NoTls).await
+            }
+            Transport::Plain(address) => {
                 let socket = tokio::net::TcpStream::connect(address)
                     .await
                     .map_err(|_| Error::OutcomeUnknown)?;

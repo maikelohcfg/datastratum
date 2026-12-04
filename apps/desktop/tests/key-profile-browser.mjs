@@ -7,7 +7,7 @@ export function keyProfileHost() {
   const saved = new Map(), drafts = new Map(), copy = structuredClone;
   const family = engine => engine === "redis" ? "Redis" : "Valkey";
   const versions = { redis: "7.4.12", valkey: "8.1.3" };
-  const scope = p => JSON.stringify([p.key.engine, p.host.toLowerCase(), p.port, p.database, p.username, p.key.ca?.sha256, p.storage]);
+  const scope = p => JSON.stringify([p.key.engine, p.host.toLowerCase(), p.port, p.username, p.key.ca?.sha256, p.storage]);
   const ca = { name: "commerce-dev-ca.pem", sha256: "1234abcd".repeat(8) };
   let seq = 0;
   f.expire = id => { const item = saved.get(id); item.revision++; item.fields.database = "4"; item.binding = null; };
@@ -131,6 +131,10 @@ export async function verifyKeyProfiles(browser, origin, watch) {
     await setup({cancelPicker:true}); await act("Choose CA file…").click(); await see("ca-fingerprint","1234abcd".repeat(8));
     await trust.press("Home"); await entry.waitFor(); await attach();
     await test.click(); await note("Test passed · Redis 7.4.12"); await see("summary-identity","Redis 7.4.12 · reported");
+    const initialEntries = await count("profile_credential");
+    await db.fill("1"); await test.click(); await note("Test passed · Redis 7.4.12");
+    assert.equal(await count("profile_credential"), initialEntries);
+    await db.fill("0"); await test.click(); await note("Test passed · Redis 7.4.12");
     await field("Environment").selectOption("staging"); await see("summary-identity","Redis 7.4.12 · reported");
     await test.click(); await note("Test passed · Redis 7.4.12");
     for (const [width,height] of [[1440,900],[1100,760],[760,500],[680,500],[390,844],[390,700]]) {

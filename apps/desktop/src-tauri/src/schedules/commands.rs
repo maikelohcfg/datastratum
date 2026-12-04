@@ -341,13 +341,22 @@ pub(crate) async fn schedule_closing<R: Runtime>(app: AppHandle<R>) -> Result<Ve
         .access(|s| Ok(s.workers.keys().cloned().collect()))
 }
 #[tauri::command]
-pub(crate) async fn schedule_shutdown<R: Runtime>(app: AppHandle<R>, mode: String) -> Result<()> {
+pub(crate) async fn schedule_shutdown<R: Runtime>(
+    app: AppHandle<R>,
+    caller: crate::workbench_windows::WindowOwner,
+    mode: String,
+) -> Result<()> {
+    crate::workbench_windows::require_exit_review_owner(&app, &caller)?;
     let schedules = app.state::<Schedules>();
     match mode.as_str() {
-        "keep_open" => schedules.access(|s| {
-            s.closing = false;
+        "keep_open" => {
+            schedules.access(|s| {
+                s.closing = false;
+                Ok(())
+            })?;
+            crate::workbench_windows::decline_scheduled_exit(&app, &caller);
             Ok(())
-        }),
+        }
         "leave_uncertain" => schedules.access(|s| {
             let runs = s.workers.keys().cloned().collect::<Vec<_>>();
             s.db()?.interrupt(&runs)?;

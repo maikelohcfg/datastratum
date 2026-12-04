@@ -3,6 +3,15 @@ use std::path::Path;
 
 const TEST_CA: &[u8] = include_bytes!("../../../../../crates/profiles/tests/fixtures/mongo-ca.pem");
 
+impl Registry {
+    /// Simulate a vault becoming unavailable after a successful fixture connection.
+    pub(crate) fn forget_session_password_for_test(&self, profile: Uuid) {
+        let saved = self.store.get(profile).unwrap();
+        assert_eq!(saved.fields.storage, ProfileStorage::Session);
+        self.session.remove(saved.credential.unwrap()).unwrap();
+    }
+}
+
 fn registry(directory: &Path, native: Option<CredentialVault>) -> Registry {
     Registry {
         store: ProfileStore::open(&directory.join("profiles.sqlite")).unwrap(),
@@ -10,6 +19,7 @@ fn registry(directory: &Path, native: Option<CredentialVault>) -> Registry {
         session: CredentialVault::session_only(),
         drafts: HashMap::new(),
         overrides: HashMap::new(),
+        login: None,
     }
 }
 
@@ -22,6 +32,9 @@ fn fields(storage: ProfileStorage) -> ProfileFields {
         database: "catalog".into(),
         username: "reader".into(),
         storage,
+        transport: None,
+        authentication: None,
+        credential_scope: None,
         ssh: None,
         mongo: None,
         mysql: None,
@@ -45,7 +58,141 @@ fn fixture_secret() -> [u8; 16] {
 }
 
 #[test]
-fn key_drafts_hold_trust_and_credentials_only_for_the_approved_engine_database_and_revision() {
+fn legacy_and_explicit_profiles_keep_mongo_login_while_opening_sibling_databases() {
+    use datastratum_core::{ProfileCredentialScope, ProfileTransport};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut registry = registry(directory.path(), None);
+    for scope in [
+        None,
+        Some(ProfileCredentialScope::Database),
+        Some(ProfileCredentialScope::Server),
+    ] {
+        let draft = registry
+            .open_engine(None, Some(ProfileEngine::Mongodb))
+            .unwrap();
+        let draft = id(&draft.draft_id).unwrap();
+        let mut original = fields(ProfileStorage::Session);
+        original.mongo = Some(Default::default());
+        original.credential_scope = scope;
+        let password = fixture_secret();
+        registry
+            .accept_entry(
+                draft,
+                original.clone(),
+                choice(ProfileStorage::Session, &password),
+            )
+            .unwrap();
+        let saved = registry.save(draft, original.clone()).unwrap();
+        let profile = id(saved.profile_id.as_deref().unwrap()).unwrap();
+        let owner = (profile, saved.revision);
+        let reference = registry.store.get(profile).unwrap().credential.unwrap();
+
+        let selected = registry
+            .saved_material_for_database(owner, "other")
+            .unwrap();
+        assert_eq!(selected.fields.database, "other");
+        assert_eq!(selected.fields.authentication_database(), "catalog");
+        assert!(
+            selected
+                .secret
+                .is_some_and(|secret| secret.expose() == password)
+        );
+        assert!(selected.fields.uses_tls());
+        assert!(
+            registry
+                .saved_material_for_database(owner, "bad.name")
+                .is_err()
+        );
+        assert_eq!(registry.saved_material(owner).unwrap().fields, original);
+        let retained = registry.store.get(profile).unwrap();
+        assert_eq!(retained.revision, owner.1);
+        assert_eq!(retained.credential, Some(reference));
+
+        let mut changed = original.clone();
+        changed.transport = Some(ProfileTransport::Plain);
+        assert!(
+            registry
+                .material(draft, &changed, false)
+                .unwrap()
+                .0
+                .secret
+                .is_none()
+        );
+        changed = original;
+        changed.database = "other".into();
+        assert!(
+            registry
+                .material(draft, &changed, false)
+                .unwrap()
+                .0
+                .secret
+                .is_none()
+        );
+        changed.mongo.as_mut().unwrap().auth_database = Some("catalog".into());
+        assert_material(&registry, draft, &changed, false, &password);
+        registry.discard(draft).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn established_login_reuses_only_its_own_windows_live_profile_revision() {
+    use crate::{
+        workbench::Workbench,
+        workspaces::{Workspaces, held::Held},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let profiles = Profiles::new(directory.path().into());
+    let mut state = registry(directory.path(), None);
+    let password = fixture_secret();
+    let reference = state
+        .session
+        .create(&SecretValue::new(password.to_vec()))
+        .unwrap();
+    let saved = state
+        .store
+        .save(None, fields(ProfileStorage::Session), Some(reference))
+        .unwrap()
+        .profile;
+    let owner = (saved.id, saved.revision);
+    let login = ServerLogin::capture(owner, &state.saved_material(owner).unwrap());
+    // Simulate a vault that no longer answers after the initial login.
+    state.session.remove(reference).unwrap();
+    *profiles.state.lock().unwrap() = Some(state);
+
+    let workspaces = Workspaces::single(Workbench::new(None));
+    let main = workspaces.sole();
+    let other = workspaces.register_window("other-test-window").unwrap();
+    for workspace in [&main, &other] {
+        workspace.mongo.publish_for_test(Held::connection(
+            owner.0.to_string(),
+            owner.1,
+            workspace.key().to_string(),
+            true,
+        ));
+    }
+    main.retain_server_login(login);
+    let read = |profiles: Profiles| async move {
+        profiles
+            .run(move |registry| registry.saved_material_for_database(owner, "other"))
+            .await
+    };
+    let selected = read(profiles.with_login_from(&main)).await.unwrap();
+    assert!(
+        selected
+            .secret
+            .is_some_and(|secret| secret.expose() == password)
+    );
+    assert!(read(profiles.with_login_from(&other)).await.is_err());
+    assert!(read(profiles.clone()).await.is_err());
+
+    main.mongo.publish_for_test(Held::default());
+    assert!(read(profiles.with_login_from(&main)).await.is_err());
+}
+
+#[test]
+fn key_drafts_hold_trust_and_credentials_only_for_the_approved_server_and_revision() {
     let dir = tempfile::tempdir().unwrap();
     let mut registry = registry(dir.path(), None);
     let selected = SelectedCa::from_bytes("private.pem", TEST_CA.to_vec()).unwrap();
@@ -94,7 +241,11 @@ fn key_drafts_hold_trust_and_credentials_only_for_the_approved_engine_database_a
         let mut changed = selected_fields.clone();
         changed.database = "0".into();
         let material = registry.material(draft, &changed, false).unwrap().0;
-        assert!(material.secret.is_none());
+        assert!(
+            material
+                .secret
+                .is_some_and(|value| value.expose() == secret)
+        );
         assert_eq!(material.ca.as_deref(), Some(TEST_CA));
         assert!(
             registry
@@ -366,14 +517,7 @@ fn reentering_an_expired_session_credential_preserves_the_saved_revision() {
     assert!(restarted.credential_target(stale, &f).unwrap().replacing);
     let mut other = f.clone();
     other.database = "other_database".into();
-    assert!(
-        restarted
-            .material(draft, &other, false)
-            .unwrap()
-            .0
-            .secret
-            .is_none()
-    );
+    assert_material(&restarted, draft, &other, false, &fresh);
     let replacement = fixture_secret();
     let rotated = restarted
         .accept_entry(

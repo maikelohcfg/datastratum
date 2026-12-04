@@ -44,6 +44,9 @@ fn fields(port: u16) -> ProfileFields {
         database: "fixture".into(),
         username: "reader".into(),
         storage: ProfileStorage::Session,
+        transport: None,
+        authentication: None,
+        credential_scope: None,
         ssh: None,
         mysql: None,
         key: None,
@@ -112,7 +115,6 @@ impl Changes {
         profile_connect(
             app.state(),
             app.state(),
-            crate::workspaces::Scoped::sole(app.handle()),
             crate::workspaces::Scoped::sole(app.handle()),
             self.saved.draft_id.clone(),
             self.saved.fields.clone(),

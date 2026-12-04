@@ -18,6 +18,7 @@ const OPEN_LIFE: Duration = Duration::from_secs(20);
 struct Review {
     view: McpComparisonReview,
     pair: BoundPair,
+    window_owner: String,
     started: Instant,
 }
 

@@ -22,6 +22,9 @@ fn settings() -> ProfileFields {
         database: "orders".into(),
         username: "reader".into(),
         storage: ProfileStorage::Native,
+        transport: None,
+        authentication: None,
+        credential_scope: None,
         ssh: None,
         mongo: Some(MongoProfileSettings::default()),
         key: None,
@@ -312,8 +315,10 @@ fn v2_upgrade_keeps_postgres_and_a_live_reserved_reference() {
     let v2_reader = Connection::open(&path).unwrap();
     v2_reader
         .execute_batch(
-            "DROP TRIGGER immutable_profile_engine; DROP TABLE direct_profile; ALTER TABLE saved_profile DROP COLUMN engine;
-        ALTER TABLE saved_profile RENAME TO profile; PRAGMA user_version=2;",
+            "DROP TRIGGER immutable_profile_engine; DROP TABLE direct_profile; ALTER TABLE server_profile DROP COLUMN engine;
+        ALTER TABLE server_profile DROP COLUMN transport; ALTER TABLE server_profile DROP COLUMN authentication;
+        ALTER TABLE server_profile DROP COLUMN credential_scope;
+        ALTER TABLE server_profile RENAME TO profile; PRAGMA user_version=2;",
         )
         .unwrap();
     let mut old_query = v2_reader

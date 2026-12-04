@@ -5,9 +5,7 @@ pub(crate) async fn portable_choose(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
 ) -> Result<Option<PortableWorkspaceView>, String> {
-    if window.label() != "main" {
-        return Err("Choose a workspace in the main desktop window.".into());
-    }
+    crate::workbench_windows::require_window(&window)?;
     let Some(path) = crate::export_picker::choose_workspace(window).await? else {
         return Ok(None);
     };

@@ -11,7 +11,7 @@ import { SqliteFileSheet } from "./sqlite-file-sheet";
 import { Icon } from "./icons";
 import { navigateTabs } from "./layout";
 import { closedProfileMessage, keyFamily, type SessionContext, type Target } from "./native";
-import { engineLabels, profileApi, profileEngine } from "./profiles";
+import { engineLabels, initialDatabase, legacyPostgresLogin, profileEngine, useScopedProfileApi } from "./profiles";
 import "./connection-sheet.css";
 import "./mysql-profile.css";
 
@@ -21,8 +21,11 @@ type SheetProps = {
 };
 const safeMessage = (error: unknown) => typeof error === "string" ? error : "The native operation could not be completed.";
 const sshScope = (v: ProfileFields) => v.ssh ? JSON.stringify([hostIdentity(v.ssh.host), v.ssh.port, v.ssh.username]) : null;
-const credentialScope = (v: ProfileFields) => JSON.stringify([hostIdentity(v.host), v.port, v.database, v.username, v.storage, sshScope(v),
-  profileEngine(v), v.mongo ? v.mongo.authDatabase ?? v.database : null, caFor(v)?.sha256 ?? null]);
+const credentialTarget = (v: ProfileFields) => JSON.stringify([profileEngine(v), hostIdentity(v.host), v.port,
+  v.username, v.storage, sshScope(v), caFor(v)?.sha256 ?? null, v.transport ?? "verified_tls",
+  v.authentication ?? "password", v.mongo && v.authentication !== "none" ? v.mongo.authDatabase ?? initialDatabase(v) : null]);
+const matchesSettings = (a: ProfileFields, b: ProfileFields) =>
+  credentialTarget(a) === credentialTarget(b) && a.database === b.database;
 function withCa(fields: ProfileFields, ca: ProfileCaIdentity | null): ProfileFields {
   if (fields.key) return { ...fields, key: { ...fields.key, ca } };
   if (fields.mysql) return { ...fields, mysql: { ...fields.mysql, ca } };
@@ -38,7 +41,7 @@ function confirmsTarget(target: Target, draft: ProfileDraft, fields: ProfileFiel
     && target.database === fields.database && target.mysqlUsername === fields.username && hostIdentity(target.host) === hostIdentity(fields.host)
     && target.port === fields.port;
   if (fields.key) return !target.environmentLaunched && keyFamily(target.engine) === engineLabels[fields.key.engine]
-    && target.database === fields.database && target.keyUsername === fields.username && hostIdentity(target.host) === hostIdentity(fields.host)
+    && target.database === initialDatabase(fields) && target.keyUsername === fields.username && hostIdentity(target.host) === hostIdentity(fields.host)
     && target.port === fields.port;
   return fields.mongo ? target.engine === "MongoDB" : /^PostgreSQL(?: |$)/.test(target.engine);
 }
@@ -76,6 +79,7 @@ function routeFailure(message: string): Note | null {
 }
 
 export function ConnectionSheet({ profileId, startSqlite = false, startDuckdb, close, ...props }: SheetProps) {
+  const profileApi = useScopedProfileApi();
   const dialog = useRef<HTMLDialogElement>(null);
   const lease = useRef<string | null>(null);
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
@@ -117,7 +121,7 @@ export function ConnectionSheet({ profileId, startSqlite = false, startDuckdb, c
       current = false;
       if (lease.current) { void profileApi.discard(lease.current).catch(() => {}); lease.current = null; }
     };
-  }, [selection, choosing, sqlite, duckdb, attempt]);
+  }, [selection, choosing, sqlite, duckdb, attempt, profileApi]);
 
   async function release() {
     if (lease.current) { await profileApi.discard(lease.current); lease.current = null; }
@@ -167,6 +171,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   reload: () => Promise<void>; accept: (context: WorkbenchContext) => void; disconnect: (target: Target) => Promise<boolean>;
   select: (id: string | null) => Promise<void>;
 }) {
+  const profileApi = useScopedProfileApi();
   const [draft, setDraft] = useState(initial);
   const [fields, setFields] = useState(initial.fields);
   const [savedFields, setSavedFields] = useState(initial.fields);
@@ -193,7 +198,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   latestContext.current = context;
   const sameProfile = !!draft.profileId && activeTarget?.connectionId === draft.profileId;
   const anotherRevision = !!((fields.key || fields.mysql) && sameProfile && activeTarget.connectionRevision !== draft.revision);
-  const active = sameProfile && !anotherRevision && (!fields.mysql || confirmsTarget(activeTarget, draft, savedFields));
+  const active = sameProfile && !anotherRevision;
   const stale = revisionRejected || anotherRevision;
   const unknown = context.state === "loading" || context.state === "unavailable";
   const differentActive = context.state === "sqlite" || context.state === "duckdb" || !!activeTarget && !active;
@@ -206,9 +211,10 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const mysql = fields.mysql;
   const freshConnect = keyProfile || !!mysql;
   const direct = mongo || freshConnect;
-  const matchesDraft = credentialScope(draft.fields) === credentialScope(fields);
-  const matchesSaved = !!draft.profileId && credentialScope(savedFields) === credentialScope(fields);
-  const attached = matchesDraft ? draft.credentialAttached : matchesSaved && savedCredential.attached;
+  const matchesDraft = credentialTarget(draft.fields) === credentialTarget(fields);
+  const matchesSaved = !!draft.profileId && credentialTarget(savedFields) === credentialTarget(fields);
+  const usesPassword = fields.authentication !== "none";
+  const attached = usesPassword && (matchesDraft ? draft.credentialAttached : matchesSaved && savedCredential.attached);
   const previousCredential = !!draft.profileId && savedCredential.attached && !attached;
   const scope = sshScope(fields);
   const pinned = observation?.pinnedFingerprint ?? (observedPin?.scope === scope ? observedPin.fingerprint : null)
@@ -216,7 +222,8 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const failedCheck = !!check && check.status !== "ok";
   const trustBlocked = !!fields.ssh && (observation?.status === "needs_host_key" || observation?.status === "changed_host_key");
   const sessionOverride = attached && (matchesDraft ? draft.credentialSessionOverride : savedCredential.override);
-  const noVault = fields.storage === "native" && !draft.vaultAvailable && !sessionOverride;
+  const noVault = usesPassword && (!legacyPostgresLogin(fields) || attached)
+    && fields.storage === "native" && !draft.vaultAvailable && !sessionOverride;
   const unconfirmed = draft.credentialOutcomeUnconfirmed;
 
   useLayoutEffect(() => {
@@ -253,7 +260,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   function change(next: ProfileFields) {
     if (locked || working.current) return;
     if (sshScope(next) !== scope) { setObservation(null); setExpected(""); }
-    if (!direct || credentialScope(fields) !== credentialScope(next)) setCheck(null);
+    if (!direct || !matchesSettings(fields, next)) setCheck(null);
     setFields(next); setNote(null); setInvalidField(undefined);
   }
   function showTab(next: SettingsTab, focus?: string) {
@@ -308,18 +315,18 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
     });
   }
   function requireCredential() {
-    if (!direct || attached) return true;
-    setNote({ title: "Credential required", message: keyProfile ? "Enter a credential for this engine, endpoint, logical database and ACL user."
-      : mysql ? "Enter a credential for this endpoint, database, account and trust settings." : "Enter a credential for the current MongoDB target.", tone: "warn", action: "credential" });
+    if (!usesPassword || attached || legacyPostgresLogin(fields)) return true;
+    setNote({ title: "Credential required", message: keyProfile ? "Enter the password for this server and ACL user."
+      : "Enter a credential for these account and transport settings.", tone: "warn", action: "credential" });
     return false;
   }
   function selectCa() {
-    if (locked || !direct) return;
+    if (locked || !direct || fields.transport === "plain") return;
     void perform("Select certificate authority", async () => {
       const next = await profileApi.selectCA(draft.draftId, fields);
       const returned = withCa(next.fields, caFor(fields));
       if (next.draftId !== draft.draftId || next.profileId !== draft.profileId || next.revision !== draft.revision
-        || credentialScope(returned) !== credentialScope(fields)) {
+        || !matchesSettings(returned, fields)) {
         throw "The selected certificate authority belongs to a different profile draft.";
       }
       setDraft(next); setFields(next.fields);
@@ -340,13 +347,13 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
     });
   }
   function credential(reconciling = false) {
-    if (locked || (reconciling ? !unconfirmed : unconfirmed || !valid())) return;
+    if (locked || (reconciling ? !unconfirmed : unconfirmed || !usesPassword || !valid())) return;
     const requested = reconciling ? draft.fields : fields;
     void perform(reconciling ? "Check status" : "Native credential entry", async () => {
       const next = await (reconciling ? profileApi.reconcile : profileApi.credential)(draft.draftId, requested);
       const adoptedNewProfile = reconciling && draft.profileId === null && next.profileId !== null && !next.credentialOutcomeUnconfirmed;
       if (next.draftId !== draft.draftId || (next.profileId !== draft.profileId && !adoptedNewProfile) || next.revision < draft.revision
-        || credentialScope(next.fields) !== credentialScope({ ...requested, storage: next.fields.storage })) {
+        || !matchesSettings(next.fields, { ...requested, storage: next.fields.storage })) {
         setNote({ title: "Credential binding unavailable", message: "The native handoff returned a different profile revision. Reopen this profile.", tone: "error" });
         return;
       }
@@ -403,7 +410,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
       void perform("Save profile", async () => {
         const next = await profileApi.save(draft.draftId, fields);
         if (next.draftId !== draft.draftId || (!next.profileId && !next.credentialOutcomeUnconfirmed) || (draft.profileId && next.profileId !== draft.profileId)
-          || freshConnect && credentialScope(next.fields) !== credentialScope(fields)) {
+          || freshConnect && !matchesSettings(next.fields, fields)) {
           await reload();
           setNote({ title: "Save result unavailable", message: "Reopen this profile to verify its saved revision.", tone: "error" });
           return;
@@ -447,9 +454,9 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const shared = { fields, change, locked, invalidField, reject: () => setNote({ title: "Use individual connection fields",
     message: "Enter a hostname and database user separately. Use trusted native entry for the credential.", tone: "warn" }) };
   const feedback: Note | null = stale ? { title: "Profile revision changed", message: "Another save changed this profile. Reload the saved revision and review its target before continuing.", tone: "warn" }
-    : note ?? (direct && previousCredential ? { title: "Credential belongs to the saved target", message: keyProfile
-      ? "The endpoint, database, ACL user or trust identity changed. Enter a credential for this target."
-      : "Enter a credential for these authentication and trust settings before testing or connecting.", tone: "warn", action: "credential" } : null);
+    : note ?? (previousCredential ? usesPassword
+      ? { title: "Credential belongs to the saved target", message: "Enter the password for these server and account settings.", tone: "warn", action: "credential" }
+      : { title: "Saved credential will be removed", message: "Saving this authentication choice detaches the previous credential.", tone: "info" } : null);
   const primaryText = active ? "Disconnect" : needsSave ? "Save profile" : "Connect";
   const preventsConnect = !needsSave && !active && (differentActive || unknown || !freshConnect && failedCheck || trustBlocked || noVault);
   return <>
@@ -468,6 +475,18 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
           sessionOverride={sessionOverride} unconfirmed={unconfirmed} storageOpen={storageOpen}
           toggleStorage={() => setStorageOpen(open => !open)} credential={() => credential()} /></section>
       <section id="panel-trust" role="tabpanel" aria-labelledby="tab-trust" hidden={tab !== "trust"}>
+        <label className="database-transport">Database transport
+          <select id="database-transport" value={fields.transport ?? "verified_tls"} disabled={locked || unconfirmed}
+            onChange={event => change({ ...(event.target.value === "plain" ? withCa(fields, null) : fields),
+              transport: event.target.value as ProfileFields["transport"] })}>
+            <option value="verified_tls">Verified TLS</option>
+            <option value="plain">Plain text</option>
+          </select>
+        </label>
+        {fields.transport === "plain" ? <p className="section-copy">
+          {fields.ssh ? "SSH encrypts traffic to the bastion. The database connection from the bastion is unencrypted."
+            : "This connection sends database traffic over unencrypted TCP."}
+        </p> : null}
         {direct ? <><DirectTransportPanel fields={fields} locked={locked} pick={selectCa} reset={() => change(withCa(fields, null))} />
           <SshRoutePanel {...shared} pinned={pinned} check={observation} expected={expected} setExpected={setExpected} pin={pin} /></>
           : <TransportPanel {...shared} pinned={pinned} check={observation} expected={expected} setExpected={setExpected} pin={pin} />}</section>
@@ -482,15 +501,15 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
         <p id="profile-note-message">{feedback?.message ?? (noVault ? "Choose session-only storage in native entry or restore access to the system keychain."
           : "Disconnect the active session before connecting this profile.")}{feedback?.code && <span className="error-code">{feedback.code}</span>}</p></div>
       {stale ? <button className="text-button" disabled={!!busy} onClick={() => setConfirmation("reload")}>Reload revision</button> :
-        feedback?.action && <button className="text-button" disabled={locked} onClick={() => {
+        feedback?.action && (usesPassword || feedback.action !== "credential") && <button className="text-button" disabled={locked} onClick={() => {
           const action = feedback.action;
           if (action === "identity") showMysqlIdentity();
           else if (action === "endpoint" || action === "database") showTab("profile", action === "endpoint" ? "db-host" : "db-name");
-          else if (action === "credential" || mongo && action === "profile") credential();
+          else if (action === "credential" || mongo && action === "profile" && usesPassword) credential();
           else if (action) showTab(action, "tab-" + action);
         }}>{feedback.action === "identity" ? "Identity details" : freshConnect ? feedback.action === "trust" ? "Review trust" : feedback.action === "endpoint" ? "Review endpoint"
-          : feedback.action === "database" ? "Review database" : "Open native entry"
-          : feedback.action === "trust" ? "Inspect transport" : mongo ? "Enter credential" : "Inspect credential"}</button>}
+          : feedback.action === "database" ? "Review database" : feedback.action === "profile" ? "Review authentication" : "Open native entry"
+          : feedback.action === "trust" ? "Inspect transport" : mongo && usesPassword ? "Enter credential" : "Review authentication"}</button>}
     </div>}
     <footer className="sheet-foot"><div className="profile-state"><Icon name="laptop" /><div>
       <strong>{busy ? busy + "…" : !draft.profileId ? "Unsaved profile" : dirty ? "Unsaved changes" : "Saved on this device"}</strong>

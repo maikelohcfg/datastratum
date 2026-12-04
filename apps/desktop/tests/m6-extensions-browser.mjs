@@ -21,13 +21,13 @@ function extensionsBridge(definition){
   const f=window.extensionsFixture={calls:[],installed:[],runs:new Map(),mode:"",schedule,
     occurrence(){schedule.runs=[{id:"run",occurrence:"2026-12-02T23:00:00Z",phase:"running",reason:null,startedAt:"2026-12-02T23:00:00Z",endedAt:null,archive:null,
       steps:[{id:"snapshot",phase:"completed",detail:"Captured public schema",sqlstate:null,exitCode:null},{id:"backup",phase:"running",detail:null,sqlstate:null,exitCode:null},{id:"verify",phase:"pending",detail:null,sqlstate:null,exitCode:null}]}];window.dispatchEvent(new Event("focus"));}};
-  const key=cmd=>cmd.startsWith("schedule_")||cmd.startsWith("plugin_")||cmd.startsWith("portable_")||cmd==="plugin:window|close";
+  const key=cmd=>cmd.startsWith("schedule_")||cmd.startsWith("plugin_")||cmd.startsWith("portable_")||cmd==="workbench_window_close";
   window.__TAURI_INTERNALS__.invoke=async(cmd,a={})=>{
     if(!key(cmd))return base(cmd,a);
     await prepare;f.calls.push({cmd,...a});
     if(cmd==="portable_choose" || cmd==="portable_state")return structuredClone(workspace);
     if(cmd==="schedule_closing")return f.mode==="already-finished" ? [] : ["run"];
-    if(cmd==="schedule_shutdown" || cmd==="plugin:window|close")return;
+    if(cmd==="schedule_shutdown" || cmd==="workbench_window_close")return;
     if(cmd==="schedule_history_jobs")return a.after ? [] : [job,{...job,id:"retired",name:"Retired daily backup"}];
     if(cmd.startsWith("schedule_") && a.jobId==="retired"){
       f.old ??= {review:{...r,jobId:"retired",name:"Retired daily backup",trusted:false,authorityId:null},phase:"historical",activationId:null,outputFolder:"/local/backups",runs:[
@@ -97,7 +97,7 @@ export async function verifyM6Extensions(browser,origin,watch){
     await b("Back to schedule").click();await b("Disable schedule…").click();await b("Disable schedule").click();await b("Review activation…").waitFor();
     await p.evaluate(()=>window.emitMcpFixture("schedule-close-request",null));await b("Keep desktop open").click();assert.equal((await calls("schedule_shutdown")).at(-1).mode,"keep_open");
     await p.evaluate(()=>{window.extensionsFixture.mode="already-finished";window.emitMcpFixture("schedule-close-request",null);});
-    await p.waitForFunction(()=>window.extensionsFixture.calls.some(x=>x.cmd==="plugin:window|close"));assert.equal(await b("Keep desktop open").count(),0);
+    await p.waitForFunction(()=>window.extensionsFixture.calls.some(x=>x.cmd==="workbench_window_close"));assert.equal(await b("Keep desktop open").count(),0);
     await b("Export plugins").click();await b("Choose plugin package…").click();const trust=p.getByRole("checkbox",{name:"I trust this native formatter on this device."});
     await trust.waitFor();assert(await b("Install formatter").isDisabled());await p.getByText("Unsigned package").waitFor();await capture("installation.png");
     await trust.check();await b("Install formatter").click();await b("Disable formatter").click();await b("Enable formatter").click();await b("Remove formatter…").click();await b("Keep formatter").click();

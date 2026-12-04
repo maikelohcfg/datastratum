@@ -15,6 +15,9 @@ fn fields() -> ProfileFields {
         database: "quoted Database".into(),
         username: "database reader".into(),
         storage: ProfileStorage::Native,
+        transport: None,
+        authentication: None,
+        credential_scope: None,
         ssh: None,
         mongo: None,
         key: None,
@@ -133,6 +136,7 @@ fn a_credential_is_bound_to_its_target_and_retirement_is_durable() {
     renamed.name = "New label".into();
     renamed.environment = ProfileEnvironment::Development;
     renamed.host = "DB.EXAMPLE.INVALID".into();
+    renamed.database = "other".into();
     let metadata = store
         .save(Some((original.id, 1)), renamed.clone(), None)
         .unwrap();
@@ -149,7 +153,7 @@ fn a_credential_is_bound_to_its_target_and_retirement_is_durable() {
         match n {
             0 => changed.port += 1,
             1 => changed.host = "other.invalid".into(),
-            2 => changed.database.push('2'),
+            2 => changed.transport = Some(datastratum_core::ProfileTransport::Plain),
             3 => changed.username.push('2'),
             4 => changed.ssh = Some(route()),
             _ => changed.storage = ProfileStorage::Session,
@@ -367,8 +371,10 @@ fn unknown_files_are_unchanged_and_version_one_settings_upgrade_atomically() {
         .id;
     let old = Connection::open(&path).unwrap();
     old.execute_batch(
-        "DROP TRIGGER immutable_profile_engine; DROP TABLE direct_profile; ALTER TABLE saved_profile DROP COLUMN engine;
-         ALTER TABLE saved_profile RENAME TO profile; DROP TABLE reserved_native; PRAGMA user_version=1;",
+        "DROP TRIGGER immutable_profile_engine; DROP TABLE direct_profile; ALTER TABLE server_profile DROP COLUMN engine;
+        ALTER TABLE server_profile DROP COLUMN transport; ALTER TABLE server_profile DROP COLUMN authentication;
+        ALTER TABLE server_profile DROP COLUMN credential_scope;
+         ALTER TABLE server_profile RENAME TO profile; DROP TABLE reserved_native; PRAGMA user_version=1;",
     )
     .unwrap();
     drop(old);
@@ -407,7 +413,7 @@ fn a_failed_profile_update_rolls_back_retirement_and_preserves_the_reservation()
     let next = store.reserve_native().unwrap();
     let db = Connection::open(&path).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER fail_update BEFORE UPDATE ON saved_profile
+        "CREATE TRIGGER fail_update BEFORE UPDATE ON server_profile
         BEGIN SELECT RAISE(ABORT,'synthetic storage failure'); END;",
     )
     .unwrap();

@@ -84,24 +84,16 @@ impl Material {
             )),
             None => None,
         };
-        let password = self
-            .secret
-            .as_ref()
-            .filter(|s| !s.expose().is_empty())
-            .ok_or_else(|| {
-                diagnostic(
-                    ProfileCheckStatus::AuthError,
-                    "Use native entry to attach a credential for this target.",
-                )
-            })?;
+        let password = self.password().map_err(|check| *check)?;
         let fields = &self.fields;
-        MysqlConnection::connect_via(
+        MysqlConnection::connect_saved(
             family,
             &host,
             fields.port,
-            &fields.database,
+            fields.initial_database(),
             &fields.username,
-            password.expose(),
+            password,
+            fields.uses_tls(),
             self.ca.as_deref(),
             forward,
             packets,
@@ -112,6 +104,7 @@ impl Material {
 }
 
 pub(crate) async fn test(material: Material) -> ProfileCheck {
+    let transport = material.connection_test_transport();
     match material.connect_mysql().await {
         Ok(client) => {
             let observed = identity(MysqlIdentityState::Reported, Some(client.report()));
@@ -123,7 +116,7 @@ pub(crate) async fn test(material: Material) -> ProfileCheck {
             }
             let mut check = diagnostic(
                 ProfileCheckStatus::Ok,
-                "The verified test connection succeeded and its session closed.",
+                &format!("The test connection succeeded over {transport} and its session closed."),
             );
             check.mysql_identity = Some(observed);
             check

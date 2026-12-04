@@ -12,7 +12,7 @@ export function mysqlFamily(label: string): Family | undefined {
 }
 
 export function admittedMysqlIdentity(identity: Identity | null | undefined, engine: Family, database: string) {
-  return identity?.state === "reported" && identity.family === engine && !!identity.version && !!identity.comment && identity.database === database;
+  return identity?.state === "reported" && identity.family === engine && !!identity.version && !!identity.comment && identity.database === (database || null);
 }
 
 // Test resolves with a ProfileCheck. A refused Connect rejects with the same structured diagnostic.
@@ -26,7 +26,7 @@ export function mysqlNote(result: ProfileCheck, engine: Family, database: string
   const withCode = (title: string) => serverCode == null ? title : title + " · " + serverCode;
   const code = sqlstate ? "SQLSTATE " + sqlstate : undefined;
   if (status === "ok" && admittedMysqlIdentity(identity, engine, database)) {
-    return { title: "Test passed · " + engineLabels[engine], message: "Verified TLS and opened " + database + ". The temporary connection closed.", action: "identity", tone: "pass" };
+    return { title: "Test passed · " + engineLabels[engine], message, action: "identity", tone: "pass" };
   }
   if (identity?.state === "unavailable") return { title: withCode("Server identity unavailable"), message: "The identity query did not return a usable response. The connection closed.", code, tone: "warn", action: "endpoint" };
   if (serverCode === 1049) return { title: withCode("Unknown database"), message: "The server did not recognize this database. The connection closed.", code, tone: "error", action: "database" };

@@ -74,7 +74,7 @@ The frontend lives in `apps/desktop/src`. Generated TypeScript contracts live in
 The WebView renders the workbench and edits text. It is treated as less trusted than the host:
 
 - **No network access.** The content security policy in `apps/desktop/src-tauri/tauri.conf.json` allows `connect-src` only to `'self'` and the Tauri IPC origin. The WebView cannot open database sockets or call AI providers.
-- **No general platform APIs.** No Tauri plugins (file system, shell, HTTP) are installed. `build.rs` declares the application's commands, and a single capability, `main-shell`, grants the main window those commands plus event listening and window close.
+- **No general platform APIs.** No Tauri plugins (file system, shell, HTTP) are installed. `build.rs` declares the application's commands, and a single capability, `main-shell`, covers the primary workbench and workbench windows created by the native host. The host checks the invoking window before dispatching commands.
 - **No secrets.** Passwords are typed into native dialogs, never into the WebView, and profile responses carry only flags such as whether a credential is attached.
 - **No trusted identifiers.** The WebView names sessions and editors by ID; the host resolves paths, profile revisions and targets itself and validates every request in Rust.
 
@@ -118,7 +118,7 @@ Ownership rules apply throughout:
 - Operations carry an `OperationContext` (`crates/core/src/execution.rs`): operation ID, connection ID, connection revision and session ID. The host rechecks the saved profile's revision; if the profile changed, the session is closed rather than retargeted.
 - Sessions are never reconnected with replayed work. A lost connection or an uncertain transaction ends the session.
 
-The desktop holds up to 32 open connections, each in its own native workspace (`apps/desktop/src-tauri/src/workspaces.rs`). A workspace owns one connection's `Workbench` state and its own MongoDB browser. Every command names one workspace in the `datastratum-workspace` invoke header, and Rust refuses a missing or closed one. Background grants resolve only their own session, or for an MCP SQL grant the workspace holding its saved connection revision. They fail closed when that connection closes ([ADR-022](adr/0022-sessions-and-transactions.md)).
+A workbench window can hold up to 32 native workspaces, shared by open servers, database targets and local sources. Its Explorer can list databases without allocating a workspace for each name. Opening a database from the tree can create a child workspace for its sessions. Commands identify the workspace through the `datastratum-workspace` header. Rust checks the owning window and session. Background work resolves its recorded database target. [Server profiles and Explorer](adr/0023-server-explorer.md)
 
 ## How results are bounded and paged
 

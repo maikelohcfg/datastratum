@@ -122,7 +122,7 @@ impl MysqlSession {
             .ok_or_else(stale_page)
     }
 
-    async fn finish_catalog<T>(
+    pub(super) async fn finish_catalog<T>(
         &mut self,
         result: Result<T, CatalogError>,
     ) -> Result<T, MysqlCatalogError> {

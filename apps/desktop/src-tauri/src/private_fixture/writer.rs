@@ -131,7 +131,7 @@ async fn recheck(
     review: &Review,
 ) -> Result<()> {
     current_key(fixtures, review).await?;
-    let live = review.source.live(p).await?;
+    let live = review.source.live(w).await?;
     let observed = tokio::time::timeout(
         Duration::from_secs(35),
         datastratum_postgres::private_fixture::inspect(live.session),

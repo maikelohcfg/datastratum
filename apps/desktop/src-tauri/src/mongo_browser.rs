@@ -1,4 +1,5 @@
 pub mod aggregation;
+mod discovery;
 pub mod editing;
 use crate::activity::journal;
 use crate::profiles::Profiles;
@@ -316,6 +317,7 @@ struct Connected {
     client: Mutex<Option<MongoConnection>>,
     activity: Activity,
     catalog: Mutex<Slot>,
+    discovery_catalog: Mutex<Slot>,
     collection: Mutex<Slot>,
     edits: Mutex<editing::Edits>,
     aggregations: Mutex<aggregation::Runs>,
@@ -381,6 +383,7 @@ impl Connected {
             client: Mutex::new(Some(client)),
             activity,
             catalog: Mutex::default(),
+            discovery_catalog: Mutex::default(),
             collection: Mutex::default(),
             edits: Mutex::default(),
             aggregations: Mutex::default(),
@@ -396,7 +399,7 @@ impl Connected {
             return Err("The last document write is waiting to be recorded. The workbench will retry closing its session.".into());
         }
         let mut clean = true;
-        for slot in [&self.catalog, &self.collection] {
+        for slot in [&self.catalog, &self.discovery_catalog, &self.collection] {
             clean &= slot.lock().await.retire().await.is_ok();
         }
         if let Some(client) = self.client.lock().await.take() {
@@ -821,12 +824,18 @@ impl MongoBrowser {
         let Ok(connection) = self.connection(session_id).await else {
             return false;
         };
-        let slot = connection.catalog.lock().await;
-        if connection.ensure_open().is_err() {
-            return false;
+        for catalog in [&connection.discovery_catalog, &connection.catalog] {
+            let slot = catalog.lock().await;
+            if connection.ensure_open().is_err() {
+                return false;
+            }
+            let page = slot.active.as_ref().and_then(|read| read.page.as_ref());
+            if matches!(page.map(|p| &p.receipt.data), Some(MongoDesktopData::Catalog { collections, .. }) if collections.iter().any(|name| name == collection))
+            {
+                return true;
+            }
         }
-        let page = slot.active.as_ref().and_then(|read| read.page.as_ref());
-        matches!(page.map(|p| &p.receipt.data), Some(MongoDesktopData::Catalog { collections, .. }) if collections.iter().any(|name| name == collection))
+        false
     }
 
     /// Close the open connection for good. An error says what did not confirm it closed.

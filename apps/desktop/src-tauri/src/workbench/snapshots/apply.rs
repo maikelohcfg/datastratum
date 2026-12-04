@@ -121,7 +121,7 @@ impl Reviewed {
     }
     async fn policy(&self, profiles: &Profiles, for_write: bool) -> Result<String> {
         let owner = self.owner()?;
-        let (revision,fields,pinned,authority) = profiles.run(move|r|r.migration_profile(owner.0)).await
+        let (revision,mut fields,pinned,authority) = profiles.run(move|r|r.migration_profile(owner.0)).await
             .map_err(|_|error(Kind::Stale,"The saved target profile is unavailable. Capture the target with its current saved profile."))?;
         if revision != owner.1
             || self
@@ -134,6 +134,18 @@ impl Reviewed {
                 "The saved target revision, credential reference or authority changed. Review the current saved profile.",
             ));
         }
+        if fields.engine() != ProfileEngine::Postgresql
+            || datastratum_profiles::canonical_host(&fields.host).as_deref() != Some(&self.host)
+            || fields.port != self.port
+            || !fields.allows_database(&self.native.database)
+            || self.target.database != self.native.database
+        {
+            return Err(error(
+                Kind::Stale,
+                "The saved profile does not match the reviewed PostgreSQL endpoint and database.",
+            ));
+        }
+        fields.database.clone_from(&self.native.database);
         if self
             .route
             .as_ref()
@@ -142,16 +154,6 @@ impl Reviewed {
             return Err(error(
                 Kind::Stale,
                 "The saved PostgreSQL transport changed since approval.",
-            ));
-        }
-        if fields.engine() != ProfileEngine::Postgresql
-            || datastratum_profiles::canonical_host(&fields.host).as_deref() != Some(&self.host)
-            || fields.port != self.port
-            || fields.database != self.native.database
-        {
-            return Err(error(
-                Kind::Stale,
-                "The saved profile does not match the reviewed PostgreSQL endpoint and database.",
             ));
         }
         if for_write && fields.environment == ProfileEnvironment::Production {
@@ -189,8 +191,9 @@ impl Reviewed {
     ) -> Result<(LiveDatabase, String, String)> {
         let authority = self.policy(profiles, write).await?;
         let owner = self.owner()?;
+        let database = self.native.database.clone();
         let material = profiles
-            .run(move |r| r.saved_material(owner))
+            .run(move |r| r.saved_material_for_database(owner, &database))
             .await
             .map_err(|_| {
                 error(

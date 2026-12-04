@@ -18,6 +18,9 @@ fn fields(engine: KeyProfileEngine) -> ProfileFields {
         database: "3".into(),
         username: "reader".into(),
         storage: ProfileStorage::Native,
+        transport: None,
+        authentication: None,
+        credential_scope: None,
         ssh: None,
         mongo: None,
         key: Some(KeyProfileSettings { engine, ca: None }),
@@ -33,8 +36,11 @@ fn only_standalone_settings_and_canonical_database_indices_are_accepted() {
         assert_eq!(logical_database(input), Ok(value));
         validate(&f).unwrap();
     }
+    f.database.clear();
+    assert!(logical_database(&f.database).is_err());
+    assert_eq!(f.initial_database(), "0");
+    validate(&f).unwrap();
     for invalid in [
-        "",
         "-1",
         "+1",
         "00",
@@ -135,21 +141,21 @@ fn both_engines_reopen_with_their_own_trust_and_credential_target() {
         ));
         let mut db_changed = labels.clone();
         db_changed.database = "0".into();
-        assert_eq!(
-            store
-                .save(Some(current), db_changed.clone(), Some(reference))
-                .unwrap_err(),
-            Error::CredentialTarget
-        );
-        let mut trust_changed = labels.clone();
+        let retained = store
+            .save(Some(current), db_changed, Some(reference))
+            .unwrap();
+        assert_eq!(retained.profile.credential, Some(reference));
+        assert!(retained.retired_credential.is_none());
+        let owner = (retained.profile.id, retained.profile.revision);
+        let mut trust_changed = retained.profile.fields;
         trust_changed.key.as_mut().unwrap().ca = None;
         assert_eq!(
             store
-                .save(Some(current), trust_changed, Some(reference))
+                .save(Some(owner), trust_changed.clone(), Some(reference))
                 .unwrap_err(),
             Error::CredentialTarget
         );
-        let detached = store.save(Some(current), db_changed, None).unwrap();
+        let detached = store.save(Some(owner), trust_changed, None).unwrap();
         assert!(detached.profile.credential.is_none());
         assert_eq!(detached.retired_credential, Some(reference));
         assert!(
@@ -174,7 +180,7 @@ fn mixed_persisted_engine_settings_do_not_resolve_to_a_credential_or_authority()
     let db = Connection::open(&path).unwrap();
     assert!(
         db.execute(
-            "UPDATE saved_profile SET engine='valkey' WHERE id=?1",
+            "UPDATE server_profile SET engine='valkey' WHERE id=?1",
             [p.id.to_string()]
         )
         .is_err()

@@ -1,8 +1,9 @@
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
-import { CommandPalette, navigateTabs } from "./layout";
+import { CommandPalette } from "./layout";
+import { DocumentTabs, useExplorerAction, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { MysqlCatalog } from "./mysql-catalog";
 import { catalogOwner, useMysqlCatalog, type SourceStatus } from "./mysql-catalog-data";
 import { admittedMysqlIdentity, mysqlFamily } from "./mysql-profile";
@@ -21,6 +22,9 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   target: Target; profiles: ExplorerProfiles; status:SourceStatus; checkCurrent:()=>void; onBrowse:()=>void;
   editorRisk:RefObject<boolean>;
 }) {
+  const shared = useContext(WorkspacePresentation);
+  const workspaceElement = useWorkspaceElements();
+  const [receiptOpen, setReceiptOpen] = useState(false);
   const [side, setSide] = useState(() => !window.matchMedia("(max-width: 960px)").matches);
   const [palette, setPalette] = useState(false);
   const [branch, setBranch] = useState(true);
@@ -53,9 +57,10 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     narrow.addEventListener("change", resize);
     return () => narrow.removeEventListener("change", resize);
   }, []);
-  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>setSide(open=>!open)});
+  const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>shared ? shared.toggleExplorer() : setSide(open=>!open)});
   const open = () => profiles.open(target.connectionId);
   function showPanel(next: string) {
+    if (next === "connection") setReceiptOpen(true);
     const firstRead = next === "catalog" && !opened;
     if (firstRead) {
       if (!active) return;
@@ -63,11 +68,19 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     }
     if (window.matchMedia("(max-width:960px)").matches) setSide(false);
     queries.show(next);
-    requestAnimationFrame(() => { if (!document.querySelector("dialog[open]")) document.getElementById(firstRead ? "objects-heading" : (next==="connection" || next==="catalog"?"tab-":"mysql-tab-") + next)?.focus({preventScroll:true}); });
+    requestAnimationFrame(() => { if (!document.querySelector("dialog[open]")) workspaceElement(firstRead ? "objects-heading" : (next==="connection" || next==="catalog"?"tab-":"mysql-tab-") + next)?.focus({preventScroll:true}); });
   }
-  return <div className="workbench mysql-shell" data-side={side}>
+  useExplorerAction(action => {
+    if (action.kind === "receipt") { showPanel("connection"); return true; }
+    if (!active) return false;
+    if (action.kind === "catalog") { showPanel("catalog"); return true; }
+    if (action.kind === "query") { newQuery(); return true; }
+    if (action.kind === "mysql-object") { onBrowse(); void tables.openExplorer(action.after, action.name); return true; }
+    return false;
+  });
+  return <div className="workbench mysql-shell" data-side={side} data-shared-explorer={!!shared}>
     <nav className="rail" aria-label="Workbench areas"><div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
-      <button className="rail-button" aria-controls="mysql-side" aria-pressed={side} onClick={() => setSide(value => !value)}><Icon name="database"/>Explorer</button>
+      <button className="rail-button" aria-controls="mysql-side" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(value => !value)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled={!queries.docs.length && !canOpen}
         onClick={()=>queries.docs.length ? showPanel(queries.docs.at(-1)!.initial.editorId) : newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
     <ShortcutPreferences/></nav>
@@ -75,7 +88,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span>
       <div className="header-actions"><button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} aria-haspopup="dialog" onClick={() => setPalette(true)}>
         <Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
-        <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-controls="mysql-side" aria-pressed={side} onClick={() => setSide(value => !value)}><Icon name="side"/></button></div>
+        <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-controls="mysql-side" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(value => !value)}><Icon name="side"/></button></div>
     </header>
     <aside id="mysql-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>
       <SideHeading name="Explorer"><NewConnection profiles={profiles}/></SideHeading><h2 className="side-section">Connections</h2>
@@ -93,7 +106,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <SavedProfiles profiles={profiles} activeId={active ? target.connectionId : undefined}/>
     </aside>
     <main className="workspace-main" aria-label="Database workspace">
-      <div className="editor-tabs" role="tablist" aria-label="Open documents" onKeyDown={navigateTabs}>
+      <DocumentTabs label="Open documents" omit={receiptOpen ? [] : ["tab-connection"]}>
         <button className="editor-tab" id="tab-connection" role="tab" aria-selected={panel === "connection"} aria-controls="mysql-connection" tabIndex={panel === "connection" ? 0 : -1}
           onClick={() => showPanel("connection")}><Icon name="plug"/>Connection</button>
         {opened && <button className="editor-tab" id="tab-catalog" role="tab" aria-selected={panel === "catalog"} aria-controls="mysql-catalog" tabIndex={panel === "catalog" ? 0 : -1}
@@ -109,7 +122,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
           <button className="editor-tab" id={"mysql-tab-"+doc.initial.editorId} role="tab" aria-label={doc.name} aria-selected={panel===doc.initial.editorId}
             aria-controls={"mysql-query-"+doc.initial.editorId} tabIndex={panel===doc.initial.editorId?0:-1} onClick={()=>showPanel(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
           <button className="icon-button" aria-label={"Close "+doc.name} disabled={!!queries.closing} onClick={()=>queries.askClose(doc)}><Icon name="close"/></button></span>)}
-        <button className="mysql-new-tab" aria-label="New query tab" title="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button></div>
+        <button className="mysql-new-tab" aria-label="New query tab" title="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button></DocumentTabs>
       {(queries.opening || queries.openError || queries.closeError || queries.closeWarning) && <div className="mysql-query-notice" role="status">
         <span>{queries.closeError || queries.closeWarning || queries.openError || "Opening query session…"}</span>
         {queries.closeError ? <button className="text-action" onClick={queries.retryClose}>Retry close</button> :

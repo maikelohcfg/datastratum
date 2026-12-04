@@ -866,9 +866,7 @@ pub(crate) async fn ai_provider_codex_choose(
     registry: Registry<'_>,
     window: tauri::WebviewWindow,
 ) -> Result<AiProviderSettings> {
-    if window.label() != "main" {
-        return Err("Choose the Codex executable in the main desktop window.".into());
-    }
+    crate::workbench_windows::require_window(&window)?;
     match crate::export_picker::choose_codex(window).await? {
         Some(path) => blocking(&registry, move |r| r.choose_codex(&path)).await,
         None => blocking(&registry, |r| r.list()).await,

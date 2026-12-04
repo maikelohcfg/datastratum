@@ -1,0 +1,349 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ProfileSummary } from "../../../packages/contracts/src/index";
+import { catalogText } from "./catalog-identifier";
+import { discoverNames } from "./explorer-native";
+import { Icon, type IconName } from "./icons";
+import { catalogOwner, mysqlObjects } from "./mysql-catalog-data";
+import { mysqlFamily } from "./mysql-profile";
+import { keyFamily, schemaObjects, signalReady, type SessionContext, type Target } from "./native";
+import { engineLabels, environmentLabels, profileEngine, type ExplorerProfiles } from "./profiles";
+import { nativeMessage } from "./sql-native";
+import type { ExplorerAction } from "./workspace-documents";
+
+export type Source = { workspace: string; context: SessionContext };
+export type DatabaseSource = { workspace: string; target: Target };
+type Dispatch = (workspace: string, action: ExplorerAction) => void;
+type ReserveSelection = () => Select;
+type Select = (workspace: string, query: boolean, label: string) => void;
+type Page<T> = { entries: T[]; next: string | null; message?: string | null };
+
+function usePages<T>(read: (after: string | null) => Promise<Page<T>>) {
+  const [pages, setPages] = useState<Page<T>>({ entries: [], next: null });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const ticket = useRef(0);
+  const pending = useRef(false);
+  async function load(after: string | null) {
+    if (pending.current) return;
+    pending.current = true;
+    const issued = ++ticket.current;
+    setBusy(true); setError("");
+    try {
+      const page = await read(after);
+      if (issued === ticket.current) setPages(previous => ({ ...page, entries: after ? [...previous.entries, ...page.entries] : page.entries }));
+    } catch (reason) {
+      if (issued === ticket.current) setError(nativeMessage(reason, "The server could not list these objects."));
+    } finally {
+      if (issued === ticket.current) { pending.current = false; setBusy(false); }
+    }
+  }
+  useEffect(() => {
+    void load(null);
+    return () => { ticket.current++; pending.current = false; };
+  }, []);
+  return { ...pages, busy, error, more: () => void load(pages.next), reload: () => void load(null) };
+}
+
+function PageStatus({ page, empty, more }: {
+  page: Pick<ReturnType<typeof usePages>, "busy" | "error" | "message" | "entries" | "next" | "more" | "reload">;
+  empty: string; more: string;
+}) {
+  return <>{page.busy && <li className="tree-note" role="status">Loading…</li>}
+    {page.error && <li className="tree-note" role="status">{page.error} <button className="text-action" onClick={page.reload}>Retry</button></li>}
+    {page.message && <li className="tree-note" role="status">{page.message}</li>}
+    {!page.busy && !page.error && !page.message && !page.entries.length && <li className="tree-note">{empty}</li>}
+    {page.next && <li><button className="text-action explorer-more" disabled={page.busy} onClick={page.more}>{more}</button></li>}
+  </>;
+}
+
+function Branch({ name, icon, open, toggle, children, meta, actions, current }: {
+  name: string; icon: IconName; open: boolean; toggle: () => void; children?: ReactNode;
+  meta?: string; actions?: ReactNode; current?: boolean;
+}) {
+  return <li><div className="explorer-line">
+    <button className="tree-line" aria-expanded={open} aria-current={current ? "true" : undefined} onClick={toggle}>
+      <Icon name="chevron" className="branch-arrow"/><Icon name={icon}/>
+      <span className="explorer-node-label"><bdi>{catalogText(name).text}</bdi>{meta && <small>{meta}</small>}</span>
+    </button>{actions}
+  </div>{children}</li>;
+}
+
+function Action({ icon, children, run, label }: { icon: IconName; children: ReactNode; run: () => void; label?: string }) {
+  return <li><button className="tree-item" onClick={run} aria-label={label}><Icon name={icon}/><span>{children}</span></button></li>;
+}
+
+function SchemaBranch({ source, schema, dispatch, select }: { source: DatabaseSource; schema: string; dispatch: Dispatch; select: Select }) {
+  const launchDefault = !!source.target.environmentLaunched && schema === source.target.schema;
+  const [open, setOpen] = useState(launchDefault);
+  const [visited, setVisited] = useState(launchDefault);
+  return <Branch name={schema} icon="schema" open={open} toggle={() => {
+    select(source.workspace, true, source.target.connectionName + " / " + source.target.database);
+    setVisited(true); setOpen(value => !value);
+  }}>
+    {visited && <ul className="explorer-children" hidden={!open}>
+      <Action icon="schema" run={() => dispatch(source.workspace, { kind: "schema", schema })}>Schema overview</Action>
+      <Action icon="plus" run={() => dispatch(source.workspace, { kind: "new-table", schema })}>New table…</Action>
+      <PostgresObjects source={source} schema={schema} dispatch={dispatch}/>
+    </ul>}
+  </Branch>;
+}
+
+function PostgresObjects({ source, schema, dispatch }: { source: DatabaseSource; schema: string; dispatch: Dispatch }) {
+  const page = usePages(async after => {
+    const response = await schemaObjects({ ...source.target, schema }, after);
+    return { entries: response.objects, next: response.nextAfter };
+  });
+  const first = page.entries[0]?.name;
+  useEffect(() => {
+    if (source.target.environmentLaunched && first) signalReady(source.target.sessionId, first);
+  }, [first, source.target.sessionId, source.target.environmentLaunched]);
+  return <>{page.entries.map(object => <Action key={object.name} icon={object.kind.toLowerCase().includes("view") ? "view" : "table"}
+    run={() => dispatch(source.workspace, { kind: "object", schema, object })}>{catalogText(object.name).text}</Action>)}
+    <PageStatus page={page} empty="No visible objects" more="More objects"/>
+  </>;
+}
+
+function MysqlObjects({ source, dispatch }: { source: DatabaseSource; dispatch: Dispatch }) {
+  const owner = catalogOwner(source.target);
+  const page = usePages(async after => {
+    const result = await mysqlObjects(owner, after, source.workspace);
+    return { entries: result.objects.map(object => ({ ...object, pageId: result.pageId, after })), next: result.nextAfter };
+  });
+  // Native catalog leases name an individual page. Offer object actions from the latest page.
+  const latestPage = page.entries.at(-1)?.pageId;
+  return <>{page.entries.filter(object => object.pageId === latestPage).map(object => <Action key={object.name}
+    icon={object.objectType === "VIEW" ? "view" : "table"}
+    run={() => dispatch(source.workspace, { kind: "mysql-object", after: object.after, name: object.name })}>
+    {catalogText(object.name).text}</Action>)}
+    <PageStatus page={page} empty="No visible objects" more="Next objects"/>
+    {page.entries.length > 25 && <li><button className="text-action explorer-more" disabled={page.busy} onClick={page.reload}>First objects</button></li>}
+  </>;
+}
+
+function DiscoveredNames({ kind, source, children, empty, more, known }: {
+  kind: "schemas" | "collections"; source: DatabaseSource; children: (name: string) => ReactNode; empty: string; more: string; known?: string;
+}) {
+  const page = usePages(async after => {
+    if (kind === "schemas" && source.target.environmentLaunched) return { entries: [], next: null };
+    const result = await discoverNames(kind, source.workspace, source.target, after);
+    return { entries: result.names, next: result.next, message: result.message ?? (result.limited ? "The server limited discovery." : null) };
+  });
+  const first = page.entries[0];
+  useEffect(() => {
+    if (kind === "collections" && source.target.environmentLaunched && first) signalReady(source.target.sessionId, first);
+  }, [first, kind, source.target.sessionId, source.target.environmentLaunched]);
+  const entries = [...new Set(known ? [known, ...page.entries] : page.entries)];
+  return <>{entries.map(children)}<PageStatus page={{ ...page, entries }} empty={empty} more={more}/></>;
+}
+
+function DatabaseContents({ source, dispatch, select }: { source: DatabaseSource; dispatch: Dispatch; select: Select }) {
+  const target = source.target;
+  const workspace = source.workspace;
+  useEffect(() => {
+    if (target.environmentLaunched && keyFamily(target.engine)) signalReady(target.sessionId, "ready-to-scan");
+  }, [target.engine, target.environmentLaunched, target.sessionId]);
+  if (target.engine === "MongoDB") return <>
+    <Action icon="folder" run={() => dispatch(workspace, { kind: "catalog" })}>Collection catalog</Action>
+    <DiscoveredNames kind="collections" source={source} empty="No visible collections" more="More collections">
+      {name => <Action key={name} icon="collection" run={() => dispatch(workspace, { kind: "collection", name })}>{catalogText(name).text}</Action>}
+    </DiscoveredNames>
+  </>;
+  if (keyFamily(target.engine)) return <Action icon="keys" run={() => dispatch(workspace, { kind: "keys" })}>Browse keys</Action>;
+  return <>
+    <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>
+    {mysqlFamily(target.engine) ? <>
+      <Action icon="schema" run={() => dispatch(workspace, { kind: "catalog" })}>Database catalog</Action>
+      <MysqlObjects source={source} dispatch={dispatch}/>
+    </> : <>
+      <li><details className="explorer-tool-group"><summary className="tree-item">Database tools</summary>
+        <ul className="explorer-children">
+          <Action icon="database" run={() => dispatch(workspace, { kind: "database" })}>Database overview</Action>
+          <Action icon="activity" run={() => dispatch(workspace, { kind: "administration" })}>Administration</Action>
+          <Action icon="history" run={() => dispatch(workspace, { kind: "history" })}>Query history</Action>
+          <Action icon="file" run={() => dispatch(workspace, { kind: "drafts" })}>Private drafts</Action>
+        </ul>
+      </details></li>
+      <DiscoveredNames kind="schemas" source={source} known={source.target.schema} empty="No visible schemas" more="More schemas">
+        {schema => <SchemaBranch key={schema} source={source} schema={schema} dispatch={dispatch} select={select}/>}
+      </DiscoveredNames>
+    </>}
+  </>;
+}
+
+function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelection, current, initiallyOpen = false, liveScopes, close }: {
+  server: DatabaseSource; name: string; connect: (server: DatabaseSource, name: string) => Promise<DatabaseSource>;
+  dispatch: Dispatch; select: Select; reserveSelection: ReserveSelection; current: string | null; initiallyOpen?: boolean;
+  liveScopes: string[]; close: (scope: string) => void;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const [visited, setVisited] = useState(initiallyOpen);
+  const [heldSource, setSource] = useState<DatabaseSource | null>(name === server.target.database ? server : null);
+  const source = heldSource && liveScopes.includes(heldSource.workspace) ? heldSource : null;
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  const mounted = useRef(true);
+  const opening = useRef(false);
+  const query = server.target.engine !== "MongoDB" && !keyFamily(server.target.engine);
+  const label = server.target.connectionName + " / " + name;
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  async function admit() {
+    if (source) { select(source.workspace, query, label); return; }
+    if (opening.current) return;
+    opening.current = true;
+    const choose = reserveSelection();
+    setError(""); setPending(true);
+    try {
+      const connected = await connect(server, name);
+      if (mounted.current) { setSource(connected); choose(connected.workspace, query, label); }
+    } catch (reason) {
+      if (mounted.current) setError(nativeMessage(reason, "The server could not open this database."));
+    } finally {
+      opening.current = false;
+      if (mounted.current) setPending(false);
+    }
+  }
+  useEffect(() => { if (initiallyOpen) { setVisited(true); setOpen(true); void admit(); } }, [initiallyOpen]);
+  return <Branch name={keyFamily(server.target.engine) ? "Database " + name : name} icon="database" open={open}
+    current={!!source && current === source.workspace}
+    actions={source && source.workspace !== server.workspace ? <button className="icon-button explorer-node-action"
+      aria-label={"Disconnect database " + name} title="Disconnect database" onClick={() => close(source.workspace)}><Icon name="plug"/></button> : undefined}
+    toggle={() => { if (!open) { setVisited(true); void admit(); } else if (source) select(source.workspace, query, label); setOpen(!open); }}>
+    {visited && <ul className="explorer-children" hidden={!open}>
+      {source && <DatabaseContents source={source} dispatch={dispatch} select={select}/>}
+      {!source && !pending && !error && <Action icon="plug" run={() => void admit()}>Open database</Action>}
+      {pending && <li className="tree-note" role="status">Opening database…</li>}
+      {error && <li className="tree-note" role="status">{error} <button className="text-action" onClick={() => void admit()}>Retry</button></li>}
+    </ul>}
+  </Branch>;
+}
+
+function ServerDatabases({ server, connect, dispatch, select, reserveSelection, current, hidden, liveScopes, close }: {
+  server: DatabaseSource; connect: (server: DatabaseSource, name: string) => Promise<DatabaseSource>;
+  dispatch: Dispatch; select: Select; reserveSelection: ReserveSelection; current: string | null; hidden: boolean;
+  liveScopes: string[]; close: (scope: string) => void;
+}) {
+  const page = usePages(async after => {
+    if (server.target.environmentLaunched) return { entries: [], next: null };
+    const result = await discoverNames("databases", server.workspace, server.target, after);
+    return { entries: result.names, next: result.next, message: result.message ?? (result.limited ? "The server limited database discovery." : null) };
+  });
+  const [manual, setManual] = useState(false);
+  const [name, setName] = useState("");
+  const [submitted, setSubmitted] = useState<string[]>([]);
+  const all = new Set([server.target.database, ...page.entries, ...submitted].filter(Boolean));
+  return <ul className="explorer-children" hidden={hidden}>
+    {[...all].map(database => <DatabaseBranch key={database} name={database} server={server} connect={connect} dispatch={dispatch}
+      select={select} reserveSelection={reserveSelection} current={current} initiallyOpen={submitted.includes(database) || server.target.environmentLaunched && database === server.target.database} liveScopes={liveScopes} close={close}/>)}
+    {!server.target.environmentLaunched && <>
+      <PageStatus page={page} empty="No additional databases listed" more="More databases"/>
+      <Action icon="plus" run={() => setManual(value => !value)}>Enter database name…</Action>
+    </>}
+    {manual && <li><form className="explorer-manual" onSubmit={event => {
+      event.preventDefault();
+      if (!name) return;
+      setSubmitted(names => names.includes(name) ? names : [...names, name]); setName("");
+    }}>
+      <label>Database name<input value={name} onChange={event => setName(event.target.value)} maxLength={256} autoFocus required/></label>
+      <button className="text-action" type="submit">Open database</button>
+    </form></li>}
+  </ul>;
+}
+
+function ConnectedServer({ source, connect, dispatch, select, reserveSelection, current, profile, close, newWindow, liveScopes }: {
+  source: DatabaseSource; connect: (source: DatabaseSource, name: string) => Promise<DatabaseSource>;
+  dispatch: Dispatch; select: Select; reserveSelection: ReserveSelection; current: string | null;
+  profile: () => void; close: (scope: string) => void; newWindow?: () => void; liveScopes: string[];
+}) {
+  const [open, setOpen] = useState(source.target.environmentLaunched);
+  const [visited, setVisited] = useState(source.target.environmentLaunched);
+  const { workspace, target } = source;
+  return <Branch name={target.connectionName} icon="server" open={open}
+    meta={`${target.engine} · ${target.environment} · Connected`} toggle={() => {
+      select(workspace, !!target.database && !keyFamily(target.engine) && target.engine !== "MongoDB", target.connectionName + " / " + target.database);
+      setVisited(true); setOpen(value => !value);
+    }} actions={<details className="explorer-actions"><summary className="icon-button" aria-label={"Actions for " + target.connectionName}>⋯</summary>
+      <div className="explorer-menu">
+        {!target.environmentLaunched && <button onClick={profile}><Icon name="edit"/>Connection profile</button>}
+        {newWindow && <button onClick={newWindow}><Icon name="external"/>Open in New Window</button>}
+        <button onClick={() => close(workspace)}><Icon name="plug"/>Disconnect</button>
+      </div></details>}>
+    {visited && <ServerDatabases server={source} connect={connect} dispatch={dispatch} select={select} reserveSelection={reserveSelection} current={current} hidden={!open} liveScopes={liveScopes} close={close}/>}
+  </Branch>;
+}
+
+function SavedServer({ profile, open, newWindow }: { profile: ProfileSummary; open: () => void; newWindow: () => void }) {
+  return <li className="explorer-line">
+    <button className="tree-line" aria-label={"Open profile " + profile.fields.name} onClick={open}>
+      <Icon name="server"/><span className="explorer-node-label"><bdi>{catalogText(profile.fields.name).text}</bdi>
+        <small>{engineLabels[profileEngine(profile.fields)]} · {environmentLabels[profile.fields.environment]} · Disconnected</small></span>
+    </button>
+    <button className="icon-button explorer-node-action" aria-label={`Open ${profile.fields.name} in New Window`}
+      title="Open in New Window" onClick={newWindow}><Icon name="external"/></button>
+  </li>;
+}
+
+function LocalSource({ source, dispatch, select, close }: { source: Source; dispatch: Dispatch; select: Select; close: () => void }) {
+  const [open, setOpen] = useState(false);
+  const { context, workspace } = source;
+  if (context.state !== "sqlite" && context.state !== "sqlite_closed" && context.state !== "duckdb" && context.state !== "duckdb_closed" && context.state !== "analytics") return null;
+  const live = context.state === "sqlite" || context.state === "duckdb" || context.state === "analytics";
+  const name = context.state === "analytics" ? "Local analytics" : context.receipt.name;
+  return <Branch name={name} icon="file" open={open} meta={live ? "Open" : "Closed"} toggle={() => {
+    select(workspace, live && context.state !== "analytics", name); setOpen(value => !value);
+  }} actions={<button className="icon-button explorer-node-action" aria-label={"Close " + name} onClick={close}><Icon name="close"/></button>}>
+    {open && <ul className="explorer-children">
+      <Action icon="file" run={() => dispatch(workspace, { kind: context.state === "analytics" ? "analytics" : "receipt" })}>
+        {context.state === "analytics" ? "Open analytics" : "Connection details"}</Action>
+      {live && context.state !== "analytics" && <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>}
+      {live && context.state === "sqlite" && <Action icon="schema" run={() => dispatch(workspace, { kind: "catalog" })}>Database catalog</Action>}
+    </ul>}
+  </Branch>;
+}
+
+export function Explorer({ sources, profiles, connect, dispatch, close, openWindow, utilities, hidden, atLimit, liveScopes }: {
+  sources: Source[]; profiles: ExplorerProfiles; connect: (server: DatabaseSource, name: string) => Promise<DatabaseSource>;
+  dispatch: Dispatch; close: (workspace: string) => void; openWindow: (profile: string) => void;
+  utilities: (action: ExplorerAction) => void; hidden: boolean; atLimit: boolean; liveScopes: string[];
+}) {
+  const [selection, setSelection] = useState<{ workspace: string; query: boolean; label: string } | null>(null);
+  const selectionTicket = useRef(0);
+  const reserveSelection: ReserveSelection = () => {
+    const issued = ++selectionTicket.current;
+    setSelection(null);
+    return (workspace, query, label) => {
+      if (selectionTicket.current === issued) setSelection({ workspace, query, label });
+    };
+  };
+  const select: Select = (...choice) => reserveSelection()(...choice);
+  const chosen = selection?.query && liveScopes.includes(selection.workspace) ? selection : null;
+  const activeProfiles = new Set(sources.flatMap(s => s.context.state === "connected" ? [s.context.target.connectionId] : []));
+  const current = selection?.workspace ?? null;
+  return <aside className="window-explorer" aria-label="Explorer" hidden={hidden}>
+    <div className="side-heading"><h1>Explorer</h1><div className="side-actions">
+      <button className="icon-button" aria-label="New SQL for selected database" disabled={!chosen}
+        title={chosen ? "New SQL · " + chosen.label : "Select a SQL database to open an editor"}
+        onClick={() => { if (chosen) dispatch(chosen.workspace, { kind: "query" }); }}><Icon name="code"/></button><button className="icon-button" id="new-connection" aria-label="New connection"
+      title="New connection" disabled={atLimit} onClick={() => profiles.open(null)}><Icon name="plus"/></button></div></div>
+    <h2 className="side-section">Connections</h2>
+    {profiles.failed && <p className="tree-note" role="status">Couldn’t load saved profiles. <button className="text-action" onClick={() => void profiles.reload()}>Reload profiles</button></p>}
+    <ul className="explorer-tree">
+      {sources.map(({ workspace, context }) => context.state === "connected"
+        ? <ConnectedServer key={workspace + context.target.sessionId} source={{ workspace, target: context.target }} connect={connect}
+          dispatch={dispatch} select={select} reserveSelection={reserveSelection} current={current} liveScopes={liveScopes} profile={() => profiles.open(context.target.connectionId)}
+          close={close} newWindow={context.target.environmentLaunched ? undefined : () => openWindow(context.target.connectionId)}/>
+        : <LocalSource key={workspace} source={{ workspace, context }} dispatch={dispatch} select={select} close={() => close(workspace)}/>)}
+      {profiles.list.filter(profile => !activeProfiles.has(profile.id)).map(profile => <SavedServer key={profile.id} profile={profile}
+        open={() => profiles.open(profile.id)} newWindow={() => openWindow(profile.id)}/>)}
+    </ul>
+    {profiles.after && <button className="text-action more-profiles" disabled={profiles.loading} onClick={profiles.more}>Load more profiles</button>}
+    <h2 className="side-section explorer-tools-heading">Workspace</h2>
+    <ul className="explorer-tree">
+      <Action icon="folder" run={() => utilities({ kind: "portable" })}>Open workspace…</Action>
+      <Action icon="folder" run={() => utilities({ kind: "snapshots" })}>Saved schema snapshots</Action>
+      <Action icon="activity" run={() => utilities({ kind: "activity" })}>Background jobs</Action>
+      <Action icon="activity" run={() => utilities({ kind: "analytics" })}>Local analytics</Action>
+      <Action icon="plug" run={() => utilities({ kind: "plugins" })}>Export plugins</Action>
+      <Action icon="activity" run={() => utilities({ kind: "clients" })}>External clients</Action>
+    </ul>
+  </aside>;
+}

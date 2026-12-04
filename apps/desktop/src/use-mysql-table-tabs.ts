@@ -1,10 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { EditorCloseError, MysqlCatalogSource, MysqlTableSnapshot } from "../../../packages/contracts/src/index";
-import type { SourceStatus } from "./mysql-catalog-data";
+import { mysqlObjects, type SourceStatus } from "./mysql-catalog-data";
 import { checkedTable, dataError, mysqlTable } from "./mysql-table-native";
 
 type Document = { snapshot: MysqlTableSnapshot; atRisk: boolean };
-type Opening = { id: string; name: string; pageId: string; freshFrom?: string };
+type Opening = { id: string; name: string; pageId: string; freshFrom?: string; explorerAfter?: string | null };
 
 export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStatus, panel: string, show: (id: string) => void, selectedPage?: string, selectedName?: string) {
   const [documents, setDocuments] = useState<Document[]>([]);
@@ -32,10 +32,19 @@ export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStat
     inFlight.current = true; setBusy(true); setError(""); setRetry(null);
     const issued = sequence.current;
     try {
+      if (request.explorerAfter !== undefined && !request.pageId) {
+        // The catalog document can supersede Explorer’s page while both views stay open.
+        const page = await mysqlObjects(source, request.explorerAfter);
+        if (!mounted.current || latest.current.status !== "active" || issued !== sequence.current) return;
+        if (!page.objects.some(object => object.name === request.name)) {
+          throw "This object moved or is no longer listed. Reload the database objects.";
+        }
+        request = { ...request, pageId: page.pageId };
+      }
       const response = request.freshFrom ? await mysqlTable.fresh({ source, dataId:request.freshFrom }, request.id)
         : await mysqlTable.open(source, request.pageId, request.name, request.id);
       const snapshot = checkedTable(response, source, request.name);
-      const changed = !request.freshFrom && (latest.current.selectedPage !== request.pageId || latest.current.selectedName !== request.name);
+      const changed = !request.freshFrom && request.explorerAfter === undefined && (latest.current.selectedPage !== request.pageId || latest.current.selectedName !== request.name);
       if (!mounted.current || latest.current.status !== "active" || issued !== sequence.current || changed || document.querySelector("dialog[open]")) {
         await mysqlTable.close({ source, dataId:snapshot.dataId }); return;
       }
@@ -71,6 +80,8 @@ export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStat
   }, []);
   return { documents, error, busy, toClose, close, update, cancelClose:() => setToClose(null),
     open:(pageId:string, name:string) => open(retry?.name === name && retry.pageId === pageId ? retry : {id:crypto.randomUUID(), name, pageId}),
+    openExplorer:(after:string|null, name:string) => open(retry?.explorerAfter === after && retry.name === name ? retry
+      : {id:crypto.randomUUID(), name, pageId:"", explorerAfter:after}),
     fresh:(snapshot:MysqlTableSnapshot) => open({id:crypto.randomUUID(), name:snapshot.objectName, pageId:"", freshFrom:snapshot.dataId}),
     retry:retry ? () => open(retry) : null,
     askClose:(doc:Document) => { if (!inFlight.current) { if (doc.atRisk) setToClose(doc); else void close(doc); } },

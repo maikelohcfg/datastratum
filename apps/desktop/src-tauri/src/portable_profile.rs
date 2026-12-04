@@ -23,11 +23,12 @@ fn describe(id: String, revision: u32, fields: ProfileFields) -> Option<Portable
         ProfileEnvironment::Staging => "staging",
         ProfileEnvironment::Production => "production",
     };
+    let database = fields.initial_database().to_owned();
     Some(PortableProfile {
         id,
         revision,
         name: fields.name,
-        database: fields.database,
+        database,
         environment: environment.into(),
         driver: "postgresql".into(),
     })
@@ -106,21 +107,23 @@ pub(crate) async fn source(
 
 pub(crate) async fn connect<R: Runtime>(
     app: &AppHandle<R>,
-    workspace: &crate::workspaces::Workspace,
+    workspace: &std::sync::Arc<crate::workspaces::Workspace>,
     profile: &PortableProfile,
     admit: impl Fn(Box<dyn FnOnce() + '_>) -> Result<()>,
 ) -> Result<WorkbenchTarget> {
+    if workspace.is_database_target() {
+        return Err("Open this portable connection from a server workspace.".into());
+    }
     let w = &workspace.workbench;
     let p = app.state::<Profiles>();
     let mongo = &workspace.mongo;
     let _action = p.actions.lock().await;
     let _route = mongo.route.lock().await;
-    if app
-        .state::<crate::workspaces::Workspaces>()
-        .open_elsewhere(id(&profile.id)?, workspace.key())
-        .await
-    {
-        return Err("This profile is already open in another connection tab.".into());
+    let owner = (id(&profile.id)?, profile.revision);
+    let workspaces = app.state::<crate::workspaces::Workspaces>();
+    workspaces.check_database_owner(workspace.key(), owner)?;
+    if workspaces.open_elsewhere(owner.0, workspace.key()).await {
+        return Err("This server is already connected in this window.".into());
     }
     if let Some(target) = w.saved_postgres_target().await {
         let captured = source(w, &p, &target.session_id, profile).await?;
@@ -135,8 +138,10 @@ pub(crate) async fn connect<R: Runtime>(
         );
     }
     with_profile(&p, profile, || admit(Box::new(|| {})))?;
-    let owner = (id(&profile.id)?, profile.revision);
+    workspace.clear_server_login();
     let material = p.run(move |r| r.saved_material(owner)).await?;
+    let login = crate::profiles::ServerLogin::capture(owner, &material);
+    let scoped_profiles = p.with_login_from(workspace);
     let fields = material.fields.clone();
     with_profile(&p, profile, || admit(Box::new(|| {})))?;
     #[cfg(test)]
@@ -151,7 +156,7 @@ pub(crate) async fn connect<R: Runtime>(
             None => error.message,
         })?;
     let context = w
-        .connect_saved_when(live, owner, fields, &p, |target, publish| {
+        .connect_saved_when(live, owner, fields, &scoped_profiles, |target, publish| {
             if target.database != profile.database {
                 return Err(STALE.into());
             }
@@ -161,6 +166,7 @@ pub(crate) async fn connect<R: Runtime>(
     let WorkbenchContext::Connected { target } = context else {
         return Err(STALE.into());
     };
+    workspace.retain_server_login(login);
     mongo.selected_other().await;
     w.keys.selected_other().await;
     Ok(*target)

@@ -1,32 +1,78 @@
-.connection-shell { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
-.connection-pane { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-.connection-shell .workbench { height: auto; flex: 1 1 0; min-height: 0; }
-.connection-strip {
-  flex: none; display: flex; align-items: stretch; gap: 4px; height: 33px; padding: 0 8px 0 0;
-  background: var(--rail); color: var(--rail-ink); font-size: 11.5px;
+.connection-shell {
+  height: 100vh; height: 100dvh; display: grid;
+  --window-rail-width: 64px;
+  grid-template-columns: var(--window-rail-width) clamp(205px, 22vw, 272px) minmax(0, 1fr);
 }
-.connection-tabs { display: flex; align-items: stretch; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-.connection-tab { display: flex; align-items: center; flex: none; max-width: 330px; border-right: 1px solid var(--rail-hover); }
-.connection-tab:has([aria-selected=true]) { background: var(--paper); color: var(--ink); box-shadow: inset 0 2px var(--rule); }
-.connection-tab > [role=tab] { display: flex; align-items: center; gap: 7px; min-width: 0; height: 100%; padding: 0 4px 0 12px; white-space: nowrap; }
-.connection-tab > [role=tab]:focus-visible, .connection-tab-close:focus-visible, .connection-new:focus-visible { outline-color: var(--rail-focus); }
-.connection-tab:has([aria-selected=true]) :focus-visible { outline-color: var(--rule); }
-.connection-tab:not(:has([aria-selected=true])):hover { background: var(--rail-hover); }
-.connection-tab-engine { font: 600 10px/1 var(--mono); letter-spacing: .2px; opacity: .85; }
-.connection-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-.connection-tab-environment { padding: 1px 6px; border: 1px solid currentColor; border-radius: 3px; font-size: 10px; font-weight: 650; line-height: 14px; }
-.connection-tab.production .connection-tab-environment { border-width: 2px; text-transform: uppercase; letter-spacing: .4px; }
-.connection-tab-state { opacity: .8; font-size: 10.5px; }
-.connection-tab.live .connection-tab-state::before {
-  content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--connected); vertical-align: 1px;
+.connection-shell[data-explorer-open=false] { grid-template-columns: var(--window-rail-width) 0 minmax(0, 1fr); }
+.connection-shell::before { content: ""; grid-column: 1; grid-row: 1; background: var(--rail); }
+.window-explorer {
+  grid-column: 2; grid-row: 1; min-height: 0; min-width: 0; overflow: auto; background: var(--side);
+  border-right: 1px solid var(--line);
 }
-.connection-tab-close, .connection-new { display: inline-grid; place-items: center; width: 24px; height: 24px; margin: auto 4px; border-radius: 4px; color: inherit; }
-.connection-tab-close .icon { width: 12px; height: 12px; }
-.connection-tab-close:hover, .connection-new:hover:not(:disabled) { background: var(--rail-select); color: #fff; }
-.connection-tab:has([aria-selected=true]) .connection-tab-close:hover { background: var(--active); color: var(--ink); }
-.connection-new .icon { width: 14px; height: 14px; }
-.connection-new:disabled { opacity: .5; color: inherit; }
-.connection-notice { align-self: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.connection-more { flex: none; align-self: center; height: 24px; padding: 0 7px; border-radius: 4px; color: inherit; font-size: 11px; font-weight: 600; white-space: nowrap; }
-.connection-more:hover { background: var(--rail-select); color: #fff; }
-.connection-more:focus-visible { outline-color: var(--rail-focus); }
+.window-explorer .side-heading {
+  position: sticky; top: 0; z-index: 4; height: 53px; margin-bottom: 11px;
+  background: var(--side); border-bottom: 1px solid var(--line);
+}
+.explorer-tree, .explorer-children { list-style: none; margin: 0; padding: 0; }
+.explorer-tree { padding: 0 7px; }
+.explorer-children { margin-inline: 10px 0; padding-inline-start: 6px; border-inline-start: 1px solid var(--line); }
+.explorer-line { display: flex; align-items: center; gap: 2px; }
+.explorer-line > .tree-line { flex: 1; min-width: 0; gap: 5px; padding: 5px; height: auto; min-height: 28px; }
+.window-explorer .branch-arrow { flex: 0 0 auto; width: 10px; height: 10px; }
+.window-explorer [aria-expanded=true] .branch-arrow { transform: rotate(90deg); }
+.explorer-node-label { min-width: 0; display: grid; text-align: left; }
+.explorer-node-label bdi, .explorer-node-label small, .explorer-tree .tree-item span {
+  display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.explorer-node-label small { font-size: 10px; color: var(--muted); }
+.window-explorer [aria-current=true] { background: var(--active); color: var(--emphasis); }
+.explorer-tree .tree-item { min-width: 0; text-align: left; }
+.explorer-tree .icon { flex-shrink: 0; }
+.explorer-tree .tree-note { margin: 4px 6px 6px; overflow-wrap: anywhere; }
+.explorer-node-action { width: 25px; height: 25px; }
+.explorer-tools-heading { margin-top: 18px; }
+.explorer-more { margin: 5px 9px; }
+.explorer-actions { position: relative; }
+.explorer-actions summary { cursor: pointer; font-size: 19px; }
+.explorer-menu {
+  position: absolute; right: 0; min-width: 174px; z-index: 3; padding: 4px; background: var(--paper);
+  border: 1px solid var(--line); border-radius: 5px; box-shadow: 0 5px 18px var(--shadow, #0002);
+}
+.explorer-menu button { display: flex; align-items: center; gap: 7px; width: 100%; padding: 7px; text-align: left; white-space: nowrap; }
+.explorer-menu button:hover { background: var(--active); }
+.explorer-manual { display: grid; gap: 5px; margin: 6px; }
+.explorer-manual input { display: block; width: 100%; min-width: 0; padding: 5px; background: var(--paper); border: 1px solid var(--line); }
+.connection-content, .connection-pane { min-width: 0; min-height: 0; display: flex; flex: 1 1 0; flex-direction: column; }
+.connection-content { position: relative; grid-column: 3; grid-row: 1; }
+.connection-shell .workbench { height: auto; flex: 1 1 0; min-height: 0; grid-template-columns: 0 var(--side-width) minmax(0, 1fr); }
+.connection-shell .workbench > .rail { position: fixed; inset: 0 auto 0 0; width: var(--window-rail-width); z-index: 3; }
+.connection-content:has(> .window-document-tabs [role=tab]) .workbench { grid-template-rows: 53px 49px minmax(0, 1fr) 29px; }
+.connection-content:has(> .window-document-tabs [role=tab]) .workbench > :is(.workspace-main, .side-panel, .side-splitter) { grid-row: 3; }
+.connection-content:has(> .window-document-tabs [role=tab]) .workbench > .status-bar { grid-row: 4; }
+.window-document-tabs:empty, .window-document-tabs:not(:has([role=tab])) { display: none; }
+.window-document-tabs { min-height: 49px; }
+.connection-content:has(.connection-pane:not([hidden]) .workbench) > .window-document-tabs {
+  position: absolute; inset: 53px 0 auto; height: 49px; z-index: 2;
+}
+.window-document-group { display: contents; }
+.window-document-tabs .editor-tab { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding-block: 4px; }
+.window-document-tabs .editor-tab small { max-width: 100%; color: var(--muted); font-size: 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.window-document-label { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.window-document-label .icon { flex: none; }
+.connection-notice { order: 1; margin: 0; padding: 7px 14px; border-top: 1px solid var(--line); color: var(--sub); font-size: 12px; }
+.connection-notice button { margin-inline: 5px; }
+.window-show-explorer { position: absolute; bottom: 0; left: 1px; z-index: 2; background: var(--paper); }
+.window-workspace-empty { display: grid; place-content: center; justify-items: center; flex: 1; color: var(--sub); }
+.window-workspace-empty h2 { margin-bottom: 0; font-size: 16px; }
+.connection-pane .workbench[data-shared-explorer=true] { --side-width: 0px !important; }
+.connection-pane .workbench[data-shared-explorer=true] > .side-panel { display: none; }
+.connection-pane .workbench[data-shared-explorer=true] > .side-splitter { display: none; }
+@media (max-width: 760px) {
+  .connection-shell { --window-rail-width: 51px; grid-template-columns: var(--window-rail-width) min(35vw, 205px) minmax(0, 1fr); }
+}
+
+.explorer-tool-group summary { cursor: pointer; user-select: none; }
+.explorer-tool-group summary::marker { color: var(--muted); }
+.explorer-tool-group summary .icon { margin-inline: 4px; vertical-align: -3px; }
+.explorer-tool-group summary { display: list-item; min-height: 26px; padding: 4px 6px; }
+.explorer-tool-group summary:hover { background: var(--soft); }

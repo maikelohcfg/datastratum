@@ -87,6 +87,9 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
             state.pause_comparison_fixture().await;
         }
         if matches!(request, ComparisonTool::Propose { .. }) {
+            if app.get_webview_window(&review.window_owner).is_none() {
+                return Err(CHANGED.into());
+            }
             let request_id = new_id();
             let (tx, rx) = oneshot::channel();
             review.pair.with_authority(&app.state::<Profiles>(), || {
@@ -99,8 +102,12 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
                         taken: false,
                         ack: Some(tx),
                     });
-                    app.emit_to("main", "mcp-migration-request", &request_id)
-                        .map_err(|_| "The desktop review is unavailable.".to_string())
+                    app.emit_to(
+                        review.window_owner.as_str(),
+                        "mcp-migration-request",
+                        &request_id,
+                    )
+                    .map_err(|_| "The desktop review is unavailable.".to_string())
                 })
             })?;
             let opened = timeout(OPEN_LIFE, rx)

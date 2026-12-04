@@ -961,6 +961,9 @@ fn physical_routes_and_mixed_locks_are_explicit() {
         database: "orders".into(),
         username: "writer".into(),
         storage: ProfileStorage::Session,
+        transport: None,
+        authentication: None,
+        credential_scope: None,
         ssh: Some(SshSettings {
             host: "one.example".into(),
             port: 22,

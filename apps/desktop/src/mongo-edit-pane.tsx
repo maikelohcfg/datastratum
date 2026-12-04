@@ -96,7 +96,7 @@ export function MongoEditPane({ edit, fresh }: { edit: MongoEditing; fresh: (id?
       {!!intro && <p className="me-intro">{intro}</p>}
       <div className="me-owner"><header><span className="target-tag">{target.environment}</span><strong>{target.connectionName}</strong></header><dl>
         <dt>Database</dt><dd>{target.database}</dd><dt>Collection</dt><dd>{c.collection}</dd>
-        <dt>Database user</dt><dd>{review?.databaseUser ?? c.field.databaseUser}</dd><dt>Collection session</dt><dd>{review?.collectionSessionId ?? c.field.collectionSessionId}</dd>
+        <dt>Database user</dt><dd>{(review?.databaseUser ?? c.field.databaseUser) || "No authentication"}</dd><dt>Collection session</dt><dd>{review?.collectionSessionId ?? c.field.collectionSessionId}</dd>
         <dt>_id</dt><dd className="me-id">{c.field.documentId}<span>ObjectId</span></dd></dl></div>
       <div className="me-field-name"><h3>{field}</h3><span className="mg-type" data-group="number">Int64</span></div>
       <Comparison original={original} proposed={editing ? undefined : review?.proposed} observed={observed} verified={status === "unknown"}/>

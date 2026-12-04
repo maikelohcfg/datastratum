@@ -1,6 +1,7 @@
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { SideHeading } from "./catalog";
+import { DocumentTabs, useExplorerAction, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { Icon, type IconName } from "./icons";
 import { KeyInspector, KeyName, KeyState } from "./key-inspector";
 import { byteCount, escapedKey } from "./key-bytes";
@@ -10,7 +11,7 @@ import { HashBrowser } from "./hash-browser";
 import { useHashRead } from "./hash-read";
 import { useKeyRead, type KeyRead } from "./key-read";
 import { keyFamily, type Target } from "./native";
-import { connectedKeyIdentity } from "./key-profile";
+import { connectedKeyIdentity, keyAuthentication } from "./key-profile";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import "./key-workbench.css";
 
@@ -40,10 +41,13 @@ function listState(read: KeyRead) {
       ? "The server returned a continuation. Scan next to continue this iteration." : "The server returned cursor 0 for this batch. The iteration is complete.", warning: stopped };
 }
 
-export default function KeyWorkbench({ target, adopt, profiles: list, checkCurrent }: {
-  target: Target; adopt: (next: Target) => void; profiles?: ExplorerProfiles; checkCurrent?: () => void;
+export default function KeyWorkbench({ target, adopt, profiles: list, checkCurrent, dismiss }: {
+  target: Target; adopt: (next: Target) => void; profiles?: ExplorerProfiles; checkCurrent?: () => void; dismiss?: () => void;
 }) {
+  const shared = useContext(WorkspacePresentation);
+  const workspaceElement = useWorkspaceElements();
   const read = useKeyRead(target, adopt), { owner, ended, scan, detail } = read;
+  const authentication = keyAuthentication(owner.keyUsername);
   const editing = useKeyEdit(target,read), change = editing.view;
   const hash=useHashRead(target,read), [hashTab,setHashTab]=useState(false), hashActive=hashTab && !!hash.state;
   const profiles = list && {...list,open:(id:string | null) => editing.beforeLeave(() => list.open(id),true)};
@@ -70,7 +74,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
       masterFocus.current = false;
       if (["kb-next", "kb-restart", "open-commands", ""].includes(document.activeElement?.id ?? "")) focusRow(0);
     }
-    if (afterReopen.current && ready) { afterReopen.current = false; document.getElementById("kb-next")?.focus(); }
+    if (afterReopen.current && ready) { afterReopen.current = false; workspaceElement("kb-next")?.focus(); }
   }, [scan.phase, page, ended, ready, !!change]);
   useLayoutEffect(() => {
     if (change) setShowDetail(true);
@@ -79,7 +83,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   }, [change?.phase]);
   useLayoutEffect(() => {
     if (detailFocus.current && showDetail) { detailFocus.current = false; region.current?.focus({ preventScroll: true }); }
-    if (againFocus.current && detail && !detail.reading) { againFocus.current = false; document.getElementById("kb-inspect-again")?.focus({ preventScroll: true }); }
+    if (againFocus.current && detail && !detail.reading) { againFocus.current = false; workspaceElement("kb-inspect-again")?.focus({ preventScroll: true }); }
   }, [detail, showDetail]);
   useLayoutEffect(() => {
     if (returningToList.current && !showDetail) { returningToList.current=false; focusRow(focused); }
@@ -89,7 +93,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     m.addEventListener("change", resize);
     return () => m.removeEventListener("change", resize);
   }, []);
-  const keys=useWorkbenchShortcuts({palette:()=>setCommands(open=>!open),side:()=>setSide(open=>!open)});
+  const keys=useWorkbenchShortcuts({palette:()=>setCommands(open=>!open),side:()=>shared ? shared.toggleExplorer() : setSide(open=>!open)});
   function back() {
     returningToList.current = true;
     setShowDetail(false);
@@ -122,7 +126,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     ? () => { setHashTab(true); void hash.open(evidence.hashCaptureId!,selected); } : undefined;
   function showTab(fields:boolean, focus=false) {
     setHashTab(fields);
-    if (focus) document.getElementById(fields ? "hash-tab" : "key-tab")?.focus({preventScroll:true});
+    if (focus) workspaceElement(fields ? "hash-tab" : "key-tab")?.focus({preventScroll:true});
   }
   function tabKeys(e:KeyboardEvent<HTMLDivElement>) {
     if (!hash.state || !["Home","End","ArrowLeft","ArrowRight"].includes(e.key)) return;
@@ -150,14 +154,19 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     ? "Session ended" : change?.review ? "1 staged edit" : change ? "Editing string" : null;
   const previousUnknown = editing.archives.at(-1);
   const announcement = badge ?? (detail?.reading ? "Inspecting key." : detail?.evidence ? "Key inspected. Type and expiry are available." : [state.status, state.count].join(". "));
-  return <div className="workbench kb-shell" data-side={side}>
+  useExplorerAction(action => {
+    if (action.kind !== "keys") return false;
+    showTab(false);
+    return true;
+  });
+  return <div className="workbench kb-shell" data-side={side} data-shared-explorer={!!shared}>
     <nav className="rail" aria-label="Workbench areas"><div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
-      <button className="rail-button" aria-pressed={side} onClick={() => setSide(v => !v)}><Icon name="database"/>Explorer</button>
+      <button className="rail-button" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(v => !v)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button><ShortcutPreferences/></nav>
     <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider"/><span className="workspace-name"><Icon name="workspace"/>Local workspace</span>
       <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={() => setCommands(true)}>
         <Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
-        <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={side} aria-controls="kb-side" onClick={() => setSide(v => !v)}><Icon name="side"/></button></div></div></header>
+        <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={shared?.explorerOpen ?? side} aria-controls="kb-side" onClick={() => shared ? shared.toggleExplorer() : setSide(v => !v)}><Icon name="side"/></button></div></div></header>
     <aside id="kb-side" className="side-panel" hidden={!side} aria-label="Workspace navigation"><SideHeading name="Explorer">
       {profiles && <div className="side-actions"><NewConnection profiles={profiles}/></div>}</SideHeading><h2 className="side-section">Connections</h2>
       <ul className="catalog-tree"><li className="tree-connection"><button className="tree-line connection-line" aria-expanded={serverExpanded} onClick={() => setServerExpanded(v => !v)}>
@@ -167,9 +176,10 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
           <Icon name="chevron" className="branch-arrow"/><Icon name="database"/><span className="tree-label">Database {owner.database}</span></button>
           <ul className="branch-children" hidden={!dbExpanded}><li><button className="tree-item" aria-current="true" onClick={()=>{showTab(false);back();}}><Icon name="key"/><span>Keys</span></button></li></ul></li></ul></li></ul>
       {profiles && <SavedProfiles profiles={profiles} activeId={owner.connectionId}/>}</aside>
-    <main className="workspace-main"><div className="editor-tabs" role="tablist" aria-label="Open documents" onKeyDown={tabKeys}><button className="editor-tab" id="key-tab" role="tab"
+    <main className="workspace-main"><DocumentTabs label="Open documents" onKeyDown={tabKeys}><div className="table-doc-tab"><button className="editor-tab" id="key-tab" role="tab"
       tabIndex={hashActive ? -1 : 0} aria-selected={!hashActive} aria-controls="kb-work" onClick={()=>{if(hashActive) showTab(false); else back();}}><Icon name="key"/>Keys</button>
-      {hash.state && <button className="editor-tab" id="hash-tab" role="tab" aria-selected={hashActive} tabIndex={hashActive ? 0 : -1} aria-controls="hash-work" onClick={()=>showTab(true)}><Icon name="table"/>Hash fields</button>}</div>
+      {shared && dismiss && <button className="table-close-tab" aria-label="Close key browser" onClick={() => editing.beforeLeave(dismiss, true)}><Icon name="close"/></button>}</div>
+      {hash.state && <button className="editor-tab" id="hash-tab" role="tab" aria-selected={hashActive} tabIndex={hashActive ? 0 : -1} aria-controls="hash-work" onClick={()=>showTab(true)}><Icon name="table"/>Hash fields</button>}</DocumentTabs>
       <div className="target-bar" aria-label="Key browser target"><span className="target-tag">{!shownEnded && <span className="connection-dot"/>}{environment}</span>
         <strong className="target-connection" title={shown.connectionName}>{shown.connectionName}</strong><Icon name="database"/><span className="kb-db">DB {shown.database}</span>
         <span className="kb-engine">{shown.engine}</span></div>
@@ -189,7 +199,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
               <span><Icon name="key"/><code><KeyName label={label} empty={!page.keys[index].length}/></code></span><small>{page.keys[index].length}</small></button>)}</div>
             {state.title && <KeyState title={state.title} body={state.body} icon={state.icon} warning={state.warning}>{ready && !owner.environmentLaunched &&
               <dl className="kb-profile-facts"><dt>Server identity</dt><dd id="key-server-identity">{connectedKeyIdentity(owner.engine).text}</dd>
-                <dt>ACL user</dt><dd id="key-acl-user"><bdi>{owner.keyUsername ?? "Unavailable"}</bdi></dd>
+                <dt>{authentication.label}</dt><dd id="key-acl-user"><bdi>{authentication.value}</bdi></dd>
                 <dt>Profile revision</dt><dd id="key-profile-revision">{owner.connectionRevision}</dd></dl>}{ended && <>
               <button className="kb-button" id="kb-reopen" disabled={read.opening || !!change?.busy} onClick={() => { afterReopen.current = true; void read.reopen(); }}>{read.opening ? "Opening session…" : "Open new session"}</button>
               {read.openError && <p role="status">{read.openError}</p>}</>}</KeyState>}</div>

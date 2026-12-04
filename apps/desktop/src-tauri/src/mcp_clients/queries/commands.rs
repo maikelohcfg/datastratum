@@ -250,6 +250,7 @@ fn fingerprint(sql: &str) -> String {
 #[tauri::command]
 pub(crate) async fn mcp_query_take<R: Runtime>(
     app: AppHandle<R>,
+    caller: crate::workbench_windows::WindowOwner,
     request_id: String,
 ) -> Result<McpQueryOpen> {
     let clients = app.state::<McpClients>();
@@ -260,6 +261,9 @@ pub(crate) async fn mcp_query_take<R: Runtime>(
         .state::<crate::workspaces::Workspaces>()
         .for_session(source.session_id())
         .await;
+    if w.owner() != caller.label() {
+        return Err(CHANGED.into());
+    }
     let catalog = Uuid::parse_str(source.session_id()).map_err(|_| CHANGED)?;
     let prior = source
         .with_authority(&w, &app.state::<Profiles>(), || {
@@ -319,6 +323,7 @@ pub(crate) async fn mcp_query_take<R: Runtime>(
 #[tauri::command]
 pub(crate) async fn mcp_query_opened<R: Runtime>(
     app: AppHandle<R>,
+    caller: crate::workbench_windows::WindowOwner,
     request_id: String,
     sql_fingerprint: String,
     editor_id: String,
@@ -331,6 +336,9 @@ pub(crate) async fn mcp_query_opened<R: Runtime>(
         .state::<crate::workspaces::Workspaces>()
         .for_session(source.session_id())
         .await;
+    if w.owner() != caller.label() {
+        return Err(CHANGED.into());
+    }
     let result = async {
         let ed = Uuid::parse_str(&editor_id).map_err(|_| CHANGED)?;
         if sql_fingerprint != fingerprint(&review.plan.sql) {
