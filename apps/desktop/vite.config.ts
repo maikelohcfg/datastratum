@@ -24,7 +24,7 @@ const renderSinks = new Map([
 ]);
 export default defineConfig({
   build: { assetsInlineLimit: 0, license: { fileName: "third-party-licenses.md" } },
-  optimizeDeps: { exclude: ["monaco-editor"] },
+  optimizeDeps: { include: ["sql-formatter"], exclude: ["monaco-editor"] },
   plugins: [{
     name: "monaco-native-style-nonce",
     enforce: "pre",

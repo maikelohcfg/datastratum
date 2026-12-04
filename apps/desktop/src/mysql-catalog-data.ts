@@ -48,8 +48,8 @@ function validObjects(page: MysqlCatalogObjects, source: MysqlCatalogSource, aft
     && new Set(page.objects.map(object => object.name)).size === page.objects.length
     && (page.nextAfter === null || page.nextAfter !== after && page.nextAfter === page.objects.at(-1)?.name);
 }
-export async function mysqlObjects(source: MysqlCatalogSource, after: string | null, workspace?: string) {
-  const page = await invoke<MysqlCatalogObjects>("mysql_catalog_objects", { source, after }, { workspace });
+export async function mysqlObjects(source: MysqlCatalogSource, after: string | null, workspace?: string, search = "", purpose?:"discover"|"open") {
+  const page = await invoke<MysqlCatalogObjects>("mysql_catalog_objects", { source, after, ...(search && {search}), ...(purpose && {purpose}) }, { workspace });
   if (!validObjects(page, source, after)) throw invalid("The returned object page did not match this catalog request.");
   return page;
 }

@@ -24,9 +24,23 @@ SELECT /* datastratum_catalog_objects */
 FROM information_schema.TABLES AS t
 WHERE t.TABLE_SCHEMA = ? AND CAST(t.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
   AND t.TABLE_TYPE IN ('BASE TABLE', 'VIEW')
+  AND LOCATE(LOWER(?), LOWER(t.TABLE_NAME)) > 0
   AND CAST(t.TABLE_NAME AS BINARY) > CAST(? AS BINARY)
 ORDER BY CAST(t.TABLE_NAME AS BINARY)
 LIMIT 26";
+
+const COMPLETE_OBJECTS: &str = r"
+SELECT CAST(TABLE_NAME AS BINARY), CAST(TABLE_TYPE AS BINARY)
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = ? AND BINARY TABLE_SCHEMA = BINARY ?
+  AND TABLE_TYPE IN ('BASE TABLE', 'VIEW') AND LOCATE(LOWER(?), LOWER(TABLE_NAME)) = 1
+ORDER BY BINARY TABLE_NAME LIMIT 50";
+const COMPLETE_COLUMNS: &str = r"
+SELECT CAST(COLUMN_NAME AS BINARY), CAST(IF(OCTET_LENGTH(COLUMN_TYPE) <= 4096, COLUMN_TYPE, DATA_TYPE) AS BINARY)
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = ? AND BINARY TABLE_SCHEMA = BINARY ?
+  AND TABLE_NAME = ? AND BINARY TABLE_NAME = BINARY ? AND LOCATE(LOWER(?), LOWER(COLUMN_NAME)) = 1
+ORDER BY ORDINAL_POSITION LIMIT 50";
 
 // MariaDB can expose KEY_COLUMN_USAGE to SELECT-only accounts while hiding
 // TABLE_CONSTRAINTS. Corroborate the explicitly named nonforeign PRIMARY
@@ -245,7 +259,15 @@ impl MysqlConnection {
     }
 
     pub async fn list_objects(&mut self, after: Option<&str>) -> Result<ObjectPage, CatalogError> {
-        if after.is_some_and(|s| !name_ok(s)) {
+        self.find_objects(after, "").await
+    }
+
+    pub async fn find_objects(
+        &mut self,
+        after: Option<&str>,
+        search: &str,
+    ) -> Result<ObjectPage, CatalogError> {
+        if after.is_some_and(|s| !name_ok(s)) || !search.is_empty() && !name_ok(search) {
             return Err(CatalogFailure::Invalid.into());
         }
         let db = self
@@ -253,7 +275,7 @@ impl MysqlConnection {
             .database
             .as_deref()
             .ok_or(CatalogFailure::DatabaseRequired)?;
-        let parameters = (db, db, after.unwrap_or("")).into();
+        let parameters = (db, db, search, after.unwrap_or("")).into();
         let rows = self
             .catalog_rows(OBJECTS, parameters, OBJECT_ROWS + 1)
             .await?;
@@ -282,6 +304,35 @@ impl MysqlConnection {
             .await?
             .iter()
             .map(|row| string(row, 0, NAME_BYTES))
+            .collect()
+    }
+
+    pub async fn complete_catalog(
+        &mut self,
+        table: Option<&str>,
+        prefix: &str,
+    ) -> Result<Vec<datastratum_core::Column>, CatalogError> {
+        if table.is_some_and(|name| !name_ok(name)) || !prefix.is_empty() && !name_ok(prefix) {
+            return Err(CatalogFailure::Invalid.into());
+        }
+        let db = self
+            .report
+            .database
+            .as_deref()
+            .ok_or(CatalogFailure::DatabaseRequired)?;
+        let (sql, params) = match table {
+            Some(name) => (COMPLETE_COLUMNS, (db, db, name, name, prefix).into()),
+            None => (COMPLETE_OBJECTS, (db, db, prefix).into()),
+        };
+        self.catalog_rows(sql, params, 50)
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(datastratum_core::Column {
+                    name: string(row, 0, NAME_BYTES)?,
+                    native_type: string(row, 1, TYPE_BYTES)?,
+                })
+            })
             .collect()
     }
 

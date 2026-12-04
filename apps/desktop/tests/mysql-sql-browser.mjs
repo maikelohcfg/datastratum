@@ -86,6 +86,10 @@ export function installSqlHost() {
     }
     if(!e)throw "This editor session ended.";
     if(command==="mysql_editor_status"){await pending(command);return clone(e);}
+    if(command==="mysql_editor_outline"){
+      const ranges=preview({...args,scope:"all"},e);
+      return {entries:ranges.map(range=>({range,coreFrom:range.from,coreTo:range.to,through:range.to+1})),directives:[]};
+    }
     if(command==="mysql_editor_preview"){const ranges=preview(args,e);await pending(command);return ranges;}
     if(command==="mysql_editor_validate_format"){if(f.rejectFormat)throw "Protected SQL text changed.";return;}
     if(command==="mysql_editor_run"){
@@ -199,6 +203,15 @@ async function exercise(browser,origin,watch,family) {
     const firstLine=async()=>{
       await editor(1).focus();await page.keyboard.press(process.platform==="darwin"?"Meta+ArrowUp":"Control+Home");await page.keyboard.press("Home");
     };
+    await page.getByRole("status",{name:"Statement 2 of 2",exact:true}).waitFor();
+    const outlines=(await calls("outline")).length, previews=(await calls("preview")).length;
+    await firstLine();
+    await page.getByRole("status",{name:"Statement 1 of 2",exact:true}).waitFor();
+    await page.keyboard.press("ArrowRight");await page.keyboard.press("ArrowLeft");
+    await page.waitForTimeout(165);
+    assert.equal((await calls("outline")).length,outlines);
+    assert.equal((await calls("preview")).length,previews);
+    assert.ok(await button("Format SQL").isEnabled());
     await firstLine();await page.keyboard.press("Shift+End");await button("Run selection").waitFor();await run("Run selection");
     let capture=(await starts()).at(-1);assert.deepEqual([capture.sql,capture.start,capture.end,capture.scope],[two,0,pair[0].length+1,"selection"]);
     await firstLine();await page.keyboard.press("Shift+ArrowRight");await page.waitForFunction(()=>document.querySelector(".mysql-query:not([hidden]) .sql-primary")?.disabled);

@@ -8,13 +8,10 @@ use datastratum_mysql::{TableApply, TableReview};
 impl Data {
     fn stage_review(&mut self, review: TableReview) -> Result<()> {
         let column = review.column();
-        let Some(Value::Decimal(decimal)) = review.proposed().get(column) else {
-            return Err(invalid("The proposed value is not a native decimal."));
-        };
         self.snapshot.draft = Some(MysqlTableDraft {
             row: review.original().to_owned(),
             column,
-            decimal: decimal.clone(),
+            proposed: review.proposed_value().clone(),
             review_id: None,
             sql: None,
             bindings: vec![],
@@ -139,8 +136,10 @@ impl Data {
             match observed {
                 Ok(row) => {
                     receipt.observed = true;
-                    if row.as_deref() != Some(review.proposed()) {
-                        receipt.message.push_str(" The row now differs from the reviewed result or is no longer visible.");
+                    if row.as_deref().and_then(|row| review.observed_value(row))
+                        != Some(review.proposed_value())
+                    {
+                        receipt.message.push_str(" The edited value now differs from the reviewed result or is no longer visible.");
                     }
                     receipt.current = row;
                 }
@@ -189,11 +188,8 @@ pub(crate) async fn mysql_table_stage(
     version: u32,
     row_index: Option<usize>,
     column_index: usize,
-    decimal: String,
+    proposed: Value,
 ) -> Result<Snapshot> {
-    if decimal.len() > 128 {
-        return Err(invalid("The proposed decimal exceeds its input limit."));
-    }
     let tab = workbench.mysql_data_tab(&source, &data_id).await?;
     let mut data = tab.data.lock().await;
     tab.owner.current().await?;
@@ -209,13 +205,13 @@ pub(crate) async fn mysql_table_stage(
     }
     let review = match (data.review.as_ref(), row_index) {
         (Some(old), None) if old.column() == column_index && data.snapshot.receipt.is_none() => {
-            old.with_decimal(&decimal)
+            old.with_value(&proposed)
         }
         (None, Some(row)) => data
             .page
             .as_ref()
             .ok_or_else(|| invalid("Read the current row page first."))?
-            .review(row, column_index, &decimal),
+            .review_value(row, column_index, &proposed),
         _ => {
             return Err(invalid(
                 "Discard the current draft before staging a different cell.",
@@ -299,7 +295,7 @@ pub(crate) async fn mysql_table_resolve(
                 .as_ref()
                 .filter(|r| r.state == Outcome::Conflict && r.observed)
                 .and_then(|r| r.current.clone())
-                .ok_or_else(|| invalid("The complete current row is unavailable."))?;
+                .ok_or_else(|| invalid("The current edited value is unavailable."))?;
             let review = data
                 .review
                 .as_ref()
@@ -314,9 +310,9 @@ pub(crate) async fn mysql_table_resolve(
                 if let Some(index) = page
                     .rows
                     .iter()
-                    .position(|row| row[key].as_ref() == Some(&review.original()[key]))
+                    .position(|row| row[key] == review.original()[key])
                 {
-                    let observed: Vec<_> = review.original().iter().cloned().map(Some).collect();
+                    let observed = review.original().to_vec();
                     page.rows[index] = observed.clone();
                     data.snapshot.rows[index] = observed;
                 }
@@ -417,9 +413,12 @@ pub(crate) async fn mysql_table_verify(
             receipt.observed = true;
             receipt.verification = Some(match row.as_deref() {
                 None => Observation::Missing,
-                Some(v) if v == review.proposed() => Observation::Proposed,
-                Some(v) if v == review.original() => Observation::Original,
-                _ => Observation::Different,
+                Some(row) => match review.observed_value(row) {
+                    Some(value) if value == review.proposed_value() => Observation::Proposed,
+                    Some(value) if value == review.original_value() => Observation::Original,
+                    Some(_) => Observation::Different,
+                    None => Observation::Unavailable,
+                },
             });
             receipt.current = row;
             receipt.message =

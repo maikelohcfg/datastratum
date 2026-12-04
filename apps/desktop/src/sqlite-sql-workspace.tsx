@@ -1,6 +1,8 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {SqlActionDialog} from "./sql-action-dialog";
-import type { SqliteEditorSnapshot } from "../../../packages/contracts/src/index";
+import type { Column, SqliteEditorSnapshot } from "../../../packages/contracts/src/index";
+import { invoke } from "./native";
+import type { CatalogCompletion } from "./sql-editor";
 import { Icon } from "./icons";
 import { clamp, usePaneSize } from "./layout";
 import { sqliteEditor, sqliteSessionStatus, sqliteTransaction } from "./sqlite-editor-native";
@@ -23,8 +25,13 @@ export default function SqliteSqlWorkspace({initial,receipt,available,retired,vi
   const uncertainOutcome=snapshot.batch?.statements.some(s=>s.state==="outcome_unknown");
   const lost=!snapshot.available || snapshot.transaction==="unknown" || !!uncertainOutcome;
   const busy=run.working || !!snapshot.batch?.active;
+  const catalog=useMemo<CatalogCompletion>(()=>({dialect:"sqlite",schema:"main",lookup:(scope,prefix)=>
+    scope.schema!=="main" ? Promise.resolve([]) : invoke<Column[]>("sqlite_catalog_complete",{
+      sessionId:receipt.sessionId,table:scope.kind==="columns" ? scope.table : null,prefix,
+    }),
+  }),[receipt.sessionId]);
   const {host,draft,selected,menu,setMenu,note,formatting,locked,canUndo,canRun,context,formatOK,format,undoFormat,execute,scopeNote,current,activation}=useLocalSqlDraft({
-    id,name,engine:"sqlite",starter:"",visible,available,closing,busy,lost,uncertain:run.uncertain,owner:run.owner,bridge:sqliteEditor,start:run.start,
+    id,name,engine:"sqlite",starter:"",visible,available,closing,busy,lost,uncertain:run.uncertain,owner:run.owner,bridge:sqliteEditor,start:run.start,catalog,
   });
   const dirty=!!draft.source;
   useLayoutEffect(()=>{update(id,{snapshot,dirty,busy:busy||run.uncertain});},[update,id,snapshot,dirty,busy,run.uncertain]);

@@ -1,5 +1,5 @@
 import { invoke } from "./native";
-import type { EditorPage, EditorRange, EditorScope, MysqlCatalogSource, MysqlEditorSnapshot } from "../../../packages/contracts/src/index";
+import type { EditorPage, EditorRange, EditorScope, MysqlCatalogSource, MysqlEditorOutline, MysqlEditorSnapshot } from "../../../packages/contracts/src/index";
 
 export type MysqlEditorOwner = {source:MysqlCatalogSource; editorId:string};
 export type MysqlSqlInput = {sql:string; start:number; end:number; scope:EditorScope};
@@ -19,6 +19,7 @@ export const mysqlEditor = {
   open: (source:MysqlCatalogSource, requestId:string) => invoke<MysqlEditorSnapshot>("mysql_editor_open",{source,requestId}),
   status: (owner:MysqlEditorOwner) => invoke<MysqlEditorSnapshot>("mysql_editor_status",owner),
   preview: (owner:MysqlEditorOwner,input:MysqlSqlInput) => invoke<EditorRange[]>("mysql_editor_preview",{...owner,...input}),
+  outline: (owner:MysqlEditorOwner,sql:string) => invoke<MysqlEditorOutline>("mysql_editor_outline",{...owner,sql}),
   validateFormat: (owner:MysqlEditorOwner,sql:string,start:number,end:number,formatted:string) =>
     invoke<void>("mysql_editor_validate_format",{...owner,sql,start,end,formatted}),
   run: (owner:MysqlEditorOwner,input:MysqlSqlInput,previousRunId:string | null) =>

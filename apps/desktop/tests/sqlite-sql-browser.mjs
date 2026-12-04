@@ -47,7 +47,7 @@ function editorHost() {
     if(!e || e.sessionId!==a.sessionId) throw "Invalid editor owner.";
     if(cmd==="sqlite_editor_status") return copy(e);
     if(cmd==="sqlite_editor_close"){handles.delete(e.editorId);return;}
-    if(cmd==="sqlite_editor_preview"){await delay("preview");return ranges(a);}
+    if(cmd==="sqlite_editor_preview"){if(a.scope==="all")await delay("run-preview");return ranges(a);}
     if(cmd==="sqlite_editor_format") {
       const text=a.start===a.end?a.sql:a.sql.slice(a.start,a.end);
       if(text!=="select 1;")throw "SQLite cannot format this SQL without changing its tokens.";
@@ -140,7 +140,7 @@ export async function verifySqliteSql(browser,origin,watch) {
     await tab("Connection").click();await button("Browse objects").click();await button("New query").click();await editor(2).waitFor();
     await button("Transaction · Idle").waitFor();await tab("Query 1").click();
     const beforePreview=(await calls("run")).length;
-    await button("Run all").and(page.locator(":enabled")).waitFor();await set({hold:"preview"});await button("Run all").click();
+    await button("Run all").and(page.locator(":enabled")).waitFor();await set({hold:"run-preview"});await button("Run all").click();
     await page.waitForFunction(()=>!!window.sql.release);await tab("Query 2").click();await page.evaluate(()=>window.sql.release());
     await tab("Query 1").click();assert.equal((await calls("run")).length,beforePreview);
     await set({busy:true});await tx("Open","Commit transaction");

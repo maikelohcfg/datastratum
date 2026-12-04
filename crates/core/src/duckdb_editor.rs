@@ -1,4 +1,4 @@
-use crate::{DuckdbSourceKind, EditorRange, EditorScope};
+use crate::{Column, DuckdbSourceKind, EditorRange, EditorScope};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -52,6 +52,8 @@ pub struct DuckdbEditorSnapshot {
     pub kind: DuckdbSourceKind,
     pub table_id: Option<String>,
     pub relation: String,
+    pub relation_name: String,
+    pub columns: Vec<Column>,
     pub starter_sql: String,
     pub available: bool,
     pub batch: Option<DuckdbEditorBatch>,

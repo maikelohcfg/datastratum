@@ -272,6 +272,19 @@ impl Workbench {
         limit: u16,
         smoke: bool,
     ) -> Result<MetadataPage, String> {
+        self.objects_matching(session_id, schema, after, limit, smoke, "")
+            .await
+    }
+
+    pub async fn objects_matching(
+        &self,
+        session_id: &str,
+        schema: &str,
+        after: Option<&str>,
+        limit: u16,
+        smoke: bool,
+        search: &str,
+    ) -> Result<MetadataPage, String> {
         let mut state = self.state.lock().await;
         self.check_saved_source(&mut state).await?;
         if !matches!(&*state, State::Connected(c) if session_id == c.target.session_id && accepts_catalog_schema(&c.target, schema))
@@ -284,7 +297,11 @@ impl Workbench {
             }
             .into());
         }
-        if !(1..=500).contains(&limit) || after.is_some_and(|s| s.len() > 63 || s.contains('\0')) {
+        if !(1..=500).contains(&limit)
+            || after.is_some_and(|s| s.len() > 63 || s.contains('\0'))
+            || search.len() > 256
+            || search.contains('\0')
+        {
             return Err("Invalid metadata page request.".into());
         }
         // Listing objects is how the Explorer loads or refreshes, so it reopens a catalog
@@ -295,7 +312,7 @@ impl Workbench {
         };
         let result = connection
             .metadata
-            .list(Actor::Desktop, schema, after, limit)
+            .list_matching(Actor::Desktop, schema, after, limit, search)
             .await;
         if connection.metadata.expired() {
             return Err(CATALOG_EXPIRED.into());
@@ -303,6 +320,7 @@ impl Workbench {
         if let Ok(page) = &result
             && smoke
             && after.is_none()
+            && search.is_empty()
         {
             connection.smoke_objects = page.objects.iter().map(|item| item.name.clone()).collect();
         }

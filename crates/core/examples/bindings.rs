@@ -128,11 +128,13 @@ use datastratum_core::{
     MysqlCatalogObject, MysqlCatalogObjects, MysqlCatalogSource,
 };
 use datastratum_core::{
-    MysqlEditorBatch, MysqlEditorSnapshot, MysqlEditorStatement, MysqlResultSummary,
+    MysqlEditorBatch, MysqlEditorOutline, MysqlEditorOutlineEntry, MysqlEditorSnapshot,
+    MysqlEditorStatement, MysqlResultSummary,
 };
 use datastratum_core::{
-    MysqlTableDirection, MysqlTableDraft, MysqlTableField, MysqlTableObservation,
-    MysqlTableOutcome, MysqlTableReceipt, MysqlTableResolution, MysqlTableSnapshot,
+    MysqlTableDirection, MysqlTableDraft, MysqlTableEditKind, MysqlTableField,
+    MysqlTableObservation, MysqlTableOutcome, MysqlTableReceipt, MysqlTableResolution,
+    MysqlTableSnapshot,
 };
 use datastratum_core::{
     SnapshotColumn, SnapshotCoverage, SnapshotDefinitionsPage, SnapshotErrorInfo,
@@ -482,10 +484,13 @@ fn main() -> io::Result<()> {
         MysqlCatalogColumns::decl(&config),
         MysqlCatalogErrorKind::decl(&config),
         MysqlCatalogError::decl(&config),
+        MysqlEditorOutlineEntry::decl(&config),
+        MysqlEditorOutline::decl(&config),
         MysqlResultSummary::decl(&config),
         MysqlEditorStatement::decl(&config),
         MysqlEditorBatch::decl(&config),
         MysqlEditorSnapshot::decl(&config),
+        MysqlTableEditKind::decl(&config),
         MysqlTableField::decl(&config),
         MysqlTableDraft::decl(&config),
         MysqlTableOutcome::decl(&config),

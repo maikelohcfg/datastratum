@@ -56,6 +56,7 @@ impl Explorer {
                 mongo_browser::editing::mongo_edit_field,
                 catalog::mysql_catalog_objects,
                 catalog::mysql_catalog_columns,
+                catalog::mysql_catalog_complete,
                 mysql_tables::mysql_table_open,
                 editor_commands::editor_open,
                 editor_commands::editor_draft_ticket,
@@ -384,11 +385,47 @@ fn mysql_family_sibling_database(engine: &str, authenticated: bool) {
             .unwrap();
         assert_eq!(catalog["objects"].as_array().unwrap().len(), 1);
         assert_eq!(catalog["objects"][0]["name"], "activity");
+        let discovery = explorer
+            .ipc(
+                key,
+                "mysql_catalog_objects",
+                json!({"source":source,"after":null,"search":"TIV","purpose":"discover"}),
+            )
+            .unwrap();
+        assert_eq!(discovery["objects"], catalog["objects"]);
+        assert!(explorer.ipc(key, "mysql_table_open", json!({"source":source,"pageId":discovery["pageId"],"objectName":"activity","requestId":Uuid::new_v4()})).is_err());
+        let completion = explorer
+            .ipc(
+                key,
+                "mysql_catalog_complete",
+                json!({"source":source,"table":"activity","prefix":marker}),
+            )
+            .unwrap();
+        assert_eq!(completion[0]["name"], format!("{marker}_only"));
+        assert_eq!(completion.as_array().unwrap().len(), 1);
+        assert!(
+            explorer
+                .ipc(
+                    &explorer.root,
+                    "mysql_catalog_complete",
+                    json!({"source":source,"table":"activity","prefix":marker})
+                )
+                .is_err()
+        );
+        let selected = explorer
+            .ipc(
+                key,
+                "mysql_catalog_objects",
+                json!({"source":source,"after":null,"search":"VITY","purpose":"open"}),
+            )
+            .unwrap();
+        let columns = explorer.ipc(key,"mysql_catalog_columns",json!({"source":source,"pageId":catalog["pageId"],"objectName":"activity","after":null})).unwrap();
+        assert_eq!(columns["columns"].as_array().unwrap().len(), 3);
         let page = explorer
             .ipc(
                 key,
                 "mysql_table_open",
-                json!({"source": source, "pageId": catalog["pageId"],
+                json!({"source": source, "pageId": selected["pageId"],
                 "objectName": "activity", "requestId": Uuid::new_v4()}),
             )
             .unwrap();

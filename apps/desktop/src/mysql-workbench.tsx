@@ -14,6 +14,7 @@ import { useMysqlQueryTabs } from "./use-mysql-query-tabs";
 import { useMysqlTableTabs } from "./use-mysql-table-tabs";
 import { CloseReview } from "./workbench";
 import "./mysql-sql.css";
+import "./mysql-receipt.css";
 
 const MysqlTableWorkspace = lazy(()=>import("./mysql-table-workspace"));
 const MysqlSqlWorkspace = lazy(()=>import("./mysql-sql-workspace"));
@@ -77,7 +78,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     if (!active || !hasDatabase) return false;
     if (action.kind === "catalog") { showPanel("catalog"); return true; }
     if (action.kind === "query") { newQuery(); return true; }
-    if (action.kind === "mysql-object") { onBrowse(); void tables.openExplorer(action.after, action.name); return true; }
+    if (action.kind === "mysql-object") { onBrowse(); void tables.openExplorer(action.after, action.name, action.search); return true; }
     return false;
   });
   return <div className="workbench mysql-shell" data-side={side} data-shared-explorer={!!shared}>

@@ -50,41 +50,39 @@ def steps():
         ["cell", first],
         ["checkpoint", "paged"],
         ["edit", first],
-        ["dialog", "Edit decimal value", [ORIGINAL]],
-        ["input", "Proposed value", PROPOSED],
-        ["press", "Stage change"],
-        ["text", "Review change"],
+        ["input", "Edit exact_value", PROPOSED],
+        ["press", "Stage"],
+        ["text", "Save change"],
         ["checkpoint", "staged"],
-        ["press", "Review change"],
+        ["press", "Save change"],
         ["dialog", "Review staged change", [ORIGINAL, PROPOSED]],
         ["screenshot"],
         ["disclose", "Comparison and bound values"],
         [
             "dialog",
             "Review staged change",
-            ["18446744073709551615", "0x00FFAB", "2024-11-03 01:30:00.123456", "NULL"],
+            ["`id`", "`exact_value`", ORIGINAL, PROPOSED],
         ],
-        ["checkpoint", "reviewed"],  # An independent writer changes only notes here.
-        ["press", "Apply 1 change"],
+        ["checkpoint", "reviewed"],  # An independent writer changes the target and a neighboring field.
+        ["press", "Save 1 change"],
         ["conflict"],
-        ["dialog", "Row conflict", [ORIGINAL, PROPOSED, "Empty string"]],
+        ["dialog", "Row conflict", [ORIGINAL, PROPOSED, "0.000000000000000000", "Empty string"]],
         ["checkpoint", "conflict"],
-        ["press", "Use current row as base"],
-        ["press", "Review change"],
-        ["dialog", "Review staged change", [ORIGINAL, PROPOSED]],
+        ["press", "Use current value as base"],
+        ["press", "Save change"],
+        ["dialog", "Review staged change", ["0.000000000000000000", PROPOSED]],
         ["disclose", "Comparison and bound values"],
         [
             "dialog",
             "Review staged change",
             [
-                "18446744073709551615",
-                "0x00FFAB",
-                "2024-11-03 01:30:00.123456",
-                "Empty string",
+                "`id`",
+                "`exact_value`",
+                "0.000000000000000000",
             ],
         ],
         ["checkpoint", "rebased"],
-        ["press", "Apply 1 change"],
+        ["press", "Save 1 change"],
         ["text", "Change committed"],
         ["cell", "exact_value, row 1, " + PROPOSED],
         ["cell", "notes, row 1, Empty string"],
@@ -204,25 +202,17 @@ def server_checks(fixture, bridge, child):
                 f"{phase} expected {expected} reviewed updates on its Data connection; observed "
                 f"{[(thread, sql[:72]) for thread, sql in updates]}"
             )
-        for _, sql in updates:
+        for index, (_, sql) in enumerate(updates):
             head, separator, guard = sql.partition("WHERE")
-            columns = (
-                "id",
-                "unsigned_value",
-                "exact_value",
-                "binary_value",
-                "local_time",
-                "notes",
-            )
             assert (
                 separator
                 and PROPOSED in head
-                and ORIGINAL in guard
-                and all(f"`{column}`" in guard for column in columns)
+                and (ORIGINAL if index == 0 else "0.000000000000000000") in guard
+                and set(re.findall(r"`([^`]+)`", guard)) == {"id", "exact_value"}
             ), (
                 "An executed write did not bind the compared fixture row or the reviewed decimal"
             )
-        desired = PROPOSED if expected == 2 else ORIGINAL
+        desired = PROPOSED if expected == 2 else "0.000000000000000000" if expected == 1 else ORIGINAL
         notes = "NULL" if expected == 0 else "EMPTY"
         row = fixture._admin(
             f"SELECT exact_value,CASE WHEN notes IS NULL THEN 'NULL' WHEN OCTET_LENGTH(notes)=0 THEN 'EMPTY' "
@@ -233,7 +223,7 @@ def server_checks(fixture, bridge, child):
         )
         if phase == "reviewed":
             fixture._admin(
-                f"UPDATE {DATABASE}.{TABLE} SET notes='' WHERE id=1 AND notes IS NULL"
+                f"UPDATE {DATABASE}.{TABLE} SET notes='',exact_value=0 WHERE id=1 AND notes IS NULL"
             )
         elif phase in ("conflict", "rebased", "committed", "disconnected"):
             # Count transaction commands following the first reviewed UPDATE. Page browsing may

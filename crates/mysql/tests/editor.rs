@@ -170,6 +170,25 @@ async fn independent_verified_editor() {
 
     let r=success(&mut b,"WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<32) SELECT a.i FROM n AS a CROSS JOIN n AS b").await;
     assert!(r.limited && r.sets[0].rows.len() == 1000);
+    assert!(!success(&mut b, "SELECT 2").await.limited);
+    let mut wide = open(port, "ds_profile_reader")
+        .await
+        .unwrap()
+        .into_editor()
+        .await
+        .unwrap();
+    let partial = step(&mut wide, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<31) SELECT IF(a.i=31 AND b.i=31,REPEAT('x',9437184),'x') FROM n AS a CROSS JOIN n AS b ORDER BY a.i,b.i").await;
+    assert_eq!(
+        partial.error.unwrap().kind,
+        EditorFailure::ResultPacketTooLarge
+    );
+    assert_eq!(partial.sets[0].rows.len(), 1000);
+    assert!(partial.sets[0].limited && partial.state.is_none());
+    assert_eq!(
+        step(&mut wide, "SELECT 3").await.error.unwrap().kind,
+        EditorFailure::Rejected
+    );
+    assert!(!success(&mut b, "SELECT 4").await.limited);
     let mode = success(&mut a, "SET SESSION sql_mode='ANSI_QUOTES'")
         .await
         .state

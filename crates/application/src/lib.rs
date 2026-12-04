@@ -192,12 +192,25 @@ impl MetadataSession {
         after: Option<&str>,
         limit: u16,
     ) -> Result<MetadataPage, Error> {
+        self.list_matching(actor, schema, after, limit, "").await
+    }
+
+    pub async fn list_matching(
+        &mut self,
+        actor: Actor,
+        schema: &str,
+        after: Option<&str>,
+        limit: u16,
+        search: &str,
+    ) -> Result<MetadataPage, Error> {
         if !(1..=500).contains(&limit) {
             return Err(Error::InvalidLimit);
         }
         let (context, mut relations) = self
             .inspect(actor, async |native| {
-                native.relations(schema, after, limit + 1).await
+                native
+                    .relations_matching(schema, after, limit + 1, search)
+                    .await
             })
             .await?;
         let more = relations.len() > usize::from(limit);

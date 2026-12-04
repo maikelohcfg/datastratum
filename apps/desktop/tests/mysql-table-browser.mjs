@@ -16,7 +16,7 @@ function tableHost() {
       const maria=window.mysqlProfiles.target.mysqlIdentity.family==="mariadb";
       const columns=[["id",maria?"int(11)":"int"],["unsigned_value","bigint unsigned"],["exact_value","decimal(38,18)"],
         ["binary_value","varbinary(8)"],["local_time","datetime(6)"],["notes","varchar(40)"]];
-      f.docs[id]={source:args.source,objectName:name,dataId:id,version:1,columns:columns.map(([name,nativeType],c)=>({name,nativeType,editable:c===2&&!f.reader})),
+      f.docs[id]={source:args.source,objectName:name,dataId:id,version:1,columns:columns.map(([name,nativeType],c)=>({name,nativeType,editable:[2,4,5].includes(c)&&!f.reader,nullable:c===5,editKind:["int64","uint64","decimal",null,"datetime","text"][c]})),
         rows:[row(1),row(2)],page:1,hasNext:!f.sample,hasPrevious:false,keyColumn:f.sample?null:0,readOnlyReason:f.reader?"This account has SELECT access.":f.sample?"No supported key.":null,
         draft:null,receipt:null,readError:null};
     }
@@ -41,19 +41,19 @@ function tableHost() {
         s.rows=s.page===1?[row(1),row(2)]:[row(3)];if(f.concurrent)s.rows[0][5]=val("text","");
       } else if(op==="stage"){
         const before=args.rowIndex===null?s.draft.row:s.rows[args.rowIndex];
-        s.draft={row:structuredClone(before),column:args.columnIndex,decimal:args.decimal,reviewId:null,sql:null,bindings:[]};s.receipt=null;
+        s.draft={row:structuredClone(before),column:args.columnIndex,proposed:structuredClone(args.proposed),reviewId:null,sql:null,bindings:[]};s.receipt=null;
       } else if(op==="review"){
         s.draft.reviewId="review-"+ ++reviews;s.draft.sql="UPDATE "+s.objectName+" SET exact_value = CAST(? AS DECIMAL(38,18)) WHERE id = ? …";
-        s.draft.bindings=[val("decimal",s.draft.decimal),...s.draft.row];
+        s.draft.bindings=[s.draft.proposed,s.draft.row[s.keyColumn],s.draft.row[s.draft.column]];
       } else if(op==="apply") {
         if(f.mode==="drop-before") throw "Unable to confirm the Apply reply.";
         if(args.reviewId!==s.draft.reviewId)throw "Stale review.";
         const state=f.mode==="ok"?"committed":f.mode;
         let current=null;
-        if(state==="conflict" && !f.missing) {current=structuredClone(s.draft.row);current[5]=val("text","");}
+        if(state==="conflict" && !f.missing) {current=structuredClone(s.draft.row);current[5]=val("text","");current[s.draft.column]=val("decimal","0.000000000000000000");}
         s.receipt={state,reviewId:args.reviewId,message:"Native "+state,code:state==="denied"?1143:null,sqlstate:state==="denied"?"42000":null,
           observed:state==="conflict",current,verification:null,verificationSession:null};
-        if(state==="committed"){s.rows[0][2]=val("decimal",s.draft.decimal);s.draft=null;}
+        if(state==="committed"){s.rows[0][s.draft.column]=s.draft.proposed;s.draft=null;}
       } else if(op==="resolve"){
         if(args.action==="rebase") {s.draft.row=s.receipt.current;s.draft.reviewId=null;s.draft.bindings=[];s.draft.sql=null;s.receipt=null;}
         else if(args.action==="archive") {s.draft=null;s.receipt.state="archived";}
@@ -61,7 +61,7 @@ function tableHost() {
       } else if(op==="verify") {
         const r=s.receipt;r.verification=f.observation;r.verificationSession="independent-read-session";r.observed=f.observation!=="unavailable";
         r.current=["missing","unavailable"].includes(f.observation)?null:structuredClone(s.draft.row);
-        if(r.current && f.observation==="proposed") r.current[s.draft.column]=val("decimal",s.draft.decimal);
+        if(r.current && f.observation==="proposed") r.current[s.draft.column]=s.draft.proposed;
       } else if(op!=="status") throw new Error("Unhandled "+command);
       if(op!=="status") s.version++;
     }
@@ -81,18 +81,18 @@ async function exercise(browser,origin,watch,family,capture) {
   const cell=(c,r,value)=>page.getByRole("gridcell",{name:c+", row "+r+", "+value,exact:true});
   const change=settings=>page.evaluate(settings=>Object.assign(window.mysqlData,settings),settings);
   async function stage() {
-    await cell("exact_value",1,original).press("F2"); await dialog("Edit decimal value").waitFor();
-    const input=page.getByLabel("Proposed value",{exact:true});
+    await cell("exact_value",1,original).press("F2");
+    const input=page.getByRole("textbox",{name:"Edit exact_value",exact:true});
     for(const v of ["1e-18","123456789012345678901","0.1234567890123456789",original]){
-      await input.fill(v);assert.ok(await button("Stage change").isDisabled());
+      await input.fill(v);assert.ok(await button("Stage").isDisabled());
     }
-    await input.fill(proposed);await button("Stage change").click();await button("Review change").waitFor();
+    await input.fill(proposed);await input.press("Enter");await button("Save change").waitFor();
     await page.waitForFunction(()=>document.querySelectorAll("dialog[open]").length===0);
   }
-  async function review() {
-    await button("Review change").click(); const sheet=dialog("Review staged change");
-    await sheet.waitFor(); await sheet.locator("dl").getByText(original,{exact:true}).waitFor();await sheet.locator("dl").getByText(proposed,{exact:true}).waitFor();
-    await sheet.getByText("Comparison and bound values",{exact:true}).click();assert.equal(await sheet.locator("ol li").count(),7);
+  async function review(before=original) {
+    await button("Save change").click(); const sheet=dialog("Review staged change");
+    await sheet.waitFor(); await sheet.locator("dl").getByText(before,{exact:true}).waitFor();await sheet.locator("dl").getByText(proposed,{exact:true}).waitFor();
+    await sheet.getByText("Comparison and bound values",{exact:true}).click();assert.equal(await sheet.locator("ol li").count(),3);
     assert.ok((await sheet.locator("pre").innerText()).includes("DECIMAL(38,18)"));
   }
   try {
@@ -103,12 +103,19 @@ async function exercise(browser,origin,watch,family,capture) {
     await cell("unsigned_value",1,"18446744073709551615").waitFor();await cell("binary_value",1,"0x00FFAB").waitFor();
     await cell("local_time",2,"2024-11-03 01:30:00.123456").waitFor();await cell("binary_value",2,"0 bytes").waitFor();
     await cell("notes",1,"NULL").waitFor();await cell("notes",2,"Empty string").waitFor();
+    // Escape leaves the original untouched and submits no stage. Enter stages a typed value without applying it.
+    await cell("notes",2,"Empty string").dblclick();
+    const text=page.getByRole("textbox",{name:"Edit notes",exact:true});
+    await text.fill("cancelled");await text.press("Escape");assert.equal(await count("stage"),0);
+    await cell("notes",2,"Empty string").press("F2");await page.getByRole("checkbox",{name:"SQL NULL"}).check();
+    await button("Stage").click();await page.getByRole("gridcell",{name:/notes, row 2, Empty string, staged NULL/}).waitFor();
+    assert.equal(await count("apply"),0);await button("Discard").click();
+    await page.getByText("No staged changes.",{exact:true}).waitFor();
     await cell("exact_value",1,original).press("Enter");await dialog("Inspect value").getByText(original,{exact:true}).waitFor();await button("Done").click();
     await stage();assert.equal(await count("apply"),0);
     await tab("Database catalog").click();await button("Open Table Data").click();await button("Edit draft").waitFor();assert.equal(await count("open"),1);
     await button("Close Table Data").click();await dialog("Close Table Data?").getByRole("button",{name:"Keep editing"}).click();
-    await button("Next row page").click();await page.getByRole("group",{name:"1 row · Page 2",exact:true}).waitFor();await button("Edit draft").click();
-    await dialog("Edit decimal value").getByText(original,{exact:true}).waitFor();await button("Cancel").click();
+    await button("Next row page").click();await page.getByRole("group",{name:"1 row · Page 2",exact:true}).waitFor();assert.ok(await button("Edit draft").isDisabled());
     await button("Previous row page").click(); await cell("id",1,"1").waitFor();await change({concurrent:true});
     await button("Refresh rows").click();await cell("notes",1,"Empty string").waitFor();
     assert.equal(await count("apply"),0);
@@ -123,43 +130,43 @@ async function exercise(browser,origin,watch,family,capture) {
       }
     }
     await page.setViewportSize({width:1440,height:900});
-    await change({mode:"conflict"});await review();assert.equal(await count("apply"),0);await button("Apply 1 change").click();
+    await change({mode:"conflict"});await review();assert.equal(await count("apply"),0);await button("Save 1 change").click();
     const conflict=dialog("Row conflict");await conflict.getByRole("table",{name:"Original and current row"}).waitFor();
     const note=conflict.getByRole("row").filter({has:page.getByRole("rowheader",{name:"notes"})});assert.match(await note.innerText(),/NULL\s+Empty string/);
-    await button("Use current row as base").click();await button("Review change").click();await button("Apply 1 change").waitFor();await change({mode:"ok"});
-    await button("Apply 1 change").click();await page.getByText("Change committed",{exact:true}).waitFor();await cell("exact_value",1,proposed).waitFor();
+    await button("Use current value as base").click();await button("Save change").click();await button("Save 1 change").waitFor();await change({mode:"ok"});
+    await button("Save 1 change").click();await page.getByText("Change committed",{exact:true}).waitFor();await cell("exact_value",1,proposed).waitFor();
     assert.equal(await count("apply"),2);
     if(family==="MariaDB") {
       await change({mode:"denied",concurrent:false});await button("Refresh rows").click();await stage();await review();
-      await button("Apply 1 change").click();await dialog("Update denied").getByText("1143 · SQLSTATE 42000",{exact:true}).waitFor();
+      await button("Save 1 change").click();await dialog("Update denied").getByText("1143 · SQLSTATE 42000",{exact:true}).waitFor();
       await button("Discard draft").click();assert.equal(await count("apply"),3);
-      await change({mode:"conflict",missing:true});await stage();await review();await button("Apply 1 change").click();
-      await dialog("Row conflict").getByText("The row no longer exists.",{exact:true}).waitFor();assert.equal(await button("Use current row as base").count(),0);
+      await change({mode:"conflict",missing:true});await stage();await review();await button("Save 1 change").click();
+      await dialog("Row conflict").getByText("The row no longer exists.",{exact:true}).waitFor();assert.equal(await button("Use current value as base").count(),0);
       await button("Keep database values").click();
       return;
     }
     await change({concurrent:false}); await button("Refresh rows").click();await cell("exact_value",1,original).waitFor();
-    await stage();await review();await change({mode:"outcome_unknown",drop:"apply"});await button("Apply 1 change").click();
+    await stage();await review();await change({mode:"outcome_unknown",drop:"apply"});await button("Save 1 change").click();
     await button("Check change status").click();await dialog("Commit outcome unknown").waitFor();
     const previous=await count("apply");
-    for(const [observation,text] of [["original","Current row matches the original values."],["different","The current row differs from the original and proposed rows."],
-      ["missing","The row was absent on the fresh session."],["unavailable","Verification unavailable."],["proposed","Current row matches the proposed values."]]){
+    for(const [observation,text] of [["original","The current field matches the original value."],["different","The current field differs from the original and proposed values."],
+      ["missing","The row was absent on the fresh session."],["unavailable","Verification unavailable."],["proposed","The current field matches the proposed value."]]){
       await change({observation});await button("Verify on fresh session").click();await dialog("Commit outcome unknown").getByText(text,{exact:true}).waitFor();
       assert.equal(await count("apply"),previous);
     }
     await button("Archive checked change").click();await button("Open fresh Table Data").click();
     await page.getByRole("tabpanel",{name:"Table Data 2 · fixture_type_samples"}).waitFor();
-    await stage();await review();await change({mode:"drop-before"});await button("Apply 1 change").click();await button("Check change status").click();
-    assert.ok(await button("Review change").isDisabled());
+    await stage();await review();await change({mode:"drop-before"});await button("Save 1 change").click();await button("Check change status").click();
+    assert.ok(await button("Save change").isDisabled());
     const sent=await count("apply");await button("Check change status").click();assert.equal(await count("apply"),sent);
     await button("Discard reviewed change").click();await page.locator(".mt-workspace:visible").getByText("No staged changes.",{exact:true}).waitFor();
-    assert.ok((await page.evaluate(()=>window.mysqlData.calls.filter(c=>c.op==="stage").map(c=>Object.keys(c.args).sort().join(",")))).every(keys=>keys==="columnIndex,dataId,decimal,rowIndex,source,version"));
+    assert.ok((await page.evaluate(()=>window.mysqlData.calls.filter(c=>c.op==="stage").map(c=>Object.keys(c.args).sort().join(",")))).every(keys=>keys==="columnIndex,dataId,proposed,rowIndex,source,version"));
     await change({mode:"ok",corrupt:"page"});await button("Next row page").click();await page.getByText("The returned data did not match this table and session.",{exact:true}).waitFor();await button("Check change status").click();
     await page.getByRole("group",{name:"1 row · Page 2",exact:true}).waitFor();await change({hold:"page"});await button("Refresh rows").click();
     await page.waitForFunction(()=>!!window.mysqlData.release);
     await page.evaluate(()=>{window.mysqlCatalog.retire("revised",true);window.dispatchEvent(new Event("focus"));});
     await page.locator(".mt-workspace:visible").getByText("Saved profile changed",{exact:true}).waitFor();
-    await page.evaluate(()=>window.mysqlData.release());assert.equal(await page.getByRole("gridcell").count(),0);assert.ok(await button("Edit decimal").isDisabled());
+    await page.evaluate(()=>window.mysqlData.release());assert.equal(await page.getByRole("gridcell").count(),0);assert.ok(await button("Edit value").isDisabled());
   } finally {await page.close();}
 }
 async function readScopes(browser,origin,watch) {
@@ -173,17 +180,17 @@ async function readScopes(browser,origin,watch) {
       await set(flags);await button("Open Table Data").click();await tab("Table Data").waitFor();
     }
     await open({reader:true});await page.getByText("This account has SELECT access.",{exact:true}).waitFor();
-    await page.getByRole("gridcell",{name:/^exact_value, row 1,/}).click();assert.ok(await button("Edit decimal").isDisabled());
+    await page.getByRole("gridcell",{name:/^exact_value, row 1,/}).click();assert.ok(await button("Edit value").isDisabled());
     await set({closeError:{kind:"unconfirmed",message:"Local close unconfirmed."}});await button("Close Table Data").click();
     await page.getByText("Local close unconfirmed.",{exact:true}).waitFor();await tab("Table Data").waitFor();await button("Close Table Data").click();
     await open({reader:false,incomplete:true});await page.getByRole("gridcell",{name:"notes, row 1, Value unavailable",exact:true}).waitFor();
-    await page.getByRole("gridcell",{name:/^exact_value, row 1,/}).click();assert.ok(await button("Edit decimal").isDisabled());
-    await page.getByRole("gridcell",{name:/^exact_value, row 2,/}).click();assert.ok(await button("Edit decimal").isEnabled());
+    await page.getByRole("gridcell",{name:/^exact_value, row 1,/}).click();assert.ok(await button("Edit value").isEnabled());
+    await page.getByRole("gridcell",{name:/^exact_value, row 2,/}).click();assert.ok(await button("Edit value").isEnabled());
     await set({closeError:{kind:"released",message:"Local session released."}});await button("Close Table Data").click();
     await page.getByText("Local session released.",{exact:true}).waitFor();assert.equal(await tab("Table Data").count(),0);
     await open({incomplete:false,sample:true});await page.getByRole("group",{name:"2 rows · Bounded sample",exact:true}).waitFor();assert.ok(await button("Next row page").isDisabled());
     await button("Close Table Data").click();await open({sample:false,noRead:true});await page.getByText("Read denied · 1142 · SQLSTATE 42000",{exact:true}).waitFor();
-    assert.equal(await page.getByRole("gridcell").count(),0);assert.ok(await button("Edit decimal").isDisabled());
+    assert.equal(await page.getByRole("gridcell").count(),0);assert.ok(await button("Edit value").isDisabled());
   } finally {await page.close();}
 }
 export async function verifyMysqlTable(browser,origin,watch,capture) {

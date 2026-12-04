@@ -12,6 +12,15 @@ pub(super) struct ListedObjects {
     objects: Vec<MysqlCatalogObject>,
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ListingPurpose {
+    #[default]
+    Inspect,
+    Discover,
+    Open,
+}
+
 fn error(kind: Kind, message: &str) -> MysqlCatalogError {
     MysqlCatalogError {
         kind,
@@ -119,7 +128,9 @@ impl MysqlSession {
     ) -> Result<MysqlCatalogObject, MysqlCatalogError> {
         self.catalog
             .as_ref()
-            .filter(|p| p.id == page_id)
+            .into_iter()
+            .chain(&self.explorer_catalog)
+            .find(|p| p.id == page_id)
             .and_then(|p| p.objects.iter().find(|object| object.name == object_name))
             .cloned()
             .ok_or_else(stale_page)
@@ -153,18 +164,24 @@ impl MysqlSession {
         &mut self,
         source: &MysqlCatalogSource,
         after: Option<String>,
+        search: &str,
+        purpose: ListingPurpose,
     ) -> Result<MysqlCatalogObjects, MysqlCatalogError> {
         if after.as_ref().is_some_and(|s| {
             s.is_empty() || s.len() > 256 || s.chars().count() > 64 || s.contains('\0')
         }) {
             return Err(stale_page());
         }
-        self.catalog = None;
+        if purpose == ListingPurpose::Inspect {
+            self.catalog = None;
+        } else if purpose == ListingPurpose::Open {
+            self.explorer_catalog = None;
+        }
         self.audit
             .begin(Action::Metadata)
             .await
             .map_err(|_| journal_error())?;
-        let read = self.client.list_objects(after.as_deref()).await;
+        let read = self.client.find_objects(after.as_deref(), search).await;
         let page = self.finish_catalog(read).await?;
         let objects: Vec<_> = page
             .objects
@@ -176,10 +193,17 @@ impl MysqlSession {
             })
             .collect();
         let page_id = Uuid::new_v4().to_string();
-        self.catalog = Some(ListedObjects {
-            id: page_id.clone(),
-            objects: objects.clone(),
-        });
+        if purpose != ListingPurpose::Discover {
+            let listed = Some(ListedObjects {
+                id: page_id.clone(),
+                objects: objects.clone(),
+            });
+            if purpose == ListingPurpose::Open {
+                self.explorer_catalog = listed;
+            } else {
+                self.catalog = listed;
+            }
+        }
         Ok(MysqlCatalogObjects {
             source: source.clone(),
             page_id,
@@ -210,12 +234,16 @@ impl MysqlSession {
             engine: object.engine.clone(),
         };
         let read = self.client.list_columns(&table, after).await;
-        if read.as_ref().is_err_and(|e| e.kind == CatalogFailure::Gone)
-            && let Some(listed) = &mut self.catalog
-        {
-            listed
-                .objects
-                .retain(|candidate| candidate.name != object.name);
+        if read.as_ref().is_err_and(|e| e.kind == CatalogFailure::Gone) {
+            for listed in self
+                .catalog
+                .iter_mut()
+                .chain(self.explorer_catalog.iter_mut())
+            {
+                listed
+                    .objects
+                    .retain(|candidate| candidate.name != object.name);
+            }
         }
         let page = self.finish_catalog(read).await?;
         let columns = page
@@ -241,14 +269,46 @@ impl MysqlSession {
 }
 
 #[tauri::command]
+pub(crate) async fn mysql_catalog_complete(
+    workbench: crate::workspaces::Scoped<Workbench>,
+    source: MysqlCatalogSource,
+    table: Option<String>,
+    prefix: String,
+) -> Result<Vec<datastratum_core::Column>, MysqlCatalogError> {
+    workbench
+        .read_catalog(&source, async |session| {
+            session
+                .audit
+                .begin(Action::Metadata)
+                .await
+                .map_err(|_| journal_error())?;
+            let read = session
+                .client
+                .complete_catalog(table.as_deref(), &prefix)
+                .await;
+            session.finish_catalog(read).await
+        })
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn mysql_catalog_objects(
     workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
     after: Option<String>,
+    search: Option<String>,
+    purpose: Option<ListingPurpose>,
 ) -> Result<MysqlCatalogObjects, MysqlCatalogError> {
     workbench
         .read_catalog(&source, async |session| {
-            session.objects(&source, after).await
+            session
+                .objects(
+                    &source,
+                    after,
+                    search.as_deref().unwrap_or_default(),
+                    purpose.unwrap_or_default(),
+                )
+                .await
         })
         .await
 }

@@ -296,6 +296,34 @@ fn page<T>(
 }
 
 impl Session {
+    pub fn catalog_complete(
+        &mut self,
+        relation: Option<&str>,
+        prefix: &str,
+    ) -> Result<Vec<datastratum_core::Column>, Error> {
+        if prefix.len() > FIELD_BYTES || relation.is_some_and(|name| name.len() > FIELD_BYTES) {
+            return Err(Error::Limit);
+        }
+        self.catalog_read(None, |tx, version| {
+            check_schema_size(tx)?;
+            if let Some(name) = relation {
+                if !tx.prepare(VISIBLE)?.exists([name])? { return Ok(vec![]); }
+                let mut stmt=tx.prepare("SELECT cid,name,type,\"notnull\",pk,hidden FROM temp.pragma_table_xinfo(?1,'main')
+                    WHERE hidden != 1 AND instr(lower(name), lower(?2))=1 ORDER BY cid LIMIT 51")?;
+                let found=page(stmt.query(rusqlite::params![name,prefix])?, COLUMN_ROWS, version, column)?;
+                Ok(found.items.into_iter().map(|item| datastratum_core::Column { name:item.name, native_type:item.declared_type }).collect())
+            } else {
+                let mut stmt=tx.prepare("SELECT name,type,ncol,wr,strict FROM temp.pragma_table_list
+                    WHERE schema='main' AND type IN ('table','view','virtual') AND name NOT GLOB 'sqlite_*'
+                    AND instr(lower(name), lower(?1))=1 ORDER BY name COLLATE BINARY LIMIT 26")?;
+                let found=page(stmt.query([prefix])?, OBJECT_ROWS, version, object)?;
+                Ok(found.items.into_iter().map(|item| datastratum_core::Column { name:item.name, native_type:match item.kind {
+                    ObjectKind::Table=>"Table", ObjectKind::View=>"View", ObjectKind::Virtual=>"Virtual table",
+                }.to_owned() }).collect())
+            }
+        })
+    }
+
     fn catalog_read<T>(
         &mut self,
         expected: Option<i32>,

@@ -173,9 +173,9 @@ export function signalReady(sessionId?: string, firstObject?: string) {
   }
 }
 
-export async function schemaObjects(target: Target, after: string | null): Promise<MetadataPage> {
+export async function schemaObjects(target: Target, after: string | null, search = ""): Promise<MetadataPage> {
   const page = await invoke<MetadataPage>("schema_objects", {
-    sessionId: target.sessionId, schema: target.schema, after, limit: pageLimit,
+    sessionId: target.sessionId, schema: target.schema, after, limit: pageLimit, ...(search && {search}),
   });
   if (page.context.sessionId !== target.sessionId || page.context.connectionId !== target.connectionId
     || page.context.connectionRevision !== target.connectionRevision || page.schema !== target.schema

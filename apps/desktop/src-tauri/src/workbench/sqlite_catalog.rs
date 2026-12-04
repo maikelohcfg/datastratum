@@ -142,6 +142,20 @@ async fn read<T: Send + 'static>(
 }
 
 #[tauri::command]
+pub(crate) async fn sqlite_catalog_complete(
+    workbench: crate::workspaces::Scoped<Workbench>,
+    session_id: String,
+    table: Option<String>,
+    prefix: String,
+) -> Result<Vec<datastratum_core::Column>, SqliteCatalogError> {
+    let mut state = workbench.state.lock().await;
+    read(&mut state, &session_id, move |file| {
+        file.catalog_complete(table.as_deref(), &prefix)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn sqlite_catalog_objects(
     workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,

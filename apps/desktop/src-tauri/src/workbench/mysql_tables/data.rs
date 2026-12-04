@@ -137,6 +137,8 @@ impl Data {
                         name: c.name.clone(),
                         native_type: c.native_type.clone(),
                         editable: c.editable,
+                        nullable: c.nullable,
+                        edit_kind: c.edit_kind,
                     })
                     .collect();
                 self.snapshot.rows = page.rows.clone();

@@ -24,7 +24,8 @@ export function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name
   const selected = steps[step];
   const key = batch?.id ?? "";
   const failed = !!selected && ["failed","outcome_unknown","cancelled"].includes(selected.state);
-  const view = tab?.id===key && tab.step===step ? tab.tab : failed ? "Messages" : "Results";
+  const partial = failed && selected.results.length > 0;
+  const view = tab?.id===key && tab.step===step ? tab.tab : failed && !partial ? "Messages" : "Results";
   const result = resultChoice?.id===key && resultChoice.step===step ? resultChoice.result : 0;
   const summary = selected?.results[result];
   const readPage = useCallback((page:number)=>mysqlEditor.page(owner,key,step,result,page),[owner,key,step,result]);
@@ -51,7 +52,8 @@ export function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name
     {batch && (batch.cancelRequested || cancelPending) && <div className="sql-warning" role="status"><span>{batch.active ? "Cancellation requested. Waiting for the server’s terminal outcome. Later statements stay unsent."
       : steps[terminal]?.state==="completed" ? "Batch stopped. The active statement completed before cancellation took effect."
       : "Batch stopped. Review each statement’s terminal outcome."}</span></div>}
-    {summary?.limited && <div className="sql-warning" role="status"><Icon name="warning"/><span>Retention limit reached · {summary.rows} {summary.rows==="1"?"row":"rows"} retained. {selected.message}</span></div>}
+    {(summary?.limited || partial) && <div className="sql-warning" role="status"><Icon name="warning"/><span>
+      {partial ? "Result incomplete" : "Retention limit reached"}{summary && ` · ${summary.rows} ${summary.rows==="1"?"row":"rows"} retained`}. {selected.message}</span></div>}
     <div className="sql-result-body" role="tabpanel" id={output+"-body"} aria-labelledby={output+"-"+view}>
       {view==="Messages" ? selected ? <dl className="sql-messages"><dt>Statement {step+1}</dt><dd>{title(selected.state)} · {lines(selected.range)}</dd>
         <dt>Editor session</dt><dd>{id}</dd><dt>Execution scope</dt><dd>{mode}</dd>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ProfileSummary } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
 import { discoverNames } from "./explorer-native";
@@ -44,15 +44,25 @@ function usePages<T>(read: (after: string | null) => Promise<Page<T>>) {
   return { ...pages, busy, error, more: () => void load(pages.next), reload: () => void load(null) };
 }
 
-function PageStatus({ page, empty, more }: {
+function PageStatus({ page, empty, more, auto = false }: {
   page: Pick<ReturnType<typeof usePages>, "busy" | "error" | "message" | "entries" | "next" | "more" | "reload">;
-  empty: string; more: string;
+  empty: string; more: string; auto?: boolean;
 }) {
+  const sentinel = useRef<HTMLLIElement>(null);
+  const morePage=useRef(page.more); morePage.current=page.more;
+  useEffect(() => {
+    if (!auto || page.busy || page.error || !page.next || !sentinel.current) return;
+    const node=sentinel.current;
+    const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))morePage.current();},
+      {root:node.closest(".window-explorer"),rootMargin:"0px 0px 55px"});
+    observer.observe(node);
+    return () => observer.disconnect();
+  },[auto,page.busy,page.error,page.next]);
   return <>{page.busy && <li className="tree-note" role="status">Loading…</li>}
     {page.error && <li className="tree-note" role="status">{page.error} <button className="text-action" onClick={page.reload}>Retry</button></li>}
     {page.message && <li className="tree-note" role="status">{page.message}</li>}
     {!page.busy && !page.error && !page.message && !page.entries.length && <li className="tree-note">{empty}</li>}
-    {page.next && <li><button className="text-action explorer-more" disabled={page.busy} onClick={page.more}>{more}</button></li>}
+    {page.next && <li ref={sentinel}><button className="text-action explorer-more" disabled={page.busy} onClick={page.more}>{more}</button></li>}
   </>;
 }
 
@@ -72,6 +82,65 @@ function Action({ icon, children, run, label }: { icon: IconName; children: Reac
   return <li><button className="tree-item" onClick={run} aria-label={label}><Icon name={icon}/><span>{children}</span></button></li>;
 }
 
+type ObjectRow = { name:string; icon:IconName; run:()=>void };
+const objectRowHeight=26;
+
+function ObjectRows({rows}:{rows:ObjectRow[]}) {
+  const list=useRef<HTMLUListElement>(null);
+  const [bounds,setBounds]=useState<[number,number]>([0,80]);
+  const [focused,setFocused]=useState<number|null>(null);
+  const requestedFocus=useRef<number|null>(null);
+  const windowed=rows.length>80;
+  useLayoutEffect(()=>{
+    const node=list.current, viewport=node?.closest<HTMLElement>(".window-explorer");
+    if(!windowed || !node || !viewport)return;
+    function measure() {
+      if(!node || !viewport)return;
+      const top=viewport.getBoundingClientRect().top-node.getBoundingClientRect().top;
+      const from=Math.max(0,Math.floor(top/objectRowHeight)-10);
+      const to=Math.min(rows.length,Math.max(0,Math.ceil((top+viewport.clientHeight)/objectRowHeight)+10));
+      setBounds(bounds=>bounds[0]===from && bounds[1]===to ? bounds : [from,to]);
+    }
+    measure();
+    const observer=new ResizeObserver(measure);
+    observer.observe(viewport);observer.observe(node);
+    viewport.addEventListener("scroll",measure,{passive:true});
+    return ()=>{observer.disconnect();viewport.removeEventListener("scroll",measure);};
+  },[windowed,rows.length]);
+  useLayoutEffect(()=>{
+    const index=requestedFocus.current;
+    if(index===null)return;
+    requestedFocus.current=null;
+    const button=list.current?.querySelector<HTMLButtonElement>(`button[data-object-row="${index}"]`);
+    button?.focus({preventScroll:true});
+    button?.scrollIntoView({block:"nearest"});
+  },[focused]);
+  if(!rows.length)return null;
+  const [start,end]=windowed ? bounds : [0,rows.length];
+  const visible=rows.slice(start,end).map((row,index)=>({row,index:index+start}));
+  if(focused!==null && rows[focused] && (focused<start || focused>=end)) {
+    visible.push({row:rows[focused],index:focused});
+    visible.sort((a,b)=>a.index-b.index);
+  }
+  return <li><ul ref={list} className="explorer-object-rows" data-windowed={windowed}
+    style={windowed ? {height:rows.length*objectRowHeight} : undefined}
+    onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setFocused(null);}}
+    onKeyDown={event=>{
+      if(!(event.target instanceof HTMLButtonElement) || event.target.dataset.objectRow===undefined)return;
+      const index=Number(event.target.dataset.objectRow);
+      const next=event.key==="ArrowDown" ? index+1 : event.key==="ArrowUp" ? index-1
+        : event.key==="Home" ? 0 : event.key==="End" ? rows.length-1
+        : event.key==="Tab" ? index+(event.shiftKey?-1:1) : index;
+      if(next===index || next<0 || next>=rows.length)return;
+      event.preventDefault();requestedFocus.current=next;setFocused(next);
+    }}>
+    {visible.map(({row,index})=><li key={row.name} style={windowed ? {top:index*objectRowHeight} : undefined}
+      aria-posinset={windowed ? index+1 : undefined} aria-setsize={windowed ? rows.length : undefined}>
+      <button className="tree-item" data-object-row={index} onFocus={()=>setFocused(index)} onClick={row.run}>
+        <Icon name={row.icon}/><span>{catalogText(row.name).text}</span></button></li>)}
+  </ul></li>;
+}
+
 function SchemaBranch({ source, schema, dispatch, select }: { source: DatabaseSource; schema: string; dispatch: Dispatch; select: Select }) {
   const launchDefault = !!source.target.environmentLaunched && schema === source.target.schema;
   const [open, setOpen] = useState(launchDefault);
@@ -83,40 +152,49 @@ function SchemaBranch({ source, schema, dispatch, select }: { source: DatabaseSo
     {visited && <ul className="explorer-children" hidden={!open}>
       <Action icon="schema" run={() => dispatch(source.workspace, { kind: "schema", schema })}>Schema overview</Action>
       <Action icon="plus" run={() => dispatch(source.workspace, { kind: "new-table", schema })}>New table…</Action>
-      <PostgresObjects source={source} schema={schema} dispatch={dispatch}/>
+      <ObjectSearch>{search=><PostgresObjects key={search} source={source} schema={schema} dispatch={dispatch} search={search}/>}</ObjectSearch>
     </ul>}
   </Branch>;
 }
 
-function PostgresObjects({ source, schema, dispatch }: { source: DatabaseSource; schema: string; dispatch: Dispatch }) {
+function PostgresObjects({ source, schema, dispatch, search }: { source: DatabaseSource; schema: string; dispatch: Dispatch; search: string }) {
   const page = usePages(async after => {
-    const response = await schemaObjects({ ...source.target, schema }, after);
+    const response = await schemaObjects({ ...source.target, schema }, after, search);
     return { entries: response.objects, next: response.nextAfter };
   });
   const first = page.entries[0]?.name;
   useEffect(() => {
-    if (source.target.environmentLaunched && first) signalReady(source.target.sessionId, first);
-  }, [first, source.target.sessionId, source.target.environmentLaunched]);
-  return <>{page.entries.map(object => <Action key={object.name} icon={object.kind.toLowerCase().includes("view") ? "view" : "table"}
-    run={() => dispatch(source.workspace, { kind: "object", schema, object })}>{catalogText(object.name).text}</Action>)}
-    <PageStatus page={page} empty="No visible objects" more="More objects"/>
+    if (source.target.environmentLaunched && first && !search) signalReady(source.target.sessionId, first);
+  }, [first, source.target.sessionId, source.target.environmentLaunched, search]);
+  return <><ObjectRows rows={page.entries.map(object=>({name:object.name,icon:object.kind.toLowerCase().includes("view") ? "view" : "table",
+    run:()=>dispatch(source.workspace,{kind:"object",schema,object})}))}/>
+    <PageStatus page={page} empty={search ? "No matching objects" : "No visible objects"} more="More objects" auto/>
   </>;
 }
 
-function MysqlObjects({ source, dispatch }: { source: DatabaseSource; dispatch: Dispatch }) {
+function ObjectSearch({children}:{children:(search:string)=>ReactNode}) {
+  const [input, setInput] = useState("");
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(input.trim()), 175);
+    return () => clearTimeout(timer);
+  }, [input]);
+  return <>
+    <li className="explorer-catalog-search"><input type="search" aria-label="Search tables and views" placeholder="Search tables and views"
+      value={input} maxLength={64} onChange={event => setInput(event.target.value)}/></li>
+    {children(search)}
+  </>;
+}
+
+function MysqlObjectPages({ source, dispatch, search }: { source: DatabaseSource; dispatch: Dispatch; search: string }) {
   const owner = catalogOwner(source.target);
   const page = usePages(async after => {
-    const result = await mysqlObjects(owner, after, source.workspace);
-    return { entries: result.objects.map(object => ({ ...object, pageId: result.pageId, after })), next: result.nextAfter };
+    const result = await mysqlObjects(owner, after, source.workspace, search, "discover");
+    return { entries: result.objects.map(object => ({ ...object, after })), next: result.nextAfter };
   });
-  // Native catalog leases name an individual page. Offer object actions from the latest page.
-  const latestPage = page.entries.at(-1)?.pageId;
-  return <>{page.entries.filter(object => object.pageId === latestPage).map(object => <Action key={object.name}
-    icon={object.objectType === "VIEW" ? "view" : "table"}
-    run={() => dispatch(source.workspace, { kind: "mysql-object", after: object.after, name: object.name })}>
-    {catalogText(object.name).text}</Action>)}
-    <PageStatus page={page} empty="No visible objects" more="Next objects"/>
-    {page.entries.length > 25 && <li><button className="text-action explorer-more" disabled={page.busy} onClick={page.reload}>First objects</button></li>}
+  return <><ObjectRows rows={page.entries.map(object=>({name:object.name,icon:object.objectType==="VIEW" ? "view" : "table",
+    run:()=>dispatch(source.workspace,{kind:"mysql-object",after:object.after,name:object.name,search})}))}/>
+    <PageStatus page={page} empty={search ? "No matching objects" : "No visible objects"} more="More objects" auto/>
   </>;
 }
 
@@ -153,7 +231,7 @@ function DatabaseContents({ source, dispatch, select }: { source: DatabaseSource
     <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>
     {mysqlFamily(target.engine) ? <>
       <Action icon="schema" run={() => dispatch(workspace, { kind: "catalog" })}>Database catalog</Action>
-      <MysqlObjects source={source} dispatch={dispatch}/>
+      <ObjectSearch>{search=><MysqlObjectPages key={search} source={source} dispatch={dispatch} search={search}/>}</ObjectSearch>
     </> : <>
       <li><details className="explorer-tool-group"><summary className="tree-item">Database tools</summary>
         <ul className="explorer-children">

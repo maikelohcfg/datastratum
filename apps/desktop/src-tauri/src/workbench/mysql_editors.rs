@@ -11,7 +11,7 @@ use crate::{
 use datastratum_application::read_activity::ReadActivity;
 use datastratum_core::{
     EditorCloseError, EditorPage, EditorRange, EditorScope, EditorStartError, EditorTransaction,
-    MysqlCatalogSource, MysqlEditorSnapshot,
+    MysqlCatalogSource, MysqlEditorOutline, MysqlEditorSnapshot,
 };
 use datastratum_mysql::{EditorCancel, MysqlEditor};
 use datastratum_sql_text::{MAX_SQL_BYTES, Statement, mysql};
@@ -247,6 +247,24 @@ async fn plan(
         mysql::plan(&sql, start, end, text_scope(scope), &mode).map_err(|e| e.to_string())
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn mysql_editor_outline(
+    workbench: crate::workspaces::Scoped<Workbench>,
+    source: MysqlCatalogSource,
+    editor_id: String,
+    sql: String,
+) -> Result<MysqlEditorOutline, String> {
+    if sql.len() > MAX_SQL_BYTES {
+        return Err("The SQL draft exceeds the editor size limit.".into());
+    }
+    let tab = workbench.mysql_tab(&source, &editor_id).await?;
+    let mode = tab.mode()?;
+    let outline =
+        local_text(move || mysql::outline(&sql, &mode).map_err(|e| e.to_string())).await?;
+    tab.current_revision().await?;
+    Ok(outline)
 }
 
 #[tauri::command]

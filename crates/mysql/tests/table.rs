@@ -78,6 +78,66 @@ async fn reviewed_table_data() {
     assert!(hidden.read_only.is_some() && hidden.key.is_none());
     partial.close().await.unwrap();
     let mut w = open("ds_table_writer").await.unwrap();
+    let mut fresh = open("ds_table_writer").await.unwrap();
+    let typed = table("fixture_typed_changes");
+    for (column, input, expected) in [
+        (1, Value::Text("".into()), Value::Text("".into())),
+        (
+            1,
+            Value::Text("A'👋\nB".into()),
+            Value::Text("A'👋\nB".into()),
+        ),
+        (
+            2,
+            Value::UInt64("16777215".into()),
+            Value::UInt64("16777215".into()),
+        ),
+        (
+            3,
+            Value::Decimal("-21.5".into()),
+            Value::Decimal("-21.500".into()),
+        ),
+        (
+            4,
+            Value::Temporal("2028-02-29".into()),
+            Value::Temporal("2028-02-29".into()),
+        ),
+        (
+            5,
+            Value::Temporal("2028-02-29T23:59:59.5".into()),
+            Value::Temporal("2028-02-29 23:59:59.500".into()),
+        ),
+        (4, Value::Null, Value::Null),
+    ] {
+        let page = w.table_page(&typed, None).await.unwrap();
+        let review = page.review_value(0, column, &input).unwrap();
+        assert_eq!(review.proposed_value(), &expected);
+        assert!(matches!(
+            w.table_apply(&review, || async { true }).await.unwrap(),
+            TableApply::Committed
+        ));
+        let row = fresh.table_verify(&review).await.unwrap().unwrap();
+        assert_eq!(row, review.proposed());
+        assert_eq!(row[6], None);
+    }
+    let page = w.table_page(&typed, None).await.unwrap();
+    assert!(
+        page.review_value(0, 2, &Value::UInt64("16777216".into()))
+            .is_err()
+    );
+    assert!(page.review_value(0, 2, &Value::Null).is_err());
+    assert!(
+        page.review_value(0, 4, &Value::Temporal("2027-02-29".into()))
+            .is_err()
+    );
+    let trigger = page
+        .review_value(0, 1, &Value::Text("trigger".into()))
+        .unwrap();
+    assert!(w.table_apply(&trigger, || async { true }).await.is_err());
+    assert_eq!(
+        fresh.table_verify(&trigger).await.unwrap().as_deref(),
+        Some(trigger.original())
+    );
     let page = w.table_page(&target, None).await.unwrap();
     assert!(page.read_only.is_none(), "{:?}", page.read_only);
     assert_eq!(
@@ -107,10 +167,13 @@ async fn reviewed_table_data() {
     assert_eq!(end.rows.len(), 2);
     assert_eq!(end.rows[1][0], Some(Value::UInt64(u64::MAX.to_string())));
     let incomplete = w.table_page(&table("fixture_big"), None).await.unwrap();
-    assert!(incomplete.rows[0][2].is_none() && incomplete.review(0, 1, "4").is_err());
+    assert!(incomplete.rows[0][2].is_none() && incomplete.review(0, 1, "4").is_ok());
     let draft = page.review(0, 2, DESIRED).unwrap();
-    assert_eq!(draft.bindings().len(), 7);
-    assert!(draft.with_decimal("1e2").is_err() && draft.with_decimal(INITIAL).is_err());
+    assert_eq!(draft.bindings().len(), 3);
+    assert!(
+        draft.with_value(&Value::Decimal("1e2".into())).is_err()
+            && draft.with_value(&Value::Decimal(INITIAL.into())).is_err()
+    );
     assert!(matches!(
         w.table_verify(&draft).await.unwrap_err().kind,
         TableFailure::Changed
@@ -122,13 +185,15 @@ async fn reviewed_table_data() {
             .kind,
         TableFailure::Changed
     ));
-    let mut fresh = open("ds_table_writer").await.unwrap();
     assert_eq!(
         fresh.table_verify(&draft).await.unwrap().as_deref(),
         Some(draft.original())
     );
     let compared = w.table_page(&table("fixture_compare"), None).await.unwrap();
-    let cmp = compared.review(0, 2, DESIRED).unwrap();
+    let cmp = compared
+        .review_value(0, 5, &Value::Text("reviewed".into()))
+        .unwrap();
+    let another_field = compared.review(0, 2, DESIRED).unwrap();
     assert!(compared.matches_review(&cmp));
     let removed = compared.review(1, 2, "0").unwrap();
     assert!(!page.matches_review(&removed));
@@ -153,7 +218,17 @@ async fn reviewed_table_data() {
     else {
         panic!("byte-sensitive text comparison missed a change")
     };
-    assert_eq!(row[5], Value::Text("case".into()));
+    assert_eq!(row[5], Some(Value::Text("case".into())));
+    assert!(matches!(
+        w.table_apply(&another_field, || async { true })
+            .await
+            .unwrap(),
+        TableApply::Committed
+    ));
+    assert_eq!(
+        fresh.table_verify(&another_field).await.unwrap().unwrap()[5],
+        Some(Value::Text("case".into()))
+    );
     phase(root, "missing-row").await;
     assert!(matches!(
         w.table_apply(&removed, || async { true }).await.unwrap(),
@@ -165,7 +240,7 @@ async fn reviewed_table_data() {
     else {
         panic!("missing changed row")
     };
-    assert_eq!(current[5], Value::Text("".into()));
+    assert_eq!(current[5], Some(Value::Text("".into())));
     let draft = draft.rebase(current).unwrap();
     // The second callback occurs after the successful guarded UPDATE; veto forces ROLLBACK.
     let permits = Cell::new(0);

@@ -320,7 +320,9 @@ async fn release(mut runtime: Runtime) -> Result<(), String> {
 fn terminal(out: &StatementOutcome) -> EditorState {
     match out.error.as_ref().map(|e| e.kind) {
         None | Some(EditorFailure::StateUnavailable) => EditorState::Completed,
-        Some(EditorFailure::Unknown) => EditorState::OutcomeUnknown,
+        Some(EditorFailure::Unknown | EditorFailure::ResultPacketTooLarge) => {
+            EditorState::OutcomeUnknown
+        }
         Some(EditorFailure::Interrupted) => EditorState::Cancelled,
         Some(EditorFailure::Rejected | EditorFailure::Database | EditorFailure::Control) => {
             EditorState::Failed
@@ -393,7 +395,7 @@ fn apply_outcome(
             view.results[index].push(saved);
             statement.results.push(summary);
         }
-        if limited {
+        if limited && state == EditorState::Completed {
             append_message(view, index, "The result retention limit was reached.");
         }
     } else {

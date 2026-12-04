@@ -31,6 +31,7 @@ pub enum EditorFailure {
     Database,
     Interrupted,
     Unknown,
+    ResultPacketTooLarge,
     StateUnavailable,
     Control,
 }
@@ -49,6 +50,9 @@ impl EditorError {
         }
     }
     fn driver(error: mysql_async::Error, fallback: EditorFailure) -> Self {
+        if fallback == EditorFailure::Unknown && super::restricted_read::packet_too_large(&error) {
+            return Self::new(EditorFailure::ResultPacketTooLarge);
+        }
         let native = Error::from_driver(error, Failure::Unavailable);
         let kind = match native.code {
             Some(1927 | 2006 | 2013 | 4031) if fallback == EditorFailure::Unknown => {
@@ -78,6 +82,9 @@ impl fmt::Display for EditorError {
             EditorFailure::Interrupted => "The server interrupted the statement.",
             EditorFailure::Unknown => {
                 "The terminal reply was lost. The statement outcome is unknown."
+            }
+            EditorFailure::ResultPacketTooLarge => {
+                "A result packet exceeded the editor’s packet limit. The editor session closed before the final reply. Verify any possible effects on a fresh session before retrying."
             }
             EditorFailure::StateUnavailable => {
                 "The editor could not confirm its database, SQL mode, or session state."
@@ -400,6 +407,7 @@ async fn execute_prepared(
                     other => break other,
                 }
             };
+            set.limited |= end.is_err();
             out.limited |= set.limited;
             if keep {
                 out.sets.push(set);
@@ -532,10 +540,12 @@ impl MysqlEditor {
             return out;
         }
         if broken
-            || out
-                .error
-                .as_ref()
-                .is_some_and(|e| e.kind == EditorFailure::Unknown)
+            || out.error.as_ref().is_some_and(|e| {
+                matches!(
+                    e.kind,
+                    EditorFailure::Unknown | EditorFailure::ResultPacketTooLarge
+                )
+            })
         {
             return out;
         }

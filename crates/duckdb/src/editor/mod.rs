@@ -185,6 +185,14 @@ impl Editor {
     pub fn relation(&self) -> &str {
         &self.relation
     }
+    pub fn relation_name(&self) -> &str {
+        self.table
+            .as_ref()
+            .map_or("selected_file", |table| &table.name)
+    }
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
     pub fn starter(&self) -> String {
         let fields = self
             .columns

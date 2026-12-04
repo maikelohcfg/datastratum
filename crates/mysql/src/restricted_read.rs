@@ -317,7 +317,7 @@ fn like(pattern: &[u8], name: &[u8]) -> bool {
 }
 
 /// A row or result packet larger than the connection's packet limit.
-fn packet_too_large(e: &mysql_async::Error) -> bool {
+pub(crate) fn packet_too_large(e: &mysql_async::Error) -> bool {
     use mysql_common::proto::codec::error::PacketCodecError;
     match e {
         mysql_async::Error::Driver(mysql_async::DriverError::PacketTooLarge) => true,

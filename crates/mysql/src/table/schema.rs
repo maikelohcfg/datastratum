@@ -1,5 +1,5 @@
 use super::{CatalogObject, Res, TableColumn, TableFailure};
-use datastratum_core::Value;
+use datastratum_core::MysqlTableEditKind;
 use mysql_async::{Conn, Row, prelude::Queryable};
 
 pub(super) const MAX_COLUMNS: usize = 64;
@@ -16,7 +16,7 @@ const FIELDS: &str = r"SELECT /* datastratum_table_shape */
         AND BINARY k.TABLE_SCHEMA=BINARY c.TABLE_SCHEMA AND BINARY k.TABLE_NAME=BINARY c.TABLE_NAME
         AND BINARY k.COLUMN_NAME=BINARY c.COLUMN_NAME),
     c.EXTRA,c.CHARACTER_SET_NAME,c.COLLATION_NAME,c.PRIVILEGES,
-    COALESCE(OCTET_LENGTH(c.GENERATION_EXPRESSION),0)>0
+    COALESCE(OCTET_LENGTH(c.GENERATION_EXPRESSION),0)>0,c.CHARACTER_MAXIMUM_LENGTH,c.CHARACTER_OCTET_LENGTH
     FROM information_schema.TABLES t JOIN information_schema.COLUMNS c
     ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME
     AND BINARY t.TABLE_SCHEMA=BINARY c.TABLE_SCHEMA AND BINARY t.TABLE_NAME=BINARY c.TABLE_NAME
@@ -87,17 +87,31 @@ impl Kind {
             _ => "?".into(),
         }
     }
+    pub(super) fn edit_kind(&self) -> Option<MysqlTableEditKind> {
+        Some(match self {
+            Self::Signed => MysqlTableEditKind::Int64,
+            Self::Unsigned => MysqlTableEditKind::UInt64,
+            Self::Decimal(..) => MysqlTableEditKind::Decimal,
+            Self::Text => MysqlTableEditKind::Text,
+            Self::Date => MysqlTableEditKind::Date,
+            Self::DateTime(_) => MysqlTableEditKind::Datetime,
+            Self::Bytes | Self::Unsupported => return None,
+        })
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Field {
     pub name: String,
     pub native_type: String,
     pub kind: Kind,
-    nullable: bool,
+    pub nullable: bool,
     primary: bool,
     generated: bool,
     extra: String,
     collation: Option<String>,
+    pub charset: Option<String>,
+    pub text_chars: Option<u64>,
+    pub text_bytes: Option<u64>,
     pub update: bool,
 }
 #[derive(Clone, Debug)]
@@ -185,7 +199,8 @@ impl Shape {
                 return Err(TableFailure::Changed.into());
             }
             let native_type = text(row, 4)?;
-            let kind = Kind::parse(&text(row, 5)?, &native_type, nullable(row, 9)?.as_deref());
+            let charset = nullable(row, 9)?;
+            let kind = Kind::parse(&text(row, 5)?, &native_type, charset.as_deref());
             fields.push(Field {
                 name,
                 native_type,
@@ -195,6 +210,15 @@ impl Shape {
                 generated: flag(row, 12)?,
                 extra: text(row, 8)?,
                 collation: nullable(row, 10)?,
+                charset,
+                text_chars: row
+                    .get_opt::<Option<u64>, _>(13)
+                    .and_then(Result::ok)
+                    .flatten(),
+                text_bytes: row
+                    .get_opt::<Option<u64>, _>(14)
+                    .and_then(Result::ok)
+                    .flatten(),
                 update: text(row, 11)?
                     .split(',')
                     .any(|p| p.eq_ignore_ascii_case("update")),
@@ -216,10 +240,7 @@ impl Shape {
             }
             _ => None,
         };
-        let definition = if key.is_some()
-            && object.engine.as_deref() == Some("InnoDB")
-            && fields.iter().all(|f| f.kind != Kind::Unsupported)
-        {
+        let definition = if key.is_some() && object.engine.as_deref() == Some("InnoDB") {
             let stmt = format!("SHOW CREATE TABLE {path}");
             let row = conn
                 .query_first::<Row, _>(stmt)
@@ -252,18 +273,16 @@ impl Shape {
                     && a.extra == b.extra
                     && a.generated == b.generated
                     && a.collation == b.collation
+                    && a.charset == b.charset
+                    && a.text_chars == b.text_chars
+                    && a.text_bytes == b.text_bytes
                     && a.primary == b.primary
                     && a.nullable == b.nullable
                     && a.kind == b.kind
             })
     }
     fn editable_column(&self, f: &Field) -> bool {
-        f.kind == Kind::Decimal(38, 18)
-            && f.native_type.eq_ignore_ascii_case("decimal(38,18)")
-            && !f.nullable
-            && !f.primary
-            && !f.generated
-            && f.update
+        f.kind.edit_kind().is_some() && !f.primary && !f.generated && f.update
     }
     pub fn read_only(&self) -> Option<String> {
         let reason = if self.object.object_type == "VIEW" {
@@ -274,12 +293,10 @@ impl Shape {
             "A single integer primary key is required. Showing one unordered sample."
         } else if self.object.engine.as_deref() != Some("InnoDB") {
             "This storage engine cannot provide a transactional edit."
-        } else if self.fields.iter().any(|f| f.kind == Kind::Unsupported) {
-            "An unsupported column prevents an exact row comparison."
         } else if self.definition.is_none() {
             "A complete table definition could not be captured."
         } else if !self.fields.iter().any(|f| self.editable_column(f)) {
-            "No eligible DECIMAL(38,18) column has confirmed UPDATE access."
+            "No supported editable column has confirmed UPDATE access."
         } else {
             return None;
         };
@@ -293,42 +310,28 @@ impl Shape {
                 name: f.name.clone(),
                 native_type: f.native_type.clone(),
                 editable: writable && self.editable_column(f),
+                nullable: f.nullable,
+                edit_kind: f.kind.edit_kind(),
             })
             .collect()
     }
     pub fn update_sql(&self, col: usize, key: usize) -> String {
         let target = &self.fields[col];
         let pk = &self.fields[key];
-        let mut query = format!(
-            "UPDATE /* datastratum_table_apply */ {}\nSET {} = {}\nWHERE {} = {}",
+        let name = quoted(&target.name);
+        let old = if target.kind == Kind::Text {
+            format!("CAST({name} AS BINARY)")
+        } else {
+            name.clone()
+        };
+        format!(
+            "UPDATE /* datastratum_table_apply */ {}\nSET {} = {}\nWHERE {} = {}\n  AND {old} <=> {}",
             self.qualified(),
-            quoted(&target.name),
+            name,
             target.kind.bound(),
             quoted(&pk.name),
-            pk.kind.bound()
-        );
-        for (_, f) in self.fields.iter().enumerate().filter(|(i, _)| *i != key) {
-            let name = quoted(&f.name);
-            let expression = if f.kind == Kind::Text {
-                format!("CAST({name} AS BINARY)")
-            } else {
-                name
-            };
-            query.push_str(&format!("\n  AND {expression} <=> {}", f.kind.bound()));
-        }
-        query
-    }
-    pub fn accepts(&self, values: &[Value]) -> bool {
-        values.len() == self.fields.len()
-            && self.fields.iter().zip(values).all(|(f, v)| match v {
-                Value::Null => f.nullable,
-                Value::UInt64(_) => f.kind == Kind::Unsigned,
-                Value::Int64(_) => f.kind == Kind::Signed,
-                Value::Bytes(_) => f.kind == Kind::Bytes,
-                Value::Decimal(_) => matches!(f.kind, Kind::Decimal(..)),
-                Value::Text(_) => f.kind == Kind::Text,
-                Value::Temporal(_) => matches!(f.kind, Kind::DateTime(_) | Kind::Date),
-                _ => false,
-            })
+            pk.kind.bound(),
+            target.kind.bound(),
+        )
     }
 }

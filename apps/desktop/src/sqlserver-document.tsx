@@ -1,7 +1,7 @@
-import {useEffect,useLayoutEffect,useRef,useState} from "react";
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import type {SqlServerBatch,SqlServerCatalogColumn,SqlServerCatalogObject,SqlServerOpened,SqlServerTransaction} from "../../../packages/contracts/src/index";
 import {Icon} from "./icons";
-import {blankDraft,createEditor,isSameDraft,readDraft,replaceWithFormat} from "./sql-editor";
+import {blankDraft,createEditor,isSameDraft,readDraft,replaceWithFormat,type CatalogCompletion} from "./sql-editor";
 import {catalogText} from "./catalog-identifier";
 import {TableDialog} from "./table-forms";
 import {nativeError,problem,server,transactionName} from "./sqlserver-native";
@@ -21,11 +21,21 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
   const [object,setObject]=useState<SqlServerCatalogObject|null>(null),[columns,setColumns]=useState<SqlServerCatalogColumn[]|null>(null);
   const [showTx,setShowTx]=useState(false),live=useRef(true);
   const formatJob=useRef<AbortController|null>(null),undo=useRef<ReturnType<typeof replaceWithFormat>|null>(null);
+  const catalog=useMemo<CatalogCompletion>(()=>({dialect:"sqlserver",schema:null,lookup:async(scope,prefix)=>{
+    const page=await server.objects(sessionId,0,scope.kind==="columns" ? scope.table : prefix,scope.schema,scope.kind==="columns");
+    if (scope.kind==="tables") return page.items.map(item=>({name:item.name,nativeType:item.schema+" · "+item.kind,namespace:item.schema}));
+    if (page.items.length!==1 || page.after!==null) return [];
+    return (await server.columns(sessionId,page.items[0].id)).filter(column=>column.name.toLowerCase().startsWith(prefix.toLowerCase()))
+      .map(column=>({name:column.name,nativeType:column.typeSchema+"."+column.nativeType}));
+  }}),[sessionId]);
+  const completion=useRef<CatalogCompletion|null>(null);
+  completion.current=visible && !retired && !action ? catalog : null;
   useEffect(()=>{if(!visible)formatJob.current?.abort();return ()=>formatJob.current?.abort();},[visible]);
   useEffect(()=>{live.current=true;return ()=>{live.current=false;};},[]);
   useLayoutEffect(()=>{
     if(!host.current)return;
-    const made=createEditor(host.current,name,sessionId,"",()=>null,setNote,()=>{if(editor.current)setDraft(readDraft(editor.current.view));});
+    const made=createEditor(host.current,name,sessionId,"",()=>null,setNote,()=>{if(editor.current)setDraft(readDraft(editor.current.view));},
+      "sql",false,undefined,undefined,()=>completion.current);
     editor.current=made;setDraft(readDraft(made.view));
     return ()=>{editor.current=null;made.dispose();};
   },[sessionId,name]);
