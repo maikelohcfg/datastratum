@@ -55,6 +55,7 @@ impl Explorer {
                 mongo_browser::mongo_inspect,
                 mongo_browser::editing::mongo_edit_field,
                 catalog::mysql_catalog_objects,
+                catalog::mysql_catalog_columns,
                 mysql_tables::mysql_table_open,
                 editor_commands::editor_open,
                 editor_commands::editor_draft_ticket,
@@ -316,6 +317,40 @@ fn mysql_family_sibling_database(engine: &str, authenticated: bool) {
     assert_eq!(server["database"], "");
     assert_eq!(server["mysqlIdentity"]["family"], engine);
     assert!(server["mysqlIdentity"]["database"].is_null());
+    let source = json!({"connectionId": server["connectionId"], "connectionRevision": server["connectionRevision"],
+        "sessionId": server["sessionId"], "database": ""});
+    for (command, args) in [
+        (
+            "mysql_catalog_objects",
+            json!({"source": source, "after": null}),
+        ),
+        (
+            "mysql_catalog_columns",
+            json!({"source": source, "pageId": Uuid::new_v4(), "objectName": "activity", "after": null}),
+        ),
+    ] {
+        let diagnostic = explorer.ipc(&explorer.root, command, args).unwrap_err();
+        assert_eq!(diagnostic["kind"], "read");
+        assert_eq!(
+            diagnostic["message"],
+            "Choose a database before browsing its objects."
+        );
+    }
+    let mut forged = source;
+    forged["database"] = json!("explorer_alpha");
+    let diagnostic = explorer
+        .ipc(
+            &explorer.root,
+            "mysql_catalog_objects",
+            json!({"source": forged, "after": null}),
+        )
+        .unwrap_err();
+    assert_eq!(diagnostic["kind"], "closed");
+    let context = explorer
+        .ipc(&explorer.root, "workbench_context", json!({}))
+        .unwrap();
+    assert_eq!(context["state"], "connected");
+    assert_eq!(context["target"]["sessionId"], server["sessionId"]);
     let databases = explorer.names(&explorer.root, "connection_databases", &server);
     assert!(databases.iter().any(|name| name == "explorer_alpha"));
     assert!(databases.iter().any(|name| name == "explorer_beta"));
@@ -330,6 +365,16 @@ fn mysql_family_sibling_database(engine: &str, authenticated: bool) {
         assert_eq!(target["mysqlIdentity"]["database"], database);
         let source = json!({"connectionId": target["connectionId"], "connectionRevision": target["connectionRevision"],
             "sessionId": target["sessionId"], "database": database});
+        let mut forged = source.clone();
+        forged["database"] = json!("");
+        let diagnostic = explorer
+            .ipc(
+                key,
+                "mysql_catalog_objects",
+                json!({"source": forged, "after": null}),
+            )
+            .unwrap_err();
+        assert_eq!(diagnostic["kind"], "closed");
         let catalog = explorer
             .ipc(
                 key,

@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 
 // The desktop receives field values, native credential presence and public certificate identity.
-export function mysqlProfileHost() {
+export function mysqlProfileHost(shared = false) {
   window.isTauri = true;
   const f = window.mysqlProfiles = { calls:[], mode:"ok", choice:"device", vault:true, target:null };
   const saved = new Map(), drafts = new Map(), clone = structuredClone;
+  const root = "mysql-root", child = "mysql-child";
   const labels = { mysql:"MySQL", mariadb:"MariaDB" };
   const versions = { mysql:"8.4.13", mariadb:"11.4.8-MariaDB-ubu2404" };
   const comments = { mysql:"MySQL Community Server - GPL", mariadb:"mariadb.org binary distribution" };
   const ca = {name:"commerce-roots.pem",sha256:"e1f20000".repeat(8)};
   let seq = 0;
-  const scope = p => JSON.stringify([p.mysql.engine,p.host.toLowerCase(),p.port,p.username,p.mysql.ca?.sha256,p.storage]);
+  const scope = p => JSON.stringify([p.mysql.engine,p.host.toLowerCase(),p.port,p.username,p.mysql.ca?.sha256,p.storage,p.transport ?? "verified_tls"]);
   const receipt = d => {
     const {binding,...rest} = d;
     return clone({...rest,credentialAttached:binding === scope(d.fields)});
@@ -23,7 +24,7 @@ export function mysqlProfileHost() {
     const engine = p.mysql.engine, other = engine === "mysql" ? "mariadb" : "mysql";
     const observed = f.mode === "mismatch" ? other : engine;
     const ok = { status:"ok",message:"The verified test connection succeeded and its session closed.",sqlstate:null,serverCode:null,
-      presentedFingerprint:null,pinnedFingerprint:null,mysqlIdentity:{state:"reported",family:observed,version:versions[observed],comment:comments[observed],database:p.database} };
+      presentedFingerprint:null,pinnedFingerprint:null,mysqlIdentity:{state:"reported",family:observed,version:versions[observed],comment:comments[observed],database:p.database || null} };
     const diagnostics = {
       tls:["tls_error","The TLS endpoint or certificate could not be verified.",null,null],
       auth:["auth_error","Database authentication failed.",1045,"28000"],
@@ -47,10 +48,29 @@ export function mysqlProfileHost() {
     if (f.mode === "uncorroborated_ok") return {...ok,mysqlIdentity:null};
     return ok;
   }
-  window.__TAURI_INTERNALS__ = { async invoke(command,args={}) {
-    f.calls.push({command,args:clone(args)});
+  window.__TAURI_INTERNALS__ = { async invoke(command,args={},options) {
+    const workspace = options?.headers?.["datastratum-workspace"];
+    f.calls.push({command,args:clone(args),workspace});
     if (command === "shell_ready" || command === "export_list") return [];
-    if (command === "workbench_context") return f.target ? {state:"connected",target:clone(f.target)} : {state:"disconnected"};
+    if (command === "workbench_context") {
+      const target = workspace === child ? f.child : f.target;
+      return target ? {state:"connected",target:clone(target)} : f.closed ? {state:"profile_closed",changed:false} : {state:"disconnected"};
+    }
+    if (shared) {
+      if (command === "workspaces_list") return {keys:f.child ? [root, child] : [root], limit:32, databaseParents:f.child ? {[child]:root} : {}};
+      if (command === "workbench_window_start") return null;
+      if (command === "connection_databases" || command === "workspace_open_database") {
+        if (workspace !== root || args.sessionId !== f.target?.sessionId) throw "This server connection does not own the requested database.";
+        if (command === "connection_databases") return {names:["reporting"], next:null, limited:false, message:null};
+        if (args.database !== "reporting") throw "Unknown database.";
+        f.child ??= {...f.target,database:args.database,mysqlIdentity:{...f.target.mysqlIdentity,database:args.database},sessionId:"child-session"};
+        return {workspaceKey:child, context:{state:"connected", target:clone(f.child)}};
+      }
+      if (command === "mysql_catalog_objects") {
+        if (workspace !== child || args.source.database !== "reporting" || args.source.sessionId !== f.child?.sessionId) throw "Choose a database before browsing its objects.";
+        return {source:args.source,after:null,nextAfter:null,pageId:"reporting-page",objects:[{name:"activity",objectType:"BASE TABLE",engine:"InnoDB"}]};
+      }
+    }
     if (command === "profiles_list") return [...saved.values()].map(d=>({id:d.profileId,revision:d.revision,fields:clone(d.fields),credentialAttached:!!d.binding}));
     if (command === "profile_disconnect") {
       if (args.profileId !== f.target?.connectionId || args.sessionId !== f.target?.sessionId) throw "Different active session.";
@@ -250,4 +270,81 @@ export async function verifyMysqlProfiles(browser, origin, watch) {
     for(const name of ["schema_objects","open_query","sql_run","mongo_collections","key_scan_start"]) assert.equal(await count(name),0);
     console.log("MySQL and MariaDB saved profiles passed · exact identity, structured diagnostics, native trust, pinned sessions, stale/late replies and seven responsive layouts");
   }finally{await page.close();}
+  for (const storage of ["native", "session"]) await verifyMariaDbServerProfile(browser, origin, watch, storage);
+}
+
+async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  watch(page);
+  try {
+    await page.addInitScript(mysqlProfileHost, true);
+    await page.goto(origin);
+    await page.evaluate(storage => Object.assign(window.mysqlProfiles, { choice: storage === "session" ? "session" : "device", vault: storage === "native" }), storage);
+    const explorer = page.getByRole("complementary", { name:"Explorer", exact:true });
+    const sheet = page.locator(".profile-sheet");
+    const transport = sheet.getByRole("combobox", {name:"Database transport", exact:true});
+    const button = name => sheet.getByRole("button", {name, exact:true});
+    const note = title => sheet.getByText(title, {exact:true}).waitFor();
+    const calls = command => page.evaluate(command => window.mysqlProfiles.calls.filter(call => call.command === command), command);
+    await explorer.getByRole("button", {name:"New connection", exact:true}).click();
+    await button("MariaDB").click();
+    await sheet.getByLabel("Profile name", {exact:true}).fill("Warehouse server");
+    await sheet.getByLabel("Database host", {exact:true}).fill("warehouse.example.test");
+    await sheet.getByLabel("Database user", {exact:true}).fill("reader");
+    assert.equal(await sheet.getByLabel("Target database", {exact:true}).inputValue(), "");
+    await transport.selectOption("plain");
+    await sheet.getByText("This connection sends database traffic over unencrypted TCP.", {exact:true}).waitFor();
+    await sheet.locator("#mysql-native-entry").click();
+    await note("Credential ready for this target");
+
+    if (storage === "native") {
+      await sheet.getByRole("tab", {name:"Transport & trust"}).click();
+      assert.equal(await transport.inputValue(), "plain");
+      await transport.selectOption("verified_tls");
+      await note("Credential needed for this transport");
+      await button("Test connection").click();
+      assert.equal((await calls("profile_test")).length, 0);
+      assert.equal((await calls("profile_credential")).length, 1);
+      await transport.selectOption("plain");
+      await sheet.getByRole("tab", {name:"Profile", exact:true}).click();
+      await sheet.getByText("Credential ready for this draft", {exact:true}).waitFor();
+    }
+
+    await button("Test connection").click();
+    await note("Test passed · MariaDB");
+    await button("Save profile").click();
+    await note("Profile saved");
+    await button("Connect").click();
+    await sheet.waitFor({state:"hidden"});
+    await page.getByRole("heading", {name:"Server connection", exact:true}).waitFor();
+    await page.getByText("Choose a database under this server in Explorer to browse its objects or open a query.", {exact:true}).waitFor();
+    const server = explorer.getByRole("button", {name:/Warehouse server.*MariaDB.*Connected/});
+    await server.waitFor();
+    assert.equal(await page.getByRole("button", {name:"Browse objects", exact:true}).count(), 0);
+    assert.equal((await calls("mysql_catalog_objects")).length, 0);
+    await server.click();
+    await explorer.getByRole("button", {name:"reporting", exact:true}).click();
+    await explorer.getByRole("button", {name:"activity", exact:true}).waitFor();
+    await explorer.getByRole("button", {name:"Database catalog", exact:true}).click();
+    await page.getByRole("heading", {name:"Database catalog", exact:true}).waitFor();
+    assert.ok(await server.isVisible());
+    const entries = await calls("profile_credential");
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].args.fields.transport, "plain");
+    for (const command of ["profile_test", "profile_save", "profile_connect"]) {
+      const [attempt, ...extra] = await calls(command);
+      assert.equal(extra.length, 0);
+      assert.equal(attempt.workspace, "mysql-root");
+      assert.equal(attempt.args.fields.storage, storage);
+    }
+    assert.ok((await calls("mysql_catalog_objects")).every(call => call.workspace === "mysql-child" && call.args.source.database === "reporting"));
+
+    await page.evaluate(() => {
+      Object.assign(window.mysqlProfiles, {closed:true, target:null, child:null});
+      window.dispatchEvent(new Event("focus"));
+    });
+    const saved = explorer.getByRole("button", {name:"Open profile Warehouse server", exact:true});
+    await saved.waitFor();
+    assert.match(await saved.textContent(), /Disconnected/);
+  } finally { await page.close(); }
 }

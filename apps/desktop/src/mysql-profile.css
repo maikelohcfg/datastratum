@@ -41,6 +41,7 @@
 .mysql-receipt-facts dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:7px 12px; margin:16px 0 0; font-size:12px; }
 .mysql-receipt-facts dt { color:var(--muted); }
 .mysql-receipt-facts dd { overflow-wrap:anywhere; }
+.mysql-receipt-guidance { margin:16px 0 0; color:var(--sub); font-size:12px; line-height:1.5; }
 .mysql-receipt-foot { border-top:1px solid var(--line); }
 .mysql-receipt-foot .icon { width:14px; height:14px; }
 .mysql-receipt-foot code { margin-left:auto; }

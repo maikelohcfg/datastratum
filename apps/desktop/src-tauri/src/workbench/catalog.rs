@@ -46,7 +46,7 @@ fn driver_error(failure: CatalogError) -> MysqlCatalogError {
         Gone => Kind::Gone,
         Limit => Kind::Limit,
         Timeout | Connection => Kind::Closed,
-        Invalid | Unavailable => Kind::Read,
+        Invalid | DatabaseRequired | Unavailable => Kind::Read,
     };
     MysqlCatalogError {
         kind,
@@ -93,6 +93,9 @@ impl Workbench {
         let State::Mysql(session) = &mut *state else {
             return Err(source_error(&state));
         };
+        if session.target.database.is_empty() {
+            return Err(driver_error(CatalogFailure::DatabaseRequired.into()));
+        }
         let result = read(session).await;
         let closed = result.as_ref().is_err_and(|e| e.kind == Kind::Closed);
         // An independent desktop can revise the saved profile during any database or journal I/O.
