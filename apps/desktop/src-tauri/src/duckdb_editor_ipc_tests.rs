@@ -18,6 +18,96 @@ fn uid() -> String {
     Uuid::new_v4().to_string()
 }
 
+#[test]
+fn query_export_scopes_typed_duckdb_rows_to_the_selected_relation() {
+    use datastratum_core::{
+        QueryExportChunk, QueryExportEngine, QueryExportSink, QueryResultPage, QueryResultSource,
+        QueryRunSource, Value as Cell,
+    };
+    use std::sync::{Arc, Mutex};
+    use tauri::Manager;
+
+    let files = tempfile::tempdir().unwrap();
+    let (path, _) = fixtures(files.path(), false);
+    let desktop = Desktop::new();
+    let workspace = Workspace::open(&desktop, &path, Kind::Database);
+    let tab = workspace.tab(&workspace.table("samples"));
+    let session_id = workspace.session.as_str().unwrap().to_owned();
+    let editor_id = tab.as_str().unwrap().to_owned();
+    let workbench = desktop.app.state::<crate::workspaces::Workspaces>().sole();
+    let sql = "SELECT id, amount, note FROM main.samples ORDER BY id";
+    let export = tauri::async_runtime::block_on(workbench.capture_duckdb_run(&QueryRunSource {
+        engine: QueryExportEngine::Duckdb,
+        session_id: session_id.clone(),
+        editor_id: editor_id.clone(),
+        previous_run_id: None,
+        sql: sql.into(),
+        start: 0,
+        end: 0,
+        bindings: Vec::new(),
+        sequence: None,
+    }))
+    .unwrap();
+    assert_eq!(export.review_sql, sql);
+    let rows = Arc::new(Mutex::new(Vec::new()));
+    let collected = rows.clone();
+    let run_id = uid();
+    let sink = QueryExportSink::new(
+        run_id.clone(),
+        |_| Box::pin(async { panic!("expected blocking stream") }),
+        move |chunk| {
+            match chunk {
+                QueryExportChunk::Columns(columns) => {
+                    assert_eq!(columns[1].native_type, "DECIMAL(30,8)")
+                }
+                QueryExportChunk::Rows(rows) => collected.lock().unwrap().extend(rows),
+            }
+            Ok(())
+        },
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    tauri::async_runtime::block_on((export.execute)(sink)).unwrap();
+    let expected = vec![
+        vec![
+            Cell::Int64("-9007199254740993".into()),
+            Cell::Decimal("-0.00000001".into()),
+            Cell::Text(String::new()),
+        ],
+        vec![
+            Cell::Int64("9007199254740993".into()),
+            Cell::Decimal("123456789012345.12345678".into()),
+            Cell::Null,
+        ],
+    ];
+    assert_eq!(*rows.lock().unwrap(), expected);
+    let page = QueryResultPage {
+        index: 0,
+        size: Some(1000),
+    };
+    let captured =
+        tauri::async_runtime::block_on(workbench.capture_duckdb_result(&QueryResultSource {
+            engine: QueryExportEngine::Duckdb,
+            session_id,
+            editor_id,
+            run_id,
+            statement: 0,
+            result: 0,
+            page,
+        }))
+        .unwrap();
+    assert_eq!(captured.rows, 2);
+    assert!(captured.entire_unavailable.is_none());
+    assert_eq!(
+        tauri::async_runtime::block_on((captured.read)(page))
+            .unwrap()
+            .page
+            .rows,
+        expected
+    );
+}
+
 /// Make disposable sources using the same runtime as the desktop, in a separate process.
 fn fixtures(root: &Path, large: bool) -> (PathBuf, PathBuf) {
     let database = root.join("analytical.duckdb");
@@ -38,7 +128,7 @@ def run(text):
     assert lib.duckdb_query(conn,text.encode(),None)==0,text
 run("CREATE TABLE samples (id BIGINT, amount DECIMAL(30,8), note VARCHAR)")
 run("INSERT INTO samples VALUES (9007199254740993,123456789012345.12345678,NULL),(-9007199254740993,-0.00000001,'')")
-run("CREATE TABLE other_table AS SELECT n AS id FROM range(420) t(n)")
+run("CREATE TABLE other_table AS SELECT n AS id FROM range(1260) t(n)")
 run("COPY samples TO '" + sys.argv[3].replace("'","''") + "' (FORMAT PARQUET)")
 if sys.argv[4]=="large":
     run("CREATE TABLE many AS SELECT n AS id, (n * 48271) % 2147483647 AS sort_key FROM range(4000000) t(n)")
@@ -307,10 +397,20 @@ fn table_ownership_bounded_pages_and_fresh_selection_after_replacement() {
     assert!(invoke(&desktop.main, "duckdb_editor_open", args).is_err());
     let large = w.run(tab, "SELECT id FROM main.other_table ORDER BY id");
     let result = &large["batch"]["statements"][0]["result"];
-    assert_eq!(result["limited"], true);
-    assert_eq!(result["rows"], "256");
-    assert_eq!(result["pages"], 6);
-    assert_eq!(w.page(tab, &large, 0, 5).unwrap()["firstRow"], "251");
+    assert_eq!(result["limited"], false);
+    assert_eq!(result["rows"], "1260");
+    assert_eq!(result["pages"], 26);
+    assert_eq!(w.page(tab, &large, 0, 25).unwrap()["firstRow"], "1251");
+    let late = w
+        .call(
+            "page",
+            tab,
+            json!({"runId":large["batch"]["id"],"statement":0,"page":1,"pageSize":1000}),
+        )
+        .unwrap();
+    assert_eq!(late["firstRow"], "1001");
+    assert_eq!(late["pageCount"], 2);
+    assert_eq!(late["page"]["rows"][259][0]["value"], "1259");
     let sibling = w.tab(&w.table("samples"));
     w.call("close", &sibling, json!({})).unwrap();
     let (writer, allowed) = native_writer(&db);

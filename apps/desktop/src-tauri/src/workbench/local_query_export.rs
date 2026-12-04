@@ -1,0 +1,64 @@
+use datastratum_core::{Column, QueryExportChunk, QueryExportSink, Row, Value};
+
+const BATCH_ROWS: usize = 256;
+const BATCH_BYTES: usize = 1024 * 1024;
+
+pub(super) struct BlockingRows {
+    sink: QueryExportSink,
+    rows: Vec<Row>,
+    bytes: usize,
+}
+
+impl BlockingRows {
+    pub(super) fn new(sink: QueryExportSink) -> Self {
+        Self {
+            sink,
+            rows: Vec::new(),
+            bytes: 0,
+        }
+    }
+
+    pub(super) fn columns(&self, columns: &[Column]) -> Result<(), String> {
+        if self.sink.is_cancelled() {
+            return Err("Cancellation requested.".into());
+        }
+        self.sink
+            .blocking_send(QueryExportChunk::Columns(columns.to_vec()))
+    }
+
+    pub(super) fn push(&mut self, row: Row) -> Result<(), String> {
+        if self.sink.is_cancelled() {
+            return Err("Cancellation requested.".into());
+        }
+        let bytes = row
+            .iter()
+            .map(|value| {
+                use Value::*;
+                std::mem::size_of::<Value>()
+                    + match value {
+                        Bytes(data) | NativeBinary(data) => data.len(),
+                        Int64(text) | UInt64(text) | Decimal(text) | Float(text) | Text(text)
+                        | Temporal(text) | Uuid(text) | Json(text) | NativeText(text) => text.len(),
+                        Bool(_) | Null => 0,
+                    }
+            })
+            .sum::<usize>();
+        if !self.rows.is_empty()
+            && (self.rows.len() >= BATCH_ROWS || self.bytes + bytes > BATCH_BYTES)
+        {
+            self.flush()?;
+        }
+        self.bytes += bytes;
+        self.rows.push(row);
+        Ok(())
+    }
+
+    pub(super) fn flush(&mut self) -> Result<(), String> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        self.bytes = 0;
+        self.sink
+            .blocking_send(QueryExportChunk::Rows(std::mem::take(&mut self.rows)))
+    }
+}

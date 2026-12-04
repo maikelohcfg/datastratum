@@ -127,6 +127,18 @@ export async function verifyMongoAggregation(browser, origin, watch) {
     await tab("activity").click(); await button("Aggregation…").click();
     await results.getByText("Draft changed. These results belong to Run 2.").waitFor();
     assert.equal((await calls()).length, 2);
+    const savedDraft = await pipeline(), savedOutput = await read();
+    await button("Close activity").click();
+    await tab("activity").waitFor({ state: "detached" });
+    await tab("Collections").click();
+    await button("Open activity collection").waitFor();
+    await tab("Aggregation").click();
+    await table.waitFor();
+    assert.equal(await tab("Aggregation").getAttribute("aria-selected"), "true");
+    assert.deepEqual(await pipeline(), savedDraft);
+    assert.deepEqual(await read(), savedOutput);
+    assert.equal((await calls()).length, 2);
+    assert.equal(await page.evaluate(() => window.aggregationFixture.cancellations.length), 0);
 
     await run("pending"); await heading("Running aggregation…");
     assert.equal(await table.count(), 0); assert.ok(await button("Edit group").isDisabled());

@@ -3,7 +3,7 @@ mod estimate;
 
 use super::*;
 use datastratum_activity::{Action, Actor, Journal};
-use datastratum_core::OperationState;
+use datastratum_core::{OperationState, QueryExportChunk};
 use datastratum_postgres::{
     Completion, EditorParameter, Error as PgError, Event, PageLimits, ToSql,
 };
@@ -121,12 +121,13 @@ pub(super) async fn serve(
             _ = closed.changed() => break,
             request = requests.recv() => match request { Some(r) => r, None => break },
         };
-        let (submission, fingerprint, response) = match request {
+        let (submission, fingerprint, response, export) = match request {
             Request::Run {
                 submission,
                 fingerprint,
                 response,
-            } => (submission, fingerprint, response),
+                export,
+            } => (submission, fingerprint, response, export),
             Request::Estimate {
                 submission,
                 fingerprint,
@@ -146,13 +147,19 @@ pub(super) async fn serve(
                 continue;
             }
         };
-        let accepted = accept(&session, &shared, submission, fingerprint).await;
+        let accepted = accept(&session, &shared, submission, fingerprint, export.is_some()).await;
         shared.lock().admitting = false;
         match accepted {
             Ok(Some((statements, bindings))) => {
                 let _ = response.send(Ok(shared.snapshot(&shared.lock())));
-                let batch =
-                    execute_batch(&mut session, &shared, &statements, &bindings, &mut pending);
+                let batch = execute_batch(
+                    &mut session,
+                    &shared,
+                    &statements,
+                    &bindings,
+                    &mut pending,
+                    export,
+                );
                 if !until_close(batch, &mut closed).await {
                     break;
                 }
@@ -196,6 +203,7 @@ async fn accept(
     shared: &Shared,
     submission: Submission,
     fingerprint: [u8; 32],
+    export: bool,
 ) -> Result<Option<(Vec<Statement>, Bindings)>, EditorError> {
     let Submission {
         previous,
@@ -228,6 +236,9 @@ async fn accept(
     })
     .await
     .map_err(|_| EditorError::Worker)??;
+    if export && statements.len() != 1 {
+        return Err(EditorError::ExportStatement);
+    }
     // Check the complete selected scope before reserving a receipt or dispatching
     // an earlier statement that could independently commit.
     bindings.check_scope(&statements)?;
@@ -311,7 +322,7 @@ async fn flush(shared: &Shared, observations: &mut Vec<Terminal>) -> bool {
     }
 }
 
-async fn verify_guard(shared: &Shared) -> Result<(), EditorError> {
+pub(super) async fn verify_guard(shared: &Shared) -> Result<(), EditorError> {
     if let Some(guard) = &shared.guard
         && !matches!(
             tokio::time::timeout(Duration::from_secs(5), guard()).await,
@@ -329,6 +340,7 @@ async fn execute_batch(
     input: &[Statement],
     bindings: &Bindings,
     pending: &mut Vec<Terminal>,
+    export: Option<QueryExportSink>,
 ) {
     let mut next = 0;
     for (index, statement) in input.iter().enumerate() {
@@ -360,12 +372,12 @@ async fn execute_batch(
             break;
         }
         let owner = context.clone();
-        if shared
+        let retained = shared
             .results
-            .access(move |store| store.open(owner))
+            .access(move |store| store.open_paged(owner, PageLimits::default().max_bytes()))
             .await
-            .is_err()
-        {
+            .is_ok();
+        if !retained && export.is_none() {
             shared
                 .lock()
                 .batch
@@ -389,6 +401,7 @@ async fn execute_batch(
             break;
         }
 
+        let preview = Arc::new(std::sync::atomic::AtomicBool::new(retained));
         let (result, delivery_failure) = match session.operation() {
             Err(error) => (Err(error), None),
             Ok(operation) => {
@@ -425,8 +438,10 @@ async fn execute_batch(
                             let shared = shared.clone();
                             let owner = owner.clone();
                             let failure = failure.clone();
+                            let export = export.clone();
+                            let preview = preview.clone();
                             async move {
-                                receive(&shared, index, id, owner, event)
+                                receive_event(&shared, index, id, owner, event, export, preview)
                                     .await
                                     .map_err(|error| {
                                         *failure.lock().expect("delivery observation") =
@@ -459,6 +474,15 @@ async fn execute_batch(
             let batch = live.batch.as_mut().expect("owned batch");
             let view = &mut batch.view.statements[index];
             let affected = render(view, result, statement, delivery_failure);
+            if export.is_some() && !preview.load(std::sync::atomic::Ordering::Relaxed) {
+                let note = "The editor could not retain the full preview. See the export job for file status.";
+                if let Some(message) = &mut view.message {
+                    message.push(' ');
+                    message.push_str(note);
+                } else {
+                    view.message = Some(note.into());
+                }
+            }
             (
                 affected,
                 batch.view.cancel_requested,
@@ -522,6 +546,42 @@ async fn execute_batch(
         .expect("owned batch")
         .view
         .active = false;
+}
+
+async fn receive_event(
+    shared: &Shared,
+    index: usize,
+    id: Uuid,
+    context: OperationContext,
+    event: Event,
+    export: Option<QueryExportSink>,
+    preview: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), EditorError> {
+    let Some(sink) = export else {
+        return receive(shared, index, id, context, event).await;
+    };
+    use std::sync::atomic::Ordering;
+    match event {
+        Event::Columns(columns) => {
+            receive(shared, index, id, context, Event::Columns(columns.clone())).await?;
+            if !columns.is_empty() && !sink.is_closed() {
+                let _ = sink.send(QueryExportChunk::Columns(columns)).await;
+            }
+        }
+        Event::Page(page) => {
+            if !sink.is_closed() {
+                let _ = sink.send(QueryExportChunk::Rows(page.rows.clone())).await;
+            }
+            if preview.load(Ordering::Relaxed)
+                && receive(shared, index, id, context, Event::Page(page))
+                    .await
+                    .is_err()
+            {
+                preview.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn receive(

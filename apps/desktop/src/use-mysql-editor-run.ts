@@ -9,10 +9,12 @@ export function useMysqlEditorRun(initial:MysqlEditorSnapshot, sourceActive:bool
   const [working,setWorking] = useState(false), [uncertain,setUncertain] = useState(false);
   const [notice,setNotice] = useState(""), [cancelPending,setCancelPending] = useState(false);
   const [statusNote,setStatusNote] = useState("");
+  const [exportStarting,setExportStarting] = useState(false);
   const current = useRef(initial), mounted = useRef(true), active = useRef(sourceActive);
   const operation = useRef(false), delivery = useRef(0);
   const pending = useRef<{previous:string | null; sql:string} | null>(null);
   const accepted = useRef<{id:string;sql:string} | null>(null);
+  const exporting = useRef<{id:string;sql:string} | null>(null);
   active.current = sourceActive;
   useLayoutEffect(() => {
     mounted.current = true;
@@ -24,6 +26,9 @@ export function useMysqlEditorRun(initial:MysqlEditorSnapshot, sourceActive:bool
     if (!live(seq)) return;
     if (pending.current && value.batch && value.batch.id !== pending.current.previous) {
       accepted.current = {id:value.batch.id,sql:pending.current.sql}; pending.current = null;
+    }
+    if (exporting.current && value.batch?.id === exporting.current.id) {
+      accepted.current = exporting.current; exporting.current = null; setExportStarting(false);
     }
     current.current = value; setSnapshot(value); setUncertain(!!pending.current); setStatusNote("");
     if (!value.batch?.active) setCancelPending(false);
@@ -40,7 +45,7 @@ export function useMysqlEditorRun(initial:MysqlEditorSnapshot, sourceActive:bool
     }
   },[receive,owner]);
   useEffect(() => {
-    if (!sourceActive || working || (!snapshot.batch?.active && !uncertain)) return;
+    if (!sourceActive || working || (!snapshot.batch?.active && !uncertain && !exportStarting)) return;
     let stop = false, timer = 0;
     function schedule() {
       timer = window.setTimeout(async () => {
@@ -50,10 +55,21 @@ export function useMysqlEditorRun(initial:MysqlEditorSnapshot, sourceActive:bool
     }
     schedule();
     return () => { stop = true; clearTimeout(timer); };
-  },[refresh,sourceActive,working,uncertain,snapshot.batch?.active]);
+  },[refresh,sourceActive,working,uncertain,snapshot.batch?.active,exportStarting]);
+  function acceptExport(id:string,sql:string) {
+    if (!mounted.current || !active.current) return;
+    exporting.current={id,sql}; setExportStarting(true);
+    void refresh();
+  }
+  async function settleExport(id:string) {
+    await refresh();
+    if (mounted.current && exporting.current?.id===id) {
+      exporting.current=null; setExportStarting(false);
+    }
+  }
   async function start(input:MysqlSqlInput, stillSelected:()=>boolean) {
     const pinned = current.current;
-    if (!active.current || operation.current || uncertain || pending.current || !pinned.available || pinned.sqlMode === null
+    if (!active.current || operation.current || uncertain || pending.current || exporting.current || !pinned.available || pinned.sqlMode === null
       || pinned.transaction === "unknown" || pinned.batch?.active || !stillSelected()) return;
     operation.current = true; setWorking(true); setNotice("");
     let sent = false;
@@ -92,6 +108,6 @@ export function useMysqlEditorRun(initial:MysqlEditorSnapshot, sourceActive:bool
       }
     } finally { operation.current = false; if (mounted.current) setWorking(false); }
   }
-  return {owner,snapshot,working,uncertain,notice:statusNote || notice,refresh,start,cancel,cancelPending,
+  return {owner,snapshot,working,uncertain,notice:statusNote || notice,refresh,start,cancel,cancelPending,exportStarting,acceptExport,settleExport,
     submitted:accepted.current?.id === snapshot.batch?.id ? accepted.current?.sql : undefined};
 }

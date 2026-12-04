@@ -35,6 +35,7 @@ function editorHost() {
         if(receipt.kind==="database"?!table:a.tableId!==null)throw "Invalid relation";
         const relation=table?"main."+table.name:"selected_file";
         const doc={sessionId:a.sessionId,requestId:a.requestId,editorId:crypto.randomUUID(),kind:receipt.kind,tableId:a.tableId,relation,
+          relationName:table?.name??"selected_file",columns:[{name:"exact_integer",nativeType:"BIGINT"}],
           starterSql:"SELECT * FROM "+relation+";",available:true,batch:null};
         opens.set(a.requestId,doc);docs.set(doc.editorId,doc);
       }
@@ -131,6 +132,10 @@ export async function verifyDuckdbSql(browser,origin,watch) {
       await grid.waitFor();
     }
     await page.setViewportSize({width:1440,height:900});
+    await paste(1,"SELECT r. FROM main.type_samples AS R");await editor(1).press("Home");
+    for(let i=0;i<9;i++)await editor(1).press("ArrowRight");
+    await editor(1).press("Control+Space");await page.locator(".suggest-widget.visible .monaco-list-row").filter({hasText:"exact_integer"}).waitFor();
+    await editor(1).press("Escape");
     await paste(1,"select 1;");await editor(1).press("ControlOrMeta+a");await button("Format SQL").click();await button("Undo formatting").click();
     await run("Run selection");assert.equal((await calls("run")).at(-1).sql,"select 1;");
     await editor(1).press("ArrowLeft");await editor(1).press("Shift+ArrowRight");await text("Select one or more complete DuckDB statements.").waitFor();

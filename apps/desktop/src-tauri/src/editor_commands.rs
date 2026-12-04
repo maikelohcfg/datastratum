@@ -384,12 +384,15 @@ pub async fn editor_page(
     run_id: String,
     statement: u32,
     index: u32,
+    page_size: Option<usize>,
 ) -> Result<EditorPage, String> {
-    workbench
-        .attached_editor(id(&session_id)?, id(&editor_id)?)?
-        .page(id(&run_id)?, statement, index)
-        .await
-        .map_err(|e| e.to_string())
+    let editor = workbench.attached_editor(id(&session_id)?, id(&editor_id)?)?;
+    let run = id(&run_id)?;
+    match page_size {
+        Some(size) => editor.page_sized(run, statement, index, size).await,
+        None => editor.page(run, statement, index).await,
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

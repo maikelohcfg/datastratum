@@ -72,6 +72,14 @@ Choose a numbered statement under **Results** to inspect its typed rows and page
 
 Revision 2 supports PostgreSQL 16 sessions using UTF-8 and standard-conforming strings. The draft limit is 512 KiB and the batch limit is 128 statements. Use a compatible client such as psql for psql commands and inline COPY data. SQL tabs start in memory. A saved profile can keep individual drafts on this device. [Approved concept](../../docs/design/sql-workspace-v2/review.md)
 
+### Export SQL results
+
+Open a completed result in PostgreSQL, MySQL, MariaDB, SQLite, DuckDB or SQL Server and choose **Export…**. **Entire result** includes every retained row of the selected result set when the complete set is available. **Current page** uses the exact page and rows-per-page size you are viewing. Both read from the original run. Pick CSV, Spreadsheet CSV or JSON and choose the destination before starting.
+
+For a result that exceeded editor retention, use **Run and export…** in the originating editor. Review the current statement or one complete selected statement, choose a destination, and confirm. This sends that SQL on the editor's session, with the usual transaction and permission rules, and streams the first result set to the file. SQL Server uses one T-SQL batch. This action can have database effects. A file error and a database outcome appear in their respective receipts.
+
+CSV keeps duplicate headings in order. JSON needs unique headings and preserves exact numeric values as strings. The query result formats remain bounded by native protocol and writer limits. Parquet requires a lossless declared column schema and remains available for qualifying table exports.
+
 ### Use SQL parameters
 
 1. Type a query such as `SELECT :amount::numeric AS amount, $1::text AS note;`. Choose **Run statement**, **Run selection**, or **Run all**. The inspector lists the parameters used by those statements and the lines where they occur. **Parameters** also opens the inspector for setup before a run.

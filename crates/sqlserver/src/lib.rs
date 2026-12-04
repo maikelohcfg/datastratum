@@ -10,15 +10,16 @@ mod types;
 pub use catalog::{CatalogColumn, CatalogObject, Objects};
 pub use format::format_sql;
 use net::{Budget, Wire};
-pub use read::{Batch, Limits, ResultSet};
+pub use read::{Batch, DEFAULT_PAGE_SIZE, Execution, Limits, ResultSet, RetainedBatch, SetSummary};
 pub use script::{batches, scoped_sql};
 use serde::Serialize;
-use std::{fmt, time::Duration};
+use std::{fmt, future::Future, time::Duration};
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::{net::TcpStream, sync::watch, time::timeout};
 use zeroize::Zeroize;
 
 const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
+const EDITOR_RESPONSE_LIMIT: usize = 2 * 1024 * 1024 * 1024;
 const PROBE_LIMIT: usize = 1024 * 1024;
 type Tds = Client<Wire>;
 
@@ -144,6 +145,17 @@ pub struct SqlServerOpened {
     pub identity: Identity,
 }
 
+pub enum ExportItem {
+    Columns(Vec<datastratum_core::Column>),
+    Row(datastratum_core::Row),
+}
+
+enum ScanMode {
+    Compact,
+    Editor,
+    Export,
+}
+
 pub struct Session {
     client: Option<Tds>,
     budget: Budget,
@@ -230,10 +242,79 @@ impl Session {
         &mut self,
         sql: &str,
         limits: Limits,
-        mut cancel: watch::Receiver<bool>,
+        cancel: watch::Receiver<bool>,
     ) -> Result<Batch, Error> {
-        let batches = batches(sql)?;
         limits.validate()?;
+        let mut collection = read::Collection::compact(limits);
+        let completed_batches = self
+            .scan(sql, ScanMode::Compact, cancel, &mut collection, None)
+            .await?;
+        Ok(Batch {
+            sets: collection.into_sets(),
+            transaction: self.transaction,
+            completed_batches,
+        })
+    }
+
+    /// Retain a byte- and row-bounded prefix for native editor paging.
+    pub async fn execute_retained(
+        &mut self,
+        sql: &str,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<RetainedBatch, Error> {
+        self.execute_editor(sql, cancel, None).await
+    }
+
+    /// Send one batch on the existing session, streaming its first result set.
+    /// The receiver can stop writing while all remaining TDS replies are drained.
+    pub async fn execute_export<F>(
+        &mut self,
+        sql: &str,
+        cancel: watch::Receiver<bool>,
+        mut receive: impl FnMut(ExportItem) -> F + Send,
+    ) -> Result<RetainedBatch, Error>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if batches(sql)?.len() != 1 {
+            return Err(Error::new(Kind::Invalid));
+        }
+        let mut receive =
+            |item| Box::pin(receive(item)) as futures_util::future::BoxFuture<'static, ()>;
+        self.execute_editor(sql, cancel, Some(&mut receive)).await
+    }
+
+    async fn execute_editor(
+        &mut self,
+        sql: &str,
+        cancel: watch::Receiver<bool>,
+        receive: Option<&mut read::ExportReceiver<'_>>,
+    ) -> Result<RetainedBatch, Error> {
+        let mut collection = read::Collection::editor();
+        let mode = if receive.is_some() {
+            ScanMode::Export
+        } else {
+            ScanMode::Editor
+        };
+        let completed_batches = self
+            .scan(sql, mode, cancel, &mut collection, receive)
+            .await?;
+        Ok(RetainedBatch {
+            sets: collection.sets,
+            completed_batches,
+            transaction: self.transaction,
+        })
+    }
+
+    async fn scan(
+        &mut self,
+        sql: &str,
+        mode: ScanMode,
+        mut cancel: watch::Receiver<bool>,
+        collection: &mut read::Collection,
+        receive: Option<&mut read::ExportReceiver<'_>>,
+    ) -> Result<u16, Error> {
+        let batches = batches(sql)?;
         if *cancel.borrow() {
             return Err(Error::new(Kind::Cancelled));
         }
@@ -241,12 +322,17 @@ impl Session {
             connection_retired: true,
             ..Error::new(Kind::Closed)
         })?;
-        self.budget.reset(RESPONSE_LIMIT);
+        let (wire_limit, deadline) = match mode {
+            ScanMode::Compact => (RESPONSE_LIMIT, 30),
+            ScanMode::Editor => (EDITOR_RESPONSE_LIMIT, 30),
+            ScanMode::Export => (EDITOR_RESPONSE_LIMIT, 120),
+        };
+        self.budget.reset(wire_limit);
         let mut completed_batches = 0;
         let mut result = tokio::select! {biased;
             ()=cancel_signal(&mut cancel)=>Err(Error::new(Kind::Cancelled)),
-            ()=tokio::time::sleep(Duration::from_secs(30))=>Err(Error::new(Kind::TimedOut)),
-            result=read::collect(&mut client,&self.identity,batches,limits,&mut completed_batches)=>result,
+            ()=tokio::time::sleep(Duration::from_secs(deadline))=>Err(Error::new(Kind::TimedOut)),
+            result=read::scan(&mut client,&self.identity,batches,&self.budget,&mut completed_batches,collection,receive)=>result,
         };
         let mut reusable = result
             .as_ref()
@@ -264,7 +350,9 @@ impl Session {
         }
         if self.budget.exceeded() {
             reusable = false;
-            result = Err(Error::new(Kind::Limit));
+            if !matches!(&result, Err(error) if error.kind == Kind::OutcomeUnknown) {
+                result = Err(Error::new(Kind::Limit));
+            }
         }
         if reusable {
             self.budget.reset(PROBE_LIMIT);
@@ -283,19 +371,13 @@ impl Session {
                 }
             }
         }
-        result
-            .map(|sets| Batch {
-                sets,
-                transaction: self.transaction,
-                completed_batches,
-            })
-            .map_err(|mut err| {
-                err.connection_retired = self.client.is_none();
-                err.may_have_effects = true;
-                err.transaction = self.transaction();
-                err.completed_batches = completed_batches;
-                err
-            })
+        result.map(|()| completed_batches).map_err(|mut err| {
+            err.connection_retired = self.client.is_none();
+            err.may_have_effects = true;
+            err.transaction = self.transaction();
+            err.completed_batches = completed_batches;
+            err
+        })
     }
 }
 async fn cancel_signal(rx: &mut watch::Receiver<bool>) {

@@ -92,7 +92,16 @@ pub struct Outcome {
     pub autocommit: bool,
     pub error: Option<Error>,
     pub retention_warning: Option<String>,
+    pub export_error: Option<String>,
+    pub dispatched: bool,
+    may_have_written: bool,
 }
+pub enum StreamEvent<'a> {
+    Columns(&'a [Column]),
+    Row(Row),
+}
+type Stream<'a> = dyn FnMut(StreamEvent<'_>) -> Result<(), String> + 'a;
+
 pub struct Editor {
     file: Session,
     denied: Arc<AtomicBool>,
@@ -121,8 +130,23 @@ impl Editor {
         self.file.close()
     }
     pub fn execute(&mut self, unit: &Unit, cancelled: Arc<AtomicBool>) -> Outcome {
+        self.execute_with(unit, cancelled, None)
+    }
+    pub fn execute_streaming(
+        &mut self,
+        unit: &Unit,
+        cancelled: Arc<AtomicBool>,
+        mut stream: impl FnMut(StreamEvent<'_>) -> Result<(), String>,
+    ) -> Outcome {
+        self.execute_with(unit, cancelled, Some(&mut stream))
+    }
+    fn execute_with(
+        &mut self,
+        unit: &Unit,
+        cancelled: Arc<AtomicBool>,
+        stream: Option<&mut Stream<'_>>,
+    ) -> Outcome {
         let mut output = Outcome::default();
-        let mut may_have_written = false;
         let start = Instant::now();
         let result = (|| {
             self.status()
@@ -143,18 +167,11 @@ impl Editor {
                     Error::new(Failure::Rejected, e.sqlite_error().map(|e| e.extended_code))
                 })?;
             self.denied.store(false, Ordering::Relaxed);
-            let result = native::execute(
-                &self.file,
-                unit,
-                &cancelled,
-                start,
-                &mut output,
-                &mut may_have_written,
-            );
+            let result = native::execute(&self.file, unit, &cancelled, start, &mut output, stream);
             let cleanup = self.file.db.progress_handler(0, None::<fn() -> bool>);
             if cleanup.is_err() || self.status().is_err() {
                 return Err(Error::new(
-                    if may_have_written {
+                    if output.may_have_written {
                         Failure::Unknown
                     } else {
                         Failure::File

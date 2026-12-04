@@ -37,6 +37,113 @@ fn ok(e: &mut Editor, sql: &str) -> Outcome {
     assert_eq!(r.error, None, "{sql}");
     r
 }
+
+#[test]
+fn stream_keeps_exact_rows_after_preview_fills() {
+    let fixture = Fixture::new();
+    let mut editor = fixture.session(Access::ReadOnly).open_editor().unwrap();
+    let units = plan(
+        "WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<12000) SELECT n, 9007199254740993 AS wide, x'00ff' AS payload, NULL AS missing FROM nums ORDER BY n DESC",
+        0, 0, Scope::All,
+    ).unwrap();
+    let mut count = 0;
+    let output = editor.execute_streaming(&units[0], Arc::default(), |event| {
+        match event {
+            StreamEvent::Columns(columns) => assert_eq!(columns.len(), 4),
+            StreamEvent::Row(row) => {
+                assert_eq!(
+                    row,
+                    vec![
+                        Value::Int64((12000 - count).to_string()),
+                        Value::Int64("9007199254740993".into()),
+                        Value::Bytes(vec![0, 255]),
+                        Value::Null
+                    ]
+                );
+                count += 1;
+            }
+        }
+        Ok(())
+    });
+    assert_eq!(output.error, None);
+    assert_eq!(output.export_error, None);
+    assert!(output.limited && output.rows.len() < count);
+    assert_eq!(count, 12000);
+}
+
+#[test]
+fn sink_failure_keeps_returning_statement_receipt_and_transaction() {
+    let fixture = Fixture::new();
+    let mut editor = fixture.session(Access::ReadWrite).open_editor().unwrap();
+    ok(&mut editor, "BEGIN");
+    let units = plan(
+        "INSERT INTO records(value) VALUES(2),(3) RETURNING value",
+        0,
+        0,
+        Scope::All,
+    )
+    .unwrap();
+    let result = editor.execute_streaming(&units[0], Arc::default(), |event| match event {
+        StreamEvent::Columns(_) => Ok(()),
+        StreamEvent::Row(_) => Err("Fixture writer stopped.".into()),
+    });
+    assert_eq!(result.error, None);
+    assert_eq!(
+        result.export_error.as_deref(),
+        Some("Fixture writer stopped.")
+    );
+    assert_eq!(result.affected_rows, Some(2));
+    assert!(!result.autocommit);
+    assert_eq!(
+        ok(&mut editor, "SELECT COUNT(*) FROM records").rows[0][0],
+        Value::Int64("3".into())
+    );
+    let units = plan("DELETE FROM records", 0, 0, Scope::All).unwrap();
+    let result = editor.execute_streaming(&units[0], Arc::default(), |_| {
+        panic!("a rowless command reached the writer")
+    });
+    assert!(!result.dispatched);
+    assert_eq!(
+        ok(&mut editor, "SELECT COUNT(*) FROM records").rows[0][0],
+        Value::Int64("3".into())
+    );
+    ok(&mut editor, "ROLLBACK");
+    assert_eq!(
+        ok(&mut editor, "SELECT COUNT(*) FROM records").rows[0][0],
+        Value::Int64("1".into())
+    );
+}
+
+#[test]
+fn schema_reprepare_cannot_publish_mismatched_columns() {
+    let fixture = Fixture::new();
+    let mut editor = fixture.session(Access::ReadOnly).open_editor().unwrap();
+    let unit = plan("SELECT * FROM records", 0, 0, Scope::All)
+        .unwrap()
+        .remove(0);
+    let outcome = editor.execute_streaming(&unit, Arc::default(), |event| {
+        match event {
+            StreamEvent::Columns(columns) => {
+                assert_eq!(columns.len(), 2);
+                Connection::open(&fixture.path)
+                    .unwrap()
+                    .execute_batch(
+                        "ALTER TABLE records ADD COLUMN new_value TEXT DEFAULT 'changed'",
+                    )
+                    .unwrap();
+            }
+            StreamEvent::Row(_) => panic!("an execution with different columns sent rows"),
+        }
+        Ok(())
+    });
+    assert_eq!(outcome.error, None);
+    assert_eq!(
+        outcome.export_error.as_deref(),
+        Some("The SQLite result columns changed at dispatch.")
+    );
+    assert_eq!(outcome.columns[2].name, "new_value");
+    assert_eq!(outcome.rows[0][2], Value::Text("changed".into()));
+}
 const TRIGGER: &str = "CREATE TRIGGER record_change AFTER UPDATE ON records BEGIN SELECT 'a; b'; SELECT CASE WHEN NEW.value IS NULL THEN 'empty' ELSE 'set' END; END;";
 #[test]
 fn statement_boundaries_selection_format_and_utf16() {
@@ -198,11 +305,11 @@ fn limited_returning_reaches_the_terminal_write_receipt() {
     let mut e = s.open_editor().unwrap();
     let r = ok(
         &mut e,
-        "WITH RECURSIVE nums(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM nums WHERE v<1210) INSERT INTO records(value) SELECT v FROM nums RETURNING id,value",
+        "WITH RECURSIVE nums(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM nums WHERE v<12100) INSERT INTO records(value) SELECT v FROM nums RETURNING id",
     );
     assert!(r.limited && r.autocommit);
-    assert_eq!(r.rows.len(), 1000);
-    assert_eq!(r.affected_rows, Some(1210));
+    assert_eq!(r.rows.len(), 10_000);
+    assert_eq!(r.affected_rows, Some(12_100));
     let r = ok(
         &mut e,
         "INSERT INTO records(value) VALUES(2) RETURNING zeroblob(65537)",
@@ -213,7 +320,7 @@ fn limited_returning_reaches_the_terminal_write_receipt() {
     let mut reader = s.open_editor().unwrap();
     assert_eq!(
         ok(&mut reader, "SELECT count(*) FROM records").rows[0][0],
-        Value::Int64("1212".into())
+        Value::Int64("12102".into())
     );
 }
 #[test]

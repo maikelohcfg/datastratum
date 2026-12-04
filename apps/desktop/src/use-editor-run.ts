@@ -4,7 +4,7 @@ import type {DeferredEditor} from "./deferred-editor";
 import type { Target } from "./native";
 import { checkEditor, editorApi, nativeMessage, type SourceRange } from "./sql-native";
 
-export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:DeferredEditor) {
+export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:DeferredEditor,exporting=false) {
   const [snapshot, setSnapshot] = useState(initial);
   const current = useRef(initial);
   const issued = useRef(0);
@@ -66,7 +66,7 @@ export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:D
   }, [nativeKey, accept, isLive]);
 
   useEffect(() => {
-    if ((!snapshot.batch?.active && !uncertain) || working) return;
+    if ((!snapshot.batch?.active && !uncertain && !exporting) || working) return;
     let stopped = false;
     let timer = 0;
     const schedule = () => {
@@ -77,7 +77,7 @@ export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:D
     };
     schedule();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [snapshot.batch?.active, uncertain, working, refresh]);
+  }, [snapshot.batch?.active, uncertain, working, refresh, exporting]);
 
   async function start(request: SourceRange, stillCurrent: () => boolean, values?: EditorBinding[]) {
     const pinned = current.current;
@@ -142,6 +142,13 @@ export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:D
     }
   }
   const accepted = sources.current.get(snapshot.batch?.id ?? "");
-  return { snapshot, working, uncertain, notice, refresh, start, cancel, runSource: accepted?.source,
+  function trackExport(id: string, source: string, parameterized: boolean) {
+    if (!isLive()) return;
+    for (const previous of sources.current.keys()) {
+      if (previous !== current.current.batch?.id) sources.current.delete(previous);
+    }
+    sources.current.set(id, {source, parameterized});
+  }
+  return { snapshot, working, uncertain, notice, refresh, start, cancel, trackExport, runSource: accepted?.source,
     parameterizedRun: accepted?.parameterized ?? false };
 }

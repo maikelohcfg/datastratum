@@ -4,6 +4,7 @@ import {catalogText} from "./catalog-identifier";
 import {duckdbEditor} from "./duckdb-editor-native";
 import {DuckdbSqlResults} from "./duckdb-sql-results";
 import {Icon} from "./icons";
+import {QueryExportButton} from "./query-export";
 import {clamp,usePaneSize} from "./layout";
 import {SqlActionDialog} from "./sql-action-dialog";
 import {useLocalEditorRun} from "./use-local-editor-run";
@@ -20,7 +21,8 @@ export default function DuckdbSqlWorkspace({initial,sourceName,available,checkin
   const [height,setHeight]=useState<number|null>(null), size=usePaneSize(dock);
   const max=Math.max(76,size.height-99), min=Math.min(138,max), resultHeight=clamp(height??size.height*.51,min,max);
   const run=useLocalEditorRun(initial,available,duckdbEditor), {snapshot}=run;
-  const busy=!!snapshot.batch?.active || run.working, lost=!snapshot.available;
+  const busy=!!snapshot.batch?.active || run.working || run.exporting, lost=!snapshot.available;
+  const exportSql=useRef("");
   const catalog=useMemo<CatalogCompletion>(()=>({dialect:"duckdb",schema:"main",lookup:async(scope,prefix)=>{
     if (scope.schema!=="main" || !initial.relationName) return [];
     const candidates=scope.kind==="tables" ? [{name:initial.relationName,nativeType:"Selected relation"}]
@@ -42,6 +44,13 @@ export default function DuckdbSqlWorkspace({initial,sourceName,available,checkin
         <button className="sql-button sql-cancel" aria-label="Cancel" disabled={!available||checking||closing||run.working||!snapshot.batch?.active||snapshot.batch.cancelRequested||run.cancelPending}
           onClick={()=>void run.cancel()}><Icon name="stop"/><span>Cancel</span></button>
         <button className="sql-button sql-run-all" disabled={!draft.canRun("all")} onClick={()=>draft.execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>
+        <QueryExportButton disabled={!draft.canExport} request={()=>{
+          const input=draft.exportInput();
+          if(!input)return null;
+          exportSql.current=input.sql;
+          return {kind:"run",source:{engine:"duckdb",...run.owner,previousRunId:snapshot.batch?.id??null,
+            sql:input.sql,start:input.start,end:input.end,bindings:[],sequence:null}};
+        }} onAccepted={job=>run.startExport(job.id,exportSql.current)} onSettled={job=>void run.settleExport(job.id)}/>
         <div className="sql-run-group"><button className="sql-button sql-primary" aria-label={draft.selected?"Run selection":"Run statement"} disabled={!draft.canRun(draft.context)}
           aria-keyshortcuts="Control+Enter Meta+Enter" onClick={()=>draft.execute(draft.context)}><Icon name="run"/>{draft.selected?"Run selection":"Run statement"}<small aria-hidden="true">{/Mac/.test(navigator.platform)?"⌘":"Ctrl"} ↵</small></button>
         <button className="sql-more" aria-label="Choose SQL execution scope" aria-haspopup="dialog" disabled={!(draft.canRun("statement")||draft.canRun("selection")||draft.canRun("all"))} onClick={()=>draft.setMenu("run")}>⌄</button></div>

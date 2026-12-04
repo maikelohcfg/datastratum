@@ -30,6 +30,7 @@ struct Grant {
 pub struct Exports {
     store: Result<Store, String>,
     grants: Mutex<HashMap<Uuid, Grant>>,
+    pub(crate) query_grants: Mutex<HashMap<Uuid, crate::query_export::Grant>>,
     // Job history on disk records column names and operators. Filter literals
     // are only shown during the desktop session that started the job.
     scopes: Mutex<VecDeque<(String, String)>>,
@@ -39,10 +40,11 @@ impl Exports {
         Self {
             store: Store::open(directory),
             grants: Mutex::default(),
+            query_grants: Mutex::default(),
             scopes: Mutex::default(),
         }
     }
-    fn store(&self) -> Result<&Store, String> {
+    pub(crate) fn store(&self) -> Result<&Store, String> {
         self.store.as_ref().map_err(Clone::clone)
     }
     fn display(&self, mut job: ExportJob) -> ExportJob {

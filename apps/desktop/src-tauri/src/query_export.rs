@@ -1,0 +1,390 @@
+//! Native query-result exports. The renderer supplies references and an explicit
+//! scope; only the owning engine supplies columns and rows.
+#[cfg(test)]
+mod sqlserver_fixture;
+mod worker;
+
+use crate::{
+    export_commands::Exports, export_picker, sqlserver::SqlServer, workbench::Workbench,
+    workspaces::Scoped,
+};
+use datastratum_core::{
+    Column, EditorPage, ExportCapability, ExportDestination, ExportFormat, ExportJob, ExportPhase,
+    QueryExportEngine, QueryExportOptions, QueryExportRequest, QueryExportScope, QueryExportSink,
+    QueryResultPage,
+};
+use datastratum_export::validate_query_schema;
+use datastratum_export_jobs::Run;
+use datastratum_export_jobs::{Admission, Destination, now_ms};
+use sha2::{Digest, Sha256};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tauri::{State, WebviewWindow};
+use uuid::Uuid;
+
+pub(crate) type ExportFuture<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
+pub(crate) type PageReader = Arc<dyn Fn(QueryResultPage) -> ExportFuture<EditorPage> + Send + Sync>;
+pub(crate) type PublishGuard = Arc<dyn Fn() -> ExportFuture<()> + Send + Sync>;
+
+pub(crate) const UNCONFIRMED_OUTCOME: &str = "Unconfirmed query outcome: ";
+pub(crate) const OUTPUT_CLOSED: &str = "The file writer stopped receiving rows.";
+
+fn record_failure(run: &Run, error: String) -> Result<(), String> {
+    if let Some(reason) = error.strip_prefix(UNCONFIRMED_OUTCOME) {
+        run.interrupt_unconfirmed_read(reason.to_owned())
+    } else {
+        run.abort(error)
+    }
+}
+
+pub(crate) struct QueryOrigin {
+    pub connection_id: String,
+    pub connection_revision: u32,
+    pub database: String,
+    pub role: String,
+    pub editor_id: String,
+}
+
+pub(crate) struct ResultCapture {
+    pub origin: QueryOrigin,
+    pub columns: Vec<Column>,
+    pub rows: u64,
+    pub default_pages: u32,
+    pub entire_unavailable: Option<String>,
+    pub read: PageReader,
+    pub guard: PublishGuard,
+}
+
+pub(crate) struct RunCapture {
+    pub origin: QueryOrigin,
+    pub review_sql: String,
+    pub execute: Box<dyn FnOnce(QueryExportSink) -> ExportFuture<()> + Send>,
+    pub guard: PublishGuard,
+}
+
+enum Capture {
+    Result(ResultCapture),
+    Run(RunCapture),
+}
+
+impl Capture {
+    fn origin(&self) -> &QueryOrigin {
+        match self {
+            Self::Result(value) => &value.origin,
+            Self::Run(value) => &value.origin,
+        }
+    }
+
+    fn guard(&self) -> &PublishGuard {
+        match self {
+            Self::Result(value) => &value.guard,
+            Self::Run(value) => &value.guard,
+        }
+    }
+
+    fn format(&self, format: ExportFormat) -> Result<(), String> {
+        let validated = match self {
+            Self::Result(value) => validate_query_schema(format, &value.columns),
+            Self::Run(_) if format == ExportFormat::Parquet => {
+                Err(datastratum_export::ExportError::ResultParquet)
+            }
+            Self::Run(_) => Ok(()),
+        };
+        validated.map_err(|error| error.to_string())
+    }
+}
+
+async fn capture(
+    workbench: &Workbench,
+    server: &SqlServer,
+    window: &str,
+    request: &QueryExportRequest,
+) -> Result<Capture, String> {
+    use QueryExportEngine::*;
+    match request {
+        QueryExportRequest::Retained { source } => {
+            if source
+                .page
+                .size
+                .is_some_and(|size| !matches!(size, 25 | 50 | 100 | 250 | 500 | 1000))
+            {
+                return Err("Choose a supported number of rows per page.".into());
+            }
+            Ok(Capture::Result(match source.engine {
+                Postgres => workbench.capture_pg_result(source).await?,
+                Mysql => workbench.capture_mysql_result(source).await?,
+                Sqlite => workbench.capture_sqlite_result(source).await?,
+                Duckdb => workbench.capture_duckdb_result(source).await?,
+                Sqlserver => server.capture_result(source, window).await?,
+            }))
+        }
+        QueryExportRequest::Run { source } => {
+            if source.sql.len() > datastratum_sql_text::MAX_SQL_BYTES
+                || source.sql.is_empty()
+                || source.end < source.start
+            {
+                return Err("The SQL draft or selection exceeds the editor limits.".into());
+            }
+            Ok(Capture::Run(match source.engine {
+                Postgres => workbench.capture_pg_run(source).await?,
+                Mysql => workbench.capture_mysql_run(source).await?,
+                Sqlite => workbench.capture_sqlite_run(source).await?,
+                Duckdb => workbench.capture_duckdb_run(source).await?,
+                Sqlserver => server.capture_run(source, window).await?,
+            }))
+        }
+    }
+}
+
+pub(crate) struct Grant {
+    owner: Uuid,
+    window: String,
+    signature: [u8; 32],
+    destination: Destination,
+    created: Instant,
+}
+
+pub(crate) fn release_window(exports: &Exports, window: &str) {
+    if let Ok(mut grants) = exports.query_grants.lock() {
+        grants.retain(|_, grant| grant.window != window);
+    }
+}
+
+fn signature<T: serde::Serialize>(value: &T) -> Result<[u8; 32], String> {
+    Ok(
+        Sha256::digest(serde_json::to_vec(value).map_err(|_| "Invalid query export request.")?)
+            .into(),
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn query_export_options(
+    window: WebviewWindow,
+    workbench: Scoped<Workbench>,
+    server: State<'_, SqlServer>,
+    request: QueryExportRequest,
+) -> Result<QueryExportOptions, String> {
+    let captured = capture(&workbench, &server, window.label(), &request).await?;
+    let guard = Arc::clone(captured.guard());
+    let mut options = QueryExportOptions {
+        formats: ExportFormat::ALL
+            .into_iter()
+            .map(|format| ExportCapability {
+                format,
+                reason: captured.format(format).err(),
+            })
+            .collect(),
+        entire_unavailable: None,
+        page_unavailable: None,
+        rows: None,
+        page_rows: None,
+        database: captured.origin().database.clone(),
+        role: captured.origin().role.clone(),
+        review_sql: None,
+    };
+    match (captured, request) {
+        (Capture::Result(result), QueryExportRequest::Retained { source }) => {
+            options.entire_unavailable = result.entire_unavailable;
+            if options.entire_unavailable.is_none() {
+                options.rows = Some(result.rows.to_string());
+            }
+            match (result.read)(source.page).await {
+                Ok(page) => options.page_rows = Some(page.page.rows.len().to_string()),
+                Err(error) => options.page_unavailable = Some(error),
+            }
+        }
+        (Capture::Run(run), _) => options.review_sql = Some(run.review_sql),
+        _ => unreachable!("request determines capture type"),
+    }
+    guard().await?;
+    Ok(options)
+}
+
+fn chosen_rows(
+    captured: &Capture,
+    request: &QueryExportRequest,
+    scope: QueryExportScope,
+) -> Result<Option<ExportFuture<EditorPage>>, String> {
+    match (captured, request, scope) {
+        (Capture::Result(set), _, QueryExportScope::Entire) => {
+            if let Some(restriction) = &set.entire_unavailable {
+                return Err(restriction.clone());
+            }
+            Ok(None)
+        }
+        (Capture::Result(set), QueryExportRequest::Retained { source }, QueryExportScope::Page) => {
+            Ok(Some((set.read)(source.page)))
+        }
+        (Capture::Run(_), _, QueryExportScope::Entire) => Ok(None),
+        _ => Err("Choose Entire result for Run and export.".into()),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn query_export_pick_destination(
+    window: WebviewWindow,
+    workbench: Scoped<Workbench>,
+    server: State<'_, SqlServer>,
+    exports: State<'_, Exports>,
+    request: QueryExportRequest,
+    scope: QueryExportScope,
+    format: ExportFormat,
+) -> Result<Option<ExportDestination>, String> {
+    exports.store()?;
+    let captured = capture(&workbench, &server, window.label(), &request).await?;
+    captured.format(format)?;
+    if let Some(read) = chosen_rows(&captured, &request, scope)? {
+        read.await?;
+    }
+    let label = window.label().to_owned();
+    let name = export_picker::filename(None, "query-result", format);
+    let Some(path) = export_picker::choose_query(window, name, format).await? else {
+        return Ok(None);
+    };
+    let destination = Destination::capture(&path, format)?;
+    (captured.guard())().await?;
+    let token = Uuid::new_v4();
+    let result = ExportDestination {
+        token: token.to_string(),
+        display_path: destination.path().display().to_string(),
+    };
+    let mut grants = exports
+        .query_grants
+        .lock()
+        .map_err(|_| "Destination choices are unavailable.")?;
+    grants.retain(|_, grant| grant.created.elapsed() < Duration::from_secs(3600));
+    if grants.len() >= 128 {
+        return Err("Close an unused export setup before choosing another destination.".into());
+    }
+    let digest = signature(&(&request, scope, format))?;
+    grants.insert(
+        token,
+        Grant {
+            owner: workbench.key(),
+            window: label,
+            signature: digest,
+            destination,
+            created: Instant::now(),
+        },
+    );
+    Ok(Some(result))
+}
+
+#[tauri::command]
+pub(crate) fn query_export_release_destination(
+    window: WebviewWindow,
+    workbench: Scoped<Workbench>,
+    exports: State<'_, Exports>,
+    token: Uuid,
+) -> Result<(), String> {
+    let mut grants = exports
+        .query_grants
+        .lock()
+        .map_err(|_| "Destination choices are unavailable.")?;
+    if grants
+        .get(&token)
+        .is_some_and(|grant| grant.owner == workbench.key() && grant.window == window.label())
+    {
+        grants.remove(&token);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Native job admission accepts an explicit source, scope, format and picker receipt."
+)]
+pub(crate) async fn query_export_start(
+    window: WebviewWindow,
+    workbench: Scoped<Workbench>,
+    server: State<'_, SqlServer>,
+    exports: State<'_, Exports>,
+    request: QueryExportRequest,
+    scope: QueryExportScope,
+    format: ExportFormat,
+    job_id: Uuid,
+    destination_token: Uuid,
+) -> Result<ExportJob, String> {
+    let store = exports.store()?;
+    let digest = signature(&(&request, scope, format))?;
+    let signed = signature(&(
+        "query",
+        workbench.key(),
+        window.label(),
+        digest,
+        destination_token,
+    ))?;
+    if let Some(prior) = store.replay(job_id, &signed)? {
+        return Ok(prior);
+    }
+    let captured = capture(&workbench, &server, window.label(), &request).await?;
+    captured.format(format)?;
+    let page = match chosen_rows(&captured, &request, scope)? {
+        Some(read) => Some(read.await?),
+        None => None,
+    };
+    (captured.guard())().await?;
+    let mut grants = exports
+        .query_grants
+        .lock()
+        .map_err(|_| "Destination choices are unavailable.")?;
+    if let Some(prior) = store.replay(job_id, &signed)? {
+        return Ok(prior);
+    }
+    let grant = grants
+        .get(&destination_token)
+        .filter(|grant| {
+            grant.owner == workbench.key()
+                && grant.window == window.label()
+                && grant.signature == digest
+                && grant.created.elapsed() < Duration::from_secs(3600)
+        })
+        .ok_or("Choose the destination again for this query result and format.")?;
+    let origin = captured.origin();
+    let job = ExportJob {
+        id: job_id.to_string(),
+        format,
+        phase: ExportPhase::Queued,
+        connection_id: origin.connection_id.clone(),
+        connection_revision: origin.connection_revision,
+        database: origin.database.clone(),
+        schema: String::new(),
+        table: "Query result".into(),
+        role: origin.role.clone(),
+        source_tab_id: origin.editor_id.clone(),
+        session_id: None,
+        scope: match (&captured, scope) {
+            (Capture::Run(_), _) => "Run and export first result set",
+            (_, QueryExportScope::Entire) => "Entire result",
+            (_, QueryExportScope::Page) => "Current page",
+        }
+        .into(),
+        destination: grant.destination.path().display().to_string(),
+        rows: "0".into(),
+        bytes: None,
+        started_at_ms: now_ms(),
+        elapsed_ms: 0,
+        message: None,
+    };
+    let permit = workbench.jobs.admit()?;
+    let action = store.admit(job_id, &signed, job.clone(), grant.destination.clone())?;
+    grants.remove(&destination_token);
+    match action {
+        Admission::Existing(prior) => Ok(*prior),
+        Admission::New(run) => {
+            tauri::async_runtime::spawn(async move {
+                let _permit = permit;
+                let run = Arc::new(run);
+                if let Err(error) = worker::write(&run, captured, page, format, job_id).await {
+                    let _ = tokio::task::spawn_blocking(move || record_failure(&run, error)).await;
+                }
+            });
+            Ok(job)
+        }
+    }
+}

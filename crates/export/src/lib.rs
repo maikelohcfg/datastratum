@@ -22,6 +22,7 @@ use thiserror::Error;
 pub const MAX_PAGE_ROWS: usize = 4096;
 pub const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ROW_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_QUERY_CHUNK_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct ExportColumn {
@@ -44,6 +45,12 @@ pub enum ExportError {
     Destination,
     #[error("The export requires distinct, nonempty column names and a supported column count.")]
     Schema,
+    #[error("The query returned an unsupported number of columns or column heading.")]
+    QuerySchema,
+    #[error("JSON needs unique column headings. Choose CSV to preserve duplicate headings.")]
+    DuplicateHeadings,
+    #[error("This query result has no lossless declared schema for Parquet.")]
+    ResultParquet,
     #[error(
         "Column {column} has PostgreSQL type OID {oid} without a lossless mapping to this format."
     )]
@@ -66,6 +73,13 @@ pub fn validate_schema(format: ExportFormat, columns: &[ExportColumn]) -> Result
     schema::plan(format, columns).map(|_| ())
 }
 
+pub fn validate_query_schema(
+    format: ExportFormat,
+    columns: &[datastratum_core::Column],
+) -> Result<(), ExportError> {
+    schema::query_plan(format, columns).map(|_| ())
+}
+
 enum Output {
     Text(text::TextWriter),
     Parquet(Box<typed::ParquetWriter>),
@@ -75,15 +89,42 @@ pub struct ExportWriter {
     columns: Vec<Column>,
     output: Option<Output>,
     progress: ExportProgress,
+    row_limit: usize,
+    page_limit: usize,
 }
 
 impl ExportWriter {
     pub fn new(
-        mut file: File,
+        file: File,
         format: ExportFormat,
         columns: Vec<ExportColumn>,
     ) -> Result<Self, ExportError> {
         let columns = schema::plan(format, &columns)?;
+        Self::open(file, format, columns, MAX_ROW_BYTES, MAX_PAGE_BYTES)
+    }
+
+    pub fn from_query(
+        file: File,
+        format: ExportFormat,
+        columns: &[datastratum_core::Column],
+    ) -> Result<Self, ExportError> {
+        let columns = schema::query_plan(format, columns)?;
+        Self::open(
+            file,
+            format,
+            columns,
+            MAX_QUERY_CHUNK_BYTES,
+            MAX_QUERY_CHUNK_BYTES,
+        )
+    }
+
+    fn open(
+        mut file: File,
+        format: ExportFormat,
+        columns: Vec<Column>,
+        row_limit: usize,
+        page_limit: usize,
+    ) -> Result<Self, ExportError> {
         let metadata = file.metadata().map_err(|_| ExportError::Destination)?;
         if !metadata.is_file()
             || metadata.len() != 0
@@ -110,6 +151,8 @@ impl ExportWriter {
             columns,
             output: Some(output),
             progress,
+            row_limit,
+            page_limit,
         })
     }
 
@@ -130,7 +173,7 @@ impl ExportWriter {
                 return Err(ExportError::RowShape);
             }
             let size = row_size(row);
-            if size > MAX_ROW_BYTES || size > MAX_PAGE_BYTES - page_bytes {
+            if size > self.row_limit || size > self.page_limit - page_bytes {
                 return Err(ExportError::Limit);
             }
             page_bytes += size;

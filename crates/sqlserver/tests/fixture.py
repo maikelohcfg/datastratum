@@ -73,7 +73,7 @@ def running_service():
     return cid, int(mapping[0]["HostPort"])
 
 
-def qualify(directory, major):
+def qualify(directory, major, desktop):
     cid, port = running_service()
     ca, cert, key = certificates(directory)
     login = "ds_qualify_" + secrets.token_hex(8)
@@ -137,6 +137,10 @@ def qualify(directory, major):
                    DS_SQLSERVER_FIXTURE_CA_FILE=str(ca), DS_SQLSERVER_FIXTURE_PASSWORD_FILE=str(password_file))
         subprocess.run(["cargo", "test", "--locked", "-p", "datastratum-sqlserver", "--test", "conformance",
                         "--", "--ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
+        if desktop:
+            subprocess.run(["cargo", "test", "--locked", "-p", "datastratum-desktop", "--bin", "datastratum-desktop",
+                            "sqlserver_exports_retained_files_and_acknowledges_explicit_tds_batch_before_publish",
+                            "--", "--ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
     finally:
         try:
             if created:
@@ -156,9 +160,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--major", type=int, choices=(16, 17), default=16,
                         help="expected major version of the already-running fixture")
+    parser.add_argument("--desktop", action="store_true", help="also run the native desktop file export test")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="datastratum-tds-") as temporary:
-            qualify(Path(temporary), args.major)
+            qualify(Path(temporary), args.major, args.desktop)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

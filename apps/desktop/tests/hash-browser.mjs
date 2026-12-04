@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-export function hashHost({engine,shared,launcher}) {
+export function hashHost({engine,shared,launcher,windowed}) {
   window.isTauri=true;
   const data=window.hashFixture={calls:[],scanMode:"ordinary",readMode:"ordinary",shared,pausedRead:false,pausedScan:false};
   const t={connectionId:"saved-cache",connectionRevision:7,sessionId:"hash-session-1",engine,environmentLaunched:launcher,
@@ -18,6 +18,7 @@ export function hashHost({engine,shared,launcher}) {
   async function hold(name) { if(data["pause"+name]) {data["pause"+name]=false;await new Promise(resolve=>{ data["release"+name]=resolve; });} }
   window.__TAURI_INTERNALS__={async invoke(command,args={}) {
     data.calls.push({command,args:copy(args)});
+    if(windowed && command==="workspaces_list") return {keys:["cache"],limit:32};
     if(command==="workbench_context") return {state:"connected",target:copy(t)};
     if(command==="profiles_list" || command==="export_list") return [];
     if(command==="shell_ready") return;
@@ -94,7 +95,8 @@ async function createHash(browser,origin,watch,config={}) {
   const set=props=>page.evaluate(x=>{Object.assign(window.hashFixture,x);},props);
   const calls=name=>page.evaluate(n=>window.hashFixture.calls.filter(x=>x.command===n).map(x=>x.args),name);
   const check=(id,text)=>page.waitForFunction(([id,text])=>document.getElementById(id)?.textContent===text,[id,text]);
-  async function open(){await button("Browse fields").click();await page.locator("#hash-tab[aria-selected=true]").waitFor();}
+  async function open(){await button("Browse fields").click();await page.getByRole("tab",{name:/^Hash fields/}).and(page.locator('[aria-selected="true"]')).waitFor();}
+  if(config.windowed)await button("Browse keys").click();
   await button("Start scan").click(); await keys.getByRole("option").first().click(); await button("Browse fields").waitFor();
   return {page,button,tab,heading,keys,list,fields,set,calls,check,open};
 }
@@ -230,5 +232,28 @@ async function sharedConnection(browser,origin,watch) {
 
 export async function verifyHashBrowser(browser,origin,watch) {
   await browsing(browser,origin,watch);await failures(browser,origin,watch);await sharedConnection(browser,origin,watch);
-  console.log("Redis and Valkey hash fields passed · pinned sources, field-only paging, explicit byte reads, permissions, exact bulk limits, session recovery and seven responsive layouts");
+  for(const engine of ["Redis 7.4.12","Valkey 8.1.3"])await closingDocuments(browser,origin,watch,engine);
+  console.log("Redis and Valkey hash fields passed · pinned sources, independent tab closure, field-only paging, explicit byte reads, permissions, exact bulk limits, session recovery and seven responsive layouts");
+}
+
+async function closingDocuments(browser,origin,watch,engine) {
+  const {page,button,heading,keys,fields,calls,check,open}=await createHash(browser,origin,watch,{engine,launcher:true,windowed:true});
+  const keysTab=page.getByRole("tab",{name:/^Keys/}), hashTab=page.getByRole("tab",{name:/^Hash fields/});
+  try {
+    await open();await fields(skuLabel).click();await heading("Field value");
+    const read=await calls("key_hash_read");
+    await keysTab.click();await button("Close key browser").click();
+    await keysTab.waitFor({state:"detached"});
+    await hashTab.and(page.locator('[aria-selected="true"]')).waitFor();
+    await check("hash-field-name","sku:\\x00\\xFF");
+    assert.deepEqual(await calls("key_hash_read"),read);
+    assert.equal((await calls("key_hash_open")).length,1);
+    await button("Browse keys").click();await keysTab.waitFor();
+    await keys.getByRole("option").nth(1).click();await button("Edit string…").click();
+    await page.getByLabel("Replacement bytes").fill("32");await button("Stage change").click();await button("Review change").click();
+    await button("Close hash fields").click();await hashTab.waitFor({state:"detached"});
+    await heading("Review string change");
+    await page.getByRole("region",{name:"Reviewed byte comparison"}).getByText("32",{exact:true}).waitFor();
+    assert.equal((await calls("key_edit_discard")).length,0);
+  } finally { await page.close(); }
 }

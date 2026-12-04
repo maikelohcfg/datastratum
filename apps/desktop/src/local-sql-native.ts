@@ -25,6 +25,6 @@ export function localEditorCommands<S>(engine:"duckdb"|"sqlite",onError?:(sessio
     format:(key:EditorKey,sql:string,start:number,end:number)=>call<string>("format",{...key,sql,start,end}),
     run:(key:EditorKey,input:LocalSqlInput,requestId:string,previousRunId:string|null)=>call<S>("run",{...key,...input,requestId,previousRunId}),
     cancel:(key:EditorKey,runId:string)=>call<S>("cancel",{...key,runId}),
-    page:(key:EditorKey,runId:string,statement:number,page:number)=>call<EditorPage>("page",{...key,runId,statement,page}),
+    page:(key:EditorKey,runId:string,statement:number,page:number,pageSize?:number)=>call<EditorPage>("page",{...key,runId,statement,page,pageSize}),
   };
 }

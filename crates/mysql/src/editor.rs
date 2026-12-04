@@ -2,7 +2,7 @@
 mod results;
 pub(crate) mod values;
 use super::{Error, Failure, IO_TIMEOUT, MysqlConnection, Report, observe, validate};
-use datastratum_core::Column;
+use datastratum_core::{Column, QueryExportChunk, QueryExportSink};
 use mysql_async::{Conn, Opts, Row, Value, consts::StatusFlags, prelude::Queryable};
 pub use results::{BATCH_BYTES as EDITOR_BATCH_BYTES, RetainedRows};
 use std::{fmt, path::Path, sync::Arc, time::Duration};
@@ -344,27 +344,18 @@ struct Retention {
     remaining: usize,
 }
 impl Retention {
-    async fn retain(
-        &mut self,
-        set: &mut NativeSet,
-        row: Row,
-        fields: &[mysql_async::Column],
-        directory: &Path,
-    ) {
-        if set.limited {
-            return;
-        }
-        if self.rows >= MAX_ROWS || row.len() != fields.len() {
-            set.limited = true;
-            return;
-        }
-        let encoded = results::encode(row, fields);
-        let bytes = encoded.len() + 4;
+    fn can_retain(&self, set: &mut NativeSet, row: &Row, fields: &[mysql_async::Column]) -> bool {
+        set.limited |= self.rows >= MAX_ROWS || row.len() != fields.len();
+        !set.limited
+    }
+
+    async fn retain(&mut self, set: &mut NativeSet, row: results::EncodedRow, directory: &Path) {
+        let bytes = row.bytes.len() + 4;
         if bytes > self.remaining {
             set.limited = true;
             return;
         }
-        match set.rows.append(directory, &encoded).await {
+        match set.rows.append(directory, row).await {
             Ok(true) => {
                 self.rows += 1;
                 self.remaining -= bytes;
@@ -378,12 +369,62 @@ impl Retention {
     }
 }
 
+struct ExportStream<'a> {
+    sink: &'a QueryExportSink,
+    started: bool,
+    failure: Option<String>,
+    page: Vec<datastratum_core::Row>,
+    bytes: usize,
+}
+
+impl ExportStream<'_> {
+    async fn send(&mut self, event: QueryExportChunk) {
+        if self.failure.is_none() {
+            self.failure = tokio::select! {
+                biased;
+                _ = self.sink.cancelled() => Some("Cancellation requested.".into()),
+                sent = self.sink.send(event) => sent.err(),
+            };
+        }
+    }
+
+    async fn set(&mut self, columns: &[Column]) {
+        self.started = true;
+        self.send(QueryExportChunk::Columns(columns.to_vec())).await;
+    }
+
+    async fn add(&mut self, row: datastratum_core::Row, sizes: &[usize]) {
+        const PAGE_ROWS: usize = 256;
+        const PAGE_BYTES: usize = 2 * 1024 * 1024;
+        let bytes = sizes.iter().sum::<usize>() + row.len() * 128;
+        if !self.page.is_empty() && self.bytes + bytes > PAGE_BYTES {
+            self.flush().await;
+        }
+        if self.failure.is_none() {
+            self.page.push(row);
+            self.bytes += bytes;
+            if self.page.len() >= PAGE_ROWS || self.bytes >= PAGE_BYTES {
+                self.flush().await;
+            }
+        }
+    }
+
+    async fn flush(&mut self) {
+        if !self.page.is_empty() {
+            let page = std::mem::take(&mut self.page);
+            self.bytes = 0;
+            self.send(QueryExportChunk::Rows(page)).await;
+        }
+    }
+}
+
 async fn execute_prepared(
     conn: &mut Conn,
     stmt: &mysql_async::Statement,
     out: &mut StatementOutcome,
     mut budget: Retention,
     directory: &Path,
+    mut stream: Option<&mut ExportStream<'_>>,
 ) -> Result<(), mysql_async::Error> {
     let mut result = conn.exec_iter(stmt, ()).await?;
     let initial = budget.remaining;
@@ -395,10 +436,26 @@ async fn execute_prepared(
         } else {
             let mut set = NativeSet::default();
             let keep = out.sets.len() < MAX_SETS;
+            let mut export_set = stream
+                .as_deref_mut()
+                .filter(|s| !s.started && s.failure.is_none());
+            let columns = if fields.len() <= MAX_COLUMNS && (keep || export_set.is_some()) {
+                fields.iter().map(values::descriptor).collect()
+            } else {
+                Vec::new()
+            };
+            if let Some(stream) = export_set.as_deref_mut() {
+                if fields.len() > MAX_COLUMNS {
+                    stream.failure.get_or_insert_with(|| {
+                        "The query returned too many columns to export.".into()
+                    });
+                } else {
+                    stream.set(&columns).await;
+                }
+            }
             if fields.len() > MAX_COLUMNS || !keep {
                 set.limited = true;
             } else {
-                let columns: Vec<_> = fields.iter().map(values::descriptor).collect();
                 let size = serde_json::to_vec(&columns)
                     .expect("native column metadata serializes")
                     .len();
@@ -411,7 +468,37 @@ async fn execute_prepared(
             }
             let end = loop {
                 match result.next().await {
-                    Ok(Some(row)) => budget.retain(&mut set, row, &fields, directory).await,
+                    Ok(Some(row)) => {
+                        let retain = budget.can_retain(&mut set, &row, &fields);
+                        if let Some(stream) =
+                            export_set.as_deref_mut().filter(|s| s.failure.is_none())
+                        {
+                            if row.len() != fields.len() {
+                                stream.failure =
+                                    Some("A row did not match the query columns.".into());
+                                continue;
+                            }
+                            let mut sizes = Vec::with_capacity(fields.len());
+                            let row = row
+                                .unwrap()
+                                .into_iter()
+                                .zip(fields.iter())
+                                .map(|(value, field)| {
+                                    sizes.push(results::raw_bytes(&value));
+                                    values::cell(value, field)
+                                })
+                                .collect();
+                            let encoded = retain.then(|| results::encode_typed(&row, &sizes));
+                            stream.add(row, &sizes).await;
+                            if let Some(encoded) = encoded {
+                                budget.retain(&mut set, encoded, directory).await;
+                            }
+                        } else if retain {
+                            budget
+                                .retain(&mut set, results::encode(row, &fields), directory)
+                                .await;
+                        }
+                    }
                     other => break other,
                 }
             };
@@ -459,6 +546,55 @@ impl MysqlEditor {
         sql: &str,
         budget: usize,
         directory: &Path,
+    ) -> StatementOutcome {
+        self.execute_inner(operation, sql, budget, directory, None)
+            .await
+    }
+
+    /// Stream the first tabular result directly from this dispatch, before preview retention
+    /// limits or omission markers. A sink failure discards further export rows
+    /// while the editor drains the statement and records its database outcome.
+    pub async fn execute_streaming(
+        &mut self,
+        operation: Uuid,
+        sql: &str,
+        budget: usize,
+        directory: &Path,
+        sink: &QueryExportSink,
+    ) -> (StatementOutcome, Result<(), String>) {
+        let mut stream = ExportStream {
+            sink,
+            started: false,
+            failure: None,
+            page: Vec::new(),
+            bytes: 0,
+        };
+        let out = self
+            .execute_inner(operation, sql, budget, directory, Some(&mut stream))
+            .await;
+        // The final page can wait for the file writer after the wire outcome is known.
+        if out.error.is_none() {
+            stream.flush().await;
+        }
+        let exported = if let Some(error) = &out.error {
+            Err(error.to_string())
+        } else if let Some(error) = stream.failure {
+            Err(error)
+        } else if !stream.started {
+            Err("The statement did not return a tabular result.".into())
+        } else {
+            Ok(())
+        };
+        (out, exported)
+    }
+
+    async fn execute_inner(
+        &mut self,
+        operation: Uuid,
+        sql: &str,
+        budget: usize,
+        directory: &Path,
+        stream: Option<&mut ExportStream<'_>>,
     ) -> StatementOutcome {
         let mut out = StatementOutcome::default();
         // mysql_async normally rewrites named parameters. Some session modes
@@ -539,6 +675,7 @@ impl MysqlEditor {
                     remaining: budget.min(EDITOR_BATCH_BYTES),
                 },
                 directory,
+                stream,
             )
             .await
             .map_err(|e| EditorError::driver(e, EditorFailure::Unknown))

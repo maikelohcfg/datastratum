@@ -14,7 +14,7 @@ import { editorApi, editorOwner, nativeMessage, type SourceRange } from "./sql-n
 export type ParameterKind = "unset" | "text" | "empty" | "null";
 type Mode = "setup" | "pending" | "stale";
 type Intent = "setup" | "review" | "action";
-type Purpose = "run" | "estimate";
+type Purpose = "run" | "estimate" | "export";
 type Options = {
   target: Target;
   editorId: string;
@@ -24,6 +24,7 @@ type Options = {
   runnable: boolean;
   estimable: boolean;
   onRun: (input: SourceRange, stillCurrent: () => boolean, bindings?: EditorBinding[]) => Promise<void>;
+  onExport: (input: SourceRange, stillCurrent: () => boolean, bindings?: EditorBinding[]) => Promise<void>;
   onEstimate: (input: SourceRange, stillCurrent: () => boolean, bindings: EditorBinding[] | undefined,
     sameBindings: () => boolean, reviewed: EditorParameterStatement) => Promise<void>;
   onEstimateError: (message: string) => void;
@@ -198,9 +199,10 @@ export function useSqlParameters(options: Options) {
     show(emptyPanel(wanted.owner, wanted.input.scope, focus.current));
     const input = { ...wanted.input };
     const stillCurrent = () => matches(wanted);
+    const submit = wanted.purpose === "export" ? current.onExport : current.onRun;
     const action = wanted.purpose === "estimate"
       ? current.onEstimate(input, stillCurrent, bindings, () => bindingsMatch(values, bindings), reviewed[0])
-      : current.onRun(input, stillCurrent, bindings);
+      : submit(input, stillCurrent, bindings);
     void action.finally(() => {
       if (capture.current === wanted) capture.current = null;
     });
@@ -231,6 +233,7 @@ export function useSqlParameters(options: Options) {
           : await editorApi.describeParameters(wanted.input);
         if (!matches(wanted)) return;
         if (!statements.length) throw "There is no statement in this scope.";
+        if (purpose === "export" && statements.length !== 1) throw "Select one complete statement for Run and export.";
         if (intent === "action" && statements.every(statement => !statement.keys.length)) {
           submit(wanted, statements);
           return;
@@ -274,7 +277,7 @@ export function useSqlParameters(options: Options) {
   useLayoutEffect(() => {
     const before = panel.current;
     if (before.owner !== owner) {
-      if (before.open && before.purpose === "run")
+      if (before.open && before.purpose !== "estimate")
         expire(before.scope, "The editor session changed. Supply values for the new session and review again.");
       else close();
       return;
@@ -308,7 +311,7 @@ export function useSqlParameters(options: Options) {
   }, [owner, active, draft.source, draft.version, draft.from, draft.to, draft.caret]);
 
   function setScope(scope: EditorScope) {
-    if (scope === panel.current.scope || !panel.current.open || panel.current.purpose === "estimate") return;
+    if (scope === panel.current.scope || !panel.current.open || panel.current.purpose !== "run") return;
     if (panel.current.mode === "setup") describe(scope, "setup");
     else expire(scope, "The execution scope changed. Review the new range before running.");
   }
@@ -375,13 +378,14 @@ export function useSqlParameters(options: Options) {
       if (observed) describe(scope ?? (observed.from === observed.to ? "statement" : "selection"), "setup");
     },
     requestRun: (scope: EditorScope) => describe(scope, "action"),
+    requestExport: (scope: "statement" | "selection") => describe(scope, "action", false, "export"),
     requestEstimate: (scope: "statement" | "selection") => describe(scope, "action", false, "estimate"),
     reviewAgain: () => {
       if (!panel.current.open) return;
       if (panel.current.purpose === "estimate") {
         const observed = latest.current.options.readCurrent();
         if (observed) describe(observed.from === observed.to ? "statement" : "selection", "review", false, "estimate");
-      } else describe(panel.current.scope, "review");
+      } else describe(panel.current.scope, "review", false, panel.current.purpose);
     },
     setScope,
     confirm,

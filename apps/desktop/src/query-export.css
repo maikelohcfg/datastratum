@@ -1,0 +1,7 @@
+.query-export-dialog fieldset { display:grid; gap:6px; margin:0; border:1px solid var(--line); }
+.query-export-dialog label, .query-export-destination { display:flex; align-items:center; gap:8px; }
+.query-export-dialog label select { margin-inline-start:8px; }
+.query-export-dialog pre { max-height:170px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; padding:8px; background:var(--soft); }
+.query-export-dialog p { margin:4px 0; }
+.query-export-destination { align-items:flex-start; flex-wrap:wrap; margin-top:8px; overflow-wrap:anywhere; }
+.query-export-progress { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; color:var(--sub); font-size:11px; }

@@ -84,6 +84,25 @@ impl Drop for Chunk {
         unsafe { ffi::duckdb_destroy_data_chunk(&mut self.0) }
     }
 }
+impl Chunk {
+    fn text(&self, column: usize, row: u64) -> Result<Option<&str>> {
+        let vector = unsafe { ffi::duckdb_data_chunk_get_vector(self.0, column as u64) };
+        let mask = unsafe { ffi::duckdb_vector_get_validity(vector) };
+        if !mask.is_null() && !unsafe { ffi::duckdb_validity_row_is_valid(mask, row) } {
+            return Ok(None);
+        }
+        // The chunk owns this VARCHAR vector and its strings.
+        let value = unsafe {
+            ffi::duckdb_vector_get_data(vector)
+                .cast::<ffi::StringValue>()
+                .add(row as usize)
+        };
+        let len = unsafe { ffi::duckdb_string_t_length(*value) } as usize;
+        let data = unsafe { ffi::duckdb_string_t_data(value) };
+        let raw = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) };
+        Ok(Some(std::str::from_utf8(raw).map_err(|_| Kind::Invalid)?))
+    }
+}
 pub type Strings = Vec<Vec<Option<String>>>;
 impl Engine {
     pub(super) fn restrict_to_parquet(&self, path: &str) -> Result<()> {
@@ -326,35 +345,53 @@ impl Engine {
                 }
                 let mut row = Vec::with_capacity(columns);
                 for c in 0..columns {
-                    let vector = unsafe { ffi::duckdb_data_chunk_get_vector(chunk.0, c as u64) };
-                    let mask = unsafe { ffi::duckdb_vector_get_validity(vector) };
-                    if !mask.is_null() && !unsafe { ffi::duckdb_validity_row_is_valid(mask, r) } {
-                        row.push(None);
-                        continue;
+                    let text = chunk.text(c, r)?;
+                    if let Some(value) = text {
+                        bytes += value.len();
+                        if bytes > byte_limit {
+                            return Ok((rows, true));
+                        }
                     }
-                    // The materialized VARCHAR vector owns all storage until this chunk is destroyed.
-                    let value = unsafe {
-                        ffi::duckdb_vector_get_data(vector)
-                            .cast::<ffi::StringValue>()
-                            .add(r as usize)
-                    };
-                    let len = unsafe { ffi::duckdb_string_t_length(*value) } as usize;
-                    bytes += len;
-                    if bytes > byte_limit {
-                        return Ok((rows, true));
-                    }
-                    let data = unsafe { ffi::duckdb_string_t_data(value) };
-                    let raw = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) };
-                    row.push(Some(
-                        std::str::from_utf8(raw)
-                            .map_err(|_| Kind::Invalid)?
-                            .to_owned(),
-                    ));
+                    row.push(text.map(str::to_owned));
                 }
                 rows.push(row);
             }
         }
         Ok((rows, false))
+    }
+    pub(super) fn stream_strings(
+        &self,
+        sql: &str,
+        columns: usize,
+        mut visit: impl FnMut(Vec<Option<&str>>) -> Result<()>,
+    ) -> Result<()> {
+        let mut output = self.streaming(sql)?;
+        if unsafe { ffi::duckdb_column_count(&mut output.0) } != columns as u64 {
+            return Err(Kind::Invalid.into());
+        }
+        for i in 0..columns {
+            if unsafe { ffi::duckdb_column_type(&mut output.0, i as u64) } != 17 {
+                return Err(Kind::Invalid.into());
+            }
+        }
+        loop {
+            let chunk = Chunk(unsafe { ffi::duckdb_fetch_chunk(output.0) });
+            if chunk.0.is_null() {
+                let code = unsafe { ffi::duckdb_result_error_type(&mut output.0) };
+                return if code == 0 {
+                    Ok(())
+                } else {
+                    Err(native_error(code))
+                };
+            }
+            let rows = unsafe { ffi::duckdb_data_chunk_get_size(chunk.0) };
+            for row in 0..rows {
+                let strings = (0..columns)
+                    .map(|column| chunk.text(column, row))
+                    .collect::<Result<_>>()?;
+                visit(strings)?;
+            }
+        }
     }
 }
 

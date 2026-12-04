@@ -19,8 +19,8 @@ export const editorApi = {
   start: (key: EditorKey, requestId: string, previousRunId: string | null, input: SourceRange, bindings?: EditorBinding[]) =>
     invoke<EditorSnapshot>("editor_start", { ...key, requestId, previousRunId, ...input, ...(bindings ? { bindings } : {}) }),
   cancel: (key: EditorKey, runId: string) => invoke<EditorSnapshot>("editor_cancel", { ...key, runId }),
-  page: (key: EditorKey, runId: string, statement: number, index: number) =>
-    invoke<EditorPage>("editor_page", { ...key, runId, statement, index }),
+  page: (key: EditorKey, runId: string, statement: number, index: number, pageSize?:number) =>
+    invoke<EditorPage>("editor_page", { ...key, runId, statement, index, pageSize }),
   attached: (key: EditorKey, onlyAdopted = false) => invoke<boolean>("editor_attached", onlyAdopted ? { ...key, onlyAdopted } : key),
   close: (key: EditorKey) => invoke<void>("editor_close", key),
   preview: (input: SourceRange) => invoke<EditorRange[]>("editor_preview", { ...input }),

@@ -71,7 +71,10 @@ export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,vis
         <select aria-label="Result set" value={result} onChange={event=>setResult({id:key,step,result:event.target.selectedIndex})}>
           {selected.results.map((_,index)=><option key={index} value={index}>{index+1} of {selected.results.length}</option>)}</select></label>}
         {batch && selected && summary ? <EditorResultPages key={JSON.stringify([key,step,result])} readPage={readPage} statement={step}
-          summary={summary} visible={visible} canRead={sourceActive} query={name} pageSize={pageSize} choosePageSize={setPageSize}/>
+          summary={summary} visible={visible} canRead={sourceActive} query={name} pageSize={pageSize} choosePageSize={setPageSize}
+          exportSource={selected.state==="completed" && !summary.incomplete ? {
+            engine:"mysql",sessionId:owner.source.sessionId,editorId:id,runId:key,statement:step,result,
+          } : undefined}/>
           : <div className="sql-empty-output">{selected ? <><strong>{selected.state==="completed" ? "Statement acknowledged" : title(selected.state)}</strong>
             {code && <small>{code}</small>}{selected.message && selected!==interrupted && <small>{selected.message}</small>}
             {selected.affectedRows!==null && <small>{selected.affectedRows} rows affected</small>}</> :

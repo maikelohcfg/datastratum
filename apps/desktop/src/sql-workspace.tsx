@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { EditorParameterStatement, EditorScope, EditorSnapshot } from "../../../packages/contracts/src/index";
+import type { EditorParameterStatement, EditorScope, EditorSnapshot, ExportJob, QueryExportRequest } from "../../../packages/contracts/src/index";
 import type { CatalogRead } from "./catalog";
 import { Icon } from "./icons";
 import {schemaColumns,schemaObjects,useOnScreen,type Target} from "./native";
@@ -13,6 +13,8 @@ import { useSqlEstimate } from "./use-sql-estimate";
 import { useSqlParameters } from "./use-sql-parameters";
 import { PrivateDraftStrip } from "./private-draft-strip";
 import type { PrivateDraftSession } from "./private-draft-session";
+import { QueryExportDialog, QueryExportProgress } from "./query-export";
+import { activePhase } from "./use-export-jobs";
 import "./sql-workspace.css";
 
 export type DocStatus = { snapshot: EditorSnapshot; dirty: boolean; busy: boolean; draftId?: string; draftTitle?: string };
@@ -37,6 +39,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const [draft, setDraft] = useState(() => ({ ...blankDraft, source: initialSql }));
   const device = useSyncExternalStore(storage.subscribe, storage.snapshot);
   const [review, setReview] = useState<Review | null>(null);
+  const [settled, setSettled] = useState<{scope:EditorScope;label:string;count:number}|null>(null);
   const [menu, setMenu] = useState<"run" | "transaction" | null>(null);
   const actions = useRef<HTMLDivElement>(null);
   const parameterOrigin = useRef<HTMLButtonElement | null>(null);
@@ -45,7 +48,11 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const [formatting, setFormatting] = useState(false);
   const formatJob = useRef<AbortController | null>(null);
   const undo = useRef<ReturnType<typeof replaceWithFormat> | null>(null);
-  const run = useEditorRun(target, initial,storage.deferred);
+  const [exportRequest, setExportRequest] = useState<Extract<QueryExportRequest,{kind:"run"}>|null>(null);
+  const [exportJob, setExportJob] = useState<ExportJob|null>(null);
+  const [exportIssue, setExportIssue] = useState("");
+  const exporting = !!exportJob && activePhase(exportJob.phase);
+  const run = useEditorRun(target, initial,storage.deferred,exporting);
   const id = initial.editorId;
   const selection = draft.from !== draft.to;
   const scope = selection ? "selection" : "statement";
@@ -63,7 +70,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   }}),[target]);
   const completion=useRef<CatalogCompletion|null>(null);
   completion.current=active.current && onScreen ? completionCatalog : null;
-  const runBusy = run.working || !!run.snapshot.batch?.active;
+  const runBusy = run.working || exporting || !!run.snapshot.batch?.active;
   const sqlOutcomeUnknown = run.snapshot.batch?.statements.some(s => s.state === "outcome_unknown") ?? false;
   const runLocked = !available || !!closing || handoffLocked || runBusy || run.uncertain || sqlOutcomeUnknown || run.snapshot.transaction === "unknown";
   const estimateEnabled = !runLocked && run.snapshot.transaction !== "failed" && !oversized && !!draft.source.trim();
@@ -79,9 +86,22 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const earlierReason = !available || unknown ? "The editor connection is unavailable." : estimate.earlierReason;
   const parameters = useSqlParameters({ target, editorId: id, draft, active: active.current, runnable: canRun && !oversized,
     estimable: canEstimate, onEstimate: estimate.start, onEstimateError: estimate.rejectScope,
-    readCurrent: () => control.current ? readDraft(control.current.view) : null, onRun: run.start });
+    readCurrent: () => control.current ? readDraft(control.current.view) : null, onRun: run.start,
+    onExport: async (input,stillCurrent,bindings) => {
+      try {
+        const attached=await storage.deferred?.ensure();
+        if(!stillCurrent())return;
+        setExportRequest({kind:"run",source:{engine:"postgres",sessionId:target.sessionId,editorId:attached?.editorId??id,
+          previousRunId:run.snapshot.batch?.id??null,sql:input.source,start:input.start,end:input.end,bindings:bindings??[],sequence:null}});
+      } catch(error) {
+        if(stillCurrent())setExportIssue(nativeMessage(error,"The export session could not be opened."));
+      }
+    } });
   const marked = parameters.open ? parameters.statements : exact?.statements ?? noStatements;
-  const count = useMemo(() => new Set(marked.flatMap(s => s.keys)).size, [marked]);
+  const markedCount = useMemo(() => new Set(marked.flatMap(s => s.keys)).size, [marked]);
+  const count = !parameters.open && !exact && settled?.scope===scope ? settled.count : markedCount;
+  const markedLabel=marked.length ? rangeLabel(marked[0].range.startLine, marked.at(-1)!.range.endLine) : "";
+  const hasText=!!draft.source.trim();
 
   useEffect(()=>()=>{retained.current?.dispose();retained.current=null;viewState.current=null;},[id]);
   useLayoutEffect(() => {
@@ -139,9 +159,25 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
     }, 140);
     return () => { current = false; clearTimeout(timer); };
   }, [draft, scope, visible, oversized]);
-  useEffect(() => {
-    if (control.current) markEditorScope(control.current, marked);
-  }, [marked,visible]);
+  useLayoutEffect(() => {
+    const editor=control.current;
+    if(!editor) return;
+    const markers=editor.decorations.getRanges();
+    if (parameters.open) {
+      markEditorScope(editor,marked);
+      setSettled(null);
+    } else if(!visible || !available || !hasText || oversized || exact && !markedLabel) {
+      if(markers.length) editor.decorations.clear();
+      setSettled(null);
+    } else if(exact && markedLabel) {
+      markEditorScope(editor,marked);
+      setSettled(previous=>previous?.scope===scope && previous.label===markedLabel && previous.count===markedCount
+        ? previous : {scope,label:markedLabel,count:markedCount});
+    } else if(settled && (settled.scope!==scope || !markers.some(mark=>draft.line>=mark.startLineNumber && draft.line<=mark.endLineNumber))) {
+      editor.decorations.clear();
+      setSettled(null);
+    }
+  }, [marked,markedLabel,markedCount,parameters.open,visible,available,hasText,oversized,exact,scope,draft.line,settled]);
   useEffect(() => {
     if (!menu) return;
     const dismiss = (event: PointerEvent) => { if (!actions.current?.contains(event.target as Node)) setMenu(null); };
@@ -173,6 +209,13 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
     const current = readDraft(control.current.view);
     parameterOrigin.current = origin;
     void parameters.requestEstimate(current.from === current.to ? "statement" : "selection");
+  }
+  function requestExport() {
+    setMenu(null);setExportIssue("");
+    if (!control.current || !canRun || oversized) return;
+    const current = readDraft(control.current.view);
+    parameterOrigin.current = runOptions.current;
+    parameters.requestExport(current.from===current.to ? "statement" : "selection");
   }
   function transaction(sql: "BEGIN" | "COMMIT" | "ROLLBACK") {
     setMenu(null);
@@ -252,7 +295,8 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   let label = { all: "Entire tab", selection: "Selection", statement: "Current statement" }[visibleScope];
   if (oversized) label = "SQL exceeds the editor size limit";
   else if (parameters.open && parameters.mode === "stale") label = "Review expired";
-  else if (marked.length) label += " · " + rangeLabel(marked[0].range.startLine, marked.at(-1)!.range.endLine);
+  else if (markedLabel) label += " · " + markedLabel;
+  else if (!parameters.open && !exact && settled?.scope===scope) label += " · " + settled.label;
   else if (scopeError) label = visibleScope === "selection" ? "Incomplete statement" : "Statement unavailable";
   return <div className="sql-document" id={`sql-panel-${id}`} role="tabpanel" aria-labelledby={`sql-tab-${id}`} hidden={!visible}>
     <section className="target-bar sql-toolbar" aria-label="Execution target">
@@ -293,8 +337,11 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
             <button disabled={!canRun || oversized} onClick={() => execute("statement", runOptions.current)}>Run current statement</button>
             <button disabled={!canRun || !selection || scopeRejected || oversized} onClick={() => execute("selection", runOptions.current)}>Run selection</button>
             <button disabled={!canRun || oversized} onClick={() => execute("all", runOptions.current)}>Run all statements</button>
+            <button disabled={!canRun || scopeRejected || oversized} onClick={requestExport}>Run and export…</button>
           </div>}</div>
       </div>
+        {exportIssue && <p role="status" className="sql-warning">{exportIssue}</p>}
+        {exportJob && <QueryExportProgress initial={exportJob} onSettled={job=>{void run.refresh().finally(()=>setExportJob(job));}}/>}
     </section>
     {handoffUnknown && <div className="sql-warning" role="status">Editor handoff unconfirmed. This draft is read-only.
       <button className="text-action" onClick={checkHandoff}>Check handoff status</button></div>}
@@ -329,5 +376,9 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
       </div>
       {parameters.open && <SqlParameters controller={parameters} name={name} target={target} documentId={id} editorId={storage.deferred && !storage.deferred.opened ? null : storage.editorId} hasSelection={selection} onClose={closeParameters} />}
     </div>
+    {visible && exportRequest && <QueryExportDialog request={exportRequest} close={()=>setExportRequest(null)} accepted={job=>{
+      run.trackExport(job.id,exportRequest.source.sql,exportRequest.source.bindings.length>0);
+      setExportJob(job);setExportRequest(null);revealResults();
+    }}/>}
   </div>;
 }

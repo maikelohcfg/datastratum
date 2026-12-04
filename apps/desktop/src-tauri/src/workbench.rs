@@ -12,9 +12,11 @@ pub(crate) mod duckdb_sources;
 mod editors;
 #[cfg(test)]
 mod history_tests;
+mod local_query_export;
 mod mysql;
 pub(crate) mod mysql_editors;
 pub(crate) mod mysql_tables;
+mod query_export_pg;
 mod row_pages;
 pub(crate) mod snapshots;
 pub(crate) mod sqlite_catalog;

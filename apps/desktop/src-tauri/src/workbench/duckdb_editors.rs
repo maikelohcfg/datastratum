@@ -1,4 +1,5 @@
 //! Each analytical tab has a separate connection to its source's admitted DuckDB instance.
+mod export;
 mod runner;
 
 use super::{
@@ -441,6 +442,7 @@ pub(crate) async fn duckdb_editor_page(
     run_id: String,
     statement: usize,
     page: usize,
+    page_size: Option<usize>,
 ) -> Result<EditorPage, String> {
     let tab = workbench.duck_tab(&session_id, &editor_id).await?;
     let view = tab.view();
@@ -450,7 +452,7 @@ pub(crate) async fn duckdb_editor_page(
     view.results
         .get(statement)
         .and_then(Option::as_ref)
-        .and_then(|set| set.page(page))
+        .and_then(|set| set.page(page, page_size))
         .ok_or_else(|| "This result page is unavailable.".into())
 }
 

@@ -4,6 +4,7 @@ import type { Column, SqliteEditorSnapshot } from "../../../packages/contracts/s
 import { invoke } from "./native";
 import type { CatalogCompletion } from "./sql-editor";
 import { Icon } from "./icons";
+import { QueryExportButton } from "./query-export";
 import { clamp, usePaneSize } from "./layout";
 import { sqliteEditor, sqliteSessionStatus, sqliteTransaction } from "./sqlite-editor-native";
 import { SqliteSqlResults } from "./sqlite-sql-results";
@@ -24,13 +25,14 @@ export default function SqliteSqlWorkspace({initial,receipt,available,retired,vi
   const run=useSqliteEditorRun(initial,available), snapshot=run.snapshot;
   const uncertainOutcome=snapshot.batch?.statements.some(s=>s.state==="outcome_unknown");
   const lost=!snapshot.available || snapshot.transaction==="unknown" || !!uncertainOutcome;
-  const busy=run.working || !!snapshot.batch?.active;
+  const busy=run.working || run.exporting || !!snapshot.batch?.active;
+  const exportSql=useRef("");
   const catalog=useMemo<CatalogCompletion>(()=>({dialect:"sqlite",schema:"main",lookup:(scope,prefix)=>
     scope.schema!=="main" ? Promise.resolve([]) : invoke<Column[]>("sqlite_catalog_complete",{
       sessionId:receipt.sessionId,table:scope.kind==="columns" ? scope.table : null,prefix,
     }),
   }),[receipt.sessionId]);
-  const {host,draft,selected,menu,setMenu,note,formatting,locked,canUndo,canRun,context,formatOK,format,undoFormat,execute,scopeNote,current,activation}=useLocalSqlDraft({
+  const {host,draft,selected,menu,setMenu,note,formatting,locked,canUndo,canRun,canExport,context,formatOK,format,undoFormat,execute,exportInput,scopeNote,current,activation}=useLocalSqlDraft({
     id,name,engine:"sqlite",starter:"",visible,available,closing,busy,lost,uncertain:run.uncertain,owner:run.owner,bridge:sqliteEditor,start:run.start,catalog,
   });
   const dirty=!!draft.source;
@@ -53,6 +55,13 @@ export default function SqliteSqlWorkspace({initial,receipt,available,retired,vi
         <button className="sql-button sql-cancel" aria-label="Cancel" disabled={!available || closing || run.working || !snapshot.batch?.active || snapshot.batch.cancelRequested || run.cancelPending}
           onClick={()=>void run.cancel()}><Icon name="stop"/><span>Cancel</span></button>
         <button className="sql-button sql-run-all" disabled={!canRun("all")} onClick={()=>execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>
+        <QueryExportButton disabled={!canExport} request={()=>{
+          const input=exportInput();
+          if(!input)return null;
+          exportSql.current=input.sql;
+          return {kind:"run",source:{engine:"sqlite",...run.owner,previousRunId:snapshot.batch?.id??null,
+            sql:input.sql,start:input.start,end:input.end,bindings:[],sequence:null}};
+        }} onAccepted={job=>run.startExport(job.id,exportSql.current)} onSettled={job=>void run.settleExport(job.id)}/>
         <div className="sql-run-group"><button className="sql-button sql-primary" aria-label={selected?"Run selection":"Run statement"} disabled={!canRun(context)}
           aria-keyshortcuts="Control+Enter Meta+Enter" onClick={()=>execute(context)}><Icon name="run"/>{selected?"Run selection":"Run statement"}<small aria-hidden="true">{/Mac/.test(navigator.platform)?"⌘":"Ctrl"} ↵</small></button>
           <button className="sql-more" aria-label="Choose SQL execution scope" aria-haspopup="dialog" disabled={!(canRun("statement") || canRun("selection") || canRun("all"))} onClick={()=>setMenu("run")}>⌄</button></div>

@@ -190,6 +190,9 @@ pub struct EditorPage {
     pub page: ResultPage,
     /// One-based row number at the beginning of this byte-bounded page.
     pub first_row: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub page_count: Option<u32>,
 }
 
 #[cfg(test)]

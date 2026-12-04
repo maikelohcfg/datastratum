@@ -49,8 +49,9 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const read = useKeyRead(target, adopt), { owner, ended, scan, detail } = read;
   const authentication = keyAuthentication(owner.keyUsername);
   const editing = useKeyEdit(target,read), change = editing.view;
-  const hash=useHashRead(target,read), [hashTab,setHashTab]=useState(false), hashActive=hashTab && !!hash.state;
-  const [hashDocument,setHashDocument]=useState(false);
+  const hash=useHashRead(target,read), [hashTab,setHashTab]=useState(false);
+  const [keyDocument,setKeyDocument]=useState(true), [hashDocument,setHashDocument]=useState(false);
+  const hasHash=hashDocument && !!hash.state, hashActive=hashTab && hasHash;
   const profiles = list && {...list,open:(id:string | null) => editing.beforeLeave(() => list.open(id),true)};
   const [side, setSide] = useState(() => !matchMedia("(max-width: 980px)").matches), [commands, setCommands] = useState(false);
   const [serverExpanded, setServerExpanded] = useState(true), [dbExpanded, setDbExpanded] = useState(true);
@@ -126,11 +127,24 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const browse=!ended && selected && evidence?.keyType.kind === "value" && evidence.keyType.value === "hash" && evidence.hashCaptureId
     ? () => { setHashDocument(true); setHashTab(true); void hash.open(evidence.hashCaptureId!,selected); } : undefined;
   function showTab(fields:boolean, focus=false) {
+    if (!fields) setKeyDocument(true);
     setHashTab(fields);
     if (focus) workspaceElement(fields ? "hash-tab" : "key-tab")?.focus({preventScroll:true});
   }
+  function closeKeys() {
+    editing.beforeLeave(() => {
+      if (!hasHash) { dismiss?.(); return; }
+      setKeyDocument(false);
+      showTab(true,shared?.active);
+    },true);
+  }
+  function closeHash() {
+    if (!keyDocument) { dismiss?.(); return; }
+    setHashDocument(false);
+    showTab(false,hashActive && (!shared || shared.active));
+  }
   function tabKeys(e:KeyboardEvent<HTMLDivElement>) {
-    if (!hashDocument || !hash.state || !["Home","End","ArrowLeft","ArrowRight"].includes(e.key)) return;
+    if (!keyDocument || !hasHash || !["Home","End","ArrowLeft","ArrowRight"].includes(e.key)) return;
     e.preventDefault();showTab(e.key === "Home" ? false : e.key === "End" ? true : !hashActive,true);
   }
   const actions = [...(hashActive ? [
@@ -177,15 +191,15 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
           <Icon name="chevron" className="branch-arrow"/><Icon name="database"/><span className="tree-label">Database {owner.database}</span></button>
           <ul className="branch-children" hidden={!dbExpanded}><li><button className="tree-item" aria-current="true" onClick={()=>{showTab(false);back();}}><Icon name="key"/><span>Keys</span></button></li></ul></li></ul></li></ul>
       {profiles && <SavedProfiles profiles={profiles} activeId={owner.connectionId}/>}</aside>
-    <main className="workspace-main"><DocumentTabs label="Open documents" onKeyDown={tabKeys}><div className="table-doc-tab"><button className="editor-tab" id="key-tab" role="tab"
+    <main className="workspace-main"><DocumentTabs label="Open documents" onKeyDown={tabKeys}>{keyDocument && <div className="table-doc-tab"><button className="editor-tab" id="key-tab" role="tab"
       tabIndex={hashActive ? -1 : 0} aria-selected={!hashActive} aria-controls="kb-work" onClick={()=>{if(hashActive) showTab(false); else back();}}><Icon name="key"/>Keys</button>
-      {shared && dismiss && <button className="table-close-tab" aria-label="Close key browser" onClick={() => editing.beforeLeave(dismiss, true)}><Icon name="close"/></button>}</div>
-      {hash.state && hashDocument && <div className="table-doc-tab"><button className="editor-tab" id="hash-tab" role="tab" aria-selected={hashActive} tabIndex={hashActive ? 0 : -1} aria-controls="hash-work" onClick={()=>showTab(true)}><Icon name="table"/>Hash fields</button>
-        <button className="table-close-tab" data-keep-workspace aria-label="Close hash fields" onClick={()=>{setHashDocument(false);showTab(false,hashActive);}}><Icon name="close"/></button></div>}</DocumentTabs>
+      {shared && dismiss && <button className="table-close-tab" data-keep-workspace={!change} aria-label="Close key browser" onClick={closeKeys}><Icon name="close"/></button>}</div>}
+      {hasHash && <div className="table-doc-tab"><button className="editor-tab" id="hash-tab" role="tab" aria-selected={hashActive} tabIndex={hashActive ? 0 : -1} aria-controls="hash-work" onClick={()=>showTab(true)}><Icon name="table"/>Hash fields</button>
+        <button className="table-close-tab" data-keep-workspace aria-label="Close hash fields" onClick={closeHash}><Icon name="close"/></button></div>}</DocumentTabs>
       <div className="target-bar" aria-label="Key browser target"><span className="target-tag">{!shownEnded && <span className="connection-dot"/>}{environment}</span>
         <strong className="target-connection" title={shown.connectionName}>{shown.connectionName}</strong><Icon name="database"/><span className="kb-db">DB {shown.database}</span>
         <span className="kb-engine">{shown.engine}</span></div>
-      <section id="kb-work" role="tabpanel" aria-labelledby="key-tab" hidden={hashActive}><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
+      <section id="kb-work" role="tabpanel" aria-labelledby="key-tab" hidden={!keyDocument || hashActive}><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
         <div><h1 id="key-workbench-title" ref={heading} tabIndex={-1}>Key browser</h1><p>Cursor scan <span>·</span> <code>COUNT 50</code> hint</p></div></div><div className="kb-heading-actions">
           {badge && <button className="ks-badge" data-warning={change?.phase === "lost" || !!change?.receipt && change.receipt.status !== "applied"} onClick={() => setShowDetail(true)}>{badge}</button>}
           {!badge && previousUnknown?.review && <button className="ks-badge" data-warning="true"

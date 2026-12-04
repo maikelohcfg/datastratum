@@ -205,9 +205,17 @@ pub(crate) async fn plugin_destination(
     run_id: String,
     statement: u32,
     index: u32,
+    page_size: Option<usize>,
 ) -> Result<Option<datastratum_core::PluginExportReview>, String> {
     crate::workbench_windows::require_window(&window)?;
-    let key = export::Source::new(&session_id, &editor_id, &run_id, statement, index)?;
+    let key = export::Source::new(
+        &session_id,
+        &editor_id,
+        &run_id,
+        statement,
+        index,
+        page_size,
+    )?;
     let summary = export::enabled(&plugins, &id, &fingerprint)?;
     let Some(path) = crate::export_picker::choose_plugin_output(
         window,

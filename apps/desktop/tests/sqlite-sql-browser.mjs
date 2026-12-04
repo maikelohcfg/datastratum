@@ -34,6 +34,7 @@ function editorHost() {
     f.calls.push({cmd,args:copy(a)});
     if(cmd==="sqlite_catalog_objects") return {sessionId:a.sessionId,pageId:"catalog-token",offset:0,schemaVersion:11,hasPrevious:false,hasNext:false,objects:[]};
     if(cmd==="sqlite_catalog_validate") return 11;
+    if(cmd==="sqlite_catalog_complete") return a.table==="orders" ? [{name:"order_number",nativeType:"INTEGER"}] : [];
     if(cmd==="sqlite_editor_open"){
       const current=window.files.current;
       if(current.state!=="sqlite" || a.sessionId!==current.receipt.sessionId) throw "File closed.";
@@ -47,7 +48,7 @@ function editorHost() {
     if(!e || e.sessionId!==a.sessionId) throw "Invalid editor owner.";
     if(cmd==="sqlite_editor_status") return copy(e);
     if(cmd==="sqlite_editor_close"){handles.delete(e.editorId);return;}
-    if(cmd==="sqlite_editor_preview"){if(a.scope==="all")await delay("run-preview");return ranges(a);}
+    if(cmd==="sqlite_editor_preview"){await delay(a.scope==="all"?"run-preview":"scope-preview");return ranges(a);}
     if(cmd==="sqlite_editor_format") {
       const text=a.start===a.end?a.sql:a.sql.slice(a.start,a.end);
       if(text!=="select 1;")throw "SQLite cannot format this SQL without changing its tokens.";
@@ -112,6 +113,13 @@ export async function verifySqliteSql(browser,origin,watch) {
     await page.addInitScript({content:`(${fileHost.toString()})();(${editorHost.toString()})();`});
     await page.goto(origin);await button("New connection").click();await button("SQLite").click();await button("Choose file…").click();await button("Open database").click();
     await button("New query").click();await editor(1).waitFor();assert.equal((await calls("run")).length,0);
+    await paste(1,"SELECT r. FROM orders AS R");await editor(1).press("Home");
+    for(let i=0;i<9;i++)await editor(1).press("ArrowRight");
+    await editor(1).press("Control+Space");await page.locator(".suggest-widget.visible .monaco-list-row").filter({hasText:"order_number"}).waitFor();
+    await editor(1).press("Escape");await text("Current line 1").waitFor();await set({hold:"scope-preview"});
+    await editor(1).press("End");await page.keyboard.insertText(" ");await page.waitForFunction(()=>!!window.sql.release);
+    assert(await text("Current line 1").isVisible());assert(await page.locator(".sql-range-mark").count()>0);
+    await page.evaluate(()=>window.sql.release());
     const select="SELECT '🌕' AS reading;",trigger="CREATE TRIGGER audit AFTER UPDATE ON orders BEGIN\n  SELECT CASE WHEN NEW.id = 7 THEN ';' ELSE 'ok' END;\nEND;";
     const source=select+"\n"+trigger+"\nSELECT absent;\nSELECT 9;";
     await set({sources:{[source]:[select,trigger,"SELECT absent;","SELECT 9;"]},lost:true});

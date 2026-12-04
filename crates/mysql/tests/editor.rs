@@ -1,8 +1,15 @@
-use datastratum_core::{MysqlEditorCell, MysqlOmittedCell, Value};
+use datastratum_core::{
+    Column, MysqlEditorCell, MysqlOmittedCell, QueryExportChunk, QueryExportSink, Row, Value,
+};
 use datastratum_mysql::{
     EditorFailure, Family, MysqlConnection, MysqlEditor, NativeSet, Packets, StatementOutcome,
 };
-use std::{env, fs, path::Path, time::Duration};
+use std::{
+    env, fs,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use uuid::Uuid;
 
 trait ExactCell {
@@ -43,6 +50,128 @@ async fn handshake(root: &Path, phase: &str) {
     })
     .await
     .expect("fixture observer timeout");
+}
+
+#[derive(Default)]
+struct ExportRows {
+    columns: Vec<Column>,
+    count: usize,
+    first: Option<Row>,
+    last: Option<Row>,
+}
+
+fn export_sink(rows: &Arc<Mutex<ExportRows>>, fail: bool) -> QueryExportSink {
+    let rows = Arc::clone(rows);
+    QueryExportSink::new(
+        Uuid::new_v4().to_string(),
+        move |chunk| {
+            let rows = Arc::clone(&rows);
+            Box::pin(async move {
+                if fail {
+                    return Err("Fixture writer declined the stream.".into());
+                }
+                let mut proof = rows.lock().unwrap();
+                match chunk {
+                    QueryExportChunk::Columns(columns) => {
+                        assert!(proof.columns.is_empty());
+                        proof.columns = columns;
+                    }
+                    QueryExportChunk::Rows(mut rows) => {
+                        assert!(!proof.columns.is_empty());
+                        assert!(!rows.is_empty() && rows.len() <= 256);
+                        if proof.count == 0 {
+                            proof.first = rows.first().cloned();
+                        }
+                        proof.count += rows.len();
+                        proof.last = rows.pop();
+                    }
+                }
+                Ok(())
+            })
+        },
+        |_| panic!("SQL export uses the asynchronous sink"),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    )
+}
+
+async fn export_streaming(editor: &mut MysqlEditor, directory: &Path) {
+    let rows = Arc::new(Mutex::new(ExportRows::default()));
+    let id = Uuid::new_v4();
+    editor.cancel_handle().arm(id).unwrap();
+    let (outcome, exported) = editor
+        .execute_streaming(
+            id,
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<46) \
+         SELECT a.i*2209+b.i*47+c.i AS n, \
+         IF(a.i+b.i+c.i=0,REPEAT('x',80000),'') AS wide, \
+         CAST(18446744073709551615 AS UNSIGNED) AS exact \
+         FROM n AS a CROSS JOIN n AS b CROSS JOIN n AS c ORDER BY n",
+            datastratum_mysql::EDITOR_BATCH_BYTES,
+            directory,
+            &export_sink(&rows, false),
+        )
+        .await;
+    exported.unwrap();
+    assert!(outcome.error.is_none() && outcome.state.is_some());
+    assert!(outcome.limited && outcome.sets[0].rows.has_omitted_cells());
+    assert_eq!(outcome.sets[0].rows.len(), 100_000);
+    {
+        let proof = rows.lock().unwrap();
+        assert_eq!(proof.columns, outcome.sets[0].columns);
+        assert_eq!(proof.count, 103_823);
+        assert_eq!(
+            proof.first.as_ref().unwrap(),
+            &[
+                Value::Int64("0".into()),
+                Value::Text("x".repeat(80000)),
+                Value::UInt64("18446744073709551615".into()),
+            ]
+        );
+        assert_eq!(
+            proof.last.as_ref().unwrap()[0],
+            Value::Int64("103822".into())
+        );
+    }
+
+    let rows = Arc::new(Mutex::new(ExportRows::default()));
+    let id = Uuid::new_v4();
+    editor.cancel_handle().arm(id).unwrap();
+    let (multi, exported) = editor
+        .execute_streaming(
+            id,
+            "CALL editor_result_sets()",
+            0,
+            directory,
+            &export_sink(&rows, false),
+        )
+        .await;
+    exported.unwrap();
+    assert!(multi.error.is_none() && multi.state.is_some());
+    assert_eq!(multi.sets.len(), 2);
+    assert_eq!(
+        rows.lock().unwrap().first,
+        Some(vec![Value::Int64("17".into())])
+    );
+    assert_eq!(rows.lock().unwrap().count, 1);
+
+    success(editor, "SET @ds_export_count=0").await;
+    let id = Uuid::new_v4();
+    editor.cancel_handle().arm(id).unwrap();
+    let (executed, exported) = editor
+        .execute_streaming(
+            id,
+            "SELECT @ds_export_count:=@ds_export_count+1 AS n",
+            0,
+            directory,
+            &export_sink(&rows, true),
+        )
+        .await;
+    assert_eq!(exported.unwrap_err(), "Fixture writer declined the stream.");
+    assert!(executed.error.is_none() && executed.state.is_some());
+    let once = success(editor, "SELECT CAST(@ds_export_count AS SIGNED)").await;
+    assert_eq!(once.sets[0].value(0, 0), Value::Int64("1".into()));
 }
 #[tokio::test]
 #[ignore = "scripts/check-mysql-editor-native.py owns the isolated TLS fixture and acknowledgement relay"]
@@ -139,6 +268,7 @@ async fn independent_verified_editor() {
     assert_eq!(err.code, None);
     let limit = success(&mut b, "SELECT REPEAT('x',80000)").await;
     assert!(!limit.limited);
+    assert!(limit.sets[0].rows.has_omitted_cells());
     assert_eq!(
         limit.sets[0].rows.read(0..1).unwrap().rows[0][0],
         MysqlEditorCell::Omitted(MysqlOmittedCell::Omitted { bytes: 80000 })
@@ -193,6 +323,7 @@ async fn independent_verified_editor() {
         success(&mut b, "SELECT @ds_editor_local").await.sets[0].value(0, 0),
         Value::Null
     );
+    export_streaming(&mut a, &root).await;
 
     let r=success(&mut b,"WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<32) SELECT a.i*33+b.i, REPEAT('x',9000) FROM n AS a CROSS JOIN n AS b ORDER BY a.i,b.i").await;
     assert!(!r.limited && r.sets[0].rows.len() == 1089 && r.retained_bytes > 8 * 1024 * 1024);

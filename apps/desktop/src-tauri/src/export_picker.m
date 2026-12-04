@@ -82,14 +82,14 @@ bool ds_plugin_file(void *owner, void *ctx, void (*finish)(void *, const char *)
 }
 @end
 
-bool ds_export_save(void *owner, const char *name, const char *extension, bool plugin, void *ctx,
+bool ds_export_save(void *owner, const char *name, const char *extension, const char *title, bool plugin, void *ctx,
                     void (*finish)(void *, const char *)) {
     NSWindow *parent = (__bridge NSWindow *)owner;
     if (!parent || parent.attachedSheet) return false;
     NSSavePanel *panel = [NSSavePanel savePanel];
     DSUnusedDatabaseName *validator = plugin ? [DSUnusedDatabaseName new] : nil;
     panel.delegate = validator;
-    panel.title = plugin ? @"Export result page" : @"Export table";
+    panel.title = [NSString stringWithUTF8String:title];
     panel.nameFieldStringValue = [NSString stringWithUTF8String:name];
     NSString *suffix = [NSString stringWithUTF8String:extension];
     if (@available(macOS 11.0, *)) {

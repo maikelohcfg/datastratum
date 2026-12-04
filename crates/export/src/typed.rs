@@ -170,7 +170,7 @@ fn parquet_field(column: &Column) -> Result<TypePtr, ExportError> {
                 TimeUnit::MICROS,
             )),
         ),
-        Numeric(None) => return Err(column.invalid()),
+        Numeric(None) | QueryValue => return Err(column.invalid()),
     };
     // Names are supplied through the typed builder. Punctuation and whitespace
     // remain part of one field and cannot be parsed as Parquet schema syntax.
@@ -262,7 +262,7 @@ fn encode(
         Numeric(Some((p, s))) => write_as!(FixedLenByteArrayType, |v| Some(
             FixedLenByteArray::from(unscaled(lexeme(v)?, p, s)?.to_be_bytes().to_vec())
         )),
-        Numeric(None) => Err(column.invalid()),
+        Numeric(None) | QueryValue => Err(column.invalid()),
         Text | Json => write_as!(ByteArrayType, |v| Some(ByteArray::from(
             lexeme(v)?.as_bytes().to_vec()
         ))),

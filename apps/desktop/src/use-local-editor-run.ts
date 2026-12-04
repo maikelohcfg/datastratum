@@ -20,6 +20,8 @@ export function useLocalEditorRun<S extends RunSnapshot>(initial:S, sourceActive
   const [working,setWorking] = useState(false), [uncertain,setUncertain] = useState(false);
   const [notice,setNotice] = useState(""), [cancelPending,setCancelPending] = useState(false);
   const [statusNote,setStatusNote] = useState("");
+  const [exporting,setExporting] = useState(false);
+  const exportRun = useRef<{id:string;sql:string;terminal:boolean}|null>(null);
   const current = useRef(initial), mounted = useRef(true), active = useRef(sourceActive);
   const operation = useRef(false), delivery = useRef(0);
   const pending = useRef<{id:string; sql:string} | null>(null);
@@ -37,7 +39,9 @@ export function useLocalEditorRun<S extends RunSnapshot>(initial:S, sourceActive
   const receive = useCallback((value:S, seq:number) => {
     adapter.check(value,initial);
     if (!live(seq)) return;
-    if (!pending.current && value.batch?.id !== current.current.batch?.id) {
+    if (exportRun.current && value.batch?.id === exportRun.current.id) {
+      accepted.current = exportRun.current;
+    } else if (!pending.current && value.batch?.id !== current.current.batch?.id) {
       throw new Error("The native editor returned a different execution for this editor.");
     }
     if (pending.current && value.batch?.id !== pending.current.id) {
@@ -47,6 +51,10 @@ export function useLocalEditorRun<S extends RunSnapshot>(initial:S, sourceActive
       accepted.current = {id:value.batch.id,sql:pending.current.sql}; pending.current = null;
     }
     current.current = value; setSnapshot(value); setUncertain(!!pending.current); setStatusNote("");
+    if (exportRun.current?.terminal) {
+      exportRun.current = null;
+      setExporting(false);
+    }
     if (!value.batch?.active) setCancelPending(false);
   },[adapter,initial]);
   const refresh = useCallback(async () => {
@@ -61,7 +69,7 @@ export function useLocalEditorRun<S extends RunSnapshot>(initial:S, sourceActive
     }
   },[adapter,receive,owner]);
   useEffect(() => {
-    if (!sourceActive || working || (!snapshot.batch?.active && !uncertain)) return;
+    if (!sourceActive || working || (!snapshot.batch?.active && !uncertain && !exporting)) return;
     let stop = false, timer = 0;
     function schedule() {
       timer = window.setTimeout(async () => {
@@ -71,10 +79,10 @@ export function useLocalEditorRun<S extends RunSnapshot>(initial:S, sourceActive
     }
     schedule();
     return () => { stop = true; clearTimeout(timer); };
-  },[refresh,sourceActive,working,uncertain,snapshot.batch?.active]);
+  },[refresh,sourceActive,working,uncertain,exporting,snapshot.batch?.active]);
   async function start(input:LocalSqlInput, stillSelected:()=>boolean) {
     const pinned = current.current;
-    if (!active.current || operation.current || uncertain || pending.current || !pinned.available
+    if (!active.current || operation.current || exportRun.current || uncertain || pending.current || !pinned.available
       || !adapter.isAvailable(pinned) || pinned.batch?.active || !stillSelected()) return;
     operation.current = true; setWorking(true); setNotice("");
     let sent = false;
@@ -114,6 +122,17 @@ export function useLocalEditorRun<S extends RunSnapshot>(initial:S, sourceActive
       }
     } finally { operation.current = false; if (mounted.current) setWorking(false); }
   }
-  return {owner,snapshot,working,uncertain,notice:statusNote || notice,refresh,start,cancel,cancelPending,
+  function startExport(id:string,sql:string) {
+    if (!mounted.current) return;
+    exportRun.current = {id,sql,terminal:false};
+    setExporting(true);
+    void refresh();
+  }
+  async function settleExport(id:string) {
+    if (exportRun.current?.id !== id) return;
+    exportRun.current.terminal = true;
+    await refresh();
+  }
+  return {owner,snapshot,working,uncertain,exporting,notice:statusNote || notice,refresh,start,cancel,cancelPending,startExport,settleExport,
     submitted:accepted.current?.id === snapshot.batch?.id ? accepted.current?.sql : undefined};
 }

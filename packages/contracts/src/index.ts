@@ -1143,7 +1143,7 @@ export type EditorPage = { columns: Array<Column>, page: ResultPage,
 /**
  * One-based row number at the beginning of this byte-bounded page.
  */
-firstRow: string, };
+firstRow: string, pageCount?: number, };
 
 export type HistoryPolicy = { enabled: boolean, retentionDays: number, };
 
@@ -1273,6 +1273,20 @@ export type ExportDestination = { token: string, displayPath: string, };
 export type ExportPhase = "queued" | "streaming" | "cancelling" | "publishing" | "published" | "cancelled" | "failed" | "interrupted" | "partial_identified" | "cleaned" | "publication_unconfirmed";
 
 export type ExportJob = { id: string, format: ExportFormat, phase: ExportPhase, connectionId: string, connectionRevision: number, database: string, schema: string, table: string, role: string, sourceTabId: string, sessionId: string | null, scope: string, destination: string, rows: string, bytes: string | null, startedAtMs: number, elapsedMs: number, message: string | null, };
+
+export type QueryExportEngine = "postgres" | "mysql" | "sqlite" | "duckdb" | "sqlserver";
+
+export type QueryResultPage = { index: number, size: number | null, };
+
+export type QueryResultSource = { engine: QueryExportEngine, sessionId: string, editorId: string, runId: string, statement: number, result: number, page: QueryResultPage, };
+
+export type QueryRunSource = { engine: QueryExportEngine, sessionId: string, editorId: string, previousRunId: string | null, sql: string, start: number, end: number, bindings: Array<EditorBinding>, sequence: number | null, };
+
+export type QueryExportRequest = { "kind": "retained", source: QueryResultSource, } | { "kind": "run", source: QueryRunSource, };
+
+export type QueryExportScope = "entire" | "page";
+
+export type QueryExportOptions = { formats: Array<ExportCapability>, entireUnavailable: string | null, pageUnavailable: string | null, rows: string | null, pageRows: string | null, database: string, role: string, reviewSql: string | null, };
 
 export type ImportSourceField = { name: string, nativeType: string, };
 

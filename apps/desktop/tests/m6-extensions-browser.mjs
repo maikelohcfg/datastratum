@@ -102,7 +102,9 @@ export async function verifyM6Extensions(browser,origin,watch){
     await trust.waitFor();assert(await b("Install formatter").isDisabled());await p.getByText("Unsigned package").waitFor();await capture("installation.png");
     await trust.check();await b("Install formatter").click();await b("Disable formatter").click();await b("Enable formatter").click();await b("Remove formatter…").click();await b("Keep formatter").click();
     await b("New SQL editor").click();const editor=p.locator(".sql-document:visible textarea.inputarea").first();await editor.focus();await p.keyboard.insertText("SELECT 1;");
-    await p.getByRole("button",{name:"Run all",exact:true}).click();await p.getByRole("button",{name:"Export page with plugin…"}).click();
+    await p.getByRole("button",{name:"Run all",exact:true}).click();
+    await p.getByRole("combobox",{name:"Rows per page"}).selectOption("250");
+    await p.getByRole("button",{name:"Export page with plugin…"}).click();
     let dialog=p.getByRole("dialog",{name:"Export this result page"});
     await p.evaluate(()=>window.extensionsFixture.mode="wrong");await b("Choose output file…").click();await dialog.getByRole("status").waitFor();
     assert.equal((await calls("plugin_start")).length,0);await p.evaluate(()=>window.extensionsFixture.mode="");await b("Choose output file…").click();
@@ -114,7 +116,8 @@ export async function verifyM6Extensions(browser,origin,watch){
     await p.evaluate(()=>window.extensionsFixture.mode="lost-start");await b("Export reviewed page").click();await b("Cancel export").click();await p.getByText("Cancelled",{exact:true}).last().waitFor();await b("Close receipt").click();
     await p.setViewportSize({width:1440,height:900});await p.getByRole("tab",{name:"Export plugins",exact:true}).click();await h("Plugin exports").waitFor();
     assert.equal((await calls("plugin_start")).length,1);const dest=(await calls("plugin_destination")).at(-1);
-    assert.deepEqual(Object.keys(dest).sort(),["cmd","id","fingerprint","sessionId","editorId","runId","statement","index"].sort());
+    assert.deepEqual(Object.keys(dest).sort(),["cmd","id","fingerprint","sessionId","editorId","runId","statement","index","pageSize"].sort());
+    assert.equal(dest.pageSize,250);
     await b("Remove formatter…").click();await b("Remove formatter").click();await p.getByText("No local export plugins installed.").waitFor();
     console.log("M6 renderer passed schedule activation, cancel, verification, disable and shutdown, package trust, enable/remove, cached result page export, mismatched destination rejection, cancellation and seven widths.");
   }finally{await p.close();}

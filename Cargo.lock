@@ -1271,6 +1271,7 @@ dependencies = [
  "datastratum-plugin-host",
  "datastratum-postgres",
  "datastratum-profiles",
+ "datastratum-results",
  "datastratum-sql-text",
  "datastratum-sqlite",
  "datastratum-sqlserver",

@@ -16,6 +16,7 @@ import {verifyDeferredEditors} from "../tests/deferred-editor-browser.mjs";
 import {verifySqlserver} from "../tests/sqlserver-browser.mjs";
 import {verifyWorkbenchShortcuts} from "../tests/workbench-shortcuts-browser.mjs";
 import {verifyLargeResult} from "../tests/large-result-browser.mjs";
+import {verifyQueryExport} from "../tests/query-export-browser.mjs";
 import {verifyM6Extensions} from "../tests/m6-extensions-browser.mjs";
 import { verifyPortableWorkspace } from "../tests/portable-workspace-browser.mjs";
 import { verifyMcpChange } from "../tests/mcp-change-browser.mjs";
@@ -82,7 +83,7 @@ const suites = [
   verifyMcpComparison, verifyMcpRows, verifyMcpQuery, verifyMcpChange, verifyMcpSql,
   verifyPortableWorkspace, verifyM6Extensions, verifyPgCompletion, verifyMcpCatalog,
   verifyAppearance, verifyDeferredEditors, verifySqlserver, verifyWorkbenchShortcuts,
-  verifyLargeResult, verifyTableDesigner, verifyTableCreate, verifySchemaComparison, verifyMigrationPlan,
+  verifyLargeResult, verifyQueryExport, verifyTableDesigner, verifyTableCreate, verifySchemaComparison, verifyMigrationPlan,
   verifyMigrationApply, verifyExports, verifyQueryBuilder, verifySshRoutes,
   verifyMultiConnection, verifyMultiConnectionReview,
 ];

@@ -1,4 +1,5 @@
 //! SQL editors are children of an admitted native file session. Each tab owns one SQLite connection.
+mod export;
 mod runner;
 use super::{
     State, Workbench,
@@ -321,6 +322,7 @@ pub(crate) async fn sqlite_editor_page(
     run_id: String,
     statement: usize,
     page: usize,
+    page_size: Option<usize>,
 ) -> Result<EditorPage, String> {
     let tab = workbench.sqlite_tab(&session_id, &editor_id).await?;
     let view = tab.view();
@@ -330,7 +332,7 @@ pub(crate) async fn sqlite_editor_page(
     view.results
         .get(statement)
         .and_then(Option::as_ref)
-        .and_then(|s| s.page(page))
+        .and_then(|s| s.page(page, page_size))
         .ok_or_else(|| "This result page is unavailable.".into())
 }
 #[tauri::command]

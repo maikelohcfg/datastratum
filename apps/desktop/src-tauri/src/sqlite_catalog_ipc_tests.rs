@@ -137,6 +137,45 @@ fn catalog_pages_and_object_grants_belong_to_one_admitted_file() {
     );
     let back = objects(&desktop, &session, &next["pageId"], "previous").unwrap();
     assert_ne!(back["pageId"], *page);
+    let inventory = |page: &Value, direction: &str| {
+        invoke(
+            &desktop.main,
+            "sqlite_catalog_objects",
+            json!({"sessionId":session,"pageId":page,"direction":direction,"inventory":true}),
+        )
+    };
+    let start = inventory(&Value::Null, "first").unwrap();
+    let end = inventory(&start["pageId"], "next").unwrap();
+    assert_eq!(end["offset"], 25);
+    assert_eq!(
+        columns(
+            &desktop,
+            &session,
+            &start["pageId"],
+            &start["objects"][0]["objectId"],
+            &Value::Null,
+            "first",
+        )
+        .unwrap()["columns"][0]["name"],
+        "c00"
+    );
+    assert_eq!(
+        inventory(&start["pageId"], "next").unwrap_err()["kind"],
+        "stale"
+    );
+    inventory(&Value::Null, "first").unwrap();
+    assert_eq!(
+        columns(
+            &desktop,
+            &session,
+            &end["pageId"],
+            &end["objects"][0]["objectId"],
+            &Value::Null,
+            "first",
+        )
+        .unwrap_err()["kind"],
+        "stale"
+    );
     desktop.close(&session).unwrap();
     let reopened = connect(&desktop, &path);
     assert_ne!(reopened, session);

@@ -3,7 +3,7 @@ import type { EditorRange, EditorState, SqliteEditorSnapshot } from "../../../pa
 import { Icon } from "./icons";
 import { navigateTabs, Splitter } from "./layout";
 import { sqliteEditor, sqliteSessionStatus, sqliteDiagnostic } from "./sqlite-editor-native";
-import { EditorResultPages } from "./editor-result-pages";
+import { EditorResultPages, defaultResultPageSize } from "./editor-result-pages";
 import { rangeLabel, scopeNames, stateNames } from "./sql-native";
 import type { EditorKey } from "./sql-native";
 import type { OutputLayout } from "./sql-results";
@@ -16,6 +16,7 @@ export function SqliteSqlResults({snapshot,owner,visible,sourceActive,layout,nam
 }) {
   const { editorId:id,batch } = snapshot;
   const [choice,setChoice] = useState<{id:string;step:number} | null>(null);
+  const [pageSize,setPageSize]=useState(defaultResultPageSize);
   const [tab,setTab] = useState<{id:string;step:number;tab:"Results"|"Messages"} | null>(null);
   const steps = batch?.statements ?? [];
   const current = steps.findIndex(s=>["running","streaming","cancelling"].includes(s.state));
@@ -26,7 +27,7 @@ export function SqliteSqlResults({snapshot,owner,visible,sourceActive,layout,nam
   const failed = !!selected && ["failed","outcome_unknown","cancelled"].includes(selected.state);
   const view = tab?.id===key && tab.step===step ? tab.tab : failed ? "Messages" : "Results";
   const summary = selected?.result;
-  const readPage = useCallback((page:number)=>sqliteEditor.page(owner,key,step,page),[owner,key,step]);
+  const readPage = useCallback((page:number,size?:number)=>sqliteEditor.page(owner,key,step,page,size),[owner,key,step]);
   const summaryLabel = batch?.active && (batch.cancelRequested || cancelPending) ? "Cancellation requested" : !batch ? "Ready" :
     current>=0 ? title(steps[current].state) : title(steps[terminal]?.state ?? "queued");
   const code = sqliteDiagnostic(selected?.code);
@@ -57,7 +58,8 @@ export function SqliteSqlResults({snapshot,owner,visible,sourceActive,layout,nam
         {selected.message && <><dt>Message</dt><dd>{selected.message}</dd></>}{selected.affectedRows!==null && <><dt>Rows affected</dt><dd>{selected.affectedRows}</dd></>}
       </dl> : <div className="sql-empty-output">No statements have been submitted.</div>
       : <>{batch && selected && summary ? <EditorResultPages sqlite key={JSON.stringify([key,step])} readPage={readPage} statement={step}
-          summary={summary} visible={visible} canRead={sourceActive} query={name}/>
+          summary={summary} visible={visible} canRead={sourceActive} query={name} pageSize={pageSize} choosePageSize={setPageSize}
+          exportSource={sourceActive&&snapshot.available&&selected.state==="completed"?{engine:"sqlite",...owner,runId:key,statement:step,result:0}:undefined}/>
           : <div className="sql-empty-output">{selected ? <><strong>{selected.state==="completed" ? "Statement acknowledged" : title(selected.state)}</strong>
             {code && <small>{code}</small>}{selected.message && <small>{selected.message}</small>}
             {selected.affectedRows!==null && <small>{selected.affectedRows} rows affected</small>}</> :

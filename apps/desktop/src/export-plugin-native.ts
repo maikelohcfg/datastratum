@@ -2,7 +2,7 @@ import { invoke } from "./native";
 import {useSyncExternalStore} from "react";
 import type {InstalledPlugin,PluginExportReview,PluginInfo,PluginReview,PluginRun} from "../../../packages/contracts/src/index";
 
-export type PluginSource={connectionId:string;connectionRevision:number;sessionId:string;editorId:string;runId:string;statement:number;index:number;
+export type PluginSource={connectionId:string;connectionRevision:number;sessionId:string;editorId:string;runId:string;statement:number;index:number;pageSize:number;
   firstRow:string;rows:number;columns:{name:string;nativeType:string}[]};
 function check(ok:unknown):asserts ok{if(!ok)throw Error("The native receipt does not match this plugin or result page.");}
 function plugin(p:PluginInfo){
@@ -33,7 +33,7 @@ export const plugins={
   enable:(p:PluginInfo,enabled:boolean)=>invoke<InstalledPlugin>("plugin_enable",{id:p.id,fingerprint:p.fingerprint,enabled}),
   remove:(p:PluginInfo)=>invoke<null>("plugin_remove",{id:p.id,fingerprint:p.fingerprint}),
   async destination(p:PluginInfo,s:PluginSource){
-    const v=await invoke<PluginExportReview|null>("plugin_destination",{id:p.id,fingerprint:p.fingerprint,sessionId:s.sessionId,editorId:s.editorId,runId:s.runId,statement:s.statement,index:s.index});
+    const v=await invoke<PluginExportReview|null>("plugin_destination",{id:p.id,fingerprint:p.fingerprint,sessionId:s.sessionId,editorId:s.editorId,runId:s.runId,statement:s.statement,index:s.index,pageSize:s.pageSize});
     if(v)check(v.reviewId && v.destination && plugin(v.plugin).id===p.id && v.plugin.fingerprint===p.fingerprint &&
       v.connectionId===s.connectionId && v.connectionRevision===s.connectionRevision && v.sessionId===s.sessionId && v.editorId===s.editorId &&
       v.runId===s.runId && v.statement===s.statement && v.index===s.index && v.firstRow===s.firstRow && v.rows===s.rows &&
