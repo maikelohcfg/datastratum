@@ -101,7 +101,9 @@ def exercise(binary, fixture, forwarding):
                     forwarding.cut(held_only=True)
                     continue
                 else:
-                    assert sum(sql == "COMMIT" for _, sql in executions(fixture)) == 1
+                    dispatched = [sql for _, sql in executions(fixture)]
+                    assert dispatched.count("COMMIT") == 1
+                    assert dispatched.count("SELECT seq, REPEAT('x',9000) AS payload FROM fixture_numbers ORDER BY seq") == 1
                     assert fixture._admin(
                         f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}'"
                     ) == ["0"], "retired editor or catalog session stayed connected"

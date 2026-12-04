@@ -44,9 +44,16 @@ export function installSqlHost() {
       Object.assign(doc,{available:false,autocommit:null,transaction:"unknown"});
       Object.assign(step,{state:"outcome_unknown",message:"The connection ended before acknowledgement."}); return;
     }
+    if(text.includes("fixture_packet_result")){
+      Object.assign(doc,{available:false,autocommit:null,transaction:"unknown"});
+      Object.assign(step,{state:"outcome_unknown",packetTooLarge:true,message:"The editor lost the final reply. Verify any possible effects before retrying.",
+        results:[{rows:"1",pages:1,limited:false,incomplete:true}]});
+      return;
+    }
     if(/^(SELECT|CALL)/i.test(text)) {
       const sample=text.includes("fixture_type_samples");
-      step.results=[{rows:sample && !f.limit?"2":"1",pages:sample && !f.limit?2:1,limited:!!f.limit}];
+      const large=text.includes("fixture_large_result");
+      step.results=[{rows:large?"1260":sample && !f.limit?"2":"1",pages:large?26:sample && !f.limit?2:1,limited:!!f.limit}];
       if(text.toUpperCase().startsWith("CALL"))step.results.push({rows:"1",pages:1,limited:false});
     }else step.affectedRows="0";
     step.state="completed";
@@ -119,12 +126,24 @@ export function installSqlHost() {
     }
     if(command==="mysql_editor_page"){
       const batch=e.batch, step=batch?.statements[args.statement], set=step?.results[args.result];
-      if(batch?.id!==args.runId || !set || args.page<0 || args.page>=set.pages)throw "This stored result ended.";
-      if(f.pageError){f.pageError=false;throw "Stored result temporarily unavailable.";}
       const doc=runSql.get(e.editorId);
-      const sample=doc.slice(step.range.from,step.range.to).includes("fixture_type_samples");
+      const source=step && doc.slice(step.range.from,step.range.to);
+      const large=source?.includes("fixture_large_result");
+      const pageSize=args.pageSize??50, pageCount=large?Math.ceil(1260/pageSize):set?.pages;
+      if(batch?.id!==args.runId || !set || args.page<0 || args.page>=pageCount)throw "This stored result ended.";
+      if(f.pageError){f.pageError=false;throw "Stored result temporarily unavailable.";}
+      if(large){
+        const from=args.page*pageSize+1;
+        const data=Array.from({length:Math.min(pageSize,1261-from)},(_,i)=>{
+          const seq=from+i;
+          return [val("int64",String(seq)),seq===1002?{kind:"omitted",bytes:9437184}:val("text","row "+seq)];
+        });
+        return {columns:[{name:"seq",nativeType:"INT"},{name:"payload",nativeType:"TEXT"}],firstRow:String(from),pageCount,
+          page:{rows:data,encodedBytes:new TextEncoder().encode(JSON.stringify(data)).length}};
+      }
+      const sample=source.includes("fixture_type_samples");
       const data=sample ? [rows[args.page]]:[[val("int64",String(args.result+1))]];
-      const result={columns:sample?columns:[{name:"sample",nativeType:"BIGINT"}],firstRow:String(args.page+1),
+      const result={columns:sample?columns:[{name:"sample",nativeType:"BIGINT"}],firstRow:String(args.page+1),pageCount,
         page:{rows:data,encodedBytes:new TextEncoder().encode(JSON.stringify(data)).length}};
       await pending(command);return clone(result);
     }
@@ -188,7 +207,46 @@ async function exercise(browser,origin,watch,family) {
     }
     await by("notes","1, NULL").focus();await page.keyboard.press("Enter");await dialog("Inspect value").getByText("SQL NULL",{exact:true}).waitFor();await page.keyboard.press("Escape");
     await page.setViewportSize({width:1440,height:900});
-    if(family==="MariaDB")return;
+    if(family==="MariaDB"){
+      await setText(1,"SELECT seq, payload FROM fixture_large_result");await run();
+      await page.getByText("Rows 1–50 of 1260",{exact:true}).waitFor();
+      const runId=(await starts()).length;
+      await page.getByLabel("Rows per page",{exact:true}).selectOption("500");
+      await page.getByText("Rows 1–500 of 1260",{exact:true}).waitFor();
+      await button("Next result page").click();await page.getByText("Rows 501–1000 of 1260",{exact:true}).waitFor();
+      await button("Next result page").click();await page.getByText("Rows 1001–1260 of 1260",{exact:true}).waitFor();
+      await by("payload","1002, Value omitted · 9,437,184 bytes").waitFor();
+      await by("payload","1003, row 1003").waitFor();
+      assert.equal((await starts()).length,runId);
+      assert.equal(new Set((await calls("page")).slice(-4).map(call=>call.runId)).size,1);
+      assert.equal(await page.getByText(/Result retention ended|Result packet too large/).count(),0);
+
+      await setText(1,"SELECT 1");
+      await page.getByRole("status",{name:"Statement 1 of 1",exact:true}).waitFor();
+      const reads=(await calls("page")).length;
+      await page.evaluate(()=>{
+        const root=document.querySelector(".mysql-query:not([hidden])");
+        const grid=root.querySelector("[role=grid]");
+        window.mysqlSql.frameCheck={marked:true,stable:true,label:true};
+        function sample(){
+          const check=window.mysqlSql.frameCheck;if(!check)return;
+          check.marked &&=!!root.querySelector(".sql-range-mark");
+          check.stable &&=root.querySelector("[role=grid]")===grid;
+          check.label &&=root.querySelector(".sql-scope-label").textContent==="Statement 1 of 1";
+          requestAnimationFrame(sample);
+        }
+        requestAnimationFrame(sample);
+      });
+      await page.keyboard.press("End");await page.keyboard.type("234",{delay:230});
+      const frames=await page.evaluate(()=>{const seen=window.mysqlSql.frameCheck;window.mysqlSql.frameCheck=null;return seen;});
+      assert.deepEqual(frames,{marked:true,stable:true,label:true});
+      assert.equal((await calls("page")).length,reads);
+      await setText(1,"SELECT * FROM fixture_packet_result");await run();
+      await tab("Statement 1 · Outcome unknown").waitFor();
+      await note("Result packet too large").waitFor();assert.equal(await button("Open fresh query").count(),1);
+      await by("sample","1, 1").waitFor();
+      return;
+    }
 
     const pasted="select id,unsigned_value from fixture_type_samples order by id;";
     await setText(1,pasted);const sentBeforeFormat=(await starts()).length;await button("Format SQL").click();await button("Undo formatting").waitFor();
@@ -248,7 +306,7 @@ async function exercise(browser,origin,watch,family) {
     const batch=["SELECT 1","SELECT absent_column","SELECT 3"],bad=batch.join(";\n")+";";await declare(bad,batch);await setText(1,bad);
     await run();await tab("Statement 2 · Failed").waitFor();await tab("Statement 3 · Not run").waitFor();await note("1054 · SQLSTATE 42S22").waitFor();
     await tab("Statement 1 · Completed").click();await by("sample","1, 1").waitFor();
-    await set({limit:true});await setText(1,sample+";");await run();await page.getByText(/Retention limit reached · 1 rows? retained/).waitFor();
+    await set({limit:true});await setText(1,sample+";");await run();await page.getByText(/Result retention ended · 1 rows? retained/).waitFor();
     await set({limit:false});await setText(1,"CALL multiple_sets();");await run();await page.getByLabel("Result set",{exact:true}).selectOption("1");await by("sample","1, 2").waitFor();
     const slow=["SELECT 1","SELECT SLEEP(8)","SELECT 3"],sleep=slow.join(";\n")+";";await declare(sleep,slow);await setText(1,sleep);
     await run();await tab("Statement 2 · Running").waitFor();

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { memo, useCallback, useState } from "react";
 import type { EditorRange, EditorState, MysqlEditorSnapshot } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 import { navigateTabs, Splitter } from "./layout";
@@ -10,13 +10,14 @@ import type { OutputLayout } from "./sql-results";
 const title = (state:EditorState) => state === "cancelling" ? "Cancellation requested" : stateNames[state];
 function lines(range:EditorRange) { return rangeLabel(range.startLine,range.endLine); }
 
-export function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name,submitted,cancelPending}:{
-  snapshot:MysqlEditorSnapshot; owner:MysqlEditorOwner; visible:boolean; sourceActive:boolean; layout:OutputLayout; name:string; submitted?:string; cancelPending:boolean;
+export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name,submitted,cancelPending,newQuery}:{
+  snapshot:MysqlEditorSnapshot; owner:MysqlEditorOwner; visible:boolean; sourceActive:boolean; layout:OutputLayout; name:string; submitted?:string; cancelPending:boolean; newQuery:()=>void;
 }) {
   const { editorId:id,batch } = snapshot;
   const [choice,setChoice] = useState<{id:string;step:number} | null>(null);
   const [tab,setTab] = useState<{id:string;step:number;tab:"Results"|"Messages"} | null>(null);
   const [resultChoice,setResult] = useState<{id:string;step:number;result:number} | null>(null);
+  const [pageSize,setPageSize] = useState(50);
   const steps = batch?.statements ?? [];
   const current = steps.findIndex(s=>["running","streaming","cancelling"].includes(s.state));
   const terminal = steps.reduce((last,s,i)=>s.state !== "not_run" && s.state !== "queued" ? i : last,0);
@@ -28,7 +29,9 @@ export function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name
   const view = tab?.id===key && tab.step===step ? tab.tab : failed && !partial ? "Messages" : "Results";
   const result = resultChoice?.id===key && resultChoice.step===step ? resultChoice.result : 0;
   const summary = selected?.results[result];
-  const readPage = useCallback((page:number)=>mysqlEditor.page(owner,key,step,result,page),[owner,key,step,result]);
+  const interrupted = steps.find(s=>s.state==="outcome_unknown");
+  const retained = summary?.limited || summary?.incomplete;
+  const readPage = useCallback((page:number,size?:number)=>mysqlEditor.page(owner,key,step,result,page,size),[owner,key,step,result]);
   const summaryLabel = batch?.active && (batch.cancelRequested || cancelPending) ? "Cancellation requested" : !batch ? "Ready" :
     current>=0 ? title(steps[current].state) : title(steps[terminal]?.state ?? "queued");
   const code = [selected?.code,selected?.sqlstate && "SQLSTATE " + selected.sqlstate].filter(v=>v!==null && v!==undefined && v!=="").join(" · ");
@@ -41,7 +44,7 @@ export function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name
         id={output+"-"+label} aria-selected={view===label} tabIndex={view===label ? 0 : -1} aria-controls={output+"-body"}
         onClick={()=>setTab({id:key,step,tab:label})}><Icon name={label==="Results" ? "table" : "message"}/>{label}</button>)}
       <span className="sql-batch-state" role="status" aria-label={summaryLabel}><Icon name={summaryLabel==="Completed"?"check":"activity"}/>{summaryLabel}
-        {summary && <small>{summary.rows} {summary.rows==="1"?"row":"rows"}{summary.limited?" retained":""}</small>}</span>
+        {summary && <small>{summary.rows} {summary.rows==="1"?"row":"rows"}{retained?" retained":""}</small>}</span>
     </div>
     {batch && <div className="sql-steps"><strong>{mode}</strong><div role="tablist" aria-label="Statement results" onKeyDown={navigateTabs}>
       {steps.map((s,i)=><button key={i} role="tab" aria-selected={step===i} tabIndex={step===i ? 0 : -1} aria-controls={output+"-body"}
@@ -52,24 +55,28 @@ export function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name
     {batch && (batch.cancelRequested || cancelPending) && <div className="sql-warning" role="status"><span>{batch.active ? "Cancellation requested. Waiting for the server’s terminal outcome. Later statements stay unsent."
       : steps[terminal]?.state==="completed" ? "Batch stopped. The active statement completed before cancellation took effect."
       : "Batch stopped. Review each statement’s terminal outcome."}</span></div>}
-    {(summary?.limited || partial) && <div className="sql-warning" role="status"><Icon name="warning"/><span>
-      {partial ? "Result incomplete" : "Retention limit reached"}{summary && ` · ${summary.rows} ${summary.rows==="1"?"row":"rows"} retained`}. {selected.message}</span></div>}
+    {interrupted ? <div className="sql-warning" role="status"><Icon name="warning"/>
+      <strong>{interrupted.packetTooLarge ? "Result packet too large" : "Outcome unknown"}</strong>
+      <span>{interrupted.message ?? "The server acknowledgement is unavailable. Verify the outcome on a fresh session."}</span>
+      {sourceActive && <button className="text-action" onClick={newQuery}>Open fresh query</button>}
+    </div> : (summary?.limited || summary?.incomplete || partial) && <div className="sql-warning" role="status"><Icon name="warning"/><span>
+      {summary?.incomplete || partial ? "Result incomplete" : "Result retention ended"}{summary && ` · ${summary.rows} ${summary.rows==="1"?"row":"rows"} retained`}. {selected.message}</span></div>}
     <div className="sql-result-body" role="tabpanel" id={output+"-body"} aria-labelledby={output+"-"+view}>
       {view==="Messages" ? selected ? <dl className="sql-messages"><dt>Statement {step+1}</dt><dd>{title(selected.state)} · {lines(selected.range)}</dd>
         <dt>Editor session</dt><dd>{id}</dd><dt>Execution scope</dt><dd>{mode}</dd>
         <dt>Session status</dt><dd>{mysqlSessionStatus(snapshot)}</dd>{code && <><dt>Native diagnostic</dt><dd>{code}</dd></>}
-        {selected.message && <><dt>Message</dt><dd>{selected.message}</dd></>}{selected.affectedRows!==null && <><dt>Rows affected</dt><dd>{selected.affectedRows}</dd></>}
+        {selected.message && selected!==interrupted && <><dt>Message</dt><dd>{selected.message}</dd></>}{selected.affectedRows!==null && <><dt>Rows affected</dt><dd>{selected.affectedRows}</dd></>}
       </dl> : <div className="sql-empty-output">No statements have been submitted.</div>
       : <>{selected && selected.results.length>1 && <label className="mysql-result-sets">Result set
         <select aria-label="Result set" value={result} onChange={event=>setResult({id:key,step,result:event.target.selectedIndex})}>
           {selected.results.map((_,index)=><option key={index} value={index}>{index+1} of {selected.results.length}</option>)}</select></label>}
         {batch && selected && summary ? <EditorResultPages key={JSON.stringify([key,step,result])} readPage={readPage} statement={step}
-          summary={summary} visible={visible} canRead={sourceActive} query={name}/>
+          summary={summary} visible={visible} canRead={sourceActive} query={name} pageSize={pageSize} choosePageSize={setPageSize}/>
           : <div className="sql-empty-output">{selected ? <><strong>{selected.state==="completed" ? "Statement acknowledged" : title(selected.state)}</strong>
-            {code && <small>{code}</small>}{selected.message && <small>{selected.message}</small>}
+            {code && <small>{code}</small>}{selected.message && selected!==interrupted && <small>{selected.message}</small>}
             {selected.affectedRows!==null && <small>{selected.affectedRows} rows affected</small>}</> :
             <><Icon name="table"/><strong>Run a statement to see its result</strong><small>The SQL draft is unsent.</small></>}</div>}
       </>}
     </div>
   </section>;
-}
+});

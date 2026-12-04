@@ -1,9 +1,11 @@
 //! Editor commands execute once on a private, non-reconnecting verified session.
+mod results;
 pub(crate) mod values;
 use super::{Error, Failure, IO_TIMEOUT, MysqlConnection, Report, observe, validate};
-use datastratum_core::{Column, Row as TypedRow};
+use datastratum_core::Column;
 use mysql_async::{Conn, Opts, Row, Value, consts::StatusFlags, prelude::Queryable};
-use std::{fmt, sync::Arc, time::Duration};
+pub use results::{BATCH_BYTES as EDITOR_BATCH_BYTES, RetainedRows};
+use std::{fmt, path::Path, sync::Arc, time::Duration};
 use tokio::{
     sync::Mutex,
     time::{sleep, timeout},
@@ -11,9 +13,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const MAX_STATEMENT_BYTES: usize = 1024 * 1024;
-const MAX_ROWS: usize = 1000;
-const MAX_RETAINED_BYTES: usize = 1024 * 1024;
-const MAX_CELL_BYTES: usize = 64 * 1024;
+const MAX_ROWS: usize = 100_000;
 const MAX_COLUMNS: usize = 256;
 const MAX_SETS: usize = 16;
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
@@ -97,19 +97,22 @@ impl fmt::Display for EditorError {
 }
 impl std::error::Error for EditorError {}
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct NativeSet {
     pub columns: Vec<Column>,
-    pub rows: Vec<TypedRow>,
+    pub rows: RetainedRows,
     pub limited: bool,
+    pub incomplete: bool,
+    pub storage_unavailable: bool,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct StatementOutcome {
     pub sets: Vec<NativeSet>,
     pub affected_rows: Option<u64>,
     pub limited: bool,
     pub state: Option<SessionState>,
     pub error: Option<EditorError>,
+    pub retained_bytes: usize,
 }
 
 async fn session_state(conn: &mut Conn, database: &str) -> Result<SessionState, EditorError> {
@@ -338,37 +341,40 @@ impl MysqlConnection {
 
 struct Retention {
     rows: usize,
-    bytes: usize,
+    remaining: usize,
 }
 impl Retention {
-    fn retain(&mut self, set: &mut NativeSet, row: Row, fields: &[mysql_async::Column]) {
+    async fn retain(
+        &mut self,
+        set: &mut NativeSet,
+        row: Row,
+        fields: &[mysql_async::Column],
+        directory: &Path,
+    ) {
         if set.limited {
             return;
         }
-        if self.rows >= MAX_ROWS
-            || (0..row.len())
-                .any(|i| matches!(row.as_ref(i),Some(Value::Bytes(b)) if b.len()>MAX_CELL_BYTES))
-        {
+        if self.rows >= MAX_ROWS || row.len() != fields.len() {
             set.limited = true;
             return;
         }
-        let typed: TypedRow = row
-            .unwrap()
-            .into_iter()
-            .zip(fields)
-            .map(|(v, c)| values::cell(v, c))
-            .collect();
-        let bytes = serde_json::to_vec(&typed)
-            .expect("native values serialize")
-            .len()
-            + 1;
-        if self.bytes.saturating_add(bytes) > MAX_RETAINED_BYTES {
+        let encoded = results::encode(row, fields);
+        let bytes = encoded.len() + 4;
+        if bytes > self.remaining {
             set.limited = true;
             return;
         }
-        self.rows += 1;
-        self.bytes += bytes;
-        set.rows.push(typed);
+        match set.rows.append(directory, &encoded).await {
+            Ok(true) => {
+                self.rows += 1;
+                self.remaining -= bytes;
+            }
+            Ok(false) => set.limited = true,
+            Err(_) => {
+                set.limited = true;
+                set.storage_unavailable = true;
+            }
+        }
     }
 }
 
@@ -376,9 +382,11 @@ async fn execute_prepared(
     conn: &mut Conn,
     stmt: &mysql_async::Statement,
     out: &mut StatementOutcome,
+    mut budget: Retention,
+    directory: &Path,
 ) -> Result<(), mysql_async::Error> {
     let mut result = conn.exec_iter(stmt, ()).await?;
-    let mut budget = Retention { rows: 0, bytes: 0 };
+    let initial = budget.remaining;
     loop {
         let fields = result.columns().unwrap_or_default();
         if fields.is_empty() {
@@ -394,24 +402,25 @@ async fn execute_prepared(
                 let size = serde_json::to_vec(&columns)
                     .expect("native column metadata serializes")
                     .len();
-                if budget.bytes.saturating_add(size) > MAX_RETAINED_BYTES {
+                if size > budget.remaining || !set.rows.reserve_metadata(size) {
                     set.limited = true;
                 } else {
-                    budget.bytes += size;
+                    budget.remaining -= size;
                     set.columns = columns;
                 }
             }
             let end = loop {
                 match result.next().await {
-                    Ok(Some(row)) => budget.retain(&mut set, row, &fields),
+                    Ok(Some(row)) => budget.retain(&mut set, row, &fields, directory).await,
                     other => break other,
                 }
             };
-            set.limited |= end.is_err();
+            set.incomplete = end.is_err();
             out.limited |= set.limited;
             if keep {
                 out.sets.push(set);
             }
+            out.retained_bytes = initial - budget.remaining;
             end?;
         }
         if result.columns().is_none() {
@@ -440,6 +449,17 @@ impl MysqlEditor {
         self.cancel.clone()
     }
     pub async fn execute(&mut self, operation: Uuid, sql: &str) -> StatementOutcome {
+        self.execute_retaining(operation, sql, EDITOR_BATCH_BYTES, &std::env::temp_dir())
+            .await
+    }
+
+    pub async fn execute_retaining(
+        &mut self,
+        operation: Uuid,
+        sql: &str,
+        budget: usize,
+        directory: &Path,
+    ) -> StatementOutcome {
         let mut out = StatementOutcome::default();
         // mysql_async normally rewrites named parameters. Some session modes
         // have different quote rules. Refuse a rewritten statement even if the
@@ -510,9 +530,18 @@ impl MysqlEditor {
             }
             self.cancel.dispatch(operation)?;
             dispatched = true;
-            execute_prepared(&mut self.client.conn, &stmt, &mut out)
-                .await
-                .map_err(|e| EditorError::driver(e, EditorFailure::Unknown))
+            execute_prepared(
+                &mut self.client.conn,
+                &stmt,
+                &mut out,
+                Retention {
+                    rows: 0,
+                    remaining: budget.min(EDITOR_BATCH_BYTES),
+                },
+                directory,
+            )
+            .await
+            .map_err(|e| EditorError::driver(e, EditorFailure::Unknown))
         })
         .await
         .unwrap_or_else(|_| {

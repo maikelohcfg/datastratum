@@ -63,6 +63,7 @@ type TabProps = {
   "aria-label"?: string;
   "aria-selected"?: boolean;
   "data-workspace-selection"?: string;
+  "data-keep-workspace"?: boolean;
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
 };
 
@@ -95,7 +96,10 @@ export function DocumentTabs({ label, children, onKeyDown = navigateTabs, omit =
     const id = node.props.id;
     if (node.props.role !== "tab") {
       return node.props.className?.includes("new-tab") || node.props.className === "new-sql-tab" ? null :
-        cloneElement(node, { tabIndex: 0, onClick: event => { presentation!.activate(); node.props.onClick?.(event); } });
+        cloneElement(node, { tabIndex: 0, onClick: event => {
+          if (!node.props["data-keep-workspace"]) presentation!.activate();
+          node.props.onClick?.(event);
+        } });
     }
     const selected = presentation!.active && !!node.props["aria-selected"];
     const description = [node.props.title ?? node.props["aria-label"], target].filter(Boolean).join(" · ");

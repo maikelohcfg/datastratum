@@ -128,8 +128,9 @@ use datastratum_core::{
     MysqlCatalogObject, MysqlCatalogObjects, MysqlCatalogSource,
 };
 use datastratum_core::{
-    MysqlEditorBatch, MysqlEditorOutline, MysqlEditorOutlineEntry, MysqlEditorSnapshot,
-    MysqlEditorStatement, MysqlResultSummary,
+    MysqlEditorBatch, MysqlEditorCell, MysqlEditorOutline, MysqlEditorOutlineEntry,
+    MysqlEditorPage, MysqlEditorRowsPage, MysqlEditorSnapshot, MysqlEditorStatement,
+    MysqlOmittedCell, MysqlResultSummary,
 };
 use datastratum_core::{
     MysqlTableDirection, MysqlTableDraft, MysqlTableEditKind, MysqlTableField,
@@ -487,6 +488,10 @@ fn main() -> io::Result<()> {
         MysqlEditorOutlineEntry::decl(&config),
         MysqlEditorOutline::decl(&config),
         MysqlResultSummary::decl(&config),
+        MysqlOmittedCell::decl(&config),
+        MysqlEditorCell::decl(&config),
+        MysqlEditorRowsPage::decl(&config),
+        MysqlEditorPage::decl(&config),
         MysqlEditorStatement::decl(&config),
         MysqlEditorBatch::decl(&config),
         MysqlEditorSnapshot::decl(&config),

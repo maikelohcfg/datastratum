@@ -52,6 +52,10 @@ impl Material {
         self.open_mysql(Packets::Editor).await
     }
 
+    pub(crate) async fn connect_mysql_query(self) -> Result<MysqlConnection, ProfileCheck> {
+        self.open_mysql(Packets::EditorQuery).await
+    }
+
     /// A dedicated connection for one restricted read of client-submitted SQL.
     pub(crate) async fn connect_mysql_restricted(self) -> Result<MysqlConnection, ProfileCheck> {
         self.open_mysql(Packets::RestrictedRead).await

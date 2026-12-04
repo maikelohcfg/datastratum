@@ -22,7 +22,8 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
 }) {
   const workspace = useContext(WorkspaceKey);
   const shared = useContext(WorkspacePresentation);
-  const [receiptOpen, setReceiptOpen] = useState(false);
+  const [receiptOpen, setReceiptOpen] = useState(!shared);
+  const [receiptDismissed, setReceiptDismissed] = useState(false);
   const [side, setSide] = useState(() => !window.matchMedia("(max-width:680px)").matches);
   const [checking, setChecking] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -41,6 +42,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   const [palette,setPalette]=useState(false);
   const tableId=database?(receipt.tables.find(t=>t.tableId===chosen)?.tableId??receipt.tables[0]?.tableId??null):null;
   const queries=useDuckdbQueryTabs(receipt,tableId,live&&!closing,!!retired);
+  const panel=queries.panel==="connection" && receiptDismissed ? "none" : queries.panel;
   const canOpen=live&&!checking&&!closing&&!queries.opening&&!queries.closing&&(!database||!!tableId);
   useLayoutEffect(() => {
     mounted.current = true; heading.current?.focus({ preventScroll: true });
@@ -107,9 +109,17 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   }
   function focusReceipt() {
     setReceiptOpen(true);
+    setReceiptDismissed(false);
     if (window.matchMedia("(max-width:680px)").matches) setSide(false);
     queries.show("connection");
     requestAnimationFrame(()=>heading.current?.focus());
+  }
+  function closeReceipt() {
+    setReceiptOpen(false);setReceiptDismissed(true);
+    if(panel!=="connection")return;
+    const fallback=queries.docs.at(-1)?.initial.editorId;
+    if(fallback){queries.show(fallback);return;}
+    queries.show("none");shared?.dismiss();
   }
   function visit(id:string) {
     if(window.matchMedia("(max-width:680px)").matches)setSide(false);
@@ -143,15 +153,17 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
       <div className="branch-children"><button className="tree-item" aria-current={queries.panel==="connection"?"page":undefined} onClick={focusReceipt}><Icon name="plug"/>Connection</button>
         <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button></div>
     </aside>
-    <main className="workspace-main" aria-label="DuckDB workspace"><DocumentTabs label="Documents" omit={receiptOpen ? [] : ["duck-tab"]}>
-      <button id="duck-tab" role="tab" aria-selected={queries.panel==="connection"} tabIndex={queries.panel==="connection"?0:-1} aria-controls="duck-document" className="editor-tab" onClick={focusReceipt}><Icon name="plug"/>Connection</button>
+    <main className="workspace-main" aria-label="DuckDB workspace"><DocumentTabs label="Documents">
+      {receiptOpen && <span className="sqlite-query-tab"><button id="duck-tab" role="tab" aria-selected={panel==="connection"} tabIndex={panel==="connection"?0:-1} aria-controls="duck-document" className="editor-tab" onClick={focusReceipt}><Icon name="plug"/>Connection</button>
+        <button className="icon-button" data-keep-workspace aria-label="Close connection details" onClick={closeReceipt}><Icon name="close"/></button></span>}
       {queries.docs.map(doc=><span key={doc.initial.editorId} className="sqlite-query-tab">
         <button className="editor-tab" role="tab" id={"duckdb-tab-"+doc.initial.editorId} aria-controls={"duckdb-query-"+doc.initial.editorId}
           aria-selected={queries.panel===doc.initial.editorId} tabIndex={queries.panel===doc.initial.editorId?0:-1} onClick={()=>visit(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
         <button className="icon-button" aria-label={"Close "+doc.name} disabled={!!queries.closing||closing} onClick={()=>queries.askClose(doc)}><Icon name="close"/></button></span>)}
       {queries.docs.length>0 && <button className="sqlite-new-tab" aria-label="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</DocumentTabs>
       {(queries.opening||queries.error) && <p className="sqlite-query-notice" role="status">{queries.error||"Opening query session…"}</p>}
-      <div hidden={queries.panel!=="connection"} id="duck-document" className="sqlite-document" role="tabpanel" aria-labelledby="duck-tab">
+      {panel==="none" && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
+      <div hidden={panel!=="connection"} id="duck-document" className="sqlite-document" role="tabpanel" aria-labelledby="duck-tab">
         <section className="duck-receipt" aria-label="DuckDB connection receipt">
           <header className="duck-head"><span className="duck-badge"><Icon name={database ? "database" : "table"}/></span>
             <div><small>DuckDB · {sourceLabel[receipt.kind]}</small><h1 ref={heading} tabIndex={-1}>{title}</h1></div>
@@ -169,7 +181,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
             <div><dt>Session lifetime</dt><dd>{database ? "Disconnect closes the database connection." : "Disconnect discards the in-memory workspace."}</dd></div>
             <div><dt>Session</dt><dd className="duck-path">{receipt.sessionId} <span>· DuckDB {receipt.duckdbVersion}</span></dd></div>
           </dl>
-          {live && !closing && (!shared || receiptOpen) && <DuckdbPreview receipt={receipt} checking={checking} check={check} tableId={tableId}
+          {live && !closing && (!shared || receiptOpen || receiptDismissed) && <DuckdbPreview receipt={receipt} checking={checking} check={check} tableId={tableId}
             choose={id=>{queries.invalidate();choose(id);}} newQuery={newQuery} canOpen={!!canOpen}/>}
         </section>
       </div>

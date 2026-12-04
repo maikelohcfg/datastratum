@@ -137,10 +137,12 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   function closeDocument(document: "catalog" | "collection" | "aggregation") {
     edit.beforeLeave(() => {
       if (document === "catalog") setCatalogOpen(false);
-      if (document === "collection") { setName(null); setAggregation(null); setLease(null); setSourceReady(false); }
+      if (document === "collection") { setName(null); if(!aggregation)setSourceReady(false); }
       if (document === "aggregation") { setAggregation(null); setLease(null); }
       if (view === document) {
         if (document === "aggregation" && name) { setView("collection"); return; }
+        if (document === "catalog" && name) { setView("collection"); return; }
+        if (document !== "aggregation" && aggregation && (document === "catalog" || !catalogOpen)) { setView("aggregation"); return; }
         setView("catalog");
         if (document === "catalog" || !catalogOpen) shared?.dismiss();
       }
@@ -185,15 +187,15 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
       <DocumentTabs label="Open documents">
         {catalogOpen && <div className="table-doc-tab"><button className="editor-tab" id="tab-catalog" role="tab" aria-controls="catalog-view" aria-selected={view === "catalog"}
           tabIndex={view === "catalog" ? 0 : -1} onClick={showCatalog}><Icon name="folder" /><span>Collections</span></button>
-          {shared && <button className="table-close-tab" aria-label="Close collections" onClick={() => closeDocument("catalog")}><Icon name="close"/></button>}</div>}
+          <button className="table-close-tab" aria-label="Close collections" onClick={() => closeDocument("catalog")}><Icon name="close"/></button></div>}
         {name !== null && <div className="table-doc-tab"><button className="editor-tab" id="tab-collection" role="tab" aria-controls="collection-view" aria-selected={view === "collection"}
           tabIndex={view === "collection" ? 0 : -1} onClick={() => {
             if (hold) setView("collection"); else showCollection(name);
           }}><MongoIcon name="collection" /><span>{name}</span></button>
-          {shared && <button className="table-close-tab" aria-label={"Close " + name} onClick={() => closeDocument("collection")}><Icon name="close"/></button>}</div>}
+          <button className="table-close-tab" aria-label={"Close " + name} onClick={() => closeDocument("collection")}><Icon name="close"/></button></div>}
         {aggregation && <div className="table-doc-tab"><button className="editor-tab" id="tab-aggregation" role="tab" aria-controls="aggregation-view"
           aria-selected={view === "aggregation"} tabIndex={view === "aggregation" ? 0 : -1} onClick={showAggregation}><MongoIcon name="pipeline" /><span>Aggregation</span></button>
-          {shared && <button className="table-close-tab" aria-label="Close aggregation" onClick={() => closeDocument("aggregation")}><Icon name="close"/></button>}</div>}
+          <button className="table-close-tab" aria-label="Close aggregation" onClick={() => closeDocument("aggregation")}><Icon name="close"/></button></div>}
       </DocumentTabs>
       <div className="target-bar" aria-label="Collection target"><span className="target-tag"><span className="connection-dot" />{environment}</span>
         <strong className="target-connection" title={displayTarget.connectionName}>{displayTarget.connectionName}</strong><Icon name="database" />

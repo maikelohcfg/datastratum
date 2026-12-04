@@ -117,6 +117,11 @@ export async function verifyAnalytics(browser,origin,watch) {
     await set({lose:"analytics_open"});await button("New analytics workspace").click();await button("Choose Parquet file").waitFor();
     const attempts=await calls("analytics_open");assert.equal(attempts.at(-1).requestId,attempts.at(-2).requestId);
     assert.equal((await calls("analytics_select")).length,0);
+    await button("Close local analytics").click();
+    await page.getByRole("tab",{name:"Local analytics",exact:true}).waitFor({state:"detached"});
+    assert.deepEqual(await calls("analytics_close"),[]);
+    await button("Open local analytics").click();await button("Choose Parquet file").waitFor();
+    assert.equal((await calls("analytics_open")).length,attempts.length);
     await set({cancelPicker:true});await button("Choose Parquet file").click();await page.getByText("File selection cancelled.").waitFor();
     await begin("database");assert(await button("Copy dataset",review).isDisabled());
     await select("Base table","main.materialized_customers",review);await review.getByText("region",{exact:true}).waitFor();

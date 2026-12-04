@@ -230,6 +230,7 @@ function DatabaseContents({ source, dispatch, select }: { source: DatabaseSource
   return <>
     <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>
     {mysqlFamily(target.engine) ? <>
+      <Action icon="plug" run={() => dispatch(workspace, { kind: "receipt" })}>Connection details</Action>
       <Action icon="schema" run={() => dispatch(workspace, { kind: "catalog" })}>Database catalog</Action>
       <ObjectSearch>{search=><MysqlObjectPages key={search} source={source} dispatch={dispatch} search={search}/>}</ObjectSearch>
     </> : <>
@@ -339,9 +340,17 @@ function ConnectedServer({ source, connect, dispatch, select, reserveSelection, 
     meta={`${target.engine} · ${target.environment} · Connected`} toggle={() => {
       select(workspace, !!target.database && !keyFamily(target.engine) && target.engine !== "MongoDB", target.connectionName + " / " + target.database);
       setVisited(true); setOpen(value => !value);
-    }} actions={<details className="explorer-actions"><summary className="icon-button" aria-label={"Actions for " + target.connectionName}>⋯</summary>
+    }} actions={<details className="explorer-actions" onClick={event=>{
+      if(!(event.target instanceof Element) || !event.target.closest(".explorer-menu button"))return;
+      event.currentTarget.open=false;
+      event.currentTarget.querySelector("summary")?.focus({preventScroll:true});
+    }} onKeyDown={event=>{
+      if(event.key!=="Escape" || !event.currentTarget.open)return;
+      event.preventDefault();event.stopPropagation();event.currentTarget.open=false;
+      event.currentTarget.querySelector("summary")?.focus({preventScroll:true});
+    }}><summary className="icon-button" aria-label={"Actions for " + target.connectionName}>⋯</summary>
       <div className="explorer-menu">
-        {!target.database && mysqlFamily(target.engine) && <button onClick={() => dispatch(workspace, { kind: "receipt" })}><Icon name="plug"/>Server connection</button>}
+        {mysqlFamily(target.engine) && <button onClick={() => dispatch(workspace, { kind: "receipt" })}><Icon name="plug"/>{target.database ? "Connection details" : "Server connection"}</button>}
         {!target.environmentLaunched && <button onClick={profile}><Icon name="edit"/>Connection profile</button>}
         {newWindow && <button onClick={newWindow}><Icon name="external"/>Open in New Window</button>}
         <button onClick={() => close(workspace)}><Icon name="plug"/>Disconnect</button>
