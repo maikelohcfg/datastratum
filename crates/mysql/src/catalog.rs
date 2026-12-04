@@ -99,6 +99,7 @@ pub struct ColumnPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CatalogFailure {
     Invalid,
+    DatabaseRequired,
     Denied,
     Gone,
     Limit,
@@ -118,6 +119,7 @@ impl fmt::Display for CatalogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.kind {
             CatalogFailure::Invalid => "The catalog request is invalid.",
+            CatalogFailure::DatabaseRequired => "Choose a database before browsing its objects.",
             CatalogFailure::Denied => "The server denied the catalog read.",
             CatalogFailure::Gone => "This object changed or is no longer visible.",
             CatalogFailure::Limit => "The native definition exceeds the catalog byte limit.",
@@ -250,7 +252,7 @@ impl MysqlConnection {
             .report
             .database
             .as_deref()
-            .ok_or(CatalogFailure::Connection)?;
+            .ok_or(CatalogFailure::DatabaseRequired)?;
         let parameters = (db, db, after.unwrap_or("")).into();
         let rows = self
             .catalog_rows(OBJECTS, parameters, OBJECT_ROWS + 1)
@@ -299,7 +301,7 @@ impl MysqlConnection {
             .report
             .database
             .as_deref()
-            .ok_or(CatalogFailure::Connection)?;
+            .ok_or(CatalogFailure::DatabaseRequired)?;
         let name = object.name.as_str();
         let parameters = (after.unwrap_or(0), db, name, db, db, name, name).into();
         let rows = self

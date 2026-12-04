@@ -36,6 +36,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     && target.engine === engineLabels[engine] + " " + identity?.version;
   const catalog = useMysqlCatalog(target,confirmed ? status : "unconfirmed",checkCurrent);
   const active = confirmed && catalog.status === "active";
+  const hasDatabase = target.database !== "";
   const source = useMemo(()=>catalogOwner(target),[target.connectionId,target.connectionRevision,target.database,target.sessionId]);
   const queries = useMysqlQueryTabs(source,catalog.status,onBrowse);
   const panel = queries.panel, selectedQuery=queries.docs.find(d=>d.initial.editorId===panel);
@@ -45,10 +46,11 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     editorRisk.current=queries.unsafe || tables.atRisk;
     return ()=>{editorRisk.current=false;};
   },[editorRisk,queries.unsafe,tables.atRisk]);
-  const canOpen = active && !queries.opening;
+  const canOpen = active && hasDatabase && !queries.opening;
   const newQuery = () => {if(window.matchMedia("(max-width:960px)").matches)setSide(false);void queries.open();};
   const environment = environmentLabels[target.environment.toLowerCase() as keyof typeof environmentLabels] ?? target.environment;
   const endpoint = (target.host.includes(":") && !target.host.startsWith("[") ? "[" + target.host + "]" : target.host) + ":" + target.port;
+  const profile = profiles.list.find(item => item.id === target.connectionId && item.revision === target.connectionRevision);
   useLayoutEffect(() => { heading.current?.focus({ preventScroll:true }); }, [target.sessionId]);
   useEffect(() => { if (active) signalReady(target.sessionId, "database-connection"); }, [active, target.sessionId]);
   useEffect(() => {
@@ -63,7 +65,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     if (next === "connection") setReceiptOpen(true);
     const firstRead = next === "catalog" && !opened;
     if (firstRead) {
-      if (!active) return;
+      if (!active || !hasDatabase) return;
       onBrowse(); setOpened(true); catalog.refresh();
     }
     if (window.matchMedia("(max-width:960px)").matches) setSide(false);
@@ -72,7 +74,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   }
   useExplorerAction(action => {
     if (action.kind === "receipt") { showPanel("connection"); return true; }
-    if (!active) return false;
+    if (!active || !hasDatabase) return false;
     if (action.kind === "catalog") { showPanel("catalog"); return true; }
     if (action.kind === "query") { newQuery(); return true; }
     if (action.kind === "mysql-object") { onBrowse(); void tables.openExplorer(action.after, action.name); return true; }
@@ -98,10 +100,10 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
         {active && <span className="connection-dot" title="Connected"/>}</button>
       <div className="branch-children mc-tree" id="mysql-tree" hidden={!branch}>
         <button className="tree-item" aria-current={panel === "connection"} onClick={() => showPanel("connection")}><Icon name="plug"/>Connection</button>
-        <button className="tree-item" aria-current={panel === "catalog"} disabled={!active && !opened} onClick={() => showPanel("catalog")}><Icon name="schema"/>Database catalog</button>
+        {hasDatabase && <button className="tree-item" aria-current={panel === "catalog"} disabled={!active && !opened} onClick={() => showPanel("catalog")}><Icon name="schema"/>Database catalog</button>}
         {tables.documents.map(({snapshot})=><button className="tree-item" key={snapshot.dataId}
           aria-current={panel===snapshot.dataId} title={snapshot.objectName} onClick={()=>showPanel(snapshot.dataId)}><Icon name="table"/>Table Data · {snapshot.objectName}</button>)}
-        <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button>
+        {hasDatabase && <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button>}
       </div>
       <SavedProfiles profiles={profiles} activeId={active ? target.connectionId : undefined}/>
     </aside>
@@ -122,7 +124,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
           <button className="editor-tab" id={"mysql-tab-"+doc.initial.editorId} role="tab" aria-label={doc.name} aria-selected={panel===doc.initial.editorId}
             aria-controls={"mysql-query-"+doc.initial.editorId} tabIndex={panel===doc.initial.editorId?0:-1} onClick={()=>showPanel(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
           <button className="icon-button" aria-label={"Close "+doc.name} disabled={!!queries.closing} onClick={()=>queries.askClose(doc)}><Icon name="close"/></button></span>)}
-        <button className="mysql-new-tab" aria-label="New query tab" title="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button></DocumentTabs>
+        {hasDatabase && <button className="mysql-new-tab" aria-label="New query tab" title="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</DocumentTabs>
       {(queries.opening || queries.openError || queries.closeError || queries.closeWarning) && <div className="mysql-query-notice" role="status">
         <span>{queries.closeError || queries.closeWarning || queries.openError || "Opening query session…"}</span>
         {queries.closeError ? <button className="text-action" onClick={queries.retryClose}>Retry close</button> :
@@ -132,22 +134,26 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <section id="mysql-connection" className="mysql-space" role="tabpanel" aria-labelledby="tab-connection" hidden={panel !== "connection"}>
       <section className="mysql-receipt" aria-labelledby="workspace-title">
         <header className="mysql-receipt-head"><span className="mysql-glyph"><Icon name="database"/></span><div>
-          <div className="eyebrow">{engine && engineLabels[engine]}</div><h1 id="workspace-title" ref={heading} tabIndex={-1}>Database connection</h1></div>
+          <div className="eyebrow">{engine && engineLabels[engine]}</div><h1 id="workspace-title" ref={heading} tabIndex={-1}>{hasDatabase ? "Database connection" : "Server connection"}</h1></div>
           <button className="mysql-profile-action" onClick={open}>Connection profile</button></header>
         <div className="mysql-receipt-target"><span className="profile-target-tag" data-environment={target.environment.toLowerCase()}>{environment}</span>
-          <strong><bdi>{target.connectionName}</bdi></strong><span>/</span><code><bdi>{target.database}</bdi></code></div>
+          <strong><bdi>{target.connectionName}</bdi></strong>{hasDatabase && <><span>/</span><code><bdi>{target.database}</bdi></code></>}</div>
         <div className="mysql-receipt-facts"><strong>{active ? "Session open" : catalog.status === "revised" ? "Saved profile changed" : catalog.status === "closed" ? "Session closed" : "Session not confirmed"}</strong>
           {active && engine && identity?.family ? <dl aria-label="Connected session details">
             <dt>Configured family</dt><dd id="workspace-configured">{engineLabels[engine]}</dd>
             <dt>Server reported</dt><dd id="workspace-identity"><bdi>{engineLabels[identity.family] + " " + identity.version}</bdi></dd>
             <dt>Database user</dt><dd id="workspace-user"><bdi>{target.mysqlUsername}</bdi></dd>
-            <dt>Verified TLS hostname</dt><dd id="workspace-tls"><bdi>{target.host}</bdi></dd>
+            <dt>{profile && profile.fields.transport !== "plain" ? "Verified TLS hostname" : "Database host"}</dt><dd id="workspace-tls"><bdi>{target.host}</bdi></dd>
+            {profile?.fields.transport === "plain" && <><dt>Database transport</dt><dd>{profile.fields.ssh ? "Unencrypted after the bastion" : "Unencrypted TCP"}</dd></>}
             <dt>Profile revision</dt><dd id="workspace-revision">{target.connectionRevision}</dd>
-          </dl> : <dl><dt>Saved profile</dt><dd><bdi>{target.connectionName}</bdi></dd><dt>Database</dt><dd><bdi>{target.database}</bdi></dd>
-            <dt>Previous revision</dt><dd>{target.connectionRevision}</dd></dl>}</div>
+          </dl> : <dl><dt>Saved profile</dt><dd><bdi>{target.connectionName}</bdi></dd>{hasDatabase && <><dt>Database</dt><dd><bdi>{target.database}</bdi></dd></>}
+            <dt>Previous revision</dt><dd>{target.connectionRevision}</dd></dl>}
+          {active && !hasDatabase && <p className="mysql-receipt-guidance">{shared
+            ? "Choose a database under this server in Explorer to browse its objects or open a query."
+            : "Set a target database in the connection profile to browse its objects."}</p>}</div>
         <footer className="mysql-receipt-foot"><Icon name="plug"/><span>{active ? "Connected" : catalog.status === "unconfirmed" ? "Unconfirmed" : "Disconnected"}</span>
-          {active && <><span>·</span><code><bdi>{endpoint}</bdi></code></>}<button id="mysql-browse" className="mc-button" disabled={!active}
-            onClick={() => showPanel("catalog")}>Browse objects</button><button id="mysql-new-query" className="mc-button primary" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button></footer>
+          {active && <><span>·</span><code><bdi>{endpoint}</bdi></code></>}{hasDatabase && <><button id="mysql-browse" className="mc-button" disabled={!active}
+            onClick={() => showPanel("catalog")}>Browse objects</button><button id="mysql-new-query" className="mc-button primary" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button></>}</footer>
       </section></section>
       {opened && <MysqlCatalog target={target} environment={environment} catalog={catalog} visible={panel === "catalog"} openProfile={open} checkCurrent={checkCurrent} newQuery={newQuery} canOpen={canOpen}
         openingData={tables.busy} openData={(pageId,name)=>{onBrowse();void tables.open(pageId,name);}}/>}
@@ -169,7 +175,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <span>{engine && engineLabels[engine]}</span><span className="mc-revision">{active ? "Profile revision " : "Previous revision "}{target.connectionRevision}</span></footer>}
     {palette && <CommandPalette dismiss={() => setPalette(false)} commands={[
       { label: "Connection profile", run: open }, { label: "New connection", run: () => profiles.open(null) },
-      { label: "Database connection", run: () => showPanel("connection") }, ...(active ? [{label:"Browse objects",run:() => showPanel("catalog")},{label:"New query",run:newQuery}] : []),
+      { label: hasDatabase ? "Database connection" : "Server connection", run: () => showPanel("connection") }, ...(active && hasDatabase ? [{label:"Browse objects",run:() => showPanel("catalog")},{label:"New query",run:newQuery}] : []),
       { label: "Toggle side panel", run: () => setSide(value => !value) },
     ]}/>}
     {tables.toClose && <CloseReview title="Close Table Data?" action="Close Table Data"

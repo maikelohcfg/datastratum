@@ -263,6 +263,7 @@ function ConnectedServer({ source, connect, dispatch, select, reserveSelection, 
       setVisited(true); setOpen(value => !value);
     }} actions={<details className="explorer-actions"><summary className="icon-button" aria-label={"Actions for " + target.connectionName}>⋯</summary>
       <div className="explorer-menu">
+        {!target.database && mysqlFamily(target.engine) && <button onClick={() => dispatch(workspace, { kind: "receipt" })}><Icon name="plug"/>Server connection</button>}
         {!target.environmentLaunched && <button onClick={profile}><Icon name="edit"/>Connection profile</button>}
         {newWindow && <button onClick={newWindow}><Icon name="external"/>Open in New Window</button>}
         <button onClick={() => close(workspace)}><Icon name="plug"/>Disconnect</button>

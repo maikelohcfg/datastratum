@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { ProfileCheck, ProfileDraft, ProfileFields } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 import { DirectCredentialCard } from "./direct-profile-fields";
@@ -81,9 +82,10 @@ type SharedFields = {
 };
 
 export function ProfilePanel({ fields, change, locked, invalidField, reject, vaultAvailable, attached, previousCredential, credentialPending, sessionOverride,
-  unconfirmed, storageOpen, toggleStorage, credential }: SharedFields & {
+  unconfirmed, storageOpen, toggleStorage, credential, transport }: SharedFields & {
   vaultAvailable: boolean; attached: boolean; previousCredential: boolean; credentialPending: boolean; sessionOverride: boolean; unconfirmed: boolean;
   storageOpen: boolean; toggleStorage: () => void; credential: () => void;
+  transport: ReactNode;
 }) {
   const entry = { disabled: locked, invalidField, reject };
   const session = fields.storage === "session";
@@ -138,6 +140,7 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
       <label className="same-database"><input type="checkbox" id="same-auth" disabled={locked} checked={sameAuthDatabase}
         onChange={event => change({ ...fields, mongo: { ...fields.mongo!, authDatabase: event.target.checked ? null : initialDatabase(fields) } })} />Same as database</label>
     </div>}
+    {transport}
     {usesPassword && <div className="section-title ruled"><h2>{fields.key || fields.mongo || fields.mysql ? "Credential" : "Database credential"}</h2></div>}
     {usesPassword && (fields.key || fields.mongo || fields.mysql ? <DirectCredentialCard attached={attached} previous={previousCredential} pending={credentialPending}
       kind={fields.key ? "key" : fields.mysql ? "mysql" : "mongo"} session={session || sessionOverride} locked={locked || unconfirmed} open={credential} /> : <>

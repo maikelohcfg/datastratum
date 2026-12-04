@@ -216,6 +216,11 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const usesPassword = fields.authentication !== "none";
   const attached = usesPassword && (matchesDraft ? draft.credentialAttached : matchesSaved && savedCredential.attached);
   const previousCredential = !!draft.profileId && savedCredential.attached && !attached;
+  const credentialTransportChanged = usesPassword && !attached && (
+    draft.credentialPending && (draft.fields.transport ?? "verified_tls") !== (fields.transport ?? "verified_tls") ||
+    previousCredential && (savedFields.transport ?? "verified_tls") !== (fields.transport ?? "verified_tls")
+  );
+  const transportCredentialNote: Note = { title: "Credential needed for this transport", message: "The previous password entry applies to the earlier transport. Open native entry to review the current transport and enter its password.", tone: "warn", action: "credential" };
   const scope = sshScope(fields);
   const pinned = observation?.pinnedFingerprint ?? (observedPin?.scope === scope ? observedPin.fingerprint : null)
     ?? (scope && scope === sshScope(draft.fields) ? draft.pinnedFingerprint : null);
@@ -316,7 +321,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   }
   function requireCredential() {
     if (!usesPassword || attached || legacyPostgresLogin(fields)) return true;
-    setNote({ title: "Credential required", message: keyProfile ? "Enter the password for this server and ACL user."
+    setNote(credentialTransportChanged ? transportCredentialNote : { title: "Credential required", message: keyProfile ? "Enter the password for this server and ACL user."
       : "Enter a credential for these account and transport settings.", tone: "warn", action: "credential" });
     return false;
   }
@@ -453,8 +458,21 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   }
   const shared = { fields, change, locked, invalidField, reject: () => setNote({ title: "Use individual connection fields",
     message: "Enter a hostname and database user separately. Use trusted native entry for the credential.", tone: "warn" }) };
+  const transport = <div className="database-transport">
+    <label>Database transport
+      <select id="database-transport" value={fields.transport ?? "verified_tls"} disabled={locked || unconfirmed}
+        onChange={event => change({ ...(event.target.value === "plain" ? withCa(fields, null) : fields),
+          transport: event.target.value as ProfileFields["transport"] })}>
+        <option value="verified_tls">Verified TLS</option>
+        <option value="plain">Plain text</option>
+      </select>
+    </label>
+    {fields.transport === "plain" && <p className="section-copy">{fields.ssh
+      ? "SSH encrypts traffic to the bastion. The database connection from the bastion is unencrypted."
+      : "This connection sends database traffic over unencrypted TCP."}</p>}
+  </div>;
   const feedback: Note | null = stale ? { title: "Profile revision changed", message: "Another save changed this profile. Reload the saved revision and review its target before continuing.", tone: "warn" }
-    : note ?? (previousCredential ? usesPassword
+    : note ?? (credentialTransportChanged ? transportCredentialNote : previousCredential ? usesPassword
       ? { title: "Credential belongs to the saved target", message: "Enter the password for these server and account settings.", tone: "warn", action: "credential" }
       : { title: "Saved credential will be removed", message: "Saving this authentication choice detaches the previous credential.", tone: "info" } : null);
   const primaryText = active ? "Disconnect" : needsSave ? "Save profile" : "Connect";
@@ -473,20 +491,9 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
       <section id="panel-profile" role="tabpanel" aria-labelledby="tab-profile" hidden={tab !== "profile"}>
         <ProfilePanel {...shared} vaultAvailable={draft.vaultAvailable} attached={attached} previousCredential={previousCredential} credentialPending={matchesDraft && draft.credentialPending}
           sessionOverride={sessionOverride} unconfirmed={unconfirmed} storageOpen={storageOpen}
-          toggleStorage={() => setStorageOpen(open => !open)} credential={() => credential()} /></section>
+          toggleStorage={() => setStorageOpen(open => !open)} credential={() => credential()} transport={tab === "profile" ? transport : null} /></section>
       <section id="panel-trust" role="tabpanel" aria-labelledby="tab-trust" hidden={tab !== "trust"}>
-        <label className="database-transport">Database transport
-          <select id="database-transport" value={fields.transport ?? "verified_tls"} disabled={locked || unconfirmed}
-            onChange={event => change({ ...(event.target.value === "plain" ? withCa(fields, null) : fields),
-              transport: event.target.value as ProfileFields["transport"] })}>
-            <option value="verified_tls">Verified TLS</option>
-            <option value="plain">Plain text</option>
-          </select>
-        </label>
-        {fields.transport === "plain" ? <p className="section-copy">
-          {fields.ssh ? "SSH encrypts traffic to the bastion. The database connection from the bastion is unencrypted."
-            : "This connection sends database traffic over unencrypted TCP."}
-        </p> : null}
+        {tab === "trust" && transport}
         {direct ? <><DirectTransportPanel fields={fields} locked={locked} pick={selectCa} reset={() => change(withCa(fields, null))} />
           <SshRoutePanel {...shared} pinned={pinned} check={observation} expected={expected} setExpected={setExpected} pin={pin} /></>
           : <TransportPanel {...shared} pinned={pinned} check={observation} expected={expected} setExpected={setExpected} pin={pin} />}</section>
