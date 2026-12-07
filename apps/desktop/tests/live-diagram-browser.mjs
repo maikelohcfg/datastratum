@@ -42,8 +42,12 @@ function diagramHost({engine, schema, sessionId, parquet}) {
   const inventory = table("inventory", [field("sku","text",1)]);
   const source = table("line_items", [field("region_id","integer"),field("order_id","bigint")]);
   const objects = [table("orders", [field("region","integer",1),field("id","bigint",2)]), source, inventory];
+  const later = ["later_notes", "later_warehouse", "later_audit"].map(name=>table(name,[field("id","integer",1)]));
   const keys = [{source:ref(source.name), target:ref("orders"), name:"fk_order",
     pairs:[{source:"region_id",target:"region"},{source:"order_id",target:"id"}], onUpdate:"NO ACTION", onDelete:"CASCADE"}];
+  const relatedKeys = [...keys,
+    {source:ref("orders"),target:ref("later_warehouse"),name:"fk_warehouse",pairs:[{source:"id",target:"id"}],onUpdate:null,onDelete:null},
+    {source:ref("later_audit"),target:ref("orders"),name:"fk_audit",pairs:[{source:"id",target:"id"}],onUpdate:null,onDelete:null}];
   const fixture = window.diagramFixture = { calls:[], reviews:0, applies:0, stale:false, uncertain:false, currentReview:null, pending:null };
   const database = engine === "sqlserver" ? "Diagram SQL Server" : "Diagram fixture";
   const data = (objects,relationships=[],nextAfter=null,notes=[]) => ({engine,database,objects,relationships,nextAfter,notes});
@@ -97,15 +101,34 @@ function diagramHost({engine, schema, sessionId, parquet}) {
     if (parquet) return {...data([{...ref("samples.parquet"),kind:"file",details:[],columns:[
       {...field("event_id","BIGINT"),nullable:null},{...field("amount","DECIMAL(18,2)"),nullable:null},
     ]}],[],null,["Parquet exposes file fields. Table keys and relationships are unavailable."]),database:"samples.parquet"};
-    if (engine==="mongodb") return data([{...ref("orders"),kind:"collection",columns:[field("_id","ObjectId")],details:[]}]);
+    if (engine==="mongodb") {
+      const collections = ["orders", "later_collection"].map(name => ({...ref(name),kind:"collection",columns:args.page.namesOnly ? [] : [field("_id","ObjectId")],details:[]}));
+      const notes = ["MongoDB collections have no declared foreign-key relationships."];
+      if (args.page.exact) return data(collections.filter(item=>item.name===args.page.exact.name),[],null,notes);
+      if (args.page.search) return data(collections.filter(item=>item.name.includes(args.page.search)),[],null,notes);
+      return data(collections.slice(0,1),[],ref("orders"),notes);
+    }
     if (engine==="redis" || engine==="valkey") return data([{...ref("orders"),kind:"key_group",columns:[],details:[{label:"Type",value:"hash"}]}]);
     const page = args.page;
-    if (page.search) {
-      const matching = [...objects,table("later_notes",[field("id","integer",1)])]
-        .filter(table => `${table.schema}.${table.name}`.includes(page.search));
-      return data(matching,keys.filter(edge=>matching.some(table=>table.name===edge.source.name)));
+    if (page.relatedTo) {
+      if (page.relatedTo.name !== "orders") return data([...objects,...later].filter(table=>table.name===page.relatedTo.name));
+      return page.after ? data(later.slice(1),relatedKeys.slice(2)) : data(objects.slice(0,2),relatedKeys.slice(0,2),ref("line_items"));
     }
-    if (page.after) return data([table("later_notes",[field("id","integer",1)])]);
+    if (page.exact) {
+      return data([...objects,...later].filter(table=>table.schema===page.exact.schema && table.name===page.exact.name),
+        relatedKeys.filter(edge=>edge.source.name===page.exact.name));
+    }
+    if (page.search) {
+      if (fixture.delayedSearch === page.search) {
+        await new Promise(resolve=>setTimeout(resolve,500));
+        fixture.finishedDelayedSearch = true;
+      }
+      const matching = [...objects,...later].filter(table => `${table.schema}.${table.name}`.includes(page.search))
+        .map(table=>page.namesOnly ? {...table,columns:[]} : table);
+      if (matching.length>1 && !page.after) return data(matching.slice(0,1),[],ref(matching[0].name));
+      return data(page.after ? matching.slice(1) : matching);
+    }
+    if (page.after) return data(later);
     return data(page.includeSystemTables ? [...objects,{...table("pg_class",[field("oid","oid")]),schema:"pg_catalog"}] : objects,keys,ref(inventory.name));
   };
 }
@@ -173,11 +196,31 @@ async function inspectRelations(page, root, schema, engine) {
   assert.deepEqual(await rows.nth(2).getByRole("cell").allTextContents(),["2","order_id","id"]);
   await button(inspector,`${schema}.orders`).click();
   await inspector.getByRole("heading",{name:`${schema}.orders`,exact:true}).waitFor();
-  await button(inspector,"Focus loaded neighbors").click();
+  await button(inspector,"Show related tables").click();
   await card(canvas,"inventory").waitFor({state:"detached"});
-  assert.equal(await canvas.locator(".live-diagram-card").count(),2);
+  await card(canvas,"later_warehouse").waitFor();
+  await card(canvas,"later_audit").waitFor();
+  assert.equal(await canvas.locator(".live-diagram-card").count(),4);
+  assert.deepEqual((await commands(page)).filter(call=>call.args.page?.relatedTo).map(call=>call.args.page.after),[null,{schema,name:"line_items"}]);
   await button(root,"Fit database").click();
   await card(canvas,"inventory").waitFor();
+  await card(canvas,"later_warehouse").waitFor({state:"detached"});
+  const search=root.getByRole("combobox",{name:"Find tables",exact:true});
+  await search.fill("later_");
+  await root.getByRole("option",{name:`${schema}.later_warehouse`,exact:true}).waitFor();
+  assert.equal((await commands(page)).filter(call=>call.args.page?.namesOnly).length,2);
+  await search.press("ArrowDown");
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await inspector.getByRole("heading",{name:`${schema}.later_warehouse`,exact:true}).waitFor();
+  assert.deepEqual((await commands(page)).at(-1).args.page.exact,{schema,name:"later_warehouse"});
+  assert.equal(await card(canvas,"later_warehouse").locator("xpath=..").getAttribute("data-selected"),"true");
+  await page.waitForFunction(() => {
+    const viewport=document.querySelector(".live-diagram-viewport"), selected=viewport?.querySelector(".live-diagram-card[data-selected='true']");
+    if (!selected) return false;
+    const v=viewport.getBoundingClientRect(), s=selected.getBoundingClientRect();
+    return Math.abs(s.left+s.width/2-v.left-viewport.clientWidth/2)<3 && Math.abs(s.top+s.height/2-v.top-viewport.clientHeight/2)<3;
+  });
   await button(root,"Load more tables").click();
   await card(canvas,"later_notes").waitFor();
   await card(canvas,"inventory").waitFor();
@@ -185,19 +228,57 @@ async function inspectRelations(page, root, schema, engine) {
   await button(root,"Catalog list").click();
   await root.getByRole("region",{name:"Objects in the diagram"}).getByRole("button",{name:`${schema}.later_notes`}).waitFor();
   await button(root,"Diagram").click();
-  const search=root.getByRole("searchbox",{name:"Search tables",exact:true});
-  await search.fill("inventory");
-  await button(root,"Search").click();
-  await card(canvas,"line_items").waitFor({state:"detached"});
-  await card(canvas,"inventory").waitFor();
-  assert.equal((await commands(page)).at(-1).args.page.search,"inventory");
-  await button(root,"Clear").click();
-  await card(canvas,"line_items").waitFor();
+  await search.fill("no-such-table");
+  await root.getByText("No matching objects in the accessible catalog.",{exact:true}).waitFor();
+  await search.press("Escape");
+  if (engine==="sqlite") await verifyLayout(page,root,canvas,schema);
   if(engine==="postgres") {
+    await page.evaluate(()=>{window.diagramFixture.delayedSearch="inventory";});
+    await search.fill("inventory");
+    await page.waitForFunction(()=>window.diagramFixture.calls.some(call=>call.args.page?.search==="inventory"));
+    await search.fill("line_item");
+    await root.getByRole("option",{name:`${schema}.line_items`,exact:true}).waitFor();
+    await page.waitForFunction(()=>window.diagramFixture.finishedDelayedSearch);
+    assert.equal(await root.getByRole("option",{name:`${schema}.inventory`,exact:true}).count(),0);
+    await search.press("Escape");
     await root.getByRole("checkbox",{name:"Include system tables"}).check();
     await card(canvas,"pg_class").waitFor();
     assert.equal((await commands(page)).at(-1).args.page.includeSystemTables,true);
   }
+}
+
+async function verifyLayout(page, root, canvas, schema) {
+  const panel = card(canvas,"inventory").locator("xpath=..");
+  const position = () => panel.evaluate(node => ({ x:parseFloat(node.style.left), y:parseFloat(node.style.top) }));
+  await button(root,"Fit database").click();
+  await button(root,"Zoom in").click();
+  const scale = () => canvas.locator(".live-diagram-chart").evaluate(node=>Number(node.style.transform.slice(6,-1)));
+  const originalScale = await scale();
+  const original = await position();
+  await card(canvas,"inventory").scrollIntoViewIfNeeded();
+  const header = await card(canvas,"inventory").boundingBox();
+  const start = { x:header.x+20, y:header.y+header.height/2 };
+  await page.mouse.move(start.x,start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x+125,start.y+70,{steps:6});
+  assert.equal(await scale(),originalScale);
+  await page.mouse.up();
+  assert.equal(await scale(),originalScale);
+  const moved = await position();
+  assert.ok(Math.abs(moved.x-original.x-125/originalScale)<1);
+  assert.ok(Math.abs(moved.y-original.y-70/originalScale)<1);
+  const handle = canvas.getByRole("button",{name:`Move ${schema}.inventory on the diagram`,exact:true});
+  await handle.press("ArrowRight");
+  const keyboard = await position();
+  assert.deepEqual(keyboard,{x:moved.x+24,y:moved.y});
+  await button(root,"Catalog list").click();
+  await button(root,"Diagram").click();
+  assert.deepEqual(await position(),keyboard);
+  await page.getByRole("button",{name:/^Close database diagram$/i}).click();
+  await root.waitFor({state:"detached"});
+  await button(page,"Database diagram").click();
+  await card(canvas,"inventory").waitFor();
+  assert.deepEqual(await position(),keyboard);
 }
 
 async function reviewChange(page, root, schema, engine) {
@@ -303,8 +384,23 @@ export async function verifyLiveDiagram(browser,origin,watch) {
       return;
     }
     await card(root,"orders").click();
-    await root.getByRole("complementary",{name:"Diagram inspector"}).getByRole("heading",{name:"orders",exact:true}).waitFor();
+    const inspector = root.getByRole("complementary",{name:"Diagram inspector"});
+    await inspector.getByRole("heading",{name:"orders",exact:true}).waitFor();
     assert.equal(await button(root,"Rename table").count(),0);
+    assert.equal(await button(inspector,"Show related tables").count(),0);
+    if (engine==="mongodb") {
+      const find=root.getByRole("combobox",{name:"Find collections",exact:true});
+      await find.fill("later");
+      await root.getByRole("option",{name:"later_collection",exact:true}).click();
+      await inspector.getByRole("heading",{name:"later_collection",exact:true}).waitFor();
+      await inspector.getByRole("table",{name:"Observed and declared fields"}).waitFor();
+    } else {
+      const find=root.getByRole("combobox",{name:"Find key groups",exact:true});
+      const before=(await commands(page)).length;
+      await find.fill("not-observed");
+      await root.getByText("No matching key groups in this SCAN capture.",{exact:true}).waitFor();
+      assert.equal((await commands(page)).length,before);
+    }
   });
 }
 

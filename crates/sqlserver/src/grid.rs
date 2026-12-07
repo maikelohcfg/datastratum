@@ -1,6 +1,8 @@
 //! Typed TDS table reads and reviewed, explicit transactions.
 mod edit;
 mod meta;
+mod movement;
+pub use movement::{MovementCommit, MovementSchema};
 mod value;
 
 pub use edit::{GridApply, GridPlan, GridVerification, VerificationPlan};
@@ -21,6 +23,7 @@ use value::{Binding, Statement};
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const BYTE_LIMIT: usize = 2 * 1024 * 1024;
 pub const GRID_EDIT_LIMIT: usize = 50;
+pub const GRID_COLUMN_LIMIT: usize = 256;
 
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +44,12 @@ pub struct GridPage {
     pub has_next: bool,
     pub has_previous: bool,
     pub limited: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub table: Option<TableDataInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub value_types: Option<Vec<String>>,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -51,6 +60,8 @@ pub struct GridOpened {
     pub identity: crate::Identity,
     pub page: GridPage,
     pub value_types: Vec<String>,
+    pub column_options: Vec<String>,
+    pub column_limit: usize,
 }
 
 #[derive(Clone, Serialize, ts_rs::TS)]
@@ -103,7 +114,9 @@ async fn select_rows(
         budget.reset_item(RESPONSE_LIMIT);
         match item {
             QueryItem::Metadata(set) => {
-                if columns.replace(set.columns().len()).is_some() || set.columns().len() > 256 {
+                if columns.replace(set.columns().len()).is_some()
+                    || set.columns().len() > GRID_COLUMN_LIMIT
+                {
                     return Err(Error::new(Kind::Limit));
                 }
             }
@@ -173,10 +186,18 @@ impl Session {
     }
 
     pub async fn grid_table(&mut self, object_id: i32) -> Result<GridTable, Error> {
+        self.grid_table_projected(object_id, None).await
+    }
+
+    pub async fn grid_table_projected(
+        &mut self,
+        object_id: i32,
+        columns: Option<&[String]>,
+    ) -> Result<GridTable, Error> {
         let mut client = self.grid_client()?;
         let result = timeout(
             READ_TIMEOUT,
-            meta::inspect(&mut client, &self.budget, object_id),
+            meta::inspect_projected(&mut client, &self.budget, object_id, columns),
         )
         .await
         .unwrap_or_else(|_| Err(Error::new(Kind::TimedOut)));
@@ -192,7 +213,13 @@ impl Session {
         let (statement, order) = page_statement(table, query, cursor)?;
         let mut client = self.grid_client()?;
         let result = timeout(READ_TIMEOUT, async {
-            let before = meta::inspect(&mut client, &self.budget, table.object_id).await?;
+            let before = meta::inspect_projected(
+                &mut client,
+                &self.budget,
+                table.object_id,
+                table.selection.as_deref(),
+            )
+            .await?;
             if &before != table {
                 return Err(Error::new(Kind::TargetChanged));
             }
@@ -203,7 +230,13 @@ impl Session {
                 usize::from(query.limit),
             )
             .await?;
-            let after = meta::inspect(&mut client, &self.budget, table.object_id).await?;
+            let after = meta::inspect_projected(
+                &mut client,
+                &self.budget,
+                table.object_id,
+                table.selection.as_deref(),
+            )
+            .await?;
             if &after != table {
                 return Err(Error::new(Kind::TargetChanged));
             }

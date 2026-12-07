@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { WorkbenchContext, WorkspaceList } from "../../../packages/contracts/src/index";
 import { Explorer, type DatabaseSource, type Source } from "./explorer";
 import { openDatabase } from "./explorer-native";
@@ -10,6 +10,9 @@ import { nativeMessage } from "./sql-native";
 import { mysqlFamily } from "./mysql-profile";
 import { CloseReview } from "./workbench";
 import { WorkspacePresentation, type ExplorerAction } from "./workspace-documents";
+import { explorerObjectKey, ownsExplorerObject, type ExplorerObject, type ExplorerReveal, type ScopedExplorerObject } from "./explorer-identity";
+import { navigateTabs } from "./layout";
+const DataMovementWorkspace = lazy(() => import("./data-movement-workspace"));
 import "./connection-shell.css";
 
 type ProfileRequest = { profile: string | null; serial: number };
@@ -48,6 +51,10 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   const [work, setWork] = useState<Record<string, DocumentRequest>>({});
   const [tabHost, setTabHost] = useState<HTMLDivElement | null>(null);
   const [explorerOpen, setExplorerOpen] = useState(true);
+  const [explorerObjects, setExplorerObjects] = useState<Record<string, ExplorerObject>>({});
+  const [reveal, setReveal] = useState<ExplorerReveal | null>(null);
+  const [movement, setMovement] = useState<{ mode: "copy" | "migrate"; initialSource?: { workspaceId: string; sessionId: string; schema?: string; object?: string }; serial: number } | null>(null);
+  const [movementActive, setMovementActive] = useState(false);
   const [closing, setClosing] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [limit, setLimit] = useState(0);
@@ -65,7 +72,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   const profileList = useProfileList(!solo && keys !== null);
   const latest = useRef({ keys, contexts, active, tabHost });
   latest.current = { keys, contexts, active, tabHost };
-  setForegroundWorkspace(solo ? null : active);
+  setForegroundWorkspace(solo || movementActive ? null : active);
 
   useEffect(() => {
     if (solo) return;
@@ -87,6 +94,25 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     }, () => { if (mounted) setSolo(true); });
     return () => { mounted = false; };
   }, [solo]);
+
+  const setExplorerObject = useCallback((key: string, object: ExplorerObject | null) => {
+    setExplorerObjects(previous => {
+      const current = previous[key];
+      if (object) return current && explorerObjectKey(current) === explorerObjectKey(object) ? previous : { ...previous, [key]: object };
+      if (!current) return previous;
+      const { [key]: _, ...rest } = previous;
+      return rest;
+    });
+  }, []);
+  const revealExplorerObject = useCallback((selection: ScopedExplorerObject) => {
+    if (!ownsExplorerObject(latest.current.contexts[selection.workspace], selection.object)) {
+      setNotice("The Explorer connection for this object is unavailable.");
+      return;
+    }
+    setExplorerOpen(true);
+    setReveal({ ...selection, serial: ++serial.current });
+    setNotice("");
+  }, []);
 
   function reportFor(key: string) {
     let report = reporters.current.get(key);
@@ -166,7 +192,16 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
 
   function dispatch(key: string, action: ExplorerAction) {
     if (ending.current.has(key)) return;
+    if (action.kind === "transfer-object" || action.kind === "migrate-database") {
+      const sessionId = action.kind === "transfer-object" ? action.object.sessionId : action.sessionId;
+      setMovement({ mode: action.kind === "transfer-object" ? "copy" : "migrate", serial: ++serial.current,
+        initialSource: { workspaceId: key, sessionId, ...(action.kind === "transfer-object" ? { schema: action.object.schema, object: action.object.name } : {}) } });
+      setMovementActive(true);
+      setNotice("");
+      return;
+    }
     setWork(old => ({ ...old, [key]: { action, serial: ++serial.current } }));
+    setMovementActive(false);
     setActive(key);
     setNotice("");
   }
@@ -213,6 +248,8 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     setInitial(keep);
     setRequests(keep);
     setWork(keep);
+    setExplorerObjects(keep);
+    setReveal(old => old && list.includes(old.workspace) ? old : null);
     setKeys(list);
     setActive(old => old && list.includes(old) ? old : anotherDocument(list) ?? list[0] ?? null);
   }
@@ -256,6 +293,12 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   if (!keys) return <div className="empty-workspace" role="status">Opening workbench…</div>;
   const sources: Source[] = keys.filter(key => !children.current.has(key) && contexts[key]).map(workspace => ({ workspace, context: contexts[workspace] }));
   const profiles = { ...profileList, open: (profile: string | null) => { void openProfile(profile); } };
+  const liveDatabases = keys.flatMap(workspace => contexts[workspace]?.state === "connected" ? [{ workspace, target: contexts[workspace].target }] : []);
+  const selectedObject = !movementActive && active && explorerObjects[active] && ownsExplorerObject(contexts[active], explorerObjects[active])
+    ? { workspace: active, object: explorerObjects[active] } : null;
+  const revealSource = reveal && ownsExplorerObject(contexts[reveal.workspace], reveal.object) ? reveal : null;
+  const movementLabel = movement?.mode === "migrate" ? "Migrate schema and data" : "Transfer data";
+  function closeMovement() { setMovement(null); setMovementActive(false); }
   const affected = closing ? [closing, ...[...children.current].flatMap(([child, parent]) => parent === closing ? [child] : [])] : [];
   const closingTabs = Array.from(tabHost?.querySelectorAll('[role="tab"][aria-controls]') ?? [])
     .filter(tab => affected.some(key => tab.getAttribute("aria-controls") === "workspace-pane-" + key));
@@ -264,29 +307,40 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   const unsavedDocuments = closingTabs.some(tab => !tab.id.endsWith("-tab-connection"));
   return <div className="connection-shell" data-explorer-open={explorerOpen}>
     <Explorer sources={sources} profiles={profiles} connect={database} dispatch={dispatch} close={setClosing}
+      activeObject={selectedObject} reveal={revealSource} liveDatabases={liveDatabases} parentWorkspace={key => children.current.get(key) ?? key}
+      notice={setNotice} clearReveal={() => setReveal(null)} openTransfer={() => { setMovement({ mode: "copy", serial: ++serial.current }); setMovementActive(true); }}
       openWindow={profileId => { void invoke("workbench_window_open", { profileId }).catch(reason =>
         setNotice(nativeMessage(reason, "A new window could not be opened."))); }}
       utilities={action => void utility(action)} liveScopes={keys} hidden={!explorerOpen} atLimit={keys.length >= limit && !keys.some(key => contexts[key]?.state === "disconnected")}/>
     <div className="connection-content">
       {!explorerOpen && <button className="window-show-explorer icon-button" aria-label="Show Explorer" onClick={() => setExplorerOpen(true)}><Icon name="side"/></button>}
-      <div className="editor-tabs window-document-tabs" role="tablist" aria-label="Workspace documents" ref={setTabHost}/>
+      <div className="editor-tabs window-document-tabs" role="tablist" aria-label="Workspace documents" ref={setTabHost}>
+        {movement && <div className="table-doc-tab" onKeyDown={event => navigateTabs(event, tabHost ?? event.currentTarget)}><button className="editor-tab" role="tab" id="data-movement-tab"
+          aria-controls="data-movement-panel" aria-selected={movementActive} tabIndex={movementActive ? 0 : -1} onClick={() => setMovementActive(true)}
+          onKeyDown={event => { if (event.key === "Delete") { event.preventDefault(); closeMovement(); } }}><Icon name="activity"/>{movementLabel}</button>
+          <button className="table-close-tab" aria-label={"Close " + movementLabel.toLowerCase()} onClick={closeMovement}><Icon name="close"/></button></div>}
+      </div>
       {notice && <p className="connection-notice" role="status">{notice} <button className="text-action" onClick={() => setNotice("")}>Dismiss</button></p>}
       {keys.map(key => <WorkspaceKey.Provider key={key} value={key}>
         <WorkspacePresentation.Provider value={{
-          tabHost, active: active === key, activate: () => setActive(key), target: description(confirmed.current.get(key) ?? contexts[key], true),
+          tabHost, active: !movementActive && active === key, activate: () => { setMovementActive(false); setActive(key); }, target: description(confirmed.current.get(key) ?? contexts[key], true),
           request: work[key], clear: () => {
             const consumed = work[key]?.serial;
             setWork(old => { if (old[key]?.serial !== consumed) return old; const { [key]: _, ...rest } = old; return rest; });
           },
           dismiss: () => setActive(current => current === key ? anotherDocument(keys.filter(candidate => candidate !== key)) : current),
-          explorerOpen, toggleExplorer: () => setExplorerOpen(value => !value),
+          explorerOpen, toggleExplorer: () => setExplorerOpen(value => !value), setExplorerObject, revealExplorerObject,
         }}>
-          <div className="connection-pane" id={"workspace-pane-" + key} role="tabpanel" aria-label={description(confirmed.current.get(key) ?? contexts[key], true)} hidden={key !== active} inert={key !== active}>
+          <div className="connection-pane" id={"workspace-pane-" + key} role="tabpanel" aria-label={description(confirmed.current.get(key) ?? contexts[key], true)} hidden={movementActive || key !== active} inert={movementActive || key !== active}>
             {pane({ workspace: key, initial: initial[key], report: reportFor(key), request: requests[key] ?? null, profiles, prepareClose: prepareFor(key) })}
           </div>
         </WorkspacePresentation.Provider>
       </WorkspaceKey.Provider>)}
-      {!active && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
+      {movement && <div className="connection-pane" id="data-movement-panel" role="tabpanel" aria-labelledby="data-movement-tab" hidden={!movementActive} inert={!movementActive}>
+        <Suspense fallback={<p role="status">Opening data movement…</p>}><DataMovementWorkspace key={movement.serial} mode={movement.mode}
+          initialSource={movement.initialSource} close={closeMovement}/></Suspense>
+      </div>}
+      {!active && !movementActive && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
     </div>
     {closing && <CloseReview title={"Disconnect " + description(contexts[closing], children.current.has(closing)) + "?"} action="Disconnect"
       body={(affected.length > 1 ? `This closes the server connection and its ${affected.length - 1} open ${affected.length === 2 ? "database" : "databases"}.`

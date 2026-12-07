@@ -2,6 +2,7 @@
 pub mod catalog;
 pub mod editor;
 mod location;
+pub mod movement;
 mod platform;
 pub mod private_fixture;
 pub mod restricted_read;

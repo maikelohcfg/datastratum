@@ -540,7 +540,15 @@ export type LiveDiagramTarget = { engine: DiagramEngine, sessionId: string, };
 
 export type DiagramObjectRef = { schema: string, name: string, };
 
-export type DiagramPage = { after: DiagramObjectRef | null, search: string, includeSystemTables: boolean, exact?: DiagramObjectRef, };
+export type DiagramPage = { after: DiagramObjectRef | null, search: string, includeSystemTables: boolean, exact?: DiagramObjectRef,
+/**
+ * Return matching object identities without reading their details.
+ */
+namesOnly?: boolean,
+/**
+ * Return the selected table and accessible tables with a direct foreign key to or from it.
+ */
+relatedTo?: DiagramObjectRef, };
 
 export type DiagramObjectKind = "table" | "collection" | "key_group" | "file";
 
@@ -607,6 +615,38 @@ export type TransferProof = { matched: number, missing: number, different: numbe
 export type TransferRangeProof = { chunk: number, firstKey: string, lastKey: string, matched: number, missing: number, different: number, };
 
 export type TransferStatus = { id: string, source: TransferEndpoint, destination: TransferEndpoint, phase: TransferPhase, approvalId: string | null, manifest: string | null, keyHash: string | null, rows: number, chunks: number, acknowledgedRows: number, observedRows: number, completedChunks: number, existingRows: number, chunkRows: number, chunkBytes: number, firstKey: string | null, lastKey: string | null, message: string, nativeCode: number | null, sqlstate: string | null, proof: TransferProof | null, recovery: TransferRangeProof | null, unknownAttempts: number, conflict: TransferDifference | null, storeUtc: boolean, mappings: Array<TransferMapping>, };
+
+export type MovementMode = "copy" | "migrate";
+
+export type MovementEngine = "postgres" | "mysql" | "mariadb" | "sqlite" | "duckdb" | "parquet" | "sqlserver" | "mongodb" | "redis" | "valkey";
+
+export type MovementEndpointId = { workspaceId: string, sessionId: string, };
+
+export type MovementEndpoint = { id: MovementEndpointId, engine: MovementEngine, name: string, database: string, environment: string, writeBlocker: string | null, };
+
+export type MovementObjects = { objects: Array<DiagramObjectRef>, nextAfter: DiagramObjectRef | null, };
+
+export type MovementColumnMapping = { source: string, destination: string, };
+
+export type MovementRequest = { mode: MovementMode, source: MovementEndpointId, sourceObjects: Array<DiagramObjectRef>, destination: MovementEndpointId, destinationObject: DiagramObjectRef | null, destinationNamespace: string | null,
+/**
+ * None proposes exact-name mappings. Some is the operator's mapping.
+ */
+mappings: Array<MovementColumnMapping> | null, };
+
+export type MovementColumnInfo = { name: string, nativeType: string, nullable: boolean, writable: boolean, required: boolean, };
+
+export type MovementMappingReview = { mapping: MovementColumnMapping, sourceType: string, destinationType: string, issue: string | null, };
+
+export type MovementStep = { description: string, statement: string | null, };
+
+export type MovementReview = { id: string, request: MovementRequest, source: MovementEndpoint, destination: MovementEndpoint, sourceColumns: Array<MovementColumnInfo>, destinationColumns: Array<MovementColumnInfo>, mappings: Array<MovementMappingReview>, steps: Array<MovementStep>, issues: Array<string>, };
+
+export type MovementPhase = "running" | "verified" | "failed" | "partial" | "stopped" | "outcome_unknown";
+
+export type MovementReceipt = { id: string, phase: MovementPhase, rowsCommitted: string, rowsVerified: string, stepsCommitted: number, stepsVerified: number, message: string, };
+
+export type MovementHistory = { mode: MovementMode, source: string, destination: string, receipt: MovementReceipt, };
 
 export type SnapshotCoverage = "captured_scope" | "limited";
 
@@ -807,13 +847,13 @@ export type SqliteTableObservation = "proposed" | "original" | "different" | "mi
 
 export type SqliteTableReceipt = { state: SqliteTableOutcome, reviewId: string, message: string, code: number | null, current: Array<Value> | null, verification: SqliteTableObservation | null, verificationSession: string | null, };
 
-export type SqliteTableSnapshot = { sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, query: TableQuery, canDelete: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
+export type SqliteTableSnapshot = { sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, query: TableQuery, canDelete: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
 
 export type SqliteTableDirection = "refresh" | "next" | "previous";
 
 export type SqliteTableResolution = "discard" | "rebase";
 
-export type SqliteGridCommand = { "kind": "query", query: TableQuery, } | { "kind": "stage", changes: Array<TableEditRequest>, } | { "kind": "review" } | { "kind": "apply", reviewId: string, } | { "kind": "discard", changeId: string | null, } | { "kind": "verify", reviewId: string, };
+export type SqliteGridCommand = { "kind": "query", query: TableQuery, } | { "kind": "columns", columns: Array<string>, query: TableQuery, } | { "kind": "stage", changes: Array<TableEditRequest>, } | { "kind": "review" } | { "kind": "apply", reviewId: string, } | { "kind": "discard", changeId: string | null, } | { "kind": "verify", reviewId: string, };
 
 export type DuckdbSourceKind = "database" | "parquet";
 
@@ -849,9 +889,9 @@ export type DuckdbSourceReceipt = { sessionId: string, selectionId: string, requ
 
 export type DuckdbSourcePreview = { sessionId: string, tableId: string | null, columns: Array<Column>, rows: Array<Array<Value>>, limited: boolean, };
 
-export type DuckdbDataPage = { sessionId: string, tableId: string | null, dataId: string, version: number, page: number, query: TableQuery, columns: Array<TableColumnInfo>, keyColumns: Array<number>, rows: Array<Array<Value>>, rowIds: Array<string>, hasNext: boolean, hasPrevious: boolean, limited: boolean, canWrite: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
+export type DuckdbDataPage = { sessionId: string, tableId: string | null, dataId: string, version: number, page: number, query: TableQuery, columns: Array<TableColumnInfo>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<Array<Value>>, rowIds: Array<string>, hasNext: boolean, hasPrevious: boolean, limited: boolean, canWrite: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
 
-export type DuckdbDataCommand = { "kind": "open", tableId: string | null, } | { "kind": "page", version: number, direction: SqliteTableDirection, } | { "kind": "query", version: number, query: TableQuery, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
+export type DuckdbDataCommand = { "kind": "open", tableId: string | null, } | { "kind": "page", version: number, direction: SqliteTableDirection, } | { "kind": "query", version: number, query: TableQuery, } | { "kind": "columns", version: number, columns: Array<string>, query: TableQuery, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
 
 export type DuckdbSourceErrorKind = "missing" | "replaced" | "protected" | "invalid" | "permission" | "stale" | "busy" | "limit" | "unavailable";
 
@@ -1095,7 +1135,7 @@ export type MysqlTableObservation = "proposed" | "original" | "different" | "mis
 
 export type MysqlTableReceipt = { state: MysqlTableOutcome, reviewId: string, message: string, code: number | null, sqlstate: string | null, current: Array<Value | null> | null, observed: boolean, verification: MysqlTableObservation | null, verificationSession: string | null, affectedRows: number | null, changeId: string | null, observations: Array<MysqlGridObservation>, };
 
-export type MysqlTableSnapshot = { source: MysqlCatalogSource, dataId: string, objectName: string, version: number, columns: Array<MysqlTableField>,
+export type MysqlTableSnapshot = { source: MysqlCatalogSource, dataId: string, objectName: string, version: number, columns: Array<MysqlTableField>, columnOptions: Array<string>, columnLimit: number,
 /**
  * None represents an unavailable cell. SQL NULL is encoded as Value::Null.
  */

@@ -580,6 +580,16 @@ impl MongoConnection {
         datastratum_mongodb::diagram::live_diagram(&self.database, page).await
     }
 
+    pub fn movement(&self) -> datastratum_mongodb::movement::Session {
+        datastratum_mongodb::movement::Session::new(&self.database)
+    }
+
+    pub fn movement_verifier(&self) -> Result<datastratum_mongodb::movement::Independent, Error> {
+        let database = GuardedDatabase::open(self.options.clone(), self.database_name())
+            .map_err(|_| Error::Configuration)?;
+        Ok(datastratum_mongodb::movement::Independent::new(database))
+    }
+
     pub async fn validator(
         &self,
         collection: &str,

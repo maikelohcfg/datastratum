@@ -31,8 +31,10 @@ mod edit;
 pub use edit::{StringConflict, StringEditOutcome};
 mod grid;
 mod hash;
+mod movement;
 pub use grid::{GridChange, GridOutcome, GridRequest};
 pub use hash::HashValue;
+pub use movement::{KeyImage, KeyMovement, KeyMovementOutcome, KeyMovementReader, KeyPayload};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Transport {
@@ -56,7 +58,7 @@ struct Endpoint {
 const MAX_CA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PASSWORD_BYTES: usize = 16 * 1024;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Identity {
     version: Option<String>,
     run_id: Option<String>,

@@ -1,6 +1,9 @@
 use super::{Statement, select_rows};
 use crate::{Error, Kind, Tds, net::Budget};
 use datastratum_core::{Row, TableColumnInfo, TableDataInfo, Value};
+use std::collections::HashSet;
+
+const CATALOG_COLUMNS: usize = 4096;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct GridTable {
@@ -11,6 +14,8 @@ pub struct GridTable {
     created: String,
     modified: String,
     memory_optimized: bool,
+    column_options: Vec<String>,
+    pub(super) selection: Option<Vec<String>>,
     pub(super) columns: Vec<GridColumn>,
     pub(super) key: Vec<usize>,
     pub(super) rowversion: Option<usize>,
@@ -37,6 +42,22 @@ pub(super) struct GridColumn {
 }
 
 impl GridTable {
+    pub fn movement_version(&self) -> (&str, &str) {
+        (&self.created, &self.modified)
+    }
+
+    pub fn column_options(&self) -> &[String] {
+        &self.column_options
+    }
+    pub fn same_catalog(&self, other: &Self) -> bool {
+        self.object_id == other.object_id
+            && self.schema == other.schema
+            && self.name == other.name
+            && self.kind == other.kind
+            && self.created == other.created
+            && self.modified == other.modified
+            && self.column_options == other.column_options
+    }
     pub fn value_types(&self) -> Vec<String> {
         self.columns
             .iter()
@@ -76,6 +97,8 @@ impl GridTable {
             Some("This view opens as a read-only sample.")
         } else if self.key.is_empty() {
             Some("This table has no supported primary key. Showing one bounded sample.")
+        } else if self.columns.len() < self.column_options.len() {
+            Some("Editing requires all table columns. This column selection is read-only.")
         } else if self.memory_optimized {
             Some("Memory-optimized tables open in read-only mode.")
         } else if !self.can_insert && !self.can_update && !self.can_delete {
@@ -179,10 +202,19 @@ pub(super) async fn inspect(
     budget: &Budget,
     object_id: i32,
 ) -> Result<GridTable, Error> {
+    inspect_projected(client, budget, object_id, None).await
+}
+
+pub(super) async fn inspect_projected(
+    client: &mut Tds,
+    budget: &Budget,
+    object_id: i32,
+    selection: Option<&[String]>,
+) -> Result<GridTable, Error> {
     if object_id <= 0 {
         return Err(Error::new(Kind::Invalid));
     }
-    let sql = "SELECT TOP (257) s.name,o.name,CONVERT(nvarchar(5),CASE o.type WHEN 'U' THEN 'table' ELSE 'view' END),
+    let sql = "SELECT TOP (@P2) s.name,o.name,CONVERT(nvarchar(5),CASE o.type WHEN 'U' THEN 'table' ELSE 'view' END),
             CONVERT(nvarchar(30),o.create_date,126), CONVERT(nvarchar(30),o.modify_date,126),
             CONVERT(bit,COALESCE(tb.is_memory_optimized,0)),
             CONVERT(bit,COALESCE(HAS_PERMS_BY_NAME(QUOTENAME(s.name)+N'.'+QUOTENAME(o.name),'OBJECT','INSERT'),0)),
@@ -205,8 +237,9 @@ pub(super) async fn inspect(
         WHERE o.object_id=@P1 AND o.type IN ('U','V') AND o.is_ms_shipped=0 ORDER BY c.column_id";
     let mut statement = Statement::new(sql);
     statement.int(object_id);
-    let result = select_rows(client, budget, &statement, 257).await?;
-    if result.limited || result.rows.len() > 256 {
+    statement.int(CATALOG_COLUMNS as i32 + 1);
+    let result = select_rows(client, budget, &statement, CATALOG_COLUMNS + 1).await?;
+    if result.limited || result.rows.len() > CATALOG_COLUMNS {
         return Err(Error::new(Kind::Limit));
     }
     let first = result
@@ -260,10 +293,16 @@ pub(super) async fn inspect(
     } else {
         vec![]
     };
+    let column_options = columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<Vec<_>>();
+    let (columns, key) = project_columns(columns, key, selection)?;
     let rowversion = columns.iter().position(|column| column.ty == "timestamp");
     let kind = text(first, 2)?.to_owned();
     let memory_optimized = flag(first, 5)?;
-    let writable = kind == "table" && !key.is_empty() && !memory_optimized;
+    let projected = columns.len() < column_options.len();
+    let writable = kind == "table" && !key.is_empty() && !memory_optimized && !projected;
     Ok(GridTable {
         object_id,
         schema: text(first, 0)?.to_owned(),
@@ -272,6 +311,8 @@ pub(super) async fn inspect(
         created: text(first, 3)?.to_owned(),
         modified: text(first, 4)?.to_owned(),
         memory_optimized,
+        column_options,
+        selection: selection.filter(|_| projected).map(<[String]>::to_vec),
         columns,
         key,
         rowversion,
@@ -279,6 +320,62 @@ pub(super) async fn inspect(
         can_update: writable && flag(first, 7)?,
         can_delete: writable && flag(first, 8)?,
     })
+}
+
+fn project_columns(
+    columns: Vec<GridColumn>,
+    key: Vec<usize>,
+    selection: Option<&[String]>,
+) -> Result<(Vec<GridColumn>, Vec<usize>), Error> {
+    let limit = super::GRID_COLUMN_LIMIT;
+    if selection.is_none() && columns.len() <= limit {
+        return Ok((columns, key));
+    }
+    let required: HashSet<_> = key.iter().copied().collect();
+    let picked: HashSet<_> = if let Some(names) = selection {
+        if !(1..=limit).contains(&names.len())
+            || names
+                .iter()
+                .any(|name| name.encode_utf16().count() > 128 || name.contains('\0'))
+        {
+            return Err(Error::new(Kind::Invalid));
+        }
+        let names_set: HashSet<_> = names.iter().map(String::as_str).collect();
+        let indices: HashSet<_> = columns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, column)| names_set.contains(column.name.as_str()).then_some(index))
+            .collect();
+        if names_set.len() != names.len() || indices.len() != names.len() {
+            return Err(Error::new(Kind::Invalid));
+        }
+        required.union(&indices).copied().collect()
+    } else {
+        required
+            .iter()
+            .copied()
+            .chain((0..columns.len()).filter(|index| !required.contains(index)))
+            .take(limit)
+            .collect()
+    };
+    if picked.len() > limit {
+        return Err(Error::new(Kind::Invalid));
+    }
+    let mut positions = vec![0; columns.len()];
+    let projected = columns
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| picked.contains(index))
+        .enumerate()
+        .map(|(new, (old, column))| {
+            positions[old] = new;
+            column
+        })
+        .collect();
+    Ok((
+        projected,
+        key.into_iter().map(|index| positions[index]).collect(),
+    ))
 }
 
 fn text(row: &Row, index: usize) -> Result<&str, Error> {

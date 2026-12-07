@@ -2,6 +2,7 @@
 mod batch;
 mod grid;
 mod input;
+mod movement;
 mod rows;
 mod schema;
 
@@ -9,6 +10,11 @@ use super::{CatalogObject, Error, Failure, Family, IO_TIMEOUT, MysqlConnection, 
 pub use batch::{TableGridApply, TableGridBatch, TableGridEvidence};
 use datastratum_core::{MysqlTableEditKind, TableQuery, Value};
 pub use grid::TableGridCursor;
+pub use movement::{
+    MovementColumn, MovementDefinition, MovementForeignKey, MovementIndex, MovementTable,
+    MovementWrite,
+};
+pub const TABLE_GRID_COLUMN_LIMIT: usize = schema::MAX_COLUMNS;
 use mysql_async::{Conn, prelude::Queryable};
 use rows::rows;
 use schema::{Shape, quoted};
@@ -109,6 +115,7 @@ impl Source {
 #[derive(Clone, Debug)]
 pub struct TablePage {
     pub columns: Vec<TableColumn>,
+    pub column_options: Vec<String>,
     /// An absent cell means the type or size cannot be captured. SQL NULL is Value::Null.
     pub rows: Vec<Vec<Option<Value>>>,
     pub key: Option<usize>,
@@ -288,6 +295,7 @@ impl MysqlConnection {
             let key = shape.key;
             Ok(TablePage {
                 columns: shape.columns(),
+                column_options: Vec::new(),
                 key,
                 rows: data.values,
                 next: data.next,
@@ -307,15 +315,31 @@ impl MysqlConnection {
         query: &TableQuery,
         after: Option<&TableGridCursor>,
     ) -> Res<TablePage> {
+        self.table_grid_page_with_columns(object, query, after, None)
+            .await
+    }
+
+    pub async fn table_grid_page_with_columns(
+        &mut self,
+        object: &CatalogObject,
+        query: &TableQuery,
+        after: Option<&TableGridCursor>,
+        columns: Option<&[String]>,
+    ) -> Res<TablePage> {
+        if columns.is_some_and(|columns| columns.len() > TABLE_GRID_COLUMN_LIMIT) {
+            return Err(TableFailure::Invalid.into());
+        }
         let db = self.table_database()?.to_owned();
         let source = self.table_source();
         self.table_begin(false).await?;
         let result = bounded(async {
-            let shape = Shape::load(&mut self.conn, &db, object, self.report.family).await?;
+            let (shape, column_options) =
+                Shape::load_grid(&mut self.conn, &db, object, self.report.family, columns).await?;
             let (rows, grid_next) =
                 grid::page(&mut self.conn, &source, &shape, query, after).await?;
             Ok(TablePage {
                 columns: shape.grid_columns(),
+                column_options,
                 key: shape.key,
                 rows,
                 next: None,

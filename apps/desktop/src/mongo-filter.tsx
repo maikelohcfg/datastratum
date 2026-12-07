@@ -48,29 +48,30 @@ export function scalarType(raw: string) {
   throw new Error("Check the canonical value for " + tag + ".");
 }
 
-export function MongoFilter({ database, collection, applied, comparison, identity = false, dismiss, submit }: {
+export function MongoFilter({ database, collection, applied, comparison, identity = false, preferredField, preferredValue, dismiss, submit }: {
   database: string; collection: string; applied: MongoEqualityFilter | null; identity?: boolean; dismiss: () => void;
-  comparison: MongoGridComparison | null;
+  comparison: MongoGridComparison | null; preferredField?: string; preferredValue?: string;
   submit: (value: MongoEqualityFilter, comparison: MongoGridComparison | null) => Promise<string | undefined>;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null), input = useRef<HTMLInputElement>(null);
-  const [field, setField] = useState(identity ? "_id" : applied?.field ?? "");
-  const [raw, setRaw] = useState(identity && applied?.field !== "_id" ? "" : applied?.valueEjson ?? "");
-  const [op, setOp] = useState(comparison?.kind === "contains" || comparison?.kind === "between" ? comparison.kind : "equals");
-  const [upper, setUpper] = useState(comparison?.kind === "between" ? comparison.upperEjson : "");
+  const dialog = useRef<HTMLDialogElement>(null), input = useRef<HTMLInputElement>(null), valueInput = useRef<HTMLTextAreaElement>(null);
+  const [field, setField] = useState(identity ? "_id" : preferredField ?? applied?.field ?? "");
+  const [raw, setRaw] = useState(preferredField !== undefined ? preferredValue ?? ""
+    : identity && applied?.field !== "_id" ? "" : applied?.valueEjson ?? "");
+  const [op, setOp] = useState(!preferredField && (comparison?.kind === "contains" || comparison?.kind === "between") ? comparison.kind : "equals");
+  const [upper, setUpper] = useState(!preferredField && comparison?.kind === "between" ? comparison.upperEjson : "");
   const [serverError, setServerError] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
-    const sheet = dialog.current!;
+    const sheet = dialog.current!, previous = document.activeElement;
     sheet.showModal();
-    input.current?.focus();
+    (preferredField || identity ? valueInput.current : input.current)?.focus();
     return () => {
       mounted.current = false;
       sheet.close();
-      document.getElementById("filter")?.focus();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
   }, []);
   let type = "", issue = "";
@@ -99,11 +100,11 @@ export function MongoFilter({ database, collection, applied, comparison, identit
         if (failure) setServerError(failure); else dismiss();
       }
     }}>
-      <header><h2 id="mg-filter-title">{identity ? "Select document by _id" : "Filter documents"}</h2><p>{database} / {collection}</p></header>
+      <header><h2 id="mg-filter-title">{identity ? "Select document by _id" : preferredField ? "Filter " + preferredField : "Filter documents"}</h2><p>{database} / {collection}</p></header>
       <div className="mg-filter-main">
         <label htmlFor="filter-field">Top-level field</label>
         <input id="filter-field" ref={input} value={field} aria-describedby="mg-field-hint" spellCheck={false}
-          autoCapitalize="off" autoComplete="off" readOnly={identity} disabled={busy} onChange={e => { setField(e.target.value); setServerError(""); }} />
+          autoCapitalize="off" autoComplete="off" readOnly={identity || preferredField !== undefined} disabled={busy} onChange={e => { setField(e.target.value); setServerError(""); }} />
         <small id="mg-field-hint">Dots and $ are part of the literal field name.</small>
         {!identity && <label>Comparison
           <select value={op} disabled={busy} onChange={event => { setOp(event.target.value as typeof op); setServerError(""); }}>
@@ -111,7 +112,7 @@ export function MongoFilter({ database, collection, applied, comparison, identit
           </select>
         </label>}
         <label htmlFor="filter-value">Canonical Extended JSON value</label>
-        <textarea id="filter-value" value={raw} aria-describedby="mg-value-hint" spellCheck={false}
+        <textarea id="filter-value" ref={valueInput} value={raw} aria-describedby="mg-value-hint" spellCheck={false}
           autoCapitalize="off" autoComplete="off" disabled={busy} onChange={e => { setRaw(e.target.value); setServerError(""); }} />
         <small id="mg-value-hint">{identity ? "Enter a canonical BSON scalar or an exact bson: token from a document row." : 'Use null for a present BSON null and "" for an empty string.'}</small>
         {!identity && op === "between" && <label>Upper value, inclusive

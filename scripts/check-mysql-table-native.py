@@ -188,6 +188,17 @@ INSERT INTO fixture_grid_simple VALUES (1,''),(2,'delete');
 CREATE USER 'ds_grid_writer'@'%' IDENTIFIED BY '{secret}' REQUIRE SSL;
 GRANT SELECT,UPDATE,INSERT,DELETE ON {DATABASE}.* TO 'ds_grid_writer'@'%'
 """)
+            for width in (65, 129, 257):
+                fields = [f"c{i} INT" for i in range(1, width - 2)]
+                fields += ["large_value LONGTEXT", "weight DOUBLE", "id BIGINT PRIMARY KEY"]
+                fixture._admin(f"""USE {DATABASE};
+CREATE TABLE fixture_wide_{width} ({', '.join(fields)}) ENGINE=InnoDB;
+INSERT INTO fixture_wide_{width} (c{width-3},large_value,weight,id)
+VALUES (7, REPEAT('x', 16000),1.5,9007199254740993),(8,'',1.0,9007199254740994);""")
+            fields = ", ".join(f"c{i} INT" for i in range(1, 67))
+            fixture._admin(f"""USE {DATABASE};
+CREATE TABLE fixture_wide_keyless ({fields}) ENGINE=InnoDB;
+INSERT INTO fixture_wide_keyless (c66) VALUES (1),(2);""")
             env = {**os.environ, "DS_TABLE_ROOT": temp, "DS_TABLE_FAMILY": family,
                    "DS_TABLE_PORT": str(proxy.server_address[1])}
             with subprocess.Popen([binary, "--ignored", "--exact", "grid_batch_data", "--nocapture"], env=env) as child:

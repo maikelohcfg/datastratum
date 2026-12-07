@@ -3,14 +3,16 @@ import type {DuckdbDataCommand, DuckdbDataPage, DuckdbSourceReceipt, SqliteTable
 import {catalogText} from "./catalog-identifier";
 import {sourceProblem} from "./duckdb-source-native";
 import {useGridSelection,type GridEditDirection} from "./grid-edit-controls";
-import {GridQueryForm} from "./grid-query-form";
+import {useGridQuery} from "./grid-query-form";
+import {nextGridCell,useGridColumnOrder} from "./grid-column-order";
 import {Icon} from "./icons";
 import {localFilterValue} from "./local-grid-query";
 import {invoke} from "./native";
 import {sqlValueText} from "./sql-result-grid";
 import {TableDialog} from "./table-forms";
+import {projectedTableQuery,TableColumnChooser} from "./table-column-chooser";
 import {SqliteBatchDialog,SqliteInlineEditor,SqliteInsertDialog} from "./sqlite-grid-edit";
-import {textLabel} from "./table-values";
+import {postgresInput,textLabel} from "./table-values";
 import {TableRowGrid, type Position} from "./table-row-grid";
 import "./table-workspace.css";
 import "./mysql-table.css";
@@ -35,19 +37,21 @@ export function checkedDuckdbData(page: DuckdbDataPage|null, sessionId:string, d
   return page;
 }
 
-export function DuckdbTableData({initial, receipt, name, schema, visible, available, check, update}:{
+export function DuckdbTableData({initial, receipt, name, schema, visible, available, check, update, revealInExplorer}:{
   initial:DuckdbDataPage; receipt:DuckdbSourceReceipt; name:string; schema?:string; visible:boolean; available:boolean; check:()=>void;
-  update:(page:DuckdbDataPage)=>void;
+  update:(page:DuckdbDataPage)=>void; revealInExplorer?:()=>void;
 }) {
   const [page,setPage]=useState(initial),[position,setPosition]=useState<Position>({row:0,column:0});
   const [pending,setPending]=useState(false),[problem,setProblem]=useState(""),[uncertain,setUncertain]=useState(false);
-  const [modal,setModal]=useState<"sort"|"filter"|"inspect"|"insert"|"batch"|null>(null);
+  const [modal,setModal]=useState<"inspect"|"insert"|"batch"|"columns"|null>(null);
   const [inline,setInline]=useState<Position|null>(null);
   const selection=useGridSelection();
   const alive=useRef(true), busy=useRef(false), root=useRef<HTMLElement>(null);
   useLayoutEffect(()=>{alive.current=true;return ()=>{alive.current=false;};},[]);
   useLayoutEffect(()=>{if(!visible || !available){setModal(null);setInline(null);}},[visible,available]);
   const {query, columns, rows, keyColumns, batch, batchReceipt}=page;
+  const columnsOrder=useGridColumnOrder(JSON.stringify(["duckdb",receipt.kind,receipt.path,receipt.databaseName,schema ?? "",name]),
+    columns.map(column=>column.name),!visible || !!inline);
   const point={row:Math.min(position.row,Math.max(0,rows.length-1)),column:Math.min(position.column,columns.length-1)};
   const keys=rows.map((row,index)=>keyColumns.length ? JSON.stringify(keyColumns.map(i=>row[i])) : page.page+"-"+index);
   const unknown=batchReceipt?.state==="commit_unknown",conflict=batchReceipt?.state==="conflict";
@@ -68,7 +72,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       if(!alive.current)return;
       if(response.version<page.version)throw new Error("An earlier native page was returned.");
       setPage(response);update(response);setUncertain(false);
-      if(command.kind==="query" || command.kind==="open" || command.kind==="page" && !keyColumns.length)selection.clear();
+      if(command.kind==="query" || command.kind==="columns" || command.kind==="open" || command.kind==="page" && !keyColumns.length)selection.clear();
       if(["query","open","page"].includes(command.kind))setPosition(point=>({...point,row:0}));
       if(keyboard)requestAnimationFrame(()=>[...(root.current?.querySelectorAll<HTMLElement>('[role="gridcell"][tabindex="0"],.mt-field[aria-pressed=true]')??[])]
         .find(element=>element.getClientRects().length)?.focus());
@@ -112,8 +116,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       .find(el=>el.getClientRects().length)?.focus());
   }
   function move(p:Position,direction:GridEditDirection) {
-    focus({row:direction==="down"?Math.min(rows.length-1,p.row+1):p.row,
-      column:direction==="down"?p.column:Math.max(0,Math.min(columns.length-1,p.column+(direction==="forward"?1:-1)))});
+    focus(nextGridCell(columnsOrder.order,rows.length,p,direction));
   }
   function renderInline(row:number,column:number) {
     if(inline?.row!==row || inline.column!==column || !rows[row])return;
@@ -126,6 +129,12 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     if(unknown || conflict){setModal("batch");return;}
     if(canWrite)void run({kind:"review",version:page.version},false,()=>setModal("batch"));
   }
+  const gridQuery=useGridQuery({maxFilters:8, columns:columns.map(c=>({...c, name:catalogText(c.name).text,
+    contains:c.nativeType==="VARCHAR",between:c.comparable && !["BLOB","BOOLEAN"].includes(c.nativeType)})),
+    keyColumns, query, active:visible && isOpen, disabled:pending || !!inline,
+    parseValue:(column,text)=>localFilterValue(column,text),
+    submit:next=>{void run({kind:"query",version:page.version,query:next});},
+  });
   return <section className="mt-workspace st-workspace duck-data-workspace" role="tabpanel" ref={root}
     hidden={!visible} aria-labelledby={"duck-data-tab-"+page.dataId} id={"duck-data-"+page.dataId}>
     <div className="sc-target"><Icon name="database"/><strong>{catalogText(receipt.name).text}</strong>
@@ -136,8 +145,12 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     <div className="mt-tools">
       <button className="sc-button" disabled={!available || pending || unknown || !!inline} onClick={()=>uncertain?void run({kind:"open",tableId:page.tableId}):turn("refresh")}><Icon name="refresh"/>{uncertain?"Check table state":"Refresh rows"}</button>
       <button className="sc-button" disabled={!isOpen || pending || !rows.length} onClick={()=>setModal("inspect")}><Icon name="search"/>Inspect value</button>
-      <button className="sc-button" disabled={!isOpen || pending || !!inline} onClick={()=>setModal("filter")}>Filter rows{query.filters.length?" ("+query.filters.length+")":""}</button>
-      <button className="sc-button" disabled={!isOpen || pending || !!inline} onClick={()=>setModal("sort")}>Sort rows{query.order.length?" ("+query.order.length+")":""}</button>
+      {!!page.columnOptions?.length && <button className="sc-button" disabled={!isOpen || pending || !!inline || !!batch.changes.length}
+        onClick={()=>{setProblem("");setModal("columns");}}><Icon name="columns"/>
+        {page.columnOptions.length > columns.length ? "Columns ("+columns.length+" of "+page.columnOptions.length+")" : "Columns"}</button>}
+      <button className="sc-button" disabled={!isOpen || pending || !!inline} onClick={()=>gridQuery.open("filter")}>Filter rows{query.filters.length?" ("+query.filters.length+")":""}</button>
+      <button className="sc-button" disabled={!isOpen || pending || !!inline} onClick={()=>gridQuery.open("sort")}>Sort rows{query.order.length?" ("+query.order.length+")":""}</button>
+      {revealInExplorer && <button className="sc-button" onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}
       {page.canWrite && <>
         <button className="sc-button" disabled={!canEdit(point) || !!inline} onClick={()=>edit(point)}><Icon name="edit"/>Edit cell</button>
         <button className="sc-button" disabled={!canWrite || !!inline} onClick={()=>{setProblem("");setModal("insert");}}><Icon name="plus"/>Insert row</button>
@@ -148,7 +161,10 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     </div>
     {(problem || pending || !available || page.limited || batchReceipt?.message || receipt.writable && !page.canWrite) && <div className="mt-notice" role="status">
       {!available?"The selected source is unavailable.":problem || (pending?"Working on table data…":batchReceipt?.message ||
-        (page.limited?"The page reached a capture limit.":"Editing requires a declared primary key and supported stored columns."))}</div>}
+        (page.limited?"The page reached a capture limit.":page.columnOptions?.length>columns.length
+          ?"Editing requires all table columns. This column selection is read-only."
+          :"Editing requires a declared primary key and supported stored columns."))}</div>}
+    {gridQuery.chips}
     {isOpen ? <TableRowGrid columns={columns.map(c=>({name:catalogText(c.name).text,declaration:c.nativeType,key:keyColumns.includes(c.number)}))}
       rowKeys={keys} label={(r,c)=>catalogText(columns[c].name).label+", row "+(r+1)+", "+columns[c].nativeType+" · "+display(r,c)}
       rowName={r=>keyColumns.length ? keyColumns.map(i=>columns[i].name+" = "+display(r,i)).join(" · ") : "Row "+(r+1)}
@@ -156,6 +172,15 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
         return field?<><del>{display(r,c,full)}</del><ins>{textLabel(field.value,full)}</ins></>:change?.action==="delete"?<del>{display(r,c,full)}</del>:display(r,c,full);}}
       position={point} select={setPosition} canEdit={page.canWrite?canEdit:undefined} inlineEditor={page.canWrite?renderInline:undefined}
       inspect={p=>{setPosition(p);setModal("inspect");}} edit={edit} page={direction=>turn(direction,true)}
+      interactions={{order:columnsOrder, query:gridQuery, revision:page.version, active:visible && !pending && !inline,
+        copy:({row,column})=>{
+          const edit=captured(row)?.fields.find(field=>field.column===column);
+          return edit ? edit.value ?? "SQL NULL" : postgresInput(rows[row][column]) ?? "SQL NULL";
+        },
+        cellActions:({row,column})=>gridQuery.filterCell(column,rows[row][column]),
+        rowActions:row=>canWrite && !inline && captured(row)?.action!=="delete" ? [{
+          label:"Stage row deletion",run:()=>stage([{kind:"delete",rowId:page.rowIds[row]}],selection.clear),
+        }] : []}}
       selection={{keys:selection.selected,rowKey:r=>keys[r],toggle:(key,range)=>selection.toggle(key,keys,range),togglePage:()=>selection.togglePage(keys)}}/>
       : <div className="mt-row-body mt-unavailable">Rows withdrawn.</div>}
     <div className="mt-pager" role="group" aria-label="Row pages">
@@ -176,10 +201,13 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
         {!unknown && <button className="text-action" disabled={pending || !available}
           onClick={()=>void run({kind:"discard",version:page.version,changeId:change.id})}>Discard</button>}</div>)}
     </section>}
-    {visible && isOpen && (modal==="filter" || modal==="sort") && <GridQueryForm maxFilters={8} columns={columns.map(c=>({...c,
-      contains:c.nativeType==="VARCHAR",between:c.comparable && !["BLOB","BOOLEAN"].includes(c.nativeType)}))} keyColumns={keyColumns}
-      mode={modal} query={query} parseValue={(column,text)=>localFilterValue(column,text)} close={()=>setModal(null)}
-      submit={next=>{setModal(null);void run({kind:"query",version:page.version,query:next});}}/>}
+    {visible && isOpen && modal==="columns" && <TableColumnChooser options={page.columnOptions}
+      current={columns.map(c=>c.name)} required={keyColumns.map(i=>columns[i].name)} limit={page.columnLimit}
+      busy={pending} problem={problem} close={()=>{if(!pending)setModal(null);}}
+      apply={chosen=>void run({kind:"columns",version:page.version,columns:chosen,
+        query:projectedTableQuery(query,columns.map(c=>c.name),chosen)},false,
+        ()=>{setModal(null);setPosition({row:0,column:0});})}/>}
+    {gridQuery.dialog}
     {visible && isOpen && modal==="inspect" && rows[point.row] && <TableDialog compact title="Inspect value"
       subtitle={catalogText(columns[point.column].name).text+" · "+columns[point.column].nativeType}
       close={()=>setModal(null)} footer={<button onClick={()=>setModal(null)}>Done</button>}>

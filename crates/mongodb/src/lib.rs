@@ -8,6 +8,7 @@ pub mod edit;
 mod filter;
 pub mod grid;
 pub mod inspector;
+pub mod movement;
 mod pages;
 #[cfg(test)]
 mod tests;
@@ -72,6 +73,12 @@ pub enum Error {
     InvalidResponse,
     #[error("The native MongoDB read failed.")]
     Read,
+    #[error("The MongoDB document or collection metadata exceeds the data movement limit.")]
+    MovementLimit,
+    #[error("The document cannot be transferred without changing its original BSON bytes.")]
+    MovementDocument,
+    #[error("Appending to a capped destination could evict existing MongoDB records.")]
+    MovementCapped,
 }
 
 impl From<mongodb::error::Error> for Error {

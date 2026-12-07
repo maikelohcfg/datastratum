@@ -1,0 +1,487 @@
+use super::{GONE, SqlServer, grid::same_target, tab};
+use crate::data_movement::adapter::{
+    BatchWrite, Column, Commit, DataType, ForeignKey, Index, PAGE_BYTES, Relational, Schema, Table,
+};
+use datastratum_core::{
+    DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementEndpointId,
+    MovementEngine, MovementObjects, MovementStep, Row, TableApplyState, Value,
+};
+use datastratum_sqlserver::{
+    CatalogColumn, Connect, Identity, Session,
+    grid::{GridPlan, GridTable, MovementCommit},
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, sync::Arc};
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use uuid::Uuid;
+
+const STALE: &str = "The SQL Server movement endpoint changed. Review from the current connection.";
+
+struct Adapter {
+    state: SqlServer,
+    owner: String,
+    endpoint: MovementEndpoint,
+    session: Uuid,
+    identity: Identity,
+    topology: (String, String),
+}
+
+impl SqlServer {
+    pub(crate) fn movement_endpoints(
+        &self,
+        owner: &str,
+        workspace_id: &str,
+    ) -> Vec<MovementEndpoint> {
+        let Ok(editors) = self.editors() else {
+            return Vec::new();
+        };
+        let mut endpoints = editors
+            .iter()
+            .filter(|(_, editor)| {
+                editor.owner == owner
+                    && editor
+                        .connection
+                        .try_lock()
+                        .map_or(true, |session| session.is_open())
+            })
+            .map(|(id, editor)| MovementEndpoint {
+                id: MovementEndpointId {
+                    workspace_id: workspace_id.into(),
+                    session_id: id.to_string(),
+                },
+                engine: MovementEngine::Sqlserver,
+                name: format!("SQL Server · SPID {}", editor.identity.spid),
+                database: editor.identity.database.clone(),
+                environment: "Launcher".into(),
+                write_blocker: None,
+            })
+            .collect::<Vec<_>>();
+        endpoints.sort_by(|left, right| left.name.cmp(&right.name));
+        endpoints
+    }
+
+    pub(crate) async fn movement_relational(
+        &self,
+        owner: &str,
+        endpoint: MovementEndpoint,
+    ) -> Result<Arc<dyn Relational>, String> {
+        let session = Uuid::parse_str(&endpoint.id.session_id).map_err(|_| STALE)?;
+        let identity = {
+            let editors = self.editors().map_err(|error| error.message())?;
+            let editor = tab(&editors, session, owner).map_err(|error| error.message())?;
+            if editor.identity.database != endpoint.database {
+                return Err(STALE.into());
+            }
+            editor.identity.clone()
+        };
+        let _permit = self
+            .movement_connections
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "SQL Server movement connections are busy.")?;
+        let mut source = self
+            .session(session, owner)
+            .map_err(|error| error.message())?;
+        let topology = source.movement_database().await.map_err(message)?;
+        drop(source);
+        Ok(Arc::new(Adapter {
+            state: self.clone(),
+            owner: owner.into(),
+            endpoint,
+            session,
+            identity,
+            topology,
+        }))
+    }
+}
+
+fn message(error: datastratum_sqlserver::Error) -> String {
+    error.to_string()
+}
+
+impl Adapter {
+    async fn connect(&self) -> Result<(Session, OwnedSemaphorePermit), String> {
+        self.check_current().await?;
+        let permit = self
+            .state
+            .movement_connections
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "SQL Server movement connections are busy.")?;
+        let mut connection = Session::connect(Connect::from_environment().map_err(message)?)
+            .await
+            .map_err(message)?;
+        if !same_target(&self.identity, connection.identity())
+            || connection.movement_database().await.map_err(message)? != self.topology
+        {
+            return Err(STALE.into());
+        }
+        self.check_current().await?;
+        Ok((connection, permit))
+    }
+
+    async fn table(
+        &self,
+        connection: &mut Session,
+        target: &DiagramObjectRef,
+    ) -> Result<Option<(GridTable, Table)>, String> {
+        let page = connection
+            .objects_matching(0, 100, &target.name, Some(&target.schema), true)
+            .await
+            .map_err(message)?;
+        let Some(item) = page.items.into_iter().find(|item| {
+            item.schema == target.schema && item.name == target.name && item.kind == "table"
+        }) else {
+            return Ok(None);
+        };
+        let native = connection.grid_table(item.id).await.map_err(message)?;
+        let detail = native.info(
+            String::new(),
+            String::new(),
+            self.identity.database_user.clone(),
+        );
+        let native_columns = connection.columns(item.id).await.map_err(message)?;
+        if detail.schema != target.schema
+            || detail.name != target.name
+            || detail.columns.len() != native_columns.len()
+            || !native.same_catalog(&connection.grid_table(item.id).await.map_err(message)?)
+        {
+            return Err(STALE.into());
+        }
+        let columns = detail
+            .columns
+            .iter()
+            .zip(&native_columns)
+            .map(|(column, meta)| {
+                if i32::from(column.number) != meta.ordinal || column.name != meta.name {
+                    return Err(STALE.into());
+                }
+                Ok(Column {
+                    name: column.name.clone(),
+                    native_type: column.native_type.clone(),
+                    data_type: data_type(meta),
+                    nullable: column.nullable,
+                    writable: !column.generated && !column.identity,
+                    defaulted: column.has_default || column.identity,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let key = detail
+            .key_columns
+            .iter()
+            .map(|number| {
+                detail
+                    .columns
+                    .iter()
+                    .find(|column| &column.number == number)
+                    .map(|column| column.name.clone())
+                    .ok_or(STALE)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let (created, modified) = native.movement_version();
+        let physical_identity = digest(&(&self.topology, item.id, created))?;
+        let revision = digest(&(modified, &detail, &native_columns))?;
+        let write_blocker = (!detail.can_insert).then(|| {
+            "This SQL Server table cannot accept reviewed inserts under the current role.".into()
+        });
+        Ok(Some((
+            native,
+            Table {
+                object: target.clone(),
+                physical_identity,
+                revision,
+                columns,
+                primary_key: key,
+                write_blocker,
+            },
+        )))
+    }
+
+    async fn checked(
+        &self,
+        connection: &mut Session,
+        expected: &Table,
+    ) -> Result<GridTable, String> {
+        let Some((native, observed)) = self.table(connection, &expected.object).await? else {
+            return Err(STALE.into());
+        };
+        if &observed != expected {
+            return Err(STALE.into());
+        }
+        Ok(native)
+    }
+}
+
+fn data_type(column: &CatalogColumn) -> DataType {
+    use DataType::*;
+    let fractional = u8::try_from(column.scale).unwrap_or(8);
+    if column.type_schema != "sys" {
+        return Unsupported;
+    }
+    match column.native_type.as_str() {
+        "bit" => Boolean,
+        "tinyint" => Integer {
+            bits: 8,
+            signed: false,
+        },
+        "smallint" => Integer {
+            bits: 16,
+            signed: true,
+        },
+        "int" => Integer {
+            bits: 32,
+            signed: true,
+        },
+        "bigint" => Integer {
+            bits: 64,
+            signed: true,
+        },
+        "decimal" | "numeric" | "money" | "smallmoney" => Decimal {
+            precision: u16::try_from(column.precision).ok(),
+            scale: i16::try_from(column.scale).ok(),
+        },
+        "real" => Float { bits: 32 },
+        "float" => Float {
+            bits: if column.precision <= 24 { 32 } else { 64 },
+        },
+        "nvarchar" if column.max_length == -1 => Text { limit: None },
+        "nvarchar" if column.max_length > 0 => Utf16Text {
+            limit: (column.max_length / 2) as u32,
+        },
+        "varbinary" => Bytes {
+            limit: u32::try_from(column.max_length).ok(),
+        },
+        "date" => Date,
+        "time" => Time {
+            fraction: fractional,
+            zoned: false,
+        },
+        "datetime2" => Timestamp {
+            fraction: fractional,
+            zoned: false,
+        },
+        "datetimeoffset" => TimestampOffset {
+            fraction: fractional,
+        },
+        "uniqueidentifier" => Uuid,
+        _ => Unsupported,
+    }
+}
+
+fn digest(value: &impl Serialize) -> Result<String, String> {
+    let bytes =
+        serde_json::to_vec(value).map_err(|_| "SQL Server movement evidence is unavailable.")?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn field(row: &Row, index: usize) -> Result<String, String> {
+    match row.get(index) {
+        Some(Value::Text(value)) if !value.is_empty() => Ok(value.clone()),
+        _ => Err("SQL Server returned incomplete schema metadata.".into()),
+    }
+}
+
+fn referential(row: &Row, index: usize) -> Result<DiagramReferentialAction, String> {
+    use DiagramReferentialAction::*;
+    let Some(Value::Int64(action)) = row.get(index) else {
+        return Err("SQL Server returned an unknown referential action.".into());
+    };
+    match action.as_str() {
+        "0" => Ok(NoAction),
+        "1" => Ok(Cascade),
+        "2" => Ok(SetNull),
+        "3" => Ok(SetDefault),
+        _ => Err("SQL Server returned an unknown referential action.".into()),
+    }
+}
+
+#[async_trait::async_trait]
+impl Relational for Adapter {
+    fn endpoint(&self) -> &MovementEndpoint {
+        &self.endpoint
+    }
+
+    async fn check_current(&self) -> Result<(), String> {
+        let editors = self.state.editors().map_err(|error| error.message())?;
+        let editor = tab(&editors, self.session, &self.owner).map_err(|error| error.message())?;
+        if editor.identity != self.identity
+            || editor
+                .connection
+                .try_lock()
+                .is_ok_and(|connection| !connection.is_open())
+        {
+            return Err(GONE.into());
+        }
+        Ok(())
+    }
+
+    async fn list(&self, after: Option<DiagramObjectRef>) -> Result<MovementObjects, String> {
+        let (mut connection, _permit) = self.connect().await?;
+        connection
+            .movement_objects(after.as_ref())
+            .await
+            .map_err(message)
+    }
+
+    async fn inspect(&self, table: &DiagramObjectRef) -> Result<Option<Table>, String> {
+        let (mut connection, _permit) = self.connect().await?;
+        Ok(self
+            .table(&mut connection, table)
+            .await?
+            .map(|(_, observed)| observed))
+    }
+
+    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), String> {
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        connection
+            .movement_stream(&grid, output, PAGE_BYTES)
+            .await
+            .map_err(message)
+    }
+
+    async fn append(
+        &self,
+        table: &Table,
+        columns: &[String],
+        rows: &[Row],
+    ) -> Result<BatchWrite, String> {
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        let plan = GridPlan::movement(&grid, columns, rows).map_err(message)?;
+        let proof = serde_json::Value::String(digest(&(
+            &table.physical_identity,
+            &table.revision,
+            columns,
+            rows,
+        ))?);
+        self.check_current().await?;
+        let result = connection.grid_apply(&plan).await;
+        let message = result.error.map_or_else(|| match result.state {
+            TableApplyState::Committed => "SQL Server acknowledged the reviewed batch.".into(),
+            TableApplyState::Conflict => "A row changed or a trigger altered reviewed values. SQL Server rolled back the batch.".into(),
+            _ => "SQL Server did not confirm this batch.".into(),
+        }, message);
+        let (outcome, proof) = match result.state {
+            TableApplyState::Committed => (Commit::Committed, Some(proof)),
+            TableApplyState::CommitUnknown => (
+                Commit::Unknown,
+                result.verification.is_some().then_some(proof),
+            ),
+            _ => (Commit::Rejected, None),
+        };
+        Ok(BatchWrite {
+            outcome,
+            proof,
+            message,
+        })
+    }
+
+    async fn verify(
+        &self,
+        table: &Table,
+        columns: &[String],
+        rows: &[Row],
+        proof: &serde_json::Value,
+    ) -> Result<u64, String> {
+        let expected = digest(&(&table.physical_identity, &table.revision, columns, rows))?;
+        if proof.as_str() != Some(expected.as_str()) {
+            return Err(
+                "SQL Server movement verification evidence does not match the reviewed batch."
+                    .into(),
+            );
+        }
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        connection
+            .movement_verify(&grid, columns, rows)
+            .await
+            .map_err(message)
+    }
+
+    async fn schema(&self, table: &Table) -> Result<Schema, String> {
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        let capture = connection.movement_schema(&grid).await.map_err(message)?;
+        let mut issues = Vec::new();
+        if capture.unsupported {
+            issues.push("SQL Server reported a table feature that cannot be represented exactly or withheld complete schema metadata.".into());
+        }
+        let mut indexes = BTreeMap::new();
+        for row in capture.indexes {
+            let name = field(&row, 0)?;
+            let entry = indexes.entry(name.clone()).or_insert_with(|| Index {
+                name,
+                columns: Vec::new(),
+                unique: row.get(2) == Some(&Value::Bool(true)),
+            });
+            entry
+                .columns
+                .push((field(&row, 1)?, row.get(3) == Some(&Value::Bool(true))));
+        }
+        let mut foreign_keys = BTreeMap::new();
+        for row in capture.foreign_keys {
+            let name = field(&row, 0)?;
+            if !foreign_keys.contains_key(&name) {
+                foreign_keys.insert(
+                    name.clone(),
+                    ForeignKey {
+                        name: name.clone(),
+                        columns: Vec::new(),
+                        target_columns: Vec::new(),
+                        target: DiagramObjectRef::new(field(&row, 2)?, field(&row, 3)?),
+                        on_update: referential(&row, 5)?,
+                        on_delete: referential(&row, 6)?,
+                        deferrable: false,
+                    },
+                );
+            }
+            let key = foreign_keys
+                .get_mut(&name)
+                .expect("the foreign key was recorded");
+            key.columns.push(field(&row, 1)?);
+            key.target_columns.push(field(&row, 4)?);
+        }
+        Ok(Schema {
+            table: table.clone(),
+            defaults: Vec::new(),
+            indexes: indexes.into_values().collect(),
+            foreign_keys: foreign_keys.into_values().collect(),
+            issues,
+        })
+    }
+
+    async fn apply_schema(&self, steps: &[MovementStep]) -> Result<BatchWrite, String> {
+        let (mut connection, _permit) = self.connect().await?;
+        let statements = steps
+            .iter()
+            .map(|step| {
+                step.statement
+                    .clone()
+                    .ok_or("Missing reviewed SQL Server schema statement.")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.check_current().await?;
+        let (outcome, message) = match connection.movement_apply_schema(&statements).await {
+            MovementCommit::Committed => (
+                Commit::Committed,
+                "SQL Server acknowledged the reviewed schema transaction.".into(),
+            ),
+            MovementCommit::Rejected(error) => (Commit::Rejected, error.to_string()),
+            MovementCommit::Unknown(error) => (
+                Commit::Unknown,
+                format!("SQL Server did not confirm the schema transaction outcome. {error}"),
+            ),
+        };
+        Ok(BatchWrite {
+            outcome,
+            proof: None,
+            message,
+        })
+    }
+
+    fn can_apply_schema(&self) -> bool {
+        true
+    }
+}

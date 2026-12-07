@@ -14,11 +14,19 @@ impl From<DiagramCatalogError> for Error {
     }
 }
 
-const TABLES: &str = "SELECT name,type,ncol,wr,strict FROM temp.pragma_table_list
+const TABLES: &str = "WITH visible AS (
+    SELECT name,type,ncol,wr,strict FROM temp.pragma_table_list
     WHERE schema='main' AND type IN ('table','virtual') AND name NOT GLOB 'sqlite_*'
-    AND name COLLATE BINARY > ?1 AND instr(lower('main.'||name),lower(?2)) > 0
+  ), focus AS (SELECT name FROM visible WHERE name=?6 COLLATE BINARY AND ?7='main')
+    SELECT t.name,t.type,t.ncol,t.wr,t.strict FROM visible t
+    WHERE t.name COLLATE BINARY > ?1 AND instr(lower('main.'||t.name),lower(?2)) > 0
     AND (?4 IS NULL OR (name=?4 COLLATE BINARY AND ?5='main'))
-    ORDER BY name COLLATE BINARY LIMIT ?3";
+    AND (?6 IS NULL OR EXISTS (
+        SELECT 1 FROM focus f WHERE t.name=f.name COLLATE BINARY
+          OR EXISTS (SELECT 1 FROM temp.pragma_foreign_key_list(f.name,'main') k WHERE k.\"table\"=t.name COLLATE NOCASE)
+          OR EXISTS (SELECT 1 FROM temp.pragma_foreign_key_list(t.name,'main') k WHERE k.\"table\"=f.name COLLATE NOCASE)
+    ))
+    ORDER BY t.name COLLATE BINARY LIMIT ?3";
 const COLUMNS: &str = "SELECT cid,name,type,\"notnull\",pk,hidden
     FROM temp.pragma_table_xinfo(?1,'main') ORDER BY cid";
 const KEYS: &str = "SELECT id,seq,\"table\",\"from\",\"to\",on_update,on_delete
@@ -44,12 +52,15 @@ pub(crate) fn read(
     let mut statement = db.prepare(TABLES)?;
     let after = page.after.as_ref().map_or("", |table| table.name.as_str());
     let exact = page.exact.as_ref();
+    let related = page.related_to.as_ref();
     let mut rows = statement.query(rusqlite::params![
         after,
         page.search,
         DIAGRAM_MAX_OBJECTS as i64 + 1,
         exact.map(|table| &table.name),
-        exact.map(|table| &table.schema)
+        exact.map(|table| &table.schema),
+        related.map(|table| &table.name),
+        related.map(|table| &table.schema)
     ])?;
     let mut tables = Vec::new();
     let mut next_after = None;
@@ -63,6 +74,9 @@ pub(crate) fn read(
         let table = DiagramObjectRef::new("main", &info.name);
         catalog.table(table.clone())?;
         tables.push(table.clone());
+        if page.names_only == Some(true) {
+            continue;
+        }
         let rowid_pk = !info.without_rowid
             && !db
                 .prepare(
@@ -87,6 +101,11 @@ pub(crate) fn read(
                 },
             )?;
         }
+    }
+    if page.names_only == Some(true) {
+        let mut diagram = catalog.finish();
+        diagram.next_after = next_after;
+        return Ok(diagram);
     }
     let mut keys = db.prepare(KEYS)?;
     let mut targets = db.prepare(

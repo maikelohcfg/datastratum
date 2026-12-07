@@ -100,6 +100,8 @@ pub struct DuckdbDataPage {
     pub page: u32,
     pub query: TableQuery,
     pub columns: Vec<TableColumnInfo>,
+    pub column_options: Vec<String>,
+    pub column_limit: usize,
     pub key_columns: Vec<i16>,
     pub rows: Vec<Row>,
     pub row_ids: Vec<String>,
@@ -130,6 +132,11 @@ pub enum DuckdbDataCommand {
     },
     Query {
         version: u32,
+        query: TableQuery,
+    },
+    Columns {
+        version: u32,
+        columns: Vec<String>,
         query: TableQuery,
     },
     Stage {

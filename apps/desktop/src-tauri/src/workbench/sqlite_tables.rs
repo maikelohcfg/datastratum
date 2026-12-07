@@ -210,8 +210,9 @@ impl Workbench {
         }
         let listed = session
             .catalog
-            .as_ref()
-            .and_then(|listed| listed.page(&origin.0))
+            .iter()
+            .chain(session.explorer_catalog.iter())
+            .find_map(|listed| listed.page(&origin.0))
             .ok_or_else(stale)?;
         let object = listed
             .objects
@@ -263,6 +264,8 @@ impl Workbench {
             access: session.receipt.access,
             version: 0,
             columns: vec![],
+            column_options: vec![],
+            column_limit: table::TABLE_GRID_COLUMN_LIMIT,
             key_columns: vec![],
             rows: vec![],
             page: 1,

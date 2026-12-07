@@ -1,6 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { ProfileSummary } from "../../../packages/contracts/src/index";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { ProfileSummary, SqliteCatalogObjects } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
+import { copyExplorerName, ExplorerActionMenu, type ExplorerMenuItem } from "./explorer-action-menu";
+import { explorerObjectKey, explorerObjectName, localObject, networkObject, qualifiedExplorerName, type ExplorerObject, type ExplorerReveal, type ScopedExplorerObject } from "./explorer-identity";
+import { catalogObjects } from "./sqlite-catalog-native";
+import type { FileReceipt } from "./sqlite-file-native";
 import { duckdbDataRelations } from "./duckdb-source-native";
 import { discoverNames } from "./explorer-native";
 import { Icon, type IconName } from "./icons";
@@ -18,17 +22,54 @@ type ReserveSelection = () => Select;
 type Select = (workspace: string, query: boolean, label: string) => void;
 type Page<T> = { entries: T[]; next: string | null; message?: string | null };
 
+type Navigation = {
+  activeObject: ScopedExplorerObject | null;
+  reveal: ExplorerReveal | null;
+  liveDatabases: DatabaseSource[];
+  parentWorkspace: (key: string) => string;
+  notice: (message: string) => void;
+  clearReveal: () => void;
+};
+const ExplorerNavigation = createContext<Navigation | null>(null);
+
+function useObjectNavigation(workspace: string, sessionId: string, schema?: string) {
+  const navigation = useContext(ExplorerNavigation)!;
+  const reveal = navigation.reveal?.workspace === workspace && navigation.reveal.object.sessionId === sessionId
+    && (schema === undefined || navigation.reveal.object.schema === schema) ? navigation.reveal : null;
+  const current = navigation.activeObject?.workspace === workspace && navigation.activeObject.object.sessionId === sessionId
+    ? navigation.activeObject.object : null;
+  return { reveal, current, notice: navigation.notice };
+}
+
+function transferSupported(object: ExplorerObject) {
+  return object.kind === "relation" || object.kind === "collection";
+}
+
+function objectMenu(workspace: string, object: ExplorerObject, run: () => void, dispatch: Dispatch, notice: Navigation["notice"], diagram: boolean, data = true): ExplorerMenuItem[] {
+  return [
+    ...(data ? [{ label: object.kind === "collection" ? "Open collection" : "Open Table Data", icon: "table" as const, run }] : []),
+    ...(diagram ? [{ label: "Show in diagram", icon: "schema" as const, run: () => dispatch(workspace, { kind: "diagram-object", object: { schema: object.schema, name: object.name } }) }] : []),
+    { label: "Copy qualified name", icon: "file", run: () => copyExplorerName(qualifiedExplorerName(object), notice) },
+    ...(data && diagram && transferSupported(object) ? [{ label: "Transfer data…", icon: "activity" as const, run: () => dispatch(workspace, { kind: "transfer-object", object }) }] : []),
+  ];
+}
+
+function focusedObject(reveal: ExplorerReveal | null) {
+  return reveal ? { key: explorerObjectKey(reveal.object), serial: reveal.serial } : null;
+}
+
 function usePages<T>(read: (after: string | null) => Promise<Page<T>>) {
   const [pages, setPages] = useState<Page<T>>({ entries: [], next: null });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const ticket = useRef(0);
   const pending = useRef(false);
+  const [started, setStarted] = useState(false);
   async function load(after: string | null) {
     if (pending.current) return;
     pending.current = true;
     const issued = ++ticket.current;
-    setBusy(true); setError("");
+    setStarted(true); setBusy(true); setError("");
     try {
       const page = await read(after);
       if (issued === ticket.current) setPages(previous => ({ ...page, entries: after ? [...previous.entries, ...page.entries] : page.entries }));
@@ -42,7 +83,7 @@ function usePages<T>(read: (after: string | null) => Promise<Page<T>>) {
     void load(null);
     return () => { ticket.current++; pending.current = false; };
   }, []);
-  return { ...pages, busy, error, more: () => void load(pages.next), reload: () => void load(null) };
+  return { ...pages, busy, error, started, more: () => void load(pages.next), reload: () => void load(null) };
 }
 
 function PageStatus({ page, empty, more, auto = false }: {
@@ -67,15 +108,15 @@ function PageStatus({ page, empty, more, auto = false }: {
   </>;
 }
 
-function Branch({ name, icon, open, toggle, children, meta, actions, current }: {
+function Branch({ name, icon, open, toggle, children, meta, actions, current, menu }: {
   name: string; icon: IconName; open: boolean; toggle: () => void; children?: ReactNode;
-  meta?: string; actions?: ReactNode; current?: boolean;
+  meta?: string; actions?: ReactNode; current?: boolean; menu?: ExplorerMenuItem[];
 }) {
-  return <li><div className="explorer-line">
-    <button className="tree-line" aria-expanded={open} aria-current={current ? "true" : undefined} onClick={toggle}>
+  const anchor = <button className="tree-line" aria-expanded={open} aria-current={current ? "true" : undefined} onClick={toggle}>
       <Icon name="chevron" className="branch-arrow"/><Icon name={icon}/>
       <span className="explorer-node-label"><bdi>{catalogText(name).text}</bdi>{meta && <small>{meta}</small>}</span>
-    </button>{actions}
+    </button>;
+  return <li><div className="explorer-line">{menu?.length ? <ExplorerActionMenu anchor={anchor} label={"Actions for " + catalogText(name).text} items={menu}/> : anchor}{actions}
   </div>{children}</li>;
 }
 
@@ -83,70 +124,118 @@ function Action({ icon, children, run, label }: { icon: IconName; children: Reac
   return <li><button className="tree-item" onClick={run} aria-label={label}><Icon name={icon}/><span>{children}</span></button></li>;
 }
 
-type ObjectRow = { name:string; icon:IconName; run:()=>void; id?:number; label?:string; current?:boolean; disabled?:boolean };
-const objectRowHeight=26;
+export type ObjectRow = {
+  name: string; icon: IconName; run: () => void; id?: number; label?: string; current?: boolean; disabled?: boolean;
+  object?: ExplorerObject; menu?: ExplorerMenuItem[];
+};
+const objectRowHeight = 26;
 
-export function ObjectRows({rows,scrollContainer=".window-explorer"}:{rows:ObjectRow[];scrollContainer?:string}) {
-  const list=useRef<HTMLUListElement>(null);
-  const [bounds,setBounds]=useState<[number,number]>([0,80]);
-  const [focused,setFocused]=useState<number|null>(null);
-  const requestedFocus=useRef<number|null>(null);
-  const windowed=rows.length>80;
-  useLayoutEffect(()=>{
-    const node=list.current, viewport=node?.closest<HTMLElement>(scrollContainer);
-    if(!windowed || !node || !viewport)return;
+export function ObjectRows({ rows, scrollContainer = ".window-explorer", reveal = null }: {
+  rows: ObjectRow[]; scrollContainer?: string; reveal?: { key: string; serial: number } | null;
+}) {
+  const list = useRef<HTMLUListElement>(null);
+  const [bounds, setBounds] = useState<[number, number]>([0, 80]);
+  const [focused, setFocused] = useState<number | null>(null);
+  const [requestedFocus, setRequestedFocus] = useState<number | null>(null);
+  const lastReveal = useRef<number | undefined>(undefined);
+  const revealIndex = reveal && lastReveal.current !== reveal.serial ? rows.findIndex(row => row.object && explorerObjectKey(row.object) === reveal.key) : -1;
+  const windowed = rows.length > 80;
+  useLayoutEffect(() => {
+    const node = list.current, viewport = node?.closest<HTMLElement>(scrollContainer);
+    if (!windowed || !node || !viewport) return;
     function measure() {
-      if(!node || !viewport)return;
-      const top=viewport.getBoundingClientRect().top-node.getBoundingClientRect().top;
-      const from=Math.max(0,Math.floor(top/objectRowHeight)-10);
-      const to=Math.min(rows.length,Math.max(0,Math.ceil((top+viewport.clientHeight)/objectRowHeight)+10));
-      setBounds(bounds=>bounds[0]===from && bounds[1]===to ? bounds : [from,to]);
+      if (!node || !viewport) return;
+      const top = viewport.getBoundingClientRect().top - node.getBoundingClientRect().top;
+      const from = Math.max(0, Math.floor(top / objectRowHeight) - 10);
+      const to = Math.min(rows.length, Math.max(0, Math.ceil((top + viewport.clientHeight) / objectRowHeight) + 10));
+      setBounds(bounds => bounds[0] === from && bounds[1] === to ? bounds : [from, to]);
     }
     measure();
-    const observer=new ResizeObserver(measure);
-    observer.observe(viewport);observer.observe(node);
-    viewport.addEventListener("scroll",measure,{passive:true});
-    return ()=>{observer.disconnect();viewport.removeEventListener("scroll",measure);};
-  },[windowed,rows.length,scrollContainer]);
-  useLayoutEffect(()=>{
-    const index=requestedFocus.current;
-    if(index===null)return;
-    requestedFocus.current=null;
-    const button=list.current?.querySelector<HTMLButtonElement>(`button[data-object-row="${index}"]`);
-    button?.focus({preventScroll:true});
-    button?.scrollIntoView({block:"nearest"});
-  },[focused]);
-  if(!rows.length)return null;
-  const [start,end]=windowed ? bounds : [0,rows.length];
-  const visible=rows.slice(start,end).map((row,index)=>({row,index:index+start}));
-  if(focused!==null && rows[focused] && (focused<start || focused>=end)) {
-    visible.push({row:rows[focused],index:focused});
-    visible.sort((a,b)=>a.index-b.index);
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport); observer.observe(node);
+    viewport.addEventListener("scroll", measure, { passive: true });
+    return () => { observer.disconnect(); viewport.removeEventListener("scroll", measure); };
+  }, [windowed, rows.length, scrollContainer]);
+  useLayoutEffect(() => {
+    const index = revealIndex >= 0 ? revealIndex : requestedFocus;
+    if (index === null) return;
+    const button = list.current?.querySelector<HTMLButtonElement>(`button[data-object-row="${index}"]`);
+    if (!button || !button.getClientRects().length) return;
+    if (revealIndex >= 0) lastReveal.current = reveal?.serial;
+    button.focus({ preventScroll: true });
+    button.scrollIntoView({ block: "nearest" });
+    setRequestedFocus(null);
+  });
+  if (!rows.length) return null;
+  const [start, end] = windowed ? bounds : [0, rows.length];
+  const visible = rows.slice(start, end).map((row, index) => ({ row, index: index + start }));
+  for (const index of new Set([focused, requestedFocus, revealIndex])) {
+    if (index !== null && rows[index] && (index < start || index >= end)) visible.push({ row: rows[index], index });
   }
+  visible.sort((a, b) => a.index - b.index);
   return <li><ul ref={list} className="explorer-object-rows" data-windowed={windowed}
-    style={windowed ? {height:rows.length*objectRowHeight} : undefined}
-    onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setFocused(null);}}
-    onKeyDown={event=>{
-      if(!(event.target instanceof HTMLButtonElement) || event.target.dataset.objectRow===undefined)return;
-      const index=Number(event.target.dataset.objectRow);
-      const next=event.key==="ArrowDown" ? index+1 : event.key==="ArrowUp" ? index-1
-        : event.key==="Home" ? 0 : event.key==="End" ? rows.length-1
-        : event.key==="Tab" ? index+(event.shiftKey?-1:1) : index;
-      if(next===index || next<0 || next>=rows.length)return;
-      event.preventDefault();requestedFocus.current=next;setFocused(next);
+    style={windowed ? { height: rows.length * objectRowHeight } : undefined}
+    onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget) && !(event.relatedTarget instanceof Element && event.relatedTarget.closest(".explorer-context-menu"))) setFocused(null);
+    }}
+    onKeyDown={event => {
+      if (event.defaultPrevented || !(event.target instanceof HTMLButtonElement) || event.target.dataset.objectRow === undefined) return;
+      const index = Number(event.target.dataset.objectRow);
+      const next = event.key === "ArrowDown" ? index + 1 : event.key === "ArrowUp" ? index - 1
+        : event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1
+        : event.key === "Tab" ? index + (event.shiftKey ? -1 : 1) : index;
+      if (next === index || next < 0 || next >= rows.length) return;
+      event.preventDefault(); setRequestedFocus(next);
     }}>
-    {visible.map(({row,index})=><li key={row.id ?? row.name} style={windowed ? {top:index*objectRowHeight} : undefined}
-      aria-posinset={windowed ? index+1 : undefined} aria-setsize={windowed ? rows.length : undefined}>
-      <button className="tree-item" data-object-row={index} aria-current={row.current || undefined} disabled={row.disabled}
-        onFocus={()=>setFocused(index)} onClick={row.run}>
-        <Icon name={row.icon}/><span>{row.label ?? catalogText(row.name).text}</span></button></li>)}
+    {visible.map(({ row, index }) => {
+      const anchor = <button className="tree-item" data-object-row={index} aria-current={row.current || undefined} disabled={row.disabled}
+        onFocus={() => setFocused(index)} onClick={row.run}><Icon name={row.icon}/><span><bdi>{row.label ?? catalogText(row.name).text}</bdi></span></button>;
+      return <li key={row.id ?? (row.object ? explorerObjectKey(row.object) : row.name)} style={windowed ? { top: index * objectRowHeight } : undefined}
+        aria-posinset={windowed ? index + 1 : undefined} aria-setsize={windowed ? rows.length : undefined}>
+        <div className="explorer-line">{row.menu ? <ExplorerActionMenu anchor={anchor} label={"Actions for " + (row.object ? explorerObjectName(row.object) : row.name)} items={row.menu}/> : anchor}</div>
+      </li>;
+    })}
   </ul></li>;
 }
 
+function matchingObject(current: ExplorerObject | null, object: ExplorerObject) {
+  return !!current && explorerObjectKey(current) === explorerObjectKey(object);
+}
+
+function usePinnedObject<T>(reveal: ExplorerReveal | null, listed: boolean, find: (name: string, signal: AbortSignal) => Promise<T | null>, notice: Navigation["notice"]) {
+  const [pin, setPin] = useState<{ serial: number; object: T } | null>(null);
+  const request = reveal?.serial;
+  useEffect(() => {
+    if (!reveal || listed) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void find(reveal.object.name, signal).then(object => {
+      if (signal.aborted) return;
+      if (object) setPin({ serial: reveal.serial, object });
+      else notice("This object is unavailable in Explorer.");
+    }, reason => { if (!signal.aborted) notice(nativeMessage(reason, "This object could not be revealed in Explorer.")); });
+    return () => controller.abort();
+  }, [request, listed]);
+  return pin?.serial === request ? pin?.object : undefined;
+}
+
+function useReachObject<T>(reveal: ExplorerReveal | null, page: ReturnType<typeof usePages<T>>, matches: (row: T) => boolean, notice: Navigation["notice"]) {
+  const done = useRef<number | null>(null);
+  useEffect(() => {
+    if (!reveal || done.current === reveal.serial || !page.started || page.busy) return;
+    if (page.entries.some(matches)) { done.current = reveal.serial; return; }
+    if (!page.error && page.next) { page.more(); return; }
+    done.current = reveal.serial;
+    notice(page.error || "This object is unavailable in Explorer.");
+  }, [reveal?.serial, page.started, page.entries, page.next, page.busy, page.error]);
+}
+
 function SchemaBranch({ source, schema, dispatch, select }: { source: DatabaseSource; schema: string; dispatch: Dispatch; select: Select }) {
+  const { reveal } = useObjectNavigation(source.workspace, source.target.sessionId, schema);
   const launchDefault = !!source.target.environmentLaunched && schema === source.target.schema;
   const [open, setOpen] = useState(launchDefault);
   const [visited, setVisited] = useState(launchDefault);
+  useLayoutEffect(() => { if (reveal) { setVisited(true); setOpen(true); } }, [reveal?.serial]);
   return <Branch name={schema} icon="schema" open={open} toggle={() => {
     select(source.workspace, true, source.target.connectionName + " / " + source.target.database);
     setVisited(true); setOpen(value => !value);
@@ -168,13 +257,34 @@ function PostgresObjects({ source, schema, dispatch, search }: { source: Databas
   useEffect(() => {
     if (source.target.environmentLaunched && first && !search) signalReady(source.target.sessionId, first);
   }, [first, source.target.sessionId, source.target.environmentLaunched, search]);
-  return <><ObjectRows rows={page.entries.map(object=>({name:object.name,icon:object.kind.toLowerCase().includes("view") ? "view" : "table",
-    run:()=>dispatch(source.workspace,{kind:"object",schema,object})}))}/>
-    <PageStatus page={page} empty={search ? "No matching objects" : "No visible objects"} more="More objects" auto/>
+  const { reveal, current, notice } = useObjectNavigation(source.workspace, source.target.sessionId, schema);
+  const pinned = usePinnedObject(page.started && !page.busy ? reveal : null, page.entries.some(object => object.name === reveal?.object.name), async (name, signal) => {
+    let after: string | null = null;
+    const cursors = new Set<string>();
+    do {
+      const result = await schemaObjects({ ...source.target, schema }, after, name);
+      const object = result.objects.find(object => object.name === name);
+      if (object) return object;
+      after = result.nextAfter;
+      if (after && cursors.has(after)) break;
+      if (after) cursors.add(after);
+    } while (after && !signal.aborted);
+    return null;
+  }, notice);
+  const entries = pinned && !page.entries.some(object => object.name === pinned.name) ? [pinned, ...page.entries] : page.entries;
+  return <><ObjectRows reveal={focusedObject(reveal)} rows={entries.map(object => {
+    const id = networkObject(source.target, schema, object.name);
+    const view = object.kind.toLowerCase().includes("view");
+    const run = () => dispatch(source.workspace, { kind: "object", schema, object });
+    return { name: object.name, icon: view ? "view" : "table", object: id, current: matchingObject(current, id), run,
+      menu: objectMenu(source.workspace, id, run, dispatch, notice, !view) };
+  })}/>
+    <PageStatus page={{ ...page, entries }} empty={search ? "No matching objects" : "No visible objects"} more="More objects" auto/>
   </>;
 }
 
 function ObjectSearch({children}:{children:(search:string)=>ReactNode}) {
+  const navigation = useContext(ExplorerNavigation)!;
   const [input, setInput] = useState("");
   const [search, setSearch] = useState("");
   useEffect(() => {
@@ -183,7 +293,7 @@ function ObjectSearch({children}:{children:(search:string)=>ReactNode}) {
   }, [input]);
   return <>
     <li className="explorer-catalog-search"><input type="search" aria-label="Search tables and views" placeholder="Search tables and views"
-      value={input} maxLength={64} onChange={event => setInput(event.target.value)}/></li>
+      value={input} maxLength={64} onChange={event => { navigation.clearReveal(); setInput(event.target.value); }}/></li>
     {children(search)}
   </>;
 }
@@ -194,45 +304,81 @@ function MysqlObjectPages({ source, dispatch, search }: { source: DatabaseSource
     const result = await mysqlObjects(owner, after, source.workspace, search, "discover");
     return { entries: result.objects.map(object => ({ ...object, after })), next: result.nextAfter };
   });
-  return <><ObjectRows rows={page.entries.map(object=>({name:object.name,icon:object.objectType==="VIEW" ? "view" : "table",
-    run:()=>dispatch(source.workspace,{kind:"mysql-object",after:object.after,name:object.name,search})}))}/>
-    <PageStatus page={page} empty={search ? "No matching objects" : "No visible objects"} more="More objects" auto/>
+  const { reveal, current, notice } = useObjectNavigation(source.workspace, source.target.sessionId, source.target.database);
+  const pinned = usePinnedObject(page.started && !page.busy ? reveal : null, page.entries.some(object => object.name === reveal?.object.name), async (name, signal) => {
+    let after: string | null = null;
+    do {
+      const result = await mysqlObjects(owner, after, source.workspace, name, "discover");
+      const object = result.objects.find(object => object.name === name);
+      if (object) return { ...object, after };
+      after = result.nextAfter;
+    } while (after && !signal.aborted);
+    return null;
+  }, notice);
+  const entries = pinned && !page.entries.some(object => object.name === pinned.name) ? [pinned, ...page.entries] : page.entries;
+  return <><ObjectRows reveal={focusedObject(reveal)} rows={entries.map(object => {
+    const id = networkObject(source.target, source.target.database, object.name);
+    const view = object.objectType === "VIEW";
+    const run = () => dispatch(source.workspace, { kind: "mysql-object", after: object.after, name: object.name, search: object === pinned ? object.name : search });
+    return { name: object.name, icon: view ? "view" : "table", object: id, current: matchingObject(current, id), run,
+      menu: objectMenu(source.workspace, id, run, dispatch, notice, !view) };
+  })}/>
+    <PageStatus page={{ ...page, entries }} empty={search ? "No matching objects" : "No visible objects"} more="More objects" auto/>
   </>;
 }
 
-function DiscoveredNames({ kind, source, children, empty, more, known }: {
-  kind: "schemas" | "collections"; source: DatabaseSource; children: (name: string) => ReactNode; empty: string; more: string; known?: string;
+function DiscoveredSchemas({ source, known, extra, children }: {
+  source: DatabaseSource; known: string; extra?: string; children: (name: string) => ReactNode;
 }) {
   const page = usePages(async after => {
-    if (kind === "schemas" && source.target.environmentLaunched) return { entries: [], next: null };
-    const result = await discoverNames(kind, source.workspace, source.target, after);
+    if (source.target.environmentLaunched) return { entries: [], next: null };
+    const result = await discoverNames("schemas", source.workspace, source.target, after);
     return { entries: result.names, next: result.next, message: result.message ?? (result.limited ? "The server limited discovery." : null) };
+  });
+  const entries = [...new Set([known, ...page.entries, extra].filter((name): name is string => !!name))];
+  return <>{entries.map(children)}<PageStatus page={{ ...page, entries }} empty="No visible schemas" more="More schemas"/></>;
+}
+
+function CollectionRows({ source, dispatch }: { source: DatabaseSource; dispatch: Dispatch }) {
+  const { workspace, target } = source;
+  const { reveal, current, notice } = useObjectNavigation(workspace, target.sessionId, "");
+  const page = usePages(async after => {
+    const result = await discoverNames("collections", workspace, target, after);
+    return { entries: result.names, next: result.next, message: result.message };
   });
   const first = page.entries[0];
   useEffect(() => {
-    if (kind === "collections" && source.target.environmentLaunched && first) signalReady(source.target.sessionId, first);
-  }, [first, kind, source.target.sessionId, source.target.environmentLaunched]);
-  const entries = [...new Set(known ? [known, ...page.entries] : page.entries)];
-  return <>{entries.map(children)}<PageStatus page={{ ...page, entries }} empty={empty} more={more}/></>;
+    if (target.environmentLaunched && first) signalReady(target.sessionId, first);
+  }, [first, target.environmentLaunched, target.sessionId]);
+  useReachObject(reveal, page, name => name === reveal?.object.name, notice);
+  return <><ObjectRows reveal={focusedObject(reveal)} rows={page.entries.map(name => {
+    const object = networkObject(target, "", name, "collection");
+    const run = () => dispatch(workspace, { kind: "collection", name });
+    return { name, icon: "collection", object, current: matchingObject(current, object), run, menu: objectMenu(workspace, object, run, dispatch, notice, true) };
+  })}/><PageStatus page={page} empty="No visible collections" more="More collections"/></>;
 }
 
 function DatabaseContents({ source, dispatch, select }: { source: DatabaseSource; dispatch: Dispatch; select: Select }) {
   const target = source.target;
   const workspace = source.workspace;
+  const { reveal, current } = useObjectNavigation(workspace, target.sessionId);
   useEffect(() => {
     if (target.environmentLaunched && keyFamily(target.engine)) signalReady(target.sessionId, "ready-to-scan");
   }, [target.engine, target.environmentLaunched, target.sessionId]);
   if (target.engine === "MongoDB") return <>
     <Action icon="folder" run={() => dispatch(workspace, { kind: "catalog" })}>Collection catalog</Action>
     <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Collection diagram</Action>
-    <DiscoveredNames kind="collections" source={source} empty="No visible collections" more="More collections">
-      {name => <Action key={name} icon="collection" run={() => dispatch(workspace, { kind: "collection", name })}>{catalogText(name).text}</Action>}
-    </DiscoveredNames>
+    <CollectionRows source={source} dispatch={dispatch}/>
   </>;
-  if (keyFamily(target.engine)) return <>
-    <Action icon="keys" run={() => dispatch(workspace, { kind: "keys" })}>Browse keys</Action>
-    <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Keyspace diagram</Action>
-  </>;
+  if (keyFamily(target.engine)) {
+    const keys = networkObject(target, "", "", "keys", "Browse keys");
+    const key = current?.kind === "key" ? current : reveal?.object.kind === "key" ? reveal.object : null;
+    return <><ObjectRows reveal={focusedObject(reveal)} rows={[
+      { name: "Browse keys", icon: "keys", object: keys, current: matchingObject(current, keys), run: () => dispatch(workspace, { kind: "keys" }) },
+      ...(key ? [{ name: key.name, label: key.label, icon: "key" as const, object: key, current: matchingObject(current, key),
+        run: () => dispatch(workspace, { kind: "key-object", name: key.name }) }] : []),
+    ]}/><Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Keyspace diagram</Action></>;
+  }
   return <>
     <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>
     {mysqlFamily(target.engine) ? <>
@@ -250,9 +396,9 @@ function DatabaseContents({ source, dispatch, select }: { source: DatabaseSource
           <Action icon="file" run={() => dispatch(workspace, { kind: "drafts" })}>Private drafts</Action>
         </ul>
       </details></li>
-      <DiscoveredNames kind="schemas" source={source} known={source.target.schema} empty="No visible schemas" more="More schemas">
+      <DiscoveredSchemas source={source} known={source.target.schema} extra={reveal?.object.schema}>
         {schema => <SchemaBranch key={schema} source={source} schema={schema} dispatch={dispatch} select={select}/>}
-      </DiscoveredNames>
+      </DiscoveredSchemas>
     </>}
   </>;
 }
@@ -262,10 +408,16 @@ function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelect
   dispatch: Dispatch; select: Select; reserveSelection: ReserveSelection; current: string | null; initiallyOpen?: boolean;
   liveScopes: string[]; close: (scope: string) => void;
 }) {
-  const [open, setOpen] = useState(initiallyOpen);
-  const [visited, setVisited] = useState(initiallyOpen);
+  const navigation = useContext(ExplorerNavigation)!;
+  const reveal = navigation.reveal && navigation.parentWorkspace(navigation.reveal.workspace) === server.workspace
+    && navigation.reveal.object.database === name ? navigation.reveal : null;
+  const known = navigation.liveDatabases.find(candidate => navigation.parentWorkspace(candidate.workspace) === server.workspace
+    && candidate.target.connectionId === server.target.connectionId && candidate.target.database === name);
+  const [open, setOpen] = useState(initiallyOpen || !!reveal);
+  const [visited, setVisited] = useState(initiallyOpen || !!reveal);
   const [heldSource, setSource] = useState<DatabaseSource | null>(name === server.target.database ? server : null);
-  const source = heldSource && liveScopes.includes(heldSource.workspace) ? heldSource : null;
+  const source = known ?? (heldSource && liveScopes.includes(heldSource.workspace) ? heldSource : null);
+  useLayoutEffect(() => { if (reveal) { setVisited(true); setOpen(true); } }, [reveal?.serial]);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const mounted = useRef(true);
@@ -292,6 +444,8 @@ function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelect
   useEffect(() => { if (initiallyOpen) { setVisited(true); setOpen(true); void admit(); } }, [initiallyOpen]);
   return <Branch name={keyFamily(server.target.engine) ? "Database " + name : name} icon="database" open={open}
     current={!!source && current === source.workspace}
+    menu={source ? [{ label: "Migrate schema and data…", icon: "activity",
+      run: () => dispatch(source.workspace, { kind: "migrate-database", sessionId: source.target.sessionId }) }] : undefined}
     actions={source && source.workspace !== server.workspace ? <button className="icon-button explorer-node-action"
       aria-label={"Disconnect database " + name} title="Disconnect database" onClick={() => close(source.workspace)}><Icon name="plug"/></button> : undefined}
     toggle={() => { if (!open) { setVisited(true); void admit(); } else if (source) select(source.workspace, query, label); setOpen(!open); }}>
@@ -314,10 +468,12 @@ function ServerDatabases({ server, connect, dispatch, select, reserveSelection, 
     const result = await discoverNames("databases", server.workspace, server.target, after);
     return { entries: result.names, next: result.next, message: result.message ?? (result.limited ? "The server limited database discovery." : null) };
   });
+  const navigation = useContext(ExplorerNavigation)!;
   const [manual, setManual] = useState(false);
   const [name, setName] = useState("");
   const [submitted, setSubmitted] = useState<string[]>([]);
-  const all = new Set([server.target.database, ...page.entries, ...submitted].filter(Boolean));
+  const held = navigation.liveDatabases.filter(candidate => navigation.parentWorkspace(candidate.workspace) === server.workspace).map(candidate => candidate.target.database);
+  const all = new Set([server.target.database, ...page.entries, ...submitted, ...held].filter(Boolean));
   return <ul className="explorer-children" hidden={hidden}>
     {[...all].map(database => <DatabaseBranch key={database} name={database} server={server} connect={connect} dispatch={dispatch}
       select={select} reserveSelection={reserveSelection} current={current} initiallyOpen={submitted.includes(database) || server.target.environmentLaunched && database === server.target.database} liveScopes={liveScopes} close={close}/>)}
@@ -341,8 +497,11 @@ function ConnectedServer({ source, connect, dispatch, select, reserveSelection, 
   dispatch: Dispatch; select: Select; reserveSelection: ReserveSelection; current: string | null;
   profile: () => void; close: (scope: string) => void; newWindow?: () => void; liveScopes: string[];
 }) {
-  const [open, setOpen] = useState(source.target.environmentLaunched);
-  const [visited, setVisited] = useState(source.target.environmentLaunched);
+  const navigation = useContext(ExplorerNavigation)!;
+  const reveal = navigation.reveal && navigation.parentWorkspace(navigation.reveal.workspace) === source.workspace ? navigation.reveal : null;
+  const [open, setOpen] = useState(source.target.environmentLaunched || !!reveal);
+  const [visited, setVisited] = useState(source.target.environmentLaunched || !!reveal);
+  useLayoutEffect(() => { if (reveal) { setVisited(true); setOpen(true); } }, [reveal?.serial]);
   const { workspace, target } = source;
   return <Branch name={target.connectionName} icon="server" open={open}
     meta={`${target.engine} · ${target.environment} · Connected`} toggle={() => {
@@ -378,38 +537,78 @@ function SavedServer({ profile, open, newWindow }: { profile: ProfileSummary; op
   </li>;
 }
 
+function SqliteObjectRows({ workspace, receipt, dispatch }: { workspace: string; receipt: FileReceipt; dispatch: Dispatch }) {
+  const navigation = useContext(ExplorerNavigation)!;
+  const { reveal, current, notice } = useObjectNavigation(workspace, receipt.sessionId, "main");
+  const pages = useRef(new Map<string, SqliteCatalogObjects>());
+  const page = usePages(async after => {
+    const result = await catalogObjects(receipt.sessionId, after ? pages.current.get(after) ?? null : null, after ? "next" : "first", { workspace, explorer: true });
+    if (!after) pages.current.clear();
+    pages.current.set(result.pageId, result);
+    return { entries: result.objects.map(object => ({ object, pageId: result.pageId, schemaVersion: result.schemaVersion })),
+      next: result.hasNext ? result.pageId : null };
+  });
+  const [search, setSearch] = useState("");
+  useReachObject(reveal, page, row => row.object.name === reveal?.object.name, notice);
+  const key = search.trim().toLowerCase();
+  const entries = page.entries.filter(row => !key || row.object.name.toLowerCase().includes(key) || row.object.name === reveal?.object.name);
+  return <><li className="explorer-catalog-search"><input type="search" aria-label="Search Explorer tables and views" placeholder="Search tables and views"
+    value={search} maxLength={128} onChange={event => { navigation.clearReveal(); setSearch(event.target.value); }}/></li>
+    <ObjectRows reveal={focusedObject(reveal)} rows={entries.map(({ object, pageId, schemaVersion }) => {
+      const id = localObject("sqlite", receipt.sessionId, receipt.name, "main", object.name);
+      const run = () => {
+        if (object.kind === "virtual") dispatch(workspace, { kind: "catalog" });
+        else dispatch(workspace, { kind: "sqlite-object", selection: { name: object.name, kind: object.kind, objectId: object.objectId, pageId, schemaVersion } });
+      };
+      return { name: object.name, icon: object.kind === "view" ? "view" : "table", object: id, current: matchingObject(current, id), run,
+        menu: objectMenu(workspace, id, run, dispatch, notice, object.kind === "table", object.kind !== "virtual") };
+    })}/>
+    <PageStatus page={{ ...page, entries }} empty={key ? "No matching objects" : "No visible objects"} more="More objects" auto={!key}/></>;
+}
+
 function LocalSource({ source, dispatch, select, close }: { source: Source; dispatch: Dispatch; select: Select; close: () => void }) {
-  const [open, setOpen] = useState(false);
   const { context, workspace } = source;
+  const hasSession = context.state === "sqlite" || context.state === "duckdb";
+  const { reveal, current, notice } = useObjectNavigation(workspace, hasSession ? context.receipt.sessionId : "");
+  const [open, setOpen] = useState(!!reveal);
+  const [visited, setVisited] = useState(!!reveal);
+  useLayoutEffect(() => { if (reveal) { setVisited(true); setOpen(true); } }, [reveal?.serial]);
   if (context.state !== "sqlite" && context.state !== "sqlite_closed" && context.state !== "duckdb" && context.state !== "duckdb_closed" && context.state !== "analytics") return null;
   const live = context.state === "sqlite" || context.state === "duckdb" || context.state === "analytics";
   const name = context.state === "analytics" ? "Local analytics" : context.receipt.name;
   return <Branch name={name} icon="file" open={open} meta={live ? "Open" : "Closed"} toggle={() => {
     const query = context.state === "sqlite" || context.state === "duckdb" && !context.receipt.writable;
-    select(workspace, query, name); setOpen(value => !value);
-  }} actions={<button className="icon-button explorer-node-action" aria-label={"Close " + name} onClick={close}><Icon name="close"/></button>}>
-    {open && <ul className="explorer-children">
+    select(workspace, query, name); setVisited(true); setOpen(value => !value);
+  }} menu={hasSession && (context.state === "sqlite" || context.state === "duckdb" && context.receipt.kind === "database")
+    ? [{ label: "Migrate schema and data…", icon: "activity", run: () => dispatch(workspace, { kind: "migrate-database", sessionId: context.receipt.sessionId }) }] : undefined}
+    actions={<button className="icon-button explorer-node-action" aria-label={"Close " + name} onClick={close}><Icon name="close"/></button>}>
+    {visited && <ul className="explorer-children" hidden={!open}>
       <Action icon="file" run={() => dispatch(workspace, { kind: context.state === "analytics" ? "analytics" : "receipt" })}>
         {context.state === "analytics" ? "Open analytics" : "Connection details"}</Action>
-      {live && context.state !== "analytics" && !(context.state==="duckdb" && context.receipt.writable) &&
+      {live && context.state !== "analytics" && !(context.state === "duckdb" && context.receipt.writable) &&
         <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>}
-      {live && context.state === "sqlite" && <Action icon="schema" run={() => dispatch(workspace, { kind: "catalog" })}>Database catalog</Action>}
+      {context.state === "sqlite" && <Action icon="schema" run={() => dispatch(workspace, { kind: "catalog" })}>Database catalog</Action>}
       {(context.state === "sqlite" || context.state === "duckdb") &&
         <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>{context.state === "duckdb" && context.receipt.kind === "parquet" ? "Parquet schema" : "Database diagram"}</Action>}
+      {context.state === "sqlite" && <SqliteObjectRows key={context.receipt.sessionId} workspace={workspace} receipt={context.receipt} dispatch={dispatch}/>}
       {context.state === "duckdb" && (context.receipt.kind === "parquet"
-        ? <Action icon="table" run={() => dispatch(workspace, {kind:"duck-data",tableId:null})}>Browse data</Action>
-        : duckdbDataRelations(context.receipt).map(table => <Action key={table.tableId} icon="table"
-          run={() => dispatch(workspace,{kind:"duck-data",tableId:table.tableId})}>
-          {catalogText(table.schema).text}.{catalogText(table.name).text}</Action>))}
+        ? <ObjectRows reveal={focusedObject(reveal)} rows={[{ name: "Browse data", icon: "table", object: localObject("duckdb", context.receipt.sessionId, context.receipt.databaseName, "", context.receipt.name, "file"),
+          current: current?.kind === "file", run: () => dispatch(workspace, { kind: "duck-data", tableId: null }) }]}/>
+        : <ObjectRows reveal={focusedObject(reveal)} rows={duckdbDataRelations(context.receipt).map(table => {
+          const object = localObject("duckdb", context.receipt.sessionId, context.receipt.databaseName, table.schema, table.name);
+          const run = () => dispatch(workspace, { kind: "duck-data", tableId: table.tableId });
+          return { name: table.name, icon: "table", label: explorerObjectName(object), object, current: matchingObject(current, object), run,
+            menu: objectMenu(workspace, object, run, dispatch, notice, true) };
+        })}/>)}
     </ul>}
   </Branch>;
 }
 
-export function Explorer({ sources, profiles, connect, dispatch, close, openWindow, utilities, hidden, atLimit, liveScopes }: {
+export function Explorer({ sources, profiles, connect, dispatch, close, openWindow, utilities, hidden, atLimit, liveScopes, openTransfer, ...navigation }: {
   sources: Source[]; profiles: ExplorerProfiles; connect: (server: DatabaseSource, name: string) => Promise<DatabaseSource>;
   dispatch: Dispatch; close: (workspace: string) => void; openWindow: (profile: string) => void;
-  utilities: (action: ExplorerAction) => void; hidden: boolean; atLimit: boolean; liveScopes: string[];
-}) {
+  utilities: (action: ExplorerAction) => void; hidden: boolean; atLimit: boolean; liveScopes: string[]; openTransfer: () => void;
+} & Navigation) {
   const [selection, setSelection] = useState<{ workspace: string; query: boolean; label: string } | null>(null);
   const selectionTicket = useRef(0);
   const reserveSelection: ReserveSelection = () => {
@@ -423,7 +622,7 @@ export function Explorer({ sources, profiles, connect, dispatch, close, openWind
   const chosen = selection?.query && liveScopes.includes(selection.workspace) ? selection : null;
   const activeProfiles = new Set(sources.flatMap(s => s.context.state === "connected" ? [s.context.target.connectionId] : []));
   const current = selection?.workspace ?? null;
-  return <aside className="window-explorer" aria-label="Explorer" hidden={hidden}>
+  return <ExplorerNavigation.Provider value={navigation}><aside className="window-explorer" aria-label="Explorer" hidden={hidden}>
     <div className="side-heading"><h1>Explorer</h1><div className="side-actions">
       <button className="icon-button" aria-label="New SQL for selected database" disabled={!chosen}
         title={chosen ? "New SQL · " + chosen.label : "Select a SQL database to open an editor"}
@@ -445,10 +644,11 @@ export function Explorer({ sources, profiles, connect, dispatch, close, openWind
     <ul className="explorer-tree">
       <Action icon="folder" run={() => utilities({ kind: "portable" })}>Open workspace…</Action>
       <Action icon="folder" run={() => utilities({ kind: "snapshots" })}>Saved schema snapshots</Action>
+      <Action icon="activity" run={openTransfer}>Transfer data…</Action>
       <Action icon="activity" run={() => utilities({ kind: "activity" })}>Background jobs</Action>
       <Action icon="activity" run={() => utilities({ kind: "analytics" })}>Local analytics</Action>
       <Action icon="plug" run={() => utilities({ kind: "plugins" })}>Export plugins</Action>
       <Action icon="activity" run={() => utilities({ kind: "clients" })}>External clients</Action>
     </ul>
-  </aside>;
+  </aside></ExplorerNavigation.Provider>;
 }

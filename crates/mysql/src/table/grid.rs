@@ -1,6 +1,6 @@
 use super::{
     Res, Source, TableFailure, input, quoted,
-    rows::{PAGE_BYTES, ROWS, decode, expression, parameter},
+    rows::{CELL_BYTES, PAGE_BYTES, ROWS, decode, expression_with_limit, parameter},
     schema::{Field, Kind, Shape},
 };
 use datastratum_core::{FilterOperator, TableQuery, TableSort, Value};
@@ -169,10 +169,29 @@ pub(super) async fn page(
     }
     let query_digest: [u8; 32] = Sha256::digest(encoded_query).into();
     let table = shape.cursor_identity();
+    // Reserve up to half the page for the cursor's order values. A byte can
+    // take six bytes in JSON, so a broad projection uses smaller cell bounds.
+    let cell_budget = if shape.projected() {
+        let order_budget = (order.len() * (CELL_BYTES * 6 + 64)).min(PAGE_BYTES / 2);
+        ((PAGE_BYTES - order_budget) / shape.fields.len() / 6 - 16).min(CELL_BYTES)
+    } else {
+        CELL_BYTES
+    };
     let fields = shape
         .fields
         .iter()
-        .map(expression)
+        .enumerate()
+        .map(|(index, field)| {
+            let max_bytes = if order
+                .iter()
+                .any(|sort| usize::try_from(sort.column) == Ok(index))
+            {
+                CELL_BYTES
+            } else {
+                cell_budget
+            };
+            expression_with_limit(field, max_bytes)
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let mut sql = format!(

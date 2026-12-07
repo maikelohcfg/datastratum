@@ -193,7 +193,8 @@ pub(super) fn page(
         rows.push(values);
     }
     let mut limited = rows.iter().flatten().any(Option::is_none);
-    let next = if more && offset.is_some() {
+    let projected = shape.columns.len() < shape.column_options.len();
+    let next = if more && offset.is_some() && !projected {
         Some(Cursor {
             owner: owner.clone(),
             values: vec![],
@@ -228,6 +229,7 @@ pub(super) fn page(
     };
     Ok(Page {
         columns: shape.columns.clone(),
+        column_options: shape.column_options.clone(),
         rows,
         key: shape.key.clone(),
         next,

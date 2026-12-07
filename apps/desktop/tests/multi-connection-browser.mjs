@@ -29,6 +29,17 @@ export function multiHost() {
     if (cmd === "workspaces_list") return { keys: [...host.order], limit: 32,
       databaseParents: Object.fromEntries([...host.spaces].flatMap(([key, space]) => space.parent ? [[key, space.parent]] : [])) };
     if (cmd === "workspace_open") return create({ state: "disconnected" });
+    if (cmd === "data_movement_history") return [];
+    if (cmd === "data_movement_endpoints") return [...host.spaces].flatMap(([workspaceId, entry]) => {
+      const target = entry.current.target;
+      return target ? [{ id: { workspaceId, sessionId: target.sessionId }, engine: "postgres", name: target.connectionName,
+        database: target.database, environment: target.environment, writeBlocker: null }] : [];
+    });
+    if (cmd === "data_movement_objects") {
+      const target = host.spaces.get(args.endpoint.workspaceId)?.current.target;
+      if (!target || target.sessionId !== args.endpoint.sessionId) throw "The movement target is no longer open.";
+      return { objects: [{ schema: "public", name: "items" }], nextAfter: null };
+    }
     const space = key && host.spaces.get(key);
     if (!space) throw "That connection workspace is no longer open.";
     const target = space.current.target;
@@ -61,9 +72,20 @@ export function multiHost() {
         if (host.failClose) { host.failClose = false; throw "The connection closed here, but not every session confirmed that it ended."; }
         return [...host.order];
       }
-      case "schema_objects":
+      case "schema_objects": {
+        const catalog = window.hostNavigationFixture && args.schema === "sales"
+          ? ["items", ...Array.from({length: 94}, (_, i) => "table_" + String(i).padStart(3, "0")), "z_item"] : ["items"];
         return { context: { connectionId: target.connectionId, connectionRevision: 1, sessionId: session, operationId: "catalog" },
-          schema: args.schema, objects: [{ name: "items", kind: "BASE TABLE" }], nextAfter: null };
+          schema: args.schema, objects: catalog.filter(name => !args.search || name.includes(args.search)).map(name => ({ name, kind: "BASE TABLE" })), nextAfter: null };
+      }
+      case "table_open": return { tabId: args.requestId, connectionId: target.connectionId, connectionRevision: target.connectionRevision,
+        schema: args.schema, name: args.name, kind: "table", role: "reader", columns: [{number:1,name:"id",nativeType:"bigint",comparable:true,nullable:false,
+          hasDefault:false,generated:false,identity:false,updatable:false,insertable:false}], keyColumns: [1], foreignKeys: [],
+        canInsert: false, canUpdate: false, canDelete: false, readOnlyReason: "Read only" };
+      case "table_page": return { rows: [], hasMore: false, nextCursor: null };
+      case "table_draft": return { version: 0, changes: [] };
+      case "table_available": return true;
+      case "table_close": case "table_close_request": return null;
       case "editor_preview":
         return args.source.trim() ? [{ from: 0, to: args.source.length, startLine: 1, endLine: 1 }] : [];
       case "editor_describe_parameters":
@@ -196,7 +218,7 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await dev.getByRole("button", { name: "Disconnect database reporting" }).waitFor();
     assert.notEqual(await page.evaluate(() => window.host.order.at(-1)), reportingKey);
 
-    await prod.getByText("⋯", { exact: true }).click();
+    await prod.locator('summary[aria-label="Actions for Orders prod"]').click();
     await prod.getByRole("button", { name: "Open in New Window" }).click();
     assert.deepEqual((await calls("workbench_window_open")).at(-1).args, { profileId: "prod" });
     assert.equal((await calls("workbench_window_open")).length, 1);
@@ -216,4 +238,79 @@ export async function verifyMultiConnection(browser, origin, watch) {
   } finally {
     await launch.close();
   }
+
+  const navigation = await browser.newPage({ viewport: { width: 1300, height: 650 }, hasTouch: true });
+  watch(navigation);
+  try {
+    await navigation.addInitScript({ content: "window.hostNavigationFixture = true; (" + multiHost.toString() + ")();" });
+    await navigation.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async value => { window.copied = value; } } }));
+    await navigation.goto(origin);
+    const tree = navigation.getByRole("complementary", { name: "Explorer" });
+    const server = name => tree.locator(":scope > ul > li").filter({ has: navigation.getByRole("button", { name: new RegExp("^" + name) }) });
+    const button = (root, name) => root.getByRole("button", { name, exact: true });
+    const development = server("Orders dev"), production = server("Orders prod");
+    await development.getByRole("button", { name: /^Orders dev/ }).click();
+    await button(development, "reporting").click();
+    await button(development, "sales").click();
+    const sales = button(development, "sales").locator("../..");
+    const first = button(sales, "items");
+    await first.press("End");
+    await navigation.waitForFunction(() => document.activeElement?.textContent === "z_item");
+    const late = button(sales, "z_item");
+    await late.press("Enter");
+    const strip = navigation.getByRole("tablist", { name: "Workspace documents" });
+    const lateTab = strip.getByRole("tab", { name: "sales.z_item · Orders dev / reporting", exact: true });
+    await lateTab.waitFor();
+    assert.equal(await late.getAttribute("aria-current"), "true");
+
+    await production.getByRole("button", { name: /^Orders prod/ }).click();
+    await button(production, "orders").click();
+    await button(production, "public").click();
+    const prodItems = button(production, "items");
+    await prodItems.click();
+    assert.equal(await prodItems.getAttribute("aria-current"), "true");
+    assert.equal(await sales.locator('[aria-current="true"][data-object-row]').count(), 0);
+    await lateTab.click();
+    const filter = sales.getByRole("searchbox");
+    await filter.fill("items");
+    await late.waitFor({ state: "detached" });
+    await button(development, "sales").click();
+    await button(development, "reporting").click();
+    await development.getByRole("button", { name: /^Orders dev/ }).click();
+    await lateTab.press("Shift+F10");
+    await navigation.getByRole("menuitem", { name: "Reveal in Explorer" }).press("Enter");
+    await navigation.waitForFunction(() => document.activeElement?.textContent === "z_item");
+    assert.equal(await filter.inputValue(), "items");
+    assert.equal(await late.getAttribute("aria-current"), "true");
+    assert.equal(await prodItems.getAttribute("aria-current"), null);
+    assert.equal(await lateTab.getAttribute("aria-selected"), "true");
+    const opened = await navigation.evaluate(() => window.host.calls.filter(call => call.cmd === "workspace_open_database"));
+    assert.equal(opened.length, 1);
+
+    await late.click({ button: "right" });
+    await navigation.getByRole("menuitem", { name: "Copy qualified name" }).click();
+    assert.equal(await navigation.evaluate(() => window.copied), '"sales"."z_item"');
+    await button(sales, "Actions for sales.z_item").tap();
+    await navigation.getByRole("menuitem", { name: "Show in diagram" }).waitFor();
+    await navigation.keyboard.press("Escape");
+    assert.equal(await navigation.getByRole("menu").count(), 0);
+    await button(sales, "Actions for sales.z_item").tap();
+    await navigation.getByRole("menuitem", { name: "Transfer data…" }).click();
+    const copy = navigation.getByRole("region", { name: "Transfer data" });
+    await copy.getByLabel("Source object").waitFor();
+    assert.equal(await copy.getByLabel("Source object").locator("option:checked").textContent(), "sales.z_item");
+    const source = await navigation.evaluate(() => window.host.calls.find(call => call.cmd === "data_movement_objects").args.endpoint);
+    const reportingScope = await navigation.evaluate(() => [...window.host.spaces].find(([, space]) => space.current.target.database === "reporting")[0]);
+    assert.equal(source.workspaceId, reportingScope);
+    assert.match(source.sessionId, /^session-dev-reporting-/);
+    await copy.getByRole("button", { name: "Close", exact: true }).click();
+    await button(development, "Actions for reporting").tap();
+    await navigation.getByRole("menuitem", { name: "Migrate schema and data…" }).click();
+    const migration = navigation.getByRole("region", { name: "Migrate schema and data" });
+    await migration.getByLabel("Add a source object").waitFor();
+    const migrationSource = await navigation.evaluate(() => window.host.calls.filter(call => call.cmd === "data_movement_objects").at(-1).args.endpoint);
+    assert.deepEqual(migrationSource, source);
+    assert.equal(await navigation.evaluate(() => window.host.calls.filter(call => call.cmd === "data_movement_start").length), 0);
+  } finally { await navigation.close(); }
+
 }

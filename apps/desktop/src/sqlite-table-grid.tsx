@@ -11,7 +11,7 @@ export function rowIdentity(s:SqliteTableSnapshot,row:(Value|null)[],index?:numb
     : index==null ? "Captured row" : "Sample row "+(index+1);
 }
 export function SqliteTableGrid({snapshot:s,...controls}:RowGridControls & {snapshot:SqliteTableSnapshot} &
-  Pick<ComponentProps<typeof TableRowGrid>, "canEdit" | "inlineEditor" | "selection">) {
+  Pick<ComponentProps<typeof TableRowGrid>, "canEdit" | "inlineEditor" | "selection" | "interactions">) {
   const changed=(r:number,c:number)=>s.draft?.column===c && isDraftRow(s,s.rows[r].values);
   const staged=(r:number)=>s.batch?.changes.find(change=>change.original &&
     sqliteSelectionKey(s,change.original)===sqliteSelectionKey(s,s.rows[r].values));

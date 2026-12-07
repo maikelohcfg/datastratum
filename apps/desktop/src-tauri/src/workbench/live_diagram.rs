@@ -11,13 +11,23 @@ const STALE: &str =
 pub(crate) fn check_page(page: &DiagramPage) -> Result<(), String> {
     if page.search.len() > 512
         || page.search.contains('\0')
-        || page.after.iter().chain(&page.exact).any(|table| {
-            [&table.schema, &table.name]
-                .iter()
-                .any(|text| text.len() > 4096 || text.contains('\0'))
-        })
+        || page
+            .after
+            .iter()
+            .chain(&page.exact)
+            .chain(&page.related_to)
+            .any(|table| {
+                [&table.schema, &table.name]
+                    .iter()
+                    .any(|text| text.len() > 4096 || text.contains('\0'))
+            })
     {
         return Err("The diagram search or page cursor exceeds its supported size.".into());
+    }
+    if page.related_to.is_some()
+        && (page.exact.is_some() || !page.search.is_empty() || page.names_only == Some(true))
+    {
+        return Err("A related-table request must use one selected table.".into());
     }
     Ok(())
 }

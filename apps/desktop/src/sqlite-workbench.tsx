@@ -1,9 +1,10 @@
+import { localObject } from "./explorer-identity";
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
-import type { SqliteFileError, WorkbenchContext } from "../../../packages/contracts/src/index";
+import type { DiagramObjectRef, SqliteFileError, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { CommandPalette } from "./layout";
-import { DocumentTabs, useExplorerAction, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
+import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { SqliteCatalog } from "./sqlite-catalog";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
@@ -35,6 +36,9 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalogTab, setCatalogTab] = useState(false);
   const [diagramOpen, setDiagramOpen] = useState(false);
+  const [diagramFocus, setDiagramFocus] = useState<{ object: DiagramObjectRef; request: number }>();
+  const diagramRequest = useRef(0);
+  const revealExplorer = useRevealExplorerObject();
   const [pending, setPending] = useState(false);
   const [disconnectReview,setDisconnectReview] = useState(false);
   const [palette,setPalette] = useState(false);
@@ -114,10 +118,17 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   const title = retired ? "Session closed" : !confirmed ? "File session unconfirmed" : receipt.created ? "New database open" : "Session open";
   const status = retired ? "Disconnected" : confirmed ? "Connected · SQLite" : "Session unconfirmed";
   const bytes = /^\d+$/.test(receipt.sizeBytes) ? BigInt(receipt.sizeBytes).toLocaleString() + " bytes" : "Unavailable";
+  const objectIdentity = (name: string) => localObject("sqlite", receipt.sessionId, receipt.name, "main", name);
+  const selectedTable = tables.docs.find(doc => doc.snapshot.dataId === panel);
+  useActiveExplorerObject(confirmed && selectedTable ? objectIdentity(selectedTable.snapshot.objectName) : null);
   useExplorerAction(action => {
     if (action.kind === "receipt") { visit("connection"); return true; }
     if (action.kind === "catalog" && confirmed) { visit("catalog"); return true; }
     if (action.kind === "diagram" && confirmed) { visit("diagram"); return true; }
+    if (action.kind === "diagram-object" && confirmed) {
+      setDiagramFocus({ object: action.object, request: ++diagramRequest.current }); visit("diagram"); return true;
+    }
+    if (action.kind === "sqlite-object" && confirmed) { void tables.openExplorer(action.selection); return true; }
     if (action.kind === "query" && canOpen) { newQuery(); return true; }
     return false;
   });
@@ -145,7 +156,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       <SavedProfiles profiles={profiles}/>
     </aside>
     <main className="workspace-main" aria-label="SQLite workspace">
-      <DocumentTabs label="Open documents">{receiptOpen && <span className="sqlite-query-tab"><button role="tab" aria-selected={panel==="connection"} tabIndex={panel==="connection" ? 0 : -1} onClick={()=>visit("connection")}
+      <DocumentTabs label="Open documents" explorerObjects={new Map(tables.docs.map(({ snapshot }) => ["sqlite-data-tab-" + snapshot.dataId, objectIdentity(snapshot.objectName)]))}>{receiptOpen && <span className="sqlite-query-tab"><button role="tab" aria-selected={panel==="connection"} tabIndex={panel==="connection" ? 0 : -1} onClick={()=>visit("connection")}
         className="editor-tab" id="sqlite-connection-tab" aria-controls="sqlite-connection"><Icon name="plug"/>Connection</button>
         <button className="icon-button" data-keep-workspace aria-label="Close connection details" onClick={()=>closeOverview("connection")}><Icon name="close"/></button></span>}
         {catalogTab && <span className="sqlite-query-tab"><button role="tab" aria-selected={panel==="catalog"} tabIndex={panel==="catalog" ? 0 : -1} onClick={()=>visit("catalog")}
@@ -193,11 +204,13 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
         canBrowse={confirmed && !pending && !tables.busy} selectionChanged={tables.selectionChanged}/>}
       {diagramOpen && <div className="live-diagram-panel" role="tabpanel" id="sqlite-diagram" aria-labelledby="sqlite-diagram-tab" hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
+          focusObject={diagramFocus} layoutSource={receipt.path ? { filePath: receipt.path } : undefined}
+          revealObject={revealExplorer ? object => revealExplorer(objectIdentity(object.name)) : undefined}
           schemaSource={receipt.access === "read_write" ? { engine: "sqlite", sessionId: receipt.sessionId } : undefined}
           available={confirmed && !pending} load={page => liveDiagram({ engine: "sqlite", sessionId: receipt.sessionId }, page)}/></Suspense>
       </div>}
       {tables.docs.map(doc=><Suspense key={doc.snapshot.dataId} fallback={panel===doc.snapshot.dataId?<p role="status">Opening Table Data…</p>:null}>
-        <SqliteTableWorkspace initial={doc.snapshot} fileName={receipt.name} visible={panel===doc.snapshot.dataId} available={confirmed&&!pending} retired={!!retired}
+        <SqliteTableWorkspace revealInExplorer={revealExplorer ? () => revealExplorer(objectIdentity(doc.snapshot.objectName)) : undefined} filePath={receipt.path} initial={doc.snapshot} fileName={receipt.name} visible={panel===doc.snapshot.dataId} available={confirmed&&!pending} retired={!!retired}
           update={tables.update} catalog={()=>visit("catalog")} connection={()=>visit("connection")} closeTab={()=>void tables.close(doc)}/></Suspense>)}
       {queries.docs.map(doc=><Suspense key={doc.initial.editorId} fallback={panel===doc.initial.editorId ? <p role="status">Opening SQL editor…</p> : null}>
         <SqliteSqlWorkspace initial={doc.initial} receipt={receipt} available={confirmed && !pending} retired={!!retired} visible={panel===doc.initial.editorId}

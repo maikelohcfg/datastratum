@@ -76,6 +76,27 @@ async fn live_diagram_pages_order_native_keys_and_reviewed_ddl_is_applied_once()
         .map(|pair| (pair.source.as_deref(), pair.target.as_deref()))
         .collect::<Vec<_>>();
     assert_eq!(pairs, [(Some("v"), Some("a")), (Some("u"), Some("b"))]);
+    for related_to in [composite.source.clone(), composite.target.clone().unwrap()] {
+        let related = connection
+            .live_diagram(&DiagramPage {
+                related_to: Some(related_to),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(related.objects.len(), 2);
+        assert_eq!(related.relationships, [(*composite).clone()]);
+    }
+    let lookup = connection
+        .live_diagram(&DiagramPage {
+            search: "diagram_isolated".into(),
+            names_only: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(lookup.objects[0].name, "diagram_isolated");
+    assert!(lookup.objects[0].columns.is_empty());
     let only = connection
         .live_diagram(&DiagramPage {
             search: "diagram_isolated".into(),

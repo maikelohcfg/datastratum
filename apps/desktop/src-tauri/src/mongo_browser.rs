@@ -2,6 +2,7 @@ pub mod aggregation;
 pub(crate) mod discovery;
 pub mod editing;
 pub mod grid;
+mod movement;
 pub mod validator;
 use crate::activity::journal;
 use crate::profiles::Profiles;

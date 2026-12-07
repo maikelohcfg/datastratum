@@ -10,6 +10,7 @@ mod engine;
 mod error;
 mod ffi;
 mod live_diagram;
+pub mod movement;
 mod preview;
 mod source;
 
@@ -275,6 +276,14 @@ impl Session {
         engine: &Engine,
         table: Option<&Table>,
     ) -> Result<ResolvedRelation<'_>> {
+        self.resolve_relation_bounded(engine, table, preview::COLUMNS)
+    }
+    fn resolve_relation_bounded(
+        &self,
+        engine: &Engine,
+        table: Option<&Table>,
+        width: usize,
+    ) -> Result<ResolvedRelation<'_>> {
         let (table, from, (columns, limited)) = match (self.kind(), table) {
             (SourceKind::Database, Some(token)) if Arc::ptr_eq(&self.owner, &token.owner) => {
                 // A public display name carried on a token cannot substitute another table.
@@ -292,7 +301,7 @@ impl Session {
                         identifier(&issued.schema),
                         identifier(&issued.name)
                     ),
-                    preview::table_columns(engine, &self.database, issued)?,
+                    preview::table_columns_bounded(engine, &self.database, issued, width)?,
                 )
             }
             (SourceKind::Parquet, None) => {
@@ -301,7 +310,7 @@ impl Session {
                 (
                     None,
                     preview::parquet(path),
-                    preview::parquet_columns(engine, path)?,
+                    preview::parquet_columns_bounded(engine, path, width)?,
                 )
             }
             _ => return Err(Kind::Stale.into()),

@@ -81,6 +81,8 @@ pub struct SqliteTableSnapshot {
     pub access: SqliteFileAccess,
     pub version: u32,
     pub columns: Vec<SqliteTableField>,
+    pub column_options: Vec<String>,
+    pub column_limit: usize,
     pub key_columns: Vec<usize>,
     pub rows: Vec<SqliteTableRow>,
     pub page: u32,
@@ -107,12 +109,26 @@ pub struct SqliteTableSnapshot {
     deny_unknown_fields
 )]
 pub enum SqliteGridCommand {
-    Query { query: TableQuery },
-    Stage { changes: Vec<TableEditRequest> },
+    Query {
+        query: TableQuery,
+    },
+    Columns {
+        columns: Vec<String>,
+        query: TableQuery,
+    },
+    Stage {
+        changes: Vec<TableEditRequest>,
+    },
     Review,
-    Apply { review_id: String },
-    Discard { change_id: Option<String> },
-    Verify { review_id: String },
+    Apply {
+        review_id: String,
+    },
+    Discard {
+        change_id: Option<String>,
+    },
+    Verify {
+        review_id: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]

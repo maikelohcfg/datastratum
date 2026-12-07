@@ -7,6 +7,7 @@ use datastratum_core::{
 use datastratum_duckdb::{
     self as driver,
     data::write::{Applied, Plan},
+    movement::{Batch as MovementBatch, Outcome as MovementOutcome},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,6 +19,7 @@ use std::{
 
 const MODE: &str = "--internal-duckdb-writer";
 const BYTES: u64 = 2 * 1024 * 1024;
+const MOVEMENT_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +39,20 @@ enum Task {
     Verify { plan: Plan },
     ApplySchema { plan: DiagramSchemaPlan },
     ReadSchema { change: DiagramChange },
+    MovementAppend { batch: MovementBatch },
+    MovementVerify { batch: MovementBatch },
+    MovementSchema { statements: Vec<String> },
+}
+
+impl Task {
+    fn frame_limit(&self) -> u64 {
+        match self {
+            Self::MovementAppend { .. }
+            | Self::MovementVerify { .. }
+            | Self::MovementSchema { .. } => MOVEMENT_BYTES,
+            _ => BYTES,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -46,6 +62,8 @@ enum Reply {
     Observed(Vec<Option<Row>>),
     SchemaRead(DiagramSchemaState),
     Schema(DiagramSchemaOutcome),
+    MovementWrite(MovementOutcome),
+    MovementCount(u64),
     Rejected(DuckdbSourceError),
 }
 
@@ -133,11 +151,48 @@ impl Writer {
         }
     }
 
+    pub fn append_movement(
+        &self,
+        batch: MovementBatch,
+    ) -> Result<MovementOutcome, DuckdbSourceError> {
+        self.movement_write(Task::MovementAppend { batch })
+    }
+
+    pub fn apply_movement_schema(
+        &self,
+        statements: Vec<String>,
+    ) -> Result<MovementOutcome, DuckdbSourceError> {
+        self.movement_write(Task::MovementSchema { statements })
+    }
+
+    fn movement_write(&self, task: Task) -> Result<MovementOutcome, DuckdbSourceError> {
+        match self.run(task) {
+            Ok(Reply::MovementWrite(outcome)) => Ok(outcome),
+            Ok(Reply::Rejected(error)) | Err(DeliveryError::BeforeDispatch(error)) => Err(error),
+            _ => Ok(MovementOutcome::Unknown),
+        }
+    }
+
+    pub fn verify_movement(&self, batch: MovementBatch) -> Result<u64, DuckdbSourceError> {
+        match self.run(Task::MovementVerify { batch }) {
+            Ok(Reply::MovementCount(count)) => Ok(count),
+            Ok(Reply::Rejected(error)) => Err(error),
+            Err(error) => Err(error.error()),
+            _ => Err(worker(
+                "The isolated DuckDB verifier did not return the requested row count.",
+            )),
+        }
+    }
+
     fn run(&self, task: Task) -> Result<Reply, DeliveryError> {
         let before = |message| DeliveryError::BeforeDispatch(worker(message));
         let _admission = if matches!(
             &task,
-            Task::Probe | Task::Apply { .. } | Task::ApplySchema { .. }
+            Task::Probe
+                | Task::Apply { .. }
+                | Task::ApplySchema { .. }
+                | Task::MovementAppend { .. }
+                | Task::MovementSchema { .. }
         ) {
             Some(
                 self.selection
@@ -148,6 +203,7 @@ impl Writer {
             None
         };
         let (device, inode) = self.selection.identity();
+        let frame_limit = task.frame_limit();
         let request = Request {
             path: self.selection.path().to_owned(),
             private: self.private.clone(),
@@ -157,7 +213,7 @@ impl Writer {
         };
         let frame =
             serde_json::to_vec(&request).map_err(|_| before("Could not encode the review."))?;
-        if frame.len() as u64 >= BYTES {
+        if frame.len() as u64 >= frame_limit {
             return Err(before(
                 "The reviewed batch exceeded the write worker limit.",
             ));
@@ -244,7 +300,10 @@ fn execute(request: Request) -> Result<Reply, DuckdbSourceError> {
             native_type: None,
         });
     }
-    let read_only = matches!(&request.task, Task::Verify { .. } | Task::ReadSchema { .. });
+    let read_only = matches!(
+        &request.task,
+        Task::Verify { .. } | Task::ReadSchema { .. } | Task::MovementVerify { .. }
+    );
     let opened = if read_only {
         selection.open_verifier()
     } else {
@@ -266,6 +325,15 @@ fn execute(request: Request) -> Result<Reply, DuckdbSourceError> {
         Task::ReadSchema { change } => {
             Reply::SchemaRead(session.read_diagram_schema(&change).map_err(native)?)
         }
+        Task::MovementAppend { batch } => {
+            Reply::MovementWrite(session.movement_append(&batch).map_err(native)?)
+        }
+        Task::MovementVerify { batch } => {
+            Reply::MovementCount(session.movement_verify(&batch).map_err(native)?)
+        }
+        Task::MovementSchema { statements } => {
+            Reply::MovementWrite(session.movement_apply_schema(&statements).map_err(native)?)
+        }
     };
     // Release the native file lock before sending the reply.
     session.close();
@@ -283,11 +351,17 @@ pub(crate) fn main() -> io::Result<()> {
         libc::umask(0o077);
     }
     let mut frame = Vec::new();
-    io::stdin().lock().take(BYTES).read_to_end(&mut frame)?;
-    if frame.len() as u64 >= BYTES {
+    io::stdin()
+        .lock()
+        .take(MOVEMENT_BYTES)
+        .read_to_end(&mut frame)?;
+    if frame.len() as u64 >= MOVEMENT_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let request = serde_json::from_slice(&frame).map_err(io::Error::other)?;
+    let request: Request = serde_json::from_slice(&frame).map_err(io::Error::other)?;
+    if frame.len() as u64 >= request.task.frame_limit() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let reply = execute(request).unwrap_or_else(Reply::Rejected);
     let mut frame = serde_json::to_vec(&reply).map_err(io::Error::other)?;
     if frame.len() as u64 >= BYTES {

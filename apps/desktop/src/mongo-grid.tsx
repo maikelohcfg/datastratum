@@ -1,8 +1,11 @@
 import { useState, type ReactNode } from "react";
 import type {
   MongoDocumentSummary, MongoGridCell, MongoGridChange, MongoGridReceipt,
-  MongoGridReview, MongoGridValue,
+  MongoGridReview, MongoGridSort, MongoGridValue,
 } from "../../../packages/contracts/src/index";
+import { GridMore, isMenuKey, useGridActions, type GridAction } from "./grid-actions";
+import { useGridColumnOrder } from "./grid-column-order";
+import { Icon } from "./icons";
 import { GridValueInput, gridEditKey, useGridSelection, type GridEditDirection, type GridValueKind } from "./grid-edit-controls";
 import { GridDialog, PageCheckbox, useNativeGridReview } from "./nosql-grid-controls";
 import { readError } from "./mongo-read";
@@ -37,24 +40,32 @@ export function useMongoGrid(sessionId: string) {
     reason instanceof Error ? reason.message : readError(reason).message);
 }
 
-export function MongoGridRows({ docs, before, busy, rowButton, stage, findIdentity }: {
-  docs: MongoDocumentSummary[]; before: number; busy: boolean;
+export function MongoGridRows({ docs, before, busy, visible, writable, pageId, layoutSource, rowButton, inspect, stage,
+  findIdentity, filterField, sort, setSort, appliedField }: {
+  docs: MongoDocumentSummary[]; before: number; busy: boolean; visible: boolean; writable: boolean;
+  pageId: string; layoutSource: string; appliedField?: string; sort: MongoGridSort | null;
+  setSort: (sort: MongoGridSort | null) => void;
+  filterField: (field: string, valueEjson?: string) => void;
   rowButton: (doc: MongoDocumentSummary, index: number) => ReactNode;
+  inspect: (row: number) => void;
   stage: (change: MongoGridChange) => Promise<boolean>;
   findIdentity: (identity: string) => void;
 }) {
   const [editing, setEditing] = useState<{ row: number; cell: MongoGridCell; text: string } | null>(null);
   const [draft, setDraft] = useState<Record<number, Record<string, string>>>({});
-  const [menu, setMenu] = useState<number | null>(null);
   const [error, setError] = useState("");
   const selection = useGridSelection();
   const rows = docs.map((_, i) => String(i));
-  const columns = [...new Set(docs.flatMap(doc => doc.cells.map(cell => cell.field)))].slice(0, 12);
+  const fields = [...new Set(docs.flatMap(doc => doc.cells.map(cell => cell.field)))].filter(field => field !== "_id").slice(0, 12);
+  const columnsOrder = useGridColumnOrder(layoutSource, fields, !visible || busy || !!editing);
+  const columns = columnsOrder.order.map(index => fields[index]);
+  const menu = useGridActions<{kind: "column"; field: string} | {kind: "row"; row: number}
+    | {kind: "cell"; row: number; field: string}>(visible && !busy && !editing, pageId);
   const selected = rows.filter(key => selection.selected.has(key));
   const applicable = selected.length > 0 && selected.length <= maxSelection;
   const label = (index: number) => "Document " + (before + index + 1);
   function start(row: number, cell: MongoGridCell) {
-    if (busy || cell.editableEjson == null) return;
+    if (busy || !writable || cell.editableEjson == null) return;
     setError("");
     setEditing({ row, cell, text: decode(draft[row]?.[cell.field] ?? cell.editableEjson, cell.nativeType) });
   }
@@ -81,53 +92,109 @@ export function MongoGridRows({ docs, before, busy, rowButton, stage, findIdenti
     if (fields.length) void stage({ kind: "update", index, fields });
   }
   function remove(indices: number[]) {
-    setMenu(null);
-    void stage({ kind: "delete", indices });
+    if (writable && !busy) void stage({ kind: "delete", indices });
+  }
+  function actions(target: Parameters<typeof menu.open>[1]): GridAction[] {
+    if (target.kind === "column") {
+      const field = target.field, index = fields.indexOf(field);
+      const sortable = !!field && !field.startsWith("$") && !field.includes(".");
+      return [
+        { label: "Filter this field…", run: () => filterField(field) },
+        ...(sortable ? [
+          { label: "Sort ascending", run: () => setSort({ field, descending: false }) },
+          { label: "Sort descending", run: () => setSort({ field, descending: true }) },
+          ...(sort?.field === field ? [{ label: "Remove field sort", run: () => setSort(null) }] : []),
+        ] : []),
+        ...(index >= 0 ? columnsOrder.actions(index) : []),
+      ];
+    }
+    const row = target.row, doc = docs[row];
+    if (target.kind === "row") return [
+      { label: "Inspect document", run: () => inspect(row) },
+      { label: selection.selected.has(String(row)) ? "Deselect document" : "Select document",
+        run: () => selection.toggle(String(row), rows) },
+      ...(doc.identity ? [{ label: "Find exact _id", run: () => findIdentity(doc.identity!) }] : []),
+      ...(writable ? [{ label: "Review document deletion", run: () => remove([row]) }] : []),
+    ];
+    const cell = doc.cells.find(item => item.field === target.field);
+    if (!cell) return [{ label: "Inspect document", run: () => inspect(row) }];
+    const exact = draft[row]?.[target.field] ?? cell.editableEjson;
+    return [
+      { label: "Inspect document", run: () => inspect(row) },
+      ...(writable && cell.editableEjson != null ? [{ label: "Edit field", run: () => start(row, cell) }] : []),
+      { label: exact == null ? "Copy displayed value" : "Copy canonical value", run: () => void menu.copy(exact ?? cell.display) },
+      { label: cell.editableEjson == null ? "Filter this field…" : "Filter by this value…",
+        run: () => filterField(target.field, cell.editableEjson ?? undefined) },
+    ];
+  }
+
+  function heading(field: string, index?: number) {
+    const sorted = sort?.field === field;
+    return <span key={field} role="columnheader" aria-sort={sorted ? (sort.descending ? "descending" : "ascending") : undefined}
+      className={(index === undefined ? "mongo-data-identity" : "mongo-data-cell") + " grid-column-heading grid-column-content"}
+      {...(index !== undefined ? columnsOrder.header(index) : {})}
+      onContextMenu={event => menu.open(event, { kind: "column", field })}
+      onKeyDown={event => {
+        if (isMenuKey(event)) menu.open(event, { kind: "column", field });
+        else if (index !== undefined) columnsOrder.keydown(event, index);
+      }}>
+      <bdi>{field}</bdi>
+      {(appliedField === field || sorted) && <span className="grid-column-state">
+        {appliedField === field && <span role="img" aria-label="Filter active"><Icon name="sliders"/></span>}
+        {sorted && <span role="img" aria-label="Sort priority 1" className="grid-column-sort">{sort.descending ? "↓" : "↑"}1</span>}
+      </span>}
+      <GridMore label={"Column actions for " + field} disabled={busy || !!editing} open={event => menu.open(event, { kind: "column", field })}/>
+    </span>;
   }
   return <>
     <div className="nosql-grid-tools">
       <PageCheckbox label="Select documents on this page" checked={selected.length === rows.length} mixed={selected.length > 0 && selected.length < rows.length}
         disabled={busy} change={() => selection.togglePage(rows)}/>
-      <button className="mg-button" disabled={busy || !applicable} onClick={() => remove(selected.map(Number))}>Delete selected</button>
+      <button className="mg-button" disabled={busy || !writable || !applicable} onClick={() => remove(selected.map(Number))}>Delete selected</button>
       <small>{selected.length > maxSelection ? "Select up to 24 documents per review." : selected.length ? selected.length + " selected" : "F2 or double-click a cell to edit."}</small>
     </div>
     {error && <p role="alert" className="nosql-mutation-status">{error}</p>}
-    <div className="mongo-data-grid" role="grid" aria-label="Document fields">
+    <div className="mongo-data-grid" data-grid-column-host role="grid" aria-label="Document fields">
       <div className="nosql-record-row mongo-data-title" role="row"><span className="nosql-row-checkbox" aria-hidden="true"> </span>
-        <span className="mongo-data-identity" role="columnheader">_id</span>
-        {columns.map(field => <span key={field} className="mongo-data-cell" role="columnheader">{field}</span>)}</div>
+        {heading("_id")}
+        {columnsOrder.order.map(index => heading(fields[index], index))}</div>
       {docs.map((doc, row) => {
         const changed = Object.keys(draft[row] ?? {}).length > 0;
         return <div key={row} className="nosql-record-row" role="row" data-selected={selection.selected.has(String(row))}
-          onContextMenu={event => { if (!busy) { event.preventDefault(); setMenu(row); } }}>
-          <span className="nosql-row-checkbox"><PageCheckbox label={"Select " + label(row)} checked={selection.selected.has(String(row))}
-            disabled={busy} change={extend => selection.toggle(String(row), rows, extend)}/></span>
+          onContextMenu={event => menu.open(event, { kind: "row", row })}
+          onKeyDown={event => { if (isMenuKey(event)) menu.open(event, { kind: "row", row }); }}>
+          <span className="nosql-row-checkbox grid-row-actions"><PageCheckbox label={"Select " + label(row)} checked={selection.selected.has(String(row))}
+            disabled={busy} change={extend => selection.toggle(String(row), rows, extend)}/>
+            <GridMore label={"Actions for " + label(row)} disabled={busy || !!editing}
+              open={event => menu.open(event, { kind: "row", row })}/></span>
           {rowButton(doc, row)}
           {columns.map(field => {
             const cell = doc.cells.find(cell => cell.field === field), dirty = draft[row]?.[field];
             const active = editing?.row === row && editing.cell.field === field;
-            return <span key={field} className="mongo-data-cell" role="gridcell" data-dirty={dirty != null}>
+            return <span key={field} className="mongo-data-cell grid-cell-actions" role="gridcell" data-dirty={dirty != null}
+              onContextMenu={event => { if (!active) menu.open(event, { kind: "cell", row, field }); }}>
               {cell && (active ? <span onKeyDown={event => gridEditKey(event, { cancel: () => setEditing(null), accept })}>
                 <GridValueInput label={field + " " + cell.nativeType} nativeType={cell.nativeType} kind={editKind(cell.nativeType)}
                   value={editing.text} onChange={text => setEditing({ ...editing, text })} autoFocus maxLength={8192}/>
               </span> : <button type="button" title={cell.nativeType + " · " + (dirty ?? cell.display)}
                 aria-label={label(row) + " " + field + " " + (dirty ?? cell.display)}
                 onDoubleClick={() => start(row, cell)}
-                onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); start(row, cell); } }}>
+                onKeyDown={event => {
+                  if (isMenuKey(event)) menu.open(event, { kind: "cell", row, field });
+                  else if (event.key === "F2") { event.preventDefault(); start(row, cell); }
+                }}>
                 {dirty ?? cell.display}</button>)}
+              {cell && !active && <GridMore label={"Cell actions for " + field + ", document " + (before + row + 1)}
+                className="grid-cell-more" tabIndex={-1} disabled={busy || !!editing}
+                open={event => menu.open(event, { kind: "cell", row, field })}/>}
             </span>;
           })}
           {changed && <button className="mg-button" disabled={busy || editing?.row === row} onClick={() => save(row)}>Save {label(row)}</button>}
         </div>;
       })}
     </div>
-    {menu !== null && <GridDialog title={"Actions for " + label(menu)} target={docs[menu].identity ?? docs[menu].id} close={() => setMenu(null)}
-      footer={<><button className="mg-button" onClick={() => setMenu(null)}>Cancel</button><button className="mg-button" onClick={() => remove([menu])}>Review delete</button></>}>
-      <button className="mg-button" onClick={() => { setMenu(null); selection.toggle(String(menu), rows); }}>{selection.selected.has(String(menu)) ? "Deselect document" : "Select document"}</button>
-      {docs[menu].identity && <button className="mg-button" onClick={() => {
-        setMenu(null); findIdentity(docs[menu].identity!);
-      }}>Find exact _id</button>}
-    </GridDialog>}
+    {menu.render(actions, target => target.kind === "column" ? "Column actions for " + target.field
+      : target.kind === "row" ? "Actions for " + label(target.row) : "Field actions for " + target.field)}
   </>;
 }
 

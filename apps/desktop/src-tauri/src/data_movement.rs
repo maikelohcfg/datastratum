@@ -1,0 +1,750 @@
+pub(crate) mod adapter;
+pub(crate) mod endpoints;
+mod journal;
+mod mapping;
+mod schema;
+#[cfg(test)]
+mod tests;
+mod worker;
+
+use self::adapter::{NativeObject, NativeObjects, NativeSchema, Relational, Schema, Table};
+use self::endpoints::Endpoint;
+use self::journal::{Boundary, Journal};
+use crate::{sqlserver::SqlServer, workbench_windows::WindowOwner, workspaces::Workspaces};
+use datastratum_core::{
+    DiagramObjectRef, MovementEndpoint, MovementEndpointId, MovementHistory, MovementMode,
+    MovementObjects, MovementPhase, MovementReceipt, MovementRequest, MovementReview, MovementStep,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::Path,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
+use tauri::State;
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, String>;
+const REVIEW_LIFETIME: Duration = Duration::from_secs(600);
+const ALLOWED_REVIEWS: usize = 32;
+const ALLOWED_RECEIPTS: usize = 128;
+const STALE: &str = "This review expired or belongs to a different workbench window.";
+
+enum Plan {
+    Copy {
+        source: Arc<dyn Relational>,
+        destination: Arc<dyn Relational>,
+        from: Table,
+        to: Table,
+        mapping: mapping::Mapping,
+    },
+    Migrate {
+        source: Arc<dyn Relational>,
+        destination: Arc<dyn Relational>,
+        plan: schema::Plan,
+    },
+    Native {
+        source: Arc<dyn NativeObjects>,
+        destination: Arc<dyn NativeObjects>,
+        objects: Vec<NativePair>,
+    },
+}
+
+struct NativePair {
+    from: NativeObject,
+    to: DiagramObjectRef,
+    existing: Option<NativeObject>,
+    schema: Option<NativeSchema>,
+    steps: u32,
+}
+
+struct Draft {
+    owner: String,
+    expires: Instant,
+    plan: Plan,
+    mode: MovementMode,
+    source: String,
+    destination: String,
+}
+
+struct Job {
+    owner: String,
+    born: Instant,
+    history: MovementHistory,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct Pool {
+    drafts: HashMap<Uuid, Draft>,
+    jobs: HashMap<Uuid, Job>,
+}
+
+#[derive(Clone)]
+pub(crate) struct DataMovement {
+    pool: Arc<Mutex<Pool>>,
+    journal: Arc<Result<Journal>>,
+}
+
+impl DataMovement {
+    pub fn open(directory: &Path) -> Self {
+        Self {
+            pool: Arc::default(),
+            journal: Arc::new(Journal::open(directory)),
+        }
+    }
+
+    fn journal(&self) -> Result<&Journal> {
+        self.journal.as_ref().as_ref().map_err(Clone::clone)
+    }
+
+    fn pool(&self) -> Result<std::sync::MutexGuard<'_, Pool>> {
+        self.pool
+            .lock()
+            .map_err(|_| "The data movement worker is unavailable.".into())
+    }
+
+    fn review(&self, id: Uuid, owner: &str, plan: Plan, review: &MovementReview) -> Result<()> {
+        let mut pool = self.pool()?;
+        let now = Instant::now();
+        pool.drafts.retain(|_, draft| draft.expires > now);
+        if pool.drafts.len() >= ALLOWED_REVIEWS
+            && let Some(oldest) = pool
+                .drafts
+                .iter()
+                .min_by_key(|(_, draft)| draft.expires)
+                .map(|(id, _)| *id)
+        {
+            pool.drafts.remove(&oldest);
+        }
+        let label =
+            |endpoint: &MovementEndpoint| format!("{} / {}", endpoint.name, endpoint.database);
+        let object = |name: &DiagramObjectRef| {
+            if name.schema.is_empty() {
+                name.name.clone()
+            } else {
+                format!("{}.{}", name.schema, name.name)
+            }
+        };
+        let source = match review.request.source_objects.as_slice() {
+            [one] => format!("{} · {}", label(&review.source), object(one)),
+            list => format!("{} · {} objects", label(&review.source), list.len()),
+        };
+        let destination = if let Some(one) = &review.request.destination_object {
+            format!("{} · {}", label(&review.destination), object(one))
+        } else if let Some(namespace) = &review.request.destination_namespace {
+            format!("{} · {namespace}", label(&review.destination))
+        } else {
+            label(&review.destination)
+        };
+        pool.drafts.insert(
+            id,
+            Draft {
+                owner: owner.into(),
+                expires: now + REVIEW_LIFETIME,
+                plan,
+                mode: review.request.mode,
+                source,
+                destination,
+            },
+        );
+        Ok(())
+    }
+
+    fn publish(&self, id: Uuid, receipt: &MovementReceipt, boundary: Boundary) -> Result<()> {
+        let mut pool = self.pool()?;
+        let job = pool.jobs.get_mut(&id).ok_or(STALE)?;
+        job.history.receipt = receipt.clone();
+        self.journal()?.save(&job.history, boundary)
+    }
+}
+
+fn identifier(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 4096 && !name.contains('\0')
+}
+
+fn object(name: &DiagramObjectRef) -> bool {
+    identifier(&name.name) && (name.schema.is_empty() || identifier(&name.schema))
+}
+
+fn validate(request: &MovementRequest) -> Result<()> {
+    let sources = &request.source_objects;
+    if sources.is_empty()
+        || sources.len() > schema::MAX_OBJECTS
+        || sources.iter().collect::<BTreeSet<_>>().len() != sources.len()
+        || sources.iter().any(|source| !object(source))
+        || request
+            .destination_object
+            .as_ref()
+            .is_some_and(|name| !object(name))
+        || request
+            .destination_namespace
+            .as_ref()
+            .is_some_and(|name| !identifier(name))
+        || request.mappings.as_ref().is_some_and(|mappings| {
+            mappings.len() > 1024
+                || mappings.iter().any(|mapping| {
+                    !identifier(&mapping.source) || !identifier(&mapping.destination)
+                })
+        })
+    {
+        return Err(
+            "Choose a bounded set of valid source and destination objects and mappings.".into(),
+        );
+    }
+    match request.mode {
+        MovementMode::Copy
+            if sources.len() != 1
+                || request.destination_object.is_none()
+                || request.destination_namespace.is_some() =>
+        {
+            Err(
+                "Choose one source object and one existing destination object for a data copy."
+                    .into(),
+            )
+        }
+        MovementMode::Migrate
+            if request.destination_object.is_some() || request.mappings.is_some() =>
+        {
+            Err("Select a destination namespace and review the new objects for migration.".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn table(endpoint: &dyn Relational, name: &DiagramObjectRef) -> Result<Table> {
+    endpoint.inspect(name).await?.ok_or_else(|| {
+        format!(
+            "Table {}.{} is no longer available.",
+            name.schema, name.name
+        )
+    })
+}
+
+async fn capture_schemas(
+    source: &dyn Relational,
+    objects: &[DiagramObjectRef],
+    issues: &mut Vec<String>,
+) -> Result<BTreeMap<DiagramObjectRef, Schema>> {
+    let mut pending = objects.iter().cloned().collect::<BTreeSet<_>>();
+    let mut visited = BTreeSet::new();
+    let mut found = BTreeMap::new();
+    while let Some(name) = pending.pop_first() {
+        if visited.len() >= schema::MAX_OBJECTS {
+            issues.push(format!(
+                "This migration needs more than {} tables including foreign-key dependencies.",
+                schema::MAX_OBJECTS
+            ));
+            break;
+        }
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        source.check_current().await?;
+        let descriptor = match source.inspect(&name).await {
+            Ok(Some(descriptor)) => descriptor,
+            Ok(None) => {
+                issues.push(format!(
+                    "Dependency {}.{} is missing or cannot be read.",
+                    name.schema, name.name
+                ));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        match source.schema(&descriptor).await {
+            Ok(schema) => {
+                pending.extend(
+                    schema
+                        .foreign_keys
+                        .iter()
+                        .map(|key| key.target.clone())
+                        .filter(|key| !visited.contains(key)),
+                );
+                found.insert(name, schema);
+            }
+            Err(error) => issues.push(format!("{}.{}. {error}", name.schema, name.name)),
+        }
+    }
+    Ok(found)
+}
+
+async fn review_relational(
+    source: Arc<dyn Relational>,
+    destination: Arc<dyn Relational>,
+    review: &mut MovementReview,
+) -> Result<Option<Plan>> {
+    let request = &review.request;
+    let issues = &mut review.issues;
+    if let Some(file) = source.local_file_identity()
+        && destination.local_file_identity() == Some(file)
+    {
+        issues.push("Choose a different destination file. The native writer needs access that the source snapshot holds on this file.".into());
+        return Ok(None);
+    }
+    match request.mode {
+        MovementMode::Copy => {
+            let from = table(source.as_ref(), &request.source_objects[0]).await?;
+            let to = table(
+                destination.as_ref(),
+                request
+                    .destination_object
+                    .as_ref()
+                    .expect("validated destination"),
+            )
+            .await?;
+            if (from.object == to.object && request.source == request.destination)
+                || (from.same_physical_object(&to)
+                    && review.source.engine == review.destination.engine)
+            {
+                issues.push("Source and destination identify the same native table.".into());
+            }
+            review.source_columns = from.columns.iter().map(adapter::Column::info).collect();
+            review.destination_columns = to.columns.iter().map(adapter::Column::info).collect();
+            let mapping = mapping::review(
+                &from,
+                &to,
+                request.mappings.as_deref(),
+                &mut review.mappings,
+                issues,
+            );
+            review.steps.push(MovementStep {
+                description:
+                    "Append rows and independently read back every mapped value by primary key."
+                        .into(),
+                statement: None,
+            });
+            for bound in &review.mappings {
+                if bound.issue.is_none()
+                    && from
+                        .columns
+                        .iter()
+                        .any(|column| column.name == bound.mapping.source && column.nullable)
+                    && to
+                        .columns
+                        .iter()
+                        .any(|column| column.name == bound.mapping.destination && !column.nullable)
+                {
+                    review.steps.push(MovementStep {
+                        description: format!("Stop before writing any batch with NULL in {} → {}. Earlier committed batches remain at the destination.", bound.mapping.source, bound.mapping.destination),
+                        statement: None,
+                    });
+                }
+            }
+            Ok(Some(Plan::Copy {
+                source,
+                destination,
+                from,
+                to,
+                mapping,
+            }))
+        }
+        MovementMode::Migrate => {
+            if !destination.can_apply_schema() {
+                issues.push("The destination cannot apply a reviewed schema migration.".into());
+            }
+            let engine = review.destination.engine;
+            let expected = schema::namespace(engine, &review.destination.database);
+            let namespace = request.destination_namespace.as_deref().unwrap_or(expected);
+            if matches!(
+                engine,
+                datastratum_core::MovementEngine::Sqlite
+                    | datastratum_core::MovementEngine::Mysql
+                    | datastratum_core::MovementEngine::Mariadb
+            ) && namespace != expected
+            {
+                issues.push(format!(
+                    "This destination is bound to the {expected} namespace."
+                ));
+            }
+            let schemas = capture_schemas(source.as_ref(), &request.source_objects, issues).await?;
+            let plan = schema::plan(review.source.engine, engine, namespace, schemas, issues);
+            for definition in &plan.tables {
+                destination.check_current().await?;
+                if destination
+                    .inspect(&definition.destination)
+                    .await?
+                    .is_some()
+                {
+                    let name = &definition.destination;
+                    issues.push(format!(
+                        "{}.{} already exists at the destination.",
+                        name.schema, name.name
+                    ));
+                }
+            }
+            review.steps.extend(plan.conversions.iter().cloned());
+            review.steps.extend(plan.create.iter().cloned());
+            review
+                .steps
+                .extend(plan.tables.iter().map(|definition| MovementStep {
+                    description: format!(
+                        "Copy and verify rows for {}.{}",
+                        definition.destination.schema, definition.destination.name
+                    ),
+                    statement: None,
+                }));
+            review
+                .steps
+                .extend(plan.finish.iter().map(|step| step.step.clone()));
+            Ok(Some(Plan::Migrate {
+                source,
+                destination,
+                plan,
+            }))
+        }
+    }
+}
+
+async fn review_native(
+    source: Arc<dyn NativeObjects>,
+    destination: Arc<dyn NativeObjects>,
+    review: &mut MovementReview,
+) -> Result<Option<Plan>> {
+    use datastratum_core::MovementEngine::{Mongodb, Redis, Valkey};
+    if !matches!(
+        (review.source.engine, review.destination.engine),
+        (Mongodb, Mongodb) | (Redis | Valkey, Redis | Valkey)
+    ) {
+        review.issues.push(
+            "The selected engines have no exact conversion between their native objects.".into(),
+        );
+        return Ok(None);
+    }
+    if review.request.mappings.is_some() {
+        review
+            .issues
+            .push("Native documents and keys use their original identifiers and values.".into());
+        return Ok(None);
+    }
+    if matches!(review.source.engine, Redis | Valkey) {
+        review.steps.push(MovementStep {
+            description: "Copy exact binary strings and compatible native key types, preserving absolute expiry. Occupied keys cause a conflict.".into(),
+            statement: None,
+        });
+        review.steps.push(MovementStep {
+            description:
+                "SCAN reads a live keyspace. Pause other writes to the source for a stable copy."
+                    .into(),
+            statement: None,
+        });
+    } else if review.source.engine == Mongodb {
+        review.steps.push(MovementStep {
+            description: "MongoDB uses a snapshot when the source topology supports it. Writes to a standalone source can change which documents the copy sees.".into(),
+            statement: None,
+        });
+    }
+    let mut objects = Vec::new();
+    for name in &review.request.source_objects {
+        let from = source
+            .inspect(name)
+            .await?
+            .ok_or_else(|| format!("Object {} is no longer available.", name.name))?;
+        let mut pair = NativePair {
+            from,
+            to: name.clone(),
+            existing: None,
+            schema: None,
+            steps: 0,
+        };
+        match review.request.mode {
+            MovementMode::Copy => {
+                pair.to = review
+                    .request
+                    .destination_object
+                    .clone()
+                    .expect("validated destination");
+                let existing = destination
+                    .inspect(&pair.to)
+                    .await?
+                    .ok_or_else(|| "The destination object is no longer available.".to_owned())?;
+                if adapter::same_physical_identity(
+                    &pair.from.physical_identity,
+                    &existing.physical_identity,
+                ) || (review.request.source == review.request.destination
+                    && pair.from.object == pair.to)
+                {
+                    review
+                        .issues
+                        .push("Source and destination identify the same native object.".into());
+                }
+                pair.existing = Some(existing);
+            }
+            MovementMode::Migrate => {
+                pair.to.schema = review
+                    .request
+                    .destination_namespace
+                    .as_deref()
+                    .unwrap_or(&review.destination.database)
+                    .into();
+                match source.schema(&pair.from).await {
+                    Ok(schema) => {
+                        if schema.object != pair.from {
+                            return Err(
+                                "The native schema no longer matches the reviewed source object."
+                                    .into(),
+                            );
+                        }
+                        review.issues.extend(schema.issues.iter().cloned());
+                        match destination.plan_schema(&schema, &pair.to) {
+                            Ok(steps) => {
+                                pair.steps = steps.len() as u32;
+                                review.steps.extend(steps);
+                                pair.schema = Some(schema);
+                            }
+                            Err(error) => review.issues.push(error),
+                        }
+                    }
+                    Err(error) => review.issues.push(error),
+                }
+                let existing = destination.inspect(&pair.to).await?;
+                if matches!(review.destination.engine, Redis | Valkey) {
+                    match existing {
+                        Some(existing) => {
+                            if adapter::same_physical_identity(
+                                &pair.from.physical_identity,
+                                &existing.physical_identity,
+                            ) {
+                                review.issues.push(
+                                    "Source and destination identify the same native keyspace."
+                                        .into(),
+                                );
+                            }
+                            pair.existing = Some(existing);
+                        }
+                        None => review
+                            .issues
+                            .push("The destination logical keyspace is unavailable.".into()),
+                    }
+                } else if existing.is_some() {
+                    review.issues.push(format!(
+                        "{} already exists at the destination.",
+                        pair.to.name
+                    ));
+                }
+                if let Err(error) = destination.check_schema_destination(&pair.to).await {
+                    review.issues.push(error);
+                }
+            }
+        }
+        review.steps.push(MovementStep {
+            description: format!("Copy and verify native values for {}", pair.to.name),
+            statement: None,
+        });
+        objects.push(pair);
+    }
+    Ok(Some(Plan::Native {
+        source,
+        destination,
+        objects,
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn data_movement_endpoints(
+    owner: WindowOwner,
+    workspaces: State<'_, Workspaces>,
+    sqlserver: State<'_, SqlServer>,
+) -> Result<Vec<MovementEndpoint>> {
+    Ok(endpoints::list(&workspaces, &sqlserver, owner.label()).await)
+}
+
+#[tauri::command]
+pub(crate) async fn data_movement_objects(
+    owner: WindowOwner,
+    workspaces: State<'_, Workspaces>,
+    sqlserver: State<'_, SqlServer>,
+    endpoint: MovementEndpointId,
+    after: Option<DiagramObjectRef>,
+) -> Result<MovementObjects> {
+    if after.as_ref().is_some_and(|cursor| !object(cursor)) {
+        return Err("The object page cursor is invalid.".into());
+    }
+    let endpoint = endpoints::open(&workspaces, &sqlserver, owner.label(), &endpoint).await?;
+    endpoint.check_current().await?;
+    endpoint.list(after).await
+}
+
+#[tauri::command]
+pub(crate) async fn data_movement_review(
+    owner: WindowOwner,
+    workspaces: State<'_, Workspaces>,
+    sqlserver: State<'_, SqlServer>,
+    movement: State<'_, DataMovement>,
+    request: MovementRequest,
+) -> Result<MovementReview> {
+    validate(&request)?;
+    let source = endpoints::open(&workspaces, &sqlserver, owner.label(), &request.source).await?;
+    let destination =
+        endpoints::open(&workspaces, &sqlserver, owner.label(), &request.destination).await?;
+    source.check_current().await?;
+    destination.check_current().await?;
+    let id = Uuid::new_v4();
+    let mut review = MovementReview {
+        id: id.to_string(),
+        source: source.info().clone(),
+        destination: destination.info().clone(),
+        request,
+        source_columns: vec![],
+        destination_columns: vec![],
+        mappings: vec![],
+        steps: vec![],
+        issues: vec![],
+    };
+    if let Some(reason) = &review.destination.write_blocker {
+        review.issues.push(reason.clone());
+    }
+    if matches!(
+        review.source.engine,
+        datastratum_core::MovementEngine::Duckdb
+    ) || matches!(
+        review.destination.engine,
+        datastratum_core::MovementEngine::Duckdb
+    ) {
+        review.steps.push(MovementStep {
+            description: "DuckDB checks the selected file and table definition before native requests. An external table replacement with the same name and definition can retain the same identity evidence.".into(),
+            statement: None,
+        });
+    }
+    let plan = match (source, destination) {
+        (Endpoint::Relational(source), Endpoint::Relational(destination)) => {
+            review_relational(source, destination, &mut review).await?
+        }
+        (Endpoint::Native(source), Endpoint::Native(destination)) => {
+            review_native(source, destination, &mut review).await?
+        }
+        _ => {
+            review.issues.push(
+                "These endpoints use different data models. No exact conversion is available."
+                    .into(),
+            );
+            None
+        }
+    };
+    if review.issues.is_empty()
+        && let Some(plan) = plan
+    {
+        movement.review(id, owner.label(), plan, &review)?;
+    }
+    Ok(review)
+}
+
+fn id(text: &str) -> Result<Uuid> {
+    Uuid::parse_str(text).map_err(|_| STALE.into())
+}
+
+#[tauri::command]
+pub(crate) fn data_movement_start(
+    owner: WindowOwner,
+    workspaces: State<'_, Workspaces>,
+    movement: State<'_, DataMovement>,
+    review_id: String,
+) -> Result<MovementReceipt> {
+    let id = id(&review_id)?;
+    let mut pool = movement.pool()?;
+    if let Some(job) = pool.jobs.get(&id) {
+        return if job.owner == owner.label() {
+            Ok(job.history.receipt.clone())
+        } else {
+            Err(STALE.into())
+        };
+    }
+    let draft = pool
+        .drafts
+        .get(&id)
+        .filter(|draft| draft.owner == owner.label() && draft.expires > Instant::now())
+        .ok_or(STALE)?;
+    let slot = workspaces.jobs().admit()?;
+    let receipt = MovementReceipt {
+        id: review_id,
+        phase: MovementPhase::Running,
+        rows_committed: "0".into(),
+        rows_verified: "0".into(),
+        steps_committed: 0,
+        steps_verified: 0,
+        message: "Checking the reviewed source and destination.".into(),
+    };
+    let history = MovementHistory {
+        mode: draft.mode,
+        source: draft.source.clone(),
+        destination: draft.destination.clone(),
+        receipt: receipt.clone(),
+    };
+    movement.journal()?.begin(owner.label(), &history)?;
+    let draft = pool.drafts.remove(&id).expect("validated review");
+    if pool.jobs.len() >= ALLOWED_RECEIPTS
+        && let Some(oldest) = pool
+            .jobs
+            .iter()
+            .filter(|(_, job)| job.history.receipt.phase != MovementPhase::Running)
+            .min_by_key(|(_, job)| job.born)
+            .map(|(id, _)| *id)
+    {
+        pool.jobs.remove(&oldest);
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    pool.jobs.insert(
+        id,
+        Job {
+            owner: draft.owner,
+            born: Instant::now(),
+            history,
+            stop: stop.clone(),
+        },
+    );
+    let result = receipt.clone();
+    let app = movement.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        let _slot = slot;
+        worker::run(app, id, draft.plan, receipt, stop).await;
+    });
+    Ok(result)
+}
+
+#[tauri::command]
+pub(crate) fn data_movement_status(
+    owner: WindowOwner,
+    movement: State<'_, DataMovement>,
+    review_id: String,
+) -> Result<Option<MovementReceipt>> {
+    let id = id(&review_id)?;
+    if let Some(receipt) = movement
+        .pool()?
+        .jobs
+        .get(&id)
+        .filter(|job| job.owner == owner.label())
+        .map(|job| job.history.receipt.clone())
+    {
+        return Ok(Some(receipt));
+    }
+    Ok(movement
+        .journal()?
+        .read(owner.label(), &review_id)?
+        .map(|history| history.receipt))
+}
+
+#[tauri::command]
+pub(crate) fn data_movement_stop(
+    owner: WindowOwner,
+    movement: State<'_, DataMovement>,
+    review_id: String,
+) -> Result<MovementReceipt> {
+    let id = id(&review_id)?;
+    let pool = movement.pool()?;
+    let job = pool
+        .jobs
+        .get(&id)
+        .filter(|job| job.owner == owner.label())
+        .ok_or(STALE)?;
+    job.stop.store(true, std::sync::atomic::Ordering::Release);
+    Ok(job.history.receipt.clone())
+}
+
+#[tauri::command]
+pub(crate) fn data_movement_history(
+    owner: WindowOwner,
+    movement: State<'_, DataMovement>,
+    mode: MovementMode,
+) -> Result<Vec<MovementHistory>> {
+    movement.journal()?.history(owner.label(), mode)
+}

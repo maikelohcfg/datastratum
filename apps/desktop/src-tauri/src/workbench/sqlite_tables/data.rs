@@ -141,6 +141,29 @@ impl Data {
         direction: Direction,
         replacement: Option<TableQuery>,
     ) -> Result<()> {
+        self.read_projected(direction, replacement, None).await
+    }
+    pub(super) async fn read_columns(
+        &mut self,
+        query: TableQuery,
+        columns: Vec<String>,
+    ) -> Result<()> {
+        if self.review.is_some() || self.snapshot.draft.is_some() || !self.batch_changes.is_empty()
+        {
+            return Err(error(
+                Kind::Unavailable,
+                "Discard or save staged changes before changing columns.",
+            ));
+        }
+        self.read_projected(Direction::Refresh, Some(query), Some(columns))
+            .await
+    }
+    async fn read_projected(
+        &mut self,
+        direction: Direction,
+        replacement: Option<TableQuery>,
+        columns: Option<Vec<String>>,
+    ) -> Result<()> {
         if self.uncertain() {
             return Err(error(
                 Kind::Closed,
@@ -165,14 +188,16 @@ impl Data {
             .clone()
             .or_else(|| self.configured.then(|| self.snapshot.query.clone()));
         let start = cursor.clone();
+        let projected = columns.is_some();
         self.audit
             .begin(Action::TableBrowse)
             .await
             .map_err(|_| journal_error())?;
         let read = self
-            .native(move |table| match query {
-                Some(query) => table.page_with(&query, start.as_ref()),
-                None => table.page(start.as_ref()),
+            .native(move |table| match (query, columns) {
+                (Some(query), Some(columns)) => table.preview_projection(&query, &columns),
+                (Some(query), None) => table.page_with(&query, start.as_ref()),
+                (None, _) => table.page(start.as_ref()),
             })
             .await;
         let terminal = if read.is_ok() {
@@ -181,7 +206,18 @@ impl Data {
             OperationState::Failed
         };
         let logged = self.audit.finish(terminal).await;
-        let page = match read.and_then(|page| logged.map(|_| page).map_err(|_| journal_error())) {
+        let read = read.and_then(|page| logged.map(|_| page).map_err(|_| journal_error()));
+        let read = match (projected, read) {
+            (true, Ok(page)) => {
+                self.native(move |table| {
+                    table.use_projection(&page)?;
+                    Ok(page)
+                })
+                .await
+            }
+            (_, read) => read,
+        };
+        let page = match read {
             Ok(page) => page,
             Err(e) => {
                 if replacement.is_some() && !matches!(e.kind, Kind::Changed | Kind::Closed) {
@@ -218,6 +254,7 @@ impl Data {
         view.has_next = more;
         view.limited = page.limited || (page.next.is_some() && !more);
         view.key_columns = page.key.clone();
+        view.column_options.clone_from(&page.column_options);
         view.columns = page
             .columns
             .iter()

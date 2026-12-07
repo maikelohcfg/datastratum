@@ -107,7 +107,9 @@ async fn read<T: Send + 'static>(
             Err(response)
         }
         Err(catalog::Error::SchemaChanged) => {
-            owner(state, session_id)?.catalog = None;
+            let local = owner(state, session_id)?;
+            local.catalog = None;
+            local.explorer_catalog = None;
             Err(error(
                 Kind::Changed,
                 "The schema changed since this page was read. Reload objects to read the current definitions.",
@@ -169,10 +171,18 @@ pub(crate) async fn sqlite_catalog_objects(
     page_id: Option<String>,
     direction: Direction,
     inventory: Option<bool>,
+    explorer: Option<bool>,
 ) -> Result<SqliteCatalogObjects, SqliteCatalogError> {
     let mut state = workbench.state.lock().await;
     let inventory = inventory.unwrap_or(false);
-    let listed = owner(&mut state, &session_id)?.catalog.as_ref();
+    let explorer = explorer.unwrap_or(false);
+    let local = owner(&mut state, &session_id)?;
+    let listed = if explorer {
+        &local.explorer_catalog
+    } else {
+        &local.catalog
+    }
+    .as_ref();
     if direction != Direction::First
         && (listed.is_none_or(|listed| listed.inventory != inventory)
             || inventory && direction != Direction::Next)
@@ -220,17 +230,17 @@ pub(crate) async fn sqlite_catalog_objects(
             .collect(),
     };
     let local = owner(&mut state, &session_id)?;
+    let listed = if explorer {
+        &mut local.explorer_catalog
+    } else {
+        &mut local.catalog
+    };
     if inventory && direction == Direction::Next {
         // Each page remains an opaque grant within this inventory generation.
         // The driver bounds the total schema to 2,048 entries before paging.
-        local
-            .catalog
-            .as_mut()
-            .ok_or_else(stale)?
-            .pages
-            .push(page.clone());
+        listed.as_mut().ok_or_else(stale)?.pages.push(page.clone());
     } else {
-        local.catalog = Some(Listed {
+        *listed = Some(Listed {
             pages: vec![page.clone()],
             columns: None,
             inventory,

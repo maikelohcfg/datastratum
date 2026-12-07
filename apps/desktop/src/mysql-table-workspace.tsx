@@ -6,12 +6,14 @@ import type { SourceStatus } from "./mysql-catalog-data";
 import { draftRow, gridDraft, MysqlTableGrid, type Position } from "./mysql-table-grid";
 import { checkedTable, dataError, dataValue, mysqlGridKind, mysqlRowKey, mysqlTable, typedTableInput } from "./mysql-table-native";
 import { GridValueInput, gridEditKey, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
-import { GridQueryForm } from "./grid-query-form";
+import { useGridQuery } from "./grid-query-form";
+import { connectedGridSource, nextGridCell, useGridColumnOrder } from "./grid-column-order";
 import { MysqlGridInsert, MysqlGridReview } from "./mysql-grid-sheets";
 import { MysqlTableSheet, rowTitle, type Sheet } from "./mysql-table-sheets";
 import { useOnScreen, type Target } from "./native";
 import { useWorkspaceElements } from "./workspace-documents";
 import { TableDialog } from "./table-forms";
+import { projectedTableQuery, TableColumnChooser } from "./table-column-chooser";
 import { postgresInput } from "./table-values";
 import "./table-workspace.css";
 import "./mysql-table.css";
@@ -20,13 +22,15 @@ type Props = {
   initial:MysqlTableSnapshot; target:Target; visible:boolean; status:SourceStatus; name:string;
   update:(snapshot:MysqlTableSnapshot,atRisk:boolean)=>void; fresh:(s:MysqlTableSnapshot)=>void;
   openProfile:()=>void; checkCurrent:()=>void;
+  revealInExplorer?: () => void;
 };
 
-export default function MysqlTableWorkspace({initial,target,visible,status,name,update,fresh,openProfile,checkCurrent}:Props) {
+export default function MysqlTableWorkspace({initial,target,visible,status,name,update,fresh,openProfile,checkCurrent,revealInExplorer}:Props) {
   const [s,setSnapshot] = useState(initial);
   const shown = useOnScreen() && visible, workspaceElement = useWorkspaceElements();
-  const [selected,select] = useState<Position>({row:0,column:0}), [sheet,setSheet] = useState<Sheet|{kind:"insert"|"delete"|"filter"|"sort"}|null>(null);
+  const [selected,select] = useState<Position>({row:0,column:0}), [sheet,setSheet] = useState<Sheet|{kind:"insert"|"delete"|"columns"}|null>(null);
   const selectedRows = useGridSelection();
+  const [contextDelete, setContextDelete] = useState<string | null>(null);
   const [inline,setInline] = useState<{point:Position; text:string; nullValue:boolean; staged:boolean} | null>(null);
   const [busy,setBusy] = useState(false), [error,setError] = useState(""), [uncertain,setUncertain] = useState(false);
   const [submitted,setSubmitted] = useState<string|null>(null);
@@ -45,7 +49,9 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
   const pageKeys = s.rows.map(row => mysqlRowKey(s, row));
   const selectable = pageKeys.filter(key => key !== null);
   const selectedIndices = pageKeys.flatMap((key, index) => key && selectedRows.selected.has(key) ? [index] : []);
-  const requestedDeletes = selectedIndices.length ? selectedIndices : s.rows[position.row] ? [position.row] : [];
+  const columnsOrder = useGridColumnOrder(connectedGridSource(target, s.objectName), s.columns.map(field => field.name), !shown || !!inline);
+  const requestedDeletes = sheet?.kind === "delete" && contextDelete ? pageKeys.flatMap((key, index) => key === contextDelete ? [index] : [])
+    : selectedIndices.length ? selectedIndices : s.rows[position.row] ? [position.row] : [];
   const unavailableDeletion = requestedDeletes.some(index => s.rows[index].some(value => value === null));
   const deleteIndices = requestedDeletes
     .filter(index => pageKeys[index] && s.rows[index].every(value => value !== null) && gridDraft(s,index)?.action !== "delete");
@@ -73,7 +79,8 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
     } catch (reason) {
       if (!alive.current || issued!==generation.current) return;
       setError(dataError(reason));
-      if (staging && reason && typeof reason === "object" && "kind" in reason && reason.kind === "read") return;
+      if (staging && reason && typeof reason === "object" && "kind" in reason &&
+          (reason.kind === "read" || reason.kind === "limit" || reason.kind === "denied")) return;
       setUncertain(true); setSheet(null); setInline(null);
     } finally { gate.current=false; if (alive.current) setBusy(false); }
   }
@@ -156,10 +163,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
     const changed=!!proposed && JSON.stringify(proposed)!==JSON.stringify(before);
     function accept(direction?: GridEditDirection) {
       if (busy || !proposed) return;
-      const width = s.columns.length;
-      const index = Math.max(0, Math.min(s.rows.length * width - 1,
-        row * width + column + (direction === "forward" ? 1 : direction === "backward" ? -1 : 0)));
-      const next = direction === "down" ? {row:Math.min(row + 1,s.rows.length - 1),column} : {row:Math.floor(index / width),column:index % width};
+      const next = nextGridCell(columnsOrder.order, s.rows.length, {row, column}, direction, true);
       if (changed) stage(proposed, next);
       else closeInline(next);
     }
@@ -188,12 +192,21 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
     },true);
   }
   function queryRows(query: TableQuery) {
-    if (locked || retired || unresolved) return;
+    if (locked || retired || unresolved || inline) return;
     setSheet(null);
     void request(()=>mysqlTable.page(expected,"refresh",query),()=>{
       selectedRows.clear();
       select({row:0,column:0});
     },true);
+  }
+  function chooseColumns(columns: string[]) {
+    if (locked || retired || unresolved || draft || batch) return;
+    const query = projectedTableQuery(s.query, s.columns.map(field => field.name), columns);
+    void request(() => mysqlTable.page(expected, "refresh", query, columns), () => {
+      setSheet(null);
+      selectedRows.clear();
+      select({row:0,column:0});
+    }, true);
   }
   function resolve(action:MysqlTableResolution) {
     if (busy || !available || uncertain) return;
@@ -233,6 +246,13 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
     "Checked change archived · Commit outcome unknown" : receipt?.state==="outcome_unknown" ? "Commit outcome unknown" :
     receipt?.state==="conflict" ? "Row conflict" : receipt?.state==="denied" ? "Update denied" : receipt?.state==="failed" ? "Change failed" : s.readError ? "Rows unavailable" : null;
   const readLocked=locked || retired || unresolved || !!inline;
+  const gridQuery = useGridQuery({
+    columns:s.columns.map((field, number) => ({...field, number, kind:mysqlGridKind(field),
+      contains:field.editKind === "text",
+      between:field.comparable && /^(integer|decimal|date|time|datetime)$/.test(mysqlGridKind(field)),
+    })), keyColumns:keys, query:rich ? s.query : undefined, active:available && shown,
+    disabled:readLocked, parseValue:(field,text)=>typedTableInput(s.columns[field.number],text,false), submit:queryRows,
+  });
   const staged=!!draft && receipt?.state!=="archived";
   const field=s.columns[position.column];
   const editHint=canEdit(position) ? "Double-click or press F2 to edit."
@@ -251,18 +271,22 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
       <button className="mc-button" disabled={!available || !!s.readError || !s.rows.length} onClick={()=>inspect(position)}><Icon name="search"/>Inspect value</button>
       <button className="mc-button mt-edit" title={editHint || undefined} disabled={!!inline || !canEdit(position)} onClick={()=>edit(position)}><Icon name="edit"/>Edit value</button>
       {rich && <>
-        <button className="mc-button" disabled={readLocked || !s.columns.length} onClick={()=>setSheet({kind:"filter"})}>
+        {!!s.columnOptions?.length && <button className="mc-button" disabled={readLocked || !!draft || !!batch}
+          onClick={()=>{setError("");setSheet({kind:"columns"});}}><Icon name="columns"/>
+          {s.columnOptions.length > s.columns.length ? "Columns ("+s.columns.length+" of "+s.columnOptions.length+")" : "Columns"}</button>}
+        <button className="mc-button" disabled={readLocked || !s.columns.length} onClick={()=>gridQuery.open("filter")}>
           <Icon name="sliders"/>Filter{s.query.filters.length > 0 ? " (" + s.query.filters.length + ")" : ""}</button>
-        <button className="mc-button" disabled={readLocked || !s.columns.some(field => field.comparable)} onClick={()=>setSheet({kind:"sort"})}>
+        <button className="mc-button" disabled={readLocked || !s.columns.some(field => field.comparable)} onClick={()=>gridQuery.open("sort")}>
           <Icon name="format"/>Sort</button>
         <button className="mc-button" disabled={readLocked || !s.canInsert || !!s.readError} onClick={()=>setSheet({kind:"insert"})}>
           <Icon name="plus"/>Insert row</button>
         <button className="mc-button" disabled={readLocked || !s.canDelete || !!s.readError || !deleteIndices.length || unavailableDeletion}
           title={s.canDelete && unavailableDeletion ? "Deleting a row requires all original values." : undefined}
-          onClick={()=>setSheet({kind:"delete"})}><Icon name="stop"/>
+          onClick={()=>{setContextDelete(null);setSheet({kind:"delete"});}}><Icon name="stop"/>
           {selectedIndices.length ? "Delete selected (" + selectedIndices.length + ")" : "Delete row"}</button>
         {!!selectedIndices.length && <span role="status">{selectedIndices.length} selected</span>}
       </>}
+      {revealInExplorer && <button className="mc-button" onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}
       {editHint && !inline && <small className="mt-edit-hint">{editHint}</small>}</div>
     {receipt?.state === "committed" && receipt.affectedRows != null && <div className="mt-saved" role="status">{receipt.message}</div>}
     {(message || error || uncertain || pendingApply || s.readOnlyReason) && <div className="mt-notice" role="status">
@@ -277,7 +301,20 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
       {available && pendingApply && !uncertain && <button className="text-action" disabled={busy} onClick={()=>resolve("discard")}>Discard reviewed change</button>}
       {!available && <button className="text-action" onClick={status==="unconfirmed"?checkCurrent:openProfile}>{status==="unconfirmed"?"Check session":"Open saved profile"}</button>}
       {available && receipt?.state==="archived" && <button className="text-action" onClick={()=>fresh(s)}>Open fresh Table Data</button>}</div>}
+    {gridQuery.chips}
     {available && !s.readError && !retired ? <MysqlTableGrid snapshot={s} position={position} select={select} inspect={inspect} edit={edit} canEdit={canEdit} inlineEditor={inlineEditor} page={direction=>turn(direction,true)}
+      interactions={{ order:columnsOrder, query:gridQuery, revision:s.version, active:shown && !readLocked,
+        copy:({row,column})=>{
+          const field=gridDraft(s,row)?.fields.find(field=>field.column===column);
+          const value=field?.value ?? (draft && draft.column===column && draftRow(s,row) ? draft.proposed : s.rows[row][column]);
+          return value ? postgresInput(value) ?? "SQL NULL" : null;
+        },
+        cellActions:({row,column})=>gridQuery.filterCell(column,s.rows[row][column]),
+        rowActions:row=>{
+          const rowKey=pageKeys[row];
+          if(!rich || readLocked || !s.canDelete || !rowKey || !s.rows[row].every(value=>value!==null) || gridDraft(s,row)?.action==="delete") return [];
+          return [{label:"Stage row deletion…",run:()=>{setContextDelete(rowKey);setSheet({kind:"delete"});}}];
+        } }}
       selection={rich && keys.length ? {keys:selectedRows.selected,rowKey:index=>pageKeys[index],
         toggle:(key,range)=>{if(!readLocked)selectedRows.toggle(key,selectable,range);},
         togglePage:()=>{if(!readLocked)selectedRows.togglePage(selectable);}} : undefined}/> :
@@ -312,13 +349,10 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
         {!unresolved && <div className="mt-actions"><button className="text-action" disabled={locked || !!inline || !s.rows.some((_,i)=>draftRow(s,i))} onClick={()=>edit({row:s.rows.findIndex((_,i)=>draftRow(s,i)),column:draft.column})}>Edit draft</button>
           <button className="text-action" disabled={locked || !!inline} onClick={()=>resolve("discard")}>Discard</button></div>}</div> :
         <p>{available?"No staged changes.":"Staged values unavailable on this source."}</p>}</section>}
-    {available && shown && (sheet?.kind === "filter" || sheet?.kind === "sort") && <GridQueryForm mode={sheet.kind} query={s.query} keyColumns={keys}
-      columns={s.columns.map((field, number) => ({...field, number, kind:mysqlGridKind(field),
-        contains:field.editKind === "text",
-        between:field.comparable && /^(integer|decimal|date|time|datetime)$/.test(mysqlGridKind(field)),
-      }))}
-      formatValue={value => postgresInput(value) ?? ""} parseValue={(field,text)=>typedTableInput(s.columns[field.number],text,false)}
-      close={()=>setSheet(null)} submit={queryRows}/>}
+    {available && shown && sheet?.kind === "columns" && <TableColumnChooser options={s.columnOptions}
+      current={s.columns.map(field => field.name)} required={keys.map(key => s.columns[key].name)}
+      limit={s.columnLimit} busy={busy} problem={error} close={()=>{if(!gate.current)setSheet(null);}} apply={chooseColumns}/>}
+    {gridQuery.dialog}
     {available && shown && sheet?.kind === "insert" && <MysqlGridInsert snapshot={s} busy={busy} problem={error}
       close={()=>{if(!gate.current)setSheet(null);}} stage={fields=>stageGrid({kind:"insert",fields})}/>}
     {available && shown && sheet?.kind === "delete" && <TableDialog compact

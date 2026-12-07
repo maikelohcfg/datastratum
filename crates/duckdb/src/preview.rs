@@ -1,7 +1,8 @@
 use crate::{Column, Engine, Kind, Preview, Result, Table, Value, identifier, literal};
 use datastratum_core::Row;
 
-const COLUMNS: usize = 64;
+pub(super) const COLUMNS: usize = 64;
+pub(super) const DATA_CATALOG_COLUMNS: usize = 4096;
 pub(super) const COLUMN_NAME_BYTES: usize = 4096;
 const ROWS: usize = 25;
 const BYTES: usize = 128 * 1024;
@@ -17,21 +18,45 @@ pub(super) fn parquet(path: &str) -> String {
 }
 
 pub(super) fn parquet_columns(engine: &Engine, path: &str) -> Result<(Vec<Column>, bool)> {
+    parquet_columns_bounded(engine, path, COLUMNS)
+}
+pub(super) fn parquet_columns_bounded(
+    engine: &Engine,
+    path: &str,
+    width: usize,
+) -> Result<(Vec<Column>, bool)> {
     let from = parquet(path);
-    columns(
-        engine,
-        &format!("SELECT column_name,column_type FROM (DESCRIBE SELECT * FROM {from}) LIMIT 65"),
-    )
+    let query = format!(
+        "SELECT column_name,column_type FROM (DESCRIBE SELECT * FROM {from}) LIMIT {}",
+        width + 1
+    );
+    let (raw, limited) = engine.strings(&query, 2, width, metadata_bytes(width))?;
+    fields(raw, limited)
 }
 pub(super) fn table_columns(
     engine: &Engine,
     database: &str,
     t: &Table,
 ) -> Result<(Vec<Column>, bool)> {
+    table_columns_bounded(engine, database, t, COLUMNS)
+}
+fn metadata_bytes(width: usize) -> usize {
+    if width > COLUMNS {
+        512 * 1024
+    } else {
+        METADATA_BYTES
+    }
+}
+pub(super) fn table_columns_bounded(
+    engine: &Engine,
+    database: &str,
+    t: &Table,
+    width: usize,
+) -> Result<(Vec<Column>, bool)> {
     let query=format!("SELECT column_name,data_type,CASE WHEN column_default IS NULL THEN '0' ELSE '1' END, (column_index-1)::VARCHAR FROM system.main.duckdb_columns()
         WHERE database_oid={} AND schema_oid={} AND table_oid={} AND table_name={} AND NOT internal
-        ORDER BY column_index LIMIT 65",t.database_id,t.schema_id,t.id,literal(&t.name));
-    let (raw, mut limited) = engine.strings(&query, 4, COLUMNS, METADATA_BYTES)?;
+        ORDER BY column_index LIMIT {}",t.database_id,t.schema_id,t.id,literal(&t.name),width+1);
+    let (raw, mut limited) = engine.strings(&query, 4, width, metadata_bytes(width))?;
     let desc = engine.description(database, &t.schema, &t.name)?;
     let mut stored = Vec::new();
     for mut row in raw {
@@ -285,6 +310,62 @@ fn formats(columns: &[Column]) -> Result<Vec<Format>> {
         .iter()
         .map(|c| Format::parse(&c.native_type))
         .collect()
+}
+
+pub(super) fn stream_movement(
+    engine: &Engine,
+    from: &str,
+    columns: &[Column],
+    mut send: impl FnMut(Row) -> Result<()>,
+) -> Result<()> {
+    let formats = formats(columns)?;
+    let sql = projection(
+        from,
+        columns,
+        &formats,
+        EXPORT_ROW_BYTES,
+        EXPORT_CELL_BYTES,
+        false,
+        None,
+    );
+    engine.stream_strings(&sql, formats.len() + 1, |row| {
+        let mut cells = row.into_iter();
+        if cells.next().flatten() != Some("0") {
+            return Err(Kind::Limit.into());
+        }
+        let decoded = formats
+            .iter()
+            .zip(cells)
+            .map(|(&format, text)| format.value(text.map(str::to_owned)))
+            .collect::<Result<Row>>()?;
+        send(decoded)
+    })
+}
+
+pub(super) fn movement_lookup(
+    engine: &Engine,
+    query: &str,
+    columns: Vec<Column>,
+    bindings: &[Value],
+) -> Result<Option<Row>> {
+    let result = capture(
+        engine,
+        &format!("({query})"),
+        columns,
+        false,
+        Limits {
+            rows: 2,
+            total: 8 * 1024 * 1024,
+            row: 8 * 1024 * 1024,
+            cell: EXPORT_CELL_BYTES,
+        },
+        true,
+        bindings,
+    )?;
+    if result.limited || result.rows.len() > 1 {
+        return Err(Kind::Limit.into());
+    }
+    Ok(result.rows.into_iter().next())
 }
 
 fn projection(

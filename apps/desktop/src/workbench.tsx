@@ -6,14 +6,15 @@ import type {PortableController} from "./use-portable-workspace";
 import type { ProposalCell } from "./mcp-change-native";
 import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, RefObject } from "react";
-import type { BuilderEditor, EditorCloseError, EditorSnapshot, ObjectSummary, PrivateDraftSummary, SnapshotReceipt } from "../../../packages/contracts/src/index";
+import type { DiagramObjectRef, BuilderEditor, EditorCloseError, EditorSnapshot, ObjectSummary, PrivateDraftSummary, SnapshotReceipt } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
 import { CatalogExplorer, SideHeading, type CatalogRead } from "./catalog";
 import { PrivateDraftSession } from "./private-draft-session";
 import { Icon, type IconName } from "./icons";
 import { clamp, CommandPalette, navigateTabs, Splitter, useLayout, usePaneSize, type Command } from "./layout";
-import { DocumentTabs, useExplorerAction, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
+import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { liveDiagram } from "./live-diagram-native";
+import { networkObject } from "./explorer-identity";
 import { editorAdoption, useMcpQueryHandoff } from "./use-mcp-query-handoff";
 import { useMcpPlanHandoff } from "./use-mcp-plan-handoff";
 import { closeApply } from "./migration-apply-native";
@@ -222,6 +223,9 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [diagram, setDiagram] = useState<{ receipt: SnapshotReceipt; initialFocus: string | null; opening: number } | null>(null);
   const [liveDiagramSession, setLiveDiagramSession] = useState<string | null>(null);
+  const [diagramFocus, setDiagramFocus] = useState<{ object: DiagramObjectRef; request: number }>();
+  const diagramRequest = useRef(0);
+  const revealExplorer = useRevealExplorerObject();
   const [comparison, setComparison] = useState<{ reference: SnapshotReceipt; target: SnapshotReceipt } | null>(null);
   const [apply, setApply] = useState<{ reference: SnapshotReceipt; target: SnapshotReceipt; fingerprint: string } | null>(null);
   const [planOpen, setPlanOpen] = useState(false);
@@ -239,6 +243,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   }
   function closeLiveDiagram() {
     setLiveDiagramSession(null);
+    setDiagramFocus(undefined);
     if (activeName === liveDiagramDocument) showObject(null);
   }
   function showWorkspace(choose=false) {
@@ -294,6 +299,8 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const draftsActive = !activeQuery && draftsOpen && activeName === draftsDocument;
   const libraryActive = historyActive || draftsActive;
   const activeObject = activeQuery ? undefined : objectTabs.find(object => object.key === activeName);
+  const objectIdentity = (doc: TableDocument) => networkObject(doc.target, doc.schema, doc.name);
+  useActiveExplorerObject(activeObject && objectIdentity(activeObject));
   const activeBuilder = activeQuery ? undefined : objectTabs.find(doc => doc.builderOpen && builderKey(doc.key) === activeName);
   const activeIndex = activeQuery ? undefined : indexDocs.find(d => activeName === indexDocKey(d.id));
   const indexSession = target && target.connectionId === activeIndex?.connectionId && target.connectionRevision === activeIndex.revision
@@ -769,6 +776,9 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       case "new-table": if (!target) return false; newTable(action.schema); break;
       case "database": if (!target) return false; showDatabase(false); break;
       case "diagram": if (!target) return false; openLiveDiagram(); break;
+      case "diagram-object": if (!target) return false;
+        setDiagramFocus({ object: action.object, request: ++diagramRequest.current });
+        openLiveDiagram(); break;
       case "administration": if (!target) return false; openAdministration(); break;
       case "history": if (!target) return false; showHistory(); break;
       case "drafts": if (!target) return false; showDrafts(); break;
@@ -793,6 +803,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     ...(profiles.available ? [{ label: "New connection", run: () => profiles.open(null) }] : []),
     ...(target ? [{ label: "Open query history", run: showHistory }, { label: "Open private drafts", run: showDrafts }, { label: "New SQL editor", run: () => void newQuery() }, { label: "Disconnect current session", run: () => void disconnectCurrent() }] : []),
     { label: "Toggle side panel", shortcut: shortcutText(keys.side), run: toggleSide },
+    ...(activeObject && revealExplorer ? [{ label: "Reveal in Explorer", run: () => revealExplorer(objectIdentity(activeObject)) }] : []),
     ...(activeObject?.table && target ? [{label:"Query builder", run:() => workspaceElement("table-builder-"+activeObject.table!.tabId)?.click()},
       {label:"Compare with MySQL…", run:() => workspaceElement("table-compare-"+activeObject.table!.tabId)?.click()},
       {label:"Transfer to MySQL…", run:() => workspaceElement("table-transfer-"+activeObject.table!.tabId)?.click()},
@@ -875,7 +886,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       {layout.sideOpen && <Splitter side value={sideWidth} min={sideMin} max={sideMax}
         onResize={sideWidth => setLayout(previous => ({ ...previous, sideWidth }))} />}
       <main className="workspace-main" aria-label="Workbench">
-        <DocumentTabs label="Workspace tabs" omit={portable.opened ? [] : ["workspace-tab"]}>
+        <DocumentTabs explorerObjects={new Map(objectTabs.map(doc => ["object-tab-" + doc.key, objectIdentity(doc)]))} label="Workspace tabs" omit={portable.opened ? [] : ["workspace-tab"]}>
           {!workspaceTabClosed && <div className="table-doc-tab"><button role="tab" className="editor-tab" id="workspace-tab" aria-selected={portableActive || !activeObject && !activeQuery && !dedicatedPanel}
             tabIndex={portableActive || !activeObject && !activeQuery && !dedicatedPanel ? 0 : -1} aria-controls={portable.opened?"portable-workspace-panel":"workspace-panel"} onClick={() => showWorkspace()}>
             <Icon name="workspace" />Workspace</button>
@@ -1108,6 +1119,9 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           </Suspense></div>)}
         {liveDiagramSession && <div className="live-diagram-panel" id="pg-live-diagram-panel" role="tabpanel" aria-labelledby="pg-live-diagram-tab" hidden={!liveDiagramActive}>
           <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={liveDiagramActive}
+            focusObject={diagramFocus} layoutSource={target && !target.environmentLaunched ? { profileId: target.connectionId } : undefined}
+            revealObject={target && revealExplorer ? object => revealExplorer(networkObject(target, object.schema, object.name)) : undefined}
+            openData={object => data.inspect({ name: object.name, kind: "BASE TABLE" }, false, object.schema)}
             available={target?.sessionId === liveDiagramSession}
             schemaSource={{ engine: "postgres", sessionId: liveDiagramSession }}
             load={page => liveDiagram({ engine: "postgres", sessionId: liveDiagramSession }, page)}/></Suspense>
@@ -1155,7 +1169,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         {objectTabs.map(doc => doc.table && <div className="workspace-dock" key={doc.key} id={`data-panel-${doc.key}`} role="tabpanel"
           aria-labelledby={`object-tab-${doc.key}`} hidden={!target || activeObject?.key !== doc.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening Data tab…</p>}>
-            <TableWorkspace target={doc.target} table={doc.table} initialQuery={doc.query} active={!!target && activeObject?.key === doc.key}
+            <TableWorkspace revealInExplorer={revealExplorer ? () => revealExplorer(objectIdentity(doc)) : undefined} target={doc.target} table={doc.table} initialQuery={doc.query} active={!!target && activeObject?.key === doc.key}
               onProposal={cell=>{if(importAvailable(doc)){setReviewClient(null);setProposalCell({...cell});openExternalClients();}}}
               onAi={() => openAi(doc)} importRefresh={doc.importRefresh} onExport={setExportSource} onImport={()=>openImport(doc)} onTransfer={() => openTransfer(doc)} onCompare={() => openCustomerCompare(doc)}
               onDesigner={()=>{setSnapshotNavigation(false);designer.open(doc);}} onBuilder={() => openBuilder(doc)}

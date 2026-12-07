@@ -4,13 +4,14 @@ import { accessibleIdentifier } from "./catalog-identifier";
 import { dataValue, mysqlRowKey } from "./mysql-table-native";
 import type { GridRowSelection } from "./grid-edit-controls";
 
-import {TableRowGrid, type Position} from "./table-row-grid";
+import {TableRowGrid, type Position, type GridInteractions} from "./table-row-grid";
 export type {Position} from "./table-row-grid";
 type Props = {
   snapshot:MysqlTableSnapshot; position:Position; select:(p:Position)=>void;
   inspect:(p:Position)=>void; edit:(p:Position)=>void; page:(direction:"previous"|"next")=>void;
   canEdit:(p:Position)=>boolean; inlineEditor:(row:number,column:number)=>ReactNode;
   selection?: GridRowSelection;
+  interactions: GridInteractions;
 };
 
 export function gridDraft(snapshot: MysqlTableSnapshot, index: number) {

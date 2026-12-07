@@ -3,6 +3,7 @@ use datastratum_core::MysqlTableEditKind;
 use mysql_async::{Conn, Row, prelude::Queryable};
 
 pub(super) const MAX_COLUMNS: usize = 64;
+const MAX_CATALOG_COLUMNS: usize = 4096;
 const FIELDS: &str = r"SELECT /* datastratum_table_shape */
     t.TABLE_TYPE,t.ENGINE,c.ORDINAL_POSITION,c.COLUMN_NAME,
     IF(OCTET_LENGTH(c.COLUMN_TYPE)<=4096,c.COLUMN_TYPE,NULL),c.DATA_TYPE,c.IS_NULLABLE,
@@ -22,7 +23,7 @@ const FIELDS: &str = r"SELECT /* datastratum_table_shape */
     ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME
     AND BINARY t.TABLE_SCHEMA=BINARY c.TABLE_SCHEMA AND BINARY t.TABLE_NAME=BINARY c.TABLE_NAME
     WHERE t.TABLE_SCHEMA=? AND t.TABLE_NAME=? AND BINARY t.TABLE_SCHEMA=BINARY ? AND BINARY t.TABLE_NAME=BINARY ?
-    ORDER BY c.ORDINAL_POSITION LIMIT 65";
+    ORDER BY c.ORDINAL_POSITION LIMIT ?";
 // A column grant can hide a trailing or invisible column in INFORMATION_SCHEMA. Prove a
 // direct grant over the whole table separately before claiming the captured image is complete.
 const WHOLE_PRIVILEGE: &str = r"SELECT /* datastratum_table_grants */ EXISTS(
@@ -218,6 +219,7 @@ pub(super) struct Shape {
     pub delete: bool,
     full_select: bool,
     definition: Option<String>,
+    projected: bool,
 }
 
 pub(super) fn quoted(name: &str) -> String {
@@ -287,6 +289,97 @@ impl Shape {
         object: &CatalogObject,
         family: Option<Family>,
     ) -> Res<Self> {
+        Self::load_bounded(conn, db, object, family, MAX_COLUMNS).await
+    }
+
+    pub async fn load_grid(
+        conn: &mut Conn,
+        db: &str,
+        object: &CatalogObject,
+        family: Option<Family>,
+        columns: Option<&[String]>,
+    ) -> Res<(Self, Vec<String>)> {
+        if columns.is_some_and(|names| {
+            !(1..=MAX_COLUMNS).contains(&names.len()) || names.iter().any(|name| !valid(name))
+        }) {
+            return Err(TableFailure::Invalid.into());
+        }
+        let shape = Self::load_bounded(conn, db, object, family, MAX_CATALOG_COLUMNS).await?;
+        let available = shape
+            .fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect();
+        Ok((shape.project(columns)?, available))
+    }
+
+    fn project(mut self, columns: Option<&[String]>) -> Res<Self> {
+        use std::collections::HashSet;
+
+        let keys: HashSet<_> = self.keys.iter().copied().collect();
+        let indices: HashSet<_> = match columns {
+            Some(names) => {
+                let requested: HashSet<_> = names.iter().map(String::as_str).collect();
+                let selected: HashSet<_> = self
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, field)| {
+                        requested.contains(field.name.as_str()).then_some(index)
+                    })
+                    .collect();
+                if requested.len() != names.len() || selected.len() != names.len() {
+                    return Err(TableFailure::Invalid.into());
+                }
+                selected.union(&keys).copied().collect()
+            }
+            None if self.fields.len() <= MAX_COLUMNS => return Ok(self),
+            None => keys
+                .iter()
+                .copied()
+                .chain((0..self.fields.len()).filter(|index| !keys.contains(index)))
+                .take(MAX_COLUMNS)
+                .collect(),
+        };
+        if indices.len() > MAX_COLUMNS {
+            return Err(TableFailure::Invalid.into());
+        }
+        if indices.len() == self.fields.len() {
+            return Ok(self);
+        }
+        // All edit paths require a complete row image. Keep the primary key for
+        // paging but retire write privileges on a partial projection.
+        let mut positions = vec![0; self.fields.len()];
+        self.fields = self
+            .fields
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, field)| indices.contains(&index).then_some((index, field)))
+            .enumerate()
+            .map(|(position, (index, field))| {
+                positions[index] = position;
+                field
+            })
+            .collect();
+        self.key = self.key.map(|index| positions[index]);
+        self.keys = self
+            .keys
+            .into_iter()
+            .map(|index| positions[index])
+            .collect();
+        self.delete = false;
+        self.definition = None;
+        self.projected = true;
+        Ok(self)
+    }
+
+    async fn load_bounded(
+        conn: &mut Conn,
+        db: &str,
+        object: &CatalogObject,
+        family: Option<Family>,
+        capacity: usize,
+    ) -> Res<Self> {
         if !valid(db)
             || !valid(&object.name)
             || !matches!(object.object_type.as_str(), "BASE TABLE" | "VIEW")
@@ -301,11 +394,13 @@ impl Shape {
         ))
         .await?;
         let name = object.name.as_str();
-        let meta: Vec<Row> = conn.exec(FIELDS, (db, name, db, name)).await?;
+        let meta: Vec<Row> = conn
+            .exec(FIELDS, (db, name, db, name, capacity + 1))
+            .await?;
         if meta.is_empty() {
             return Err(TableFailure::Changed.into());
         }
-        if meta.len() > MAX_COLUMNS {
+        if meta.len() > capacity {
             return Err(TableFailure::Limit.into());
         }
         let mut fields = Vec::with_capacity(meta.len());
@@ -319,10 +414,16 @@ impl Shape {
             if !valid(&name) {
                 return Err(TableFailure::Changed.into());
             }
-            let native_type = text(row, 4)?;
+            let native_type = row
+                .get_opt::<Option<String>, _>(4)
+                .and_then(Result::ok)
+                .ok_or(TableFailure::Changed)?;
+            let data_type = text(row, 5)?;
             let charset = nullable(row, 9)?;
             let collation = nullable(row, 10)?;
-            let mut kind = Kind::parse(&text(row, 5)?, &native_type, charset.as_deref());
+            let mut kind = native_type.as_ref().map_or(Kind::Unsupported, |ty| {
+                Kind::parse(&data_type, ty, charset.as_deref())
+            });
             if kind == Kind::Text && collation.is_none() {
                 kind = Kind::Unsupported;
             }
@@ -334,7 +435,7 @@ impl Shape {
             };
             fields.push(Field {
                 name,
-                native_type,
+                native_type: native_type.unwrap_or(data_type),
                 kind,
                 nullable: text(row, 6)? == "YES",
                 primary: row
@@ -416,7 +517,10 @@ impl Shape {
             [index] if matches!(fields[*index].kind, Kind::Signed | Kind::Unsigned) => Some(*index),
             _ => None,
         };
-        let definition = if !keys.is_empty() && object.engine.as_deref() == Some("InnoDB") {
+        let definition = if fields.len() <= MAX_COLUMNS
+            && !keys.is_empty()
+            && object.engine.as_deref() == Some("InnoDB")
+        {
             let stmt = format!("SHOW CREATE TABLE {path}");
             let row = conn
                 .query_first::<Row, _>(stmt)
@@ -444,6 +548,7 @@ impl Shape {
             delete,
             full_select,
             definition,
+            projected: false,
         })
     }
     pub fn same_definition(&self, other: &Self) -> bool {
@@ -509,6 +614,9 @@ impl Shape {
     pub fn grid_writable(&self) -> bool {
         self.definition.is_some() && !self.keys.is_empty()
     }
+    pub fn projected(&self) -> bool {
+        self.projected
+    }
     pub fn grid_insertable(&self) -> bool {
         self.grid_writable()
             && self.fields.iter().any(Field::grid_insertable)
@@ -527,6 +635,8 @@ impl Shape {
             "Full-table SELECT privileges could not be confirmed."
         } else if self.keys.is_empty() {
             "No supported primary key. Showing one read-only sample."
+        } else if self.projected {
+            "Editing requires all table columns. This column selection is read-only."
         } else if !self.grid_writable() {
             "An InnoDB table with a complete definition is required for edits."
         } else if !self.delete

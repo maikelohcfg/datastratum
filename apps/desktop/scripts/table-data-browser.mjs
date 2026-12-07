@@ -181,6 +181,49 @@ export async function verifyTableData(browser, origin, watch) {
     const grid = page.getByRole("grid", { name: "Table data" });
     await grid.getByText("9007199254740993", { exact: true }).waitFor();
     await grid.getByText("68.8100", { exact: true }).waitFor();
+    const column = name => grid.getByRole("columnheader").filter({
+      has: page.getByRole("button", { name: "Column actions for " + name, exact: true }),
+    });
+    const headingButton = name => column(name).getByRole("button");
+    const menuAction = name => page.getByRole("menuitem", { name, exact: true });
+    await headingButton("status").focus();
+    await page.keyboard.press("Alt+ArrowLeft");
+    await page.waitForFunction(() => document.querySelector('[aria-label="Column actions for status"]').closest('[role=columnheader]').getAttribute("aria-colindex") === "2");
+    await column("total").dragTo(column("status"), { sourcePosition: { x: 12, y: 30 }, targetPosition: { x: 12, y: 30 } });
+    assert.equal(await column("total").getAttribute("aria-colindex"), "2");
+    assert.equal(await column("status").getAttribute("aria-colindex"), "3");
+    await grid.getByText("open", { exact: true }).click();
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await grid.locator('[role=gridcell]:focus').getAttribute("data-cell"), "0-0");
+    await grid.getByText("open", { exact: true }).click({ button: "right" });
+    await menuAction("Filter by this value…").click();
+    let filterDialog = page.getByRole("dialog", { name: "Filter status" });
+    assert.equal(await filterDialog.getByRole("textbox", { name: "Filter value 1" }).inputValue(), "open");
+    await filterDialog.getByRole("button", { name: "Apply filter" }).click();
+    await page.getByRole("button", { name: "Edit filter status = open" }).click();
+    filterDialog = page.getByRole("dialog", { name: "Filter status" });
+    await filterDialog.getByRole("textbox", { name: "Filter value 1" }).fill("paid");
+    await filterDialog.getByRole("button", { name: "Apply filter" }).click();
+    await page.getByRole("button", { name: "Remove filter status = paid" }).click();
+    await headingButton("total").focus();
+    await page.keyboard.press("Shift+F10");
+    await menuAction("Sort descending").click();
+    await headingButton("status").click();
+    await menuAction("Sort ascending").click();
+    await page.getByRole("button", { name: "Edit sort 2 status ascending" }).click();
+    const sortDialog = page.getByRole("dialog", { name: "Sort rows" });
+    await sortDialog.getByRole("button", { name: "Raise sort priority 2" }).click();
+    await sortDialog.getByRole("button", { name: "Apply sort" }).click();
+    assert.equal(await column("status").getAttribute("aria-sort"), "ascending");
+    assert.equal(await column("total").getAttribute("aria-sort"), null);
+    const queryHistory = await page.evaluate(() => window.tableCalls.filter(call => call.command === "table_page").map(call => call.args.query));
+    assert.ok(queryHistory.some(query => query?.filters.some(filter => filter.column === 2 && filter.value?.value === "paid")));
+    assert.deepEqual(queryHistory.at(-1).order.map(sort => sort.column), [2, 3]);
+    await page.reload();
+    await page.getByRole("button", { name: "orders", exact: true }).click();
+    await grid.getByText("open", { exact: true }).waitFor();
+    assert.equal(await column("total").getAttribute("aria-colindex"), "2");
+    assert.equal(await page.getByRole("group", { name: "Active filters and sorts" }).count(), 0);
     await grid.getByText("open", { exact: true }).click();
     await page.getByRole("button", { name: "Edit row", exact: true }).click();
     let dialog = page.getByRole("dialog", { name: "Edit row" });
@@ -210,12 +253,14 @@ export async function verifyTableData(browser, origin, watch) {
       calls.filter(c => c.command === "table_apply").map(c => c.args.reviewId),
       ["review-1", "review-2"]
     );
+    assert.equal(calls.find(c => c.command === "table_stage").args.edit.fields[0].column, 2);
     assert.ok(calls.filter(c => c.command === "table_receipt").length >= 2);
     await page.getByRole("button", { name: "order_summary", exact: true }).click();
     await grid.waitFor();
     await page.getByText("This view is read-only.", { exact: false }).first().waitFor();
     assert.equal(await page.getByRole("button", { name: "Edit row", exact: true }).isEnabled(), false);
     await grid.getByText("field_0/0", { exact: true }).waitFor();
+    assert.equal(await column("field_0").getAttribute("aria-colindex"), "2");
     assert.ok((await grid.getByRole("row").count()) < 40);
     assert.ok((await grid.getByRole("columnheader").count()) < 30);
     assert.equal(await page.getByRole("button", { name: "Next page", exact: true }).isEnabled(), false);

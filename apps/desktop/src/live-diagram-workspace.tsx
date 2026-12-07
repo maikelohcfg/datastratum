@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { DiagramObject, DiagramObjectRef, DiagramPage, DiagramRelationship, LiveDiagram, LiveDiagramTarget } from "../../../packages/contracts/src/index";
+import type { DiagramObject, DiagramObjectKind, DiagramObjectRef, DiagramPage, DiagramRelationship, LiveDiagram, LiveDiagramTarget } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 import { edgeId, kindLabels, LiveDiagramGraph, objectId, qualified, safe } from "./live-diagram-graph";
 import { useDiagramSchema } from "./live-diagram-schema";
+import { DiagramFind, diagramFailure, firstPage, nextCursor } from "./live-diagram-find";
+import { useDiagramLayout, type DiagramLayoutSource } from "./live-diagram-layout";
 import "./live-diagram.css";
 
 const engineLabels = { postgres: "PostgreSQL", mysql: "MySQL", mariadb: "MariaDB", sqlite: "SQLite", duckdb: "DuckDB",
   sqlserver: "SQL Server", mongodb: "MongoDB", redis: "Redis", valkey: "Valkey" } as const;
 const canvasLimit = 512;
-const startPage = { after: null, search: "", includeSystemTables: false };
+const nouns = { table: "tables", collection: "collections", key_group: "key groups", file: "files" } as const;
+const titles = { table: "Database diagram", collection: "Collection diagram", key_group: "Keyspace diagram", file: "Parquet schema" } as const;
 
 function merge(previous: LiveDiagram, page: LiveDiagram): LiveDiagram {
   const objects = new Map(previous.objects.map(object => [objectId(object), object]));
@@ -18,11 +21,8 @@ function merge(previous: LiveDiagram, page: LiveDiagram): LiveDiagram {
   return { ...page, objects: [...objects.values()], relationships: [...keys.values()] };
 }
 
-function failure(reason: unknown) {
-  if (typeof reason === "string" && reason.trim()) return reason.slice(0, 600);
-  if (reason instanceof Error && reason.message) return reason.message.slice(0, 600);
-  if (typeof reason === "object" && reason && "message" in reason && typeof reason.message === "string") return reason.message.slice(0, 600);
-  return "The live catalog could not be read for this database session.";
+function incident(edge: DiagramRelationship, id: string) {
+  return objectId(edge.source) === id || (edge.target && objectId(edge.target) === id);
 }
 
 function RelationshipDetails({ edge, openTable }: { edge: DiagramRelationship; openTable: (table: DiagramObjectRef) => void }) {
@@ -42,19 +42,23 @@ function RelationshipDetails({ edge, openTable }: { edge: DiagramRelationship; o
   </>;
 }
 
-function ObjectDetails({ object, relationships, focus, selectEdge, editColumn, partial }: {
-  object: DiagramObject; relationships: DiagramRelationship[]; focus: () => void; selectEdge: (edge: DiagramRelationship) => void;
+function ObjectDetails({ object, relationships, focus, selectEdge, editColumn, partial, reveal, openData }: {
+  object: DiagramObject; relationships: DiagramRelationship[]; focus?: () => void; selectEdge: (edge: DiagramRelationship) => void;
   editColumn?: (column: string) => void;
-  partial: boolean;
+  partial: boolean; reveal?: () => void; openData?: () => void;
 }) {
   const id = objectId(object);
-  const edges = relationships.filter(edge => objectId(edge.source) === id || (edge.target && objectId(edge.target) === id));
+  const edges = relationships.filter(edge => incident(edge, id));
   return <>
     <p className="live-diagram-label">{kindLabels[object.kind]}</p>
     <h2>{qualified(object)}</h2>
-    {object.kind === "table" && <button className="live-diagram-button" onClick={focus}><Icon name="schema"/>{partial ? "Focus loaded neighbors" : "Focus related tables"}</button>}
+    {(object.kind === "table" || reveal || openData) && <div className="live-diagram-edit-actions">
+      {object.kind === "table" && <button className="live-diagram-button" disabled={!focus} onClick={focus}><Icon name="schema"/>Show related tables</button>}
+      {reveal && <button className="live-diagram-button" onClick={reveal}>Reveal in Explorer</button>}
+      {openData && <button className="live-diagram-button" onClick={openData}>Open Table Data</button>}
+    </div>}
     {object.details.length > 0 && <dl className="live-diagram-facts">{object.details.map((item, index) => <div key={index}><dt>{item.label}</dt><dd>{safe(item.value)}</dd></div>)}</dl>}
-    {object.columns.length > 0 && <table className="live-diagram-details"><caption>{object.kind === "table" ? "Columns" : "Fields"}</caption>
+    {object.columns.length > 0 && <table className="live-diagram-details"><caption>{object.kind === "table" ? "Columns" : object.kind === "collection" ? "Observed and declared fields" : "Fields"}</caption>
       <thead><tr><th scope="col">Name</th><th scope="col">Native type</th>{object.kind === "table" && <th scope="col">Key / null</th>}</tr></thead>
       <tbody>{object.columns.map(column => <tr key={column.name}><td>{editColumn ? <button className="text-action" aria-label={`Rename column ${safe(column.name)}`} onClick={() => editColumn(column.name)}><code>{safe(column.name)}</code></button> : <code>{safe(column.name)}</code>}</td><td><code>{column.nativeType || "—"}</code></td>
         {object.kind === "table" && <td>{column.primaryKeyPosition === null ? "" : `PK ${column.primaryKeyPosition}`}{column.primaryKeyPosition !== null && column.nullable !== null && " · "}{column.nullable === null ? "" : column.nullable ? "NULL" : "NOT NULL"}</td>}</tr>)}</tbody>
@@ -62,164 +66,264 @@ function ObjectDetails({ object, relationships, focus, selectEdge, editColumn, p
     {object.kind === "table" && <><h3>Foreign keys</h3>{edges.length ? <ul className="live-diagram-related">{edges.map(edge => <li key={edgeId(edge)}>
       <button className="text-action" onClick={() => selectEdge(edge)}>{safe(edge.name)}</button>
       <small>{qualified(edge.source)} → {edge.target ? qualified(edge.target) : "Unavailable"}</small>
-    </li>)}</ul> : <p>No foreign keys for this table in the displayed catalog.</p>}</>}
+    </li>)}</ul> : <p>{partial ? "No foreign keys in the current view." : "No visible declared foreign keys for this table."}</p>}</>}
   </>;
 }
 
-export default function LiveDiagramWorkspace({ load, visible, serverSearch = false, available = true, renderInspector, schemaSource }: {
+type Related = { anchor: DiagramObjectRef; data: LiveDiagram; limited: boolean };
+type Center = { id: string; request: number };
+
+function pinnedDiagram(browse: LiveDiagram | null, pin: LiveDiagram | null) {
+  if (!browse || !pin) return browse ?? pin;
+  const ids = new Set(pin.objects.map(objectId));
+  const relationships = browse.relationships.filter(edge => !ids.has(objectId(edge.source)));
+  return { ...merge({ ...browse, relationships }, pin), nextAfter: browse.nextAfter };
+}
+
+export default function LiveDiagramWorkspace({ load, visible, serverSearch = false, available = true, renderInspector, schemaSource, layoutSource, catalogKind, focusObject, revealObject, openData }: {
   load: (page: DiagramPage) => Promise<LiveDiagram>; visible: boolean; serverSearch?: boolean; available?: boolean;
   renderInspector?: (object: DiagramObject, refresh: () => void) => ReactNode;
-  schemaSource?: LiveDiagramTarget;
+  schemaSource?: LiveDiagramTarget; layoutSource?: DiagramLayoutSource; catalogKind?: DiagramObjectKind;
+  focusObject?: { object: DiagramObjectRef; request: number };
+  revealObject?: (object: DiagramObjectRef) => void; openData?: (object: DiagramObjectRef) => void;
 }) {
-  const [live, setLive] = useState<LiveDiagram | null>(null);
+  const [browse, setBrowse] = useState<LiveDiagram | null>(null);
+  const [pin, setPin] = useState<LiveDiagram | null>(null);
+  const [related, setRelated] = useState<Related | null>(null);
   const [query, setQuery] = useState("");
-  const [search, setSearch] = useState("");
   const [systemTables, setSystemTables] = useState(false);
   const [loading, setLoading] = useState(false);
   const [problem, setProblem] = useState("");
-  const [focus, setFocus] = useState<string | null>(null);
   const [inspecting, setInspecting] = useState<string | null>(null);
   const [edge, setEdge] = useState<DiagramRelationship | null>(null);
   const [fit, setFit] = useState(0);
+  const [center, setCenter] = useState<Center | null>(null);
   const [list, setList] = useState(false);
   const [priorBatch, setPriorBatch] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   const sequence = useRef(0);
+  const centers = useRef(0);
+  const focused = useRef<number | null>(null);
   const firstRead = useRef(false);
   const currentLoad = useRef(load);
   currentLoad.current = load;
 
-  async function read(page: DiagramPage, append: boolean, choose?: DiagramObjectRef) {
+  const catalog = useMemo(() => pinnedDiagram(browse, pin), [browse, pin]);
+  const live = related?.data ?? catalog;
+  const layout = useDiagramLayout(layoutSource, live);
+
+  async function read<T>(operation: (current: () => boolean) => Promise<T>, adopt: (value: T) => void) {
+    if (!available) return;
     const ticket = ++sequence.current;
+    const current = () => ticket === sequence.current;
     setLoading(true);
     setProblem("");
-    if (!append) { setFocus(null); setEdge(null); setInspecting(null); }
     try {
-      const data = await currentLoad.current(page);
-      if (ticket !== sequence.current) return;
-      setLive(previous => append && previous ? merge(previous, data) : data);
-      setSearch(page.search);
-      setSystemTables(page.includeSystemTables);
-      if (!append) setPriorBatch(!!page.after || !!page.exact);
-      if (choose) {
-        const id = objectId(choose);
-        if (data.objects.some(object => objectId(object) === id)) setInspecting(id);
-        else setProblem("The referenced table is outside the accessible catalog.");
-      }
-      if (!append) setFit(value => value + 1);
+      const value = await operation(current);
+      if (current()) adopt(value);
     } catch (reason) {
-      if (ticket === sequence.current) setProblem(failure(reason));
+      if (current()) setProblem(diagramFailure(reason));
     } finally {
-      if (ticket === sequence.current) setLoading(false);
+      if (current()) setLoading(false);
     }
+  }
+
+  function readBrowse(page: DiagramPage, append = false) {
+    return read(() => currentLoad.current(page), data => {
+      setSystemTables(page.includeSystemTables);
+      if (append) {
+        setBrowse(previous => previous ? merge(previous, data) : data);
+      } else {
+        setBrowse(data);
+        setPin(null);
+        setRelated(null);
+        setInspecting(null);
+        setEdge(null);
+        setCenter(null);
+        setPriorBatch(!!page.after);
+        setFit(value => value + 1);
+      }
+    });
+  }
+
+  function selectObject(object: DiagramObjectRef) { setEdge(null); setInspecting(objectId(object)); }
+  function selectEdge(key: DiagramRelationship) { setInspecting(null); setEdge(key); }
+  function centerObject(object: DiagramObjectRef) {
+    selectObject(object);
+    setList(false);
+    setCenter({ id: objectId(object), request: ++centers.current });
+  }
+  function cancelRead() {
+    sequence.current++;
+    setLoading(false);
+    setProblem("");
+  }
+  function openObject({ schema, name }: DiagramObjectRef, preferRelated = false, refresh = false) {
+    const ref = { schema, name };
+    const id = objectId(ref);
+    if (preferRelated && related?.data.objects.some(object => objectId(object) === id)) {
+      cancelRead();
+      centerObject(ref);
+      return;
+    }
+    if (!refresh && catalog?.objects.some(object => objectId(object) === id)) {
+      cancelRead();
+      setRelated(null);
+      centerObject(ref);
+      return;
+    }
+    void read(() => currentLoad.current({ ...firstPage, includeSystemTables: systemTables, exact: ref }), data => {
+      if (!data.objects.some(object => objectId(object) === id)) {
+        setProblem("The selected object is outside the accessible catalog or is no longer present.");
+        return;
+      }
+      setRelated(null);
+      setPin(data);
+      centerObject(ref);
+    });
+  }
+
+  function showRelated({ schema, name }: DiagramObjectRef) {
+    const anchor = { schema, name };
+    const anchorId = objectId(anchor);
+    void read(async current => {
+      const page = { ...firstPage, includeSystemTables: systemTables, relatedTo: anchor };
+      const visited = new Set<string>();
+      let data = await currentLoad.current(page);
+      let after = nextCursor(data, visited);
+      while (current() && after && data.objects.length < canvasLimit) {
+        const more = await currentLoad.current({ ...page, after });
+        after = nextCursor(more, visited);
+        data = merge(data, more);
+      }
+      const limited = !!after || data.objects.length > canvasLimit;
+      if (current() && limited && !data.objects.some(object => objectId(object) === anchorId)) {
+        const selected = await currentLoad.current({ ...firstPage, includeSystemTables: systemTables, exact: anchor });
+        data = merge(selected, data);
+      }
+      if (!data.objects.some(object => objectId(object) === anchorId)) {
+        throw Error("The selected table is outside the accessible catalog or is no longer present.");
+      }
+      const objects = data.objects.slice(0, canvasLimit);
+      const displayed = new Set(objects.map(objectId));
+      return { anchor, limited, data: { ...data, objects, relationships: data.relationships.filter(key => incident(key, anchorId) && displayed.has(objectId(key.source))) } };
+    }, result => {
+      setRelated(result);
+      selectObject(anchor);
+      setList(false);
+      setCenter(null);
+      setFit(value => value + 1);
+    });
   }
 
   useEffect(() => () => { sequence.current++; firstRead.current = false; }, []);
   useEffect(() => {
+    if (!available) { sequence.current++; setLoading(false); }
     if (!visible) return;
     title.current?.focus({ preventScroll: true });
     if (!firstRead.current && available) {
       firstRead.current = true;
-      void read(startPage, false);
+      void readBrowse(firstPage);
     }
   }, [available, visible]);
+  useEffect(() => {
+    if (!visible || !available || loading || (!browse && !problem) || !focusObject || focused.current === focusObject.request) return;
+    focused.current = focusObject.request;
+    setQuery("");
+    openObject(focusObject.object);
+  }, [available, browse, focusObject, loading, problem, visible]);
 
-  const objects = useMemo(() => {
-    if (!live) return [];
-    if (focus) {
-      const related = new Set([focus]);
-      for (const key of live.relationships) {
-        const source = objectId(key.source), target = key.target && objectId(key.target);
-        if (source === focus && target) related.add(target);
-        if (target === focus) related.add(source);
-      }
-      return live.objects.filter(object => related.has(objectId(object)));
+  const objects = live?.objects ?? [];
+  const edges = live?.relationships ?? [];
+  const selected = objects.find(object => objectId(object) === inspecting);
+  const schema = useDiagramSchema(schemaSource, available, objects,
+    () => void readBrowse({ ...firstPage, includeSystemTables: systemTables }));
+  const kind = catalogKind ?? (live?.engine === "mongodb" ? "collection" : live?.engine === "redis" || live?.engine === "valkey" ? "key_group" : live?.objects[0]?.kind ?? "table");
+  const noun = nouns[kind];
+  const heading = titles[kind];
+  const next = browse?.nextAfter;
+  const isSubset = !!next || priorBatch || !!related || !browse;
+  const engine = live?.engine ?? schemaSource?.engine;
+  const scope = related ? ` · Related to ${qualified(related.anchor)}` : next ? ` · More ${noun} available` : "";
+  const offCanvasEdges = useMemo(() => {
+    if (!related) return 0;
+    const ids = new Set(related.data.objects.map(objectId));
+    return related.data.relationships.filter(key => !key.target || !ids.has(objectId(key.target))).length;
+  }, [related]);
+
+  function fitDatabase() {
+    cancelRead();
+    setList(false);
+    setCenter(null);
+    setRelated(null);
+    setEdge(null);
+    if (!browse || priorBatch) {
+      void readBrowse({ ...firstPage, includeSystemTables: systemTables });
+    } else {
+      setFit(value => value + 1);
     }
-    const needle = serverSearch ? "" : query.trim().toLocaleLowerCase();
-    return needle ? live.objects.filter(object => qualified(object).toLocaleLowerCase().includes(needle)) : live.objects;
-  }, [live, focus, query, serverSearch]);
-  const edges = useMemo(() => {
-    const ids = new Set(objects.map(objectId));
-    return live?.relationships.filter(key => ids.has(objectId(key.source))) ?? [];
-  }, [live, objects]);
-  const selected = live?.objects.find(object => objectId(object) === inspecting);
-  const schema = useDiagramSchema(schemaSource, available, live?.objects ?? [],
-    () => void read({ after: null, search, includeSystemTables: systemTables }, false));
-  function selectObject(object: DiagramObject) { setEdge(null); setInspecting(objectId(object)); }
-  function selectEdge(key: DiagramRelationship) { setInspecting(null); setEdge(key); }
-  function openTable(table: DiagramObjectRef) {
-    const match = live?.objects.find(object => objectId(object) === objectId(table));
-    if (match) { selectObject(match); return; }
-    const name = [table.schema, table.name].filter(Boolean).join(".");
-    setQuery(name);
-    void read({ after: null, search: "", includeSystemTables: systemTables, exact: table }, false, table);
   }
-  function showAll() {
-    setFocus(null);
-    setFit(value => value + 1);
-  }
-  const noun = live?.engine === "mongodb" ? "collections" : live?.engine === "redis" || live?.engine === "valkey" ? "key groups" : live?.objects[0]?.kind === "file" ? "files" : "tables";
-  const heading = noun === "tables" ? "Database diagram" : noun === "collections" ? "Collection diagram" : noun === "files" ? "Parquet schema" : "Keyspace diagram";
-  const next = live?.nextAfter;
-  const isSubset = !!next || priorBatch || !!search || !!focus;
+
   return <section className="live-diagram" aria-label={heading}>
     <header className="live-diagram-header"><div>
       {live && <p className="live-diagram-context">{engineLabels[live.engine]} <span>/</span> {safe(live.database)}</p>}
       <h1 ref={title} tabIndex={-1}>{heading}</h1>
-    </div><button className="live-diagram-button" disabled={loading || !available} onClick={() => void read({ after: null, search, includeSystemTables: systemTables }, false)}><Icon name="refresh"/>Refresh</button></header>
+    </div><button className="live-diagram-button" disabled={loading || !available} onClick={() => void readBrowse({ ...firstPage, includeSystemTables: systemTables })}><Icon name="refresh"/>Refresh</button></header>
     {!available && <p className="live-diagram-notice" role="status">The database session is unavailable.</p>}
     {problem && <p className="live-diagram-notice" role="alert">{problem}</p>}
-    {live && <>
-      <div className="live-diagram-toolbar">
-        <form onSubmit={event => { event.preventDefault(); if (serverSearch) void read({ after: null, search: query.trim(), includeSystemTables: systemTables }, false); }}>
-          <label className="live-diagram-search"><Icon name="search"/><input type="search" aria-label={`Search ${noun}`} placeholder={`Search ${noun}`} maxLength={128} value={query}
-            onChange={event => { setQuery(event.target.value); if (!serverSearch) showAll(); }}/></label>
-          {serverSearch && <button className="live-diagram-button" disabled={loading || !available}>Search</button>}
-          {query && <button className="live-diagram-button" type="button" onClick={() => { setQuery(""); if (serverSearch) void read({ ...startPage, includeSystemTables: systemTables }, false); }}>Clear</button>}
-        </form>
-        <div className="live-diagram-views" role="group" aria-label="Diagram view">
-          <button className="live-diagram-button" aria-pressed={!list} onClick={() => setList(false)}>Diagram</button>
-          <button className="live-diagram-button" aria-pressed={list} onClick={() => setList(true)}>Catalog list</button>
-        </div>
-        <button className="live-diagram-button" onClick={() => { setList(false); if (search || priorBatch) { setQuery(""); void read({ ...startPage, includeSystemTables: systemTables }, false); } else showAll(); }}>Fit database</button>
-        {live.engine === "postgres" && <label className="live-diagram-system"><input type="checkbox" checked={systemTables} disabled={loading || !available}
-          onChange={event => void read({ after: null, search, includeSystemTables: event.target.checked }, false)}/>Include system tables</label>}
-        {next && <button className="live-diagram-button" disabled={loading || !available}
-          onClick={() => void read({ after: next, search, includeSystemTables: systemTables }, live.objects.length < canvasLimit)}>
-          {live.objects.length < canvasLimit ? "Load more tables" : "Next tables"}</button>}
+    {layout.unavailable && <p className="live-diagram-notice" role="status">Layout moves are kept in this diagram because local storage is unavailable.</p>}
+    {(live || serverSearch) && <div className="live-diagram-toolbar">
+      <DiagramFind noun={noun} query={query} setQuery={setQuery} available={available && visible}
+        search={serverSearch ? load : undefined} local={catalog?.objects ?? []} includeSystemTables={systemTables} choose={openObject}/>
+      <div className="live-diagram-views" role="group" aria-label="Diagram view">
+        <button className="live-diagram-button" aria-pressed={!list} onClick={() => setList(false)}>Diagram</button>
+        <button className="live-diagram-button" aria-pressed={list} onClick={() => setList(true)}>Catalog list</button>
       </div>
-      <p className="live-diagram-count" role="status">{loading ? "Reading live metadata…" : `${objects.length} ${live.engine === "postgres" && !systemTables ? "user " : ""}${noun}${isSubset ? " shown" : ""}${noun === "tables" ? ` · ${edges.length} foreign keys` : ""}`}
-        {focus && " · Related tables"}{next && " · More tables available"}</p>
+      <button className="live-diagram-button" disabled={!live} onClick={fitDatabase}>{kind === "table" ? "Fit database" : "Fit diagram view"}</button>
+      {engine === "postgres" && <label className="live-diagram-system"><input type="checkbox" checked={systemTables} disabled={loading || !available}
+        onChange={event => void readBrowse({ ...firstPage, includeSystemTables: event.target.checked })}/>Include system tables</label>}
+      {!related && next && <button className="live-diagram-button" disabled={loading || !available}
+        onClick={() => void readBrowse({ after: next, search: "", includeSystemTables: systemTables }, (browse?.objects.length ?? 0) < canvasLimit)}>
+        {(browse?.objects.length ?? 0) < canvasLimit ? `Load more ${noun}` : `Next ${noun}`}</button>}
+    </div>}
+    {live && <>
+      <p className="live-diagram-count" role="status">{loading ? "Reading live metadata…" : `${kind === "key_group" ? "Observed " : ""}${objects.length} ${engine === "postgres" && !systemTables ? "user " : ""}${noun}${isSubset ? " shown" : ""}${kind === "table" ? ` · ${edges.length} foreign keys` : ""}${scope}`}</p>
+      {related?.limited && <p className="live-diagram-notice" role="status">Additional related tables exceed the diagram display limit.</p>}
+      {!!offCanvasEdges && <p className="live-diagram-count">{offCanvasEdges} references point to tables outside the current diagram.</p>}
       <div className="live-diagram-body">
-        {objects.length === 0 ? <p className="live-diagram-empty">{search || query ? "No matching objects." : `No visible ${noun}.`}</p> : list ?
+        {objects.length === 0 ? <p className="live-diagram-empty">{kind === "key_group" ? "No key groups observed in this SCAN capture." : `No visible ${noun}.`}</p> : list ?
           <section className="live-diagram-list" aria-label="Objects in the diagram"><table className="live-diagram-details">
             <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Metadata fields</th></tr></thead>
             <tbody>{objects.map(object => <tr key={objectId(object)} aria-current={inspecting === objectId(object)}>
               <td><button className="text-action" onClick={() => selectObject(object)}>{qualified(object)}</button></td><td>{kindLabels[object.kind]}</td><td>{object.columns.length || object.details.length}</td>
             </tr>)}</tbody></table>
-          </section> : <LiveDiagramGraph objects={objects} relationships={edges} selected={inspecting} selectedEdge={edge && edgeId(edge)} fitRequest={fit} inspect={selectObject} inspectEdge={selectEdge}
+          </section> : <LiveDiagramGraph objects={objects} relationships={edges} selected={inspecting} selectedEdge={edge && edgeId(edge)} fitRequest={fit}
+            center={center} positions={layout.positions} move={layout.move} reset={layout.reset} inspect={selectObject} inspectEdge={selectEdge}
             editTable={schema.open && (table => schema.open?.({ kind: "rename_table", table }))}
             editColumn={schema.open && ((table, column) => schema.open?.({ kind: "rename_column", table, column }))}
             connect={schema.foreignKeys ? (table, source, target, column) => schema.open?.({ kind: "add_foreign_key", table, target, pair: { source, target: column } }) : undefined}/>}
         <aside className="live-diagram-inspector" aria-label="Diagram inspector">
-          {edge ? <RelationshipDetails edge={edge} openTable={openTable}/> : selected ?
+          {edge ? <RelationshipDetails edge={edge} openTable={table => openObject(table, true)}/> : selected ?
             <>{selected.kind === "table" && schema.open && <div className="live-diagram-edit-actions">
                 <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "rename_table", table: selected })}>Rename table</button>
                 <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "add_column", table: selected })}>Add column</button>
                 {schema.foreignKeys && <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "add_foreign_key", table: selected })}>Add foreign key</button>}
               </div>}
-              <ObjectDetails object={selected} relationships={live.relationships} selectEdge={selectEdge} partial={!!next || priorBatch || !!search}
-                focus={() => { setFocus(objectId(selected)); setFit(value => value + 1); setList(false); }}
+              <ObjectDetails object={selected} relationships={edges} selectEdge={selectEdge}
+                partial={related ? related.limited || objectId(related.anchor) !== objectId(selected) : isSubset}
+                focus={available && !loading ? () => showRelated(selected) : undefined}
+                reveal={revealObject && (selected.kind === "table" || selected.kind === "collection") ? () => revealObject({ schema: selected.schema, name: selected.name }) : undefined}
+                openData={openData && selected.kind === "table" ? () => openData({ schema: selected.schema, name: selected.name }) : undefined}
                 editColumn={schema.open && selected.kind === "table" ? column => schema.open?.({ kind: "rename_column", table: selected, column }) : undefined}/>
-              {renderInspector?.(selected, () => void read({ after: null, search, includeSystemTables: systemTables }, false, selected))}</>
-            : <><h2>Inspector</h2><p>Select an object or a foreign key to inspect its details.</p></>}
+              {renderInspector?.(selected, () => openObject(selected, false, true))}</>
+            : <><h2>Inspector</h2><p>{kind === "table" ? "Select a table or foreign key to inspect its details." : `Select ${kind === "collection" ? "a collection" : kind === "key_group" ? "a key group" : "a file"} to inspect its details.`}</p></>}
         </aside>
       </div>
       {schema.list}
-      {(live.notes.length > 0 || schemaSource?.engine === "duckdb" || noun === "tables" && !schemaSource) &&
+      {(live.notes.length > 0 || schemaSource?.engine === "duckdb" || kind === "table" && !schemaSource) &&
         <footer className="live-diagram-notes">{live.notes.map(note => <p key={note}>{note}</p>)}
           {schemaSource?.engine === "duckdb" && <p>DuckDB adds foreign keys when a table is created.</p>}
-          {noun === "tables" && !schemaSource && <p>Schema editing is unavailable in this session.</p>}
+          {kind === "table" && !schemaSource && <p>Schema editing is unavailable in this session.</p>}
         </footer>}
     </>}
     {schema.dialogs}

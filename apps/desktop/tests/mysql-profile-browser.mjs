@@ -337,7 +337,7 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
         await page.waitForFunction(after=>window.mysqlProfiles.calls.some(call=>call.command==="mysql_catalog_objects" && call.args.after===after), last);
       }
       await explorer.getByRole("button",{name:"fixture_166",exact:true}).waitFor();
-      assert.ok(await objects.getByRole("button").count()<80,"Explorer keeps the rendered catalog bounded");
+      assert.ok(await objects.locator("[data-object-row]").count()<80,"Explorer keeps the rendered catalog bounded");
       await explorer.getByRole("button",{name:"fixture_166",exact:true}).focus();
       await page.keyboard.press("Home");
       assert.ok(await explorer.getByRole("button",{name:"activity",exact:true}).evaluate(node=>document.activeElement===node));

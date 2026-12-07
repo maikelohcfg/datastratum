@@ -208,6 +208,29 @@ async fn document_grid_and_validator_on_fixture() {
         "Declared string"
     );
     assert!(match_one.relationships.is_empty());
+    let names = diagram::live_diagram(
+        &db,
+        &DiagramPage {
+            search: "z-25".into(),
+            names_only: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(names.objects.len(), 1);
+    assert_eq!(names.objects[0].name, "z-25");
+    assert!(names.objects[0].columns.is_empty());
+    let exact = diagram::live_diagram(
+        &db,
+        &DiagramPage {
+            exact: Some(datastratum_core::DiagramObjectRef::new("", "z-25")),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(exact.objects, match_one.objects);
 
     db.drop().await.unwrap();
 }

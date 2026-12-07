@@ -1,7 +1,8 @@
+import { localObject } from "./explorer-identity";
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
-import type { DuckdbDataPage, DuckdbSourceError, DuckdbSourceReceipt, WorkbenchContext } from "../../../packages/contracts/src/index";
+import type { DiagramObjectRef, DuckdbDataPage, DuckdbSourceError, DuckdbSourceReceipt, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
 import { catalogText } from "./catalog-identifier";
 import {observeDuckdbEditorErrors} from "./duckdb-editor-native";
@@ -10,7 +11,7 @@ import { checkedDuckdbData, duckdbDataCommand, DuckdbTableData } from "./duckdb-
 import { duckdbDataRelations, duckdbSource, sameSource, sourceLabel, sourceProblem } from "./duckdb-source-native";
 import { Icon } from "./icons";
 import {CommandPalette} from "./layout";
-import {DocumentTabs,useExplorerAction,WorkspacePresentation} from "./workspace-documents";
+import {DocumentTabs,useActiveExplorerObject,useExplorerAction,useRevealExplorerObject,WorkspacePresentation} from "./workspace-documents";
 import {CloseReview} from "./workbench";
 import {useDuckdbQueryTabs} from "./use-duckdb-query-tabs";
 import {liveDiagram} from "./live-diagram-native";
@@ -158,6 +159,16 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     return relation ? catalogText(relation.schema).text+"."+catalogText(relation.name).text : title;
   }
   const relations=duckdbDataRelations(receipt);
+  const [diagramFocus, setDiagramFocus] = useState<{ object: DiagramObjectRef; request: number }>();
+  const diagramRequest = useRef(0);
+  const revealExplorer = useRevealExplorerObject();
+  const objectIdentity = (id: string | null) => {
+    const relation = relations.find(table => table.tableId === id);
+    return relation ? localObject("duckdb", receipt.sessionId, receipt.databaseName, relation.schema, relation.name)
+      : !database ? localObject("duckdb", receipt.sessionId, receipt.databaseName, "", receipt.name, "file") : null;
+  };
+  const activeData = dataDocs.find(doc => doc.dataId === panel);
+  useActiveExplorerObject(live && activeData ? objectIdentity(activeData.tableId) : null);
   async function browseData(id=tableId) {
     if(!live || closing || dataGate.current || (database && !relations.some(table=>table.tableId===id)))return;
     const found=dataDocs.find(doc=>doc.tableId===id);
@@ -201,6 +212,9 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   useExplorerAction(action => {
     if (action.kind === "receipt") { focusReceipt(); return true; }
     if (action.kind === "diagram" && live) { openDiagram(); return true; }
+    if (action.kind === "diagram-object" && live) {
+      setDiagramFocus({ object: action.object, request: ++diagramRequest.current }); openDiagram(); return true;
+    }
     if (action.kind === "query" && canOpen) { newQuery(); return true; }
     if (action.kind === "duck-data" && live) { void browseData(action.tableId); return true; }
     return false;
@@ -224,7 +238,10 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
             onClick={()=>void browseData(table.tableId)}><Icon name="table"/>{relationName(table.tableId)}</button>)}
         <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button></div>
     </aside>
-    <main className="workspace-main" aria-label="DuckDB workspace"><DocumentTabs label="Documents">
+    <main className="workspace-main" aria-label="DuckDB workspace"><DocumentTabs label="Documents" explorerObjects={new Map(dataDocs.flatMap(doc => {
+      const object = objectIdentity(doc.tableId);
+      return object ? [["duck-data-tab-" + doc.dataId, object]] : [];
+    }))}>
       {receiptOpen && <span className="sqlite-query-tab"><button id="duck-tab" role="tab" aria-selected={panel==="connection"} tabIndex={panel==="connection"?0:-1} aria-controls="duck-document" className="editor-tab" onClick={focusReceipt}><Icon name="plug"/>Connection</button>
         <button className="icon-button" data-keep-workspace aria-label="Close connection details" onClick={closeReceipt}><Icon name="close"/></button></span>}
       {diagramOpen && <span className="sqlite-query-tab"><button id="duck-diagram-tab" role="tab" aria-selected={panel === "diagram"} tabIndex={panel === "diagram" ? 0 : -1} aria-controls="duck-diagram" className="editor-tab" onClick={openDiagram}
@@ -270,6 +287,13 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
       </div>
       {diagramOpen && <div className="live-diagram-panel" id="duck-diagram" role="tabpanel" aria-labelledby="duck-diagram-tab" hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
+          focusObject={diagramFocus} layoutSource={database && receipt.path ? {filePath: receipt.path} : undefined}
+          catalogKind={database ? "table" : "file"}
+          revealObject={database && revealExplorer ? object => revealExplorer(localObject("duckdb", receipt.sessionId, receipt.databaseName, object.schema, object.name)) : undefined}
+          openData={database ? object => {
+            const relation = relations.find(table => table.schema === object.schema && table.name === object.name);
+            if (relation) void browseData(relation.tableId); else setDataProblem("This table is unavailable in the data catalog.");
+          } : undefined}
           available={live} load={page => liveDiagram({ engine: "duckdb", sessionId: receipt.sessionId }, page)}
           schemaSource={database && receipt.writable ? {engine:"duckdb",sessionId:receipt.sessionId} : undefined}/></Suspense>
       </div>}
@@ -279,7 +303,8 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
           openReceipt={focusReceipt} check={check}/></Suspense>)}
       {dataDocs.map(doc=>{
         const relation=relations.find(table=>table.tableId===doc.tableId);
-        return <DuckdbTableData key={doc.dataId} initial={doc} receipt={receipt} name={relation?.name ?? title} schema={relation?.schema}
+        const object = objectIdentity(doc.tableId);
+        return <DuckdbTableData revealInExplorer={revealExplorer && object ? () => revealExplorer(object) : undefined} key={doc.dataId} initial={doc} receipt={receipt} name={relation?.name ?? title} schema={relation?.schema}
           visible={panel===doc.dataId} available={live&&!closing} check={check}
           update={next=>setDataDocs(old=>old.map(item=>item.dataId===next.dataId?next:item))}/>;
       })}

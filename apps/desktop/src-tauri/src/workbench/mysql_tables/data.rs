@@ -1,7 +1,8 @@
 use super::*;
 use datastratum_core::{MysqlTableField, MysqlTableOutcome, OperationState, TableQuery};
 use datastratum_mysql::{
-    TableGridBatch, TableGridCursor, TableGridEvidence, TablePage, TableReview,
+    TABLE_GRID_COLUMN_LIMIT, TableGridBatch, TableGridCursor, TableGridEvidence, TablePage,
+    TableReview,
 };
 
 pub(super) struct Data {
@@ -12,6 +13,7 @@ pub(super) struct Data {
     pub review: Option<TableReview>,
     pub batch: Option<TableGridBatch>,
     pub evidence: Option<TableGridEvidence>,
+    column_selection: Option<Vec<String>>,
     // Store starting keys only. The active page owns the only browsable row images.
     starts: Vec<Option<TableGridCursor>>,
 }
@@ -31,6 +33,7 @@ impl Data {
             review: None,
             batch: None,
             evidence: None,
+            column_selection: None,
             starts: vec![None],
             snapshot: Snapshot {
                 source,
@@ -38,6 +41,8 @@ impl Data {
                 object_name: obj.name.clone(),
                 version: 0,
                 columns: vec![],
+                column_options: vec![],
+                column_limit: TABLE_GRID_COLUMN_LIMIT,
                 rows: vec![],
                 page: 1,
                 has_next: false,
@@ -87,20 +92,31 @@ impl Data {
         socket.and(lease)
     }
     pub async fn read_page(&mut self, obj: &CatalogObject, direction: Direction) -> Result<()> {
-        self.read_query(obj, direction, None).await
+        self.read_query(obj, direction, None, None).await
     }
     pub async fn read_query(
         &mut self,
         obj: &CatalogObject,
         direction: Direction,
         query: Option<TableQuery>,
+        columns: Option<Vec<String>>,
     ) -> Result<()> {
         if self.uncertain() {
             return Err(invalid(
                 "Use a fresh session to verify the uncertain commit.",
             ));
         }
-        let cursor = if query.is_some() {
+        if columns.is_some()
+            && (!matches!(direction, Direction::Refresh)
+                || self.review.is_some()
+                || self.batch.is_some())
+        {
+            return Err(invalid(
+                "Discard or save staged changes before changing columns.",
+            ));
+        }
+        let replacement = query.is_some() || columns.is_some();
+        let cursor = if replacement {
             None
         } else {
             match direction {
@@ -122,14 +138,21 @@ impl Data {
                 Direction::Previous => return Err(invalid("There is no previous page.")),
             }
         };
+        let query = query.or_else(|| {
+            columns.is_some().then(|| TableQuery {
+                limit: self.snapshot.query.limit,
+                ..Default::default()
+            })
+        });
         let requested = query.as_ref().unwrap_or(&self.snapshot.query);
+        let selection = columns.as_deref().or(self.column_selection.as_deref());
         let client = self.client.as_mut().ok_or_else(closed)?;
         self.audit
             .begin(Action::TableBrowse)
             .await
             .map_err(|_| journal_error())?;
         let read = client
-            .table_grid_page(obj, requested, cursor.as_ref())
+            .table_grid_page_with_columns(obj, requested, cursor.as_ref(), selection)
             .await
             .map_err(diagnostic);
         let read = read.and_then(|page| {
@@ -147,8 +170,8 @@ impl Data {
         let journal = self.audit.finish(state).await;
         let read = read.and_then(|page| journal.map(|_| page).map_err(|_| journal_error()));
         if let Err(error) = &read
-            && query.is_some()
-            && error.kind == Kind::Read
+            && replacement
+            && matches!(error.kind, Kind::Read | Kind::Limit | Kind::Denied)
         {
             return Err(error.clone());
         }
@@ -159,6 +182,9 @@ impl Data {
                     self.starts = vec![None];
                     self.snapshot.query = query;
                     self.snapshot.page = 1;
+                    if let Some(columns) = columns {
+                        self.column_selection = Some(columns);
+                    }
                 } else {
                     match direction {
                         Direction::Next => {
@@ -181,6 +207,9 @@ impl Data {
                 self.snapshot.can_delete = page.grid_deletable();
                 self.snapshot.has_next = page.grid_next.is_some() && self.snapshot.page < u32::MAX;
                 self.snapshot.read_only_reason = page.read_only.clone();
+                self.snapshot
+                    .column_options
+                    .clone_from(&page.column_options);
                 self.snapshot.columns = page
                     .columns
                     .iter()

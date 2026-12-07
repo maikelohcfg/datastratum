@@ -18,7 +18,11 @@ impl From<DiagramCatalogError> for CatalogError {
 
 macro_rules! with_tables {
     ($read:literal) => {
-        concat!("WITH selected AS (
+        concat!("WITH focus AS (
+            SELECT TABLE_SCHEMA,TABLE_NAME FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA=? AND BINARY TABLE_NAME=BINARY ?
+              AND TABLE_TYPE IN ('BASE TABLE','SYSTEM VERSIONED')
+        ), selected AS (
             SELECT t.TABLE_SCHEMA, t.TABLE_NAME
             FROM information_schema.TABLES t
             WHERE t.TABLE_SCHEMA=? AND BINARY t.TABLE_SCHEMA=BINARY ?
@@ -26,6 +30,17 @@ macro_rules! with_tables {
               AND BINARY t.TABLE_NAME>BINARY ?
               AND LOCATE(LOWER(?),LOWER(CONCAT(t.TABLE_SCHEMA,'.',t.TABLE_NAME)))>0
               AND (? IS NULL OR (BINARY t.TABLE_SCHEMA=BINARY ? AND BINARY t.TABLE_NAME=BINARY ?))
+              AND (? IS NULL OR EXISTS (
+                  SELECT 1 FROM focus f WHERE BINARY f.TABLE_SCHEMA=BINARY t.TABLE_SCHEMA AND (
+                      BINARY f.TABLE_NAME=BINARY t.TABLE_NAME OR EXISTS (
+                          SELECT 1 FROM information_schema.KEY_COLUMN_USAGE k
+                          WHERE k.TABLE_SCHEMA=t.TABLE_SCHEMA AND BINARY k.TABLE_SCHEMA=BINARY t.TABLE_SCHEMA
+                            AND BINARY k.REFERENCED_TABLE_SCHEMA=BINARY t.TABLE_SCHEMA
+                            AND ((BINARY k.TABLE_NAME=BINARY f.TABLE_NAME AND BINARY k.REFERENCED_TABLE_NAME=BINARY t.TABLE_NAME)
+                              OR (BINARY k.TABLE_NAME=BINARY t.TABLE_NAME AND BINARY k.REFERENCED_TABLE_NAME=BINARY f.TABLE_NAME))
+                      )
+                  )
+              ))
             ORDER BY BINARY t.TABLE_NAME LIMIT ?
         ) ", $read)
     };
@@ -81,6 +96,8 @@ impl MysqlConnection {
         let after = page.after.as_ref().map_or("", |table| table.name.as_str());
         let direct = page.exact.as_ref().map(|table| table.schema.as_str());
         let name = page.exact.as_ref().map(|table| table.name.as_str());
+        let related_schema = page.related_to.as_ref().map(|table| table.schema.as_str());
+        let related_name = page.related_to.as_ref().map(|table| table.name.as_str());
         let page_size = DIAGRAM_MAX_OBJECTS as u64;
         let max_bytes = 4 * 1024 * 1024;
         let mut catalog = DiagramCatalog::new(engine, database.clone());
@@ -88,6 +105,8 @@ impl MysqlConnection {
             .catalog_rows(
                 TABLES,
                 (
+                    related_schema,
+                    related_name,
                     &database,
                     &database,
                     after,
@@ -95,6 +114,7 @@ impl MysqlConnection {
                     direct,
                     direct,
                     name,
+                    related_schema,
                     page_size + 1,
                 )
                     .into(),
@@ -108,10 +128,17 @@ impl MysqlConnection {
             catalog.table(table.clone())?;
             last = Some(table);
         }
+        if page.names_only == Some(true) {
+            let mut diagram = catalog.finish();
+            diagram.next_after = last.filter(|_| more);
+            return Ok(diagram);
+        }
         for row in &self
             .catalog_rows_bounded(
                 COLUMNS,
                 (
+                    related_schema,
+                    related_name,
                     &database,
                     &database,
                     after,
@@ -119,6 +146,7 @@ impl MysqlConnection {
                     direct,
                     direct,
                     name,
+                    related_schema,
                     page_size,
                     DIAGRAM_MAX_COLUMNS as u64 + 1,
                 )
@@ -146,6 +174,8 @@ impl MysqlConnection {
             .catalog_rows_bounded(
                 KEYS,
                 (
+                    related_schema,
+                    related_name,
                     &database,
                     &database,
                     after,
@@ -153,6 +183,7 @@ impl MysqlConnection {
                     direct,
                     direct,
                     name,
+                    related_schema,
                     page_size,
                     DIAGRAM_MAX_PAIRS as u64 + 1,
                 )

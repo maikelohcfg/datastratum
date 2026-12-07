@@ -14,6 +14,7 @@
 .nosql-grid-dialog input:not([type=checkbox]), .nosql-grid-dialog select, .nosql-grid-dialog textarea, .mongo-data-cell :is(input,select,textarea) { padding: 5px 7px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--ink); }
 .nosql-record-row { display: flex; align-items: stretch; min-width: max-content; border-bottom: 1px solid var(--line); }
 .nosql-row-checkbox { display: flex; align-items: center; padding: 0 7px; }
+.nosql-record-row > .grid-more { margin: auto 6px auto 2px; }
 .nosql-record-row .kb-row, .nosql-record-row .mg-doc-row { border-bottom: 0; }
 .nosql-record-row .kb-row { min-width: 0; flex: 1; }
 .nosql-record-row:has(.kb-row) { min-width: 100%; }
@@ -24,7 +25,8 @@
 .mongo-data-grid .mg-doc-row strong, .mongo-data-grid .mg-doc-row small { max-width: 112px; }
 .mongo-data-grid .mg-doc-symbol { display: none; }
 .mongo-data-grid .mongo-data-title { min-height: 32px; align-items: center; font-size: 11px; font-weight: 600; }
-.mongo-data-identity { width: 152px; padding-left: 6px; }
+.mongo-data-grid .nosql-row-checkbox { width: 56px; }
+.mongo-data-identity { width: 152px; padding: 0 5px 0 6px; flex: none; }
 .mongo-data-cell { display: flex; min-width: 0; width: 132px; flex: none; overflow: hidden; align-items: center; border-left: 1px solid var(--line); padding: 5px; }
 .mongo-data-cell button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; text-align: left; }
 .mongo-data-cell :is(input,select,textarea) { width: 100%; min-width: 0; }

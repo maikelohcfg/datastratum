@@ -1,0 +1,250 @@
+use super::*;
+use crate::{
+    data_movement::{self, DataMovement},
+    editor_commands::test_invoke,
+    mysql_profile_tests::draft_as,
+    native_entry::EntryChoice,
+    profiles::{Profiles, id},
+    sqlserver::SqlServer,
+    workspaces::Workspaces,
+};
+use datastratum_core::{ProfileEngine, ProfileStorage, ProfileTransport, WorkbenchContext};
+use datastratum_credentials::SecretValue;
+use serde_json::{Value as Json, json};
+use std::{env, path::PathBuf, time::Instant};
+use tauri::{
+    Manager, WebviewWindow, WebviewWindowBuilder,
+    async_runtime::block_on,
+    test::{MockRuntime, mock_builder},
+};
+
+#[test]
+#[ignore = "requires disposable PostgreSQL and TLS MariaDB or MySQL fixtures seeded for data movement"]
+fn reviewed_cross_engine_copy_and_migration() {
+    let fixture = PathBuf::from(env::var_os("DS_MOVEMENT_MYSQL_FIXTURE").unwrap());
+    let family = if env::var("DS_MOVEMENT_MYSQL_FAMILY").as_deref() == Ok("mysql") {
+        ProfileEngine::Mysql
+    } else {
+        ProfileEngine::Mariadb
+    };
+    let private = tempfile::tempdir().unwrap();
+    let profiles = Profiles::new(private.path().to_owned());
+    let app = mock_builder()
+        .manage(profiles.clone())
+        .manage(Workspaces::single(Workbench::new(None)))
+        .manage(SqlServer::new(false))
+        .manage(DataMovement::open(private.path()))
+        .invoke_handler(tauri::generate_handler![
+            data_movement::data_movement_endpoints,
+            data_movement::data_movement_objects,
+            data_movement::data_movement_review,
+            data_movement::data_movement_start,
+            data_movement::data_movement_status,
+        ])
+        .build(crate::desktop_context())
+        .unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let pg_schema = format!("movement_fixture_{}", uuid::Uuid::new_v4().simple());
+    let (pg, other, pg_schema, mysql_schema, pg_owner) = block_on(async {
+        let workspaces = app.state::<Workspaces>();
+        let root = workspaces.sole();
+        let username = env::var("PGUSER").unwrap();
+        let pg_owner = profiles
+            .run(move |registry| {
+                let draft = registry.open_engine(None, Some(ProfileEngine::Postgresql))?;
+                let draft_id = id(&draft.draft_id)?;
+                let mut fields = draft.fields;
+                fields.name = "Movement PostgreSQL fixture".into();
+                fields.host = env::var("PGHOST").unwrap();
+                fields.port = env::var("PGPORT").unwrap().parse().unwrap();
+                fields.database = env::var("PGDATABASE").unwrap();
+                fields.username = username;
+                fields.transport = Some(ProfileTransport::Plain);
+                fields.storage = ProfileStorage::Session;
+                let secret = SecretValue::new(env::var("PGPASSWORD").unwrap().into_bytes());
+                registry.accept_entry(
+                    draft_id,
+                    fields.clone(),
+                    Some(EntryChoice {
+                        secret,
+                        storage: ProfileStorage::Session,
+                    }),
+                )?;
+                let saved = registry.save(draft_id, fields)?;
+                Ok((id(saved.profile_id.as_deref().unwrap())?, saved.revision))
+            })
+            .await
+            .unwrap();
+        let material = profiles
+            .run(move |registry| registry.saved_material(pg_owner))
+            .await
+            .unwrap();
+        let fields = material.fields.clone();
+        let mut pg_live = material.connect(None).await.unwrap();
+        command(&mut pg_live.session, &format!("CREATE SCHEMA {pg_schema}"))
+            .await
+            .unwrap();
+        for statement in [
+            "CREATE TABLE public.movement_fixture_source (id BIGINT PRIMARY KEY, amount NUMERIC(18,4) NOT NULL, label VARCHAR(80), payload BYTEA, stamp TIMESTAMP(6))",
+            "INSERT INTO public.movement_fixture_source VALUES (1,1234567890.1234,NULL,decode('00ff','hex'),NULL), (2,0.0000,'',decode('','hex'),'2026-12-07 09:23:45.123456'), (9007199254740993,-0.0001,'λ📦',NULL,'2026-12-07 12:00:00')",
+            "CREATE TABLE public.movement_fixture_return (LIKE public.movement_fixture_source INCLUDING ALL)",
+            "CREATE TABLE public.movement_fixture_parent (id BIGINT PRIMARY KEY, label VARCHAR(40) NOT NULL DEFAULT 'seed')",
+            "CREATE TABLE public.movement_fixture_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES public.movement_fixture_parent(id) ON DELETE RESTRICT ON UPDATE RESTRICT, label VARCHAR(40) NOT NULL DEFAULT 'test', note VARCHAR(30))",
+            "CREATE INDEX movement_fixture_by_parent ON public.movement_fixture_child(parent_id)",
+            "INSERT INTO public.movement_fixture_parent (id) VALUES (1)",
+            "INSERT INTO public.movement_fixture_child (id,parent_id) VALUES (2,1)",
+        ] {
+            let statement = statement.replace("public.", &format!("{pg_schema}."));
+            command(&mut pg_live.session, &statement).await.unwrap();
+        }
+        let WorkbenchContext::Connected { target: pg_target } = root
+            .workbench
+            .connect_saved(pg_live, pg_owner, fields, &profiles)
+            .await
+            .unwrap()
+        else {
+            panic!("PostgreSQL did not connect");
+        };
+        let second = workspaces.open().unwrap();
+        let draft = draft_as(&app, &fixture, family, true, "ds_movement").await;
+        let mysql_owner = profiles
+            .run(move |registry| {
+                let saved = registry.save(id(&draft.draft_id)?, draft.fields)?;
+                Ok((id(saved.profile_id.as_deref().unwrap())?, saved.revision))
+            })
+            .await
+            .unwrap();
+        let material = profiles
+            .run(move |registry| registry.saved_material(mysql_owner))
+            .await
+            .unwrap();
+        let fields = material.fields.clone();
+        let client = material.connect_mysql().await.unwrap();
+        let WorkbenchContext::Connected {
+            target: mysql_target,
+        } = second
+            .workbench
+            .connect_mysql(client, mysql_owner, fields, &profiles)
+            .await
+            .unwrap()
+        else {
+            panic!("MySQL-family server did not connect");
+        };
+        (
+            json!({"workspaceId":root.key(),"sessionId":pg_target.session_id}),
+            json!({"workspaceId":second.key(),"sessionId":mysql_target.session_id}),
+            pg_schema,
+            mysql_target.database,
+            pg_owner,
+        )
+    });
+    let endpoints = call(&window, "data_movement_endpoints", json!({}));
+    assert_eq!(endpoints.as_array().unwrap().len(), 2);
+    for (endpoint, schema, table) in [
+        (&pg, pg_schema.as_str(), "movement_fixture_source"),
+        (&other, mysql_schema.as_str(), "movement_fixture_target"),
+    ] {
+        let listing = call(
+            &window,
+            "data_movement_objects",
+            json!({"endpoint":endpoint,"after":null}),
+        );
+        assert!(
+            listing["objects"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"schema":schema,"name":table}))
+        );
+    }
+    run_review(
+        &window,
+        json!({
+            "mode":"copy","source":pg,"destination":other,
+            "sourceObjects":[{"schema":pg_schema,"name":"movement_fixture_source"}],
+            "destinationObject":{"schema":mysql_schema,"name":"movement_fixture_target"},
+            "destinationNamespace":null,"mappings":null
+        }),
+        "3",
+        0,
+    );
+    run_review(
+        &window,
+        json!({
+            "mode":"copy","source":other,"destination":pg,
+            "sourceObjects":[{"schema":mysql_schema,"name":"movement_fixture_target"}],
+            "destinationObject":{"schema":pg_schema,"name":"movement_fixture_return"},
+            "destinationNamespace":null,"mappings":null
+        }),
+        "3",
+        0,
+    );
+    run_review(
+        &window,
+        json!({
+            "mode":"migrate","source":pg,"destination":other,
+            "sourceObjects":[{"schema":pg_schema,"name":"movement_fixture_child"}],
+            "destinationObject":null,"destinationNamespace":mysql_schema,"mappings":null
+        }),
+        "2",
+        4,
+    );
+    run_review(
+        &window,
+        json!({
+            "mode":"migrate","source":other,"destination":pg,
+            "sourceObjects":[{"schema":mysql_schema,"name":"movement_mysql_child"}],
+            "destinationObject":null,"destinationNamespace":pg_schema,"mappings":null
+        }),
+        "2",
+        4,
+    );
+    block_on(async {
+        let material = profiles
+            .run(move |registry| registry.saved_material(pg_owner))
+            .await
+            .unwrap();
+        let mut live = material.connect(None).await.unwrap();
+        let difference = query(&mut live.session, &format!("SELECT COUNT(*) FROM ((TABLE {pg_schema}.movement_fixture_source EXCEPT ALL TABLE {pg_schema}.movement_fixture_return) UNION ALL (TABLE {pg_schema}.movement_fixture_return EXCEPT ALL TABLE {pg_schema}.movement_fixture_source)) AS discrepancies"), &[], 1).await.unwrap();
+        assert_eq!(difference, vec![vec![Value::Int64("0".into())]]);
+        let migrated = query(&mut live.session, &format!("SELECT p.label,c.label FROM {pg_schema}.movement_mysql_child c JOIN {pg_schema}.movement_mysql_parent p ON p.id=c.parent_id"), &[], 1).await.unwrap();
+        assert_eq!(
+            migrated,
+            vec![vec![
+                Value::Text("source".into()),
+                Value::Text("child".into())
+            ]]
+        );
+    });
+}
+
+fn call(window: &WebviewWindow<MockRuntime>, name: &str, arguments: Json) -> Json {
+    test_invoke(window, name, arguments).unwrap_or_else(|error| panic!("{name} returned {error}"))
+}
+
+fn run_review(window: &WebviewWindow<MockRuntime>, request: Json, rows: &str, steps: u64) {
+    let review = call(window, "data_movement_review", json!({"request":request}));
+    assert_eq!(review["issues"], json!([]), "{}", review["issues"]);
+    let args = json!({"reviewId":review["id"]});
+    let receipt = call(window, "data_movement_start", args.clone());
+    assert_eq!(receipt["phase"], "running");
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        let receipt = call(window, "data_movement_status", args.clone());
+        if receipt["phase"] != "running" {
+            assert_eq!(receipt["phase"], "verified", "{}", receipt["message"]);
+            assert_eq!(receipt["rowsCommitted"], rows);
+            assert_eq!(receipt["rowsVerified"], rows);
+            assert_eq!(receipt["stepsCommitted"], steps);
+            assert_eq!(receipt["stepsVerified"], steps);
+            assert_eq!(call(window, "data_movement_start", args), receipt);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the data movement fixture did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}

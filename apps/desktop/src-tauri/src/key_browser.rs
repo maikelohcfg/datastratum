@@ -2,6 +2,7 @@ pub(crate) mod discovery;
 pub(crate) mod editing;
 pub(crate) mod grid;
 pub(crate) mod hash;
+mod movement;
 use crate::workspaces::held::{Held, Ledger};
 use crate::{activity::journal, profiles::Profiles, workbench::Workbench};
 use datastratum_activity::Action;

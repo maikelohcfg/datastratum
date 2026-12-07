@@ -5,7 +5,7 @@ export function catalogHost() {
   const native = window.__TAURI_INTERNALS__.invoke;
   let sequence = 0;
   const state = window.catalog = {version:11, calls:[], failure:null, hold:false, resolve:null, empty:false, mismatch:false};
-  const pages = new Map(), columnPages = new Map();
+  const catalogPages = new Map(), explorerPages = new Map(), columnPages = new Map();
   const inventory = Array.from({length:159},(_,i)=>({name:["orders","summary","search","storage tag","storage  tag","line\tname",'"line\\tname"'][i] || (i===158 ? "quarterly_forecast" : "warehouse_"+i),
     kind:i===158 ? "view" : ["table","view","virtual"][i] || "table", strict:i===0, withoutRowid:i===0, columnCount:i===0 ? 53 : 2}));
   window.__TAURI_INTERNALS__.invoke = async (cmd,args) => {
@@ -13,6 +13,7 @@ export function catalogHost() {
     state.calls.push({cmd,args:structuredClone(args)});
     if (state.failure) throw state.failure;
     if (window.files.current.state !== "sqlite" || args.sessionId !== window.files.current.receipt.sessionId) throw {kind:"closed",message:"Session ended"};
+    const pages = args.explorer ? explorerPages : catalogPages;
     const prior = pages.get(args.pageId);
     if (prior && prior.schemaVersion !== state.version) throw {kind:"changed",message:"The file’s schema version changed."};
     let result;
@@ -20,7 +21,7 @@ export function catalogHost() {
       if (!prior) throw {kind:"stale",message:"Catalog page expired."};
       result=state.version;
     } else if (cmd === "sqlite_catalog_objects") {
-      if (args.direction === "first") { pages.clear(); columnPages.clear(); }
+      if (args.direction === "first") { pages.clear(); if (!args.explorer) columnPages.clear(); }
       const offset = args.direction === "next" ? prior.offset+25 : 0;
       const pageId = "page"+ ++sequence;
       const rows = state.empty ? [] : inventory.slice(offset,offset+25).map((o,i)=>({...o,objectId:pageId+"-object-"+i}));
@@ -175,9 +176,14 @@ async function verifyExplorerCatalog(browser,origin,watch) {
     await button("New connection").click(); await button("SQLite").click(); await button("Choose file…").click(); await button("Open database").click();
     const explorer=page.getByRole("complementary",{name:"Explorer",exact:true});
     await explorer.getByRole("button",{name:/^fixture\.sqlite3/}).click();
+    await explorer.getByRole("searchbox",{name:"Search Explorer tables and views"}).waitFor();
+    await explorer.getByRole("button",{name:"orders",exact:true}).waitFor();
     await explorer.getByRole("button",{name:"Database catalog",exact:true}).click();
     await page.getByRole("searchbox",{name:"Search tables and views"}).fill("quarterly_forecast");
     await button("Inspect view quarterly_forecast").click();
     await page.getByRole("table",{name:"Column definitions"}).waitFor();
+    const reads = await page.evaluate(() => window.catalog.calls.filter(call => call.cmd === "sqlite_catalog_objects"));
+    assert(reads.some(call => call.args.explorer));
+    assert(reads.some(call => !call.args.explorer));
   } finally { await page.close(); }
 }
