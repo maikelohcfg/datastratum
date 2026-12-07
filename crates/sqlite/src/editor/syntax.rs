@@ -214,10 +214,11 @@ pub(crate) fn rebuild_body<'a>(
                     "Rebuilding an AUTOINCREMENT table would require preserving its sequence high-water mark.",
                 );
             }
-            _ if token.kind == Kind::Word && text.eq_ignore_ascii_case("CONSTRAINT") => {
-                if get(index + 1).is_some_and(|name| identifier_eq(name, constraint)) {
-                    return Err("A SQLite constraint already uses that name.");
-                }
+            _ if token.kind == Kind::Word
+                && text.eq_ignore_ascii_case("CONSTRAINT")
+                && get(index + 1).is_some_and(|name| identifier_eq(name, constraint)) =>
+            {
+                return Err("A SQLite constraint already uses that name.");
             }
             _ => {}
         }

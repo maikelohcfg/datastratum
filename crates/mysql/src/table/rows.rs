@@ -32,12 +32,10 @@ pub(super) fn parameter(v: &Value) -> Res<Wire> {
         Value::Int64(n) => Wire::Int(n.parse().map_err(|_| TableFailure::Invalid)?),
         Value::UInt64(n) => Wire::UInt(n.parse().map_err(|_| TableFailure::Invalid)?),
         Value::Bytes(v) => Wire::Bytes(v.clone()),
-        Value::Temporal(s) if s.ends_with("+00:00") => {
-            Wire::Bytes(s[..s.len() - 6].as_bytes().to_owned())
+        Value::Temporal(s) => {
+            Wire::Bytes(s.strip_suffix("+00:00").unwrap_or(s).as_bytes().to_owned())
         }
-        Value::Decimal(s) | Value::Text(s) | Value::Temporal(s) | Value::Json(s) => {
-            Wire::Bytes(s.as_bytes().to_owned())
-        }
+        Value::Decimal(s) | Value::Text(s) | Value::Json(s) => Wire::Bytes(s.as_bytes().to_owned()),
         _ => return Err(TableFailure::Invalid.into()),
     })
 }

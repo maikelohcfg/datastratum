@@ -58,6 +58,14 @@ class TableData(local_file.LocalFile):
             self.action(args[0])
         elif op == "pick":
             self.pick("Choose file…", args[0], "open")
+        elif op == "receipt":
+            branch = self.wait(
+                args[0],
+                lambda n: n.get_role_name() == "push button" and (n.get_name() or "").startswith(args[0]),
+            )
+            if not branch.get_state_set().contains(ui.Atspi.StateType.EXPANDED):
+                branch.do_action(0)
+            self.action("Connection details")
         elif op == "tab":
             tab = self.wait(
                 args[0],

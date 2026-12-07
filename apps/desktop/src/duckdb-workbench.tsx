@@ -264,7 +264,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
           </dl>
           {receipt.writable && <p className="duck-meta">Open this file read-only to use the SQL editor. An open editor’s reader lock blocks reviewed writes.</p>}
           {receipt.dataTablesLimited && <p className="duck-meta">The Table Data catalog reached its metadata limit.</p>}
-          {live && !closing && (!shared || receiptOpen || receiptDismissed) && <DuckdbPreview receipt={receipt} checking={checking} check={check} tableId={tableId}
+          {live && !closing && (panel==="connection" || !shared || receiptOpen || receiptDismissed) && <DuckdbPreview receipt={receipt} checking={checking} check={check} tableId={tableId}
             choose={id=>{queries.invalidate();choose(id);}} newQuery={newQuery} canOpen={!!canOpen} browseData={()=>void browseData()}/>}
         </section>
       </div>

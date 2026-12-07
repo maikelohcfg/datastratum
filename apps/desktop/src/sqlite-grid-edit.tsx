@@ -13,32 +13,40 @@ export function sqliteSelectionKey(s: SqliteTableSnapshot, row: (Value | null)[]
     : null;
 }
 
-export function SqliteInlineEditor({column, original, staged, busy, cancel, stage, engine="SQLite"}: {
+export function SqliteInlineEditor({column, original, staged, busy, cancel, stage, unchanged, engine="SQLite"}: {
   column: SqliteTableField; original: Value; staged?: string | null; busy: boolean;
   cancel: () => void; stage: (value: string | null, movement: GridEditDirection) => void;
+  unchanged: (movement:GridEditDirection)=>void;
   engine?: "SQLite" | "DuckDB";
 }) {
   const inputKind = engine==="SQLite"?sqliteEditKind(column.declaredType, original):gridValueKind(column.declaredType);
   const initialText = staged === undefined ? postgresInput(original) ?? "" : staged ?? "";
-  const [text, setText] = useState(inputKind === "boolean" && ["0", "1"].includes(initialText) ? String(initialText === "1") : initialText);
-  const [isNull, setNull] = useState(staged === undefined ? original.kind === "null" : staged === null);
-  const input=useRef<HTMLInputElement|null>(null),nullInput=useRef<HTMLInputElement|null>(null);
+  const startingText=inputKind==="boolean" && ["0","1"].includes(initialText)?String(initialText==="1"):initialText;
+  const startingNull=staged===undefined?original.kind==="null":staged===null;
+  const [text, setText] = useState(startingText);
+  const [isNull, setNull] = useState(startingNull);
+  const input=useRef<HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement|null>(null),nullInput=useRef<HTMLInputElement|null>(null);
   function toggleNull(value:boolean) {
     setNull(value);
     requestAnimationFrame(()=>(value?nullInput.current:input.current)?.focus());
+  }
+  function accept(direction:GridEditDirection) {
+    if(busy)return;
+    if(isNull===startingNull && (isNull || text===startingText))unchanged(direction);
+    else stage(isNull?null:text,direction);
   }
   return <div className="mt-inline-editor grid-inline-editor" onKeyDown={e => {
     if(column.nullable && !busy && e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase()==="n"){
       e.preventDefault();e.stopPropagation();toggleNull(!isNull);return;
     }
-    gridEditKey(e,{cancel,accept:movement=>{if(!busy)stage(isNull?null:text,movement);}});
+    gridEditKey(e,{cancel,accept});
   }}>
     <GridValueInput autoFocus label={"Edit " + catalogText(column.name).text} nativeType={column.declaredType}
       kind={inputKind} value={text} onChange={setText} disabled={busy || isNull} maxLength={8192} inputRef={input}/>
     {column.nullable && <label title="Alt+N toggles SQL NULL">
       <input type="checkbox" ref={nullInput} aria-keyshortcuts="Alt+N" autoFocus={isNull} checked={isNull} disabled={busy}
         onChange={e=>toggleNull(e.target.checked)}/>NULL</label>}
-    <button onClick={() => stage(isNull ? null : text, "down")} disabled={busy} aria-label="Stage cell edit">✓</button>
+    <button onClick={() => accept("down")} disabled={busy} aria-label="Stage cell edit">✓</button>
   </div>;
 }
 

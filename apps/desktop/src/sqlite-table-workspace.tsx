@@ -126,7 +126,7 @@ export default function SqliteTableWorkspace({initial,fileName,visible,available
     if(!original)return;
     const field=batch?.changes.find(c=>c.original && sqliteSelectionKey(s,c.original)===rowKeys[row])?.fields.find(f=>f.column===column);
     return <SqliteInlineEditor key={record.rowId+"-"+column} column={s.columns[column]} original={original}
-      staged={field?.value} busy={working} cancel={()=>focusCell(inline)}
+      staged={field?.value} busy={working} cancel={()=>focusCell(inline)} unchanged={direction=>moveInline(inline,direction)}
       stage={(value,movement)=>stageGrid([{kind:"update",rowId:record.rowId,fields:[{column,value}]}],()=>moveInline(inline,movement))}/>;
   }
   function stage(integer:string){

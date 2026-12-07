@@ -266,6 +266,11 @@ export async function verifyDuckdbWritableData(browser,origin,watch) {
     await review.getByRole("button",{name:"Apply 1 change",exact:true}).click();
     await page.getByText("DuckDB committed the reviewed transaction.",{exact:true}).waitFor();
     await page.getByRole("gridcell",{name:"exact_integer, row 1, BIGINT · 9223372036854775806",exact:true}).waitFor();
+    await page.getByRole("gridcell",{name:"notes, row 1, VARCHAR · NULL",exact:true}).press("F2");
+    await page.getByRole("checkbox",{name:"NULL",exact:true}).press("Alt+n");
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Edit notes");
+    await page.getByRole("textbox",{name:"Edit notes",exact:true}).press("Escape");
+    assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="stage").length,1);
     console.log("DuckDB opt-in, keyboard edit, exact parameter and reviewed apply browser workflow passed");
   } finally { await page.close(); }
 }

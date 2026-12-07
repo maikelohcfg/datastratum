@@ -118,7 +118,8 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
   function renderInline(row:number,column:number) {
     if(inline?.row!==row || inline.column!==column || !rows[row])return;
     return <SqliteInlineEditor engine="DuckDB" column={editingColumns[column]} original={rows[row][column]}
-      staged={captured(row)?.fields.find(field=>field.column===column)?.value} busy={pending} cancel={()=>focus(inline)}
+      staged={captured(row)?.fields.find(field=>field.column===column)?.value} busy={pending}
+      cancel={()=>focus(inline)} unchanged={direction=>move(inline,direction)}
       stage={(value,direction)=>stage([{kind:"update",rowId:page.rowIds[row],fields:[{column,value}]}],()=>move(inline,direction))}/>;
   }
   function review() {

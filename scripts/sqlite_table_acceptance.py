@@ -73,7 +73,7 @@ def recipe(path):
         ]
 
     def disconnect():
-        return [["tab", "Connection"], press("Disconnect"), ["text", "Disconnected"]]
+        return [["receipt", path.name], press("Disconnect"), ["text", "Disconnected"]]
 
     return [
         *connect(False),
