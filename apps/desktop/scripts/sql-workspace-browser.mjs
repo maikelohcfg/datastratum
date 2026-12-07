@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { openMysqlCatalogSession } from "../tests/mysql-catalog-browser.mjs";
+import { installSqlHost } from "../tests/mysql-sql-browser.mjs";
 
 // This bridge supplies only synthetic fixtures. The production entry uses the
 // same React + Monaco control through Tauri; parser and driver tests use Rust.
@@ -182,42 +184,138 @@ export function installSqlFixture() {
   } };
 }
 
-async function verifyEditorCaret(page, editor) {
-  // Check the painted token positions as well as Monaco's logical cursor under packaged-style CSP.
-  await editor.focus();
-  await page.keyboard.type("SELECT 111;");
-  await page.keyboard.press("Enter");
-  await page.keyboard.type("SELECT 222;");
-  const view = page.locator(".monaco-editor:visible");
-  await page.getByText("Ln 2, Col 12",{exact:true}).waitFor();
+function discardTextRowGeometry() {
+  // Model a browser dropping geometry from parsed markup. The attached row
+  // must still receive Monaco's layout before it can serve as a hit target.
+  const innerHtml = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+  Object.defineProperty(HTMLTemplateElement.prototype, "innerHTML", {
+    ...innerHtml,
+    set(html) {
+      const markup = String(html);
+      if (markup.includes('class="view-line"')) {
+        html = markup.replace(/<div\b[^>]*\bclass="view-line"[^>]*>/g,
+          tag => tag.replace(/ (?:data-editor-geometry|style)="[^"]*"/g, ""));
+      }
+      innerHtml.set.call(this, html);
+    },
+  });
+}
+
+async function verifyEditorRows(view, rowCount, caretLine, expectTokens = false) {
+  await view.locator(".view-line").nth(rowCount - 1).waitFor();
   const point = await view.evaluate(root => {
     const lines = [...root.querySelectorAll(".view-line")];
-    const gutter = [...root.querySelectorAll(".line-numbers")].filter(node => /^[12]$/.test(node.textContent));
+    const gutter = [...root.querySelectorAll(".line-numbers")].filter(node => /^\d+$/.test(node.textContent));
     const caret = root.querySelector(".cursor").getBoundingClientRect();
     const tagged = root.querySelectorAll(".view-line[data-editor-geometry]").length;
     const tokens = lines.map(line => {
       const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
       let node;
       while ((node = walker.nextNode())) if (/111|222/.test(node.textContent)) return node;
-      throw new Error("SQL fixture token not rendered.");
     });
     const glyph = document.createRange();
-    const bounds = tokens.map(node => { glyph.selectNodeContents(node); return glyph.getBoundingClientRect(); });
+    const bounds = tokens.filter(Boolean).map(node => { glyph.selectNodeContents(node); return glyph.getBoundingClientRect(); });
     const gutterY = gutter.map(node => node.getBoundingClientRect().top);
-    glyph.setStart(tokens[1],tokens[1].textContent.indexOf("222")+3);
-    glyph.collapse(true);
-    return { tagged,textY:bounds.map(rect=>rect.top),gutterY,caretY:caret.top,caretHeight:caret.height,
-      x:glyph.getBoundingClientRect().left,y:bounds[1].top+bounds[1].height/2 };
+    let target;
+    if (tokens[1]?.textContent.includes("222")) {
+      glyph.setStart(tokens[1], tokens[1].textContent.indexOf("222") + 3);
+      glyph.collapse(true);
+      target = { x: glyph.getBoundingClientRect().left, y: bounds[1].top + bounds[1].height / 2 };
+    }
+    return { tagged, textY: bounds.map(rect => rect.top), gutterY, caretY: caret.top, caretHeight: caret.height,
+      rows: lines.map(node => {
+        const bounds = node.getBoundingClientRect();
+        return { y: bounds.top, height: bounds.height, position: node.style.position };
+      }), target };
   });
-  assert.equal(point.tagged,0,"The live line renderer applies and removes the geometry metadata.");
-  assert.equal(point.textY.length,2);
-  assert.equal(point.gutterY.length,2);
-  assert.ok(Math.abs(point.textY[1]-point.textY[0]-24)<1,"The SQL glyph baselines follow the editor line height.");
-  assert.ok(Math.abs(point.caretY-point.gutterY[1])<1 && Math.abs(point.caretHeight-24)<1,"The caret follows the second gutter row.");
-  await page.mouse.click(point.x,point.y);
+  assert.equal(point.tagged, 0, "The live line renderer removes geometry metadata.");
+  assert.equal(point.rows.length, rowCount);
+  assert.equal(point.gutterY.length, rowCount);
+  point.rows.forEach((row, index) => {
+    assert.equal(row.position, "absolute", "Monaco positions the attached text row.");
+    assert.ok(Math.abs(row.y - point.gutterY[index]) < 1 && Math.abs(row.height - 24) < 1,
+      "The text row starts at its gutter row and uses the same height.");
+  });
+  assert.ok(Math.abs(point.caretY - point.gutterY[caretLine - 1]) < 1 && Math.abs(point.caretHeight - 24) < 1,
+    "The caret follows its gutter row.");
+  if (expectTokens) {
+    assert.equal(point.textY.length, 2);
+    assert.ok(point.textY.every((y, index) => y >= point.gutterY[index] && y < point.gutterY[index] + 24),
+      "The SQL glyphs are painted inside their own gutter rows.");
+    assert.ok(Math.abs(point.textY[1] - point.textY[0] - 24) < 1, "The SQL glyph baselines follow the editor line height.");
+  }
+  return point.target;
+}
+
+async function verifyEditorCaret(page, editor) {
+  const view = page.locator(".monaco-editor:visible");
+  await editor.focus();
+  await page.keyboard.type("SELECT 111;");
+  await page.getByText("Ln 1, Col 12", { exact: true }).waitFor();
+  await verifyEditorRows(view, 1, 1);
+  await page.keyboard.press("Enter");
+  await page.getByText("Ln 2, Col 1", { exact: true }).waitFor();
+  await verifyEditorRows(view, 2, 2);
+  await page.keyboard.type("SELECT 222;");
+  await page.getByText("Ln 2, Col 12", { exact: true }).waitFor();
+  const target = await verifyEditorRows(view, 2, 2, true);
+  await page.mouse.click(target.x, target.y);
   await page.keyboard.type("3");
-  await view.locator(".view-line").nth(1).getByText("2223",{exact:true}).waitFor();
+  await view.locator(".view-line").nth(1).getByText("2223", { exact: true }).waitFor();
   assert.match(await view.locator(".view-line").first().textContent(),/111;/);
+  await verifyEditorRows(view, 2, 2, true);
+}
+
+async function usePackagedEditorPolicy(page, origin) {
+  const nonce = randomBytes(20).toString("base64");
+  await page.route(origin + "/", async route => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace('<style id="editor-style-policy"', `<style nonce="${nonce}" id="editor-style-policy"`);
+    await route.fulfill({ response, body, headers: { ...response.headers(), "content-security-policy":
+      `default-src 'self'; style-src 'self' 'nonce-${nonce}' 'report-sample'; style-src-attr 'none'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'` } });
+  });
+}
+
+async function verifyMariaDbCaret(page, origin) {
+  const button = name => page.getByRole("button", { name, exact: true });
+  await openMysqlCatalogSession(page, origin, "MariaDB");
+  await page.evaluate(installSqlHost);
+  await button("Browse objects").click();
+  await page.locator("#mysql-catalog-query").click({ timeout: 20_000 });
+  const editor = page.getByRole("textbox", { name: "SQL editor Query 1", exact: true });
+  await editor.waitFor({ timeout: 20_000 });
+  await verifyEditorCaret(page, editor);
+  await button("New query tab").click();
+  await page.getByRole("textbox", { name: "SQL editor Query 2", exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await editor.focus();
+  const view = page.locator(".monaco-editor:visible");
+  await verifyEditorRows(view, 2, 2, true);
+  await page.keyboard.press("ControlOrMeta+z");
+  await view.locator(".view-line").nth(1).getByText("222", { exact: true }).waitFor();
+  await verifyEditorRows(view, 2, 2, true);
+
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText("select 111;\nselect 222;");
+  await button("Format SQL").click();
+  await button("Undo formatting").waitFor();
+  const formatted = (await page.evaluate(() => window.mysqlSql.calls.filter(call => call.command === "mysql_editor_validate_format"))).at(-1).args.formatted;
+  const caret = page.locator(".sql-caret:visible");
+  const caretLine = async () => Number((await caret.textContent()).match(/^Ln (\d+),/)[1]);
+  await verifyEditorRows(view, formatted.trimEnd().split("\n").length, await caretLine());
+  await button("Undo formatting").click();
+  await page.getByText("Formatting undone.", { exact: true }).waitFor();
+  await verifyEditorRows(view, 2, await caretLine(), true);
+}
+
+export async function verifyMysqlEditorCaret(browser, origin, watch) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    watch(page);
+    await usePackagedEditorPolicy(page, origin);
+    await page.addInitScript(discardTextRowGeometry);
+    await verifyMariaDbCaret(page, origin);
+  } finally { await page.close(); }
 }
 
 export async function verifySqlEditorDev(browser, _origin, watch) {
@@ -230,6 +328,7 @@ export async function verifySqlEditorDev(browser, _origin, watch) {
     const page = await browser.newPage({viewport:{width:1440,height:900}});
     try {
       watch(page, origin);
+      await page.addInitScript(discardTextRowGeometry);
       await page.addInitScript(installSqlFixture);
       await page.goto(origin);
       await page.getByRole("button",{name:"type_cases",exact:true}).waitFor({timeout:20_000});
@@ -238,6 +337,12 @@ export async function verifySqlEditorDev(browser, _origin, watch) {
       await editor.waitFor({timeout:20_000});
       await verifyEditorCaret(page,editor);
     } finally { await page.close(); }
+    const mariadb = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    try {
+      watch(mariadb, origin);
+      await mariadb.addInitScript(discardTextRowGeometry);
+      await verifyMariaDbCaret(mariadb, origin);
+    } finally { await mariadb.close(); }
   } finally {
     await server.close();
     await rm(cacheDir,{recursive:true,force:true});
@@ -247,13 +352,8 @@ export async function verifySqlEditorDev(browser, _origin, watch) {
 export async function verifySqlWorkspace(browser, origin, watch) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(page);
-  const nonce = randomBytes(20).toString("base64");
-  await page.route(origin + "/", async route => {
-    const response = await route.fetch();
-    const body = (await response.text()).replace('<style id="editor-style-policy"', `<style nonce="${nonce}" id="editor-style-policy"`);
-    await route.fulfill({ response, body, headers: { ...response.headers(), "content-security-policy":
-      `default-src 'self'; style-src 'self' 'nonce-${nonce}' 'report-sample'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'` } });
-  });
+  await usePackagedEditorPolicy(page, origin);
+  await page.addInitScript(discardTextRowGeometry);
   await page.addInitScript(installSqlFixture);
   await page.goto(origin);
   const button = name => page.getByRole("button", { name, exact: true });
