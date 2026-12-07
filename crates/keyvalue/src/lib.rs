@@ -8,7 +8,8 @@ mod tests;
 
 pub use connection::{
     DatabaseIndexes, GridChange, GridOutcome, GridRequest, HashValue, KeyConnection,
-    StringConflict, StringEditOutcome, Transport,
+    KeyImage, KeyMovement, KeyMovementOutcome, KeyMovementReader, KeyPayload, StringConflict, StringEditOutcome,
+    Transport,
 };
 use datastratum_core::{KeyObservation, KeyStringPreview};
 pub use scan::{KeyScan, ScanBatch};
@@ -68,6 +69,28 @@ pub enum Error {
     GridLimit,
     #[error("This hash field has its own expiry. Changing its value would clear that expiry.")]
     HashFieldExpiry,
+    #[error("Key movement requires a verified standalone Redis or Valkey identity.")]
+    MovementIdentity,
+    #[error("A key, native image or batch exceeds the key movement size limit.")]
+    MovementLimit,
+    #[error("A key expired or changed while its native image was captured.")]
+    MovementChanged,
+    #[error("The key has a module-defined or unsupported native type.")]
+    MovementType,
+    #[error("The destination requires a no-eviction memory policy for key movement.")]
+    MovementEviction,
+    #[error("The destination does not permit the native key movement commands.")]
+    MovementPermission,
+    #[error("The destination already contains a key in the batch.")]
+    MovementExists,
+    #[error("The source expiry has elapsed at the destination.")]
+    MovementExpired,
+    #[error("The destination rejected the native payload ({0}).")]
+    MovementRestore(String),
+    #[error("The destination could not reproduce the exact native image and expiry.")]
+    MovementRoundTrip,
+    #[error("The destination did not confirm rollback of the native key batch.")]
+    MovementRollback,
     #[error("{command} returned {code}.")]
     Server { command: &'static str, code: String },
 }

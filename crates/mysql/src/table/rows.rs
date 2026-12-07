@@ -40,13 +40,16 @@ pub(super) fn parameter(v: &Value) -> Res<Wire> {
     })
 }
 pub(super) fn expression(f: &Field) -> String {
+    expression_with_limit(f, CELL_BYTES)
+}
+pub(super) fn expression_with_limit(f: &Field, max_bytes: usize) -> String {
     if f.kind == Kind::Unsupported {
         return "NULL".into();
     }
     let id = quoted(&f.name);
     // The marker distinguishes an oversized cell from NULL and from an empty byte sequence.
     format!(
-        "CASE WHEN {id} IS NULL THEN NULL WHEN OCTET_LENGTH(CAST({id} AS BINARY))>{CELL_BYTES} THEN X'00' ELSE CONCAT(X'01',CAST({id} AS BINARY)) END"
+        "CASE WHEN {id} IS NULL THEN NULL WHEN OCTET_LENGTH(CAST({id} AS BINARY))>{max_bytes} THEN X'00' ELSE CONCAT(X'01',CAST({id} AS BINARY)) END"
     )
 }
 pub(super) fn decode(value: Wire, f: &Field) -> Res<Option<Value>> {

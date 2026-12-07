@@ -3,7 +3,8 @@ use datastratum_core::Value;
 use rusqlite::Connection;
 use std::collections::HashSet;
 
-const MAX_COLUMNS: usize = 128;
+pub(super) const MAX_COLUMNS: usize = 128;
+const MAX_CATALOG_COLUMNS: usize = 2000;
 const MAX_KEY: usize = 16;
 pub(super) fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
@@ -18,12 +19,14 @@ pub(super) enum Encoding {
 pub(super) struct Shape {
     pub object: catalog::Object,
     pub columns: Vec<Column>,
+    pub column_options: Vec<String>,
     pub key: Vec<usize>,
     pub read_only: Option<String>,
     pub encoding: Encoding,
     pub can_delete: bool,
     version: i32,
     definition: String,
+    selection: Option<Vec<String>>,
 }
 struct Field {
     column: Column,
@@ -34,19 +37,19 @@ struct Field {
 fn fields(db: &Connection, name: &str) -> Result<Vec<Field>> {
     let mut query = db.prepare(
         "SELECT cid,name,type,\"notnull\",pk,hidden,dflt_value IS NOT NULL
-           FROM temp.pragma_table_xinfo(?1,'main') ORDER BY cid LIMIT 129",
+           FROM temp.pragma_table_xinfo(?1,'main') ORDER BY cid LIMIT ?2",
     )?;
-    let mut cursor = query.query([name])?;
+    let mut cursor = query.query(rusqlite::params![name, MAX_CATALOG_COLUMNS as i64 + 1])?;
     let mut result = Vec::new();
     let mut size = 0;
     while let Some(r) = cursor.next()? {
         let field: String = r.get(1)?;
         let declared_type: String = r.get(2)?;
         size += field.len() + declared_type.len();
-        if result.len() >= MAX_COLUMNS
+        if result.len() >= MAX_CATALOG_COLUMNS
             || field.len() > 4096
             || declared_type.len() > 4096
-            || size > 65536
+            || size > 512 * 1024
         {
             return Err(Failure::Limit.into());
         }
@@ -185,6 +188,22 @@ fn expanding_deletes(db: &Connection, table: &str) -> Result<bool> {
 }
 impl Shape {
     pub(super) fn load(db: &Connection, version: i32, expected: &catalog::Object) -> Result<Self> {
+        Self::load_columns(db, version, expected, None)
+    }
+    pub(super) fn load_columns(
+        db: &Connection,
+        version: i32,
+        expected: &catalog::Object,
+        selection: Option<&[String]>,
+    ) -> Result<Self> {
+        if selection.is_some_and(|names| {
+            !(1..=MAX_COLUMNS).contains(&names.len())
+                || names
+                    .iter()
+                    .any(|name| name.len() > 4096 || name.contains('\0'))
+        }) {
+            return Err(Failure::Invalid.into());
+        }
         if expected.kind == catalog::ObjectKind::Virtual {
             return Err(Failure::Denied.into());
         }
@@ -248,7 +267,7 @@ impl Shape {
         if fields.len() != expected.column_count as usize {
             return Err(Failure::Changed.into());
         }
-        let (key, mut read_only) = if kind == catalog::ObjectKind::View {
+        let (mut key, mut read_only) = if kind == catalog::ObjectKind::View {
             (vec![], Some("Views offer a bounded, read-only sample."))
         } else {
             match primary_key(db, expected, &fields)? {
@@ -256,6 +275,42 @@ impl Shape {
                 Err(reason) => (vec![], Some(reason)),
             }
         };
+        let column_options = fields
+            .iter()
+            .map(|field| field.column.name.clone())
+            .collect();
+        let required: HashSet<_> = key.iter().copied().collect();
+        let included = if let Some(names) = selection {
+            let names_set: HashSet<_> = names.iter().map(String::as_str).collect();
+            let selected: HashSet<_> = fields
+                .iter()
+                .enumerate()
+                .filter_map(|(index, field)| {
+                    names_set
+                        .contains(field.column.name.as_str())
+                        .then_some(index)
+                })
+                .collect();
+            if names.len() != names_set.len() || names.len() != selected.len() {
+                return Err(Failure::Invalid.into());
+            }
+            selected.union(&required).copied().collect::<HashSet<_>>()
+        } else {
+            required
+                .iter()
+                .copied()
+                .chain((0..fields.len()).filter(|index| !required.contains(index)))
+                .take(MAX_COLUMNS)
+                .collect()
+        };
+        if included.len() > MAX_COLUMNS {
+            return Err(Failure::Invalid.into());
+        }
+        if included.len() < fields.len() {
+            read_only.get_or_insert(
+                "Editing requires all table columns. This column selection is read-only.",
+            );
+        }
         if read_only.is_none() {
             if fields.iter().any(|f| f.generated) {
                 read_only = Some("This table contains generated or hidden columns.");
@@ -287,6 +342,7 @@ impl Shape {
         let columns = fields
             .into_iter()
             .enumerate()
+            .filter(|(index, _)| included.contains(index))
             .map(|(i, f)| {
                 let mut column = f.column;
                 column.insertable = read_only.is_none();
@@ -298,22 +354,40 @@ impl Shape {
                 column
             })
             .collect();
+        let positions = (0..expected.column_count as usize)
+            .filter(|index| included.contains(index))
+            .enumerate()
+            .map(|(position, index)| (index, position))
+            .collect::<std::collections::HashMap<_, _>>();
+        for index in &mut key {
+            *index = positions[index];
+        }
         Ok(Self {
             object: expected.clone(),
             version,
             columns,
+            column_options,
             key,
             read_only: read_only.map(str::to_owned),
             can_delete,
             encoding,
             definition,
+            selection: selection.map(<[String]>::to_vec),
         })
     }
     pub fn validate(&self, db: &Connection) -> Result<()> {
-        if Self::load(db, self.version, &self.object)? != *self {
+        if Self::load_columns(db, self.version, &self.object, self.selection.as_deref())? != *self {
             return Err(Failure::Changed.into());
         }
         Ok(())
+    }
+    pub(super) fn select(&self, db: &Connection, names: &[String]) -> Result<Self> {
+        Self::load_columns(db, self.version, &self.object, Some(names))
+    }
+    pub(super) fn same_table(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.object == other.object
+            && self.definition == other.definition
     }
     pub fn key_type(&self, i: usize, v: &Value) -> bool {
         match self.columns[i].declared_type.to_ascii_uppercase().as_str() {

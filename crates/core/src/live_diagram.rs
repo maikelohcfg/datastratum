@@ -55,6 +55,14 @@ pub struct DiagramPage {
     #[serde(default)]
     #[ts(optional)]
     pub exact: Option<DiagramObjectRef>,
+    /// Return matching object identities without reading their details.
+    #[serde(default)]
+    #[ts(optional)]
+    pub names_only: Option<bool>,
+    /// Return the selected table and accessible tables with a direct foreign key to or from it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub related_to: Option<DiagramObjectRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

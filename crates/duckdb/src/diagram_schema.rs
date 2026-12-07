@@ -200,6 +200,32 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(Some("v"), Some("a")), (Some("u"), Some("b"))]
         );
+        for related_to in [edge.source.clone(), edge.target.clone().unwrap()] {
+            let related = reader
+                .live_diagram(&DiagramPage {
+                    related_to: Some(related_to),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(
+                related
+                    .objects
+                    .iter()
+                    .map(|object| object.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["child", "parent"]
+            );
+            assert_eq!(related.relationships, diagram.relationships);
+        }
+        let lookup = reader
+            .live_diagram(&DiagramPage {
+                search: "ISOLATED".into(),
+                names_only: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(lookup.objects[0].name, "isolated");
+        assert!(lookup.objects[0].columns.is_empty());
         let table = DiagramObjectRef::new("main", "isolated");
         let change = DiagramChange::AddColumn {
             table,

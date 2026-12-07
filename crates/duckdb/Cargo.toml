@@ -13,8 +13,10 @@ description = "File-scoped DuckDB previews and read-only analytical SQL"
 datastratum-core.workspace = true
 datastratum-duckdb-native-sys = { path = "../duckdb-native-sys" }
 datastratum-workspace = { path = "../workspace" }
+serde.workspace = true
 # Preserve native DOUBLE literals when rewriting DuckDB's serialized syntax tree.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2 = "0.10"
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]

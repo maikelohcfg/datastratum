@@ -1,18 +1,26 @@
-import { Children, cloneElement, createContext, Fragment, isValidElement, useContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Children, cloneElement, createContext, Fragment, isValidElement, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { ObjectSummary } from "../../../packages/contracts/src/index";
+import type { DiagramObjectRef, ObjectSummary } from "../../../packages/contracts/src/index";
 import { navigateTabs } from "./layout";
 import { WorkspaceKey } from "./native";
 import { catalogText } from "./catalog-identifier";
+import { Icon } from "./icons";
+import { ExplorerActionMenu } from "./explorer-action-menu";
+import { explorerObjectKey, explorerObjectName, type ExplorerObject, type ScopedExplorerObject } from "./explorer-identity";
+import type { TableSelection } from "./sqlite-table-native";
 
 export type ExplorerAction =
   | { kind: "query" }
   | { kind: "object"; schema: string; object: ObjectSummary }
   | { kind: "mysql-object"; after: string | null; name: string; search: string }
+  | { kind: "diagram-object"; object: DiagramObjectRef }
+  | { kind: "sqlite-object"; selection: TableSelection }
+  | { kind: "transfer-object"; object: ExplorerObject }
+  | { kind: "migrate-database"; sessionId: string }
   | { kind: "duck-data"; tableId: string | null }
   | { kind: "schema"; schema: string }
   | { kind: "new-table"; schema: string }
-  | { kind: "collection"; name: string }
+  | { kind: "collection" | "key-object"; name: string }
   | { kind: "receipt" | "catalog" | "diagram" | "database" | "administration" | "keys" | "analytics" | "portable" | "snapshots" | "plugins" | "schedules" | "clients" | "activity" | "history" | "drafts" };
 
 type Request = { serial: number; action: ExplorerAction };
@@ -26,6 +34,8 @@ export const WorkspacePresentation = createContext<{
   dismiss: () => void;
   explorerOpen: boolean;
   toggleExplorer: () => void;
+  setExplorerObject: (workspace: string, object: ExplorerObject | null) => void;
+  revealExplorerObject: (selection: ScopedExplorerObject) => void;
 } | null>(null);
 
 export function useExplorerAction(handle: (action: ExplorerAction) => boolean) {
@@ -38,6 +48,25 @@ export function useExplorerAction(handle: (action: ExplorerAction) => boolean) {
       presentation.clear();
     }
   });
+}
+
+export function useRevealExplorerObject() {
+  const presentation = useContext(WorkspacePresentation);
+  const workspace = useContext(WorkspaceKey);
+  const reveal = presentation?.revealExplorerObject;
+  return workspace && reveal ? (object: ExplorerObject) => reveal({ workspace, object }) : undefined;
+}
+
+export function useActiveExplorerObject(object: ExplorerObject | null | undefined) {
+  const presentation = useContext(WorkspacePresentation);
+  const workspace = useContext(WorkspaceKey);
+  const publish = presentation?.setExplorerObject;
+  const identity = object && explorerObjectKey(object);
+  useLayoutEffect(() => {
+    if (!workspace || !publish || !object) return;
+    publish(workspace, object);
+    return () => publish(workspace, null);
+  }, [workspace, publish, identity]);
 }
 
 function tabId(workspace: string, id: string) {
@@ -66,6 +95,8 @@ type TabProps = {
   "data-workspace-selection"?: string;
   "data-keep-workspace"?: boolean;
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
+  onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
+  onKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
 };
 
 function documentNodes(nodes: ReactNode): ReactNode[] {
@@ -83,8 +114,9 @@ function DocumentSlot({ host, children }: { host: HTMLElement; children: ReactNo
   return createPortal(<div className="window-document-group" onKeyDown={event => navigateTabs(event, host)}>{children}</div>, slot);
 }
 
-export function DocumentTabs({ label, children, onKeyDown = navigateTabs, omit = [] }: {
+export function DocumentTabs({ label, children, onKeyDown = navigateTabs, omit = [], explorerObjects }: {
   label: string; children: ReactNode; onKeyDown?: typeof navigateTabs; omit?: string[];
+  explorerObjects?: ReadonlyMap<string, ExplorerObject>;
 }) {
   const presentation = useContext(WorkspacePresentation);
   const workspace = useContext(WorkspaceKey);
@@ -103,14 +135,21 @@ export function DocumentTabs({ label, children, onKeyDown = navigateTabs, omit =
         } });
     }
     const selected = presentation!.active && !!node.props["aria-selected"];
-    const description = [node.props.title ?? node.props["aria-label"], target].filter(Boolean).join(" · ");
-    return cloneElement(node, {
+    const object = id ? explorerObjects?.get(id) : undefined;
+    const tabLabel = object?.kind === "keys" ? "Keys" : object?.kind === "key" ? "Hash fields · " + explorerObjectName(object)
+      : object ? explorerObjectName(object) : undefined;
+    const description = [tabLabel ?? node.props.title ?? node.props["aria-label"], target].filter(Boolean).join(" · ");
+    const tab = cloneElement(node, {
       id: id && tabId(workspace!, id), tabIndex: selected ? 0 : -1, title: description,
       "aria-controls": "workspace-pane-" + workspace, "aria-selected": selected,
       "data-workspace-selection": node.props["aria-selected"] ? workspace! : undefined,
-      "aria-label": node.props["aria-label"] ? description : undefined,
+      "aria-label": object || node.props["aria-label"] ? description : undefined,
       onClick: event => { presentation!.activate(); node.props.onClick?.(event); },
-    }, <><span className="window-document-label">{node.props.children}</span><small>{target}</small></>);
+    }, <><span className="window-document-label">{object ? <><Icon name={object.kind === "collection" ? "collection" : object.kind === "keys" || object.kind === "key" ? "keys" : "table"}/>
+      <bdi>{object.kind === "keys" || object.kind === "key" ? tabLabel : object.label ?? catalogText(object.name).text}</bdi></> : node.props.children}</span><small>{object?.schema && object.schema !== object.database ? catalogText(object.schema).text + " · " : ""}{target}</small></>);
+    return object ? <ExplorerActionMenu anchor={tab} label={"Actions for " + description} trigger={false} items={[
+      { label: "Reveal in Explorer", icon: "side", run: () => presentation!.revealExplorerObject({ workspace: workspace!, object }) },
+    ]}/> : tab;
   }
   const host = presentation.tabHost;
   return <>{documentNodes(children).map(node => {

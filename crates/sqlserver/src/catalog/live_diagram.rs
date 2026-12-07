@@ -50,7 +50,9 @@ impl Session {
         {
             return Err(Error::new(Kind::Invalid));
         }
-        if let Some(object) = &page.exact {
+        if let Some(object) = &page.exact
+            && page.names_only != Some(true)
+        {
             return self
                 .read_diagram_selection(&[object], true)
                 .await
@@ -64,6 +66,23 @@ impl Session {
         let table = literal(table)?;
         // Search is sent as a bounded UTF-16 literal in a catalog statement, never as SQL.
         let search = literal(&page.search)?;
+        let exact = page
+            .exact
+            .as_ref()
+            .map(|object| qualified_filter("s.name", "t.name", object))
+            .transpose()?
+            .map_or_else(String::new, |filter| format!("AND ({filter})"));
+        let related = if let Some(object) = &page.related_to {
+            let focus = qualified_filter("fs.name", "f.name", object)?;
+            format!("AND EXISTS (SELECT 1 FROM sys.tables f JOIN sys.schemas fs ON fs.schema_id=f.schema_id
+                WHERE f.is_ms_shipped=0 AND {focus} AND (t.object_id=f.object_id OR EXISTS (
+                    SELECT 1 FROM sys.foreign_keys k
+                    WHERE (k.parent_object_id=f.object_id AND k.referenced_object_id=t.object_id)
+                       OR (k.parent_object_id=t.object_id AND k.referenced_object_id=f.object_id)
+                )))")
+        } else {
+            String::new()
+        };
         let order = "s.name COLLATE Latin1_General_100_BIN2,t.name COLLATE Latin1_General_100_BIN2";
         let selected = format!("SELECT TOP ({{LIMIT}}) t.object_id,s.name AS schema_name,t.name AS table_name
             FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id
@@ -71,6 +90,7 @@ impl Session {
                 (s.name COLLATE Latin1_General_100_BIN2>{schema} OR
                 (s.name COLLATE Latin1_General_100_BIN2={schema} AND t.name COLLATE Latin1_General_100_BIN2>{table}))
                 AND ({search}=N'' OR CHARINDEX(LOWER({search}),LOWER(s.name+N'.'+t.name))>0)
+                {exact} {related}
             ORDER BY {order}");
         let table_query = selected.replace("{LIMIT}", &(DIAGRAM_MAX_OBJECTS + 1).to_string());
         let tables = self
@@ -78,9 +98,12 @@ impl Session {
             .await?;
         let more = tables.len() > DIAGRAM_MAX_OBJECTS;
         let selection = selected.replace("{LIMIT}", &DIAGRAM_MAX_OBJECTS.to_string());
-        let mut diagram = self
-            .collect_diagram(&selection, &tables[..tables.len().min(DIAGRAM_MAX_OBJECTS)])
-            .await?;
+        let page_tables = &tables[..tables.len().min(DIAGRAM_MAX_OBJECTS)];
+        let mut diagram = if page.names_only == Some(true) {
+            self.diagram_tables(page_tables)?.finish()
+        } else {
+            self.collect_diagram(&selection, page_tables).await?
+        };
         if self.identity() != &bound {
             return Err(Error::new(Kind::Invalid));
         }
@@ -108,10 +131,10 @@ impl Session {
         }
         let mut restrictions = Vec::new();
         for table in objects {
-            let schema = metadata_literal(&table.schema)?;
-            let name = metadata_literal(&table.name)?;
-            restrictions.push(format!("(s.name COLLATE Latin1_General_100_BIN2={schema} AND t.name COLLATE Latin1_General_100_BIN2={name}
-                AND DATALENGTH(s.name)=DATALENGTH({schema}) AND DATALENGTH(t.name)=DATALENGTH({name}))"));
+            restrictions.push(format!(
+                "({})",
+                qualified_filter("s.name", "t.name", table)?
+            ));
         }
         let selection = format!("SELECT t.object_id,s.name AS schema_name,t.name AS table_name,
             CONVERT(nvarchar(30),t.create_date,126),CONVERT(nvarchar(30),t.modify_date,126),
@@ -151,17 +174,21 @@ impl Session {
         Ok((diagram, tables))
     }
 
+    fn diagram_tables(&self, tables: &[Row]) -> Result<DiagramCatalog, Error> {
+        let mut catalog =
+            DiagramCatalog::new(DiagramEngine::Sqlserver, self.identity().database.clone());
+        for row in tables {
+            catalog.table(DiagramObjectRef::new(text(row, 1)?, text(row, 2)?))?;
+        }
+        Ok(catalog)
+    }
+
     async fn collect_diagram(
         &mut self,
         selected: &str,
         tables: &[Row],
     ) -> Result<LiveDiagram, Error> {
-        let mut catalog =
-            DiagramCatalog::new(DiagramEngine::Sqlserver, self.identity().database.clone());
-        for row in tables {
-            let table = DiagramObjectRef::new(text(row, 1)?, text(row, 2)?);
-            catalog.table(table.clone())?;
-        }
+        let mut catalog = self.diagram_tables(tables)?;
         let cte = format!("WITH selected AS ({selected})");
         self.diagram_rows(&cte, COLUMNS, DIAGRAM_MAX_COLUMNS, |row| {
             let primary_key_position = if matches!(row.get(5), Some(Value::Null)) {
@@ -239,6 +266,17 @@ impl Session {
             }
         }
     }
+}
+
+fn qualified_filter(
+    schema_field: &str,
+    name_field: &str,
+    table: &DiagramObjectRef,
+) -> Result<String, Error> {
+    let schema = metadata_literal(&table.schema)?;
+    let name = metadata_literal(&table.name)?;
+    Ok(format!("{schema_field} COLLATE Latin1_General_100_BIN2={schema} AND {name_field} COLLATE Latin1_General_100_BIN2={name}
+        AND DATALENGTH({schema_field})=DATALENGTH({schema}) AND DATALENGTH({name_field})=DATALENGTH({name})"))
 }
 
 fn literal(text: &str) -> Result<String, Error> {

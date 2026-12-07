@@ -1,0 +1,7 @@
+.td-column-search { display: grid; gap: 5px; }
+.td-column-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.td-column-actions > span { margin-right: auto; }
+.td-column-options { display: grid; max-height: min(50vh, 360px); overflow: auto; gap: 4px; border: 1px solid var(--line); border-radius: 4px; margin: 0; padding: 6px 8px; }
+.td-column-options > label { display: flex; align-items: center; min-width: 0; gap: 8px; padding: 3px 0; }
+.td-column-options bdi { overflow-wrap: anywhere; }
+.td-column-options small { margin-left: auto; flex: none; }

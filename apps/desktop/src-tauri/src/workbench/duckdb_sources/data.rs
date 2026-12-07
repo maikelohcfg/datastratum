@@ -16,13 +16,19 @@ pub(super) struct Tab {
     activity: ReadActivity,
     connection: Uuid,
     view: DuckdbDataPage,
+    column_selection: Option<Vec<String>>,
     offsets: Vec<usize>,
     plan: Option<driver::data::write::Plan>,
     baseline: Option<String>,
 }
 
 impl Tab {
-    async fn read(&mut self, query: TableQuery, offset: usize) -> Result<driver::data::Page> {
+    async fn read(
+        &mut self,
+        query: TableQuery,
+        offset: usize,
+        columns: Option<Vec<String>>,
+    ) -> Result<driver::data::Page> {
         self.activity
             .begin(Action::TableBrowse)
             .await
@@ -32,7 +38,7 @@ impl Tab {
             Reader::Bound(client) => client
                 .lock()
                 .map_err(|_| worker())?
-                .read(&query, offset)
+                .read_projected(&query, offset, columns.as_deref())
                 .map_err(native),
             Reader::Writable(writer, scope) => {
                 let session = writer.selection.open().map_err(native)?;
@@ -44,7 +50,7 @@ impl Tab {
                     .ok_or_else(stale)?;
                 session
                     .open_data_for(Some(table), true)
-                    .and_then(|data| data.read(&query, offset))
+                    .and_then(|data| data.read_projected(&query, offset, columns.as_deref()))
                     .map_err(native)
             }
         })
@@ -64,6 +70,15 @@ impl Tab {
         &mut self,
         direction: Direction,
         replacement: Option<TableQuery>,
+    ) -> Result<DuckdbDataPage> {
+        self.page_projected(direction, replacement, None).await
+    }
+
+    async fn page_projected(
+        &mut self,
+        direction: Direction,
+        replacement: Option<TableQuery>,
+        columns: Option<Vec<String>>,
     ) -> Result<DuckdbDataPage> {
         let query = replacement.as_ref().unwrap_or(&self.view.query).clone();
         if self
@@ -91,7 +106,13 @@ impl Tab {
                 _ => return Err(stale()),
             }
         };
-        let page = self.read(query.clone(), offset).await?;
+        let page = self
+            .read(
+                query.clone(),
+                offset,
+                columns.clone().or_else(|| self.column_selection.clone()),
+            )
+            .await?;
         if !self.view.batch.changes.is_empty() && self.baseline != page.definition {
             return Err(error(
                 Kind::Stale,
@@ -108,7 +129,11 @@ impl Tab {
         self.view.version += 1;
         self.view.page = self.offsets.len() as u32;
         self.view.query = query;
+        if columns.is_some() {
+            self.column_selection = columns;
+        }
         self.view.columns = page.columns;
+        self.view.column_options = page.column_options;
         self.view.key_columns = page.key_columns;
         self.view.rows = page.rows;
         self.view.row_ids = (0..self.view.rows.len())
@@ -182,6 +207,7 @@ impl LocalSource {
                     activity,
                     connection,
                     offsets: vec![0],
+                    column_selection: None,
                     plan: None,
                     baseline: None,
                     view: DuckdbDataPage {
@@ -195,6 +221,8 @@ impl LocalSource {
                             ..Default::default()
                         },
                         columns: vec![],
+                        column_options: vec![],
+                        column_limit: driver::data::COLUMN_LIMIT,
                         key_columns: vec![],
                         rows: vec![],
                         row_ids: vec![],
@@ -243,6 +271,26 @@ impl LocalSource {
                     .filter(|t| t.view.version == version)
                     .ok_or_else(stale)?;
                 tab.page(Direction::Refresh, Some(query)).await.map(Some)
+            }
+            DuckdbDataCommand::Columns {
+                version,
+                columns,
+                query,
+            } => {
+                let tab = self
+                    .data
+                    .get_mut(&id)
+                    .filter(|tab| tab.view.version == version)
+                    .ok_or_else(stale)?;
+                if !tab.view.batch.changes.is_empty() {
+                    return Err(error(
+                        Kind::Invalid,
+                        "Discard or save staged changes before changing columns.",
+                    ));
+                }
+                tab.page_projected(Direction::Refresh, Some(query), Some(columns))
+                    .await
+                    .map(Some)
             }
             command => {
                 let tab = self.data.get_mut(&id).ok_or_else(stale)?;

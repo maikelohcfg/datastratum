@@ -16,6 +16,10 @@ pub async fn mongo_live_diagram(
     session_id: String,
     page: DiagramPage,
 ) -> Result<LiveDiagram, String> {
+    crate::workbench::live_diagram::check_page(&page)?;
+    if page.related_to.is_some() {
+        return Err("MongoDB collections have no declared foreign-key relationships.".into());
+    }
     let connection = browser
         .connection(&session_id)
         .await

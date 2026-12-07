@@ -1,5 +1,5 @@
 use super::{Session, fixture, run};
-use datastratum_core::DiagramPage;
+use datastratum_core::{DiagramObjectRef, DiagramPage};
 
 #[tokio::test]
 #[ignore = "requires a project-owned TLS SQL Server on a supported x64 host"]
@@ -17,6 +17,19 @@ async fn live_diagram_reads_isolated_tables_and_ordered_composite_keys() {
     let observed = session
         .live_diagram(&DiagramPage {
             search: prefix,
+            ..Default::default()
+        })
+        .await;
+    let related = session
+        .live_diagram(&DiagramPage {
+            related_to: Some(DiagramObjectRef::new("dbo", &parent)),
+            ..Default::default()
+        })
+        .await;
+    let lookup = session
+        .live_diagram(&DiagramPage {
+            search: isolated.clone(),
+            names_only: Some(true),
             ..Default::default()
         })
         .await;
@@ -42,6 +55,12 @@ async fn live_diagram_reads_isolated_tables_and_ordered_composite_keys() {
     assert_eq!(primary.columns[0].primary_key_position, Some(2));
     assert_eq!(primary.columns[1].primary_key_position, Some(1));
     assert_eq!(model.relationships.len(), 1);
+    let related = related.unwrap();
+    assert_eq!(related.objects.len(), 2);
+    assert_eq!(related.relationships, model.relationships);
+    let lookup = lookup.unwrap();
+    assert_eq!(lookup.objects[0].name, isolated);
+    assert!(lookup.objects[0].columns.is_empty());
     let edge = &model.relationships[0];
     assert_eq!(edge.name, foreign_key);
     assert_eq!(edge.target.as_ref().unwrap().name, parent);

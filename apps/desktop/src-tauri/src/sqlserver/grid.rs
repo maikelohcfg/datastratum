@@ -8,8 +8,8 @@ use datastratum_core::{
 use datastratum_sqlserver::{
     Connect, Identity, Session,
     grid::{
-        GridDirection, GridOpened, GridPage, GridPlan, GridReceipt, GridTable, GridVerification,
-        VerificationPlan,
+        GRID_COLUMN_LIMIT, GridDirection, GridOpened, GridPage, GridPlan, GridReceipt, GridTable,
+        GridVerification, VerificationPlan,
     },
 };
 use std::{
@@ -72,11 +72,12 @@ impl GridTab {
         &mut self,
         direction: GridDirection,
         changed: Option<TableQuery>,
+        columns: Option<Vec<String>>,
     ) -> Result<GridPage> {
         if !self.session.is_open() || self.verification.is_some() {
             return Err(Failure::Local(GONE));
         }
-        if changed.is_some() && !matches!(direction, GridDirection::First) {
+        if (changed.is_some() || columns.is_some()) && !matches!(direction, GridDirection::First) {
             return Err(STALE);
         }
         let pending = match direction {
@@ -103,10 +104,30 @@ impl GridTab {
             .begin(Action::TableBrowse)
             .await
             .map_err(|_| JOURNAL)?;
-        let result = self
-            .session
-            .grid_page(&self.table, query, pending.0.as_ref())
-            .await;
+        let result = async {
+            let projected = if let Some(columns) = columns.as_deref() {
+                let table = self
+                    .session
+                    .grid_table_projected(self.table.object_id, Some(columns))
+                    .await?;
+                if !self.table.same_catalog(&table) {
+                    return Err(STALE);
+                }
+                Some(table)
+            } else {
+                None
+            };
+            let rows = self
+                .session
+                .grid_page(
+                    projected.as_ref().unwrap_or(&self.table),
+                    query,
+                    pending.0.as_ref(),
+                )
+                .await?;
+            Ok::<_, Failure>((rows, projected))
+        }
+        .await;
         self.audit
             .finish(if result.is_ok() {
                 OperationState::Completed
@@ -115,7 +136,19 @@ impl GridTab {
             })
             .await
             .map_err(|_| JOURNAL)?;
-        let result = result?;
+        let (result, projected) = result?;
+        let (projected_info, value_types) = if let Some(table) = projected {
+            let info = table.info(
+                self.id.to_string(),
+                self.source.to_string(),
+                self.session.identity().database_user.clone(),
+            );
+            let value_types = table.value_types();
+            self.table = table;
+            (Some(info), Some(value_types))
+        } else {
+            (None, None)
+        };
         match direction {
             GridDirection::First => {
                 self.starts.truncate(1);
@@ -158,6 +191,8 @@ impl GridTab {
             has_next: self.next.is_some(),
             has_previous: self.starts.len() > 1,
             limited: result.limited,
+            table: projected_info,
+            value_types,
         })
     }
 
@@ -285,6 +320,7 @@ pub(crate) async fn sqlserver_grid_open(
         identity.database_user.clone(),
     );
     let value_types = table.value_types();
+    let column_options = table.column_options().to_vec();
     let mut data = GridTab {
         id,
         source: session_id,
@@ -303,7 +339,7 @@ pub(crate) async fn sqlserver_grid_open(
         needs_refresh: false,
         _permit: permit,
     };
-    let page = data.page(GridDirection::First, None).await?;
+    let page = data.page(GridDirection::First, None, None).await?;
     let editors = state.editors()?;
     tab(&editors, session_id, window.label())?;
     let mut grids = state.grids()?;
@@ -326,6 +362,8 @@ pub(crate) async fn sqlserver_grid_open(
         identity,
         page,
         value_types,
+        column_options,
+        column_limit: GRID_COLUMN_LIMIT,
     })
 }
 
@@ -337,12 +375,13 @@ pub(crate) async fn sqlserver_grid_page(
     version: u32,
     direction: GridDirection,
     query: Option<TableQuery>,
+    columns: Option<Vec<String>>,
 ) -> Result<GridPage> {
     let mut grid = state.grid_tab(session_id, window.label())?;
     if grid.version != version {
         return Err(STALE);
     }
-    grid.page(direction, query).await
+    grid.page(direction, query, columns).await
 }
 
 #[tauri::command]

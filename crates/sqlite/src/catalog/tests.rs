@@ -142,7 +142,7 @@ fn live_diagram_reads_isolated_tables_and_implicit_composite_targets() {
         .live_diagram(
             database.clone(),
             &DiagramPage {
-                exact: Some(parent),
+                exact: Some(parent.clone()),
                 ..Default::default()
             },
         )
@@ -162,6 +162,31 @@ fn live_diagram_reads_isolated_tables_and_implicit_composite_targets() {
             .collect::<Vec<_>>(),
         [("id", "INTEGER", Some(2)), ("Region ID", "TEXT", Some(1)),]
     );
+    for related_to in [parent, key.source.clone()] {
+        let neighbors = session
+            .live_diagram(
+                database.clone(),
+                &DiagramPage {
+                    related_to: Some(related_to),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(neighbors.objects.as_slice(), &diagram.objects[..2]);
+        assert_eq!(neighbors.relationships, diagram.relationships);
+    }
+    let lookup = session
+        .live_diagram(
+            database.clone(),
+            &DiagramPage {
+                search: "main.inventory".into(),
+                names_only: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(lookup.objects[0].name, "inventory");
+    assert!(lookup.objects[0].columns.is_empty());
     let search = session
         .live_diagram(
             database,

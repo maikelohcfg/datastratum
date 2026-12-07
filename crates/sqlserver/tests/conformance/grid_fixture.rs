@@ -8,6 +8,76 @@ use std::collections::HashMap;
 
 #[tokio::test]
 #[ignore = "requires the project-owned TLS SQL Server fixture"]
+async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
+    let mut editor = Session::connect(fixture()).await.unwrap();
+    let mut grid = Session::connect(fixture()).await.unwrap();
+    let name = format!("wide_grid_{}", editor.identity().spid);
+    let fields = (1..=256)
+        .map(|i| format!("c{i} INT"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    run(
+        &mut editor,
+        &format!(
+            "CREATE TABLE dbo.{name} ({fields}, id BIGINT PRIMARY KEY);
+         INSERT INTO dbo.{name}(c256,id) VALUES(18,9007199254740993),(19,9007199254740994);"
+        ),
+    )
+    .await;
+    let object = grid
+        .objects_matching(0, 10, &name, Some("dbo"), true)
+        .await
+        .unwrap()
+        .items
+        .remove(0);
+    let table = grid.grid_table(object.id).await.unwrap();
+    let info = table.info(
+        "grid".into(),
+        "editor".into(),
+        grid.identity().database_user.clone(),
+    );
+    assert_eq!(table.column_options().len(), 257);
+    assert_eq!(info.columns.len(), 256);
+    assert_eq!(info.key_columns, [257]);
+    assert!(!info.can_update && !info.can_insert && !info.can_delete);
+    let query = TableQuery {
+        limit: 1,
+        ..Default::default()
+    };
+    let first = grid.grid_page(&table, &query, None).await.unwrap();
+    assert_eq!(first.rows[0][255], Value::Int64("9007199254740993".into()));
+    assert!(first.next.is_some());
+
+    let selected = grid
+        .grid_table_projected(object.id, Some(&["c256".into()]))
+        .await
+        .unwrap();
+    assert!(selected.same_catalog(&table));
+    let first = grid.grid_page(&selected, &query, None).await.unwrap();
+    assert_eq!(
+        first.rows[0],
+        [
+            Value::Int64("18".into()),
+            Value::Int64("9007199254740993".into())
+        ]
+    );
+    let second = grid
+        .grid_page(&selected, &query, first.next.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(
+        second.rows[0],
+        [
+            Value::Int64("19".into()),
+            Value::Int64("9007199254740994".into())
+        ]
+    );
+    assert!(second.next.is_none());
+    run(&mut editor, &format!("DROP TABLE dbo.{name};")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the project-owned TLS SQL Server fixture"]
 async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() {
     let mut editor = Session::connect(fixture()).await.unwrap();
     let mut grid = Session::connect(fixture()).await.unwrap();
@@ -230,4 +300,150 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
         &format!("DROP TABLE dbo.[{keyless}],{address};"),
     )
     .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the project-owned TLS SQL Server fixture"]
+async fn sqlserver_movement_copies_typed_batches_and_verifies_schema() {
+    use datastratum_core::DiagramObjectRef;
+    use datastratum_sqlserver::grid::MovementCommit;
+    use tokio::sync::mpsc;
+
+    let mut source = Session::connect(fixture()).await.unwrap();
+    let mut destination = Session::connect(fixture()).await.unwrap();
+    let prefix = format!("movement_{}", source.identity().spid);
+    let from = format!("{prefix}_source");
+    let to = format!("{prefix}_target");
+    let absent = format!("{prefix}_rollback");
+    let shape = "(id bigint PRIMARY KEY, amount decimal(38,4) NOT NULL, label nvarchar(30), observed datetimeoffset(7))";
+    let create = format!("CREATE TABLE dbo.{from} {shape}; INSERT INTO dbo.{from}
+        SELECT TOP (105) 9007199254740992 + ROW_NUMBER() OVER(ORDER BY object_id), -9007199254740993.0100,
+            N'Movement λ', CONVERT(datetimeoffset(7),'2020-03-01T00:02:03.1234567+05:30')
+        FROM sys.all_objects ORDER BY object_id;");
+    run(&mut source, &create).await;
+
+    assert_eq!(
+        source.movement_database().await.unwrap(),
+        destination.movement_database().await.unwrap()
+    );
+    assert_ne!(source.identity().spid, destination.identity().spid);
+    let listing = source.movement_objects(None).await.unwrap();
+    assert!(
+        listing
+            .objects
+            .contains(&DiagramObjectRef::new("dbo", &from))
+    );
+    let source_meta = source
+        .objects_matching(0, 10, &from, Some("dbo"), true)
+        .await
+        .unwrap()
+        .items
+        .remove(0);
+    let source_table = source.grid_table(source_meta.id).await.unwrap();
+    let (sender, mut receiver) = mpsc::channel(1);
+    let stream = tokio::spawn(async move {
+        source
+            .movement_stream(&source_table, sender, 1024 * 1024)
+            .await
+    });
+    let mut batches = Vec::new();
+    while let Some(batch) = receiver.recv().await {
+        batches.push(batch);
+    }
+    stream.await.unwrap().unwrap();
+    assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), [100, 5]);
+    assert_eq!(
+        batches[0][0],
+        [
+            Value::Int64("9007199254740993".into()),
+            Value::Decimal("-9007199254740993.0100".into()),
+            Value::Text("Movement λ".into()),
+            Value::Temporal("2020-03-01T00:02:03.1234567+05:30".into()),
+        ]
+    );
+
+    let statements = vec![
+        format!("CREATE TABLE dbo.{to} {shape}"),
+        format!("CREATE INDEX ix_{prefix} ON dbo.{to} (label DESC)"),
+    ];
+    assert!(matches!(
+        destination.movement_apply_schema(&statements).await,
+        MovementCommit::Committed
+    ));
+    let mut fresh = Session::connect(fixture()).await.unwrap();
+    let target = fresh
+        .objects_matching(0, 10, &to, Some("dbo"), true)
+        .await
+        .unwrap()
+        .items
+        .remove(0);
+    let target_table = fresh.grid_table(target.id).await.unwrap();
+    let schema = fresh.movement_schema(&target_table).await.unwrap();
+    assert!(!schema.unsupported);
+    assert_eq!(schema.indexes[0][0], Value::Text(format!("ix_{prefix}")));
+    assert_eq!(schema.indexes[0][3], Value::Bool(true));
+
+    let mut destination = Session::connect(fixture()).await.unwrap();
+    let columns = ["id", "amount", "label", "observed"]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    for batch in &batches {
+        let plan = GridPlan::movement(&target_table, &columns, batch).unwrap();
+        let receipt = destination.grid_apply(&plan).await;
+        assert_eq!(
+            receipt.state,
+            TableApplyState::Committed,
+            "{:?}",
+            receipt.error
+        );
+        assert_eq!(
+            fresh
+                .movement_verify(&target_table, &columns, batch)
+                .await
+                .unwrap(),
+            batch.len() as u64
+        );
+    }
+
+    let ddl = vec![
+        format!("CREATE TABLE dbo.{absent} (id int PRIMARY KEY)"),
+        format!("CREATE TABLE dbo.{absent} (id int PRIMARY KEY)"),
+    ];
+    assert!(matches!(
+        destination.movement_apply_schema(&ddl).await,
+        MovementCommit::Rejected(_)
+    ));
+    let mut fresh = Session::connect(fixture()).await.unwrap();
+    assert!(
+        fresh
+            .objects_matching(0, 10, &absent, Some("dbo"), true)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    run(
+        &mut fresh,
+        &format!(
+            "CREATE TRIGGER dbo.tr_{prefix} ON dbo.{to} AFTER INSERT AS BEGIN
+        SET NOCOUNT ON; UPDATE t SET amount=0 FROM dbo.{to} t JOIN inserted i ON t.id=i.id; END;"
+        ),
+    )
+    .await;
+    let table = fresh.grid_table(target.id).await.unwrap();
+    let mut unexpected = batches[0][0].clone();
+    unexpected[0] = Value::Int64("8000000000000001".into());
+    let plan = GridPlan::movement(&table, &columns, &[unexpected.clone()]).unwrap();
+    let result = fresh.grid_apply(&plan).await;
+    assert_eq!(result.state, TableApplyState::Conflict);
+    let mut fresh = Session::connect(fixture()).await.unwrap();
+    assert_eq!(
+        fresh
+            .movement_verify(&table, &columns, &[unexpected])
+            .await
+            .unwrap(),
+        0
+    );
+    run(&mut fresh, &format!("DROP TABLE dbo.{to}, dbo.{from};")).await;
 }

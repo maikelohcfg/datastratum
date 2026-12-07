@@ -9,6 +9,7 @@ mod ai_index_integration;
 mod ai_providers;
 mod background_jobs;
 mod backup_commands;
+mod data_movement;
 mod database_discovery;
 mod draft_commands;
 #[cfg(test)]
@@ -351,6 +352,7 @@ fn main() {
             app.manage(backup_commands::Backups::open(&directory));
             app.manage(transfer_commands::comparison::Comparisons::default());
             app.manage(transfer_commands::Transfers::open(&directory));
+            app.manage(data_movement::DataMovement::open(&directory));
             let target = connection.map(|mode| (mode, directory));
             let shared = workspaces::Shared::default();
             let first = match engine {
@@ -571,6 +573,13 @@ fn main() {
             transfer_commands::transfer_verify,
             transfer_commands::transfer_resume,
             transfer_commands::transfer_close,
+            data_movement::data_movement_endpoints,
+            data_movement::data_movement_objects,
+            data_movement::data_movement_review,
+            data_movement::data_movement_start,
+            data_movement::data_movement_status,
+            data_movement::data_movement_stop,
+            data_movement::data_movement_history,
             workbench::snapshots::apply::migration_apply_status,
             workbench::snapshots::apply::migration_apply_prepare,
             workbench::snapshots::apply::migration_apply_connect,

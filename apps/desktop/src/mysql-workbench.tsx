@@ -1,9 +1,11 @@
+import type { DiagramObjectRef } from "../../../packages/contracts/src/index";
+import { networkObject } from "./explorer-identity";
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
 import { CommandPalette } from "./layout";
-import { DocumentTabs, useExplorerAction, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
+import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { MysqlCatalog } from "./mysql-catalog";
 import { catalogOwner, useMysqlCatalog, type SourceStatus } from "./mysql-catalog-data";
 import { admittedMysqlIdentity, mysqlFamily } from "./mysql-profile";
@@ -35,6 +37,9 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   const [opened, setOpened] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [diagramOpen, setDiagramOpen] = useState(false);
+  const [diagramFocus, setDiagramFocus] = useState<{ object: DiagramObjectRef; request: number }>();
+  const diagramRequest = useRef(0);
+  const revealExplorer = useRevealExplorerObject();
   const heading = useRef<HTMLHeadingElement>(null);
   const engine = mysqlFamily(target.engine);
   const identity = target.mysqlIdentity;
@@ -93,11 +98,18 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     if(fallback)showPanel(fallback);
     else {queries.show("none");shared?.dismiss();}
   }
+  const selectedForExplorer = tables.documents.find(doc => doc.snapshot.dataId === panel);
+  const objectIdentity = (name: string) => networkObject(target, target.database, name);
+  useActiveExplorerObject(active && selectedForExplorer ? objectIdentity(selectedForExplorer.snapshot.objectName) : null);
   useExplorerAction(action => {
     if (action.kind === "receipt") { showPanel("connection"); return true; }
     if (!active || !hasDatabase) return false;
     if (action.kind === "catalog") { showPanel("catalog"); return true; }
     if (action.kind === "diagram") { showPanel("diagram"); return true; }
+    if (action.kind === "diagram-object") {
+      setDiagramFocus({ object: action.object, request: ++diagramRequest.current });
+      showPanel("diagram"); return true;
+    }
     if (action.kind === "query") { newQuery(); return true; }
     if (action.kind === "mysql-object") { onBrowse(); void tables.openExplorer(action.after, action.name, action.search); return true; }
     return false;
@@ -131,7 +143,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <SavedProfiles profiles={profiles} activeId={active ? target.connectionId : undefined}/>
     </aside>
     <main className="workspace-main" aria-label="Database workspace">
-      <DocumentTabs label="Open documents">
+      <DocumentTabs label="Open documents" explorerObjects={new Map(tables.documents.map(({ snapshot }) => ["mysql-tab-" + snapshot.dataId, objectIdentity(snapshot.objectName)]))}>
         {receiptOpen && <span className="mysql-query-tab"><button className="editor-tab" id="tab-connection" role="tab" aria-selected={panel === "connection"} aria-controls="mysql-connection" tabIndex={panel === "connection" ? 0 : -1}
           onClick={() => showPanel("connection")}><Icon name="plug"/>Connection</button>
           <button className="icon-button" data-keep-workspace aria-label="Close connection details" onClick={()=>closeOverview("connection")}><Icon name="close"/></button></span>}
@@ -188,10 +200,13 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
         openingData={tables.busy} openData={(pageId,name)=>{onBrowse();void tables.open(pageId,name);}}/>}
       {engine && diagramOpen && <div className="live-diagram-panel" id="mysql-diagram" role="tabpanel" aria-labelledby="tab-diagram" hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
+          focusObject={diagramFocus} layoutSource={!target.environmentLaunched ? { profileId: target.connectionId } : undefined}
+          revealObject={revealExplorer ? object => revealExplorer(objectIdentity(object.name)) : undefined}
+          openData={object => { onBrowse(); void tables.openNamed(object.name); }}
           schemaSource={{ engine, sessionId: target.sessionId }} available={active} load={page => liveDiagram({ engine, sessionId: target.sessionId }, page)}/></Suspense>
       </div>}
       {tables.documents.map(({snapshot})=><Suspense key={snapshot.dataId} fallback={panel===snapshot.dataId?<div role="status">Opening Table Data…</div>:null}>
-        <MysqlTableWorkspace initial={snapshot} target={target} name="Table Data" status={catalog.status} visible={panel===snapshot.dataId}
+        <MysqlTableWorkspace revealInExplorer={revealExplorer ? () => revealExplorer(objectIdentity(snapshot.objectName)) : undefined} initial={snapshot} target={target} name="Table Data" status={catalog.status} visible={panel===snapshot.dataId}
           update={tables.update} fresh={tables.fresh} openProfile={open} checkCurrent={checkCurrent}/></Suspense>)}
       {engine && queries.docs.map(doc=><Suspense key={doc.initial.editorId} fallback={panel===doc.initial.editorId ? <div className="mysql-query-notice" role="status">Opening SQL editor…</div>:null}>
         <MysqlSqlWorkspace initial={doc.initial} target={target} environment={environment} family={engine} status={catalog.status} visible={panel===doc.initial.editorId}

@@ -12,7 +12,8 @@ export const mysqlTable = {
   open: (source: MysqlCatalogSource, pageId: string, objectName: string, requestId: string) =>
     call("open", { source, pageId, objectName, requestId }),
   status: (owner: Owner) => call("status", owner),
-  page: (owner: Versioned, direction: "refresh" | "next" | "previous", query?: TableQuery) => call("page", { ...owner, direction, query }),
+  page: (owner: Versioned, direction: "refresh" | "next" | "previous", query?: TableQuery, columns?: string[]) =>
+    call("page", { ...owner, direction, query, columns }),
   stage: (owner: Versioned, rowIndex: number | null, columnIndex: number, proposed: Value) =>
     call("stage", { ...owner, rowIndex, columnIndex, proposed }),
   stageGrid: (owner: Versioned, edit: MysqlGridEdit) => call("grid_stage", { ...owner, edit }),

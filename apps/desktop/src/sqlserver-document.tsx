@@ -1,3 +1,6 @@
+import {createPortal} from "react-dom";
+import {copyExplorerName,ExplorerActionMenu} from "./explorer-action-menu";
+import {explorerObjectKey,qualifiedExplorerName,type ExplorerObject} from "./explorer-identity";
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import type {ExportJob,QueryRunSource,SqlServerExecution,SqlServerCatalogColumn,SqlServerCatalogObject,SqlServerOpened,SqlServerTransaction} from "../../../packages/contracts/src/index";
 import {Icon} from "./icons";
@@ -12,9 +15,12 @@ import {ObjectRows} from "./explorer";
 const text=(value:string)=>catalogText(value).text;
 type Action="format"|"catalog"|"columns"|"execute"|"export"|"close";
 type SubmittedSql=Pick<QueryRunSource,"sql"|"start"|"end">;
-export function ServerDocument({opened,name,visible,side,closeRequested,keep,remove,newQuery,openGrid,openingGrid}:{
+export function ServerDocument({opened,name,visible,side,closeRequested,keep,remove,newQuery,openGrid,openingGrid,explorerHost,explorerVisible,currentObject,reveal,showInDiagram,transfer,migrate,notice}:{
   opened:SqlServerOpened;name:string;visible:boolean;side:boolean;closeRequested:boolean;keep:()=>void;remove:()=>void;newQuery:()=>void;
   openGrid:(item:SqlServerCatalogObject)=>void;openingGrid:boolean;
+  explorerHost:HTMLDivElement|null;explorerVisible:boolean;currentObject:ExplorerObject|null;
+  reveal:{object:ExplorerObject;serial:number}|null;showInDiagram:(item:SqlServerCatalogObject)=>void;
+  transfer:(item:SqlServerCatalogObject)=>void;migrate:()=>void;notice:(text:string)=>void;
 }){
   const {sessionId,identity}=opened,host=useRef<HTMLDivElement>(null),editor=useRef<ReturnType<typeof createEditor>|null>(null);
   const [draft,setDraft]=useState(blankDraft),[tx,setTx]=useState<SqlServerTransaction|null>({depth:0,state:0}),[retired,setRetired]=useState(false);
@@ -26,6 +32,27 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
   const [pageSize,setPageSize]=useState(50);
   const [objects,setObjects]=useState<SqlServerCatalogObject[]|null>(null),[after,setAfter]=useState<number|null>(null);
   const [searchDraft,setSearchDraft]=useState(""),[search,setSearch]=useState("");
+  const [revealed,setRevealed]=useState<SqlServerCatalogObject|null>(null);
+  const completedReveal=useRef<number|null>(null);
+  const revealHere = explorerVisible && reveal?.object.sessionId===sessionId ? reveal : null;
+  const matches = (item:SqlServerCatalogObject, target:ExplorerObject) => item.schema===target.schema && item.name===target.name;
+  const identityFor = (item:SqlServerCatalogObject):ExplorerObject => ({engine:"sqlserver",sessionId,database:identity.database,schema:item.schema,name:item.name,kind:"relation"});
+  useEffect(()=>{
+    if(!revealHere || !side || completedReveal.current===revealHere.serial)return;
+    if(objects?.some(item=>matches(item,revealHere.object)) || revealed && matches(revealed,revealHere.object)) {
+      completedReveal.current=revealHere.serial; return;
+    }
+    if(retired) { notice("This SQL Server session is unavailable in Explorer."); return; }
+    let wanted=true;
+    const {name, schema}=revealHere.object;
+    void server.objects(sessionId,0,name,schema,true).then(page=>{
+      if(!wanted)return;
+      completedReveal.current=revealHere.serial;
+      const found=page.items.find(item=>matches(item,revealHere.object));
+      if(found)setRevealed(found);else notice("This table is unavailable in Explorer.");
+    },reason=>{if(wanted)notice(problem(reason,"This table could not be revealed in Explorer."));});
+    return ()=>{wanted=false;};
+  },[revealHere?.serial,side,retired,objects,revealed]);
   const [object,setObject]=useState<SqlServerCatalogObject|null>(null),[columns,setColumns]=useState<SqlServerCatalogColumn[]|null>(null);
   const [showTx,setShowTx]=useState(false),live=useRef(true);
   const formatJob=useRef<AbortController|null>(null),undo=useRef<ReturnType<typeof replaceWithFormat>|null>(null);
@@ -64,7 +91,7 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
     try{
       if(item){const result=await server.columns(sessionId,item.id);if(live.current)setColumns(result);}
       else{const page=await server.objects(sessionId,offset,filter);if(live.current){setObjects(prev=>offset?[...(prev??[]),...page.items]:page.items);setAfter(page.after);
-        if(!offset){setSearch(filter);setObject(null);setColumns(null);}}}
+        if(!offset){setSearch(filter);setObject(null);setColumns(null);setRevealed(null);}}}
     }catch(e){if(live.current)failure(e,false);}finally{end();}
   }
   async function execute(scope:"batch"|"selection"|"all",sql?:string){
@@ -146,25 +173,37 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
     window.addEventListener("keydown",key,true);return ()=>window.removeEventListener("keydown",key,true);
   },[visible]);
   const allowed=!!draft.source.trim() && !action && !retired,selected=draft.from!==draft.to;
-  return <div className="tds-document" hidden={!visible}>
-    <aside className="side-panel" hidden={!side} aria-label={"Explorer · "+name}><div className="side-heading"><h1>Explorer</h1></div>
-      <div className="tds-source"><Icon name="database"/><div><strong>{text(identity.database)}</strong><small>SQL Server · SPID {identity.spid}</small></div></div>
+  const rows= revealed && !objects?.some(item=>item.id===revealed.id) ? [revealed,...objects??[]] : objects;
+  const databaseAnchor=<button className="tree-line" type="button" onClick={()=>void browse(0)}>
+    <Icon name="database"/><span><strong>{text(identity.database)}</strong><small>SQL Server · SPID {identity.spid}</small></span>
+  </button>;
+  const explorer=<aside className="side-panel" hidden={!side} aria-label={"Explorer · "+name}><div className="side-heading"><h1>Explorer</h1></div>
+      <div className="tds-source explorer-line"><ExplorerActionMenu anchor={databaseAnchor} label={"Actions for " + text(identity.database)}
+        items={retired ? [] : [{label:"Migrate schema and data…",icon:"activity",run:migrate}]}/></div>
       <div className="tds-nav"><form className="tds-object-search" onSubmit={event=>{event.preventDefault();void browse(0,undefined,searchDraft.trim());}}>
         <label className="object-filter"><Icon name="search"/><input type="search" aria-label="Search tables and views" placeholder="Search tables and views" maxLength={128}
           value={searchDraft} onChange={event=>setSearchDraft(event.target.value)} disabled={retired}/></label>
         <button className="text-action" type="submit" disabled={!!action || retired}>Search</button></form>
       <button className="text-action" disabled={!!action || retired} onClick={()=>void browse(0)}>{objects?"Refresh objects":"Browse objects"}</button>
       {objects?.length===0 && <p role="status">{search?"No matching tables or views.":"No visible tables or views."}</p>}
-      {objects && <ul className="tds-object-list" aria-label="Tables and views"><ObjectRows key={search} scrollContainer=".side-panel" rows={objects.map(item=>({
+      {rows && <ul className="tds-object-list" aria-label="Tables and views"><ObjectRows key={search} scrollContainer=".side-panel"
+        reveal={revealHere ? {key:explorerObjectKey(revealHere.object),serial:revealHere.serial} : null} rows={rows.map(item=>({
         id:item.id,name:item.name,label:text(item.schema)+"."+text(item.name),icon:item.kind==="view"?"view":"table",
-        disabled:!!action || retired,current:item.id===object?.id,run:()=>void browse(0,item),
+        object:identityFor(item), disabled:!!action || retired,current:currentObject ? matches(item,currentObject) : item.id===object?.id,
+        run:()=>void browse(0,item),menu:retired ? [] : [
+          {label:"Open Table Data",icon:"table",run:()=>openGrid(item)},
+          ...(item.kind!=="view" ? [{label:"Show in diagram",icon:"schema" as const,run:()=>showInDiagram(item)}] : []),
+          {label:"Copy qualified name",icon:"file",run:()=>copyExplorerName(qualifiedExplorerName(identityFor(item)),notice)},
+          {label:"Transfer data…",icon:"activity",run:()=>transfer(item)},
+        ],
       }))}/></ul>}
       {after!==null && <button className="text-action" disabled={!!action || retired} onClick={()=>void browse(after)}>More objects</button>}
       {object && <section className="tds-columns"><h2>{text(object.schema)}.{text(object.name)}</h2>
         <button className="text-action" disabled={!!action || retired || openingGrid || !columns?.length} onClick={()=>openGrid(object)}>Open Table Data</button>
         {columns ? columns.length ? <dl>{columns.map(c=><div key={c.ordinal}>
         <dt>{text(c.name)}</dt><dd>{text(c.typeSchema)}.{text(c.nativeType)} · {c.nullable?"NULL":"NOT NULL"}</dd>
-        <dd>Length {c.maxLength===-1?"max":c.maxLength} · Precision {c.precision} · Scale {c.scale}</dd></div>)}</dl> : <p>No visible columns.</p> : <p>{action==="columns"?"Reading columns…":"Column receipt unavailable."}</p>}</section>}</div></aside>
+        <dd>Length {c.maxLength===-1?"max":c.maxLength} · Precision {c.precision} · Scale {c.scale}</dd></div>)}</dl> : <p>No visible columns.</p> : <p>{action==="columns"?"Reading columns…":"Column receipt unavailable."}</p>}</section>}</div></aside>;
+  return <>{explorerHost && explorerVisible && createPortal(explorer,explorerHost)}<div className="tds-document" hidden={!visible}>
     <section role="tabpanel" aria-labelledby={"tds-tab-"+sessionId} className="sql-document tds-pane">
       <header className="target-bar sql-toolbar"><div className="sql-target-line"><span className="target-tag">{retired?"Session unavailable":"Verified TLS"}</span>
       <strong className="target-connection">{text(identity.database)}</strong><span>{text(identity.databaseUser)} · SPID {identity.spid}</span></div>
@@ -194,5 +233,5 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
     {visible && closeRequested && (risk || action && action!=="close") && <TableDialog compact title={"Close "+name+"?"} close={keep}
       footer={<><button autoFocus onClick={keep}>Keep editor</button><button disabled={!!action} onClick={()=>void close(true)}>Close editor</button></>}>
       <p>{action && action!=="close"?"Wait for the current operation or cancel execution before closing.":!tx?"The session outcome is unconfirmed. Closing discards this draft and its results.":tx.depth?"Closing this session rolls back its open transaction and discards this draft and its results.":"Closing discards this draft and its results."}</p></TableDialog>}
-  </div>;
+  </div></>;
 }

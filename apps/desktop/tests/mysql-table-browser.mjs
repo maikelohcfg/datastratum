@@ -9,6 +9,13 @@ function tableHost() {
   const val=(kind,value)=>({kind,value}), original="12345678901234567890.123456789012345678";
   const row=(id)=>[val("int64",""+id),val("uint64",id===1?"18446744073709551615":"9007199254740993"),
     val("decimal",id===1?original:"-0.000000000000000001"),val("bytes",id===1?[0,255,171]:[]),val("temporal","2024-11-03 01:30:00.123456"),id===1?{kind:"null"}:val("text","")];
+  function projectWide(s, names) {
+    s.columns=names.map(name=>({name,nativeType:"bigint",editable:false,nullable:false,editKind:"int64",
+      comparable:true,insertable:false,hasDefault:false,options:[]}));
+    s.rows=[names.map(name=>val("int64",name==="c65"?"9007199254740993":"7"))];
+    s.readOnlyReason="Editing requires all table columns. This column selection is read-only.";
+    s.canInsert=false;s.canDelete=false;
+  }
   let opens=0,reviews=0;
   function open(args,name) {
     const id=f.requests[args.requestId]??("data-id-"+ ++opens);f.requests[args.requestId]=id;
@@ -22,6 +29,12 @@ function tableHost() {
       if(f.rich) Object.assign(f.docs[id], {keyColumns:[0],canInsert:true,canDelete:true,batch:null,
         query:{filters:[],order:[],limit:25},
         columns:f.docs[id].columns.map((field,i)=>({...field, comparable:i!==3, insertable:i!==3, hasDefault:i!==0, options:[]}))});
+      if(f.wide) {
+        const s=f.docs[id];
+        s.columnOptions=["id",...Array.from({length:65},(_,index)=>"c"+(index+1))];
+        s.columnLimit=64;
+        projectWide(s,s.columnOptions.slice(0,s.columnLimit));
+      }
     }
     if(f.incomplete) f.docs[id].rows[0][5]=null;
     if(f.noRead) Object.assign(f.docs[id],{rows:[],readOnlyReason:"Read denied",readError:{kind:"denied",message:"Read denied",code:1142,sqlstate:"42000"}});
@@ -42,7 +55,8 @@ function tableHost() {
       if(op==="page") {
         if(args.query) s.query=args.query;
         s.page=args.direction==="next"?2:1;s.hasNext=s.page===1;s.hasPrevious=s.page===2;
-        s.rows=s.page===1?[row(1),row(2)]:[row(3)];if(f.concurrent)s.rows[0][5]=val("text","");
+        if(f.wide) projectWide(s,args.columns??s.columns.map(field=>field.name));
+        else {s.rows=s.page===1?[row(1),row(2)]:[row(3)];if(f.concurrent)s.rows[0][5]=val("text","");}
       } else if(op==="stage"){
         const before=args.rowIndex===null?s.draft.row:s.rows[args.rowIndex];
         s.draft={row:structuredClone(before),column:args.columnIndex,proposed:structuredClone(args.proposed),reviewId:null,sql:null,bindings:[]};s.receipt=null;
@@ -105,6 +119,30 @@ function tableHost() {
     if(f.drop===op){f.drop=null;throw "The native reply was lost.";}
     return reply;
   };
+}
+
+async function wideColumns(browser,origin,watch) {
+  const page=await browser.newPage({viewport:{width:1440,height:900}});watch(page);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  try {
+    await openMysqlCatalogSession(page,origin,"MariaDB","ds_table_writer");
+    await page.evaluate(tableHost);
+    await page.evaluate(()=>Object.assign(window.mysqlData,{rich:true,wide:true}));
+    await button("Browse objects").click();
+    await button("Inspect table fixture_type_samples").click();
+    await button("Open Table Data").click();
+    await button("Columns (64 of 66)").click();
+    const dialog=page.getByRole("dialog",{name:"Choose columns",exact:true});
+    assert.ok(await dialog.getByRole("checkbox",{name:"id",exact:true}).isDisabled());
+    await dialog.getByRole("button",{name:"Clear selection",exact:true}).click();
+    await dialog.getByRole("searchbox",{name:"Search columns",exact:true}).fill("c65");
+    await dialog.getByRole("checkbox",{name:"c65",exact:true}).check();
+    await dialog.getByRole("button",{name:"Apply columns",exact:true}).click();
+    await button("Columns (2 of 66)").waitFor();
+    await page.getByRole("gridcell",{name:/^c65, row 1, .*9007199254740993/}).waitFor();
+    assert.ok(await button("Edit value").isDisabled());
+    assert.deepEqual(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="page").at(-1).args.columns),["id","c65"]);
+  } finally {await page.close();}
 }
 
 async function gridBatch(browser,origin,watch,family) {
@@ -274,6 +312,7 @@ async function readScopes(browser,origin,watch) {
 export async function verifyMysqlTable(browser,origin,watch,capture) {
   for(const family of ["MySQL","MariaDB"]) await exercise(browser,origin,watch,family,capture);
   for(const family of ["MySQL","MariaDB"]) await gridBatch(browser,origin,watch,family);
+  await wideColumns(browser,origin,watch);
   await readScopes(browser,origin,watch);
   console.log("MySQL and MariaDB Table Data passed · normal catalog entry, precision, stage, conflict, reviewed writes, independent verification, late replies and seven viewport sizes");
 }

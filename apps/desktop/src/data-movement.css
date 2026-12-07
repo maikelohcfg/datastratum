@@ -1,0 +1,24 @@
+.movement-workspace .xf-title button { display:inline-flex; align-items:center; gap:5px; }
+.movement-workspace .xf-title button svg { width:13px; height:13px; }
+.movement-route .xf-origin { align-items:stretch; gap:8px; }
+.movement-route h2 { margin:0; font-size:15px; }
+.movement-workspace label { display:grid; gap:5px; min-width:0; font-size:12px; font-weight:600; }
+.movement-workspace select,.movement-workspace input { min-width:0; max-width:100%; font:12px var(--sans); color:var(--ink); background:var(--paper); border:1px solid var(--line); padding:5px 8px; border-radius:4px; min-height:32px; }
+.movement-workspace select:disabled,.movement-workspace input:disabled { opacity:.65; }
+.movement-object { display:flex; align-items:end; flex-wrap:wrap; gap:6px; }
+.movement-object label { flex:1 1 150px; }
+.movement-selected { list-style:none; padding:0; margin:0; display:grid; gap:5px; }
+.movement-selected li { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.movement-selected button { display:grid; place-items:center; padding:0 5px; min-height:22px; }
+.movement-selected button svg { width:12px; height:12px; }
+.movement-mapping,.movement-steps { margin-top:14px; }
+.movement-mapping .xf-map-row { grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,.9fr); }
+.movement-mapping .xf-map-head { grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,.9fr); }
+.movement-mapping .xf-map-row select { width:100%; }
+.movement-omitted { color:var(--sub); font-size:12px; margin:0; padding:9px 13px; }
+.movement-steps ol,.movement-workspace .xf-notice ul { margin:10px 16px; padding-left:22px; font-size:13px; color:var(--sub); }
+.movement-steps li,.movement-workspace .xf-notice li { margin:5px 0; }
+.movement-steps summary { cursor:pointer; }
+.movement-steps pre { padding:9px; background:var(--side); margin:6px 0; white-space:pre-wrap; }
+.movement-heading { margin:0 0 8px; }
+.movement-stats { margin-top:12px !important; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); }

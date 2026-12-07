@@ -426,7 +426,7 @@ impl Workspaces {
         self.keys_for(MAIN_WINDOW)
     }
 
-    fn entries_for(&self, owner: &str) -> Vec<Arc<Workspace>> {
+    pub(crate) fn entries_for(&self, owner: &str) -> Vec<Arc<Workspace>> {
         let owners = self.owners.lock().expect("workspace owners");
         if !owners.contains(owner) {
             return Vec::new();

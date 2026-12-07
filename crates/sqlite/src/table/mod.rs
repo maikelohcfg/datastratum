@@ -3,6 +3,8 @@ mod batch;
 mod query;
 mod rows;
 mod schema;
+
+pub const TABLE_GRID_COLUMN_LIMIT: usize = schema::MAX_COLUMNS;
 use crate::{Access, Session, catalog};
 pub use batch::{BatchApply, Change};
 use datastratum_core::Value;
@@ -109,6 +111,7 @@ pub struct Cursor {
 #[derive(Clone)]
 pub struct Page {
     pub columns: Vec<Column>,
+    pub column_options: Vec<String>,
     pub rows: Vec<Vec<Option<Value>>>,
     pub key: Vec<usize>,
     pub next: Option<Cursor>,
@@ -381,6 +384,44 @@ impl Table {
         after: Option<&Cursor>,
     ) -> Result<Page> {
         self.read_page(Some(query), after)
+    }
+    pub fn page_with_columns(
+        &mut self,
+        query: &datastratum_core::TableQuery,
+        names: &[String],
+    ) -> Result<Page> {
+        let page = self.preview_projection(query, names)?;
+        self.use_projection(&page)?;
+        Ok(page)
+    }
+    pub fn preview_projection(
+        &mut self,
+        query: &datastratum_core::TableQuery,
+        names: &[String],
+    ) -> Result<Page> {
+        self.active()?;
+        read(&mut self.file, |db| {
+            let shape = self.owner.shape.select(db, names)?;
+            let owner = Arc::new(Owner {
+                loc: self.owner.loc.clone(),
+                id: self.owner.id,
+                shape,
+                access: self.owner.access,
+            });
+            rows::page(db, &owner, Some(query), None)
+        })
+    }
+    pub fn use_projection(&mut self, page: &Page) -> Result<()> {
+        self.active()?;
+        if !Arc::ptr_eq(&self.owner.loc, &page.owner.loc)
+            || self.owner.id != page.owner.id
+            || self.owner.access != page.owner.access
+            || !self.owner.shape.same_table(&page.owner.shape)
+        {
+            return Err(Failure::Invalid.into());
+        }
+        self.owner = page.owner.clone();
+        Ok(())
     }
     fn read_page(
         &mut self,

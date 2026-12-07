@@ -6,24 +6,27 @@ import type {
 import { SQL_SERVER_GRID_EDIT_LIMIT } from "../../../packages/contracts/src/sqlserver";
 import { catalogText } from "./catalog-identifier";
 import { GridValueInput, gridEditKey, gridValueKind, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
-import { GridQueryForm } from "./grid-query-form";
+import { useGridQuery } from "./grid-query-form";
+import { nextGridCell, useGridColumnOrder } from "./grid-column-order";
 import { Icon } from "./icons";
 import { formatGridValue, gridProblem, normalizeGridValue, parseGridValue, sqlServerGrid } from "./sqlserver-grid-native";
 import { nativeError } from "./sqlserver-native";
 import { RowForm, TableDialog, type EditFormState } from "./table-forms";
+import { TableColumnChooser } from "./table-column-chooser";
 import { TableRowGrid, type Position } from "./table-row-grid";
 import { actionNames, changeSummary, identityLabel, initialTableQuery, textLabel, valueLabel } from "./table-values";
 import "./mysql-table.css";
 import "./sqlserver-grid.css";
 
-type Panel = "insert" | "edit" | "delete" | "filter" | "sort" | "inspect" | "review";
+type Panel = "insert" | "edit" | "delete" | "inspect" | "review" | "columns";
 const text = (value: string) => catalogText(value).text;
 
-export default function SqlServerGridWorkspace({ opened, visible, side, closeRequested, keep, remove, newQuery }: {
+export default function SqlServerGridWorkspace({ opened, visible, side, closeRequested, keep, remove, newQuery, revealInExplorer }: {
   opened: SqlServerGridOpened; visible: boolean; side: boolean; closeRequested: boolean;
-  keep: () => void; remove: () => void; newQuery: () => void;
+  keep: () => void; remove: () => void; newQuery: () => void; revealInExplorer?: () => void;
 }) {
-  const { table, identity, valueTypes } = opened, sessionId = table.tabId;
+  const { identity, columnOptions, columnLimit } = opened, sessionId = opened.table.tabId;
+  const [{table, valueTypes}, setProjection] = useState({table:opened.table,valueTypes:opened.valueTypes});
   const [page, setPage] = useState(opened.page), [query, setQuery] = useState(initialTableQuery);
   const [cell, select] = useState<Position>({ row: 0, column: 0 });
   const [panel, setPanel] = useState<Panel | null>(null), [form, setForm] = useState<EditFormState | null>(null);
@@ -34,6 +37,9 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
   const [inline, setInline] = useState<{ point: Position; text: string; sqlNull: boolean } | null>(null);
   const gate = useRef(false), live = useRef(true), root = useRef<HTMLElement>(null), refreshedReview = useRef("");
   const selected = useGridSelection();
+  const [contextDelete, setContextDelete] = useState<string | null>(null);
+  const columnsOrder = useGridColumnOrder(JSON.stringify(["sqlserver", table.connectionId, identity.database,
+    table.schema, table.name]), table.columns.map(field => field.name), !visible || !!inline);
   const position = { row: Math.min(cell.row, Math.max(0, page.rows.length - 1)), column: Math.min(cell.column, table.columns.length - 1) };
   const row = page.rows[position.row], column = table.columns[position.column], current = row?.values[position.column];
   const locked = busy || retired || !!uncertain;
@@ -41,7 +47,8 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
   const staged = new Map(changes.map(change => [change.id, change]));
   const selectable = page.rows.filter(item => item.hasEditIdentity && staged.get(item.rowId)?.action !== "delete");
   const pageKeys = selectable.map(row => row.rowId);
-  const rowsToDelete = selectable.filter(candidate => selected.selected.size ? selected.selected.has(candidate.rowId) : candidate.rowId === row?.rowId);
+  const rowsToDelete = selectable.filter(candidate => panel === "delete" && contextDelete ? candidate.rowId === contextDelete
+    : selected.selected.size ? selected.selected.has(candidate.rowId) : candidate.rowId === row?.rowId);
   const target = text(table.schema) + "." + text(table.name);
   const risk = !!changes.length || !!inline || !!uncertain || receipt?.state === "commit_unknown" || panel === "insert" || panel === "edit" || panel === "review";
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -65,13 +72,31 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
     setPanel(null); setForm(null); setReview(null);
   }
 
-  async function turn(direction: SqlServerGridDirection, changed: TableQuery | null = null) {
+  async function turn(direction: SqlServerGridDirection, changed: TableQuery | null = null, columns?: string[]) {
     if (locked || changes.length || inline || direction === "next" && !page.hasNext || direction === "previous" && !page.hasPrevious) return;
-    await request(() => sqlServerGrid.page(sessionId, page.version, direction, changed), result => {
-      setPage(result); selected.clear(); select({ row: 0, column: position.column }); setRefreshNeeded(false);
+    await request(() => sqlServerGrid.page(sessionId, page.version, direction, changed, columns), result => {
+      if (columns) {
+        if (result.table?.tabId !== sessionId || result.table.connectionId !== table.connectionId ||
+            !result.valueTypes || result.valueTypes.length !== result.table.columns.length ||
+            result.rows.some(row => row.values.length !== result.table?.columns.length)) {
+          throw new Error("The returned column selection did not match the current table.");
+        }
+        setProjection({table:result.table,valueTypes:result.valueTypes});
+      }
+      setPage(result); selected.clear(); select({ row: 0, column: columns ? 0 : position.column }); setRefreshNeeded(false);
       if (changed) setQuery(changed);
       setPanel(null);
-    }, () => { if (changed) setPanel(null); });
+    }, () => { if (changed && !columns) setPanel(null); });
+  }
+
+  function chooseColumns(columns: string[]) {
+    const names = new Set(columns);
+    const visible = new Set(table.columns.filter(field => names.has(field.name)).map(field => field.number));
+    void turn("first", {
+      ...query,
+      filters: query.filters.filter(filter => visible.has(filter.column)),
+      order: query.order.filter(sort => visible.has(sort.column)),
+    }, columns);
   }
 
   useEffect(() => {
@@ -162,11 +187,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
     if (value !== formatGridValue(item.values[point.column])) fields.push({ column: column.number, value });
     if (fields.length && !stage({ id: item.rowId, action: "update", original: item.values, fields, defaultValues: false })) return;
     if (!fields.length) setChanges(changes.filter(change => change.id !== item.rowId));
-    const next = { row: point.row, column: point.column };
-    if (direction === "down") next.row = Math.min(page.rows.length - 1, next.row + 1);
-    if (direction === "forward") next.column = Math.min(table.columns.length - 1, next.column + 1);
-    if (direction === "backward") next.column = Math.max(0, next.column - 1);
-    finishInline(next);
+    finishInline(nextGridCell(columnsOrder.order, page.rows.length, point, direction));
   }
 
   async function reviewChanges() {
@@ -215,6 +236,15 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
     if (visible && closeRequested && !risk && !busy && !gate.current) void closeTab();
   }, [visible, closeRequested, risk, busy]);
 
+  const gridQuery = useGridQuery({
+    columns: table.columns.map((field, index) => ({ ...field, name: text(field.name), kind: fieldKind(field),
+      contains: ["char", "varchar", "nchar", "nvarchar"].includes(valueTypes[index]), between: field.comparable })),
+    keyColumns: table.keyColumns, query, active: visible && !closeRequested,
+    disabled: locked || !!changes.length || !!inline,
+    formatValue: value => formatGridValue(value) ?? "",
+    parseValue: (field, value) => parseGridValue(fieldType(field.number), value),
+    submit: next => { void turn("first", next); },
+  });
   const stateMessage = receipt?.state === "committed" ? `SQL Server committed ${receipt.affectedRows} ${receipt.affectedRows === 1 ? "change" : "changes"}.`
     : receipt?.state === "conflict" ? "A captured row changed or disappeared. SQL Server rolled back the batch."
     : receipt?.state === "commit_unknown" ? "SQL Server commit outcome unknown. Verify from a fresh session before making further changes."
@@ -230,13 +260,17 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
       <header className="mt-heading"><div><small>Table Data</small><h1>{target}</h1></div><span><Icon name="shield"/>{retired ? "Session unavailable" : "Verified TLS"}</span></header>
       <div className="mt-tools">
         <button className="sql-button" disabled={locked || !!changes.length || !!inline} onClick={() => void turn("refresh")}><Icon name="refresh"/>Refresh rows</button>
-        <button className="sql-button" disabled={locked || !!changes.length || !!inline} onClick={() => setPanel("filter")}><Icon name="sliders"/>Filter{query.filters.length ? ` (${query.filters.length})` : ""}</button>
-        <button className="sql-button" disabled={locked || !!changes.length || !!inline} onClick={() => setPanel("sort")}><Icon name="fold"/>Sort{query.order.length ? ` (${query.order.length})` : ""}</button>
+        {!!columnOptions?.length && <button className="sql-button" disabled={locked || !!changes.length || !!inline}
+          onClick={() => {setIssue("");setPanel("columns");}}><Icon name="columns"/>
+          {columnOptions.length > table.columns.length ? "Columns ("+table.columns.length+" of "+columnOptions.length+")" : "Columns"}</button>}
+        <button className="sql-button" disabled={locked || !!changes.length || !!inline} onClick={() => gridQuery.open("filter")}><Icon name="sliders"/>Filter{query.filters.length ? ` (${query.filters.length})` : ""}</button>
+        <button className="sql-button" disabled={locked || !!changes.length || !!inline} onClick={() => gridQuery.open("sort")}><Icon name="fold"/>Sort{query.order.length ? ` (${query.order.length})` : ""}</button>
         <button className="sql-button" disabled={!current || busy} onClick={() => setPanel("inspect")}><Icon name="search"/>Inspect cell</button>
         {table.canInsert && <button className="sql-button" disabled={!editable || !!inline} onClick={() => rowForm("insert")}><Icon name="plus"/>Insert row</button>}
         {table.canUpdate && <button className="sql-button" disabled={!editable || !row?.hasEditIdentity || staged.get(row?.rowId)?.action === "delete" || !!inline}
           onClick={() => rowForm("update", row, staged.get(row.rowId))}><Icon name="edit"/>Edit row</button>}
-        {table.canDelete && <button className="sql-button" disabled={!editable || !rowsToDelete.length || !!inline} onClick={() => setPanel("delete")}><Icon name="trash"/>Delete {rowsToDelete.length > 1 ? `${rowsToDelete.length} rows` : "row"}</button>}
+        {table.canDelete && <button className="sql-button" disabled={!editable || !rowsToDelete.length || !!inline} onClick={() => { setContextDelete(null); setPanel("delete"); }}><Icon name="trash"/>Delete {rowsToDelete.length > 1 ? `${rowsToDelete.length} rows` : "row"}</button>}
+        {revealInExplorer && <button className="sql-button" onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}
       </div>
       {table.readOnlyReason && <p className="tds-grid-reason">{table.readOnlyReason}</p>}
       {(issue || stateMessage) && <div className="mt-notice" role="status">{issue || stateMessage}
@@ -247,7 +281,8 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
         {retired && <button className="sql-button" onClick={newQuery}>Open fresh query</button>}
       </div>}
       {verification && <p className="tds-grid-reason" role="status">Fresh session observations · SPID {verification.spid} · {verification.matching} matching · {verification.missing} missing · {verification.differing} differing</p>}
-      <TableRowGrid columns={table.columns.map(field => ({ name: text(field.name), key: table.keyColumns.includes(field.number),
+      {gridQuery.chips}
+      <TableRowGrid columns={table.columns.map(field => ({ name: text(field.name), number: field.number, key: table.keyColumns.includes(field.number),
         declaration: field.nativeType + (field.identity ? " · identity" : field.generated && field.nativeType !== "rowversion" ? " · generated" : "") }))}
         rowKeys={page.rows.map(item => item.rowId)} position={position} select={select}
         rowName={r => table.keyColumns.length ? identityLabel(table, page.rows[r].values) : String(r + 1)}
@@ -257,6 +292,18 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
           const before = <bdi className={value.kind === "null" ? "mt-null" : undefined}>{valueLabel(value)}</bdi>;
           return change?.action === "delete" ? <del>{before}</del> : field ? <><del>{before}</del><ins><bdi>{textLabel(field.value)}</bdi></ins></> : before;
         }} canEdit={table.canUpdate ? canEdit : undefined} edit={editCell} inspect={p => { select(p); setPanel("inspect"); }} page={direction => void turn(direction)}
+        interactions={{order: columnsOrder, query: gridQuery, revision: page.version, active: visible && !locked && !inline && !closeRequested,
+          copy: ({row, column}) => {
+            const item = page.rows[row];
+            const edit = staged.get(item.rowId)?.fields.find(field => field.column === table.columns[column].number);
+            return edit ? edit.value ?? "SQL NULL" : formatGridValue(item.values[column]) ?? "SQL NULL";
+          },
+          cellActions: ({row, column}) => gridQuery.filterCell(table.columns[column].number, page.rows[row].values[column]),
+          rowActions: index => {
+            const item = page.rows[index];
+            if (!table.canDelete || !editable || !selectable.includes(item)) return [];
+            return [{label: "Stage row deletion…", run: () => { setContextDelete(item.rowId); setPanel("delete"); }}];
+          } }}
         selection={table.canDelete ? { keys: selected.selected, rowKey: r => editable && selectable.includes(page.rows[r]) ? page.rows[r].rowId : null,
           toggle: (key, range) => selected.toggle(key, pageKeys, range), togglePage: () => selected.togglePage(pageKeys) } : undefined}
         inlineEditor={(r, c) => inline?.point.row === r && inline.point.column === c ? <form className="mt-inline-editor"
@@ -284,11 +331,10 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
       </section>}
     </section>
     <footer className="status-bar"><span>SQL Server · {text(identity.edition)}</span><span>{text(identity.databaseUser)}</span><span>SPID {identity.spid}</span></footer>
-    {visible && !closeRequested && (panel === "filter" || panel === "sort") && <GridQueryForm mode={panel}
-      columns={table.columns.map((field, index) => ({ ...field, kind: fieldKind(field),
-        contains: ["char", "varchar", "nchar", "nvarchar"].includes(valueTypes[index]), between: field.comparable }))}
-      keyColumns={table.keyColumns} query={query} close={closePanel} formatValue={value => formatGridValue(value) ?? ""}
-      parseValue={(field, value) => parseGridValue(fieldType(field.number), value)} submit={next => { void turn("first", next); }}/>}
+    {visible && !closeRequested && panel === "columns" && <TableColumnChooser options={columnOptions}
+      current={table.columns.map(field => field.name)} required={table.columns.filter(field => table.keyColumns.includes(field.number)).map(field => field.name)}
+      limit={columnLimit} busy={busy} problem={issue} close={closePanel} apply={chooseColumns}/>}
+    {gridQuery.dialog}
     {visible && !closeRequested && form && (panel === "insert" || panel === "edit") && <RowForm table={table} form={form} busy={busy} problem={issue}
       save={stageForm} close={closePanel} formatValue={formatGridValue} valueKind={fieldKind}/>}
     {visible && !closeRequested && panel === "delete" && <TableDialog compact title="Stage deletion" close={closePanel}

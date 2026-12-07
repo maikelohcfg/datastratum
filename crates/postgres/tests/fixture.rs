@@ -971,6 +971,28 @@ async fn live_diagram_reads_qualified_tables_and_ordered_composite_keys() {
         [("id", "bigint", Some(2)), ("Region ID", "integer", Some(1)),]
     );
     assert!(exact.relationships.is_empty());
+    for related_to in [parent, child] {
+        let related = pg
+            .live_diagram(&DiagramPage {
+                related_to: Some(related_to),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(related.objects.len(), 2);
+        assert_eq!(related.relationships, diagram.relationships);
+    }
+    let lookup = pg
+        .live_diagram(&DiagramPage {
+            search: format!("{schema}.orders"),
+            names_only: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(lookup.objects.len(), 1);
+    assert_eq!(lookup.objects[0].name, "Orders");
+    assert!(lookup.objects[0].columns.is_empty());
     for schema in [schema, reference_schema] {
         collect(
             &mut pg,

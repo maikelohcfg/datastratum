@@ -8,21 +8,24 @@ import {rowIdentity,SqliteTableGrid} from "./sqlite-table-grid";
 import {cellText,checkedData,isDraftRow,sameCell,sqliteTable,tableError} from "./sqlite-table-native";
 import {SqliteTableSheet,type TableSheet} from "./sqlite-table-sheets";
 import type {Position} from "./table-row-grid";
-import {GridQueryForm} from "./grid-query-form";
+import {useGridQuery} from "./grid-query-form";
+import {nextGridCell,useGridColumnOrder} from "./grid-column-order";
+import {postgresInput} from "./table-values";
 import {useGridSelection,type GridEditDirection} from "./grid-edit-controls";
 import {localFilterValue,sqliteEditKind} from "./local-grid-query";
 import {SqliteBatchDialog,SqliteInlineEditor,SqliteInsertDialog,sqliteSelectionKey} from "./sqlite-grid-edit";
+import {projectedTableQuery,TableColumnChooser} from "./table-column-chooser";
 import "./table-workspace.css";
 import "./mysql-table.css";
 import "./sqlite-table.css";
 
-type Props={initial:SqliteTableSnapshot;fileName:string;visible:boolean;available:boolean;retired:boolean;
+type Props={initial:SqliteTableSnapshot;fileName:string;filePath?:string;revealInExplorer?:()=>void;visible:boolean;available:boolean;retired:boolean;
   update:(s:SqliteTableSnapshot,atRisk:boolean,busy:boolean)=>void;catalog:()=>void;connection:()=>void;closeTab:()=>void};
-export default function SqliteTableWorkspace({initial,fileName,visible,available,retired,update,catalog,connection,closeTab}:Props) {
+export default function SqliteTableWorkspace({initial,fileName,filePath,revealInExplorer,visible,available,retired,update,catalog,connection,closeTab}:Props) {
   const [s,setSnapshot]=useState(initial),[selected,select]=useState<Position>({row:0,column:0});
   const [sheet,setSheet]=useState<TableSheet|null>(null),[working,setWorking]=useState(false);
   const [checking,setChecking]=useState(false);
-  const [inline,setInline]=useState<Position|null>(null),[gridDialog,setGridDialog]=useState<"filter"|"sort"|"insert"|"batch"|null>(null);
+  const [inline,setInline]=useState<Position|null>(null),[gridDialog,setGridDialog]=useState<"insert"|"batch"|"columns"|null>(null);
   const selection=useGridSelection();
   const [confirmed,setConfirmed]=useState(true),[error,setError]=useState(""),[submitted,setSubmitted]=useState("");
   const root=useRef<HTMLElement>(null),snapshot=useRef(s),alive=useRef(true),gate=useRef(false);
@@ -35,6 +38,8 @@ export default function SqliteTableWorkspace({initial,fileName,visible,available
   const history=retired && unknown;
   const consumed=!!submitted && submitted===d?.reviewId;
   const position={row:Math.min(selected.row,Math.max(0,s.rows.length-1)),column:Math.min(selected.column,Math.max(0,s.columns.length-1))};
+  const columnsOrder=useGridColumnOrder(JSON.stringify(["sqlite",filePath ?? fileName,"main",s.objectName]),
+    s.columns.map(column=>column.name),!visible || !!inline);
   const row=s.rows[position.row];
   const keys=s.keyColumns.map(i=>catalogText(s.columns[i].name).text).join(", ");
   useLayoutEffect(()=>{alive.current=true;return ()=>{alive.current=false;};},[]);
@@ -116,9 +121,7 @@ export default function SqliteTableWorkspace({initial,fileName,visible,available
       .find(el=>el.getClientRects().length)?.focus());
   }
   function moveInline(p:Position,movement:GridEditDirection){
-    const row=movement==="down"?Math.min(s.rows.length-1,p.row+1):p.row;
-    const column=movement==="down"?p.column:Math.max(0,Math.min(s.columns.length-1,p.column+(movement==="forward"?1:-1)));
-    focusCell({row,column});
+    focusCell(nextGridCell(columnsOrder.order,s.rows.length,p,movement));
   }
   function renderInline(row:number,column:number){
     if(inline?.row!==row || inline.column!==column)return;
@@ -187,6 +190,14 @@ export default function SqliteTableWorkspace({initial,fileName,visible,available
     (s.limited?"Some values exceed this page’s capture limit.":"");
   const localReason=readable && row ? editReason(position):"";
   const useBatch=typed && !d;
+  const gridQuery=useGridQuery({maxFilters:8,
+    columns:s.columns.map((c,i)=>({number:i,name:catalogText(c.name).text,nativeType:c.declaredType || "TEXT",
+      comparable:true,contains:sqliteEditKind(c.declaredType,null)==="text" && c.declaredType.toUpperCase()!=="BLOB",
+      between:!["BLOB","BOOLEAN"].includes(c.declaredType.toUpperCase()),kind:sqliteEditKind(c.declaredType,null)})),
+    keyColumns:s.keyColumns, query:useBatch?s.query:undefined, active:visible && readable, disabled:locked || !!inline,
+    parseValue:(c,value)=>localFilterValue(c,value,true),
+    submit:query=>{void grid({kind:"query",query},()=>{selection.clear();select(prev=>({...prev,row:0}));});},
+  });
   const stagedCount=batch?.changes.length ?? 0;
   const deleting=selectedRows.length ? selectedRows : row ? [row] : [];
   return <section className="mt-workspace st-workspace" role="tabpanel" ref={root} hidden={!visible} aria-labelledby={"sqlite-data-tab-"+s.dataId} id={"sqlite-data-"+s.dataId}>
@@ -197,22 +208,41 @@ export default function SqliteTableWorkspace({initial,fileName,visible,available
     <div className="mt-tools"><button className="sc-button" disabled={locked || unknown || conflict || stale || sessionEnded || !!inline} onClick={()=>turn("refresh")}><Icon name="refresh"/>Refresh rows</button>
       <button className="sc-button" disabled={locked || !readable || !row} onClick={()=>inspect(position)}><Icon name="search"/>Inspect value</button>
       {useBatch ? <>
-        <button className="sc-button" disabled={locked || !readable || !!inline} onClick={()=>setGridDialog("filter")}>Filter rows{s.query.filters.length?" ("+s.query.filters.length+")":""}</button>
-        <button className="sc-button" disabled={locked || !readable || !!inline} onClick={()=>setGridDialog("sort")}>Sort rows{s.query.order.length?" ("+s.query.order.length+")":""}</button>
+        {!!s.columnOptions?.length && <button className="sc-button" disabled={locked || !readable || !!inline || !!stagedCount || !!d}
+          onClick={()=>{setError("");setGridDialog("columns");}}><Icon name="columns"/>
+          {s.columnOptions.length > s.columns.length ? "Columns ("+s.columns.length+" of "+s.columnOptions.length+")" : "Columns"}</button>}
+        <button className="sc-button" disabled={locked || !readable || !!inline} onClick={()=>gridQuery.open("filter")}>Filter rows{s.query.filters.length?" ("+s.query.filters.length+")":""}</button>
+        <button className="sc-button" disabled={locked || !readable || !!inline} onClick={()=>gridQuery.open("sort")}>Sort rows{s.query.order.length?" ("+s.query.order.length+")":""}</button>
         <button className="sc-button mt-edit" disabled={!canInline(position) || !!inline} onClick={()=>edit(position)}><Icon name="edit"/>Edit cell</button>
         <button className="sc-button" disabled={!canChange || !!inline || !s.columns.some(c=>c.insertable)} onClick={()=>{setError("");setGridDialog("insert");}}><Icon name="plus"/>Insert row</button>
         <button className="sc-button" disabled={!canChange || !!inline || !s.canDelete || !deleting.length || deleting.some(row=>!!row.readOnlyReason)}
           onClick={()=>stageGrid(deleting.map(row=>({kind:"delete",rowId:row.rowId})),selection.clear)}>
           Stage delete{selectedRows.length?" ("+selectedRows.length+")":""}</button>
-      </> : <button className="sc-button mt-edit" disabled={locked || !row || !!localReason || !readable} onClick={()=>edit(position)}><Icon name="edit"/>Edit integer</button>}</div>
+      </> : <button className="sc-button mt-edit" disabled={locked || !row || !!localReason || !readable} onClick={()=>edit(position)}><Icon name="edit"/>Edit integer</button>}
+      {revealInExplorer && <button className="sc-button" onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}</div>
     {!useBatch && localReason && localReason!==issue && <div className="st-reason">{localReason}</div>}
     {(issue || !confirmed || checking) && <div className="mt-notice" role="status">{visibleReceipt && noRead && r && <strong>{r.message}</strong>}{issue || "Checking table state…"}
       {visibleReceipt && !noRead && r?.code!=null && <code>{sqliteDiagnostic(r.code)}</code>}
       {sessionEnded || !available ? <button className="text-action" onClick={connection}>Open connection receipt</button>
        : stale ? <button className="text-action" onClick={catalog}>Return to catalog</button>
        : error && <button className="text-action" disabled={working} onClick={check}>Check change status</button>}</div>}
+    {gridQuery.chips}
     {readable ? <SqliteTableGrid snapshot={s} position={position} select={select} inspect={inspect} edit={edit} page={dir=>turn(dir,true)}
       canEdit={useBatch && !s.readOnlyReason ? canInline : undefined} inlineEditor={useBatch ? renderInline : undefined}
+      interactions={{order:columnsOrder, query:gridQuery, revision:s.version, active:visible && !locked && !inline,
+        copy:({row,column})=>{
+          const record=s.rows[row],value=record.values[column];
+          const field=batch?.changes.find(change=>change.original && sqliteSelectionKey(s,change.original)===rowKeys[row])?.fields.find(field=>field.column===column);
+          if(field)return field.value ?? "SQL NULL";
+          return value ? postgresInput(value) ?? "SQL NULL" : null;
+        },
+        cellActions:({row,column})=>gridQuery.filterCell(column,s.rows[row].values[column]),
+        rowActions:index=>{
+          const record=s.rows[index];
+          if(!canChange || !s.canDelete || !record || record.readOnlyReason ||
+            batch?.changes.some(change=>change.action==="delete" && change.original && sqliteSelectionKey(s,change.original)===rowKeys[index]))return [];
+          return [{label:"Stage row deletion",run:()=>stageGrid([{kind:"delete",rowId:record.rowId}],selection.clear)}];
+        } }}
       selection={useBatch ? {keys:selection.selected,rowKey:i=>rowKeys[i],toggle:(key,range)=>selection.toggle(key,rowKeys,range),togglePage:()=>selection.togglePage(rowKeys)} : undefined}/>
       : <div className="mt-row-body mt-unavailable">{unknown?"Previous Data session ended.":"Rows withdrawn."}</div>}
     <div className="mt-pager" role="group" aria-label="Row pages"><span>{s.query?.order.length ? "Custom sort" : keys?"Order by "+keys:"Unordered sample"}</span>
@@ -242,13 +272,12 @@ export default function SqliteTableWorkspace({initial,fileName,visible,available
     {sheet && visible && visibleReceipt && <SqliteTableSheet key={sheet.kind} s={s} fileName={fileName} sheet={sheet} busy={working} canVerify={available && !sessionEnded && !stale}
       close={()=>{if(!gate.current)setSheet(null);}} stage={stage} apply={apply} discard={()=>resolve("discard")} rebase={()=>resolve("rebase")} verify={verify}
       closeTab={()=>{setSheet(null);closeTab();}}/>}
-    {visible && (gridDialog==="filter" || gridDialog==="sort") && <GridQueryForm mode={gridDialog} maxFilters={8}
-      columns={s.columns.map((c,i)=>({number:i,name:catalogText(c.name).text,nativeType:c.declaredType || "TEXT",
-        comparable:true,contains:sqliteEditKind(c.declaredType,null)==="text" && c.declaredType.toUpperCase()!=="BLOB",
-        between:!["BLOB","BOOLEAN"].includes(c.declaredType.toUpperCase()),kind:sqliteEditKind(c.declaredType,null)}))}
-      keyColumns={s.keyColumns} query={s.query} close={()=>setGridDialog(null)}
-      parseValue={(c,value)=>localFilterValue(c,value,true)}
-      submit={query=>{setGridDialog(null);void grid({kind:"query",query},()=>{selection.clear();select({row:0,column:0});});}}/>}
+    {visible && gridDialog==="columns" && <TableColumnChooser options={s.columnOptions}
+      current={s.columns.map(c=>c.name)} required={s.keyColumns.map(i=>s.columns[i].name)}
+      limit={s.columnLimit} busy={working} problem={error} close={()=>{if(!working)setGridDialog(null);}}
+      apply={columns=>void grid({kind:"columns",columns,query:projectedTableQuery(s.query,s.columns.map(c=>c.name),columns)},
+        ()=>{setGridDialog(null);selection.clear();select({row:0,column:0});})}/>}
+    {gridQuery.dialog}
     {visible && gridDialog==="insert" && <SqliteInsertDialog snapshot={s} busy={working} problem={error}
       close={()=>{if(!working)setGridDialog(null);}} save={change=>stageGrid([change],()=>setGridDialog(null))}/>}
     {visible && gridDialog==="batch" && <SqliteBatchDialog snapshot={s} fileName={fileName} busy={working}

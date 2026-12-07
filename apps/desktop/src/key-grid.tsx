@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import type { KeyGridItem, KeyGridQuery, KeyGridReceipt, KeyGridReview } from "../../../packages/contracts/src/index";
 import { base64, escapedKey, hex, replacementBytes } from "./key-bytes";
 import { GridDialog, PageCheckbox, useNativeGridReview } from "./nosql-grid-controls";
 import { keyFault } from "./key-read";
+import { GridQueryChip } from "./grid-query-form";
 
 type Format = "UTF-8" | "Hex" | "Base64";
 export const emptyKeyQuery: KeyGridQuery = { pattern: null, exact: null };
@@ -77,25 +78,34 @@ export function KeyGridEntry({ field, existing, busy, error, close, submit }: {
 }
 
 export function KeyGridToolbar({
-  scope, keys, selected, disabled, reversed, toggle, sort, remove, filter, exact, clear, insert,
+  scope, keys, selected, disabled, sorted, toggle, sort, remove, filter, exact, clear, insert, query,
 }: {
-  scope: "keys" | "fields"; keys: string[]; selected: ReadonlySet<string>; disabled: boolean; reversed: boolean;
+  scope: "keys" | "fields"; keys: string[]; selected: ReadonlySet<string>; disabled: boolean; sorted: boolean; query?: KeyGridQuery;
   toggle: () => void; sort: () => void; remove: () => void; filter: () => void;
   exact: () => void; clear?: () => void; insert: () => void;
 }) {
   const count = keys.filter(key => selected.has(key)).length;
-  return <div className="nosql-grid-tools">
+  const sortButton = useRef<HTMLButtonElement>(null);
+  const mode = query?.exact != null ? "exact" : query?.pattern != null ? "pattern" : null;
+  const bytes = mode && query ? query[mode] : null;
+  const term = mode === "exact" ? (scope === "keys" ? "Exact key" : "Exact field") : "MATCH";
+  return <><div className="nosql-grid-tools">
     <PageCheckbox label={"Select all " + scope + " in this batch"} checked={keys.length > 0 && count === keys.length}
       mixed={count > 0 && count < keys.length} disabled={disabled || !keys.length} change={toggle}/>
     <button className="kb-button" disabled={disabled} onClick={filter}>Filter…</button>
     <button className="kb-button" disabled={disabled} onClick={exact}>Find exact…</button>
-    {clear && <button className="kb-button" disabled={disabled} onClick={clear}>Clear search</button>}
-    <button className="kb-button" disabled={disabled || keys.length < 2} onClick={sort}>
-      {reversed ? "Server order" : "Sort this batch"}</button>
+    <button ref={sortButton} className="kb-button" disabled={disabled || !sorted && keys.length < 2} onClick={sort}>
+      {sorted ? "Server order" : "Sort this batch"}</button>
     <button className="kb-button" disabled={disabled} onClick={insert}>{scope === "keys" ? "Insert string…" : "Insert field…"}</button>
     <button className="kb-button" disabled={disabled || !count || count > 24} onClick={remove}>Delete selected</button>
     {count > 0 && <small>{count > 24 ? "Select up to 24 per review." : count + " selected"}</small>}
-  </div>;
+  </div>
+  {(bytes && clear || sorted) && <div className="grid-query-chips" role="group" aria-label="Active filters and sorts">
+    {bytes && clear && <GridQueryChip label={term + " " + (bytes.length ? escapedKey(bytes) : "(empty bytes)")}
+      description={mode === "pattern" ? "MATCH filter" : "exact lookup"} disabled={disabled} edit={mode === "pattern" ? filter : exact} remove={clear}/>}
+    {sorted && <GridQueryChip label="1 · Byte order ↑" description="byte order for this batch" disabled={disabled}
+      edit={() => sortButton.current?.focus()} remove={sort}/>}
+  </div>}</>;
 }
 
 function expiry(item: KeyGridItem) {
@@ -133,14 +143,6 @@ export function KeyMutationReview({ grid, refresh, reopen }: {
       {receipt.affected != null && " · " + receipt.affected + " affected"}{receipt.code && " · " + receipt.code}</p>}
     {observations.map((text, i) => <p key={i}>{text}</p>)}
     {error && <p role="status">{error}</p>}
-  </GridDialog>;
-}
-
-export function KeyRowActions({ name, label, close, children }: {
-  name:number[]; label:string; close:()=>void; children: ReactNode;
-}) {
-  return <GridDialog title={label} target={escapedKey(name)} close={close} footer={<button className="kb-button" onClick={close}>Close</button>}>
-    {children}
   </GridDialog>;
 }
 

@@ -23,6 +23,7 @@ struct Change {
     original: Option<Row>,
     delete: bool,
     write: Statement,
+    expected: Option<Vec<(usize, Value)>>,
 }
 
 pub struct GridApply {
@@ -132,6 +133,56 @@ impl GridPlan {
                 original,
                 delete,
                 write,
+                expected: None,
+            });
+        }
+        Ok(Self {
+            table: table.clone(),
+            changes,
+        })
+    }
+
+    pub fn movement(table: &GridTable, columns: &[String], rows: &[Row]) -> Result<Self, Error> {
+        if !table.can_insert || table.key.is_empty() || !(1..=256).contains(&rows.len()) {
+            return Err(Error::new(Kind::Invalid));
+        }
+        let indexes = super::movement::mapped_columns(table, columns)?;
+        if !table.key.iter().all(|index| indexes.contains(index)) {
+            return Err(Error::new(Kind::Invalid));
+        }
+        let (declare, output, select) = insert_keys(table)?;
+        let names = columns
+            .iter()
+            .map(|name| quote(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let address = table.address();
+        let mut changes = Vec::with_capacity(rows.len());
+        for (position, row) in rows.iter().enumerate() {
+            if row.len() != indexes.len() {
+                return Err(Error::new(Kind::Invalid));
+            }
+            let mut write = Statement::new("");
+            let mut parameters = Vec::with_capacity(indexes.len());
+            let mut expected = Vec::with_capacity(indexes.len());
+            for (&index, value) in indexes.iter().zip(row) {
+                let column = &table.columns[index];
+                if !column.writable() {
+                    return Err(Error::new(Kind::Invalid));
+                }
+                parameters.push(write.typed(column, value, false)?);
+                expected.push((index, value.clone()));
+            }
+            write.finalize(format!(
+                "{declare}\nINSERT INTO {address} ({names}) {output} VALUES ({});\n{select}",
+                parameters.join(", ")
+            ));
+            changes.push(Change {
+                id: position.to_string(),
+                original: None,
+                delete: false,
+                write,
+                expected: Some(expected),
             });
         }
         Ok(Self {
@@ -229,10 +280,17 @@ impl Session {
             }
             let mut observed_rows = Vec::with_capacity(keys.len());
             let mut bytes = 0;
-            for (key, deleted) in keys {
+            for ((key, deleted), change) in keys.into_iter().zip(&plan.changes) {
                 let observed = observe_row(&mut client, &self.budget, table, &key, true).await?;
                 if deleted != observed.is_none() {
                     // A trigger changed the reviewed row identity or resurrected a deleted key.
+                    return Ok(TableApplyState::Conflict);
+                }
+                if let Some(expected) = &change.expected
+                    && !observed
+                        .as_ref()
+                        .is_some_and(|row| super::movement::matches_cells(row, expected))
+                {
                     return Ok(TableApplyState::Conflict);
                 }
                 bytes += serde_json::to_vec(&(&key, &observed))
@@ -373,14 +431,14 @@ fn captured_row<'a>(
         .ok_or_else(|| Error::new(Kind::Invalid))
 }
 
-async fn control(client: &mut Tds, budget: &Budget, sql: &str) -> Result<(), Error> {
+pub(super) async fn control(client: &mut Tds, budget: &Budget, sql: &str) -> Result<(), Error> {
     budget.reset(crate::PROBE_LIMIT);
     let mut stream = client.simple_query(sql).await?;
     while stream.try_next().await?.is_some() {}
     Ok(())
 }
 
-async fn observe_row(
+pub(super) async fn observe_row(
     client: &mut Tds,
     budget: &Budget,
     table: &GridTable,

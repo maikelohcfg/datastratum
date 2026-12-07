@@ -7,11 +7,14 @@ import type {
   TableStagedChange,
 } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
+import { GridMore, isMenuKey, useGridActions, type GridAction } from "./grid-actions";
+import { GridColumnState, gridAriaSort } from "./grid-query-form";
+import type { GridInteractions } from "./table-row-grid";
 import { GridRowCheckbox, type GridRowSelection } from "./grid-edit-controls";
 import { textLabel, valueLabel } from "./table-values";
 
 export type CellIndex = { row: number; col: number };
-const gutter = 34,
+const gutter = 58,
   header = 46,
   rowHeight = 36;
 const at = (left: number, width: number): CSSProperties => ({ left, width });
@@ -24,12 +27,14 @@ type GridProps = {
   cell: CellIndex;
   onCell: (cell: CellIndex) => void;
   onEdit: (point: CellIndex) => void;
-  onInspect: () => void;
+  onInspect: (point: CellIndex) => void;
   onDelete: () => void;
   onInsert: () => void;
   onForeign: (row: string, keys: TableForeignKeyInfo[]) => void;
   onPage: (forward: boolean) => void;
   editable: boolean;
+  canEdit: (point: CellIndex) => boolean;
+  interactions: GridInteractions;
   follows: boolean;
   active: boolean;
   selection?: GridRowSelection;
@@ -49,12 +54,19 @@ export function TableGrid({
   onForeign,
   onPage,
   editable,
+  canEdit,
+  interactions,
   follows,
   active,
   selection,
   inlineEditor,
   focusCell,
 }: GridProps) {
+  const {order: columnOrder, query, revision, active: actionsActive, copy, cellActions, rowActions} = interactions;
+  const order = columnOrder.order;
+  const menu = useGridActions<
+    { kind: "column"; col: number } | { kind: "row"; row: number } | { kind: "cell"; row: number; col: number }
+  >(actionsActive, revision);
   const box = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ x: 0, y: 0, width: 750, height: 280 });
   const wantsFocus = useRef(false);
@@ -88,8 +100,8 @@ export function TableGrid({
       Math.min(
         310,
         Math.max(
-          100,
-          c.name.length * 8 + 37,
+          116,
+          c.name.length * 8 + 62,
           c.nativeType.length * 7 + 25,
           /timestamp|uuid/.test(c.nativeType)
             ? 235
@@ -104,13 +116,13 @@ export function TableGrid({
     const total = widths.reduce((sum, n) => sum + n, gutter);
     const extra = widths.length ? Math.max(0, viewport.width - total) / widths.length : 0;
     let left = gutter;
-    const ranges = widths.map((width, i) => {
-      const range = { left, width: width + extra, i };
+    const ranges = order.map((i, position) => {
+      const range = { left, width: widths[i] + extra, i, position };
       left += range.width;
       return range;
     });
     return { ranges, width: Math.max(left, viewport.width) };
-  }, [table.columns, viewport.width]);
+  }, [table.columns, viewport.width, order]);
   const rows = page?.rows ?? [];
   const from = Math.max(0, Math.floor((viewport.y - header) / rowHeight) - 2);
   const until = Math.min(rows.length, Math.ceil((viewport.y + viewport.height) / rowHeight) + 3);
@@ -125,7 +137,7 @@ export function TableGrid({
     row = bounded(row, rows.length - 1);
     col = bounded(col, table.columns.length - 1);
     const elem = box.current,
-      range = geometry.ranges[col],
+      range = geometry.ranges.find(column => column.i === col)!,
       top = row * rowHeight;
     if (top < elem.scrollTop) elem.scrollTop = top;
     else if (top + rowHeight > elem.scrollTop + elem.clientHeight - header)
@@ -149,13 +161,15 @@ export function TableGrid({
     }
   });
   function key(e: KeyboardEvent<HTMLDivElement>, r: number, c: number, keys: TableForeignKeyInfo[]) {
+    if (isMenuKey(e)) { menu.open(e, { kind: "cell", row: r, col: c }); return; }
+    const position = order.indexOf(c);
     const movements: Record<string, [number, number]> = {
       ArrowUp: [r - 1, c],
       ArrowDown: [r + 1, c],
-      ArrowLeft: [r, c - 1],
-      ArrowRight: [r, c + 1],
-      Home: [r, 0],
-      End: [r, table.columns.length - 1],
+      ArrowLeft: [r, order[bounded(position - 1, order.length - 1)]],
+      ArrowRight: [r, order[bounded(position + 1, order.length - 1)]],
+      Home: [r, order[0]],
+      End: [r, order[order.length - 1]],
     };
     if (movements[e.key]) {
       e.preventDefault();
@@ -169,7 +183,7 @@ export function TableGrid({
     if (e.key === "Enter") {
       e.preventDefault();
       if (follows && keys.length && rows[r].values[c].kind !== "null") onForeign(rows[r].rowId, keys);
-      else onInspect();
+      else onInspect({ row: r, col: c });
     }
     if (e.key === "F2" && editable) {
       e.preventDefault();
@@ -191,10 +205,36 @@ export function TableGrid({
       onDelete();
     }
   }
+  function actions(target: Parameters<typeof menu.open>[1]): GridAction[] {
+    if (target.kind === "column") return [...query?.columnActions(table.columns[target.col].number) ?? [], ...columnOrder.actions(target.col)];
+    const row = target.row;
+    if (target.kind === "row") {
+      const rowKey = selection?.rowKey(row);
+      return [
+        { label: "Inspect row value", run: () => onInspect({ row, col: cell.col }) },
+        ...(rowKey && selection ? [{ label: selection.keys.has(rowKey) ? "Deselect row" : "Select row",
+          run: () => selection.toggle(rowKey) }] : []),
+        ...rowActions?.(row) ?? [],
+      ];
+    }
+    const point = { row, col: target.col };
+    const value = copy({ row, column: target.col });
+    const keys = table.foreignKeys.filter(key => key.columns.includes(table.columns[target.col].number));
+    return [
+      { label: "Inspect value", run: () => onInspect(point) },
+      ...(canEdit(point) ? [{ label: "Edit value", run: () => onEdit(point) }] : []),
+      { label: "Copy value", disabled: value === null, run: () => { if (value !== null) void menu.copy(value); } },
+      ...(follows && keys.length && rows[row].values[target.col].kind !== "null" ? [{
+        label: "Follow relationship…", run: () => { onCell(point); onForeign(rows[row].rowId, keys); },
+      }] : []),
+      ...cellActions?.({ row, column: target.col }) ?? [],
+    ];
+  }
   return (
     <div
       ref={box}
       className="td-grid-scroll"
+      data-grid-column-host
       aria-label={page && !rows.length ? "Table data, no matching rows" : "Table data"}
       role="grid"
       aria-readonly={!editable}
@@ -216,13 +256,21 @@ export function TableGrid({
               checked={!!pageKeys.length && selectedCount === pageKeys.length}
               partial={selectedCount > 0 && selectedCount < pageKeys.length} toggle={selection.togglePage}/> : "#"}
           </div>
-          {visibleCols.map(({ i, left, width }) => {
+          {visibleCols.map(({ i, left, width, position }) => {
             const c = table.columns[i];
             return (
-              <div role="columnheader" aria-colindex={i + 2} key={c.number} style={at(left, width)}>
-                <strong>
-                  {c.name} {table.keyColumns.includes(c.number) && <Icon name="key" />}
-                </strong>
+              <div role="columnheader" aria-colindex={position + 2} aria-sort={gridAriaSort(query?.query, c.number)}
+                className="grid-column-heading" key={c.number} style={at(left, width)} {...columnOrder.header(i)}
+                onContextMenu={event => menu.open(event, { kind: "column", col: i })}
+                onKeyDown={event => {
+                  if (isMenuKey(event)) menu.open(event, { kind: "column", col: i });
+                  else columnOrder.keydown(event, i);
+                }}>
+                <span className="grid-column-content"><strong><bdi>{c.name}</bdi> {table.keyColumns.includes(c.number) && <Icon name="key" />}</strong>
+                  <GridColumnState query={query?.query} number={c.number}/>
+                  <GridMore label={"Column actions for " + c.name} disabled={!actionsActive}
+                    open={event => menu.open(event, { kind: "column", col: i })}/>
+                </span>
                 <small>{c.nativeType}</small>
               </div>
             );
@@ -248,7 +296,10 @@ export function TableGrid({
                 className="td-marker"
                 style={at(0, gutter)}
                 title={change ? "Staged " + change.action : undefined}
+                onContextMenu={event => menu.open(event, { kind: "row", row: r })}
+                onKeyDown={event => { if (isMenuKey(event)) menu.open(event, { kind: "row", row: r }); }}
               >
+                <span className="grid-row-actions">
                 {selection && rowKey ? (
                   <GridRowCheckbox label={"Select row " + (r + 1)} checked={checked}
                     toggle={range => selection.toggle(rowKey, range)}/>
@@ -260,8 +311,11 @@ export function TableGrid({
                 ) : (
                   r + 1
                 )}
+                <GridMore label={"Actions for row " + (r + 1)} disabled={!actionsActive}
+                  open={event => menu.open(event, { kind: "row", row: r })}/>
+                </span>
               </div>
-              {visibleCols.map(({ i, left, width }) => {
+              {visibleCols.map(({ i, left, width, position }) => {
                 const column = table.columns[i],
                   value = row.values[i],
                   selected = cell.row === r && cell.col === i;
@@ -271,16 +325,16 @@ export function TableGrid({
                 return (
                   <div
                     role="gridcell"
-                    aria-colindex={i + 2}
+                    aria-colindex={position + 2}
                     aria-selected={selected}
                     key={column.number}
                     data-cell={r + "-" + i}
                     data-numeric={["int64", "uint64", "float", "decimal"].includes(value.kind)}
-                    className="td-grid-cell"
+                    className="td-grid-cell grid-cell-actions"
                     style={at(left, width)}
                     tabIndex={selected ? 0 : -1}
-                    onFocus={() => {
-                      if (!selected) onCell({ row: r, col: i });
+                    onFocus={event => {
+                      if (!selected && event.target === event.currentTarget) onCell({ row: r, col: i });
                     }}
                     onClick={e => {
                       if (e.target instanceof Element && e.target.closest(".grid-inline-editor")) return;
@@ -289,9 +343,10 @@ export function TableGrid({
                     }}
                     onDoubleClick={e => {
                       if (e.target instanceof Element && e.target.closest(".grid-inline-editor")) return;
-                      if (editable && table.canUpdate && column.updatable) onEdit({ row: r, col: i });
-                      else onInspect();
+                      if (canEdit({ row: r, col: i })) onEdit({ row: r, col: i });
+                      else onInspect({ row: r, col: i });
                     }}
+                    onContextMenu={event => { if (!editor) menu.open(event, { kind: "cell", row: r, col: i }); }}
                     onKeyDown={e => { if (e.target === e.currentTarget) key(e, r, i, keys); }}
                   >
                     {editor ?? (field ? (
@@ -301,6 +356,8 @@ export function TableGrid({
                     ) : (
                       <span className={value.kind === "null" ? "td-null" : undefined}>{valueLabel(value)}</span>
                     ))}
+                    {!editor && actionsActive && <GridMore label={"Cell actions for " + column.name + ", row " + (r + 1)}
+                      className="grid-cell-more" tabIndex={-1} open={event => menu.open(event, { kind: "cell", row: r, col: i })}/>}
                     {!editor && !!keys.length && follows && value.kind !== "null" && (
                       <button
                         type="button"
@@ -324,6 +381,8 @@ export function TableGrid({
         })}
       </div>
       {page && !rows.length && <p className="td-empty">No rows match this query.</p>}
+      {menu.render(actions, target => target.kind === "column" ? "Column actions for " + table.columns[target.col].name
+        : target.kind === "row" ? "Row actions" : "Cell actions")}
     </div>
   );
 }

@@ -32,20 +32,28 @@ impl Session {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("Parquet source");
-        let metadata = self.resolve_relation(&self.engine, None)?;
         let mut notes = vec![
             "Parquet exposes file fields. Table keys and relationships are unavailable.".to_owned(),
         ];
-        if metadata.limited {
-            notes.push("The file footer exceeded the supported column display limit.".into());
-        }
         let mut objects = Vec::new();
-        if page.after.is_none() && name.to_lowercase().contains(&page.search.to_lowercase()) {
-            objects.push(DiagramObject {
-                schema: String::new(),
-                name: name.to_owned(),
-                kind: DiagramObjectKind::File,
-                columns: metadata
+        if page.after.is_none()
+            && page.related_to.is_none()
+            && page
+                .exact
+                .as_ref()
+                .is_none_or(|file| file.schema.is_empty() && file.name == name)
+            && name.to_lowercase().contains(&page.search.to_lowercase())
+        {
+            let columns = if page.names_only == Some(true) {
+                Vec::new()
+            } else {
+                let metadata = self.resolve_relation(&self.engine, None)?;
+                if metadata.limited {
+                    notes.push(
+                        "The file footer exceeded the supported column display limit.".into(),
+                    );
+                }
+                metadata
                     .columns
                     .into_iter()
                     .map(|column| DiagramColumn {
@@ -54,7 +62,13 @@ impl Session {
                         nullable: None,
                         primary_key_position: None,
                     })
-                    .collect(),
+                    .collect()
+            };
+            objects.push(DiagramObject {
+                schema: String::new(),
+                name: name.to_owned(),
+                kind: DiagramObjectKind::File,
+                columns,
                 details: Vec::new(),
             });
         }
@@ -83,13 +97,28 @@ pub(super) fn observe(engine: &Engine, database: &str, page: &DiagramPage) -> Re
             literal(&table.name)
         )
     });
+    let related = page.related_to.as_ref().map_or_else(String::new, |table| {
+        let schema = literal(&table.schema);
+        let name = literal(&table.name);
+        format!("AND EXISTS (
+            SELECT 1 FROM system.main.duckdb_tables() f
+            WHERE f.database_name=system.main.current_database() AND NOT f.internal AND NOT f.temporary
+              AND f.schema_name={schema} AND f.table_name={name} AND t.schema_name=f.schema_name
+              AND (t.table_oid=f.table_oid OR EXISTS (
+                SELECT 1 FROM system.main.duckdb_constraints() k
+                WHERE k.database_name=system.main.current_database() AND k.constraint_type='FOREIGN KEY'
+                  AND ((k.table_oid=f.table_oid AND lower(k.referenced_table)=lower(t.table_name))
+                    OR (k.table_oid=t.table_oid AND lower(k.referenced_table)=lower(f.table_name)))
+              ))
+        )")
+    });
     let selected = format!(
         "SELECT schema_name,table_name,table_oid
-        FROM system.main.duckdb_tables()
+        FROM system.main.duckdb_tables() t
         WHERE database_name=system.main.current_database() AND NOT internal AND NOT temporary
           AND (schema_name>{schema} OR (schema_name={schema} AND table_name>{table}))
           AND contains(lower(schema_name||'.'||table_name),lower({search}))
-          {exact}
+          {exact} {related}
         ORDER BY schema_name,table_name"
     );
     let max_bytes = 4 * 1024 * 1024;
@@ -110,6 +139,11 @@ pub(super) fn observe(engine: &Engine, database: &str, page: &DiagramPage) -> Re
         let table = DiagramObjectRef::new(text(&mut fields)?, text(&mut fields)?);
         catalog.table(table.clone())?;
         last = Some(table);
+    }
+    if page.names_only == Some(true) {
+        let mut diagram = catalog.finish();
+        diagram.next_after = last.filter(|_| more);
+        return Ok(diagram);
     }
     let selected =
         format!("WITH selected AS MATERIALIZED ({selected} LIMIT {DIAGRAM_MAX_OBJECTS})");
@@ -155,9 +189,11 @@ pub(super) fn observe(engine: &Engine, database: &str, page: &DiagramPage) -> Re
     }
     let key_sql = format!(
         "{selected}
-        SELECT t.schema_name,t.table_name,k.constraint_name,k.referenced_table,
+        SELECT t.schema_name,t.table_name,k.constraint_name,coalesce(r.table_name,k.referenced_table),
             k.constraint_column_names[pair.position],k.referenced_column_names[pair.position]
         FROM selected t JOIN system.main.duckdb_constraints() k ON k.table_oid=t.table_oid
+        LEFT JOIN system.main.duckdb_tables() r ON r.database_name=k.database_name AND r.schema_name=t.schema_name
+          AND lower(r.table_name)=lower(k.referenced_table) AND NOT r.internal AND NOT r.temporary
         CROSS JOIN LATERAL unnest(range(1,len(k.constraint_column_names)+1)) pair(position)
         WHERE k.database_name=system.main.current_database() AND k.constraint_type='FOREIGN KEY'
         ORDER BY t.schema_name,t.table_name,k.constraint_index,pair.position LIMIT {}",

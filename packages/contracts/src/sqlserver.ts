@@ -29,9 +29,9 @@ export type SqlServerOpened = { sessionId: string, identity: SqlServerIdentity, 
 
 export type SqlServerGridDirection = "first" | "refresh" | "next" | "previous";
 
-export type SqlServerGridPage = { version: number, rows: Array<TableDataRow>, hasNext: boolean, hasPrevious: boolean, limited: boolean, };
+export type SqlServerGridPage = { version: number, rows: Array<TableDataRow>, hasNext: boolean, hasPrevious: boolean, limited: boolean, table?: TableDataInfo, valueTypes?: Array<string>, };
 
-export type SqlServerGridOpened = { table: TableDataInfo, identity: SqlServerIdentity, page: SqlServerGridPage, valueTypes: Array<string>, };
+export type SqlServerGridOpened = { table: TableDataInfo, identity: SqlServerIdentity, page: SqlServerGridPage, valueTypes: Array<string>, columnOptions: Array<string>, columnLimit: number, };
 
 export type SqlServerGridReceipt = { reviewId: string, state: TableApplyState, affectedRows: number, error: SqlServerNativeError | null, connectionRetired: boolean, canVerify: boolean, journalError: boolean, };
 

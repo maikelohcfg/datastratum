@@ -149,6 +149,8 @@ pub struct MysqlTableSnapshot {
     pub object_name: String,
     pub version: u32,
     pub columns: Vec<MysqlTableField>,
+    pub column_options: Vec<String>,
+    pub column_limit: usize,
     /// None represents an unavailable cell. SQL NULL is encoded as Value::Null.
     pub rows: Vec<Vec<Option<Value>>>,
     pub page: u32,

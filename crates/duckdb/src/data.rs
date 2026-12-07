@@ -4,6 +4,8 @@ use datastratum_core::{FilterOperator, TableColumnInfo, TableQuery};
 use std::collections::HashSet;
 pub mod write;
 
+pub const COLUMN_LIMIT: usize = preview::COLUMNS;
+
 pub struct Data {
     session: Session,
     table: Option<Table>,
@@ -12,6 +14,7 @@ pub struct Data {
 
 pub struct Page {
     pub columns: Vec<TableColumnInfo>,
+    pub column_options: Vec<String>,
     pub key_columns: Vec<i16>,
     pub rows: Vec<Vec<Value>>,
     pub has_next: bool,
@@ -56,6 +59,14 @@ impl Session {
 
 impl Data {
     pub fn read(&self, query: &TableQuery, offset: usize) -> Result<Page> {
+        self.read_projected(query, offset, None)
+    }
+    pub fn read_projected(
+        &self,
+        query: &TableQuery,
+        offset: usize,
+        selection: Option<&[String]>,
+    ) -> Result<Page> {
         if !(1..=200).contains(&query.limit)
             || query.filters.len() > 8
             || query.order.len() > 8
@@ -66,14 +77,17 @@ impl Data {
         self.session.status()?;
         let engine = &self.session.engine;
         let result = engine.read(|| {
-            let relation = self.session.resolve_relation(engine, self.table.as_ref())?;
-            let columns = relation.columns;
+            let relation = self.session.resolve_relation_bounded(engine, self.table.as_ref(), preview::DATA_CATALOG_COLUMNS)?;
             let keys = relation
                 .table
-                .map(|t| primary_key(engine, t, &columns))
+                .map(|t| primary_key(engine, t, &relation.columns))
                 .transpose()?
                 .unwrap_or_default();
-            let can_write = self.writable_grid && !relation.limited && !keys.is_empty()
+            let column_options = relation.columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
+            let shadows_rowid = relation.columns.iter().any(|column| column.name.eq_ignore_ascii_case("rowid"));
+            let (columns, keys) = project_columns(relation.columns, keys, selection)?;
+            let projected = columns.len() < column_options.len();
+            let can_write = self.writable_grid && !relation.limited && !projected && !keys.is_empty()
                 && columns.iter().all(|column| cast_type(&column.native_type).is_some());
             let native_columns = relation.table.filter(|_| can_write).map(|table| {
                 let sql = format!("SELECT column_name::VARCHAR, is_nullable::VARCHAR, (column_default IS NOT NULL)::VARCHAR
@@ -172,7 +186,8 @@ impl Data {
             }
             if keys.is_empty() {
                 if relation.table.is_some()
-                    && !columns.iter().any(|c| c.name.eq_ignore_ascii_case("rowid"))
+                    && !shadows_rowid
+                    && !relation.limited
                 {
                     order.push("rowid".into());
                 } else if !order.is_empty() || relation.table.is_some() {
@@ -220,6 +235,7 @@ impl Data {
             } else { None };
             Ok(Page {
                 columns: fields,
+                column_options,
                 key_columns: keys,
                 rows: result.rows,
                 has_next,
@@ -240,7 +256,64 @@ fn get(columns: &[Column], number: i16) -> Result<&Column> {
         .ok_or_else(|| Kind::Invalid.into())
 }
 
-fn cast_type(native: &str) -> Option<&str> {
+fn project_columns(
+    columns: Vec<Column>,
+    keys: Vec<i16>,
+    selection: Option<&[String]>,
+) -> Result<(Vec<Column>, Vec<i16>)> {
+    if selection.is_none() && columns.len() <= COLUMN_LIMIT {
+        return Ok((columns, keys));
+    }
+    let required: HashSet<_> = keys.iter().map(|&index| index as usize).collect();
+    let selected: HashSet<_> = if let Some(names) = selection {
+        if !(1..=COLUMN_LIMIT).contains(&names.len())
+            || names
+                .iter()
+                .any(|name| name.len() > preview::COLUMN_NAME_BYTES || name.contains('\0'))
+        {
+            return Err(Kind::Invalid.into());
+        }
+        let names_set: HashSet<_> = names.iter().map(String::as_str).collect();
+        let indices: HashSet<_> = columns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, column)| names_set.contains(column.name.as_str()).then_some(index))
+            .collect();
+        if names.len() != names_set.len() || names.len() != indices.len() {
+            return Err(Kind::Invalid.into());
+        }
+        required.union(&indices).copied().collect()
+    } else {
+        required
+            .iter()
+            .copied()
+            .chain((0..columns.len()).filter(|index| !required.contains(index)))
+            .take(COLUMN_LIMIT)
+            .collect()
+    };
+    if selected.len() > COLUMN_LIMIT {
+        return Err(Kind::Invalid.into());
+    }
+    let mut positions = vec![0; columns.len()];
+    let picked = columns
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| selected.contains(index))
+        .enumerate()
+        .map(|(new, (old, column))| {
+            positions[old] = new as i16;
+            column
+        })
+        .collect();
+    Ok((
+        picked,
+        keys.into_iter()
+            .map(|index| positions[index as usize])
+            .collect(),
+    ))
+}
+
+pub(super) fn cast_type(native: &str) -> Option<&str> {
     match native {
         "BOOLEAN"
         | "TINYINT"

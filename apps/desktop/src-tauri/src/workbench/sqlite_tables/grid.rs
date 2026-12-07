@@ -431,6 +431,9 @@ pub(crate) async fn sqlite_table_grid(
                     SqliteGridCommand::Query { query } => {
                         data.read_query(Direction::Refresh, Some(query)).await?;
                     }
+                    SqliteGridCommand::Columns { columns, query } => {
+                        data.read_columns(query, columns).await?;
+                    }
                     SqliteGridCommand::Stage { changes } => data.stage_batch(changes).await?,
                     SqliteGridCommand::Review => data.prepare_batch().await?,
                     SqliteGridCommand::Discard { change_id } => {

@@ -334,12 +334,14 @@ pub(crate) async fn mysql_table_page(
     version: u32,
     direction: Direction,
     query: Option<TableQuery>,
+    columns: Option<Vec<String>>,
 ) -> Result<Snapshot> {
     let tab = workbench.mysql_data_tab(&source, &data_id).await?;
     let mut data = tab.data.lock().await;
     tab.owner.current().await?;
     data.check(version)?;
-    data.read_query(&tab.object, direction, query).await?;
+    data.read_query(&tab.object, direction, query, columns)
+        .await?;
     tab.owner.current().await?;
     Ok(data.snapshot.clone())
 }

@@ -131,6 +131,14 @@ export async function verifySqlserver(browser,origin,watch){
     await p.getByText("sys.decimal · NULL").waitFor();await b("sales.order_view").waitFor();
     await b("Open Table Data").click();
     await doc().getByRole("gridcell",{name:"id · 9007199254740993",exact:true}).waitFor();
+    assert.equal(await b("sales.orders").getAttribute("aria-current"),"true");
+    await b("Toggle side panel").click();
+    await b("Reveal in Explorer").click();
+    await p.waitForFunction(()=>document.activeElement?.textContent==="sales.orders");
+    await b("sales.orders").click({button:"right"});
+    await p.getByRole("menuitem",{name:"Show in diagram",exact:true}).waitFor();
+    await p.keyboard.press("Escape");
+    assert.equal((await calls("sqlserver_open")).length,1);
     await b("Next page").click();await doc().getByRole("gridcell",{name:"id · 9007199254740996",exact:true}).waitFor();
     await b("Previous page").click();await doc().getByRole("gridcell",{name:"id · 9007199254740993",exact:true}).waitFor();
     await b("Filter").click();await b("Add filter").click();
@@ -162,7 +170,7 @@ export async function verifySqlserver(browser,origin,watch){
     assert.deepEqual([discovery.afterId,discovery.search,discovery.sessionId],[0,"later","tds-1"]);
     await b("finance.later_table").click();await p.getByText("sys.decimal · NULL").waitFor();
     await search.fill("audit");await search.press("Enter");await b("More objects").click();await b("More objects").waitFor({state:"detached"});
-    assert((await p.getByRole("list",{name:"Tables and views"}).getByRole("button").count())<80);
+    assert((await p.getByRole("list",{name:"Tables and views"}).locator("[data-object-row]").count())<80);
     await p.locator(".tds-object-list [data-object-row]").first().press("End");
     await p.waitForFunction(()=>document.activeElement?.textContent==="logs.audit_200");
     await search.fill("missing");await search.press("Enter");await p.getByText("No matching tables or views.").waitFor();

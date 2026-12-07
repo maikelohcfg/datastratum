@@ -1,0 +1,410 @@
+use super::{
+    State, Workbench, duckdb_writer::Writer, movement_rows::Rows, movement_sqlite::constant,
+    state_cell::StateGuard,
+};
+use crate::{
+    data_movement::adapter::{
+        BatchWrite, Column, Commit, DataType, ForeignKey, Index, Relational, Schema, Table,
+    },
+    workspaces::Workspace,
+};
+use datastratum_core::{
+    DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementObjects, MovementStep,
+    Row, Value,
+};
+use datastratum_duckdb::{
+    Selection, Session,
+    movement::{Batch, Outcome, Relation},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use tokio::sync::mpsc;
+
+struct Endpoint {
+    workspace: Arc<Workspace>,
+    endpoint: MovementEndpoint,
+    selection: Selection,
+    writer: Option<Writer>,
+    revoked: Arc<AtomicBool>,
+}
+
+impl Workbench {
+    pub(crate) async fn movement_duckdb(
+        &self,
+        workspace: Arc<Workspace>,
+        endpoint: MovementEndpoint,
+    ) -> Result<Arc<dyn Relational>, String> {
+        let state = self.state.lock().await;
+        let State::Duckdb(local) = &*state else {
+            return Err(closed());
+        };
+        if local.receipt.session_id != endpoint.id.session_id || workspace.is_closing() {
+            return Err(closed());
+        }
+        let selection = local
+            .run(|session| session.movement_selection())
+            .await
+            .map_err(|error| error.message)?;
+        Ok(Arc::new(Endpoint {
+            workspace,
+            endpoint,
+            selection,
+            writer: local.writer.clone(),
+            revoked: local.revoked.clone(),
+        }))
+    }
+}
+
+fn closed() -> String {
+    "The selected DuckDB or Parquet source has ended.".into()
+}
+
+fn data_type(name: &str) -> DataType {
+    use DataType::*;
+    let integer = |bits, signed| Integer { bits, signed };
+    match name {
+        "BOOLEAN" => Boolean,
+        "TINYINT" => integer(8, true),
+        "SMALLINT" => integer(16, true),
+        "INTEGER" => integer(32, true),
+        "BIGINT" => integer(64, true),
+        "UTINYINT" => integer(8, false),
+        "USMALLINT" => integer(16, false),
+        "UINTEGER" => integer(32, false),
+        "UBIGINT" => integer(64, false),
+        "FLOAT" => Float { bits: 32 },
+        "DOUBLE" => Float { bits: 64 },
+        "VARCHAR" => Text { limit: None },
+        "BLOB" => Bytes { limit: None },
+        "DATE" => Date,
+        "TIME" => Time {
+            fraction: 6,
+            zoned: false,
+        },
+        "TIME_NS" => Time {
+            fraction: 9,
+            zoned: false,
+        },
+        "TIME WITH TIME ZONE" => Time {
+            fraction: 6,
+            zoned: true,
+        },
+        "TIMESTAMP" => Timestamp {
+            fraction: 6,
+            zoned: false,
+        },
+        "TIMESTAMP_MS" => Timestamp {
+            fraction: 3,
+            zoned: false,
+        },
+        "TIMESTAMP_S" => Timestamp {
+            fraction: 0,
+            zoned: false,
+        },
+        "TIMESTAMP_NS" => Timestamp {
+            fraction: 9,
+            zoned: false,
+        },
+        "TIMESTAMP WITH TIME ZONE" => Timestamp {
+            fraction: 6,
+            zoned: true,
+        },
+        "UUID" => Uuid,
+        "JSON" => Json,
+        _ => name
+            .strip_prefix("DECIMAL(")
+            .and_then(|body| body.strip_suffix(')'))
+            .and_then(|body| body.split_once(','))
+            .and_then(|(p, s)| {
+                Some(Decimal {
+                    precision: Some(p.parse().ok()?),
+                    scale: Some(s.parse().ok()?),
+                })
+            })
+            .unwrap_or(Unsupported),
+    }
+}
+
+impl Endpoint {
+    async fn owner(&self) -> Result<StateGuard<'_>, String> {
+        let state = self.workspace.workbench.state.lock().await;
+        if self.workspace.is_closing()
+            || self.revoked.load(Ordering::Acquire)
+            || !matches!(&*state, State::Duckdb(local) if local.receipt.session_id == self.endpoint.id.session_id)
+        {
+            return Err(closed());
+        }
+        Ok(state)
+    }
+
+    fn table(&self, relation: &Relation) -> Table {
+        Table {
+            object: relation.object.clone(),
+            physical_identity: relation.physical_identity.clone(),
+            revision: relation.revision.clone(),
+            columns: relation
+                .columns
+                .iter()
+                .map(|column| Column {
+                    name: column.name.clone(),
+                    native_type: column.native_type.clone(),
+                    data_type: data_type(&column.native_type),
+                    nullable: column.nullable,
+                    writable: !column.generated,
+                    defaulted: column.default.is_some(),
+                })
+                .collect(),
+            primary_key: relation.primary_key.clone(),
+            write_blocker: self.endpoint.write_blocker.clone(),
+        }
+    }
+
+    async fn read<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(Session) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        self.check_current().await?;
+        let selection = self.selection.clone();
+        let active = self.revoked.clone();
+        tokio::task::spawn_blocking(move || {
+            if active.load(Ordering::Acquire) {
+                return Err(closed());
+            }
+            operation(selection.open().map_err(|error| error.to_string())?)
+        })
+        .await
+        .map_err(|_| closed())?
+    }
+
+    async fn write<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(Writer) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let _owner = self.owner().await?;
+        let writer = self
+            .writer
+            .clone()
+            .ok_or_else(|| "The selected DuckDB source is read-only.".to_owned())?;
+        let active = self.revoked.clone();
+        let workspace = self.workspace.clone();
+        tokio::task::spawn_blocking(move || {
+            if workspace.is_closing() || active.load(Ordering::Acquire) {
+                return Err(closed());
+            }
+            operation(writer)
+        })
+        .await
+        .map_err(|_| closed())?
+    }
+
+    async fn resolve(&self, table: &Table) -> Result<Relation, String> {
+        let object = table.object.clone();
+        let relation = self
+            .read(move |session| {
+                session
+                    .movement_inspect(&object)
+                    .map_err(|error| error.to_string())
+            })
+            .await?
+            .ok_or_else(|| "The selected DuckDB table disappeared.".to_owned())?;
+        if &self.table(&relation) != table {
+            return Err("The selected DuckDB table definition changed.".into());
+        }
+        Ok(relation)
+    }
+}
+
+fn receipt(outcome: Outcome, proof: Option<serde_json::Value>) -> BatchWrite {
+    match outcome {
+        Outcome::Committed => BatchWrite {
+            outcome: Commit::Committed,
+            proof,
+            message: "DuckDB confirmed the commit.".into(),
+        },
+        Outcome::Unknown => BatchWrite {
+            outcome: Commit::Unknown,
+            proof,
+            message: "The isolated DuckDB writer did not confirm the transaction.".into(),
+        },
+    }
+}
+
+#[async_trait::async_trait]
+impl Relational for Endpoint {
+    fn endpoint(&self) -> &MovementEndpoint {
+        &self.endpoint
+    }
+
+    async fn check_current(&self) -> Result<(), String> {
+        let _owner = self.owner().await?;
+        let selection = self.selection.clone();
+        tokio::task::spawn_blocking(move || selection.status().map_err(|error| error.to_string()))
+            .await
+            .map_err(|_| closed())?
+    }
+
+    async fn list(&self, after: Option<DiagramObjectRef>) -> Result<MovementObjects, String> {
+        self.read(move |session| {
+            session
+                .movement_list(after.as_ref())
+                .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    async fn inspect(&self, object: &DiagramObjectRef) -> Result<Option<Table>, String> {
+        let object = object.clone();
+        self.read(move |session| {
+            session
+                .movement_inspect(&object)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map(|relation| relation.as_ref().map(|relation| self.table(relation)))
+    }
+
+    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), String> {
+        let relation = self.resolve(table).await?;
+        let active = self.revoked.clone();
+        self.read(move |session| {
+            let mut rows = Rows::new(output);
+            session.movement_stream(&relation, |row| {
+                if active.load(Ordering::Acquire) {
+                    return Err(closed());
+                }
+                rows.push(row)
+            })?;
+            rows.flush()
+        })
+        .await
+    }
+
+    async fn append(
+        &self,
+        table: &Table,
+        columns: &[String],
+        rows: &[Row],
+    ) -> Result<BatchWrite, String> {
+        let relation = self.resolve(table).await?;
+        let proof = serde_json::Value::String(relation.revision.clone());
+        let batch = Batch {
+            relation,
+            columns: columns.to_vec(),
+            rows: rows.to_vec(),
+        };
+        let outcome = self
+            .write(move |writer| writer.append_movement(batch).map_err(|error| error.message))
+            .await?;
+        Ok(receipt(outcome, Some(proof)))
+    }
+
+    async fn verify(
+        &self,
+        table: &Table,
+        columns: &[String],
+        rows: &[Row],
+        proof: &serde_json::Value,
+    ) -> Result<u64, String> {
+        let relation = self.resolve(table).await?;
+        if proof.as_str() != Some(relation.revision.as_str()) {
+            return Err(
+                "The DuckDB write evidence does not belong to this table definition.".into(),
+            );
+        }
+        let batch = Batch {
+            relation,
+            columns: columns.to_vec(),
+            rows: rows.to_vec(),
+        };
+        self.write(move |writer| writer.verify_movement(batch).map_err(|error| error.message))
+            .await
+    }
+
+    async fn schema(&self, table: &Table) -> Result<Schema, String> {
+        let relation = self.resolve(table).await?;
+        let descriptor = table.clone();
+        self.read(move |session| {
+            let source = session
+                .movement_schema(&relation)
+                .map_err(|error| error.to_string())?;
+            let mut issues = source.issues;
+            let mut defaults = Vec::new();
+            for column in relation.columns {
+                if let Some(expression) = column.default {
+                    let kind = data_type(&column.native_type);
+                    let value = match kind {
+                        DataType::Boolean if expression.eq_ignore_ascii_case("true") => {
+                            Some(Value::Bool(true))
+                        }
+                        DataType::Boolean if expression.eq_ignore_ascii_case("false") => {
+                            Some(Value::Bool(false))
+                        }
+                        _ => constant(&expression, kind),
+                    };
+                    if let Some(value) = value {
+                        defaults.push((column.name, value));
+                    } else {
+                        issues.push(format!(
+                            "DuckDB column {} uses a default without an exact portable literal.",
+                            column.name
+                        ));
+                    }
+                }
+            }
+            Ok(Schema {
+                table: descriptor,
+                defaults,
+                issues,
+                indexes: source
+                    .indexes
+                    .into_iter()
+                    .map(|index| Index {
+                        name: index.name,
+                        columns: index.columns,
+                        unique: index.unique,
+                    })
+                    .collect(),
+                foreign_keys: source
+                    .foreign_keys
+                    .into_iter()
+                    .map(|key| ForeignKey {
+                        name: key.name,
+                        columns: key.columns,
+                        target: key.target,
+                        target_columns: key.target_columns,
+                        on_update: DiagramReferentialAction::NoAction,
+                        on_delete: DiagramReferentialAction::NoAction,
+                        deferrable: false,
+                    })
+                    .collect(),
+            })
+        })
+        .await
+    }
+
+    async fn apply_schema(&self, steps: &[MovementStep]) -> Result<BatchWrite, String> {
+        let sql = steps
+            .iter()
+            .map(|step| {
+                step.statement
+                    .clone()
+                    .ok_or_else(|| "A reviewed DuckDB schema statement is missing.".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(receipt(
+            self.write(move |writer| {
+                writer
+                    .apply_movement_schema(sql)
+                    .map_err(|error| error.message)
+            })
+            .await?,
+            None,
+        ))
+    }
+
+    fn can_apply_schema(&self) -> bool {
+        self.writer.is_some()
+    }
+}

@@ -35,8 +35,10 @@ pub async fn live_diagram(database: &Database, page: &DiagramPage) -> Result<Liv
         || page.search.contains('\0')
         || page
             .after
-            .as_ref()
-            .is_some_and(|after| !after.schema.is_empty() || !valid_collection(&after.name))
+            .iter()
+            .chain(&page.exact)
+            .any(|object| !object.schema.is_empty() || !valid_collection(&object.name))
+        || page.related_to.is_some()
     {
         return Err(Error::CollectionName);
     }
@@ -45,6 +47,9 @@ pub async fn live_diagram(database: &Database, page: &DiagramPage) -> Result<Liv
         let mut name = Document::new();
         if let Some(after) = &page.after {
             name.insert("$gt", &after.name);
+        }
+        if let Some(exact) = &page.exact {
+            name.insert("$eq", &exact.name);
         }
         if !page.search.is_empty() {
             name.insert("$regex", Regex { pattern: search_pattern(&page.search), options: "i".into() });
@@ -90,6 +95,10 @@ pub async fn live_diagram(database: &Database, page: &DiagramPage) -> Result<Liv
             columns: Vec::new(),
             details: Vec::new(),
         };
+        if page.names_only == Some(true) {
+            diagram.objects.push(object);
+            continue;
+        }
         if tokio::time::Instant::now() >= deadline {
             object
                 .details

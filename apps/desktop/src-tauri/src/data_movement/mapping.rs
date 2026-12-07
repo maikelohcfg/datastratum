@@ -1,0 +1,270 @@
+use super::adapter::{Column, DataType, Table};
+use datastratum_core::{MovementColumnMapping, MovementMappingReview, Row, Value};
+use std::collections::HashSet;
+
+pub(super) struct Binding {
+    source_index: usize,
+    source: DataType,
+    destination: DataType,
+    nullable: bool,
+}
+
+pub(super) struct Mapping {
+    pub columns: Vec<String>,
+    pub bindings: Vec<Binding>,
+}
+
+fn capacity(source: Option<u32>, destination: Option<u32>) -> bool {
+    destination.is_none_or(|limit| source.is_some_and(|size| size <= limit))
+}
+
+pub(super) fn lossless(source: &DataType, destination: &DataType) -> bool {
+    use DataType::*;
+    match (source, destination) {
+        (Unsupported, _) | (_, Unsupported) => false,
+        (
+            Integer { bits, signed },
+            Integer {
+                bits: target_bits,
+                signed: target_signed,
+            },
+        ) => {
+            if signed == target_signed {
+                bits <= target_bits
+            } else {
+                !signed && *target_signed && bits < target_bits
+            }
+        }
+        (
+            Decimal { precision, scale },
+            Decimal {
+                precision: target_precision,
+                scale: target_scale,
+            },
+        ) => match (precision, scale, target_precision, target_scale) {
+            (_, _, None, None) => true,
+            (Some(p), Some(s), Some(tp), Some(ts)) => {
+                s <= ts && i32::from(*p) - i32::from(*s) <= i32::from(*tp) - i32::from(*ts)
+            }
+            _ => false,
+        },
+        (Float { bits }, Float { bits: target }) => bits <= target,
+        (Text { limit }, Text { limit: target }) | (Bytes { limit }, Bytes { limit: target }) => {
+            capacity(*limit, *target)
+        }
+        (Text { limit }, Utf16Text { limit: target }) => {
+            limit.is_some_and(|limit| limit <= target / 2)
+        }
+        (Utf16Text { limit }, Text { limit: target }) => capacity(Some(*limit), *target),
+        (Utf16Text { limit }, Utf16Text { limit: target }) => limit <= target,
+        (
+            Time { fraction, zoned },
+            Time {
+                fraction: target,
+                zoned: target_zoned,
+            },
+        )
+        | (
+            Timestamp { fraction, zoned },
+            Timestamp {
+                fraction: target,
+                zoned: target_zoned,
+            },
+        ) => zoned == target_zoned && fraction <= target,
+        (TimestampOffset { fraction }, TimestampOffset { fraction: target }) => fraction <= target,
+        (Boolean, Boolean) | (Date, Date) | (Uuid, Uuid) | (Json, Json) => true,
+        _ => false,
+    }
+}
+
+fn mapping_issue(source: &Column, destination: &Column) -> Option<String> {
+    if !destination.writable {
+        return Some("This destination column does not accept explicit values.".into());
+    }
+    if !lossless(&source.data_type, &destination.data_type) {
+        return Some("There is no verified lossless conversion between these native types.".into());
+    }
+    if source.data_type == DataType::Json
+        && !source
+            .native_type
+            .eq_ignore_ascii_case(&destination.native_type)
+    {
+        return Some("The destination uses a different native JSON representation.".into());
+    }
+    None
+}
+
+pub(super) fn review(
+    source: &Table,
+    destination: &Table,
+    selected: Option<&[MovementColumnMapping]>,
+    reviews: &mut Vec<MovementMappingReview>,
+    issues: &mut Vec<String>,
+) -> Mapping {
+    let proposed: Vec<_> = destination
+        .columns
+        .iter()
+        .filter(|column| column.writable && source.columns.iter().any(|c| c.name == column.name))
+        .map(|column| MovementColumnMapping {
+            source: column.name.clone(),
+            destination: column.name.clone(),
+        })
+        .collect();
+    let mut mapped = HashSet::new();
+    let mut plan = Mapping {
+        columns: Vec::new(),
+        bindings: Vec::new(),
+    };
+    for mapping in selected.unwrap_or(&proposed) {
+        let input = source
+            .columns
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.name == mapping.source);
+        let output = destination
+            .columns
+            .iter()
+            .find(|c| c.name == mapping.destination);
+        let issue = match (input, output) {
+            (Some((_, input)), Some(output)) if mapped.insert(mapping.destination.as_str()) => {
+                mapping_issue(input, output)
+            }
+            (Some(_), Some(_)) => Some("Assign only one source to each destination column.".into()),
+            _ => Some("The mapped source or destination column is missing.".into()),
+        };
+        if let Some(message) = &issue {
+            issues.push(format!(
+                "{} → {}. {message}",
+                mapping.source, mapping.destination
+            ));
+        } else if let (Some((source_index, input)), Some(output)) = (input, output) {
+            plan.columns.push(output.name.clone());
+            plan.bindings.push(Binding {
+                source_index,
+                source: input.data_type.clone(),
+                destination: output.data_type.clone(),
+                nullable: output.nullable,
+            });
+        }
+        reviews.push(MovementMappingReview {
+            mapping: mapping.clone(),
+            source_type: input.map_or_else(String::new, |(_, c)| c.native_type.clone()),
+            destination_type: output.map_or_else(String::new, |c| c.native_type.clone()),
+            issue,
+        });
+    }
+    if plan.columns.is_empty() {
+        issues.push("Map at least one source column.".into());
+    }
+    if let Some(reason) = &destination.write_blocker {
+        issues.push(reason.clone());
+    }
+    if destination.primary_key.is_empty() {
+        issues.push(
+            "The destination needs a stable primary key to attribute and verify inserted rows."
+                .into(),
+        );
+    }
+    for column in &destination.columns {
+        if (column.info().required || destination.primary_key.contains(&column.name))
+            && !mapped.contains(column.name.as_str())
+        {
+            issues.push(format!("Map required destination column {}.", column.name));
+        }
+    }
+    plan
+}
+
+impl Mapping {
+    pub fn rows(&self, input: Vec<Row>, width: usize) -> Result<Vec<Row>, String> {
+        input
+            .into_iter()
+            .map(|row| {
+                if row.len() != width {
+                    return Err("The source returned a row with a changed column layout.".into());
+                }
+                self.bindings
+                    .iter()
+                    .map(|binding| {
+                        let value = &row[binding.source_index];
+                        if !binding.nullable && *value == Value::Null {
+                            return Err(
+                                "A source row has NULL in a reviewed non-null destination field."
+                                    .into(),
+                            );
+                        }
+                        convert(value, &binding.source, &binding.destination)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+fn convert(value: &Value, source: &DataType, target: &DataType) -> Result<Value, String> {
+    use DataType::*;
+    match (value, target) {
+        (Value::Float(value), Float { bits: 64 }) if matches!(source, Float { bits: 32 }) => value
+            .parse::<f32>()
+            .map(|value| Value::Float(f64::from(value).to_string()))
+            .map_err(|_| {
+                "A source floating-point value was outside the reviewed native representation."
+                    .into()
+            }),
+        (Value::Null, _)
+        | (Value::Bool(_), Boolean)
+        | (Value::Float(_), Float { .. })
+        | (Value::Decimal(_), Decimal { .. })
+        | (Value::Temporal(_), Date | Time { .. } | Timestamp { .. } | TimestampOffset { .. })
+        | (Value::Uuid(_), Uuid)
+        | (Value::Json(_), Json) => Ok(value.clone()),
+        (Value::Text(text), Text { limit })
+            if limit.is_none_or(|max| text.chars().count() <= max as usize) =>
+        {
+            Ok(value.clone())
+        }
+        (Value::Text(text), Utf16Text { limit })
+            if text.encode_utf16().count() <= *limit as usize =>
+        {
+            Ok(value.clone())
+        }
+        (Value::Bytes(bytes), Bytes { limit })
+            if limit.is_none_or(|max| bytes.len() <= max as usize) =>
+        {
+            Ok(value.clone())
+        }
+        (Value::Int64(n), Integer { bits, signed: true })
+            if n.parse::<i64>().is_ok_and(|n| signed_fits(n, *bits)) =>
+        {
+            Ok(value.clone())
+        }
+        (
+            Value::UInt64(n),
+            Integer {
+                bits,
+                signed: false,
+            },
+        ) if n.parse::<u64>().is_ok_and(|n| {
+            u64::BITS == u32::from(*bits) || n.checked_shr(u32::from(*bits)) == Some(0)
+        }) =>
+        {
+            Ok(value.clone())
+        }
+        (Value::UInt64(n), Integer { bits, signed: true })
+            if n.parse::<i64>().is_ok_and(|n| signed_fits(n, *bits)) =>
+        {
+            Ok(Value::Int64(n.clone()))
+        }
+        _ => Err(
+            "A source value cannot be represented exactly by its reviewed destination type.".into(),
+        ),
+    }
+}
+
+fn signed_fits(number: i64, bits: u8) -> bool {
+    if bits == 0 || bits > 64 {
+        return false;
+    }
+    let shift = 64 - bits;
+    (number << shift) >> shift == number
+}

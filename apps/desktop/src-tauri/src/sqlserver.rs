@@ -1,5 +1,6 @@
 //! Explicit native environment launcher. Each editor owns one TDS connection.
 pub(crate) mod grid;
+mod movement;
 
 use crate::query_export::{QueryOrigin, ResultCapture, RunCapture, UNCONFIRMED_OUTCOME};
 use datastratum_core::{
@@ -83,6 +84,7 @@ struct Editor {
 pub(crate) struct SqlServer {
     enabled: bool,
     opens: Arc<Semaphore>,
+    movement_connections: Arc<Semaphore>,
     editors: Arc<Mutex<HashMap<Uuid, Editor>>>,
     grids: grid::Grids,
 }
@@ -91,6 +93,7 @@ impl SqlServer {
         Self {
             enabled,
             opens: Arc::new(Semaphore::new(8)),
+            movement_connections: Arc::new(Semaphore::new(8)),
             editors: Arc::new(Mutex::new(HashMap::new())),
             grids: Arc::default(),
         }

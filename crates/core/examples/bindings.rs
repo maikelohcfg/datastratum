@@ -135,6 +135,11 @@ use datastratum_core::{
     MongoAggregateSpec, MongoAggregateStatus,
 };
 use datastratum_core::{
+    MovementColumnInfo, MovementColumnMapping, MovementEndpoint, MovementEndpointId,
+    MovementEngine, MovementHistory, MovementMappingReview, MovementMode, MovementObjects,
+    MovementPhase, MovementReceipt, MovementRequest, MovementReview, MovementStep,
+};
+use datastratum_core::{
     MysqlCatalogColumn, MysqlCatalogColumns, MysqlCatalogError, MysqlCatalogErrorKind,
     MysqlCatalogObject, MysqlCatalogObjects, MysqlCatalogSource,
 };
@@ -367,6 +372,20 @@ fn main() -> io::Result<()> {
         TransferProof::decl(&config),
         TransferRangeProof::decl(&config),
         TransferStatus::decl(&config),
+        MovementMode::decl(&config),
+        MovementEngine::decl(&config),
+        MovementEndpointId::decl(&config),
+        MovementEndpoint::decl(&config),
+        MovementObjects::decl(&config),
+        MovementColumnMapping::decl(&config),
+        MovementRequest::decl(&config),
+        MovementColumnInfo::decl(&config),
+        MovementMappingReview::decl(&config),
+        MovementStep::decl(&config),
+        MovementReview::decl(&config),
+        MovementPhase::decl(&config),
+        MovementReceipt::decl(&config),
+        MovementHistory::decl(&config),
         SnapshotCoverage::decl(&config),
         SnapshotKeyKind::decl(&config),
         SnapshotColumn::decl(&config),

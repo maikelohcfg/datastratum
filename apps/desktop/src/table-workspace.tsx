@@ -12,7 +12,8 @@ import { proposalCell, type ProposalCell } from "./mcp-change-native";
 import { Icon } from "./icons";
 import type { ExportSource } from "./export-formats";
 import { useTableController } from "./table-controller";
-import { GridQueryForm } from "./grid-query-form";
+import { useGridQuery } from "./grid-query-form";
+import { connectedGridSource, nextGridCell, useGridColumnOrder } from "./grid-column-order";
 import { GridValueInput, gridEditKey, gridValueKind, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
 import { RowForm, TableDialog, type EditFormState } from "./table-forms";
 import { TableGrid, type CellIndex } from "./table-grid";
@@ -39,8 +40,9 @@ type Props = {
   onCompare: () => void;
   onRisk: (dirty: boolean) => void;
   onSessionState?: (state: string) => void;
+  revealInExplorer?: () => void;
 };
-type Panel = "filter" | "sort" | "row" | "delete" | "review" | "conflict" | "verify" | "inspect" | "foreign" | null;
+type Panel = "row" | "delete" | "review" | "conflict" | "verify" | "inspect" | "foreign" | null;
 
 export function TableWorkspace(props: Props) {
   return (
@@ -70,6 +72,7 @@ function TableDocument({
   onCompare,
   onRisk,
   onSessionState,
+  revealInExplorer,
 }: Props) {
   const controller = useTableController(table, target, initialQuery);
   const { draft, page, watch, review, problem, reading, working, pending, lost, conflict, locked } = controller;
@@ -89,6 +92,7 @@ function TableDocument({
   const [localNote, setLocalNote] = useState("");
   const [inline, setInline] = useState<{ point: CellIndex; text: string; sqlNull: boolean } | null>(null);
   const [focusCell, setFocusCell] = useState<CellIndex | null>(null);
+  const [deleteRow, setDeleteRow] = useState<string | null>(null);
   const beforeDelete = useRef(new Map<string, TableFieldEdit[]>());
   const selectedRows = useGridSelection();
   const activeNow = useRef(active);
@@ -120,7 +124,8 @@ function TableDocument({
   const staged = changes.find(c => c.id === row?.rowId);
   const selectableIds = page?.rows.filter(item => item.hasEditIdentity).map(item => item.rowId) ?? [];
   const selectedIds = selectableIds.filter(id => selectedRows.selected.has(id));
-  const deleteIds = (selectedIds.length ? selectedIds : row?.hasEditIdentity ? [row.rowId] : [])
+  const deleteIds = (panel === "delete" && deleteRow ? selectableIds.filter(id => id === deleteRow)
+    : selectedIds.length ? selectedIds : row?.hasEditIdentity ? [row.rowId] : [])
     .filter(id => changes.find(change => change.id === id)?.action !== "delete");
   const receipt = watch?.receipt;
   const savedCount = receipt?.affectedRows.reduce((total, count) => total + BigInt(count), 0n) ?? 0n;
@@ -128,6 +133,8 @@ function TableDocument({
     if (receipt?.state === "committed" || controller.archived) beforeDelete.current.clear();
   }, [receipt?.state, controller.archived]);
   const busy = working || reading || following;
+  const columnsOrder = useGridColumnOrder(connectedGridSource(target, table.schema, table.name),
+    table.columns.map(column => column.name), !active || !!inline);
   const readOnly = !!table.readOnlyReason || !table.keyColumns.length;
   const canStage =
     !!draft && !controller.draftRisk && !readOnly && !locked && !conflict && !busy && !controller.pageProblem;
@@ -211,7 +218,16 @@ function TableDocument({
     }
   }
   function remove() {
-    if (canStage && !inline && table.canDelete && deleteIds.length) setPanel("delete");
+    if (canStage && !inline && table.canDelete && deleteIds.length) {
+      setDeleteRow(null);
+      setPanel("delete");
+    }
+  }
+  function rowActions(index: number) {
+    const item = page?.rows[index];
+    if (!item || !active || !table.canDelete || !canStage || inline || !item.hasEditIdentity ||
+        changes.some(change => change.id === item.rowId && change.action === "delete")) return [];
+    return [{ label: "Stage row deletion…", run: () => { setDeleteRow(item.rowId); setPanel("delete"); } }];
   }
   async function save(request: TableEditRequest) {
     if (await controller.stage(request)) {
@@ -250,10 +266,15 @@ function TableDocument({
     const next = await controller.prepare();
     if (next && activeNow.current) await controller.apply(next);
   }
-  function editCell(point: CellIndex) {
+  function canEditCell(point: CellIndex) {
     const current = page?.rows[point.row], field = table.columns[point.col];
-    const draftRow = changes.find(change => change.id === current?.rowId);
-    if (!active || !canStage || !table.canUpdate || !field?.updatable || !current?.hasEditIdentity || draftRow?.action === "delete") return;
+    return !!(active && canStage && !inline && table.canUpdate && field?.updatable && current?.hasEditIdentity &&
+      !changes.some(change => change.id === current.rowId && change.action === "delete"));
+  }
+  function editCell(point: CellIndex) {
+    if (!canEditCell(point)) return;
+    const current = page!.rows[point.row], field = table.columns[point.col];
+    const draftRow = changes.find(change => change.id === current.rowId);
     const stagedField = draftRow?.fields.find(edit => edit.column === field.number);
     const input = stagedField ? stagedField.value : postgresInput(current.values[point.col]);
     setCell(point);
@@ -281,11 +302,8 @@ function TableDocument({
         : await controller.discard(current.rowId);
       if (!changed) return;
     }
-    const width = table.columns.length;
-    const index = Math.max(0, Math.min(page.rows.length * width - 1,
-      point.row * width + point.col + (direction === "forward" ? 1 : direction === "backward" ? -1 : 0)));
-    finishEdit(direction === "down" ? { row: Math.min(point.row + 1, page.rows.length - 1), col: point.col }
-      : { row: Math.floor(index / width), col: index % width });
+    const moved = nextGridCell(columnsOrder.order, page.rows.length, { row: point.row, column: point.col }, direction, true);
+    finishEdit({ row: moved.row, col: moved.column });
   }
   function cellEditor(point: CellIndex) {
     if (!inline || inline.point.row !== point.row || inline.point.col !== point.col) return null;
@@ -354,14 +372,16 @@ function TableDocument({
                 : receipt?.state === "rejected"
                   ? "Changes rejected before completion."
                   : null;
-  const query = controller.navigation.query,
-    sort = query.order[0],
-    sortCol = table.columns.find(c => c.number === (sort?.column ?? table.keyColumns[0]));
-  const orderText = sortCol
-    ? sortCol.name +
-      (sort?.descending ? " ↓" : " ↑") +
-      (query.order.length > 1 ? " +" + (query.order.length - 1) : "")
-    : "";
+  const query = controller.navigation.query;
+
+  const gridQuery = useGridQuery({
+    columns: table.columns.map(column => ({ ...column, kind: column.enumOptions ? "enum" : undefined, options: column.enumOptions,
+      contains: /^(?:text|character(?: varying)?(?:\(\d+\))?)$/.test(column.nativeType),
+      between: column.comparable && /^(integer|decimal|date|time|datetime)$/.test(gridValueKind(column.nativeType)),
+    })),
+    keyColumns: table.keyColumns, query, active: active && view === "Data",
+    disabled: !!inline || busy || locked, submit: next => controller.first(next),
+  });
   const notice = localNote || problem;
   return (
     <section
@@ -369,7 +389,7 @@ function TableDocument({
       className="td-workspace"
       aria-label={table.schema + "." + table.name + " Data workspace"}
       onKeyDown={e => {
-        if (!panel && e.altKey && (e.code === "KeyR" || e.key.toLowerCase() === "r")) {
+        if (!panel && !gridQuery.dialog && e.altKey && (e.code === "KeyR" || e.key.toLowerCase() === "r")) {
           e.preventDefault();
           void openReview();
         }
@@ -546,17 +566,17 @@ function TableDocument({
           )}
           <div className="td-toolbar">
             <div>
-              <button aria-label="Filter" disabled={!!inline || busy || locked} onClick={() => setPanel("filter")}>
+              <button aria-label="Filter" disabled={!!inline || busy || locked} onClick={() => gridQuery.open("filter")}>
                 <Icon name="sliders" />
                 Filter{query.filters.length ? " · " + query.filters.length : ""}
               </button>
               <button
                 aria-label="Sort"
                 disabled={!!inline || busy || locked || !table.columns.some(c => c.comparable)}
-                onClick={() => setPanel("sort")}
+                onClick={() => gridQuery.open("sort")}
               >
                 <Icon name="format" />
-                Sort{orderText ? " · " + orderText : ""}
+                Sort
               </button>
               {(reading || pending) && (
                 <button disabled={controller.cancelling} onClick={() => void controller.cancel()}>
@@ -566,6 +586,7 @@ function TableDocument({
               )}
             </div>
             <div>
+              {revealInExplorer && <button onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}
               <button disabled={!!inline || !canStage || !table.canInsert} onClick={insert}>
                 <Icon name="plus" />
                 Insert row
@@ -605,6 +626,7 @@ function TableDocument({
                 onClick={() => onExport({ target, table, query:structuredClone(query) })}><Icon name="export"/>Export…</button>
             </div>
           </div>
+          {gridQuery.chips}
           <TableGrid
             table={table}
             page={page}
@@ -613,6 +635,16 @@ function TableDocument({
             onCell={setCell}
             active={active}
             editable={canStage}
+            canEdit={canEditCell}
+            interactions={{ order: columnsOrder, query: gridQuery, revision: page, active: active && !busy && !inline && !locked,
+              copy: ({row, column}) => {
+                const item = page?.rows[row];
+                if (!item) return null;
+                const edit = changes.find(change => change.id === item.rowId)?.fields.find(field => field.column === table.columns[column].number);
+                return edit ? edit.value ?? "SQL NULL" : postgresInput(item.values[column]) ?? "SQL NULL";
+              },
+              cellActions: ({row, column}) => gridQuery.filterCell(table.columns[column].number, page?.rows[row]?.values[column]),
+              rowActions }}
             follows={!locked && !busy && !controller.pageProblem}
             onEdit={editCell}
             inlineEditor={cellEditor}
@@ -623,7 +655,7 @@ function TableDocument({
               toggle: (key, range) => { if (!inline && !busy) selectedRows.toggle(key, selectableIds, range); },
               togglePage: () => { if (!inline && !busy) selectedRows.togglePage(selectableIds); },
             } : undefined}
-            onInspect={() => setPanel("inspect")}
+            onInspect={point => { setCell(point); setPanel("inspect"); }}
             onDelete={remove}
             onInsert={insert}
             onForeign={chooseForeign}
@@ -720,23 +752,7 @@ function TableDocument({
           )}
         </>
       )}
-      {active && (panel === "filter" || panel === "sort") && (
-        <GridQueryForm
-          mode={panel}
-          columns={table.columns.map(column => ({ ...column,
-            kind: column.enumOptions ? "enum" : undefined, options: column.enumOptions,
-            contains: /^(?:text|character(?: varying)?(?:\(\d+\))?)$/.test(column.nativeType),
-            between: column.comparable && /^(integer|decimal|date|time|datetime)$/.test(gridValueKind(column.nativeType)),
-          }))}
-          keyColumns={table.keyColumns}
-          query={query}
-          close={close}
-          submit={q => {
-            setPanel(null);
-            controller.first(q);
-          }}
-        />
-      )}
+      {gridQuery.dialog}
       {active && panel === "row" && form && (
         <RowForm table={table} form={form} busy={working} problem={problem} save={save} close={close} />
       )}
@@ -744,7 +760,8 @@ function TableDocument({
         <TableDialog
           compact
           title={deleteIds.length === 1 ? "Stage row deletion?" : "Stage " + deleteIds.length + " row deletions?"}
-          subtitle={table.schema + "." + table.name + (!selectedIds.length && row ? " · " + identityLabel(table, row.values) : "")}
+          subtitle={table.schema + "." + table.name + (deleteRow ? " · " + identityLabel(table, page?.rows.find(item => item.rowId === deleteRow)?.values ?? null)
+            : !selectedIds.length && row ? " · " + identityLabel(table, row.values) : "")}
           close={close}
           footer={
             <>

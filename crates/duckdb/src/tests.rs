@@ -514,6 +514,68 @@ fn table_data_filters_and_sorts_exact_bound_values_in_database_and_parquet() {
     }
 }
 
+#[test]
+fn wide_duckdb_and_parquet_table_data_can_read_late_fields() {
+    use datastratum_core::TableQuery;
+    let f = Fixture::new();
+    let path = f.root.path().join("wide.parquet");
+    let attachment = literal(f.db.to_str().unwrap());
+    let engine = Engine::open(None).unwrap();
+    engine.execute("LOAD parquet").unwrap();
+    engine
+        .execute(&format!("ATTACH {attachment} AS wide"))
+        .unwrap();
+    let fields = (0..65)
+        .map(|i| format!("c{i} INTEGER"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    engine
+        .execute(&format!(
+            "CREATE TABLE wide.main.projected({fields}, id BIGINT PRIMARY KEY);
+         INSERT INTO wide.main.projected(c64,id) VALUES(18,9007199254740993),(19,9007199254740994);
+         COPY wide.main.projected TO {} (FORMAT PARQUET)",
+            literal(path.to_str().unwrap())
+        ))
+        .unwrap();
+    drop(engine);
+    let query = TableQuery {
+        limit: 1,
+        ..Default::default()
+    };
+    let database = f.select(SourceKind::Database).open().unwrap();
+    let table = database
+        .tables()
+        .iter()
+        .find(|table| table.name == "projected")
+        .unwrap();
+    let data = database.open_data_for(Some(table), true).unwrap();
+    let first = data.read(&query, 0).unwrap();
+    assert_eq!(first.column_options.len(), 66);
+    assert_eq!(first.columns.len(), data::COLUMN_LIMIT);
+    assert_eq!(first.key_columns, [63]);
+    assert!(!first.can_write && first.has_next);
+    let selected = ["c64".into()];
+    let page = data.read_projected(&query, 1, Some(&selected)).unwrap();
+    assert_eq!(
+        page.rows,
+        [vec![
+            Value::Int64("19".into()),
+            Value::Int64("9007199254740994".into())
+        ]]
+    );
+    assert!(!page.can_write);
+
+    let parquet = Selection::capture(&path, &f.root.path().join("state"), SourceKind::Parquet)
+        .unwrap()
+        .open()
+        .unwrap();
+    let data = parquet.open_data(None).unwrap();
+    let page = data.read_projected(&query, 0, Some(&selected)).unwrap();
+    assert_eq!(page.column_options.len(), 66);
+    assert_eq!(page.rows, [vec![Value::Int64("18".into())]]);
+    assert!(page.key_columns.is_empty() && !page.can_write);
+}
+
 #[cfg(target_os = "linux")]
 fn writable_fixture() -> (TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();

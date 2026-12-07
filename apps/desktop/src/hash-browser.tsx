@@ -7,7 +7,8 @@ import { keyAuthentication } from "./key-profile";
 import type { HashRead, HashView } from "./hash-read";
 import { gridEditKey, useGridSelection } from "./grid-edit-controls";
 import { PageCheckbox } from "./nosql-grid-controls";
-import { compareKeyBytes, emptyKeyQuery, keyIdentity, KeyGridEntry, KeyGridToolbar, KeyMutationReview, KeyQueryDialog, KeyRowActions, useKeyGrid } from "./key-grid";
+import { GridMore, isMenuKey, useGridActions } from "./grid-actions";
+import { compareKeyBytes, emptyKeyQuery, keyIdentity, KeyGridEntry, KeyGridToolbar, KeyMutationReview, KeyQueryDialog, useKeyGrid } from "./key-grid";
 import "./hash-browser.css";
 
 const limits={entry_limit:"The reply exceeded 256 field names.",key_limit:"The next field name exceeded 4 KiB.",byte_limit:"The next field name exceeded the 128 KiB batch budget."};
@@ -103,7 +104,7 @@ function FieldDetail({s,reopen}:{s:HashView;reopen:() => void}) {
       {context.map(c=><span key={c}>{c}</span>)}</div>{display}
     {!s.ended && !detail.reading && <p className="kb-observation"><Icon name="info"/>Field names and values are read separately.</p>}</>;
 }
-export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
+export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active:boolean;revealInExplorer?:()=>void}) {
   const s=hash.state!, p=s.page, info=contents(s), [sourceOpen,setSourceOpen]=useState(false);
   const [focused,setFocused]=useState(0),[face,setFace]=useState(false);
   const options=useRef<HTMLDivElement>(null),h=useRef<HTMLHeadingElement>(null),scroll=useRef<HTMLDivElement>(null);
@@ -112,7 +113,7 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
   const locked=s.ended || !!s.reopening, pending=s.phase === "opening" || s.phase === "scan";
   const grid = useKeyGrid(s.entry.target.sessionId), selection = useGridSelection();
   const [queryDialog, setQueryDialog] = useState<"pattern" | "exact" | null>(null), [sorted, setSorted] = useState(false);
-  const [inserting, setInserting] = useState(false), [menu, setMenu] = useState<number | null>(null);
+  const [inserting, setInserting] = useState(false);
   const [editing, setEditing] = useState<{ index: number; text: string } | null>(null);
   const [drafts, setDrafts] = useState<Record<number, number[]>>({});
   const [inputError, setInputError] = useState("");
@@ -121,6 +122,7 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
   if (sorted) order.sort((a, b) => compareKeyBytes(fields[a], fields[b]));
   const ids = [...new Set(order.map(i => keyIdentity(fields[i])))];
   const gridDisabled = locked || pending || !s.source || grid.busy || !!grid.review;
+  const rowActions = useGridActions<number>(active && !gridDisabled && !editing, p?.pageId);
   function focusRow(i:number) {
     const row=options.current?.querySelector<HTMLButtonElement>('[data-field-index="' + i + '"]');
     (row ?? document.querySelector<HTMLElement>("#hash-next:enabled, #hash-restart:enabled"))?.focus({preventScroll:true});
@@ -135,7 +137,7 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
       if (!document.querySelector("dialog[open]") && ["","kb-browse-fields","hash-restart","hash-next","hash-read-again"].includes(document.activeElement?.id ?? "")) focusRow(0);
     }
   },[s.phase,p,active]);
-  useLayoutEffect(() => { selection.clear(); setDrafts({}); setEditing(null); setMenu(null); nextEdit.current = null; }, [p?.pageId]);
+  useLayoutEffect(() => { selection.clear(); setDrafts({}); setEditing(null); nextEdit.current = null; }, [p?.pageId]);
   useLayoutEffect(() => {
     const i = nextEdit.current, value = s.detail?.receipt?.value;
     if (i !== null && i === s.detail?.index && value?.kind === "bytes") {
@@ -177,7 +179,6 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
     void grid.stage({ change: { kind: "edit_hash", hashId: s.source.hashId, pageId: p.pageId, fields } });
   }
   function deleteFields(indices: number[]) {
-    setMenu(null);
     stage(indices.map(index => ({index, value: null})));
   }
   function reopen() { if (!s.reopening) { masterFocus.current=true; void hash.reopen(); } }
@@ -188,12 +189,13 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
     <header className="kb-heading kh-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="table"/></span>
       <div><h1>Hash fields</h1><p id="hash-path"><Icon name="key"/><KeyName label={escapedKey(s.entry.key)} empty={!s.entry.key.length}/></p></div></div>
       <div className="kb-heading-actions">{grid.archive && <button className="ks-badge" data-warning="true" onClick={grid.recall}>View uncertain field write</button>}
+        {revealInExplorer && <button className="kb-button" onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}
         <button className="kb-button" disabled={!s.source} onClick={()=>setSourceOpen(true)} aria-haspopup="dialog"><Icon name="route"/>Source</button></div></header>
     <div className="kb-body" data-view={face && s.detail ? "detail" : "keys"}><section className="kb-master" aria-labelledby="hash-list-title">
       <header className="kb-pane-heading"><div><h2 id="hash-list-title">Returned fields</h2><p id="hash-batch-label">{s.query?.exact != null ? "Exact field lookup" : sorted && p ? "Batch " + p.batch + " · Byte order in this batch" : info.batch}</p></div>
         <button id="hash-restart" className="kb-button" disabled={s.reopening || !s.source || !s.ended && (pending || initial)} onClick={()=>s.ended ? reopen() : scan(false)}>
           <Icon name={s.ended ? "plug" : "refresh"}/>{s.ended ? "Reopen session" : "Restart scan"}</button></header>
-      <KeyGridToolbar scope="fields" keys={ids} selected={selection.selected} disabled={gridDisabled} reversed={sorted}
+      <KeyGridToolbar scope="fields" keys={ids} selected={selection.selected} disabled={gridDisabled} sorted={sorted} query={s.query}
         toggle={() => selection.togglePage(ids)} sort={() => setSorted(value => !value)}
         remove={() => deleteFields(ids.filter(id => selection.selected.has(id)).map(id => fields.findIndex(field => keyIdentity(field) === id)))}
         filter={() => setQueryDialog("pattern")} exact={() => setQueryDialog("exact")}
@@ -208,7 +210,8 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
         {p && order.map(i => {
           const label = labels[i], id = keyIdentity(fields[i]);
           return <div className="nosql-record-row" key={i} data-selected={selection.selected.has(id)}
-            onContextMenu={event => { if (!gridDisabled) { event.preventDefault(); setMenu(i); } }}>
+            onContextMenu={event => rowActions.open(event, i)}
+            onKeyDown={event => { if (isMenuKey(event)) rowActions.open(event, i); }}>
             <span className="nosql-row-checkbox"><PageCheckbox label={"Select field " + label}
               checked={selection.selected.has(id)} disabled={gridDisabled} change={extend => selection.toggle(id,ids,extend)}/></span>
             <button className="kb-row" role="option" data-field-index={i} tabIndex={i === focused ? 0 : -1}
@@ -217,6 +220,8 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
               onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); editField(i); } }}>
               <span><Icon name="table"/><code><KeyName label={label} empty={!fields[i].length} emptyLabel="Empty field name"/></code></span><small>{fields[i].length}</small>
             </button>
+            <GridMore label={"Actions for hash field " + label} disabled={gridDisabled || !!editing}
+              open={event => rowActions.open(event, i)}/>
             {editing?.index === i && <input aria-label={"Hex bytes for " + label} value={editing.text} autoFocus maxLength={12288}
               onChange={event => setEditing({index:i,text:event.target.value})} onKeyDown={event => gridEditKey(event, {
                 cancel: () => setEditing(null),
@@ -248,10 +253,17 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
     {active && queryDialog && <KeyQueryDialog field mode={queryDialog} current={s.query} submit={query => scan(false,query)} close={() => setQueryDialog(null)}/>}
     {active && inserting && s.source && <KeyGridEntry field busy={grid.busy} error={grid.error} close={() => setInserting(false)}
       submit={(field,value) => grid.stage({ change: { kind: "insert_hash_field", hashId: s.source!.hashId, field, value } })}/>}
-    {active && menu !== null && fields[menu] && <KeyRowActions name={fields[menu]} label="Hash field actions" close={() => setMenu(null)}>
-      <button className="kb-button" onClick={() => { setMenu(null); editField(menu); }}>Edit field</button>
-      <button className="kb-button" onClick={() => deleteFields([menu])}>Review field deletion</button>
-    </KeyRowActions>}
+    {rowActions.render(index => {
+      const field = fields[index], id = keyIdentity(field);
+      return [
+        { label: "Inspect field", run: () => choose(index) },
+        { label: "Find this exact field", run: () => scan(false, { pattern: null, exact: field }) },
+        { label: "Copy escaped field name", run: () => void rowActions.copy(fieldLabel(field)) },
+        { label: selection.selected.has(id) ? "Deselect field" : "Select field", run: () => selection.toggle(id, ids) },
+        { label: "Edit field", run: () => editField(index) },
+        { label: "Review field deletion", run: () => deleteFields([index]) },
+      ];
+    }, () => "Hash field actions")}
     {active && <KeyMutationReview grid={grid} refresh={() => scan(false)} reopen={s.ended ? reopen : undefined}/>}
   </section>;
 }

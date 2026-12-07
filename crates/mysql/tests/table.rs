@@ -342,6 +342,7 @@ async fn grid_batch_data() {
     };
     let mut writer = open().await.unwrap();
     let mut fresh = open().await.unwrap();
+    check_wide_tables(&mut writer).await;
     let object = table("fixture_grid");
     let text = |value: &str| Value::Text(value.into());
     let temporal = |value: &str| Value::Temporal(value.into());
@@ -478,4 +479,89 @@ async fn grid_batch_data() {
             .all(|row| row.state == MysqlTableObservation::Proposed)
     );
     fresh.close().await.unwrap();
+}
+
+async fn check_wide_tables(client: &mut MysqlConnection) {
+    use datastratum_core::{FilterOperator, TableFilter, TableQuery};
+
+    let query = TableQuery {
+        limit: 1,
+        ..Default::default()
+    };
+    for width in [65, 129, 257] {
+        let target = table(&format!("fixture_wide_{width}"));
+        let page = client.table_grid_page(&target, &query, None).await.unwrap();
+        assert_eq!(page.column_options.len(), width);
+        assert_eq!(page.columns.len(), 64);
+        assert_eq!(page.columns[63].name, "id");
+        assert_eq!(page.grid_keys(), &[63]);
+        assert!(page.read_only.is_some());
+        assert!(page.grid_batch().is_err());
+        assert!(page.columns.iter().all(|field| !field.editable));
+        let late = format!("c{}", width - 3);
+        let selection = [late, "large_value".into(), "weight".into()];
+        let cursor = page.grid_next.as_ref();
+        assert_eq!(
+            client
+                .table_grid_page_with_columns(&target, &query, cursor, Some(&selection))
+                .await
+                .unwrap_err()
+                .kind,
+            TableFailure::Changed
+        );
+        let page = client
+            .table_grid_page_with_columns(&target, &query, None, Some(&selection))
+            .await
+            .unwrap();
+        assert_eq!(page.grid_keys(), &[3]);
+        assert_eq!(page.rows[0][0], Some(Value::Int64("7".into())));
+        assert!(matches!(&page.rows[0][1], Some(Value::Text(text))
+            if text.len() == 16_000 && text.bytes().all(|byte| byte == b'x')));
+        assert_eq!(page.rows[0][2], None);
+        assert_eq!(
+            page.rows[0][3],
+            Some(Value::Int64("9007199254740993".into()))
+        );
+        let next = client
+            .table_grid_page_with_columns(
+                &target,
+                &query,
+                page.grid_next.as_ref(),
+                Some(&selection),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.rows[0][0], Some(Value::Int64("8".into())));
+        assert!(next.grid_next.is_none());
+        let filtered = TableQuery {
+            filters: vec![TableFilter {
+                column: 0,
+                operator: FilterOperator::Eq,
+                value: Some(Value::Int64("8".into())),
+            }],
+            ..query.clone()
+        };
+        let page = client
+            .table_grid_page_with_columns(&target, &filtered, None, Some(&selection))
+            .await
+            .unwrap();
+        assert_eq!(
+            page.rows[0][3],
+            Some(Value::Int64("9007199254740994".into()))
+        );
+    }
+    let target = table("fixture_wide_keyless");
+    let page = client
+        .table_grid_page_with_columns(&target, &query, None, Some(&["c66".into()]))
+        .await
+        .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert!(page.read_only.is_some() && page.grid_next.is_none());
+    assert_eq!(page.column_options.len(), 66);
+    assert!(page.grid_keys().is_empty());
+    let rejected = client
+        .table_grid_page_with_columns(&target, &query, None, Some(&["missing".into()]))
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.kind, TableFailure::Invalid);
 }

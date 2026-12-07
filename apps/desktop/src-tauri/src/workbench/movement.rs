@@ -1,0 +1,74 @@
+use super::{State, Workbench};
+use crate::{data_movement::endpoints::network_endpoint, workspaces::Workspace};
+use datastratum_core::{
+    DuckdbSourceKind, MovementEndpoint, MovementEndpointId, MovementEngine, SqliteFileAccess,
+};
+use datastratum_mysql::Family;
+
+impl Workbench {
+    /// List only already opened targets. Selecting a movement endpoint never opens a profile.
+    pub(crate) async fn movement_endpoint(
+        &self,
+        workspace: &Workspace,
+    ) -> Option<MovementEndpoint> {
+        let state = self.state.lock().await;
+        if workspace.is_closing() {
+            return None;
+        }
+        let local = |session_id: &str, name: &str, database: &str, engine, write_blocker| {
+            MovementEndpoint {
+                id: MovementEndpointId {
+                    workspace_id: workspace.key().to_string(),
+                    session_id: session_id.into(),
+                },
+                engine,
+                name: name.into(),
+                database: database.into(),
+                environment: "Local".into(),
+                write_blocker,
+            }
+        };
+        match &*state {
+            State::Connected(connection) => Some(network_endpoint(
+                workspace,
+                MovementEngine::Postgres,
+                &connection.target,
+            )),
+            State::Mysql(connection) => {
+                let engine = match connection.client.report().family? {
+                    Family::Mysql => MovementEngine::Mysql,
+                    Family::Mariadb => MovementEngine::Mariadb,
+                };
+                Some(network_endpoint(workspace, engine, &connection.target))
+            }
+            State::Sqlite(file) => Some(local(
+                &file.receipt.session_id,
+                &file.receipt.name,
+                "main",
+                MovementEngine::Sqlite,
+                (file.receipt.access == SqliteFileAccess::ReadOnly)
+                    .then(|| "The SQLite file was opened read-only.".into()),
+            )),
+            State::Duckdb(file) => {
+                let parquet = file.receipt.kind == DuckdbSourceKind::Parquet;
+                Some(local(
+                    &file.receipt.session_id,
+                    &file.receipt.name,
+                    &file.receipt.database_name,
+                    if parquet {
+                        MovementEngine::Parquet
+                    } else {
+                        MovementEngine::Duckdb
+                    },
+                    if parquet {
+                        Some("Parquet is a read-only source.".into())
+                    } else {
+                        (!file.receipt.writable)
+                            .then(|| "The DuckDB file was opened read-only.".into())
+                    },
+                ))
+            }
+            _ => None,
+        }
+    }
+}

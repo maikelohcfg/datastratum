@@ -105,6 +105,7 @@ pub(super) struct LocalSession {
     pub(super) receipt: Box<SqliteFileReceipt>,
     pub(super) file: Arc<Mutex<driver::Session>>,
     pub(super) catalog: Option<super::sqlite_catalog::Listed>,
+    pub(super) explorer_catalog: Option<super::sqlite_catalog::Listed>,
     pub(super) editors: super::sqlite_editors::Editors,
     pub(super) tables: super::sqlite_tables::Tables,
 }
@@ -302,6 +303,7 @@ impl Workbench {
             receipt: receipt.clone(),
             file: Arc::new(Mutex::new(file)),
             catalog: None,
+            explorer_catalog: None,
             editors: Default::default(),
             tables: Default::default(),
         }));

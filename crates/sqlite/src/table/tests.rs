@@ -42,6 +42,56 @@ fn initial() -> Fixture {
     )
 }
 #[test]
+fn wide_table_projects_later_columns_and_keeps_the_native_key() {
+    let columns = (1..=128)
+        .map(|i| format!("c{i} INTEGER"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let fixture = Fixture::new(&format!(
+        "CREATE TABLE wide({columns}, note TEXT, id INTEGER PRIMARY KEY);
+         INSERT INTO wide(c128,note,id) VALUES (7,'λ',9007199254740993),(8,'',9007199254740994);
+         CREATE TABLE keyless({columns}, note TEXT);
+         INSERT INTO keyless(note) VALUES ('a'),('b');"
+    ));
+    let mut session = fixture.session(Access::ReadWrite);
+    let mut wide = table(&mut session, "wide");
+    let page = wide.page(None).unwrap();
+    assert_eq!(page.columns.len(), TABLE_GRID_COLUMN_LIMIT);
+    assert_eq!(page.column_options.len(), 130);
+    assert_eq!(page.key, [127]);
+    assert_eq!(page.columns[127].name, "id");
+    assert!(page.read_only.is_some() && !page.can_delete());
+    assert!(page.review(0, 0, "9").is_err());
+
+    let query = datastratum_core::TableQuery {
+        limit: 1,
+        ..Default::default()
+    };
+    let first = wide
+        .page_with_columns(&query, &["c128".into(), "note".into()])
+        .unwrap();
+    assert_eq!(first.key, [2]);
+    assert_eq!(
+        first.rows[0],
+        [
+            Some(Value::Int64("7".into())),
+            Some(Value::Text("λ".into())),
+            Some(Value::Int64("9007199254740993".into()))
+        ]
+    );
+    wide.validate().unwrap();
+    let second = wide.page_with(&query, first.next.as_ref()).unwrap();
+    assert_eq!(second.rows[0][0], Some(Value::Int64("8".into())));
+    assert!(second.next.is_none());
+    assert!(wide.page_with_columns(&query, &["unknown".into()]).is_err());
+    assert_eq!(wide.page_with(&query, None).unwrap().columns, first.columns);
+
+    let mut keyless = table(&mut session, "keyless");
+    let page = keyless.page_with_columns(&query, &["note".into()]).unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert!(page.read_only.is_some() && page.key.is_empty() && page.next.is_none());
+}
+#[test]
 fn mixed_storage_classes_and_whole_row_verification() {
     let f = initial();
     let mut s = f.session(Access::ReadWrite);

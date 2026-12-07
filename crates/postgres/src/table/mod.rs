@@ -6,12 +6,14 @@ mod catalog;
 pub mod changes;
 mod export;
 pub mod import;
+mod movement;
 
 pub(crate) use browse::next_safe_xmin_cycle;
 pub use browse::{
     ForeignTarget, PageCursor, RowIdentity, RowVersion, TablePage, TableRow, VerificationKey,
 };
 pub use builder::{BuilderCatalog, BuilderError};
+pub use movement::MovementIdentity;
 
 use std::fmt;
 use std::future::ready;

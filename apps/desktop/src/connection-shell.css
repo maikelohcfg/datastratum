@@ -82,3 +82,8 @@
 .explorer-object-rows[data-windowed=true] { position:relative; overflow-anchor:none; }
 .explorer-object-rows[data-windowed=true] > li { position:absolute; inset-inline:0; height:26px; }
 .explorer-object-rows .tree-item { height:26px; min-height:26px; }
+
+.explorer-row-menu-trigger { flex: none; width: 24px; height: 25px; font-size: 17px; }
+.explorer-line > .tree-item { flex: 1; }
+.explorer-context-menu { position: fixed; inset: auto; z-index: 30; max-width: calc(100vw - 8px); }
+.explorer-context-menu button:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; }

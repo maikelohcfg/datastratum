@@ -25,3 +25,4 @@
  .tds-shell .side-panel {grid-column:3;z-index:5;width:min(250px,90%);box-shadow:4px 0 12px #17223a22;}
  .tds-shell .sql-toolbar {padding:4px;}.tds-shell .sql-actions {gap:3px;}.tds-shell .sql-button{padding:0 4px;}
 }
+.tds-explorer-host { display: contents; }

@@ -8,17 +8,27 @@ use std::collections::BTreeMap;
 use tokio_postgres::Client;
 
 const TABLES: &str = r#"
-SELECT c.oid, n.nspname::text, c.relname::text
-FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-WHERE c.relkind IN ('r','p','f') AND (n.nspname NOT IN ('pg_catalog','information_schema') OR $4 OR $5::text IS NOT NULL)
-  AND n.nspname !~ '^pg_(toast|temp)'
-  AND has_schema_privilege(n.oid,'USAGE')
-  AND (has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-       OR has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
-  AND (n.nspname::text COLLATE "C",c.relname::text COLLATE "C") > ($1,$2)
-  AND ($3='' OR strpos(lower(n.nspname::text || '.' || c.relname::text),lower($3))>0)
-  AND ($5::text IS NULL OR (n.nspname::text COLLATE "C"=$5 AND c.relname::text COLLATE "C"=$6))
-ORDER BY n.nspname::text COLLATE "C",c.relname::text COLLATE "C" LIMIT $7
+WITH visible AS NOT MATERIALIZED (
+    SELECT c.oid,n.nspname::text COLLATE "C" AS schema,c.relname::text COLLATE "C" AS name
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE c.relkind IN ('r','p','f') AND n.nspname !~ '^pg_(toast|temp)'
+      AND has_schema_privilege(n.oid,'USAGE')
+      AND (has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+           OR has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+), focus AS (
+    SELECT oid FROM visible WHERE schema=$8::text AND name=$9
+), related AS (
+    SELECT oid FROM focus
+    UNION SELECT k.conrelid FROM focus f JOIN pg_constraint k ON k.confrelid=f.oid AND k.contype='f'
+    UNION SELECT k.confrelid FROM focus f JOIN pg_constraint k ON k.conrelid=f.oid AND k.contype='f'
+)
+SELECT oid,schema,name FROM visible
+WHERE (schema,name)>($1,$2)
+  AND (schema NOT IN ('pg_catalog','information_schema') OR $4 OR $5::text IS NOT NULL OR oid IN (SELECT oid FROM focus))
+  AND ($3='' OR strpos(lower(schema || '.' || name),lower($3))>0)
+  AND ($5::text IS NULL OR (schema=$5 AND name=$6))
+  AND ($8::text IS NULL OR oid IN (SELECT oid FROM related))
+ORDER BY schema,name LIMIT $7
 "#;
 
 pub(super) const COLUMNS: &str = r#"
@@ -109,6 +119,8 @@ async fn observe(client: &Client, page: &DiagramPage) -> Result<LiveDiagram, Err
     });
     let exact_schema = page.exact.as_ref().map(|table| table.schema.as_str());
     let exact_name = page.exact.as_ref().map(|table| table.name.as_str());
+    let related_schema = page.related_to.as_ref().map(|table| table.schema.as_str());
+    let related_name = page.related_to.as_ref().map(|table| table.name.as_str());
     let mut tables = client
         .query(
             TABLES,
@@ -120,6 +132,8 @@ async fn observe(client: &Client, page: &DiagramPage) -> Result<LiveDiagram, Err
                 &exact_schema,
                 &exact_name,
                 &(DIAGRAM_MAX_OBJECTS as i64 + 1),
+                &related_schema,
+                &related_name,
             ],
         )
         .await
@@ -136,6 +150,11 @@ async fn observe(client: &Client, page: &DiagramPage) -> Result<LiveDiagram, Err
         catalog.table(name.clone())?;
         objects.insert(row.try_get(0).map_err(native)?, name.clone());
         last = Some(name);
+    }
+    if page.names_only == Some(true) {
+        let mut diagram = catalog.finish();
+        diagram.next_after = last.filter(|_| more);
+        return Ok(diagram);
     }
     let ids: Vec<_> = objects.keys().copied().collect();
     for row in client
