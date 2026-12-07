@@ -42,7 +42,7 @@ import {verifyPostgresImport} from "../tests/postgres-import-browser.mjs";
 import { verifyTableData } from "./table-data-browser.mjs";
 import { verifyExports } from "./export-browser.mjs";
 import { verifyQueryBuilder } from "./query-builder-browser.mjs";
-import { verifySqlEditorDev, verifySqlWorkspace } from "./sql-workspace-browser.mjs";
+import { verifyMysqlEditorCaret, verifySqlEditorDev, verifySqlWorkspace } from "./sql-workspace-browser.mjs";
 import { verifySqlParameters } from "./sql-parameters-browser.mjs";
 import { verifySqlEstimate } from "./sql-estimate-browser.mjs";
 import { verifyQueryHistory } from "../tests/query-history-browser.mjs";
@@ -76,7 +76,7 @@ const suites = [
   verifyMongoAggregation, verifyKeyBrowser, verifyKeyProfiles, verifyMysqlProfiles,
   verifySqliteFiles, verifyDuckdbSources, verifyDuckdbWritableData, verifyDuckdbSql, verifyAnalytics,
   verifySqliteCatalog, verifySqliteSql, verifySqliteTable, verifyMysqlCatalog, verifyMysqlSql,
-  verifyMysqlTable, verifyKeyEditing, verifyHashBrowser, verifySqlWorkspace, verifySqlEditorDev,
+  verifyMysqlTable, verifyKeyEditing, verifyHashBrowser, verifySqlWorkspace, verifySqlEditorDev, verifyMysqlEditorCaret,
   verifySqlParameters, verifySqlEstimate, verifyQueryHistory, verifyPrivateDrafts,
   verifyTableData, verifyPostgresImport, verifyCustomerTransfer, verifyCustomerComparison,
   verifyPostgresBackup, verifySchemaSnapshots, verifyPhysicalEr, verifyLiveDiagram, verifyLiveDiagramSchema, verifyPostgresAdmin,

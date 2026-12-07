@@ -22,6 +22,34 @@ const renderSinks = new Map([
     ["containerDomNode.innerHTML = trustedhtml;", "containerDomNode.replaceChildren(editorLineFragment(trustedhtml));"],
   ]],
 ]);
+const viewLineLayout = [
+  [
+    "this._renderedViewLine.domNode = createFastDomNode(domNode);",
+    `this._renderedViewLine.domNode = createFastDomNode(domNode);
+            this._renderedViewLine.domNode.setPosition('absolute');
+            this.layoutLine(...this._renderedGeometry);`,
+  ],
+  [
+    `sb.appendString('style="top:');
+        sb.appendString(String(deltaTop));
+        sb.appendString('px;height:');
+        sb.appendString(String(lineHeight));
+        sb.appendString('px;line-height:');
+        sb.appendString(String(lineHeight));
+        if (lineData.textDirection === TextDirection.RTL) {
+            sb.appendString('px;padding-right:');
+            sb.appendString(String(options.verticalScrollbarSize));
+        }
+        sb.appendString('px;" class="');`,
+    `this._renderedGeometry = [lineNumber, deltaTop, lineHeight];
+        if (lineData.textDirection === TextDirection.RTL) {
+            sb.appendString('style="padding-right:');
+            sb.appendString(String(options.verticalScrollbarSize));
+            sb.appendString('px;" ');
+        }
+        sb.appendString('class="');`,
+  ],
+];
 export default defineConfig({
   build: { assetsInlineLimit: 0, license: { fileName: "third-party-licenses.md" } },
   optimizeDeps: { include: ["sql-formatter"], exclude: ["monaco-editor"] },
@@ -58,6 +86,14 @@ export default defineConfig({
       // Vite serves dependency modules with a version query in development.
       const id = moduleId.split("?", 1)[0];
       if (!id.includes("/monaco-editor/esm")) return;
+      if (id.endsWith("/viewLines/viewLine.js")) {
+        // Match Monaco's gutter and cursor layout on the first paint of every
+        // text row, including rows replaced during asynchronous tokenization.
+        for (const [original, replacement] of viewLineLayout) {
+          if (code.split(original).length !== 2) this.error("Review Monaco's view-line layout integration for this version.");
+          code = code.replace(original, replacement);
+        }
+      }
       const rendersGeometry = id.includes("/vs/editor/browser/viewParts/") || id.endsWith("/view/viewOverlays.js")
         || id.endsWith("/view/domLineBreaksComputer.js") || id.endsWith("/viewLayout/viewLineRenderer.js");
       const changedGeometry = rendersGeometry && code.includes('style="');
