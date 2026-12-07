@@ -40,6 +40,10 @@
 .mt-stage { padding:10px 16px 12px; background:var(--dark-surface, #f7f9fc); }
 .mt-stage header { margin-bottom:8px; color:var(--text); }
 .mt-stage header>.icon { width:15px; height:15px; color:var(--action); }
+.mt-stage header>.mt-actions { flex-wrap:wrap; justify-content:flex-end; }
+.mt-grid-drafts { max-height:180px; overflow:auto; display:grid; gap:4px; }
+.mt-saved { padding:8px 16px; font-size:12px; color:var(--sub); border-bottom:1px solid var(--line); }
+.mt-grid-review { display:grid; gap:8px; }
 .mt-stage h2 { font-size:15px; }
 .mt-stage header>span { color:var(--dark-blue-text, #514a9d); background:var(--dark-blue-surface, #efedfc); border:1px solid var(--dark-blue-edge, #d8d5ef); border-radius:3px; padding:1px 5px; font-size:11px; }
 .mt-draft { padding:9px 12px; border:1px solid var(--dark-blue-edge, #cfdaed); border-left:3px solid var(--dark-violet-edge, #7568b8); border-radius:4px; font-size:12px; background:var(--dark-paper, white); }

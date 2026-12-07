@@ -1,0 +1,285 @@
+use super::*;
+use datastratum_core::{
+    DiagramObjectRef, DuckdbDataCommand, DuckdbDataPage, SqliteTableDirection as Direction,
+    TableApplyState, TableDraft, TableQuery,
+};
+mod edit;
+
+#[derive(Clone)]
+enum Reader {
+    Bound(Arc<Mutex<driver::data::Data>>),
+    Writable(Writer, DiagramObjectRef),
+}
+
+pub(super) struct Tab {
+    client: Reader,
+    activity: ReadActivity,
+    connection: Uuid,
+    view: DuckdbDataPage,
+    offsets: Vec<usize>,
+    plan: Option<driver::data::write::Plan>,
+    baseline: Option<String>,
+}
+
+impl Tab {
+    async fn read(&mut self, query: TableQuery, offset: usize) -> Result<driver::data::Page> {
+        self.activity
+            .begin(Action::TableBrowse)
+            .await
+            .map_err(|_| journal_error())?;
+        let client = self.client.clone();
+        let read = tokio::task::spawn_blocking(move || match client {
+            Reader::Bound(client) => client
+                .lock()
+                .map_err(|_| worker())?
+                .read(&query, offset)
+                .map_err(native),
+            Reader::Writable(writer, scope) => {
+                let session = writer.selection.open().map_err(native)?;
+                let table = session
+                    .data_tables()
+                    .iter()
+                    .chain(session.tables())
+                    .find(|t| t.schema == scope.schema && t.name == scope.name)
+                    .ok_or_else(stale)?;
+                session
+                    .open_data_for(Some(table), true)
+                    .and_then(|data| data.read(&query, offset))
+                    .map_err(native)
+            }
+        })
+        .await
+        .map_err(|_| worker())
+        .and_then(|result| result);
+        let state = if read.is_ok() {
+            OperationState::Completed
+        } else {
+            OperationState::Failed
+        };
+        let logged = self.activity.finish(state).await;
+        read.and_then(|page| logged.map(|()| page).map_err(|_| journal_error()))
+    }
+
+    async fn page(
+        &mut self,
+        direction: Direction,
+        replacement: Option<TableQuery>,
+    ) -> Result<DuckdbDataPage> {
+        let query = replacement.as_ref().unwrap_or(&self.view.query).clone();
+        if self
+            .view
+            .batch_receipt
+            .as_ref()
+            .is_some_and(|r| r.state == TableApplyState::CommitUnknown)
+        {
+            return Err(error(
+                Kind::Stale,
+                "Verify the uncertain transaction using a fresh read.",
+            ));
+        }
+        let reset = replacement.is_some();
+        let offset = if reset {
+            0
+        } else {
+            let current = self.offsets[self.offsets.len() - 1];
+            match direction {
+                Direction::Refresh => current,
+                Direction::Previous if self.view.has_previous => {
+                    self.offsets[self.offsets.len() - 2]
+                }
+                Direction::Next if self.view.has_next => current + self.view.rows.len(),
+                _ => return Err(stale()),
+            }
+        };
+        let page = self.read(query.clone(), offset).await?;
+        if !self.view.batch.changes.is_empty() && self.baseline != page.definition {
+            return Err(error(
+                Kind::Stale,
+                "The captured table definition changed. Discard the staged changes and reopen Table Data.",
+            ));
+        }
+        if reset {
+            self.offsets.truncate(1);
+        } else if direction == Direction::Previous {
+            self.offsets.pop();
+        } else if direction == Direction::Next {
+            self.offsets.push(offset);
+        }
+        self.view.version += 1;
+        self.view.page = self.offsets.len() as u32;
+        self.view.query = query;
+        self.view.columns = page.columns;
+        self.view.key_columns = page.key_columns;
+        self.view.rows = page.rows;
+        self.view.row_ids = (0..self.view.rows.len())
+            .map(|_| Uuid::new_v4().to_string())
+            .collect();
+        self.view.can_write = page.can_write;
+        self.baseline = page.definition;
+        self.view.has_previous = self.offsets.len() > 1;
+        self.view.has_next =
+            page.has_next && self.offsets.len() < 4096 && offset + self.view.rows.len() <= 500_000;
+        self.view.limited = page.limited || (page.has_next && !self.view.has_next);
+        Ok(self.view.clone())
+    }
+
+    pub(super) async fn close(mut self) -> Result<()> {
+        tokio::task::spawn_blocking(move || drop(self.client))
+            .await
+            .map_err(|_| worker())?;
+        self.activity.close().await.map_err(|_| journal_error())
+    }
+}
+
+impl LocalSource {
+    async fn data_command(
+        &mut self,
+        profiles: &Profiles,
+        id: Uuid,
+        command: DuckdbDataCommand,
+    ) -> Result<Option<DuckdbDataPage>> {
+        match command {
+            DuckdbDataCommand::Open { table_id } => {
+                if let Some(tab) = self.data.get(&id) {
+                    return if tab.view.table_id == table_id {
+                        Ok(Some(tab.view.clone()))
+                    } else {
+                        Err(stale())
+                    };
+                }
+                if self.data.len() >= 8 {
+                    return Err(error(
+                        Kind::Limit,
+                        "Up to eight Table Data tabs can be open for this source.",
+                    ));
+                }
+                let table = self.data_table(table_id.as_deref())?;
+                let client = if let Some(writer) = &self.writer {
+                    let table = table.ok_or_else(stale)?;
+                    Reader::Writable(
+                        writer.clone(),
+                        DiagramObjectRef {
+                            schema: table.schema,
+                            name: table.name,
+                        },
+                    )
+                } else {
+                    let data = self
+                        .run(move |session| session.open_data(table.as_ref()))
+                        .await?;
+                    Reader::Bound(Arc::new(Mutex::new(data)))
+                };
+                let connection =
+                    Uuid::parse_str(&self.receipt.selection_id).map_err(|_| stale())?;
+                let log = journal(profiles.directory())
+                    .await
+                    .map_err(|_| journal_error())?;
+                let activity = ReadActivity::open(log, connection, 1)
+                    .await
+                    .map_err(|_| journal_error())?;
+                let mut tab = Tab {
+                    client,
+                    activity,
+                    connection,
+                    offsets: vec![0],
+                    plan: None,
+                    baseline: None,
+                    view: DuckdbDataPage {
+                        session_id: self.receipt.session_id.clone(),
+                        table_id,
+                        data_id: id.to_string(),
+                        version: 0,
+                        page: 1,
+                        query: TableQuery {
+                            limit: 25,
+                            ..Default::default()
+                        },
+                        columns: vec![],
+                        key_columns: vec![],
+                        rows: vec![],
+                        row_ids: vec![],
+                        has_next: false,
+                        has_previous: false,
+                        limited: false,
+                        can_write: false,
+                        batch: TableDraft {
+                            version: 0,
+                            changes: vec![],
+                        },
+                        batch_review: None,
+                        batch_receipt: None,
+                        batch_verification: None,
+                    },
+                };
+                match tab.page(Direction::Refresh, None).await {
+                    Ok(page) => {
+                        self.data.insert(id, tab);
+                        Ok(Some(page))
+                    }
+                    Err(error) => {
+                        let _ = tab.close().await;
+                        Err(error)
+                    }
+                }
+            }
+            DuckdbDataCommand::Close => {
+                if let Some(tab) = self.data.remove(&id) {
+                    tab.close().await?;
+                }
+                Ok(None)
+            }
+            DuckdbDataCommand::Page { version, direction } => {
+                let tab = self
+                    .data
+                    .get_mut(&id)
+                    .filter(|t| t.view.version == version)
+                    .ok_or_else(stale)?;
+                tab.page(direction, None).await.map(Some)
+            }
+            DuckdbDataCommand::Query { version, query } => {
+                let tab = self
+                    .data
+                    .get_mut(&id)
+                    .filter(|t| t.view.version == version)
+                    .ok_or_else(stale)?;
+                tab.page(Direction::Refresh, Some(query)).await.map(Some)
+            }
+            command => {
+                let tab = self.data.get_mut(&id).ok_or_else(stale)?;
+                tab.edit(profiles, command).await?;
+                Ok(Some(tab.view.clone()))
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn duckdb_source_data(
+    workbench: crate::workspaces::Scoped<Workbench>,
+    profiles: tauri::State<'_, Profiles>,
+    session_id: String,
+    data_id: String,
+    command: DuckdbDataCommand,
+) -> Result<Option<DuckdbDataPage>> {
+    let id = Uuid::parse_str(&data_id).map_err(|_| stale())?;
+    let state = workbench.state.clone();
+    let profiles = profiles.inner().clone();
+    tokio::spawn(async move {
+        let mut state = state.lock().await;
+        let State::Duckdb(source) = &mut *state else {
+            return Err(stale());
+        };
+        if source.receipt.session_id != session_id || source.revoked.load(Ordering::Acquire) {
+            return Err(stale());
+        }
+        let result = source.data_command(&profiles, id, command).await;
+        if let Err(e) = &result
+            && matches!(e.kind, Kind::Missing | Kind::Replaced | Kind::Protected)
+        {
+            retire(&mut state, e.clone()).await;
+        }
+        result
+    })
+    .await
+    .map_err(|_| worker())?
+}

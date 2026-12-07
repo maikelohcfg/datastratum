@@ -19,6 +19,9 @@ function tableHost() {
       f.docs[id]={source:args.source,objectName:name,dataId:id,version:1,columns:columns.map(([name,nativeType],c)=>({name,nativeType,editable:[2,4,5].includes(c)&&!f.reader,nullable:c===5,editKind:["int64","uint64","decimal",null,"datetime","text"][c]})),
         rows:[row(1),row(2)],page:1,hasNext:!f.sample,hasPrevious:false,keyColumn:f.sample?null:0,readOnlyReason:f.reader?"This account has SELECT access.":f.sample?"No supported key.":null,
         draft:null,receipt:null,readError:null};
+      if(f.rich) Object.assign(f.docs[id], {keyColumns:[0],canInsert:true,canDelete:true,batch:null,
+        query:{filters:[],order:[],limit:25},
+        columns:f.docs[id].columns.map((field,i)=>({...field, comparable:i!==3, insertable:i!==3, hasDefault:i!==0, options:[]}))});
     }
     if(f.incomplete) f.docs[id].rows[0][5]=null;
     if(f.noRead) Object.assign(f.docs[id],{rows:[],readOnlyReason:"Read denied",readError:{kind:"denied",message:"Read denied",code:1142,sqlstate:"42000"}});
@@ -37,16 +40,46 @@ function tableHost() {
       if(args.version!==undefined && args.version!==s.version)throw {message:"Version changed."};
       result=s;
       if(op==="page") {
+        if(args.query) s.query=args.query;
         s.page=args.direction==="next"?2:1;s.hasNext=s.page===1;s.hasPrevious=s.page===2;
         s.rows=s.page===1?[row(1),row(2)]:[row(3)];if(f.concurrent)s.rows[0][5]=val("text","");
       } else if(op==="stage"){
         const before=args.rowIndex===null?s.draft.row:s.rows[args.rowIndex];
         s.draft={row:structuredClone(before),column:args.columnIndex,proposed:structuredClone(args.proposed),reviewId:null,sql:null,bindings:[]};s.receipt=null;
+      } else if(op==="grid_stage"){
+        s.batch??={reviewId:null,changes:[]};
+        s.batch.reviewId=null;
+        const edit=args.edit;
+        if(edit.kind==="update"){
+          const original=structuredClone(s.rows[edit.row]);
+          let change=s.batch.changes.find(change=>change.original?.[0].value===original[0].value);
+          if(!change){change={id:"row-"+original[0].value,action:"update",original,fields:[],sql:null,bindings:[]};s.batch.changes.push(change);}
+          change.fields.push(edit.field);
+        } else if(edit.kind==="insert"){
+          s.batch.changes.push({id:"insert",action:"insert",original:null,fields:edit.fields,sql:null,bindings:[]});
+        } else if(edit.kind==="delete"){
+          for(const index of edit.rows) s.batch.changes.push({id:"deleted-"+index,action:"delete",original:structuredClone(s.rows[index]),fields:[],sql:null,bindings:[]});
+        } else s.batch.changes=s.batch.changes.filter(change=>change.id!==edit.changeId);
+        if(!s.batch.changes.length)s.batch=null;
+        s.receipt=null;
       } else if(op==="review"){
-        s.draft.reviewId="review-"+ ++reviews;s.draft.sql="UPDATE "+s.objectName+" SET exact_value = CAST(? AS DECIMAL(38,18)) WHERE id = ? …";
-        s.draft.bindings=[s.draft.proposed,s.draft.row[s.keyColumn],s.draft.row[s.draft.column]];
+        if(s.batch)s.batch.reviewId="review-"+ ++reviews;
+        else {
+          s.draft.reviewId="review-"+ ++reviews;s.draft.sql="UPDATE "+s.objectName+" SET exact_value = CAST(? AS DECIMAL(38,18)) WHERE id = ? …";
+          s.draft.bindings=[s.draft.proposed,s.draft.row[s.keyColumn],s.draft.row[s.draft.column]];
+        }
       } else if(op==="apply") {
         if(f.mode==="drop-before") throw "Unable to confirm the Apply reply.";
+        if(s.batch){
+          if(args.reviewId!==s.batch.reviewId)throw "Stale review.";
+          for(const change of s.batch.changes){
+            const row=s.rows.find(row=>row[0].value===change.original?.[0].value);
+            if(row)for(const field of change.fields)row[field.column]=field.value;
+          }
+          const affectedRows=s.batch.changes.length;
+          s.receipt={state:"committed",reviewId:args.reviewId,affectedRows,message:"Saved "+affectedRows+" rows."};
+          s.batch=null;
+        } else {
         if(args.reviewId!==s.draft.reviewId)throw "Stale review.";
         const state=f.mode==="ok"?"committed":f.mode;
         let current=null;
@@ -54,6 +87,7 @@ function tableHost() {
         s.receipt={state,reviewId:args.reviewId,message:"Native "+state,code:state==="denied"?1143:null,sqlstate:state==="denied"?"42000":null,
           observed:state==="conflict",current,verification:null,verificationSession:null};
         if(state==="committed"){s.rows[0][s.draft.column]=s.draft.proposed;s.draft=null;}
+        }
       } else if(op==="resolve"){
         if(args.action==="rebase") {s.draft.row=s.receipt.current;s.draft.reviewId=null;s.draft.bindings=[];s.draft.sql=null;s.receipt=null;}
         else if(args.action==="archive") {s.draft=null;s.receipt.state="archived";}
@@ -71,6 +105,50 @@ function tableHost() {
     if(f.drop===op){f.drop=null;throw "The native reply was lost.";}
     return reply;
   };
+}
+
+async function gridBatch(browser,origin,watch,family) {
+  const page=await browser.newPage({viewport:{width:1440,height:900}});watch(page);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const cell=(column,row)=>page.getByRole("gridcell",{name:new RegExp("^"+column+", row "+row+",")});
+  try {
+    await openMysqlCatalogSession(page,origin,family,"ds_table_writer");
+    await page.evaluate(tableHost);
+    await page.evaluate(()=>window.mysqlData.rich=true);
+    await button("Browse objects").click();await button("Inspect table fixture_type_samples").click();await button("Open Table Data").click();
+    await cell("local_time",1).press("F2");
+    const timestamp=page.getByRole("textbox",{name:"Edit local_time",exact:true});
+    await timestamp.fill("2026-12-05 01:02:03.123456");
+    await timestamp.press("Enter");
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("data-cell")==="1-4");
+    await cell("notes",2).dblclick();
+    const text=page.getByRole("textbox",{name:"Edit notes",exact:true});
+    await text.fill("line 1\nline 2");await text.press("Tab");
+    await button("Save 2 rows").waitFor();
+    assert.equal(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="grid_stage").at(-1).args.edit.field.value.value),"line 1\nline 2");
+    await button("Review changes").click();
+    const review=page.getByRole("dialog",{name:"Review staged changes"});
+    await review.getByText("2026-12-05 01:02:03.123456",{exact:true}).waitFor();
+    await review.getByRole("button",{name:"Back to data"}).click();
+    await page.evaluate(()=>window.mysqlData.drop="apply");
+    await button("Save 2 rows").click();
+    await button("Check change status").click();
+    await page.getByRole("status").getByText("Saved 2 rows.",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="apply").length),1);
+
+    await page.getByRole("checkbox",{name:"Select current page",exact:true}).check();
+    await button("Delete selected (2)").click();
+    await button("Stage deletion").click();
+    await page.getByRole("button",{name:"Undo deletion",exact:true}).first().click();
+    await button("Save 1 row").waitFor();
+    await button("Filter").click();await button("Add filter").click();
+    await page.getByRole("combobox",{name:"Filter column 1"}).selectOption("5");
+    await page.getByRole("combobox",{name:"Filter operator 1"}).selectOption("contains");
+    await page.getByRole("textbox",{name:"Filter value 1"}).fill("%_");
+    await button("Apply filter").click();
+    await page.waitForFunction(()=>window.mysqlData.calls.some(call=>call.args.query?.filters[0]?.operator==="contains"));
+    assert.equal(await page.evaluate(()=>window.mysqlData.calls.find(call=>call.args.query?.filters[0]?.operator==="contains").args.query.filters[0].value.value),"%_");
+  } finally {await page.close();}
 }
 
 async function exercise(browser,origin,watch,family,capture) {
@@ -195,6 +273,7 @@ async function readScopes(browser,origin,watch) {
 }
 export async function verifyMysqlTable(browser,origin,watch,capture) {
   for(const family of ["MySQL","MariaDB"]) await exercise(browser,origin,watch,family,capture);
+  for(const family of ["MySQL","MariaDB"]) await gridBatch(browser,origin,watch,family);
   await readScopes(browser,origin,watch);
   console.log("MySQL and MariaDB Table Data passed · normal catalog entry, precision, stage, conflict, reviewed writes, independent verification, late replies and seven viewport sizes");
 }

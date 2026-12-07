@@ -166,6 +166,8 @@ pub struct TableColumn {
     pub updatable: bool,
     type_schema: String,
     type_name: String,
+    pub is_enum: bool,
+    pub enum_options: Vec<String>,
     pub(crate) type_modifier: i32,
     unmodified_type: String,
     pub(crate) collation: u32,
@@ -219,30 +221,31 @@ impl TableColumn {
         quote(&self.name)
     }
 
-    /// Only built-in types with an understood total PostgreSQL B-tree order
-    /// and round-trippable server text input participate in structured matching.
+    /// Structured matching uses the PostgreSQL B-tree order and server text input
+    /// for supported builtin and enum types.
     pub fn comparable(&self) -> bool {
-        self.type_schema == "pg_catalog"
-            && matches!(
-                self.type_oid,
-                16 | 17
-                    | 19
-                    | 20
-                    | 21
-                    | 23
-                    | 25
-                    | 26
-                    | 700
-                    | 701
-                    | 1042
-                    | 1043
-                    | 1082
-                    | 1083
-                    | 1114
-                    | 1184
-                    | 1700
-                    | 2950
-            )
+        self.is_enum
+            || self.type_schema == "pg_catalog"
+                && matches!(
+                    self.type_oid,
+                    16 | 17
+                        | 19
+                        | 20
+                        | 21
+                        | 23
+                        | 25
+                        | 26
+                        | 700
+                        | 701
+                        | 1042
+                        | 1043
+                        | 1082
+                        | 1083
+                        | 1114
+                        | 1184
+                        | 1700
+                        | 2950
+                )
     }
 
     /// Parameter is bound as text. Omitting typmod leaves length, range and

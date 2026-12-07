@@ -1,5 +1,8 @@
 //! File-bound rows and receipts for a single reviewed SQLite integer edit.
-use crate::{SqliteCatalogError, SqliteFileAccess, SqliteObjectKind, Value};
+use crate::{
+    SqliteCatalogError, SqliteFileAccess, SqliteObjectKind, TableApplyReceipt, TableChangeReview,
+    TableDraft, TableEditRequest, TableQuery, TableVerification, Value,
+};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -9,6 +12,9 @@ pub struct SqliteTableField {
     pub name: String,
     pub declared_type: String,
     pub editable: bool,
+    pub nullable: bool,
+    pub has_default: bool,
+    pub insertable: bool,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -63,7 +69,7 @@ pub struct SqliteTableReceipt {
     pub verification_session: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SqliteTableSnapshot {
     pub session_id: String,
@@ -85,6 +91,28 @@ pub struct SqliteTableSnapshot {
     pub draft: Option<SqliteTableDraft>,
     pub receipt: Option<SqliteTableReceipt>,
     pub read_error: Option<SqliteCatalogError>,
+    pub query: TableQuery,
+    pub can_delete: bool,
+    pub batch: TableDraft,
+    pub batch_review: Option<TableChangeReview>,
+    pub batch_receipt: Option<TableApplyReceipt>,
+    pub batch_verification: Option<TableVerification>,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SqliteGridCommand {
+    Query { query: TableQuery },
+    Stage { changes: Vec<TableEditRequest> },
+    Review,
+    Apply { review_id: String },
+    Discard { change_id: Option<String> },
+    Verify { review_id: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]

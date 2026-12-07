@@ -14,9 +14,11 @@ import { sqliteSessionStatus } from "./sqlite-editor-native";
 import {useSqliteTableTabs} from "./use-sqlite-table-tabs";
 import {catalogText} from "./catalog-identifier";
 import { useSqliteQueryTabs } from "./use-sqlite-query-tabs";
+import { liveDiagram } from "./live-diagram-native";
 import "./sqlite-file.css";
 import "./sqlite-query-shell.css";
 const SqliteSqlWorkspace = lazy(()=>import("./sqlite-sql-workspace"));
+const LiveDiagramWorkspace = lazy(()=>import("./live-diagram-workspace"));
 
 const SqliteTableWorkspace=lazy(()=>import("./sqlite-table-workspace"));
 
@@ -32,6 +34,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   const [side, setSide] = useState(() => !window.matchMedia("(max-width:680px)").matches);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalogTab, setCatalogTab] = useState(false);
+  const [diagramOpen, setDiagramOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [disconnectReview,setDisconnectReview] = useState(false);
   const [palette,setPalette] = useState(false);
@@ -54,15 +57,19 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       setCatalogOpen(true);
       setCatalogTab(true);
     }
+    if (next === "diagram") {
+      if (!diagramOpen && !confirmed) return;
+      setDiagramOpen(true);
+    }
     queries.show(next);
     if (window.matchMedia("(max-width:960px)").matches) setSide(false);
-    if (next==="catalog" || next==="connection") requestAnimationFrame(()=>workspaceElement("sqlite-"+next+"-tab")?.focus({preventScroll:true}));
+    if (["catalog", "connection", "diagram"].includes(next)) requestAnimationFrame(()=>workspaceElement("sqlite-"+next+"-tab")?.focus({preventScroll:true}));
   }
-  function closeOverview(next:"connection"|"catalog") {
-    if(next==="connection"){setReceiptOpen(false);setReceiptDismissed(true);}else setCatalogTab(false);
+  function closeOverview(next:"connection"|"catalog"|"diagram") {
+    if(next==="connection"){setReceiptOpen(false);setReceiptDismissed(true);}else if (next === "catalog") setCatalogTab(false); else setDiagramOpen(false);
     if(panel!==next)return;
     const fallback=queries.docs.at(-1)?.initial.editorId ?? tables.docs.at(-1)?.snapshot.dataId ??
-      (next==="connection" && catalogTab ? "catalog" : next==="catalog" && receiptOpen ? "connection" : null);
+      (next!=="catalog" && catalogTab ? "catalog" : next!=="connection" && receiptOpen ? "connection" : next!=="diagram" && diagramOpen ? "diagram" : null);
     if(fallback)visit(fallback);
     else {queries.show("none");shared?.dismiss();}
   }
@@ -110,6 +117,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   useExplorerAction(action => {
     if (action.kind === "receipt") { visit("connection"); return true; }
     if (action.kind === "catalog" && confirmed) { visit("catalog"); return true; }
+    if (action.kind === "diagram" && confirmed) { visit("diagram"); return true; }
     if (action.kind === "query" && canOpen) { newQuery(); return true; }
     return false;
   });
@@ -130,6 +138,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       <div className="branch-children">
         <button className="tree-item" aria-current={panel==="connection" ? "page" : undefined} onClick={()=>visit("connection")}><Icon name="plug"/>Connection</button>
         {catalogOpen && <button className="tree-item" aria-current={panel==="catalog" ? "page" : undefined} onClick={()=>visit("catalog")}><Icon name="schema"/>Database catalog</button>}
+        {(confirmed || diagramOpen) && <button className="tree-item" aria-current={panel === "diagram" ? "page" : undefined} onClick={()=>visit("diagram")}><Icon name="schema"/>Database diagram</button>}
         {tables.docs.map(({snapshot:s})=><button key={s.dataId} className="tree-item" aria-current={panel===s.dataId?"page":undefined} onClick={()=>visit(s.dataId)}><Icon name="table"/>Table Data · {catalogText(s.objectName).text}</button>)}
         <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button>
       </div>
@@ -142,6 +151,9 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
         {catalogTab && <span className="sqlite-query-tab"><button role="tab" aria-selected={panel==="catalog"} tabIndex={panel==="catalog" ? 0 : -1} onClick={()=>visit("catalog")}
           className="editor-tab" id="sqlite-catalog-tab" aria-controls="sqlite-catalog"><Icon name="schema"/>Database catalog</button>
           <button className="icon-button" data-keep-workspace aria-label="Close database catalog" onClick={()=>closeOverview("catalog")}><Icon name="close"/></button></span>}
+        {diagramOpen && <span className="sqlite-query-tab"><button role="tab" aria-selected={panel === "diagram"} tabIndex={panel === "diagram" ? 0 : -1} onClick={()=>visit("diagram")}
+          onKeyDown={event => { if (event.key === "Delete") { event.preventDefault(); closeOverview("diagram"); } }} className="editor-tab" id="sqlite-diagram-tab" aria-controls="sqlite-diagram"><Icon name="schema"/>Database diagram</button>
+          <button className="icon-button" data-keep-workspace aria-label="Close database diagram" onClick={()=>closeOverview("diagram")}><Icon name="close"/></button></span>}
         {tables.docs.map((doc,i)=>{const s=doc.snapshot, title=catalogText(s.objectName).text;
           const duplicate=tables.docs.some(other=>other!==doc && other.snapshot.objectName===s.objectName);
           const name=tables.docs.length===1?"Table Data":"Table Data · "+title+(duplicate?" ("+(i+1)+")":"");
@@ -179,6 +191,11 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
         openReceipt={()=>visit("connection")} checkCurrent={checkCurrent} setVersion={setVersion} newQuery={newQuery} canOpen={!!canOpen}
         openData={selection=>{if(window.matchMedia("(max-width:960px)").matches)setSide(false);void tables.open(selection);}}
         canBrowse={confirmed && !pending && !tables.busy} selectionChanged={tables.selectionChanged}/>}
+      {diagramOpen && <div className="live-diagram-panel" role="tabpanel" id="sqlite-diagram" aria-labelledby="sqlite-diagram-tab" hidden={panel !== "diagram"}>
+        <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
+          schemaSource={receipt.access === "read_write" ? { engine: "sqlite", sessionId: receipt.sessionId } : undefined}
+          available={confirmed && !pending} load={page => liveDiagram({ engine: "sqlite", sessionId: receipt.sessionId }, page)}/></Suspense>
+      </div>}
       {tables.docs.map(doc=><Suspense key={doc.snapshot.dataId} fallback={panel===doc.snapshot.dataId?<p role="status">Opening Table Data…</p>:null}>
         <SqliteTableWorkspace initial={doc.snapshot} fileName={receipt.name} visible={panel===doc.snapshot.dataId} available={confirmed&&!pending} retired={!!retired}
           update={tables.update} catalog={()=>visit("catalog")} connection={()=>visit("connection")} closeTab={()=>void tables.close(doc)}/></Suspense>)}
@@ -201,6 +218,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
     {palette && <CommandPalette dismiss={()=>setPalette(false)} commands={[
       ...(canOpen ? [{label:"New query",run:newQuery}] : []), {label:"Open connection receipt",run:()=>visit("connection")},
       ...(confirmed || catalogOpen ? [{label:"Browse objects",run:()=>visit("catalog")}] : []),
+      ...(confirmed || diagramOpen ? [{label:"Database diagram",run:()=>visit("diagram")}] : []),
       {label:"Toggle side panel",run:()=>setSide(old=>!old)}]}/>}
   </div>;
 }

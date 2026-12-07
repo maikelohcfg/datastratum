@@ -24,9 +24,9 @@ static void tableStep(NSArray *action, NSString *root) {
             return control && ![attribute((__bridge AXUIElementRef)control,kAXEnabledAttribute) boolValue] ? control : nil;
         });
     } else if ([op isEqualToString:@"conflict"]) {
-        id choice = await(@"row conflict",^id {return lookup(@"Row changed",nil,NO) ?: lookup(@"Compare row",@"AXButton",NO);});
+        id choice = await(@"row conflict",^id {return lookup(@"Compare conflicting row",nil,NO) ?: lookup(@"Compare row",@"AXButton",NO);});
         if ([role((__bridge AXUIElementRef)choice) isEqualToString:@"AXButton"]) press(choice);
-    } else if ([op isEqualToString:@"rolledback"]) waitName(@"SQLITE_BUSY · 5",nil,NO);
+    } else if ([op isEqualToString:@"rolledback"]) waitName(@"The SQLite database is busy or locked. SQLite applied no changes.",nil,NO);
     else if ([op isEqualToString:@"observe"]) databaseCheckpoint(root,name);
     else if ([op isEqualToString:@"screenshot"]) screenshot([root stringByAppendingPathComponent:@"table.png"]);
     else require(NO,@"Unknown SQLite Table Data acceptance action.");

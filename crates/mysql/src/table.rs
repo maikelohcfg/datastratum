@@ -1,10 +1,14 @@
 //! Bounded row browsing and reviewed typed edits on a dedicated verified connection.
+mod batch;
+mod grid;
 mod input;
 mod rows;
 mod schema;
 
-use super::{CatalogObject, Error, Failure, IO_TIMEOUT, MysqlConnection, Report};
-use datastratum_core::{MysqlTableEditKind, Value};
+use super::{CatalogObject, Error, Failure, Family, IO_TIMEOUT, MysqlConnection, Report};
+pub use batch::{TableGridApply, TableGridBatch, TableGridEvidence};
+use datastratum_core::{MysqlTableEditKind, TableQuery, Value};
+pub use grid::TableGridCursor;
 use mysql_async::{Conn, prelude::Queryable};
 use rows::rows;
 use schema::{Shape, quoted};
@@ -79,6 +83,10 @@ pub struct TableColumn {
     pub editable: bool,
     pub nullable: bool,
     pub edit_kind: Option<MysqlTableEditKind>,
+    pub comparable: bool,
+    pub insertable: bool,
+    pub has_default: bool,
+    pub options: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +114,7 @@ pub struct TablePage {
     pub key: Option<usize>,
     pub next: Option<Value>,
     pub read_only: Option<String>,
+    pub grid_next: Option<TableGridCursor>,
     shape: Shape,
     source: Source,
 }
@@ -252,6 +261,7 @@ impl MysqlConnection {
         }
         // An interrupted future leaves the socket quarantined, even before its pending await resumes.
         self.usable = false;
+        command(&mut self.conn, "SET SESSION time_zone='+00:00'").await?;
         let sql = if write {
             "START TRANSACTION READ WRITE"
         } else {
@@ -273,7 +283,7 @@ impl MysqlConnection {
         let source = self.table_source();
         self.table_begin(false).await?;
         let result = bounded(async {
-            let shape = Shape::load(&mut self.conn, &db, object).await?;
+            let shape = Shape::load(&mut self.conn, &db, object, self.report.family).await?;
             let data = rows(&mut self.conn, &shape, rows::Read::Page(after)).await?;
             let key = shape.key;
             Ok(TablePage {
@@ -282,6 +292,35 @@ impl MysqlConnection {
                 rows: data.values,
                 next: data.next,
                 read_only: shape.read_only(),
+                grid_next: None,
+                shape,
+                source,
+            })
+        })
+        .await;
+        self.table_rollback().await?;
+        result
+    }
+    pub async fn table_grid_page(
+        &mut self,
+        object: &CatalogObject,
+        query: &TableQuery,
+        after: Option<&TableGridCursor>,
+    ) -> Res<TablePage> {
+        let db = self.table_database()?.to_owned();
+        let source = self.table_source();
+        self.table_begin(false).await?;
+        let result = bounded(async {
+            let shape = Shape::load(&mut self.conn, &db, object, self.report.family).await?;
+            let (rows, grid_next) =
+                grid::page(&mut self.conn, &source, &shape, query, after).await?;
+            Ok(TablePage {
+                columns: shape.grid_columns(),
+                key: shape.key,
+                rows,
+                next: None,
+                read_only: shape.grid_read_only(),
+                grid_next,
                 shape,
                 source,
             })
@@ -317,7 +356,13 @@ impl MysqlConnection {
     ) -> Res<Option<Vec<Option<Value>>>> {
         self.table_begin(false).await?;
         let result = bounded(async {
-            let shape = Shape::load(&mut self.conn, &review.shape.db, &review.shape.object).await?;
+            let shape = Shape::load(
+                &mut self.conn,
+                &review.shape.db,
+                &review.shape.object,
+                self.report.family,
+            )
+            .await?;
             if !shape.same_definition(&review.shape) {
                 return Err(TableFailure::Changed.into());
             }
@@ -347,7 +392,13 @@ impl MysqlConnection {
         }
         self.table_begin(true).await?;
         let changed = bounded(async {
-            let shape = Shape::load(&mut self.conn, &review.shape.db, &review.shape.object).await?;
+            let shape = Shape::load(
+                &mut self.conn,
+                &review.shape.db,
+                &review.shape.object,
+                self.report.family,
+            )
+            .await?;
             if !shape.same_definition(&review.shape) {
                 return Err(TableFailure::Changed.into());
             }

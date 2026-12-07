@@ -534,6 +534,48 @@ export type ErPage = { snapshotId: string, fingerprint: string, focus: string | 
 
 export type ErDetail = { snapshotId: string, fingerprint: string, key: ErKey, pairs: Array<ErPair>, definition: string | null, };
 
+export type DiagramEngine = "postgres" | "mysql" | "mariadb" | "sqlite" | "duckdb" | "sqlserver" | "mongodb" | "redis" | "valkey";
+
+export type LiveDiagramTarget = { engine: DiagramEngine, sessionId: string, };
+
+export type DiagramObjectRef = { schema: string, name: string, };
+
+export type DiagramPage = { after: DiagramObjectRef | null, search: string, includeSystemTables: boolean, exact?: DiagramObjectRef, };
+
+export type DiagramObjectKind = "table" | "collection" | "key_group" | "file";
+
+export type DiagramColumn = { name: string, nativeType: string, nullable: boolean | null, primaryKeyPosition: number | null, };
+
+export type DiagramFact = { label: string, value: string, };
+
+export type DiagramObject = { schema: string, name: string, kind: DiagramObjectKind, columns: Array<DiagramColumn>, details: Array<DiagramFact>, };
+
+export type DiagramPair = { source: string | null, target: string | null, };
+
+export type DiagramRelationship = { source: DiagramObjectRef,
+/**
+ * The native catalog can expose a constraint without showing its target.
+ */
+target: DiagramObjectRef | null, name: string, pairs: Array<DiagramPair>, onUpdate: string | null, onDelete: string | null, };
+
+export type LiveDiagram = { engine: DiagramEngine, database: string, objects: Array<DiagramObject>, relationships: Array<DiagramRelationship>, notes: Array<string>, nextAfter: DiagramObjectRef | null, };
+
+export type DiagramColumnType = { "kind": "integer" } | { "kind": "big_integer" } | { "kind": "text" } | { "kind": "boolean" } | { "kind": "varchar", length: number, } | { "kind": "decimal", precision: number, scale: number, } | { "kind": "date" } | { "kind": "timestamp" };
+
+export type DiagramReferentialAction = "no_action" | "restrict" | "cascade" | "set_null" | "set_default";
+
+export type DiagramSchemaPair = { source: string, target: string, };
+
+export type DiagramChange = { "kind": "rename_table", table: DiagramObjectRef, name: string, } | { "kind": "rename_column", table: DiagramObjectRef, column: string, name: string, } | { "kind": "add_column", table: DiagramObjectRef, column: string, nativeType: DiagramColumnType, nullable: boolean, } | { "kind": "add_foreign_key", table: DiagramObjectRef, name: string, target: DiagramObjectRef, pairs: Array<DiagramSchemaPair>, onUpdate: DiagramReferentialAction, onDelete: DiagramReferentialAction, };
+
+export type DiagramSchemaOutcomeKind = "applied" | "drifted" | "failed" | "outcome_unknown" | "observed_baseline" | "observed_change";
+
+export type DiagramSchemaOutcome = { state: DiagramSchemaOutcomeKind, message: string, };
+
+export type DiagramSchemaReview = { id: string, sql: Array<string>, database: string, implicitCommit: boolean, };
+
+export type DiagramSchemaPending = { review: DiagramSchemaReview, change: DiagramChange, outcome: DiagramSchemaOutcome, };
+
 export type BackupCheck = { label: string, expected: string, observed: string, matched: boolean | null, };
 
 export type BackupDifference = { object: string, expected: string, observed: string, };
@@ -749,7 +791,7 @@ export type SqliteEditorBatch = { id: string, scope: EditorScope, active: boolea
 
 export type SqliteEditorSnapshot = { sessionId: string, requestId: string, editorId: string, access: SqliteFileAccess, available: boolean, autocommit: boolean | null, transaction: EditorTransaction, batch: SqliteEditorBatch | null, };
 
-export type SqliteTableField = { name: string, declaredType: string, editable: boolean, };
+export type SqliteTableField = { name: string, declaredType: string, editable: boolean, nullable: boolean, hasDefault: boolean, insertable: boolean, };
 
 export type SqliteTableRow = { rowId: string, readOnlyReason: string | null,
 /**
@@ -765,11 +807,13 @@ export type SqliteTableObservation = "proposed" | "original" | "different" | "mi
 
 export type SqliteTableReceipt = { state: SqliteTableOutcome, reviewId: string, message: string, code: number | null, current: Array<Value> | null, verification: SqliteTableObservation | null, verificationSession: string | null, };
 
-export type SqliteTableSnapshot = { sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, };
+export type SqliteTableSnapshot = { sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, query: TableQuery, canDelete: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
 
 export type SqliteTableDirection = "refresh" | "next" | "previous";
 
 export type SqliteTableResolution = "discard" | "rebase";
+
+export type SqliteGridCommand = { "kind": "query", query: TableQuery, } | { "kind": "stage", changes: Array<TableEditRequest>, } | { "kind": "review" } | { "kind": "apply", reviewId: string, } | { "kind": "discard", changeId: string | null, } | { "kind": "verify", reviewId: string, };
 
 export type DuckdbSourceKind = "database" | "parquet";
 
@@ -795,13 +839,19 @@ export type AnalyticsDefinition = { id: string, name: string, inputs: Array<Anal
 
 export type AnalyticsSnapshot = { duckdbVersion: string, workspaceId: string, revision: number, datasets: Array<AnalyticsDataset>, definition: AnalyticsDefinition | null, job: AnalyticsJob | null, output: AnalyticsOutput | null, };
 
-export type DuckdbSourceChoice = { selectionId: string, kind: DuckdbSourceKind, name: string, path: string, };
+export type DuckdbSourceChoice = { selectionId: string, kind: DuckdbSourceKind, name: string, path: string, canWrite: boolean, };
 
 export type DuckdbSourceTable = { tableId: string, name: string, };
 
-export type DuckdbSourceReceipt = { sessionId: string, selectionId: string, requestId: string, kind: DuckdbSourceKind, name: string, path: string, databaseName: string, duckdbVersion: string, tables: Array<DuckdbSourceTable>, tablesLimited: boolean, };
+export type DuckdbDataRelation = { tableId: string, schema: string, name: string, };
+
+export type DuckdbSourceReceipt = { sessionId: string, selectionId: string, requestId: string, kind: DuckdbSourceKind, name: string, path: string, databaseName: string, duckdbVersion: string, tables: Array<DuckdbSourceTable>, tablesLimited: boolean, dataTables: Array<DuckdbDataRelation>, dataTablesLimited: boolean, writable: boolean, };
 
 export type DuckdbSourcePreview = { sessionId: string, tableId: string | null, columns: Array<Column>, rows: Array<Array<Value>>, limited: boolean, };
+
+export type DuckdbDataPage = { sessionId: string, tableId: string | null, dataId: string, version: number, page: number, query: TableQuery, columns: Array<TableColumnInfo>, keyColumns: Array<number>, rows: Array<Array<Value>>, rowIds: Array<string>, hasNext: boolean, hasPrevious: boolean, limited: boolean, canWrite: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
+
+export type DuckdbDataCommand = { "kind": "open", tableId: string | null, } | { "kind": "page", version: number, direction: SqliteTableDirection, } | { "kind": "query", version: number, query: TableQuery, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
 
 export type DuckdbSourceErrorKind = "missing" | "replaced" | "protected" | "invalid" | "permission" | "stale" | "busy" | "limit" | "unavailable";
 
@@ -849,6 +899,18 @@ export type KeyScanEnd = "more" | "complete" | "entry_limit" | "key_limit" | "by
 
 export type KeyScanPage = { sessionId: string, generation: number, pageId: string, batch: number, keys: Array<Array<number>>, end: KeyScanEnd, };
 
+export type KeyGridQuery = { pattern: Array<number> | null, exact: Array<number> | null, };
+
+export type KeyGridFieldEdit = { index: number, value: Array<number> | null, };
+
+export type KeyGridChange = { "kind": "delete_keys", generation: number, pageId: string, indices: Array<number>, } | { "kind": "insert_string", key: Array<number>, value: Array<number>, } | { "kind": "edit_hash", hashId: string, pageId: string, fields: Array<KeyGridFieldEdit>, } | { "kind": "insert_hash_field", hashId: string, field: Array<number>, value: Array<number>, };
+
+export type KeyGridItem = { key: Array<number>, field: Array<number> | null, nativeType: string, expiresAt: string | null, original: Array<number> | null, proposed: Array<number> | null, };
+
+export type KeyGridReview = { reviewId: string, target: WorkbenchTarget, items: Array<KeyGridItem>, };
+
+export type KeyGridReceipt = { reviewId: string, status: KeyEditStatus, affected: number | null, code: string | null, };
+
 export type KeyObservation = { "kind": "value", value: string, } | { "kind": "error", code: string, };
 
 export type KeyStringPreview = { "kind": "bytes", bytes: Array<number>, more: boolean, } | { "kind": "error", code: string, } | { "kind": "skipped" };
@@ -887,6 +949,36 @@ export type MongoEqualityFilter = { field: string,
  */
 valueEjson: string, };
 
+export type MongoGridSort = { field: string, descending: boolean, };
+
+export type MongoGridComparison = { "kind": "contains" } | { "kind": "between", upperEjson: string, } | { "kind": "identity" };
+
+export type MongoGridQuery = { sort: MongoGridSort | null, comparison: MongoGridComparison | null, };
+
+export type MongoGridCell = { field: string, nativeType: string, display: string, editableEjson: string | null, };
+
+export type MongoGridValue = { field: string, valueEjson: string, };
+
+export type MongoGridChange = { "kind": "update", index: number, fields: Array<MongoGridValue>, } | { "kind": "insert", fields: Array<MongoGridValue>, } | { "kind": "delete", indices: Array<number>, };
+
+export type MongoGridChangeKind = "update" | "insert" | "delete";
+
+export type MongoGridDifference = { field: string, original: string | null, proposed: string, };
+
+export type MongoGridItem = { identity: string, kind: MongoGridChangeKind, differences: Array<MongoGridDifference>, };
+
+export type MongoGridReview = { reviewId: string, target: WorkbenchTarget, collection: string, items: Array<MongoGridItem>, };
+
+export type MongoGridResult = { identity: string, status: MongoEditStatus | null, code: number | null, };
+
+export type MongoGridReceipt = { reviewId: string, results: Array<MongoGridResult>, };
+
+export type MongoValidatorCapture = { captureId: string, collection: string, validator: string, validationLevel: string, validationAction: string, editable: boolean, };
+
+export type MongoValidatorReview = { reviewId: string, target: WorkbenchTarget, original: MongoValidatorCapture, proposed: string, existingInvalidDocument: boolean | null, };
+
+export type MongoValidatorReceipt = { reviewId: string, status: MongoEditStatus, code: number | null, };
+
 export type MongoCollectionPage = { collections: Array<string>, hasMore: boolean, };
 
 export type MongoPageEnd = "more" | "exhausted" | "document_too_large" | "unrepresentable";
@@ -903,7 +995,7 @@ export type MongoBrowseResponse = { context: OperationContext, page: MongoReadPa
 
 export type MongoSlot = "catalog" | "collection";
 
-export type MongoDocumentSummary = { id: string, preview: string, };
+export type MongoDocumentSummary = { id: string, preview: string, identity: string | null, cells: Array<MongoGridCell>, };
 
 export type MongoDesktopData = { "kind": "catalog", collections: Array<string>, hasMore: boolean, } | { "kind": "documents", documents: Array<MongoDocumentSummary>, end: MongoPageEnd, };
 
@@ -981,9 +1073,19 @@ export type MysqlEditorBatch = { id: string, scope: EditorScope, active: boolean
 
 export type MysqlEditorSnapshot = { source: MysqlCatalogSource, editorId: string, available: boolean, sqlMode: string | null, autocommit: boolean | null, transaction: EditorTransaction, batch: MysqlEditorBatch | null, };
 
-export type MysqlTableEditKind = "int64" | "uint64" | "decimal" | "text" | "date" | "datetime";
+export type MysqlGridFieldEdit = { column: number, value: Value, };
 
-export type MysqlTableField = { name: string, nativeType: string, editable: boolean, nullable: boolean, editKind: MysqlTableEditKind | null, };
+export type MysqlGridEdit = { "kind": "update", row: number, field: MysqlGridFieldEdit, } | { "kind": "insert", fields: Array<MysqlGridFieldEdit>, } | { "kind": "delete", rows: Array<number>, } | { "kind": "discard", changeId: string, } | { "kind": "undo_delete", changeId: string, };
+
+export type MysqlGridChange = { id: string, action: TableEditAction, original: Array<Value | null> | null, fields: Array<MysqlGridFieldEdit>, sql: string | null, bindings: Array<Value>, };
+
+export type MysqlGridBatch = { reviewId: string | null, changes: Array<MysqlGridChange>, };
+
+export type MysqlGridObservation = { changeId: string, state: MysqlTableObservation, current: Array<Value | null> | null, };
+
+export type MysqlTableEditKind = "int64" | "uint64" | "decimal" | "text" | "date" | "datetime" | "time" | "boolean" | "enum" | "json";
+
+export type MysqlTableField = { name: string, nativeType: string, editable: boolean, nullable: boolean, editKind: MysqlTableEditKind | null, comparable: boolean, insertable: boolean, hasDefault: boolean, options: Array<string>, };
 
 export type MysqlTableDraft = { row: Array<Value | null>, column: number, proposed: Value, reviewId: string | null, sql: string | null, bindings: Array<Value>, };
 
@@ -991,17 +1093,17 @@ export type MysqlTableOutcome = "committed" | "conflict" | "denied" | "failed" |
 
 export type MysqlTableObservation = "proposed" | "original" | "different" | "missing" | "unavailable";
 
-export type MysqlTableReceipt = { state: MysqlTableOutcome, reviewId: string, message: string, code: number | null, sqlstate: string | null, current: Array<Value | null> | null, observed: boolean, verification: MysqlTableObservation | null, verificationSession: string | null, };
+export type MysqlTableReceipt = { state: MysqlTableOutcome, reviewId: string, message: string, code: number | null, sqlstate: string | null, current: Array<Value | null> | null, observed: boolean, verification: MysqlTableObservation | null, verificationSession: string | null, affectedRows: number | null, changeId: string | null, observations: Array<MysqlGridObservation>, };
 
 export type MysqlTableSnapshot = { source: MysqlCatalogSource, dataId: string, objectName: string, version: number, columns: Array<MysqlTableField>,
 /**
  * None represents an unavailable cell. SQL NULL is encoded as Value::Null.
  */
-rows: Array<Array<Value | null>>, page: number, hasNext: boolean, hasPrevious: boolean, keyColumn: number | null, readOnlyReason: string | null, draft: MysqlTableDraft | null, receipt: MysqlTableReceipt | null, readError: MysqlCatalogError | null, };
+rows: Array<Array<Value | null>>, page: number, hasNext: boolean, hasPrevious: boolean, keyColumn: number | null, keyColumns: Array<number>, canInsert: boolean, canDelete: boolean, query: TableQuery, batch: MysqlGridBatch | null, readOnlyReason: string | null, draft: MysqlTableDraft | null, receipt: MysqlTableReceipt | null, readError: MysqlCatalogError | null, };
 
 export type MysqlTableDirection = "refresh" | "next" | "previous";
 
-export type MysqlTableResolution = "discard" | "rebase" | "archive";
+export type MysqlTableResolution = "discard" | "discard_conflict" | "rebase" | "archive" | "resume";
 
 export type WorkbenchTarget = { connectionId: string, connectionRevision: number,
 /**
@@ -1169,7 +1271,7 @@ export type PrivateDraftError = { kind: PrivateDraftErrorKind, message: string, 
 
 export type DraftTicketKind = "builder" | "history" | "private";
 
-export type FilterOperator = "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "is_null" | "is_not_null";
+export type FilterOperator = "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "is_null" | "is_not_null" | "contains";
 
 export type BuilderSide = "source" | "target";
 
@@ -1213,7 +1315,7 @@ export type TableSort = { column: number, descending: boolean, nullsFirst: boole
 
 export type TableQuery = { filters: Array<TableFilter>, order: Array<TableSort>, limit: number, };
 
-export type TableColumnInfo = { number: number, name: string, nativeType: string, comparable: boolean, nullable: boolean, hasDefault: boolean, generated: boolean, identity: boolean, insertable: boolean, updatable: boolean, };
+export type TableColumnInfo = { number: number, name: string, nativeType: string, comparable: boolean, nullable: boolean, hasDefault: boolean, generated: boolean, identity: boolean, insertable: boolean, updatable: boolean, enumOptions?: Array<string>, };
 
 export type TableForeignKeyInfo = { id: number, name: string, columns: Array<number>, targetSchema: string, targetTable: string, };
 

@@ -24,11 +24,14 @@ use tokio_rustls::{
 };
 use zeroize::Zeroizing;
 
+mod diagram;
 mod discovery;
 pub use discovery::DatabaseIndexes;
 mod edit;
 pub use edit::{StringConflict, StringEditOutcome};
+mod grid;
 mod hash;
+pub use grid::{GridChange, GridOutcome, GridRequest};
 pub use hash::HashValue;
 
 #[derive(Clone, Copy, Debug)]

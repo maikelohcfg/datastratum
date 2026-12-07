@@ -41,6 +41,12 @@ The final package was rebuilt from 252 matching source inputs and passed an inde
 
 The unsigned NSIS installer cross-built locally on macOS. Its archive passed a 7-Zip integrity check. The extracted desktop executable matched the built AMD64 PE32+ Windows GUI binary after accounting for Tauri’s installer marker. The installer was 9,418,722 bytes with SHA-256 `1f1a2299516165c4c3520c071f6f8ec94e0545b5f9b7c27ed2abd249271ace5f`. Windows installation, WebView2 and a live MongoDB connection on Windows still need a native run.
 
+## Document grid and live diagram
+
+The desktop document grid adds native sorting on top-level fields, typed Equals and Between filters, string Contains, and exact `_id` lookup. The native cursor still owns paging. The diagram searches and pages the authorized collection names and reads bounded samples, visible indexes and JSON Schema declarations. An empty collection can show fields declared by its validator. MongoDB declares no foreign-key relationships between collections.
+
+On Debian 13 amd64, a disposable MongoDB 8.0.20 instance from the pinned repository image passed native Contains with descending sort, exact lookup of a compound BSON identifier, paging across 27 collections and a native search for the last collection. The diagram displayed a declared string field in that empty collection. Chromium 156.0.8078.79 exercised the collection browser and the new grid against simulated desktop IPC. The earlier packaged and TLS results cover the original collection browser. [Live grid regression](../../crates/mongodb/tests/grid.rs)
+
 ## Reproduce
 
 Run from the repository root with Rust, Docker with Compose, Python 3 and OpenSSL. The script uses pinned MongoDB images, generates its own CA and credentials, and removes its temporary server after the run.

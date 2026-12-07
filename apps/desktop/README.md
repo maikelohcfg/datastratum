@@ -113,6 +113,12 @@ Identifiers such as table and column names can appear in a saved template. Comme
 
 ## Use Table Data
 
+Open a PostgreSQL table’s **Data** tab from Explorer. On MySQL, MariaDB and SQL Server, choose **Open Table Data** for the selected object. In a SQLite catalog or DuckDB connection receipt, choose **Browse data**. A Parquet file also supports **Browse data** in a read-only grid.
+
+The relational grids offer filters and sorting on supported columns. Where row edits are available, double-click a cell or press **F2**. **Enter** stages the value and **Escape** cancels the inline edit. Use **Insert row** to supply values or let the database fill eligible defaults. Use row checkboxes to select rows before staging a deletion. Review the displayed target and changes before applying them. The engine, permissions, field types and available row identity determine which actions are enabled.
+
+### PostgreSQL Table Data
+
 Select a table or view in **Explorer**. **Data** shows the columns visible to the current role. **Structure** shows their native types and editing capabilities. If a read retires the session, **Reopen Data tab** opens a fresh session while you can still inspect or discard the old draft. The tab has its own connection to PostgreSQL. The target bar identifies the database role, and the footer identifies the Data session.
 
 - **Browse.** Use **Filter** and **Sort** to change the native query. A primary key or an eligible non-null unique index supplies a stable tie-breaker. **Next page** and **Previous page** move between bounded reads. A relation without a reliable key shows one sample page and lets you refine the filter. **Inspect value** shows the full value received for the selected cell. The foreign-key arrow opens the related object on a separate session and **Back** returns to the original tab.
@@ -122,6 +128,19 @@ Select a table or view in **Explorer**. **Data** shows the columns visible to th
 - **Check an uncertain commit.** If the server’s commit acknowledgement is lost, **Verify on fresh session** looks up the reviewed keys through a new connection to the same target. The original receipt remains unknown. A server-generated key that was never returned is marked unavailable for verification. Complete this check before closing the affected tab. The private journal retains operation status while row contents and review parameters live in the open session.
 
 [Approved Table Data concept](../../docs/design/table-data-v1/review.md) · [Local verification](../../docs/verification/table-data.md)
+
+## Explore the live database diagram
+
+Choose **Database diagram** under the connected database in Explorer. In the SQL Server workbench, use **Database diagram** on the workbench rail. The diagram opens in a closable tab. Search the catalog, use **Load more tables** when available, or switch to **Catalog list**. Select a table to inspect its native columns and keys. Select a relationship to see its ordered foreign-key column pairs. **Focus related tables** or **Focus loaded neighbors** narrows the canvas around the selected table. **Fit database** restores the overview. PostgreSQL shows user tables by default and offers **Include system tables**.
+
+For a writable relational source, use the inspector to rename a table or add a column. Double-click a column name to rename it. Where **Add foreign key** is available, drag a source column to a referenced column or open the form and set the column pairs in order. Choose **Stage change**, then **Review SQL** and **Apply change**. The review shows the database, the native statements and whether applying them commits implicitly, as on MySQL and MariaDB. SQLite may rebuild an eligible table to add a foreign key. DuckDB offers table and column changes on files opened **Read and write**. If the acknowledgement is lost, use **Verify outcome** to inspect the database before another attempt.
+
+| Source | What the diagram shows |
+| --- | --- |
+| Relational databases | Visible tables, native columns, primary keys and foreign keys from the live catalog, including tables without relationships. |
+| MongoDB | Visible collections, field types sampled from up to four documents per collection, and available index and validation metadata. **Open collection validator…** lets authorized users review and apply a supported JSON Schema validator. |
+| Redis and Valkey | A bounded sample of visible keys grouped by native type and the bytes before the first colon. The inspector shows observed counts and example keys. |
+| Parquet | **File diagram** shows the selected file’s fields and native types in the read-only **Parquet schema** view. |
 
 ## Build a PostgreSQL query
 
@@ -218,9 +237,11 @@ Connect through a saved MongoDB profile or use the native launcher. To launch fr
 
 Choose a visible collection in **Explorer**. Select a document to see its fields, native BSON types and exact values. **Canonical Extended JSON** opens the textual projection. The **Fields** view uses the original BSON to distinguish a genuine Int64 from an embedded document containing a field named `$numberLong`.
 
-Choose **Filter…**, enter a literal top-level field name and an Extended JSON scalar, then apply the filter. For example, `{"$numberLong":"1"}` matches an Int64 of value 1. A scalar `null` matches a present BSON null. **Next page** continues in ascending `_id` order on the same read. **Refresh** starts from the beginning. A size or representation limit leaves preceding complete documents available for inspection. A session change requires reopening the read. [Approved workflow](../../docs/design/mongodb-collections-v1/review.md) · [Verification](../../docs/verification/mongo-collections.md)
+Choose **Filter…** for a literal top-level field and a typed Extended JSON value, or **Find _id…** for an exact document identity. For example, `{"$numberLong":"1"}` matches a BSON Int64 of value 1. A scalar `null` matches a present BSON null. **Sort field** sets the native ordering, with `_id` as the default. **Next page** continues the same read. **Refresh** starts from the beginning. A size or representation limit leaves preceding complete documents available for inspection. A session change requires reopening the read. [Approved workflow](../../docs/design/mongodb-collections-v1/review.md) · [Verification](../../docs/verification/mongo-collections.md)
 
 ## Edit a MongoDB document
+
+In the collection grid, double-click an editable cell or press **F2**. Use **Insert document…** to supply typed fields or select documents and choose **Delete selected**. Review the exact document identities and values before applying a change. The server’s grants and the supported BSON types limit the available edits.
 
 1. Open a collection, choose a document with an ObjectId, and select an existing top-level Int64 field in **Fields**. Choose **Edit field…** and enter the signed integer in decimal digits. The editor shows the full value, including digits beyond JavaScript’s safe integer range.
 2. Choose **Stage change**, then **Review change**. Check the connection, database user, collection, document ID and exact old and new values. **Apply change** updates that field only if MongoDB still finds the same document and the field retains its original BSON type and value.
@@ -257,6 +278,8 @@ For an environment connection, launch the desktop executable with `--connect-env
 Choose **Start scan**. **Scan next** requests one more server batch. A batch can be empty and still have a continuation. A key can appear again in a later batch. **Restart scan** begins a new iteration. At a size limit the browser keeps the complete keys it has read while the session is usable. When the account lacks permission for `INFO server`, a sufficiently large unread reply can end the session. A lost session clears its batch and selections. Choose **Open new session**, then **Start scan** to continue on a fresh connection.
 
 Select a key to inspect its exact bytes. **Native type** and **Time to live** show separate server observations. A positive or zero `PTTL` is the remaining time in milliseconds at the time of the read. `-1` means persistent and `-2` means absent. **Inspect again** reads the selected key again. A string preview retains up to 4 KiB. Hex and Base64 preserve every displayed byte, including NUL and invalid UTF-8. The UTF-8 view becomes available when the retained bytes decode strictly.
+
+Use **Filter…** for a native glob, **Find exact…** for a byte-exact name and **Sort this batch** to order the names already returned. **Insert string…** and **Delete selected** open a review before writing. The **Hash fields** tab offers the same lookup and batch sorting controls for field names, plus **Insert field…** and reviewed field edits and deletions.
 
 The desktop uses `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the configured account. Permission errors identify the affected observation. If the account can read `INFO server`, the workbench displays the detected engine and version. Otherwise it labels the engine as configured. [Approved design](../../docs/design/redis-key-browser-v1/review.md) · [Verification](../../docs/verification/redis-valkey-keys.md)
 
@@ -303,9 +326,9 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 
 ## Browse and edit MySQL or MariaDB Table Data
 
-1. Connect a saved profile, choose **Browse objects**, select a table or view, and choose **Open Table Data**. Each Data tab has its own database connection. Use the arrows beneath the grid to page by a supported integer primary key. A keyless table or view shows one bounded sample. In a narrow window, select the row to see its fields.
+1. Connect a saved profile, choose **Browse objects**, select a table or view, and choose **Open Table Data**. Each Data tab has its own database connection. The arrows beneath the grid page through a supported primary key. A keyless table or view shows one bounded sample. Use **Filter** and **Sort** to narrow or order the query. In a narrow window, select the row to see its fields.
 2. Select a cell and choose **Inspect value** to read its native type and captured value. Unsigned integers and fixed-point decimals keep all their digits. SQL NULL, an empty string, zero bytes and values beyond the capture limit appear separately.
-3. Double-click an editable field or press F2 to edit inline. Supported fields include integers, decimals, text, dates and date-times. For a nullable field, check **SQL NULL** to set it to NULL. Press Enter to stage or Escape to cancel. Choose **Save change** to review the target and exact typed values. **Save 1 change** sends the reviewed update.
+3. Double-click an editable field or press F2 to edit inline. Supported fields include integers, decimals, text, dates and date-times. For a nullable field, check **SQL NULL** to set it to NULL. You can also stage inserts and deletions on eligible InnoDB tables. Review the target, exact values and SQL before applying the staged changes.
 4. The update requires the original key and field value to match. **Keep database values** discards the staged edit after a conflict. **Use current value as base** lets you review a new attempt. A confirmed commit is followed by an exact-key read and a refresh of the displayed page.
 5. If the COMMIT reply is lost, choose **Verify on fresh session**. The new connection reads the row without issuing the change again. A match with the proposed value describes what is visible now. The original commit outcome stays unknown. [Approved design](../../docs/design/mysql-mariadb-table-data-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-table-data.md)
 
@@ -335,9 +358,9 @@ Select a result cell to inspect its actual SQLite storage class and value. An in
 
 ## Browse and edit SQLite table data
 
-Select a table or view in **Database catalog**, then choose **Browse data**. Each cell shows its SQLite storage class. **Inspect value** shows the captured value, including exact 64-bit integers and BLOB bytes. Tables with a supported declared key offer paging. Views and tables without a supported key show a bounded sample.
+Select a table or view in **Database catalog**, then choose **Browse data**. Each cell shows its SQLite storage class. **Inspect value** shows the captured value, including exact 64-bit integers and BLOB bytes. Tables with a supported declared key offer paging. Views and tables without a supported key show a bounded sample. Use **Filter rows** and **Sort rows** to control the read.
 
-In a read/write file session, select an existing non-key INTEGER in an eligible row and choose **Edit integer**. **Stage change** keeps the proposal in that Data tab. **Review change** shows the file, key, original and proposed values, and the SQL with its bindings. **Apply and commit** checks the complete row while holding the write lock.
+In a read/write file session, choose **Edit cell**, **Insert row**, or use the row checkboxes to stage a deletion when the table and row are eligible. **Review changes** shows the file, key, original and proposed values, and the SQL with its bindings. Apply checks the captured rows while holding the write lock.
 
 If another connection has changed the row, inspect the comparison and choose **Use current row as base** or **Discard change**. A confirmed rollback lets you review the proposal again. If the commit acknowledgement is lost, **Verify on fresh session** compares the expected rows with an independent read of the same file. The receipt keeps the original outcome unknown. [Approved SQLite Table Data design](../../docs/design/sqlite-table-data-v1/review.md)
 
@@ -346,6 +369,8 @@ If another connection has changed the row, inspect the comparison and choose **U
 Choose **Explorer → New connection → DuckDB**. Select **DuckDB database** or **Parquet file**, choose the local file and confirm **Open database** or **Open Parquet**. Cancelling the picker keeps the previous selection. If another process holds the database write lock, close its connection and retry the same selection.
 
 The **Connection** receipt shows the selected file, access, DuckDB version and session. For a database, choose a base table in the main schema and select **Preview rows**. For Parquet, **Preview rows** reads the one selected file in a temporary in-memory workspace. The preview retains up to 25 rows and 128 KiB of encoded values, preserving exact BIGINTs, decimal scale, NULL and empty text. Changing tables clears the previous sample. If the file moves or is replaced, return to the picker with **Choose file again**. **Disconnect** releases the source and its preview. [Approved DuckDB workflow](../../docs/design/duckdb-local-sources-v1/review.md)
+
+Choose **Browse data** for filtering, sorting and paging. A DuckDB database opened **Read and write** supports reviewed cell edits, inserts and deletions on eligible keyed tables. Parquet browsing and its **File diagram** are read-only.
 
 The build prepares the checksum-pinned DuckDB 1.4.2 C runtime for the target OS. To prime a build without network access, run `python3 scripts/prepare_duckdb.py` once while connected. For a cross-build, pass the Rust target triple with `--target`. The desktop package includes the runtime and its notices. [Build preparation](../../scripts/prepare_duckdb.py)
 
@@ -632,3 +657,5 @@ Build or obtain a `.dsplugin` for your operating system and CPU. Open **Export f
 ### Open the SQL Server workbench
 
 Launch `datastratum-desktop --connect-env --engine sqlserver` with the environment fields described in the CLI guide. Each query tab opens a hostname-verified TDS connection. The editor supports T-SQL batches, ordered result sets, an explicit cancellation request and transaction state for that tab. SQL Server 2022 and 2025 live qualification requires the supported x64 fixture. [Connection settings](../cli/README.md) · [Driver limits and conformance procedure](../../crates/sqlserver/README.md)
+
+Select a table in **Explorer**, then choose **Open Table Data**. Use **Filter**, **Sort** and the page controls to browse. For eligible rows, stage cell edits, inserts or deletions and use **Review changes** to inspect the exact statements before applying one transaction. Identity and generated fields remain read-only in existing rows.

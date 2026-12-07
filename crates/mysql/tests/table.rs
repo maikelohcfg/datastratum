@@ -309,3 +309,173 @@ async fn reviewed_table_data() {
     fresh.close().await.unwrap();
     new.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires scripts/check-mysql-table-native.py and its verified-TLS database fixture"]
+async fn grid_batch_data() {
+    use datastratum_core::{
+        FilterOperator, MysqlGridFieldEdit, MysqlTableObservation, TableFilter, TableQuery,
+        TableSort,
+    };
+    use datastratum_mysql::TableGridApply;
+
+    let directory = env::var("DS_TABLE_ROOT").unwrap();
+    let root = Path::new(&directory);
+    let family = if env::var("DS_TABLE_FAMILY").unwrap() == "mysql" {
+        Family::Mysql
+    } else {
+        Family::Mariadb
+    };
+    let ca = fs::read(root.join("ca.crt")).unwrap();
+    let password = fs::read_to_string(root.join("reader")).unwrap();
+    let port = env::var("DS_TABLE_PORT").unwrap().parse().unwrap();
+    let open = || {
+        MysqlConnection::connect_for_editor(
+            family,
+            "127.0.0.1",
+            port,
+            "datastratum_fixture",
+            "ds_grid_writer",
+            password.trim_end().as_bytes(),
+            Some(&ca),
+        )
+    };
+    let mut writer = open().await.unwrap();
+    let mut fresh = open().await.unwrap();
+    let object = table("fixture_grid");
+    let text = |value: &str| Value::Text(value.into());
+    let temporal = |value: &str| Value::Temporal(value.into());
+    let int = |n: i64| Value::Int64(n.to_string());
+    let edit = |column, value| MysqlGridFieldEdit { column, value };
+
+    let ordered = TableQuery {
+        order: vec![TableSort {
+            column: 2,
+            descending: true,
+            nulls_first: true,
+        }],
+        limit: 2,
+        ..Default::default()
+    };
+    let first = writer
+        .table_grid_page(&object, &ordered, None)
+        .await
+        .unwrap();
+    assert_eq!(first.grid_keys(), &[0, 1]);
+    assert_eq!(first.rows[0][2], Some(Value::Null));
+    assert_eq!(first.rows[1][2], Some(text("zulu")));
+    let second = writer
+        .table_grid_page(&object, &ordered, first.grid_next.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(second.rows[0][2], Some(text("Zulu")));
+    assert_eq!(second.rows[1][2], Some(text("beta %_ literal")));
+    let filtered = TableQuery {
+        filters: vec![TableFilter {
+            column: 2,
+            operator: FilterOperator::Contains,
+            value: Some(text("%_")),
+        }],
+        ..Default::default()
+    };
+    let results = writer
+        .table_grid_page(&object, &filtered, None)
+        .await
+        .unwrap();
+    assert_eq!(results.rows.len(), 1);
+    assert_eq!(results.rows[0][2], Some(text("beta %_ literal")));
+
+    let simple = TableQuery::default();
+    let page = writer
+        .table_grid_page(&object, &simple, None)
+        .await
+        .unwrap();
+    assert!(page.rows[0][4].is_none() && page.rows[0][5].is_none());
+    assert!(page.columns[2].editable && page.columns[3].editable);
+    assert_eq!(page.columns[6].options, ["draft", "done"]);
+    assert_eq!(page.rows[0][7], Some(Value::Bool(false)));
+    assert!(page.grid_deletable() && page.grid_insertable());
+    let mut rejected = page.grid_batch().unwrap();
+    assert_eq!(
+        rejected.delete(&page, vec![0]).unwrap_err().kind,
+        TableFailure::Invalid
+    );
+
+    let mut batch = page.grid_batch().unwrap();
+    batch
+        .update(&page, 0, edit(2, text("edited twice")))
+        .unwrap();
+    batch.update(&page, 0, edit(7, Value::Bool(true))).unwrap();
+    batch
+        .update(&page, 1, edit(3, temporal("2026-12-05 01:02:03.123456")))
+        .unwrap();
+    assert_eq!(batch.view(false).len(), 2);
+    phase(root, "grid_conflict").await;
+    let TableGridApply::Conflict {
+        id,
+        current: Ok(Some(current)),
+    } = writer
+        .table_grid_apply(&batch, || async { true })
+        .await
+        .unwrap()
+    else {
+        panic!("the changed datetime must roll the batch back");
+    };
+    let after = fresh.table_grid_page(&object, &simple, None).await.unwrap();
+    assert_eq!(after.rows[0][2], page.rows[0][2]);
+    assert_eq!(after.rows[0][7], Some(Value::Bool(false)));
+    batch.rebase(id, current).unwrap();
+    assert!(matches!(
+        writer
+            .table_grid_apply(&batch, || async { true })
+            .await
+            .unwrap(),
+        TableGridApply::Committed { affected_rows: 2 }
+    ));
+    let after = fresh.table_grid_page(&object, &simple, None).await.unwrap();
+    assert_eq!(after.rows[0][2], Some(text("edited twice")));
+    assert_eq!(after.rows[0][7], Some(Value::Bool(true)));
+    assert_eq!(
+        after.rows[1][3],
+        Some(temporal("2026-12-05 01:02:03.123456"))
+    );
+
+    let standalone = table("fixture_grid_simple");
+    let page = writer
+        .table_grid_page(&standalone, &simple, None)
+        .await
+        .unwrap();
+    let mut batch = page.grid_batch().unwrap();
+    batch
+        .update(&page, 0, edit(1, text("kept update")))
+        .unwrap();
+    batch.delete(&page, vec![0]).unwrap();
+    let deletion = batch.view(false)[0].id.parse().unwrap();
+    batch.discard(deletion, true).unwrap();
+    batch.delete(&page, vec![1]).unwrap();
+    batch
+        .insert(vec![edit(0, int(3)), edit(1, Value::Null)])
+        .unwrap();
+    let callbacks = Cell::new(0);
+    let TableGridApply::Unknown { evidence, .. } = writer
+        .table_grid_apply(&batch, || async {
+            callbacks.set(callbacks.get() + 1);
+            if callbacks.get() == 4 {
+                phase(root, "grid_commit").await;
+            }
+            true
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("the dropped COMMIT reply must be unknown");
+    };
+    let observed = fresh.table_grid_verify(&batch, &evidence).await.unwrap();
+    assert_eq!(observed.len(), 3);
+    assert!(
+        observed
+            .iter()
+            .all(|row| row.state == MysqlTableObservation::Proposed)
+    );
+    fresh.close().await.unwrap();
+}

@@ -180,13 +180,26 @@ impl TableTab {
         version: u32,
         edit: TableEditRequest,
     ) -> Result<TableDraft, TableDataError> {
+        self.stage_many(version, vec![edit]).await
+    }
+
+    pub async fn stage_many(
+        &self,
+        version: u32,
+        edits: Vec<TableEditRequest>,
+    ) -> Result<TableDraft, TableDataError> {
+        if edits.is_empty() || edits.len() > MAX_CHANGES {
+            return Err(TableDataError::Limit);
+        }
         let mut inner = self.editable(version).await?;
-        let entry = inner.edit(edit)?;
         let mut entries = inner.entries.clone();
-        if let Some(old) = entries.iter_mut().find(|e| e.id == entry.id) {
-            *old = entry;
-        } else {
-            entries.push(entry);
+        for edit in edits {
+            let entry = inner.edit(edit)?;
+            if let Some(old) = entries.iter_mut().find(|e| e.id == entry.id) {
+                *old = entry;
+            } else {
+                entries.push(entry);
+            }
         }
         if entries.len() > MAX_CHANGES {
             return Err(TableDataError::Limit);

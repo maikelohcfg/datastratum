@@ -11,6 +11,7 @@ export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: 
 }) {
   const workspace = useContext(WorkspaceKey);
   const [kind, setKind] = useState(startKind);
+  const [writable, setWritable] = useState(false);
   const [selection, setSelection] = useState<DuckdbSourceChoice | null>(null);
   const [issue, setIssue] = useState<ReturnType<typeof sourceProblem> | null>(null);
   const [message, setMessage] = useState("");
@@ -33,7 +34,7 @@ export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: 
   function chooseKind(value: DuckdbSourceKind) {
     if (working.current || value === kind) return;
     release();
-    setKind(value); setSelection(null); setIssue(null); setMessage("");
+    setKind(value); setSelection(null); setWritable(false); setIssue(null); setMessage("");
   }
   async function selectFile() {
     if (working.current) return;
@@ -62,7 +63,7 @@ export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: 
     if (!selection || occupied || working.current || issue && issue.kind !== "busy") return;
     working.current = true; setPending(true); setIssue(null); setMessage("");
     try {
-      const receipt = await duckdbSource.open(selection, crypto.randomUUID(), workspace);
+      const receipt = await duckdbSource.open(selection, crypto.randomUUID(), workspace, selection.canWrite && writable);
       lease.current = null;
       if (mounted.current) opened(receipt);
       else await duckdbSource.disconnect(receipt.sessionId);
@@ -82,7 +83,7 @@ export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: 
       <fieldset className="duck-source-options" disabled={pending}><legend>Source</legend>
         {(["database","parquet"] as const).map(value => <label key={value}><input id={"duck-source-" + value} aria-label={sourceLabel[value]}
           type="radio" name="duck-source" checked={kind === value} onChange={() => chooseKind(value)}/>
-          <span><strong>{sourceLabel[value]}</strong><small>{value === "database" ? "Open an existing local database read-only."
+          <span><strong>{sourceLabel[value]}</strong><small>{value === "database" ? "Open an existing local database."
             : "Read one selected file in a temporary DuckDB workspace."}</small></span></label>)}
       </fieldset>
       <strong className="sqlite-label">{kind === "database" ? "Database file" : "Parquet file"}</strong>
@@ -90,6 +91,11 @@ export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: 
         <div>{selection ? <><strong>{catalogText(selection.name).text}</strong><div className="sqlite-path">{catalogText(selection.path).text}</div></> : "No file selected"}</div>
         <button className="btn small" ref={picker} disabled={pending} onClick={selectFile}>{selection ? "Choose another…" : "Choose file…"}</button>
       </div>
+      {selection?.canWrite && <fieldset className="duck-source-options" disabled={pending}><legend>File access</legend>
+        <label><input type="radio" name="duck-access" aria-label="Read only" checked={!writable} onChange={()=>{setWritable(false);setIssue(null);}}/> Read only</label>
+        <label><input type="radio" name="duck-access" aria-label="Read and write" checked={writable} onChange={()=>{setWritable(true);setIssue(null);}}/>
+          <span>Read and write<small>Use a private directory. DuckDB can recover updates from the database’s adjacent write-ahead log when it opens.</small></span></label>
+      </fieldset>}
       {issue && <div className="sqlite-issue" role="alert"><strong>{issue.title}</strong><p>{issue.message}</p>{issue.nativeType && <code>{issue.nativeType}</code>}</div>}
       {occupied && <p className="duck-form-note">Disconnect the current session before opening a local source.</p>}
       <p className="duck-form-note" role="status">{message}</p>

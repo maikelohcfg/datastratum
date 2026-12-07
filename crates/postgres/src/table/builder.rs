@@ -321,6 +321,7 @@ impl BuilderCatalog {
             FilterOperator::Le => "<=",
             FilterOperator::Gt => ">",
             FilterOperator::Ge => ">=",
+            FilterOperator::Contains => return Err(TableError::Unsupported),
         };
         if !column.comparable() {
             return Err(TableError::Unsupported);

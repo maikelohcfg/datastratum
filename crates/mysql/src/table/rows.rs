@@ -5,9 +5,9 @@ use super::{
 use datastratum_core::Value;
 use mysql_async::{Conn, Params, Value as Wire, prelude::Queryable};
 
-const ROWS: usize = 25;
+pub(super) const ROWS: usize = 25;
 pub(super) const CELL_BYTES: usize = 16 * 1024;
-const PAGE_BYTES: usize = 512 * 1024;
+pub(super) const PAGE_BYTES: usize = 512 * 1024;
 
 #[derive(Copy, Clone)]
 pub(super) enum Lookup {
@@ -28,16 +28,20 @@ pub(super) struct Data {
 pub(super) fn parameter(v: &Value) -> Res<Wire> {
     Ok(match v {
         Value::Null => Wire::NULL,
+        Value::Bool(value) => Wire::UInt(u64::from(*value)),
         Value::Int64(n) => Wire::Int(n.parse().map_err(|_| TableFailure::Invalid)?),
         Value::UInt64(n) => Wire::UInt(n.parse().map_err(|_| TableFailure::Invalid)?),
         Value::Bytes(v) => Wire::Bytes(v.clone()),
-        Value::Decimal(s) | Value::Text(s) | Value::Temporal(s) => {
+        Value::Temporal(s) if s.ends_with("+00:00") => {
+            Wire::Bytes(s[..s.len() - 6].as_bytes().to_owned())
+        }
+        Value::Decimal(s) | Value::Text(s) | Value::Temporal(s) | Value::Json(s) => {
             Wire::Bytes(s.as_bytes().to_owned())
         }
         _ => return Err(TableFailure::Invalid.into()),
     })
 }
-fn expression(f: &Field) -> String {
+pub(super) fn expression(f: &Field) -> String {
     if f.kind == Kind::Unsupported {
         return "NULL".into();
     }
@@ -47,7 +51,7 @@ fn expression(f: &Field) -> String {
         "CASE WHEN {id} IS NULL THEN NULL WHEN OCTET_LENGTH(CAST({id} AS BINARY))>{CELL_BYTES} THEN X'00' ELSE CONCAT(X'01',CAST({id} AS BINARY)) END"
     )
 }
-fn decode(value: Wire, f: &Field) -> Res<Option<Value>> {
+pub(super) fn decode(value: Wire, f: &Field) -> Res<Option<Value>> {
     if f.kind == Kind::Unsupported {
         return Ok(None);
     }
@@ -70,11 +74,18 @@ fn decode(value: Wire, f: &Field) -> Res<Option<Value>> {
     };
     Ok(Some(match f.kind {
         Kind::Bytes => Value::Bytes(data.to_owned()),
-        Kind::Text => Value::Text(text()?),
+        Kind::Text | Kind::Enum(_) => Value::Text(text()?),
+        Kind::Json => Value::Json(text()?),
+        Kind::Boolean => Value::Bool(match data {
+            [0] => false,
+            [1] => true,
+            _ => return Err(TableFailure::Changed.into()),
+        }),
         Kind::Signed => Value::Int64(text()?),
         Kind::Unsigned => Value::UInt64(text()?),
         Kind::Decimal(..) => Value::Decimal(text()?),
-        Kind::DateTime(_) | Kind::Date => Value::Temporal(text()?),
+        Kind::DateTime(_) | Kind::Date | Kind::Time(_) => Value::Temporal(text()?),
+        Kind::Timestamp(_) => Value::Temporal(format!("{}+00:00", text()?)),
         Kind::Unsupported => return Ok(None),
     }))
 }

@@ -32,7 +32,7 @@ pub(super) fn table_columns(
         WHERE database_oid={} AND schema_oid={} AND table_oid={} AND table_name={} AND NOT internal
         ORDER BY column_index LIMIT 65",t.database_id,t.schema_id,t.id,literal(&t.name));
     let (raw, mut limited) = engine.strings(&query, 4, COLUMNS, METADATA_BYTES)?;
-    let desc = engine.description(database, &t.name)?;
+    let desc = engine.description(database, &t.schema, &t.name)?;
     let mut stored = Vec::new();
     for mut row in raw {
         let index = row
@@ -173,7 +173,7 @@ pub(super) fn sample(
         row: BYTES,
         cell: BYTES,
     };
-    capture(engine, from, columns, clipped, limits, false)
+    capture(engine, from, columns, clipped, limits, false, &[])
 }
 pub(super) fn query_result(engine: &Engine, query: &str) -> Result<Preview> {
     bounded_query_result(engine, query, QUERY_ROWS, QUERY_BYTES)
@@ -204,6 +204,17 @@ pub(crate) fn bounded_projection(
     rows: usize,
     total: usize,
 ) -> Result<Preview> {
+    bounded_projection_with(engine, query, columns, rows, total, &[])
+}
+
+pub(crate) fn bounded_projection_with(
+    engine: &Engine,
+    query: &str,
+    columns: Vec<Column>,
+    rows: usize,
+    total: usize,
+    bindings: &[Value],
+) -> Result<Preview> {
     capture(
         engine,
         &format!("({query})"),
@@ -216,6 +227,7 @@ pub(crate) fn bounded_projection(
             cell: QUERY_CELL_BYTES,
         },
         true,
+        bindings,
     )
 }
 fn capture(
@@ -225,6 +237,7 @@ fn capture(
     clipped: bool,
     limits: Limits,
     positional: bool,
+    bindings: &[Value],
 ) -> Result<Preview> {
     let formats = formats(&columns)?;
     let query = projection(
@@ -236,8 +249,9 @@ fn capture(
         positional,
         Some(limits.rows + 1),
     );
-    let (rows, more) = engine.strings(
+    let (rows, more) = engine.bound_strings(
         &query,
+        bindings,
         columns.len() + 1,
         limits.rows,
         limits.total + limits.rows,

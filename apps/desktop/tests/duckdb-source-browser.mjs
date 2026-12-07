@@ -5,6 +5,7 @@ export function sourceHost() {
   const state = window.duck = { current: {state:"disconnected"}, calls:[], pick:"analytics.duckdb", error:null,
     limited:false, loseOpen:false, loseClose:false, offline:false, held:null, wrongPreview:false };
   const grants = new Map();
+  const grids = new Map();
   const id = () => crypto.randomUUID();
   const sql = (kind,value) => ({kind,value});
   const tables = [{tableId:id(),name:"type_samples"},{tableId:id(),name:"materialized_customers"}];
@@ -54,6 +55,28 @@ export function sourceHost() {
           rows:customers?[[sql("text","north")]]:values,limited:state.limited};
         if (state.held === "preview") await new Promise(resolve => {state.resumePreview=resolve;});
         return structuredClone(answer);
+      }
+      case "duckdb_source_data": {
+        const {receipt}=state.current;
+        const command=args.command;
+        if(!receipt || args.sessionId!==receipt.sessionId)throw "Wrong session";
+        if(command.kind==="close"){grids.delete(args.dataId);return null;}
+        let grid=grids.get(args.dataId);
+        if(command.kind==="open"){
+          if(receipt.kind==="parquet" && command.tableId!==null)throw "Wrong relation";
+          grid={sessionId:receipt.sessionId,tableId:command.tableId,dataId:args.dataId,version:1,page:1,
+            query:{filters:[],order:[],limit:25},
+            columns:columns.map((column,number)=>({...column,number,comparable:true,nullable:true,hasDefault:false,
+              generated:false,identity:false,insertable:false,updatable:false,enumOptions:null})),
+            keyColumns:[],rows:values,rowIds:["row-1","row-2"],hasNext:false,hasPrevious:false,limited:false,
+            canWrite:false,batch:{version:0,changes:[]},batchReview:null,batchReceipt:null,batchVerification:null};
+          grids.set(args.dataId,grid);
+        }else if(command.kind==="query" && grid?.version===command.version) {
+          grid.query=command.query;grid.version++;
+          grid.rows=values.filter(row=>command.query.filters.every(filter=>row[filter.column].value===filter.value?.value));
+          grid.rowIds=grid.rows.map((_,index)=>"filtered-"+index);
+        }else throw "Wrong grid request";
+        return structuredClone(grid);
       }
       case "workbench_disconnect":
         if (args.sessionId !== state.current.receipt?.sessionId) throw "Wrong session";
@@ -120,6 +143,19 @@ export async function verifyDuckdbSources(browser, origin, watch) {
       }
     }
     await page.setViewportSize({width:1440,height:900});
+    await receipt.getByRole("button",{name:"Browse data",exact:true}).click();
+    const parq=page.getByRole("tabpanel",{name:/Table Data · samples.parquet/});
+    await parq.getByRole("gridcell",{name:exact,exact:true}).waitFor();
+    assert.equal(await parq.getByRole("button",{name:"Insert row",exact:true}).count(),0);
+    await parq.getByRole("button",{name:"Filter rows",exact:true}).click();
+    await dlg.getByRole("button",{name:"Add filter",exact:true}).click();
+    await dlg.getByRole("combobox",{name:"Filter column 1"}).selectOption("2");
+    await dlg.getByRole("textbox",{name:"Filter value 1"}).fill("-0.00000001");
+    await dlg.getByRole("button",{name:"Apply filter",exact:true}).click();
+    await parq.getByRole("gridcell",{name:"amount, row 1, DECIMAL(30,8) · -0.00000001",exact:true}).waitFor();
+    const query=(await calls("duckdb_source_data")).at(-1).command.query;
+    assert.deepEqual(query.filters,[{column:2,operator:"eq",value:{kind:"decimal",value:"-0.00000001"}}]);
+    await button("Close Table Data · samples.parquet").click();
     await set({limited:true});await button("Refresh preview").click();await receipt.getByText(/Preview limit reached/).waitFor();
     await set({held:"status"});await focus();await page.waitForFunction(()=>typeof window.duck.resumeStatus==="function");
     assert(!await cell(exact).isVisible());
@@ -163,4 +199,73 @@ export async function verifyDuckdbSources(browser, origin, watch) {
     assert(!await page.evaluate(()=>/\.duckdb|\.parquet/.test(JSON.stringify(localStorage)+JSON.stringify(sessionStorage))));
     console.log("DuckDB sources passed · file grants, lock retry, explicit typed previews, retired sessions, delayed replies and seven viewport sizes.");
   } finally {await page.close();}
+}
+
+function writableHost() {
+  const original=window.__TAURI_INTERNALS__.invoke;
+  let snapshot;
+  window.writeCalls=[];
+  window.__TAURI_INTERNALS__.invoke=async (command,args={})=>{
+    if(command==="duckdb_source_select")return {...await original(command,args),canWrite:true};
+    if(command==="duckdb_source_open") {
+      const result=await original(command,args);
+      result.receipt.writable=!!args.writable;
+      window.duck.current.receipt.writable=!!args.writable;
+      return result;
+    }
+    if(command!=="duckdb_source_data")return original(command,args);
+    window.writeCalls.push(structuredClone(args.command));
+    const {kind}=args.command;
+    if(kind==="open"){
+      snapshot=await original(command,args);
+      snapshot.canWrite=true;
+      snapshot.keyColumns=[0];
+      snapshot.columns=snapshot.columns.map((c,i)=>({...c,updatable:i!==0,insertable:true,identity:i===0}));
+      return structuredClone(snapshot);
+    }
+    if(kind==="stage"){
+      const staged=args.command.changes[0];
+      snapshot.batch={version:1,changes:[{id:"change",action:"update",fields:staged.fields,original:structuredClone(snapshot.rows[0]),defaultValues:false}]};
+    }
+    if(kind==="review"){
+      snapshot.batchReview={id:"review",version:1,tabId:args.dataId,statements:[{changeId:"change",sql:"UPDATE analytics.main.type_samples SET exact_integer = CAST(? AS BIGINT) WHERE id = CAST(? AS INTEGER)",parameters:[{label:"exact_integer",nativeType:"BIGINT",value:snapshot.batch.changes[0].fields[0].value}]}]};
+    }
+    if(kind==="apply"){
+      snapshot.batchReceipt={reviewId:"review",state:"committed",message:"DuckDB committed the reviewed transaction.",affectedRows:["1"],auditRecorded:true,sqlstate:null,changeId:null,currentRow:null,currentRead:false,currentVersion:null,originalVersion:null,matchedRows:null};
+      snapshot.rows[0][1].value=snapshot.batch.changes[0].fields[0].value;
+      snapshot.batch.changes=[];
+      snapshot.batchReview=null;
+    }
+    snapshot.version++;
+    return structuredClone(snapshot);
+  };
+}
+export async function verifyDuckdbWritableData(browser,origin,watch) {
+  const page=await browser.newPage({viewport:{width:1440,height:900}});
+  try {
+    watch(page);
+    await page.addInitScript({content:`(${sourceHost.toString()})();(${writableHost.toString()})();`});
+    await page.goto(origin);
+    const button=name=>page.getByRole("button",{name,exact:true});
+    await button("New connection").click();
+    await button("DuckDB").click();
+    await button("Choose file…").click();
+    await page.getByRole("radio",{name:"Read and write",exact:true}).check();
+    await button("Open database").click();
+    const receipt=page.getByRole("region",{name:"DuckDB connection receipt"});
+    await receipt.getByRole("button",{name:"Browse data",exact:true}).click();
+    const cell=page.getByRole("gridcell",{name:"exact_integer, row 1, BIGINT · 9007199254740993",exact:true});
+    await cell.press("F2");
+    const edit=page.getByRole("textbox",{name:"Edit exact_integer",exact:true});
+    await edit.fill("9223372036854775806");
+    await edit.press("Enter");
+    await button("Review changes").click();
+    const review=page.getByRole("dialog",{name:"Review staged changes"});
+    await review.getByText("9223372036854775806",{exact:true}).waitFor();
+    assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="apply").length,0);
+    await review.getByRole("button",{name:"Apply 1 change",exact:true}).click();
+    await page.getByText("DuckDB committed the reviewed transaction.",{exact:true}).waitFor();
+    await page.getByRole("gridcell",{name:"exact_integer, row 1, BIGINT · 9223372036854775806",exact:true}).waitFor();
+    console.log("DuckDB opt-in, keyboard edit, exact parameter and reviewed apply browser workflow passed");
+  } finally { await page.close(); }
 }

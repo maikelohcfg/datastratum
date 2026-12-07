@@ -21,6 +21,7 @@ pub(super) struct Shape {
     pub key: Vec<usize>,
     pub read_only: Option<String>,
     pub encoding: Encoding,
+    pub can_delete: bool,
     version: i32,
     definition: String,
 }
@@ -32,7 +33,7 @@ struct Field {
 }
 fn fields(db: &Connection, name: &str) -> Result<Vec<Field>> {
     let mut query = db.prepare(
-        "SELECT cid,name,type,\"notnull\",pk,hidden
+        "SELECT cid,name,type,\"notnull\",pk,hidden,dflt_value IS NOT NULL
            FROM temp.pragma_table_xinfo(?1,'main') ORDER BY cid LIMIT 129",
     )?;
     let mut cursor = query.query([name])?;
@@ -57,6 +58,9 @@ fn fields(db: &Connection, name: &str) -> Result<Vec<Field>> {
                 name: field,
                 declared_type,
                 editable: false,
+                nullable: !r.get::<_, bool>(3)?,
+                has_default: r.get(6)?,
+                insertable: false,
             },
             pk: r.get(4)?,
             non_null: r.get(3)?,
@@ -169,6 +173,16 @@ fn referenced(db: &Connection, table: &str) -> Result<HashSet<String>> {
     }
     Ok(names.into_iter().map(|s| s.to_ascii_lowercase()).collect())
 }
+fn expanding_deletes(db: &Connection, table: &str) -> Result<bool> {
+    Ok(db
+        .prepare(
+            "SELECT 1 FROM main.sqlite_schema AS t
+         JOIN temp.pragma_foreign_key_list(t.name,'main') AS fk
+         WHERE t.type='table' AND fk.\"table\"=?1 COLLATE NOCASE
+           AND fk.on_delete IN ('CASCADE','SET NULL','SET DEFAULT') LIMIT 1",
+        )?
+        .exists([table])?)
+}
 impl Shape {
     pub(super) fn load(db: &Connection, version: i32, expected: &catalog::Object) -> Result<Self> {
         if expected.kind == catalog::ObjectKind::Virtual {
@@ -260,11 +274,24 @@ impl Shape {
         } else {
             HashSet::new()
         };
+        let auto_key = key.len() == 1
+            && !expected.without_rowid
+            && fields[key[0]]
+                .column
+                .declared_type
+                .eq_ignore_ascii_case("INTEGER")
+            && !db
+                .prepare("SELECT 1 FROM temp.pragma_index_list(?1,'main') WHERE origin='pk'")?
+                .exists([&expected.name])?;
+        let can_delete = read_only.is_none() && !expanding_deletes(db, &expected.name)?;
         let columns = fields
             .into_iter()
             .enumerate()
             .map(|(i, f)| {
                 let mut column = f.column;
+                column.insertable = read_only.is_none();
+                column.nullable &= !key.contains(&i);
+                column.has_default |= auto_key && key.contains(&i);
                 column.editable = read_only.is_none()
                     && !key.contains(&i)
                     && !protected.contains(&column.name.to_ascii_lowercase());
@@ -277,6 +304,7 @@ impl Shape {
             columns,
             key,
             read_only: read_only.map(str::to_owned),
+            can_delete,
             encoding,
             definition,
         })

@@ -9,9 +9,11 @@ mod discovery;
 mod draft_tests;
 pub(crate) mod duckdb_editors;
 pub(crate) mod duckdb_sources;
+pub(crate) mod duckdb_writer;
 mod editors;
 #[cfg(test)]
 mod history_tests;
+pub(crate) mod live_diagram;
 mod local_query_export;
 mod mysql;
 pub(crate) mod mysql_editors;

@@ -31,8 +31,9 @@ function PreviewRows({ preview }: { preview: DuckdbSourcePreview }) {
   </>;
 }
 
-export function DuckdbPreview({ receipt, check, checking, tableId, choose, newQuery, canOpen }: {
+export function DuckdbPreview({ receipt, check, checking, tableId, choose, newQuery, canOpen, browseData }: {
   receipt:DuckdbSourceReceipt; check:()=>void; checking:boolean; tableId:string|null; choose:(id:string)=>void; newQuery:()=>void; canOpen:boolean;
+  browseData:()=>void;
 }) {
   const [preview, setPreview] = useState<DuckdbSourcePreview | null>(null);
   const [pending, setPending] = useState(false);
@@ -67,6 +68,7 @@ export function DuckdbPreview({ receipt, check, checking, tableId, choose, newQu
       <button className={"duck-button" + (captured ? "" : " primary")} disabled={pending || checking || database && !tableId} onClick={sample}>
         {captured ? "Refresh preview" : "Preview rows"}</button>
       <button className="duck-button" disabled={!canOpen} onClick={newQuery}>New query</button>
+      <button className="duck-button" disabled={checking || database && !tableId} onClick={browseData}>Browse data</button>
     </div></header>
     <p className="duck-meta" role="status">{checking ? "Checking source…" : pending ? "Reading preview…" : captured ?
       captured.rows.length + (captured.rows.length === 1 ? " row" : " rows") + " · " + captured.columns.length + (captured.columns.length === 1 ? " column" : " columns")

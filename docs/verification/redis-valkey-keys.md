@@ -38,6 +38,12 @@ The Rust workspace passed 149 tests. Formatting, strict workspace Clippy, genera
 
 The unsigned Windows installer passed archive integrity checks. Its extracted AMD64 PE32+ GUI executable matched the linked executable after applying Tauri’s NSIS marker. It contained the verified production shell, key workbench JS/CSS and MongoDB workbench assets. Native Windows installation and execution remain unverified.
 
+## Key grid and live diagram
+
+The key grid adds native `SCAN MATCH`, exact binary key lookup, local sorting of the visible batch, batch selection, reviewed string insertion and reviewed key deletion. Deletion compares a bounded native key serialization and its absolute expiry before the watched transaction. A review can select up to 24 distinct keys with serialized values up to 32 KiB each. The live diagram groups a bounded set of returned keys by observed native type and prefix.
+
+On Debian 13 amd64, loopback fixtures for Redis 7.4.12 and Valkey 8.1.3 passed exact binary lookup, native pattern filtering, an expiry change blocking a stale delete, and deletion of a binary key while retaining its literal lookalike. Both also inserted a zero-byte string and returned the observed string and hash groups in the diagram. Chromium 156.0.8078.79 exercised exact-byte lookup, key selection and explicit approval against simulated desktop IPC. The earlier packaged and TLS results cover the original key browser. [Live grid regression](../../crates/keyvalue/tests/grid.rs)
+
 ## Reproduce
 
 ```sh

@@ -1,5 +1,8 @@
 //! Bounded, read-only metadata on the admitted main file. The native host owns page tokens.
+mod diagram_schema;
+pub(crate) mod live_diagram;
 use super::Session;
+pub use diagram_schema::DiagramRebuildError;
 use rusqlite::{
     Connection, Row, Transaction, TransactionBehavior, config::DbConfig, ffi, limits::Limit,
     types::ValueRef,

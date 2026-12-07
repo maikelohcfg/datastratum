@@ -15,6 +15,7 @@ use std::{
     time::Instant,
 };
 pub use syntax::{Scope, SyntaxError, Unit, format_sql, plan, validate_format};
+pub(crate) use syntax::{rebuild_body, schema_has_clause};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {

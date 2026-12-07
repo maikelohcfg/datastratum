@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, KeyboardEvent } from "react";
+import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
 import type {
   TableDataInfo,
   TableDataPage,
@@ -7,6 +7,7 @@ import type {
   TableStagedChange,
 } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
+import { GridRowCheckbox, type GridRowSelection } from "./grid-edit-controls";
 import { textLabel, valueLabel } from "./table-values";
 
 export type CellIndex = { row: number; col: number };
@@ -22,7 +23,7 @@ type GridProps = {
   drafts: TableStagedChange[];
   cell: CellIndex;
   onCell: (cell: CellIndex) => void;
-  onEdit: () => void;
+  onEdit: (point: CellIndex) => void;
   onInspect: () => void;
   onDelete: () => void;
   onInsert: () => void;
@@ -31,6 +32,9 @@ type GridProps = {
   editable: boolean;
   follows: boolean;
   active: boolean;
+  selection?: GridRowSelection;
+  inlineEditor?: (point: CellIndex) => ReactNode;
+  focusCell?: CellIndex | null;
 };
 export function TableGrid({
   table,
@@ -47,6 +51,9 @@ export function TableGrid({
   editable,
   follows,
   active,
+  selection,
+  inlineEditor,
+  focusCell,
 }: GridProps) {
   const box = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ x: 0, y: 0, width: 750, height: 280 });
@@ -111,6 +118,8 @@ export function TableGrid({
     c => c.left + c.width >= viewport.x - 200 && c.left <= viewport.x + viewport.width + 200
   );
   const staged = useMemo(() => new Map(drafts.map(d => [d.id, d])), [drafts]);
+  const pageKeys = selection ? rows.map((_, r) => selection.rowKey(r)).filter(key => key !== null) : [];
+  const selectedCount = pageKeys.filter(key => selection?.keys.has(key)).length;
   function move(row: number, col: number) {
     if (!box.current || !rows.length || !table.columns.length) return;
     row = bounded(row, rows.length - 1);
@@ -128,6 +137,9 @@ export function TableGrid({
     measure();
     onCell({ row, col });
   }
+  useLayoutEffect(() => {
+    if (focusCell) move(focusCell.row, focusCell.col);
+  }, [focusCell]);
   useLayoutEffect(() => {
     if (!wantsFocus.current) return;
     const element = box.current?.querySelector<HTMLElement>(`[data-cell="${cell.row}-${cell.col}"]`);
@@ -161,7 +173,14 @@ export function TableGrid({
     }
     if (e.key === "F2" && editable) {
       e.preventDefault();
-      onEdit();
+      onEdit({ row: r, col: c });
+    }
+    if (e.key === " " && (e.shiftKey || e.metaKey || e.ctrlKey)) {
+      const rowKey = selection?.rowKey(r);
+      if (rowKey) {
+        e.preventDefault();
+        selection?.toggle(rowKey, e.shiftKey);
+      }
     }
     if (e.key === "Insert" && editable) {
       e.preventDefault();
@@ -193,7 +212,9 @@ export function TableGrid({
       <div className="td-grid-canvas" style={{ width: geometry.width, height: header + rowHeight * rows.length }}>
         <div role="row" aria-rowindex={1} className="td-grid-head" style={{ height: header }}>
           <div role="columnheader" aria-colindex={1} className="td-marker" style={at(0, gutter)}>
-            #
+            {selection ? <GridRowCheckbox label="Select current page" disabled={!pageKeys.length}
+              checked={!!pageKeys.length && selectedCount === pageKeys.length}
+              partial={selectedCount > 0 && selectedCount < pageKeys.length} toggle={selection.togglePage}/> : "#"}
           </div>
           {visibleCols.map(({ i, left, width }) => {
             const c = table.columns[i];
@@ -210,6 +231,7 @@ export function TableGrid({
         {rows.slice(from, until).map((row, offset) => {
           const r = from + offset,
             change = staged.get(row.rowId);
+          const rowKey = selection?.rowKey(r), checked = !!rowKey && !!selection?.keys.has(rowKey);
           return (
             <div
               role="row"
@@ -217,6 +239,7 @@ export function TableGrid({
               key={row.rowId}
               className="td-grid-row"
               data-deleted={change?.action === "delete"}
+              data-row-selected={checked}
               style={{ top: header + r * rowHeight, height: rowHeight }}
             >
               <div
@@ -226,7 +249,10 @@ export function TableGrid({
                 style={at(0, gutter)}
                 title={change ? "Staged " + change.action : undefined}
               >
-                {change ? (
+                {selection && rowKey ? (
+                  <GridRowCheckbox label={"Select row " + (r + 1)} checked={checked}
+                    toggle={range => selection.toggle(rowKey, range)}/>
+                ) : change ? (
                   <>
                     <Icon name={change.action === "delete" ? "stop" : "edit"} />
                     <span className="td-sr">Staged {change.action}</span>
@@ -241,6 +267,7 @@ export function TableGrid({
                   selected = cell.row === r && cell.col === i;
                 const field = change?.fields.find(f => f.column === column.number);
                 const keys = table.foreignKeys.filter(f => f.columns.includes(column.number));
+                  const editor = inlineEditor?.({ row: r, col: i });
                 return (
                   <div
                     role="gridcell"
@@ -256,22 +283,25 @@ export function TableGrid({
                       if (!selected) onCell({ row: r, col: i });
                     }}
                     onClick={e => {
+                      if (e.target instanceof Element && e.target.closest(".grid-inline-editor")) return;
+                      if (rowKey && (e.shiftKey || e.metaKey || e.ctrlKey)) selection?.toggle(rowKey, e.shiftKey);
                       e.currentTarget.focus();
                     }}
-                    onDoubleClick={() => {
-                      if (editable && table.canUpdate && column.updatable) onEdit();
+                    onDoubleClick={e => {
+                      if (e.target instanceof Element && e.target.closest(".grid-inline-editor")) return;
+                      if (editable && table.canUpdate && column.updatable) onEdit({ row: r, col: i });
                       else onInspect();
                     }}
-                    onKeyDown={e => key(e, r, i, keys)}
+                    onKeyDown={e => { if (e.target === e.currentTarget) key(e, r, i, keys); }}
                   >
-                    {field ? (
+                    {editor ?? (field ? (
                       <span className="td-changed">
                         <del>{valueLabel(value)}</del> <span>→ {textLabel(field.value)}</span>
                       </span>
                     ) : (
                       <span className={value.kind === "null" ? "td-null" : undefined}>{valueLabel(value)}</span>
-                    )}
-                    {!!keys.length && follows && value.kind !== "null" && (
+                    ))}
+                    {!editor && !!keys.length && follows && value.kind !== "null" && (
                       <button
                         type="button"
                         tabIndex={-1}

@@ -434,3 +434,86 @@ fn replacing_the_main_file_retires_every_child_without_writing_the_replacement()
     );
     f.desktop.close(&f.session).unwrap();
 }
+
+#[test]
+fn typed_grid_query_batch_and_concurrent_change_use_native_table() {
+    let f = Fixture::new("read_write");
+    let grid = |s: &Value, command| f.call(s, "grid", json!({"command":command})).unwrap();
+    let initial = f.open("events");
+    let query = grid(
+        &initial,
+        json!({"kind":"query","query":{
+            "filters":[{"column":0,"operator":"gt","value":{"kind":"int64","value":"0"}}],
+            "order":[{"column":2,"descending":true,"nullsFirst":false}],"limit":2
+        }}),
+    );
+    assert_eq!(query["rows"][0]["values"][0]["value"], "1");
+    assert_eq!(query["rows"][1]["values"][0]["value"], "2");
+    let next = f.call(&query, "page", json!({"direction":"next"})).unwrap();
+    assert_eq!(next["rows"][0]["values"][0]["value"], "3");
+    let page = f
+        .call(&next, "page", json!({"direction":"previous"}))
+        .unwrap();
+    let changes = |s: &Value| {
+        json!({"kind":"stage","changes":[
+            {"kind":"update","rowId":s["rows"][0]["rowId"],"fields":[{"column":1,"value":"9007199254740994"}]},
+            {"kind":"delete","rowId":s["rows"][1]["rowId"]},
+            {"kind":"insert","changeId":Uuid::new_v4().to_string(),"fields":[{"column":0,"value":"60"},{"column":3,"value":""}],"defaultValues":false}
+        ]})
+    };
+    let staged = grid(&page, changes(&page));
+    let reviewed = grid(&staged, json!({"kind":"review"}));
+    let review_id = reviewed["batchReview"]["id"].clone();
+    let statements = reviewed["batchReview"]["statements"].as_array().unwrap();
+    assert_eq!(statements.len(), 3);
+    assert!(
+        statements[0]["sql"]
+            .as_str()
+            .unwrap()
+            .contains("UPDATE OR ABORT")
+    );
+    assert_eq!(statements[0]["parameters"][0]["value"], "9007199254740994");
+    Connection::open(&f.path)
+        .unwrap()
+        .execute("UPDATE events SET notes='new' WHERE id=2", [])
+        .unwrap();
+    let conflict = grid(&reviewed, json!({"kind":"apply","reviewId":review_id}));
+    assert_eq!(conflict["batchReceipt"]["state"], "conflict", "{conflict}");
+    assert_eq!(conflict["batchReceipt"]["currentRow"][3]["value"], "new");
+    assert_eq!(f.readonly_value(), 9007199254740993);
+    let refreshed = grid(&conflict, json!({"kind":"discard","changeId":null}));
+    let staged = grid(&refreshed, changes(&refreshed));
+    let reviewed = grid(&staged, json!({"kind":"review"}));
+    let review_id = reviewed["batchReview"]["id"].clone();
+    let committed = grid(&reviewed, json!({"kind":"apply","reviewId":review_id}));
+    assert_eq!(
+        committed["batchReceipt"]["state"], "committed",
+        "{committed}"
+    );
+    assert_eq!(
+        committed["batchReceipt"]["affectedRows"],
+        json!(["1", "1", "1"])
+    );
+    assert_eq!(f.readonly_value(), 9007199254740994);
+    let db = Connection::open(&f.path).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM events WHERE id=2", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT notes FROM events WHERE id=60", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        ""
+    );
+    let duplicate = grid(&reviewed, json!({"kind":"apply","reviewId":review_id}));
+    assert_eq!(duplicate["batchReceipt"]["state"], "committed");
+    assert!(
+        db.query_row("SELECT count(*) FROM events WHERE id=60", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap()
+            == 1
+    );
+}

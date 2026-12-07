@@ -16,7 +16,7 @@
 @media(max-width:650px){
   .st-workspace .sc-target small {display:block;}
   .st-workspace .mt-tools .sc-button,.st-workspace .mt-stage .sc-button {font-size:11px;padding:4px 6px;gap:3px;}
-  .st-workspace .mt-change {display:flex;}
+  .st-workspace .mt-draft .mt-change {display:flex;}
   .st-reason {font-size:10px;padding:3px 8px;}
   .st-workspace .mt-field .st-storage {font-size:10px;}
 }

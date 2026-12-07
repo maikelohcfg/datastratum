@@ -49,6 +49,40 @@ impl DocumentOperation {
         .await
     }
 
+    pub async fn begin_grid(
+        activity: &Activity,
+        connection: Uuid,
+        revision: u32,
+        review: Uuid,
+    ) -> Result<Self, Error> {
+        Self::begin(
+            activity,
+            connection,
+            revision,
+            review,
+            Action::DocumentEdit,
+            None,
+        )
+        .await
+    }
+
+    pub async fn begin_validator(
+        activity: &Activity,
+        connection: Uuid,
+        revision: u32,
+        review: Uuid,
+    ) -> Result<Self, Error> {
+        Self::begin(
+            activity,
+            connection,
+            revision,
+            review,
+            Action::DocumentValidator,
+            None,
+        )
+        .await
+    }
+
     pub async fn begin_aggregation(
         activity: &Activity,
         connection: Uuid,

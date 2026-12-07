@@ -56,6 +56,7 @@ impl Drop for Database {
 pub(crate) struct Engine {
     connection: ffi::Handle,
     database: Arc<Database>,
+    file_lease: Option<Arc<crate::FileLease>>,
 }
 // Each Engine has one native owner. The only concurrent call is the documented duckdb_interrupt.
 unsafe impl Send for Engine {}
@@ -112,6 +113,10 @@ impl Engine {
     }
 
     pub fn open(path: Option<&str>) -> Result<Self> {
+        Self::open_mode(path, path.is_none())
+    }
+
+    pub(super) fn open_mode(path: Option<&str>, writable: bool) -> Result<Self> {
         datastratum_duckdb_native_sys::ensure_linked();
         let mut config = Config(ptr::null_mut());
         let mut db = Database(ptr::null_mut());
@@ -131,10 +136,10 @@ impl Engine {
                 (c"autoinstall_known_extensions", c"false"),
                 (
                     c"access_mode",
-                    if path.is_some() {
-                        c"READ_ONLY"
-                    } else {
+                    if writable {
                         c"READ_WRITE"
+                    } else {
+                        c"READ_ONLY"
                     },
                 ),
                 (
@@ -176,7 +181,11 @@ impl Engine {
         Self::connect(Arc::new(db))
     }
     pub fn sibling(&self) -> Result<Self> {
-        Self::connect(self.database.clone())
+        Ok(Self::connect(self.database.clone())?.with_file_lease(self.file_lease.clone()))
+    }
+    pub(super) fn with_file_lease(mut self, lease: Option<Arc<crate::FileLease>>) -> Self {
+        self.file_lease = lease;
+        self
     }
     fn connect(database: Arc<Database>) -> Result<Self> {
         let mut conn = ptr::null_mut();
@@ -186,6 +195,7 @@ impl Engine {
         Ok(Self {
             connection: conn,
             database,
+            file_lease: None,
         })
     }
     pub fn version() -> &'static str {
@@ -282,15 +292,16 @@ impl Engine {
             result
         })
     }
-    pub fn description(&self, database: &str, table: &str) -> Result<Description> {
+    pub fn description(&self, database: &str, schema: &str, table: &str) -> Result<Description> {
         let mut out = Description(ptr::null_mut());
         let catalog = CString::new(database).map_err(|_| Kind::Invalid)?;
+        let schema = CString::new(schema).map_err(|_| Kind::Invalid)?;
         let name = CString::new(table).map_err(|_| Kind::Invalid)?;
         if unsafe {
             ffi::duckdb_table_description_create_ext(
                 self.connection,
                 catalog.as_ptr(),
-                c"main".as_ptr(),
+                schema.as_ptr(),
                 name.as_ptr(),
                 &mut out.0,
             )
@@ -314,6 +325,10 @@ impl Engine {
     pub fn execute(&self, sql: &str) -> Result<()> {
         self.query(sql).map(drop)
     }
+    pub(super) fn changed(&self, sql: &str, bindings: &[crate::Value]) -> Result<u64> {
+        let mut output = self.prepared_bound(sql, bindings, false)?;
+        Ok(unsafe { ffi::duckdb_rows_changed(&mut output.0) })
+    }
     pub fn strings(
         &self,
         sql: &str,
@@ -321,7 +336,26 @@ impl Engine {
         row_limit: usize,
         byte_limit: usize,
     ) -> Result<(Strings, bool)> {
-        let mut out = self.query(sql)?;
+        self.collect_strings(self.query(sql)?, columns, row_limit, byte_limit)
+    }
+    pub(crate) fn bound_strings(
+        &self,
+        sql: &str,
+        bindings: &[crate::Value],
+        columns: usize,
+        row_limit: usize,
+        byte_limit: usize,
+    ) -> Result<(Strings, bool)> {
+        let output = self.streaming_bound(sql, bindings)?;
+        self.collect_strings(output, columns, row_limit, byte_limit)
+    }
+    fn collect_strings(
+        &self,
+        mut out: Output,
+        columns: usize,
+        row_limit: usize,
+        byte_limit: usize,
+    ) -> Result<(Strings, bool)> {
         if unsafe { ffi::duckdb_column_count(&mut out.0) } != columns as u64 {
             return Err(Kind::Invalid.into());
         }
@@ -336,6 +370,10 @@ impl Engine {
         loop {
             let chunk = Chunk(unsafe { ffi::duckdb_fetch_chunk(out.0) });
             if chunk.0.is_null() {
+                let code = unsafe { ffi::duckdb_result_error_type(&mut out.0) };
+                if code != 0 {
+                    return Err(native_error(code));
+                }
                 break;
             }
             let size = unsafe { ffi::duckdb_data_chunk_get_size(chunk.0) };

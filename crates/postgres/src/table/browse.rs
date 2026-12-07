@@ -492,6 +492,12 @@ impl ReadPlan {
                 FilterOperator::Ge => ">=",
                 FilterOperator::Lt => "<",
                 FilterOperator::Le => "<=",
+                FilterOperator::Contains
+                    if c.type_schema == "pg_catalog" && matches!(c.type_oid, 25 | 1042 | 1043) =>
+                {
+                    ""
+                }
+                FilterOperator::Contains => return Err(TableError::Unsupported),
             };
             if !c.comparable() {
                 return Err(TableError::Unsupported);
@@ -505,10 +511,17 @@ impl ReadPlan {
             let text = parameter_text(c, value, max.saturating_sub(bytes))?;
             bytes += text.len();
             parameters.push(text);
-            predicates.push(format!(
-                "{expr} OPERATOR(pg_catalog.{op}) {}",
-                c.bind_text(parameters.len())
-            ));
+            predicates.push(if filter.operator == FilterOperator::Contains {
+                format!(
+                    "pg_catalog.strpos({expr}::pg_catalog.text, ${}::pg_catalog.text) > 0",
+                    parameters.len()
+                )
+            } else {
+                format!(
+                    "{expr} OPERATOR(pg_catalog.{op}) {}",
+                    c.bind_text(parameters.len())
+                )
+            });
         }
         if let Some(cursor) = after {
             if table.key.is_none() || cursor.after.len() != order.len() {

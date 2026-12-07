@@ -7,7 +7,7 @@ use crate::{
     profiles::{Profiles, id},
     workbench::{
         catalog,
-        mysql_tables::{self as t, edit},
+        mysql_tables::{self as t, edit, grid_edit},
     },
 };
 use datastratum_core::ProfileEngine;
@@ -88,6 +88,7 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
             t::mysql_table_fresh,
             t::mysql_table_close,
             edit::mysql_table_stage,
+            grid_edit::mysql_table_grid_stage,
             edit::mysql_table_review,
             edit::mysql_table_apply,
             edit::mysql_table_verify,
@@ -157,6 +158,29 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
     );
     let proposed = "12345678901234567890.123456789012345679";
     let changed = "12345678901234567890.123456789012345680";
+    for (row, value) in [(0, proposed), (1, changed)] {
+        tab.call(
+            "mysql_table_grid_stage",
+            json!({"edit":{"kind":"update","row":row,"field":{
+                "column":2,"value":{"kind":"decimal","value":value}
+            }}}),
+        );
+    }
+    assert!(tab.snapshot["draft"].is_null());
+    assert_eq!(
+        tab.snapshot["batch"]["changes"].as_array().unwrap().len(),
+        2
+    );
+    tab.call("mysql_table_review", json!({}));
+    assert!(tab.snapshot["batch"]["reviewId"].is_string());
+    assert!(
+        tab.snapshot["batch"]["changes"][0]["sql"]
+            .as_str()
+            .unwrap()
+            .contains("WHERE")
+    );
+    tab.call("mysql_table_resolve", json!({"action":"discard"}));
+    assert!(tab.snapshot["batch"].is_null());
     let stale = tab
         .args(json!({"columnIndex":2,"rowIndex":0,"proposed":{"kind":"decimal","value":proposed}}));
     tab.stage(proposed);

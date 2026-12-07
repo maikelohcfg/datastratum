@@ -2,6 +2,7 @@
 //! The authenticated connection owns its verified database and identity observation.
 mod catalog;
 pub mod comparison;
+mod diagram_schema;
 mod editor;
 pub mod restricted_read;
 mod table;
@@ -13,7 +14,10 @@ pub use editor::{
     EDITOR_BATCH_BYTES, EditorCancel, EditorError, EditorFailure, MysqlEditor, NativeSet,
     RetainedRows, SessionState, StatementOutcome,
 };
-pub use table::{TableApply, TableColumn, TableError, TableFailure, TablePage, TableReview};
+pub use table::{
+    TableApply, TableColumn, TableError, TableFailure, TableGridApply, TableGridBatch,
+    TableGridCursor, TableGridEvidence, TablePage, TableReview,
+};
 
 use mysql_async::{Conn, DriverError, IoError, OptsBuilder, SslOpts, Value, prelude::Queryable};
 use std::{fmt, sync::Arc, time::Duration};

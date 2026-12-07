@@ -1,6 +1,6 @@
 import { invoke } from "./native";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MongoDesktopError, MongoDesktopPage, MongoEqualityFilter, MongoSlot } from "../../../packages/contracts/src/index";
+import type { MongoDesktopError, MongoDesktopPage, MongoEqualityFilter, MongoGridQuery, MongoSlot } from "../../../packages/contracts/src/index";
 
 export function readError(value: unknown): MongoDesktopError {
   if (value && typeof value === "object" && "kind" in value && "message" in value
@@ -79,7 +79,7 @@ export function useMongoRead(sessionId: string, slot: MongoSlot) {
     }
   }, [sessionId, slot]);
 
-  const open = useCallback(async (limit: number, collection?: string, filter?: MongoEqualityFilter | null) => {
+  const open = useCallback(async (limit: number, collection?: string, filter?: MongoEqualityFilter | null, query?: MongoGridQuery | null) => {
     const old = active.current;
     if (old) close(old);
     active.current = null;
@@ -96,6 +96,7 @@ export function useMongoRead(sessionId: string, slot: MongoSlot) {
     try {
       const page = await invoke<MongoDesktopPage>("mongo_open", {
         sessionId, slot, generation, limit, collection: collection ?? null, filter: filter ?? null,
+        ...(query?.sort || query?.comparison ? { query } : {}),
       });
       if (active.current !== owner) { close(owner); return; }
       if (!matches(page, owner)) throw { kind: "read", message: "The native page does not match this collection read." };

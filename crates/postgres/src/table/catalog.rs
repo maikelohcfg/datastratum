@@ -36,7 +36,13 @@ SELECT a.attnum, a.attname::text, t.oid, n.nspname::text, t.typname::text,
        a.attidentity::text, COALESCE(d.oid,0::oid),
        has_column_privilege(a.attrelid,a.attnum,'SELECT'),
        has_column_privilege(a.attrelid,a.attnum,'INSERT'),
-       has_column_privilege(a.attrelid,a.attnum,'UPDATE'), format_type(t.oid,-1)
+       has_column_privilege(a.attrelid,a.attnum,'UPDATE'), format_type(t.oid,-1),
+       t.typtype='e',
+       CASE WHEN t.typtype='e' AND has_column_privilege(a.attrelid,a.attnum,'SELECT') THEN
+         (SELECT CASE WHEN count(*) <= 128 AND COALESCE(sum(octet_length(e.enumlabel::text)),0) <= 8192
+            THEN COALESCE(json_agg(e.enumlabel::text ORDER BY e.enumsortorder),'[]'::json)::text ELSE '[]' END
+            FROM pg_enum e WHERE e.enumtypid=t.oid)
+         ELSE '[]' END
 FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
 JOIN pg_namespace n ON n.oid=t.typnamespace
 LEFT JOIN pg_attrdef d ON (d.adrelid,d.adnum)=(a.attrelid,a.attnum)
@@ -278,6 +284,8 @@ fn column(raw: Row) -> Result<TableColumn, TableError> {
         insertable: r.flag()?,
         updatable: r.flag()?,
         unmodified_type: r.text()?,
+        is_enum: r.flag()?,
+        enum_options: serde_json::from_str(&r.text()?).map_err(|_| TableError::Catalog)?,
     })
 }
 

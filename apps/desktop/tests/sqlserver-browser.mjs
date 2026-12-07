@@ -4,6 +4,7 @@ import {mcpEventFixture} from "./mcp-event-fixture.mjs";
 
 function host(){
   const previous=window.__TAURI_INTERNALS__.invoke,sessions=new Map(),results=new Map(),jobs=new Map();
+  let gridVersion=0, gridReview=null;
   const fixture=window.sqlserverFixture={calls:[],mode:"",error:{kind:"server",number:2627,state:1,severity:14,line:3,transaction:{depth:1,state:-1},connectionRetired:false,mayHaveEffects:true,completedBatches:1}};
   const outcome=(args,tx,sets=[],n=1)=>{
     const receipt={runId:args.runId ?? "retained-"+args.requestId,sets:sets.map(set=>({batchIndex:set.batchIndex,rows:String(set.rows.length),
@@ -48,6 +49,36 @@ function host(){
       sessions.set(id,{depth:0,state:0});return {sessionId:id,identity:{spid:49+n,database:"ds_fixture",login:"ds_login",databaseUser:"reader",version:"16",edition:"Developer Edition"}};
     }
     if(cmd==="sqlserver_format"){if(fixture.mode==="format-refusal")throw "T-SQL tokens changed.";return a.sql==="SELECT 2;"?"SELECT\n2;":"select\n  1;";}
+    if(cmd.startsWith("sqlserver_grid_")){
+      const sample=(next=false,hasNext=true)=>({version:++gridVersion,hasNext,hasPrevious:next,limited:false,
+        rows:(next?[3]:[0,1,2]).map(n=>({rowId:`grid-row-${gridVersion}-${n}`,hasEditIdentity:true,values:[
+          {kind:"int64",value:String(9007199254740993n+BigInt(n))},{kind:"decimal",value:`${n+1}.0100`},{kind:"bytes",value:[0,0,0,0,0,0,0,n]},
+        ]}))});
+      if(cmd==="sqlserver_grid_open"){
+        assertObject(a.sessionId==="tds-1" && a.objectId===17);
+        const column=(number,name,nativeType,generated=false,identity=false)=>({number,name,nativeType,generated,identity,
+          comparable:true,nullable:false,hasDefault:false,insertable:!generated&&!identity,updatable:!generated&&!identity});
+        return {table:{tabId:"tds-grid",connectionId:a.sessionId,connectionRevision:0,schema:"sales",name:"orders",kind:"table",role:"reader",
+          columns:[column(1,"id","bigint",false,true),column(2,"amount","decimal(38,4)"),column(3,"rv","rowversion",true)],
+          keyColumns:[1],foreignKeys:[],canInsert:true,canUpdate:true,canDelete:true,readOnlyReason:null},
+          identity:{spid:82,database:"ds_fixture",login:"ds_login",databaseUser:"reader",version:"16",edition:"Developer Edition"},
+          valueTypes:["bigint","decimal","timestamp"],page:sample()};
+      }
+      assertObject(a.sessionId==="tds-grid");
+      if(cmd==="sqlserver_grid_page"){assertObject(a.version===gridVersion);return sample(a.direction==="next",a.direction!=="next");}
+      if(cmd==="sqlserver_grid_review"){
+        assertObject(a.version===gridVersion);
+        gridReview={id:"tds-grid-review",tabId:a.sessionId,version:a.version,statements:a.changes.map(change=>({
+          changeId:change.rowId ?? change.changeId,sql:`${change.kind.toUpperCase()} [sales].[orders]`,parameters:[],
+        }))};
+        return gridReview;
+      }
+      if(cmd==="sqlserver_grid_apply"){
+        assertObject(a.reviewId===gridReview?.id);
+        return {reviewId:a.reviewId,state:"committed",affectedRows:gridReview.statements.length,error:null,connectionRetired:false,canVerify:false,journalError:false};
+      }
+      if(cmd==="sqlserver_grid_close")return;
+    }
     if(!sessions.has(a.sessionId))throw Error("Wrong session");
     const tx=sessions.get(a.sessionId);
     if(cmd==="sqlserver_objects"){
@@ -98,6 +129,32 @@ export async function verifySqlserver(browser,origin,watch){
     await p.addInitScript({content:[installSqlFixture,mcpEventFixture,host].map(fn=>"("+fn.toString()+")();").join("")});await p.goto(origin);
     await b("Open SQL Server session").click();await b("Browse objects").click();await b("More objects").click();await b("sales.orders").click();
     await p.getByText("sys.decimal · NULL").waitFor();await b("sales.order_view").waitFor();
+    await b("Open Table Data").click();
+    await doc().getByRole("gridcell",{name:"id · 9007199254740993",exact:true}).waitFor();
+    await b("Next page").click();await doc().getByRole("gridcell",{name:"id · 9007199254740996",exact:true}).waitFor();
+    await b("Previous page").click();await doc().getByRole("gridcell",{name:"id · 9007199254740993",exact:true}).waitFor();
+    await b("Filter").click();await b("Add filter").click();
+    await p.getByRole("textbox",{name:"Filter value 1"}).fill("9007199254740993");await b("Apply filter").click();
+    assert.deepEqual((await calls("sqlserver_grid_page")).at(-1).query.filters[0].value,{kind:"int64",value:"9007199254740993"});
+    await b("Sort").click();await b("Add sort column").click();
+    await p.getByRole("combobox",{name:"Sort column 1"}).selectOption("2");await b("Apply sort").click();
+    assert.equal((await calls("sqlserver_grid_page")).at(-1).query.order[0].column,2);
+    await doc().getByRole("gridcell",{name:"amount · 1.0100",exact:true}).press("F2");
+    const amount=doc().getByRole("textbox",{name:"Edit amount"});
+    await amount.fill("9007199254740993.0100");await amount.press("Tab");
+    await doc().getByRole("checkbox",{name:"Select row id = 9007199254740994",exact:true}).click();
+    await doc().getByRole("checkbox",{name:"Select row id = 9007199254740995",exact:true}).click({modifiers:["Shift"]});
+    await b("Delete 2 rows").click();await b("Stage deletion").click();
+    await b("Insert row").click();await p.getByRole("combobox",{name:"Input mode for amount"}).selectOption("value");
+    await p.getByRole("textbox",{name:"amount value",exact:true}).fill("3.3000");await b("Stage insert").click();
+    await b("Review changes").click();await p.getByRole("dialog",{name:"Review staged changes"}).waitFor();
+    assert.equal((await calls("sqlserver_grid_apply")).length,0);
+    const gridBatch=(await calls("sqlserver_grid_review")).at(-1);
+    assert.deepEqual(gridBatch.changes.map(change=>change.kind),["update","delete","delete","insert"]);
+    assert.deepEqual(gridBatch.changes[0].fields,[{column:2,value:"9007199254740993.0100"}]);
+    await b("Apply 4 changes").click();await p.getByText("SQL Server committed 4 changes.",{exact:true}).waitFor();
+    await b("Close sales.orders").click();await p.getByRole("tab",{name:"Query 1",exact:true}).waitFor();
+    assert.equal((await calls("sqlserver_grid_close")).at(-1).sessionId,"tds-grid");
     const search=p.getByRole("searchbox",{name:"Search tables and views"}), beforeSearch=(await calls("sqlserver_columns")).length;
     await search.fill("later");await search.press("Enter");await b("finance.later_table").waitFor();
     assert.equal((await calls("sqlserver_columns")).length,beforeSearch);
@@ -189,6 +246,6 @@ export async function verifySqlserver(browser,origin,watch){
     await b("Close Query 2").click();await b("Keep editor").click();await b("Close Query 2").click();await b("Close editor").click();
     assert.equal((await calls("sqlserver_close")).at(-1).sessionId,"tds-2");
     await p.setViewportSize({width:390,height:740});assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-    console.log("SQL Server renderer passed exact catalog paging/types, Unicode GO dispatch offsets, ordered result sets, paging beyond 1000 rows, retained and explicit-run exports, selection formatting, isolation across tabs, error fields, scoped cancellation, uncertain outcomes and guarded formatting with undo.");
+    console.log("SQL Server renderer passed exact catalog paging/types, typed Table Data filtering, sorting and mixed reviewed edits, Unicode GO dispatch offsets, ordered result sets, paging beyond 1000 rows, retained and explicit-run exports, selection formatting, isolation across tabs, error fields, scoped cancellation, uncertain outcomes and guarded formatting with undo.");
   }finally{await p.close();}
 }

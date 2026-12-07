@@ -18,6 +18,7 @@ export const aggregateNames: Record<BuilderAggregate, string> = {
   max: "MAX",
 };
 export const comparisonNames: Record<FilterOperator, string> = {
+  contains: "Contains",
   eq: "=",
   ne: "<>",
   lt: "<",

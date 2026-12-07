@@ -6,8 +6,8 @@ pub use connection::{MongoConnection, connection_from_environment};
 use crate::{Activity, ObservedTerminal};
 use datastratum_activity::{Action, Actor, SessionLease};
 use datastratum_core::{
-    MONGO_MAX_PAGE_ROWS, MongoBrowseResponse, MongoEqualityFilter, MongoPageEnd, MongoReadPage,
-    OperationContext, OperationState,
+    MONGO_MAX_PAGE_ROWS, MongoBrowseResponse, MongoEqualityFilter, MongoGridQuery, MongoPageEnd,
+    MongoReadPage, OperationContext, OperationState,
 };
 use datastratum_mongodb::{CollectionCursor, DocumentCursor};
 use mongodb::Database;
@@ -51,6 +51,11 @@ pub enum BrowseRequest {
         collection: String,
         filter: Option<MongoEqualityFilter>,
     },
+    GridDocuments {
+        collection: String,
+        filter: Option<MongoEqualityFilter>,
+        query: MongoGridQuery,
+    },
 }
 
 enum Reader {
@@ -75,6 +80,14 @@ impl Reader {
             }
             Self::Start(BrowseRequest::Documents { collection, filter }) => Cursor::Documents(
                 DocumentCursor::open(database, &collection, filter.as_ref()).await?,
+            ),
+            Self::Start(BrowseRequest::GridDocuments {
+                collection,
+                filter,
+                query,
+            }) => Cursor::Documents(
+                DocumentCursor::open_grid(database, &collection, filter.as_ref(), Some(&query))
+                    .await?,
             ),
             Self::Active(cursor) => cursor,
         };
@@ -121,7 +134,9 @@ impl BrowseSession {
         let lease = Arc::new(activity.record(|log| log.register_session()).await?);
         let action = match &request {
             BrowseRequest::Collections => Action::Metadata,
-            BrowseRequest::Documents { .. } => Action::DocumentBrowse,
+            BrowseRequest::Documents { .. } | BrowseRequest::GridDocuments { .. } => {
+                Action::DocumentBrowse
+            }
         };
         Ok(Self {
             database,

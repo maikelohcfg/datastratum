@@ -25,6 +25,8 @@ export const tableNative = {
   draft: (sessionId: string, tabId: string) => invoke<TableDraft>("table_draft", { sessionId, tabId }),
   stage: (sessionId: string, tabId: string, version: number, edit: TableEditRequest) =>
     invoke<TableDraft>("table_stage", { sessionId, tabId, version, edit }),
+  stageMany: (sessionId: string, tabId: string, version: number, edits: TableEditRequest[]) =>
+    invoke<TableDraft>("table_stage_many", { sessionId, tabId, version, edits }),
   discard: (sessionId: string, tabId: string, version: number, changeId: string | null) =>
     invoke<TableDraft>("table_discard", { sessionId, tabId, version, changeId }),
   review: (sessionId: string, tabId: string, version: number) =>

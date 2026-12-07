@@ -1,5 +1,7 @@
 use super::*;
-use datastratum_core::{SqliteTableField, SqliteTableOutcome, SqliteTableRow};
+use datastratum_core::{
+    SqliteTableField, SqliteTableOutcome, SqliteTableRow, TableApplyState, TableQuery, Value,
+};
 
 // Only the current page and the staged original row own values. Previous-page
 // bookmarks have a separate byte limit because composite TEXT keys can be wide.
@@ -13,6 +15,9 @@ pub(super) struct Data {
     pub(super) selection: Uuid,
     pub(super) page: Option<table::Page>,
     pub(super) review: Option<table::Review>,
+    pub(super) batch_changes: Vec<table::Change>,
+    pub(super) applied_keys: Vec<Option<Vec<Value>>>,
+    configured: bool,
     starts: Vec<Option<table::Cursor>>,
     bookmark_bytes: usize,
     closed: Option<Result<()>>,
@@ -31,6 +36,9 @@ impl Data {
             selection,
             page: None,
             review: None,
+            batch_changes: Vec::new(),
+            applied_keys: Vec::new(),
+            configured: false,
             starts: vec![None],
             bookmark_bytes: 0,
             closed: None,
@@ -48,8 +56,13 @@ impl Data {
             .receipt
             .as_ref()
             .is_some_and(|r| r.state == SqliteTableOutcome::OutcomeUnknown)
+            || self
+                .snapshot
+                .batch_receipt
+                .as_ref()
+                .is_some_and(|r| r.state == TableApplyState::CommitUnknown)
     }
-    async fn native<T: Send + 'static>(
+    pub(super) async fn native<T: Send + 'static>(
         &self,
         op: impl FnOnce(&mut table::Table) -> std::result::Result<T, table::Error> + Send + 'static,
     ) -> Result<T> {
@@ -96,6 +109,9 @@ impl Data {
             d.sql = None;
             d.bindings.clear();
         }
+        if !self.uncertain() {
+            self.snapshot.batch_review = None;
+        }
     }
     pub(super) async fn release(&mut self) -> Result<()> {
         let client = self.client.clone();
@@ -118,28 +134,47 @@ impl Data {
         done
     }
     pub(super) async fn read(&mut self, direction: Direction) -> Result<()> {
+        self.read_query(direction, None).await
+    }
+    pub(super) async fn read_query(
+        &mut self,
+        direction: Direction,
+        replacement: Option<TableQuery>,
+    ) -> Result<()> {
         if self.uncertain() {
             return Err(error(
                 Kind::Closed,
                 "Verify the uncertain commit on a fresh read-only session.",
             ));
         }
-        let cursor = match direction {
-            Direction::Refresh => self.starts.last().cloned().flatten(),
-            Direction::Next if self.snapshot.has_next => {
-                self.page.as_ref().and_then(|p| p.next.clone())
+        let cursor = if replacement.is_some() {
+            None
+        } else {
+            match direction {
+                Direction::Refresh => self.starts.last().cloned().flatten(),
+                Direction::Next if self.snapshot.has_next => {
+                    self.page.as_ref().and_then(|p| p.next.clone())
+                }
+                Direction::Previous if self.starts.len() > 1 => {
+                    self.starts[self.starts.len() - 2].clone()
+                }
+                _ => return Err(stale()),
             }
-            Direction::Previous if self.starts.len() > 1 => {
-                self.starts[self.starts.len() - 2].clone()
-            }
-            _ => return Err(stale()),
         };
+        let query = replacement
+            .clone()
+            .or_else(|| self.configured.then(|| self.snapshot.query.clone()));
         let start = cursor.clone();
         self.audit
             .begin(Action::TableBrowse)
             .await
             .map_err(|_| journal_error())?;
-        let read = self.native(move |table| table.page(start.as_ref())).await;
+        let read = self
+            .native(move |table| match query {
+                Some(query) => table.page_with(&query, start.as_ref()),
+                None => table.page(start.as_ref()),
+            })
+            .await;
         let terminal = if read.is_ok() {
             OperationState::Completed
         } else {
@@ -149,10 +184,19 @@ impl Data {
         let page = match read.and_then(|page| logged.map(|_| page).map_err(|_| journal_error())) {
             Ok(page) => page,
             Err(e) => {
+                if replacement.is_some() && !matches!(e.kind, Kind::Changed | Kind::Closed) {
+                    return Err(e);
+                }
                 self.withdraw(e);
                 return Ok(());
             }
         };
+        if let Some(query) = replacement {
+            self.starts.truncate(1);
+            self.bookmark_bytes = 0;
+            self.configured = true;
+            self.snapshot.query = query;
+        }
         match direction {
             Direction::Refresh => {}
             Direction::Next => {
@@ -181,6 +225,9 @@ impl Data {
                 name: c.name.clone(),
                 declared_type: c.declared_type.clone(),
                 editable: c.editable,
+                nullable: c.nullable,
+                has_default: c.has_default,
+                insertable: c.insertable && page.read_only.is_none(),
             })
             .collect();
         view.rows = page
@@ -194,6 +241,7 @@ impl Data {
             })
             .collect();
         view.page = self.starts.len() as u32;
+        view.can_delete = page.can_delete();
         view.read_only_reason = page.read_only.clone();
         view.read_error = None;
         view.version += 1;

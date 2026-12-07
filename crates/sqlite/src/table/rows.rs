@@ -2,6 +2,7 @@ use super::{
     Access, Cursor, Error, Failure, Owner, Page, Result, Review, Shape, Value, quote,
     schema::Encoding,
 };
+use datastratum_core::TableQuery;
 use rusqlite::{
     Connection, params_from_iter,
     types::{ToSqlOutput, ValueRef},
@@ -23,14 +24,19 @@ pub(super) fn params(values: &[Value]) -> Result<Vec<ToSqlOutput<'_>>> {
                 Value::NativeBinary(b) => ValueRef::Text(b),
                 Value::Bytes(b) => ValueRef::Blob(b),
                 Value::Float(n) => ValueRef::Real(n.parse().map_err(|_| Failure::Invalid)?),
+                Value::Bool(b) => ValueRef::Integer(i64::from(*b)),
+                Value::Null => ValueRef::Null,
+                Value::Temporal(t) | Value::Json(t) | Value::Decimal(t) => {
+                    ValueRef::Text(t.as_bytes())
+                }
                 _ => return Err(Failure::Invalid.into()),
             }))
         })
         .collect()
 }
-fn cost(v: &Value) -> usize {
+pub(super) fn cost(v: &Value) -> usize {
     32 + match v {
-        Value::Text(t) => t.len() * 6,
+        Value::Text(t) | Value::Temporal(t) | Value::Json(t) | Value::Decimal(t) => t.len() * 6,
         Value::NativeBinary(b) | Value::Bytes(b) => b.len() * 4,
         Value::Int64(n) | Value::Float(n) => n.len(),
         _ => 0,
@@ -38,10 +44,18 @@ fn cost(v: &Value) -> usize {
 }
 impl Cursor {
     pub fn byte_len(&self) -> usize {
-        self.values.iter().map(cost).sum()
+        self.values.iter().map(cost).sum::<usize>()
+            + self.query.as_ref().map_or(0, |query| {
+                128 + query.order.len() * 32
+                    + query
+                        .filters
+                        .iter()
+                        .map(|f| f.value.as_ref().map_or(32, cost))
+                        .sum::<usize>()
+            })
     }
 }
-fn projection(shape: &Shape) -> String {
+pub(super) fn projection(shape: &Shape) -> String {
     let names: Vec<_> = shape.columns.iter().map(|c| quote(&c.name)).collect();
     if shape.encoding == Encoding::Utf8 || shape.object.kind == crate::catalog::ObjectKind::View {
         return names.join(", ");
@@ -96,7 +110,7 @@ fn cell(row: &rusqlite::Row<'_>, i: usize, shape: &Shape) -> rusqlite::Result<Op
         _ => return Ok(None),
     }))
 }
-fn capture(
+pub(super) fn capture(
     row: &rusqlite::Row<'_>,
     shape: &Shape,
     budget: &mut usize,
@@ -115,29 +129,56 @@ fn capture(
     }
     Ok(result)
 }
-pub(super) fn page(db: &Connection, owner: &Arc<Owner>, after: Option<&Cursor>) -> Result<Page> {
+pub(super) fn page(
+    db: &Connection,
+    owner: &Arc<Owner>,
+    query: Option<&TableQuery>,
+    after: Option<&Cursor>,
+) -> Result<Page> {
     let shape = &owner.shape;
     let mut sql = format!("SELECT {} FROM {}", projection(shape), shape.table_sql());
-    if after.is_some() {
-        sql.push_str(" WHERE ");
-        sql.push_str(&shape.predicate(">"));
+    let (values, order, offset, mut limit) = if let Some(query) = query {
+        let clauses = super::query::clauses(shape, query, after)?;
+        sql.push_str(&clauses.sql);
+        (
+            clauses.values,
+            clauses.ordered_columns,
+            clauses.offset,
+            usize::from(query.limit),
+        )
+    } else {
+        if after.is_some() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&shape.predicate(">"));
+        }
+        if !shape.key.is_empty() {
+            sql.push_str(" ORDER BY ");
+            sql.push_str(&shape.key_sql());
+        }
+        (
+            after.map_or_else(Vec::new, |cursor| cursor.values.clone()),
+            shape.key.clone(),
+            None,
+            PAGE_ROWS,
+        )
+    };
+    if offset.is_some_and(|offset| offset > 500_000) {
+        return Err(Failure::Limit.into());
     }
-    if !shape.key.is_empty() {
-        sql.push_str(" ORDER BY ");
-        sql.push_str(&shape.key_sql());
+    // The public query and the existing 25-row preview both use bounded capture.
+    limit = limit.min(200);
+    sql.push_str(&format!(" LIMIT {}", limit + 1));
+    if let Some(offset) = offset {
+        sql.push_str(&format!(" OFFSET {offset}"));
     }
-    sql.push_str(" LIMIT 26");
-    let bound = after
-        .map(|c| params(&c.values))
-        .transpose()?
-        .unwrap_or_default();
+    let bound = params(&values)?;
     let mut stmt = db.prepare(&sql)?;
     let mut cursor = stmt.query(params_from_iter(bound))?;
-    let mut rows = Vec::with_capacity(PAGE_ROWS);
+    let mut rows = Vec::with_capacity(limit);
     let mut budget = PAGE_BYTES;
     let mut more = false;
     while let Some(row) = cursor.next()? {
-        if rows.len() == PAGE_ROWS {
+        if rows.len() == limit {
             more = true;
             break;
         }
@@ -152,16 +193,22 @@ pub(super) fn page(db: &Connection, owner: &Arc<Owner>, after: Option<&Cursor>) 
         rows.push(values);
     }
     let mut limited = rows.iter().flatten().any(Option::is_none);
-    let next = if more && !shape.key.is_empty() {
+    let next = if more && offset.is_some() {
+        Some(Cursor {
+            owner: owner.clone(),
+            values: vec![],
+            query: query.cloned(),
+            offset: offset.map(|n| n + rows.len()),
+        })
+    } else if more && !shape.key.is_empty() {
         let last = rows.last().ok_or(Failure::Limit)?;
-        let key = shape
-            .key
+        let key = order
             .iter()
             .map(|&i| last[i].clone())
             .collect::<Option<Vec<_>>>();
         if key
             .as_ref()
-            .is_none_or(|k| k.iter().any(|v| matches!(v, Value::Null)))
+            .is_none_or(|k| query.is_none() && k.iter().any(|v| matches!(v, Value::Null)))
         {
             limited = true;
             None
@@ -169,6 +216,8 @@ pub(super) fn page(db: &Connection, owner: &Arc<Owner>, after: Option<&Cursor>) 
             key.map(|values| Cursor {
                 owner: owner.clone(),
                 values,
+                query: query.cloned(),
+                offset: None,
             })
         }
     } else {
@@ -192,16 +241,21 @@ pub(super) fn page(db: &Connection, owner: &Arc<Owner>, after: Option<&Cursor>) 
     })
 }
 pub(super) fn lookup(db: &Connection, review: &Review) -> Result<Option<Vec<Value>>> {
-    let shape = &review.owner.shape;
+    lookup_key(db, &review.owner.shape, &review.key_values())
+}
+pub(super) fn lookup_key(
+    db: &Connection,
+    shape: &Shape,
+    key: &[Value],
+) -> Result<Option<Vec<Value>>> {
     let sql = format!(
         "SELECT {} FROM {} WHERE {} LIMIT 2",
         projection(shape),
         shape.table_sql(),
         shape.predicate("=")
     );
-    let key = review.key_values();
     let mut stmt = db.prepare(&sql)?;
-    let mut rows = stmt.query(params_from_iter(params(&key)?))?;
+    let mut rows = stmt.query(params_from_iter(params(key)?))?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };

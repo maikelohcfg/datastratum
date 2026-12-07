@@ -1,5 +1,6 @@
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { LiveDiagram } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
 import { CommandPalette, type Command } from "./layout";
@@ -8,7 +9,8 @@ import { ErrorState, MongoCollection, MongoIcon, MongoState } from "./mongo-coll
 import { hasNext, useMongoRead } from "./mongo-read";
 import { useMongoEdit } from "./mongo-edit";
 import { MongoAggregation, defaultPipeline, sameAggregateSource, type AggregateTab } from "./mongo-aggregation";
-import { signalReady, type Target } from "./native";
+import { MongoValidator } from "./mongo-validator";
+import { invoke, signalReady, type Target } from "./native";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import "./mongo-workbench.css";
 
@@ -18,6 +20,7 @@ let previousTab: { catalogKey: string; name: string } | null = null;
 // Preserve only the foreground draft across replacement of its own target session.
 // Result documents, run IDs and native leases stay in the mounted aggregation tab.
 let previousAggregation: AggregateTab | null = null;
+const LiveDiagramWorkspace = lazy(() => import("./live-diagram-workspace"));
 
 export default function MongoWorkbench({ target, checkCurrent, sessionChanged = false, profiles: list }: {
   target: Target; checkCurrent: () => void; sessionChanged?: boolean; profiles?: ExplorerProfiles;
@@ -34,7 +37,8 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   const retainedName = restored?.collection ?? (edit.state.mode === "stale" ? edit.state.review?.collection ?? null
     : sessionChanged && previousTab?.catalogKey === catalogKey ? previousTab.name : null);
   const [name, setName] = useState<string | null>(retainedName);
-  const [view, setView] = useState<"catalog" | "collection" | "aggregation">(restored ? "aggregation" : retainedName ? "collection" : "catalog");
+  const [view, setView] = useState<"catalog" | "collection" | "aggregation" | "diagram">(restored ? "aggregation" : retainedName ? "collection" : "catalog");
+  const [diagramOpen, setDiagramOpen] = useState(false);
   const [aggregation, setAggregation] = useState<AggregateTab | null>(restored);
   const [lease, setLease] = useState<string | null>(null), [sourceReady, setSourceReady] = useState(false);
   const [hold, setHold] = useState(!!restored || sessionChanged || edit.state.mode === "stale");
@@ -117,8 +121,16 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     if (!aggregation || !sameAggregateSource(target, aggregation.owner)) return;
     setLease(null); setAggregation({ ...aggregation, owner: target }); reopen();
   }
+  function showDiagram() {
+    edit.beforeLeave(() => {
+      setDiagramOpen(true);
+      focusTab.current = view !== "diagram";
+      setView("diagram");
+    });
+  }
   const commands: Command[] = [
     { label: "Show collections", run: showCatalog },
+    { label: "Database diagram", run: showDiagram },
     { label: side ? "Hide side panel" : "Show side panel", run: toggleSide },
   ];
   if (profiles?.available) commands.push({ label: "New connection", run: () => profiles.open(null) },
@@ -141,18 +153,22 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   useExplorerAction(action => {
     if (action.kind === "catalog") { showCatalog(); return true; }
     if (action.kind === "collection") { showCollection(action.name); return true; }
+    if (action.kind === "diagram") { showDiagram(); return true; }
     return false;
   });
-  function closeDocument(document: "catalog" | "collection" | "aggregation") {
+  function closeDocument(document: "catalog" | "collection" | "aggregation" | "diagram") {
     const close = () => {
       if (document === "catalog") setCatalogOpen(false);
       if (document === "collection") { previousTab = null; setName(null); setSourceReady(false); }
       if (document === "aggregation") { setAggregation(null); setLease(null); }
+      if (document === "diagram") setDiagramOpen(false);
       if (view === document) {
         focusTab.current = !shared || shared.active;
         if (document === "aggregation" && name) { setView("collection"); return; }
         if (document === "catalog" && name) { setView("collection"); return; }
+        if (document === "diagram" && name) { setView("collection"); return; }
         if (document !== "aggregation" && aggregation && (document === "catalog" || !catalogOpen)) { setView("aggregation"); return; }
+        if (document !== "diagram" && diagramOpen && (document === "catalog" || !catalogOpen)) { setView("diagram"); return; }
         setView("catalog");
         if (document === "catalog" || !catalogOpen) shared?.dismiss();
       }
@@ -189,6 +205,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
             <Icon name="chevron" className="branch-arrow" /><Icon name="database" /><span className="tree-label" title={target.database}>{target.database}</span>
           </button><ul className="branch-children" hidden={!dbExpanded}><li>
             <button className="tree-item" aria-current={view === "catalog"} onClick={showCatalog}><Icon name="folder" /><span>Collections</span></button></li>
+            <li><button className="tree-item" aria-current={view === "diagram"} onClick={showDiagram}><Icon name="table" /><span>Database diagram</span></button></li>
             {names.map(collection => <li key={collection}><button className="tree-item mg-tree-collection" aria-current={view !== "catalog" && name === collection}
               aria-label={collection + " collection"} onClick={() => showCollection(collection)}><MongoIcon name="collection" /><span>{collection}</span></button></li>)}
           </ul></li></ul>
@@ -208,6 +225,9 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
         {aggregation && <div className="table-doc-tab"><button className="editor-tab" id="tab-aggregation" role="tab" aria-controls="aggregation-view"
           aria-selected={view === "aggregation"} tabIndex={view === "aggregation" ? 0 : -1} onClick={showAggregation}><MongoIcon name="pipeline" /><span>Aggregation</span></button>
           <button className="table-close-tab" data-keep-workspace aria-label="Close aggregation" onClick={() => closeDocument("aggregation")}><Icon name="close"/></button></div>}
+        {diagramOpen && <div className="table-doc-tab"><button className="editor-tab" id="tab-diagram" role="tab" aria-controls="mongo-diagram"
+          aria-selected={view === "diagram"} tabIndex={view === "diagram" ? 0 : -1} onClick={showDiagram}><Icon name="table"/>Database diagram</button>
+          <button className="table-close-tab" data-keep-workspace aria-label="Close database diagram" onClick={() => closeDocument("diagram")}><Icon name="close"/></button></div>}
       </DocumentTabs>
       <div className="target-bar" aria-label="Collection target"><span className="target-tag"><span className="connection-dot" />{environment}</span>
         <strong className="target-connection" title={displayTarget.connectionName}>{displayTarget.connectionName}</strong><Icon name="database" />
@@ -233,6 +253,12 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
       {aggregation && <MongoAggregation key={"aggregation-" + aggregation.collection} tab={aggregation} visible={view === "aggregation"}
         held={hold || aggregation.owner.sessionId !== target.sessionId} ready={!name || sourceReady || names.includes(aggregation.collection)} stale={stale}
         setSpec={spec => setAggregation({ ...aggregation, spec })} reopen={reopenAggregation} setLease={setLease}/>}
+      {diagramOpen && <div className="mg-panel" id="mongo-diagram" role="tabpanel" aria-labelledby="tab-diagram" hidden={view !== "diagram"}>
+        <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={view === "diagram"} available={!hold}
+          load={page => invoke<LiveDiagram>("mongo_live_diagram", { sessionId: target.sessionId, page })}
+          renderInspector={(object, refresh) => object.kind === "collection" && <MongoValidator
+            key={object.name} target={target} collection={object.name} refresh={refresh}/>}/></Suspense>
+      </div>}
     </main>
     <footer className="status-bar"><span className="status-field"><Icon name="plug" /><strong>Connected</strong></span>
       <span className="status-host" title={displayTarget.host + ":" + displayTarget.port}>{displayTarget.host}:{displayTarget.port}</span><span className="status-engine">MongoDB</span>

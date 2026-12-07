@@ -33,6 +33,7 @@ import { verifyAiProviders } from "../tests/ai-providers-browser.mjs";
 import { verifyPrivateFixture } from "../tests/private-fixture-browser.mjs";
 import { verifyPostgresAdmin } from "../tests/pg-admin-browser.mjs";
 import { verifyPhysicalEr } from "../tests/physical-er-browser.mjs";
+import { verifyLiveDiagram, verifyLiveDiagramSchema } from "../tests/live-diagram-browser.mjs";
 import { verifySchemaSnapshots } from "../tests/schema-snapshot-browser.mjs";
 import { verifyPostgresBackup } from "../tests/postgres-backup-browser.mjs";
 import {verifyCustomerComparison} from "../tests/customer-comparison-browser.mjs";
@@ -56,7 +57,7 @@ import {verifySqliteTable} from "../tests/sqlite-table-browser.mjs";
 import { verifySqliteCatalog } from "../tests/sqlite-catalog-browser.mjs";
 import {verifyAnalytics} from "../tests/analytics-browser.mjs";
 import {verifyDuckdbSql} from "../tests/duckdb-sql-browser.mjs";
-import { verifyDuckdbSources } from "../tests/duckdb-source-browser.mjs";
+import { verifyDuckdbSources, verifyDuckdbWritableData } from "../tests/duckdb-source-browser.mjs";
 import { verifySqliteFiles } from "../tests/sqlite-file-browser.mjs";
 import { verifyMysqlProfiles } from "../tests/mysql-profile-browser.mjs";
 import { verifyMysqlCatalog } from "../tests/mysql-catalog-browser.mjs";
@@ -73,12 +74,12 @@ import { verifyMultiConnectionReview } from "../tests/multi-connection-review-br
 const suites = [
   verifyShell, verifyProfiles, verifyMongoCollections, verifyMongoEditing,
   verifyMongoAggregation, verifyKeyBrowser, verifyKeyProfiles, verifyMysqlProfiles,
-  verifySqliteFiles, verifyDuckdbSources, verifyDuckdbSql, verifyAnalytics,
-  verifySqliteCatalog, verifySqliteSql, verifyMysqlCatalog, verifyMysqlSql,
+  verifySqliteFiles, verifyDuckdbSources, verifyDuckdbWritableData, verifyDuckdbSql, verifyAnalytics,
+  verifySqliteCatalog, verifySqliteSql, verifySqliteTable, verifyMysqlCatalog, verifyMysqlSql,
   verifyMysqlTable, verifyKeyEditing, verifyHashBrowser, verifySqlWorkspace, verifySqlEditorDev,
   verifySqlParameters, verifySqlEstimate, verifyQueryHistory, verifyPrivateDrafts,
   verifyTableData, verifyPostgresImport, verifyCustomerTransfer, verifyCustomerComparison,
-  verifyPostgresBackup, verifySchemaSnapshots, verifyPhysicalEr, verifyPostgresAdmin,
+  verifyPostgresBackup, verifySchemaSnapshots, verifyPhysicalEr, verifyLiveDiagram, verifyLiveDiagramSchema, verifyPostgresAdmin,
   verifyPrivateFixture, verifyAiContext, verifyAiDraft, verifyAiStream, verifyAiExplore, verifyAiProviders, verifyIndexProposal, verifyMcpClients,
   verifyMcpComparison, verifyMcpRows, verifyMcpQuery, verifyMcpChange, verifyMcpSql,
   verifyPortableWorkspace, verifyM6Extensions, verifyPgCompletion, verifyMcpCatalog,

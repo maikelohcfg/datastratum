@@ -169,6 +169,7 @@ fn scope(table: &Table, query: &TableQuery, show_values: bool) -> String {
                 FilterOperator::Le => "≤",
                 FilterOperator::Gt => ">",
                 FilterOperator::Ge => "≥",
+                FilterOperator::Contains => "contains",
                 FilterOperator::IsNull => "IS NULL",
                 FilterOperator::IsNotNull => "IS NOT NULL",
             };

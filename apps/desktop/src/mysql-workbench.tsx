@@ -13,11 +13,13 @@ import { mysqlSessionStatus } from "./mysql-sql-native";
 import { useMysqlQueryTabs } from "./use-mysql-query-tabs";
 import { useMysqlTableTabs } from "./use-mysql-table-tabs";
 import { CloseReview } from "./workbench";
+import { liveDiagram } from "./live-diagram-native";
 import "./mysql-sql.css";
 import "./mysql-receipt.css";
 
 const MysqlTableWorkspace = lazy(()=>import("./mysql-table-workspace"));
 const MysqlSqlWorkspace = lazy(()=>import("./mysql-sql-workspace"));
+const LiveDiagramWorkspace = lazy(()=>import("./live-diagram-workspace"));
 
 export default function MysqlWorkbench({ target, profiles, status, checkCurrent, onBrowse, editorRisk }: {
   target: Target; profiles: ExplorerProfiles; status:SourceStatus; checkCurrent:()=>void; onBrowse:()=>void;
@@ -32,6 +34,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   const [branch, setBranch] = useState(true);
   const [opened, setOpened] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
+  const [diagramOpen, setDiagramOpen] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const engine = mysqlFamily(target.engine);
   const identity = target.mysqlIdentity;
@@ -74,15 +77,19 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       onBrowse(); setOpened(true); catalog.refresh();
     }
     if(next==="catalog")setCatalogOpen(true);
+    if (next === "diagram") {
+      if (!diagramOpen && (!active || !hasDatabase)) return;
+      onBrowse(); setDiagramOpen(true);
+    }
     if (window.matchMedia("(max-width:960px)").matches) setSide(false);
     queries.show(next);
-    requestAnimationFrame(() => { if (!document.querySelector("dialog[open]")) workspaceElement(firstRead ? "objects-heading" : (next==="connection" || next==="catalog"?"tab-":"mysql-tab-") + next)?.focus({preventScroll:true}); });
+    requestAnimationFrame(() => { if (!document.querySelector("dialog[open]")) workspaceElement(firstRead ? "objects-heading" : (["connection", "catalog", "diagram"].includes(next)?"tab-":"mysql-tab-") + next)?.focus({preventScroll:true}); });
   }
-  function closeOverview(next:"connection"|"catalog") {
-    if(next==="connection"){setReceiptOpen(false);setReceiptDismissed(true);}else setCatalogOpen(false);
+  function closeOverview(next:"connection"|"catalog"|"diagram") {
+    if(next==="connection"){setReceiptOpen(false);setReceiptDismissed(true);}else if (next === "catalog") setCatalogOpen(false); else setDiagramOpen(false);
     if(panel!==next)return;
     const fallback=queries.docs.at(-1)?.initial.editorId ?? tables.documents.at(-1)?.snapshot.dataId ??
-      (next==="connection" && catalogOpen ? "catalog" : next==="catalog" && receiptOpen ? "connection" : null);
+      (next!=="catalog" && catalogOpen ? "catalog" : next!=="connection" && receiptOpen ? "connection" : next!=="diagram" && diagramOpen ? "diagram" : null);
     if(fallback)showPanel(fallback);
     else {queries.show("none");shared?.dismiss();}
   }
@@ -90,6 +97,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     if (action.kind === "receipt") { showPanel("connection"); return true; }
     if (!active || !hasDatabase) return false;
     if (action.kind === "catalog") { showPanel("catalog"); return true; }
+    if (action.kind === "diagram") { showPanel("diagram"); return true; }
     if (action.kind === "query") { newQuery(); return true; }
     if (action.kind === "mysql-object") { onBrowse(); void tables.openExplorer(action.after, action.name, action.search); return true; }
     return false;
@@ -115,6 +123,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <div className="branch-children mc-tree" id="mysql-tree" hidden={!branch}>
         <button className="tree-item" aria-current={panel === "connection"} onClick={() => showPanel("connection")}><Icon name="plug"/>Connection</button>
         {hasDatabase && <button className="tree-item" aria-current={panel === "catalog"} disabled={!active && !opened} onClick={() => showPanel("catalog")}><Icon name="schema"/>Database catalog</button>}
+        {hasDatabase && <button className="tree-item" aria-current={panel === "diagram"} disabled={!active && !diagramOpen} onClick={() => showPanel("diagram")}><Icon name="schema"/>Database diagram</button>}
         {tables.documents.map(({snapshot})=><button className="tree-item" key={snapshot.dataId}
           aria-current={panel===snapshot.dataId} title={snapshot.objectName} onClick={()=>showPanel(snapshot.dataId)}><Icon name="table"/>Table Data · {snapshot.objectName}</button>)}
         {hasDatabase && <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button>}
@@ -129,6 +138,9 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
         {catalogOpen && <span className="mysql-query-tab"><button className="editor-tab" id="tab-catalog" role="tab" aria-selected={panel === "catalog"} aria-controls="mysql-catalog" tabIndex={panel === "catalog" ? 0 : -1}
           onClick={() => showPanel("catalog")}><Icon name="schema"/>Database catalog</button>
           <button className="icon-button" data-keep-workspace aria-label="Close database catalog" onClick={()=>closeOverview("catalog")}><Icon name="close"/></button></span>}
+        {diagramOpen && <span className="mysql-query-tab"><button className="editor-tab" id="tab-diagram" role="tab" aria-selected={panel === "diagram"} aria-controls="mysql-diagram" tabIndex={panel === "diagram" ? 0 : -1}
+          onClick={() => showPanel("diagram")} onKeyDown={event => { if (event.key === "Delete") { event.preventDefault(); closeOverview("diagram"); } }}><Icon name="schema"/>Database diagram</button>
+          <button className="icon-button" data-keep-workspace aria-label="Close database diagram" onClick={()=>closeOverview("diagram")}><Icon name="close"/></button></span>}
         {tables.documents.map((doc,i)=>{
           const {dataId,objectName}=doc.snapshot, label=tables.documents.length===1?"Table Data":"Table Data "+(i+1)+" · "+objectName;
           return <span className="mysql-query-tab" key={dataId}><button className="editor-tab" id={"mysql-tab-"+dataId} role="tab"
@@ -174,6 +186,10 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       </section></section>
       {opened && <MysqlCatalog target={target} environment={environment} catalog={catalog} visible={panel === "catalog"} openProfile={open} checkCurrent={checkCurrent} newQuery={newQuery} canOpen={canOpen}
         openingData={tables.busy} openData={(pageId,name)=>{onBrowse();void tables.open(pageId,name);}}/>}
+      {engine && diagramOpen && <div className="live-diagram-panel" id="mysql-diagram" role="tabpanel" aria-labelledby="tab-diagram" hidden={panel !== "diagram"}>
+        <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
+          schemaSource={{ engine, sessionId: target.sessionId }} available={active} load={page => liveDiagram({ engine, sessionId: target.sessionId }, page)}/></Suspense>
+      </div>}
       {tables.documents.map(({snapshot})=><Suspense key={snapshot.dataId} fallback={panel===snapshot.dataId?<div role="status">Opening Table Data…</div>:null}>
         <MysqlTableWorkspace initial={snapshot} target={target} name="Table Data" status={catalog.status} visible={panel===snapshot.dataId}
           update={tables.update} fresh={tables.fresh} openProfile={open} checkCurrent={checkCurrent}/></Suspense>)}
@@ -192,7 +208,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <span>{engine && engineLabels[engine]}</span><span className="mc-revision">{active ? "Profile revision " : "Previous revision "}{target.connectionRevision}</span></footer>}
     {palette && <CommandPalette dismiss={() => setPalette(false)} commands={[
       { label: "Connection profile", run: open }, { label: "New connection", run: () => profiles.open(null) },
-      { label: hasDatabase ? "Database connection" : "Server connection", run: () => showPanel("connection") }, ...(active && hasDatabase ? [{label:"Browse objects",run:() => showPanel("catalog")},{label:"New query",run:newQuery}] : []),
+      { label: hasDatabase ? "Database connection" : "Server connection", run: () => showPanel("connection") }, ...(active && hasDatabase ? [{label:"Browse objects",run:() => showPanel("catalog")},{label:"Database diagram",run:() => showPanel("diagram")},{label:"New query",run:newQuery}] : []),
       { label: "Toggle side panel", run: () => setSide(value => !value) },
     ]}/>}
     {tables.toClose && <CloseReview title="Close Table Data?" action="Close Table Data"

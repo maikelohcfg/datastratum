@@ -1,19 +1,22 @@
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
-import type { DuckdbSourceError, DuckdbSourceReceipt, WorkbenchContext } from "../../../packages/contracts/src/index";
+import type { DuckdbDataPage, DuckdbSourceError, DuckdbSourceReceipt, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
 import { catalogText } from "./catalog-identifier";
 import {observeDuckdbEditorErrors} from "./duckdb-editor-native";
 import { DuckdbPreview } from "./duckdb-preview";
-import { duckdbSource, sameSource, sourceLabel, sourceProblem } from "./duckdb-source-native";
+import { checkedDuckdbData, duckdbDataCommand, DuckdbTableData } from "./duckdb-table-data";
+import { duckdbDataRelations, duckdbSource, sameSource, sourceLabel, sourceProblem } from "./duckdb-source-native";
 import { Icon } from "./icons";
 import {CommandPalette} from "./layout";
 import {DocumentTabs,useExplorerAction,WorkspacePresentation} from "./workspace-documents";
 import {CloseReview} from "./workbench";
 import {useDuckdbQueryTabs} from "./use-duckdb-query-tabs";
+import {liveDiagram} from "./live-diagram-native";
 import "./sqlite-query-shell.css";
 const DuckdbSqlWorkspace=lazy(()=>import("./duckdb-sql-workspace"));
+const LiveDiagramWorkspace=lazy(()=>import("./live-diagram-workspace"));
 import "./duckdb-source.css";
 
 export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, reselect }: {
@@ -24,6 +27,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   const shared = useContext(WorkspacePresentation);
   const [receiptOpen, setReceiptOpen] = useState(!shared);
   const [receiptDismissed, setReceiptDismissed] = useState(false);
+  const [diagramOpen, setDiagramOpen] = useState(false);
   const [side, setSide] = useState(() => !window.matchMedia("(max-width:680px)").matches);
   const [checking, setChecking] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -34,16 +38,23 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   const working = useRef(false);
   const checkGeneration = useRef(0);
   const database = receipt.kind === "database";
-  const access = database ? "Read-only database" : "Read-only source file";
+  const access = database ? receipt.writable ? "Read and write database" : "Read-only database" : "Read-only source file";
   const title = catalogText(receipt.name).text;
   const live = confirmed && !retired && !unconfirmed;
   const [chosen,choose]=useState(receipt.tables[0]?.tableId??"");
   const [disconnectReview,setDisconnectReview]=useState(false);
   const [palette,setPalette]=useState(false);
+  const [dataDocs,setDataDocs]=useState<DuckdbDataPage[]>([]);
+  const [dataCloseReview,setDataCloseReview]=useState<DuckdbDataPage|null>(null);
+  const [dataPending,setDataPending]=useState(false),[dataProblem,setDataProblem]=useState("");
+  const dataGate=useRef(false),dataOpening=useRef<{id:string;tableId:string|null}|null>(null);
+  const dataTabs=useRef(dataDocs);dataTabs.current=dataDocs;
+  useLayoutEffect(()=>()=>{for(const doc of dataTabs.current) void duckdbDataCommand(receipt.sessionId,doc.dataId,{kind:"close"},workspace).catch(()=>{});},
+    [receipt.sessionId,workspace]);
   const tableId=database?(receipt.tables.find(t=>t.tableId===chosen)?.tableId??receipt.tables[0]?.tableId??null):null;
   const queries=useDuckdbQueryTabs(receipt,tableId,live&&!closing,!!retired);
   const panel=queries.panel==="connection" && receiptDismissed ? "none" : queries.panel;
-  const canOpen=live&&!checking&&!closing&&!queries.opening&&!queries.closing&&(!database||!!tableId);
+  const canOpen=live&&!receipt.writable&&!checking&&!closing&&!queries.opening&&!queries.closing&&(!database||!!tableId);
   useLayoutEffect(() => {
     mounted.current = true; heading.current?.focus({ preventScroll: true });
     const compact = window.matchMedia("(max-width:680px)");
@@ -69,7 +80,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
       }
       if (!mounted.current || issued !== checkGeneration.current) return;
       if ((result.state === "duckdb" || result.state === "duckdb_closed") && result.receipt.sessionId === receipt.sessionId
-          && !sameSource(result.receipt, receipt, receipt.requestId)) { setUnconfirmed(true); return; }
+          && (!sameSource(result.receipt, receipt, receipt.requestId) || !!result.receipt.writable !== !!receipt.writable)) { setUnconfirmed(true); return; }
       if(silent && result.state==="duckdb" && result.receipt.sessionId===receipt.sessionId) return;
       setUnconfirmed(false); accept(result);
     } catch { if (mounted.current && issued === checkGeneration.current) setUnconfirmed(true); }
@@ -117,7 +128,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   function closeReceipt() {
     setReceiptOpen(false);setReceiptDismissed(true);
     if(panel!=="connection")return;
-    const fallback=queries.docs.at(-1)?.initial.editorId;
+    const fallback=dataDocs.at(-1)?.dataId ?? queries.docs.at(-1)?.initial.editorId;
     if(fallback){queries.show(fallback);return;}
     queries.show("none");shared?.dismiss();
   }
@@ -125,17 +136,73 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     if(window.matchMedia("(max-width:680px)").matches)setSide(false);
     if(id==="connection") focusReceipt();else queries.show(id);
   }
+  function openDiagram() {
+    if (!live && !diagramOpen) return;
+    setDiagramOpen(true);
+    visit("diagram");
+  }
+  function closeDiagram() {
+    setDiagramOpen(false);
+    if (panel !== "diagram") return;
+    const next = queries.docs.at(-1)?.initial.editorId ?? (receiptOpen ? "connection" : "none");
+    visit(next);
+    if (next === "none") shared?.dismiss();
+  }
   function newQuery() {
     if(!canOpen)return;
     if(window.matchMedia("(max-width:680px)").matches)setSide(false);
     void queries.open();
+  }
+  function relationName(id:string|null) {
+    const relation=relations.find(table=>table.tableId===id);
+    return relation ? catalogText(relation.schema).text+"."+catalogText(relation.name).text : title;
+  }
+  const relations=duckdbDataRelations(receipt);
+  async function browseData(id=tableId) {
+    if(!live || closing || dataGate.current || (database && !relations.some(table=>table.tableId===id)))return;
+    const found=dataDocs.find(doc=>doc.tableId===id);
+    if(found){visit(found.dataId);return;}
+    const key=dataOpening.current?.tableId===id ? dataOpening.current.id : crypto.randomUUID();
+    dataOpening.current={id:key,tableId:id};
+    setDataPending(true);setDataProblem("");dataGate.current=true;
+    try {
+      const result=checkedDuckdbData(await duckdbDataCommand(receipt.sessionId,key,{kind:"open",tableId:id},workspace),receipt.sessionId,key,id);
+      if(!mounted.current){await duckdbDataCommand(receipt.sessionId,key,{kind:"close"},workspace);return;}
+      dataOpening.current=null;
+      setDataDocs(old=>[...old,result]);visit(result.dataId);
+    }catch(cause){
+      if(mounted.current)setDataProblem(cause instanceof Error?cause.message:sourceProblem(cause,receipt.kind).message);
+    }finally{
+      dataGate.current=false;if(mounted.current)setDataPending(false);
+    }
+  }
+  async function closeData(doc:DuckdbDataPage) {
+    if(dataGate.current)return;
+    dataGate.current=true;setDataPending(true);setDataProblem("");
+    try {
+      if(!retired)await duckdbDataCommand(receipt.sessionId,doc.dataId,{kind:"close"},workspace);
+      if(!mounted.current)return;
+      setDataDocs(old=>old.filter(item=>item.dataId!==doc.dataId));
+      if(panel===doc.dataId){
+        const fallback=dataDocs.filter(item=>item.dataId!==doc.dataId).at(-1)?.dataId ?? queries.docs.at(-1)?.initial.editorId;
+        if(fallback)visit(fallback);
+        else if(receiptOpen)focusReceipt();
+        else {queries.show("none");shared?.dismiss();}
+      }
+    }catch(cause){
+      if(mounted.current)setDataProblem(sourceProblem(cause,receipt.kind).message);
+    }finally{
+      dataGate.current=false;if(mounted.current)setDataPending(false);
+    }
   }
   const keys=useWorkbenchShortcuts({palette:()=>setPalette(open=>!open),side:()=>shared ? shared.toggleExplorer() : setSide(open=>!open)});
   const problem = retired && sourceProblem(retired,receipt.kind);
   const status = retired ? "Session ended" : live ? "Connected" : "Session unconfirmed";
   useExplorerAction(action => {
     if (action.kind === "receipt") { focusReceipt(); return true; }
+    if (action.kind === "diagram" && live) { openDiagram(); return true; }
     if (action.kind === "query" && canOpen) { newQuery(); return true; }
+    if (action.kind === "duck-data" && live) { void browseData(action.tableId); return true; }
     return false;
   });
   return <div className="workbench sqlite-shell duck-shell" data-side={side} data-shared-explorer={!!shared}>
@@ -151,24 +218,38 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
       <SideHeading name="Explorer"><button className="icon-button" aria-label="New connection" disabled><Icon name="plus"/></button></SideHeading>
       <h2 className="side-section">Connections</h2><div className="duck-tree"><Icon name={database ? "database" : "table"}/><b>{title}</b></div>
       <div className="branch-children"><button className="tree-item" aria-current={queries.panel==="connection"?"page":undefined} onClick={focusReceipt}><Icon name="plug"/>Connection</button>
+        <button className="tree-item" aria-current={panel === "diagram" ? "page" : undefined} disabled={!live && !diagramOpen} onClick={openDiagram}><Icon name="schema"/>{database?"Database diagram":"File diagram"}</button>
+        {receipt.kind==="parquet" ? <button className="tree-item" disabled={!live || dataPending} onClick={()=>void browseData(null)}><Icon name="table"/>Browse data</button>
+          : relations.map(table=><button className="tree-item" key={table.tableId} disabled={!live || dataPending}
+            onClick={()=>void browseData(table.tableId)}><Icon name="table"/>{relationName(table.tableId)}</button>)}
         <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button></div>
     </aside>
     <main className="workspace-main" aria-label="DuckDB workspace"><DocumentTabs label="Documents">
       {receiptOpen && <span className="sqlite-query-tab"><button id="duck-tab" role="tab" aria-selected={panel==="connection"} tabIndex={panel==="connection"?0:-1} aria-controls="duck-document" className="editor-tab" onClick={focusReceipt}><Icon name="plug"/>Connection</button>
         <button className="icon-button" data-keep-workspace aria-label="Close connection details" onClick={closeReceipt}><Icon name="close"/></button></span>}
+      {diagramOpen && <span className="sqlite-query-tab"><button id="duck-diagram-tab" role="tab" aria-selected={panel === "diagram"} tabIndex={panel === "diagram" ? 0 : -1} aria-controls="duck-diagram" className="editor-tab" onClick={openDiagram}
+        onKeyDown={event => { if (event.key === "Delete") { event.preventDefault(); closeDiagram(); } }}><Icon name="schema"/>{database?"Database diagram":"File diagram"}</button>
+        <button className="icon-button" data-keep-workspace aria-label={database?"Close database diagram":"Close file diagram"} onClick={closeDiagram}><Icon name="close"/></button></span>}
       {queries.docs.map(doc=><span key={doc.initial.editorId} className="sqlite-query-tab">
         <button className="editor-tab" role="tab" id={"duckdb-tab-"+doc.initial.editorId} aria-controls={"duckdb-query-"+doc.initial.editorId}
           aria-selected={queries.panel===doc.initial.editorId} tabIndex={queries.panel===doc.initial.editorId?0:-1} onClick={()=>visit(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
         <button className="icon-button" aria-label={"Close "+doc.name} disabled={!!queries.closing||closing} onClick={()=>queries.askClose(doc)}><Icon name="close"/></button></span>)}
+      {dataDocs.map(doc=><span key={doc.dataId} className="sqlite-query-tab">
+        <button className="editor-tab" role="tab" id={"duck-data-tab-"+doc.dataId} aria-controls={"duck-data-"+doc.dataId}
+          aria-selected={panel===doc.dataId} tabIndex={panel===doc.dataId?0:-1} onClick={()=>visit(doc.dataId)}><Icon name="table"/>Table Data · {relationName(doc.tableId)}</button>
+        <button className="icon-button" aria-label={"Close Table Data · "+relationName(doc.tableId)} disabled={dataPending||closing}
+          onClick={()=>{if(doc.batch.changes.length)setDataCloseReview(doc);else void closeData(doc);}}><Icon name="close"/></button>
+      </span>)}
       {queries.docs.length>0 && <button className="sqlite-new-tab" aria-label="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</DocumentTabs>
       {(queries.opening||queries.error) && <p className="sqlite-query-notice" role="status">{queries.error||"Opening query session…"}</p>}
+      {(dataPending||dataProblem) && <p className="sqlite-query-notice" role="status">{dataProblem||"Opening table data…"}</p>}
       {panel==="none" && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
       <div hidden={panel!=="connection"} id="duck-document" className="sqlite-document" role="tabpanel" aria-labelledby="duck-tab">
         <section className="duck-receipt" aria-label="DuckDB connection receipt">
           <header className="duck-head"><span className="duck-badge"><Icon name={database ? "database" : "table"}/></span>
             <div><small>DuckDB · {sourceLabel[receipt.kind]}</small><h1 ref={heading} tabIndex={-1}>{title}</h1></div>
             {retired ? <button className="duck-button primary" onClick={reselect}>Choose file again</button> :
-              live ? <button className="duck-button" disabled={closing} onClick={()=>queries.docs.length||queries.opening?setDisconnectReview(true):void disconnect()}>Disconnect</button> :
+              live ? <button className="duck-button" disabled={closing} onClick={()=>queries.docs.length||queries.opening||dataDocs.some(doc=>doc.batch.changes.length)?setDisconnectReview(true):void disconnect()}>Disconnect</button> :
                 <button className="duck-button" disabled={checking} onClick={check}>Check source session</button>}
           </header>
           {problem && <div className="sqlite-issue" role="alert"><strong>{problem.title}</strong><p>{problem.message}</p>{problem.nativeType && <code>{problem.nativeType}</code>}</div>}
@@ -177,27 +258,43 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
           <dl className="duck-facts">
             <div><dt>Selected file</dt><dd className="duck-path">{catalogText(receipt.path).text}</dd></div>
             <div><dt>Database</dt><dd>{catalogText(receipt.databaseName).text} <span>· {database ? "Opened from file" : "Temporary workspace"}</span></dd></div>
-            <div><dt>File access</dt><dd>{database ? "Selected database only" : "Selected Parquet file only"}</dd></div>
+            <div><dt>File access</dt><dd>{database ? receipt.writable?"Read and write · selected database":"Selected database only" : "Selected Parquet file only"}</dd></div>
             <div><dt>Session lifetime</dt><dd>{database ? "Disconnect closes the database connection." : "Disconnect discards the in-memory workspace."}</dd></div>
             <div><dt>Session</dt><dd className="duck-path">{receipt.sessionId} <span>· DuckDB {receipt.duckdbVersion}</span></dd></div>
           </dl>
+          {receipt.writable && <p className="duck-meta">Open this file read-only to use the SQL editor. An open editor’s reader lock blocks reviewed writes.</p>}
+          {receipt.dataTablesLimited && <p className="duck-meta">The Table Data catalog reached its metadata limit.</p>}
           {live && !closing && (!shared || receiptOpen || receiptDismissed) && <DuckdbPreview receipt={receipt} checking={checking} check={check} tableId={tableId}
-            choose={id=>{queries.invalidate();choose(id);}} newQuery={newQuery} canOpen={!!canOpen}/>}
+            choose={id=>{queries.invalidate();choose(id);}} newQuery={newQuery} canOpen={!!canOpen} browseData={()=>void browseData()}/>}
         </section>
       </div>
+      {diagramOpen && <div className="live-diagram-panel" id="duck-diagram" role="tabpanel" aria-labelledby="duck-diagram-tab" hidden={panel !== "diagram"}>
+        <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
+          available={live} load={page => liveDiagram({ engine: "duckdb", sessionId: receipt.sessionId }, page)}
+          schemaSource={database && receipt.writable ? {engine:"duckdb",sessionId:receipt.sessionId} : undefined}/></Suspense>
+      </div>}
       {queries.docs.map(doc=><Suspense key={doc.initial.editorId} fallback={queries.panel===doc.initial.editorId?<p role="status">Opening SQL editor…</p>:null}>
         <DuckdbSqlWorkspace initial={doc.initial} sourceName={title} available={live&&!closing} checking={checking} retired={!!retired}
           visible={queries.panel===doc.initial.editorId} closing={closing||queries.closing===doc.initial.editorId} name={doc.name} update={queries.update}
           openReceipt={focusReceipt} check={check}/></Suspense>)}
+      {dataDocs.map(doc=>{
+        const relation=relations.find(table=>table.tableId===doc.tableId);
+        return <DuckdbTableData key={doc.dataId} initial={doc} receipt={receipt} name={relation?.name ?? title} schema={relation?.schema}
+          visible={panel===doc.dataId} available={live&&!closing} check={check}
+          update={next=>setDataDocs(old=>old.map(item=>item.dataId===next.dataId?next:item))}/>;
+      })}
     </main>
     <footer className="status-bar" aria-label="Session status"><span className="status-field"><Icon name="plug"/>{status}</span>
       <span className="status-field session-status"><span className="session-id">{receipt.sessionId}</span> · DuckDB</span></footer>
     {palette && <CommandPalette dismiss={()=>setPalette(false)} commands={[
+      ...(live || diagramOpen ? [{label:database?"Database diagram":"File diagram",run:openDiagram}] : []),
       ...(canOpen?[{label:"New query",run:newQuery}]:[]),{label:"Open connection receipt",run:focusReceipt},{label:"Toggle side panel",run:()=>setSide(old=>!old)},
     ]}/>}
     {queries.review && <CloseReview title="Close SQL editor?" body={"Closing "+queries.review.name+" discards its draft and retained results."}
       action="Close editor" dismiss={queries.dismiss} apply={()=>void queries.close(queries.review!)}/>}
-    {disconnectReview && <CloseReview title="Disconnect this source?" body="Disconnecting ends this source session and discards its editor drafts and retained results."
+    {dataCloseReview && <CloseReview title="Close Table Data?" body="Closing this tab discards its staged changes and displayed verification."
+      action="Close Table Data" dismiss={()=>setDataCloseReview(null)} apply={()=>{const doc=dataCloseReview;setDataCloseReview(null);void closeData(doc);}}/>}
+    {disconnectReview && <CloseReview title="Disconnect this source?" body="Disconnecting ends this source session and discards its drafts, staged changes and retained results."
       action="Disconnect" dismiss={()=>setDisconnectReview(false)} apply={()=>{setDisconnectReview(false);void disconnect();}}/>}
   </div>;
 }

@@ -177,6 +177,105 @@ fn lex(sql: &str) -> Result<Vec<Token>, SyntaxError> {
     }
     Ok(tokens)
 }
+
+pub(crate) fn rebuild_body<'a>(
+    sql: &'a str,
+    constraint: &str,
+) -> Result<(&'a str, &'a str), &'static str> {
+    const DEFINITION: &str = "The SQLite table definition cannot be copied losslessly.";
+    let tokens = lex(sql).map_err(|_| DEFINITION)?;
+    let tokens = tokens
+        .iter()
+        .filter(|token| token.kind != Kind::Comment)
+        .collect::<Vec<_>>();
+    let get = |index: usize| tokens.get(index).map(|token| &sql[token.bytes.clone()]);
+    if !get(0).is_some_and(|s| s.eq_ignore_ascii_case("CREATE"))
+        || !get(1).is_some_and(|s| s.eq_ignore_ascii_case("TABLE"))
+        || get(3) != Some("(")
+        || tokens.iter().any(|token| token.kind == Kind::Semicolon)
+    {
+        return Err(DEFINITION);
+    }
+    let mut depth = 0;
+    let mut inside = None;
+    for (index, token) in tokens.iter().enumerate().skip(3) {
+        let text = &sql[token.bytes.clone()];
+        match text {
+            "(" if token.kind == Kind::Symbol => depth += 1,
+            ")" if token.kind == Kind::Symbol => {
+                depth -= 1;
+                if depth == 0 {
+                    inside = Some((index, token.bytes.start));
+                    break;
+                }
+            }
+            _ if token.kind == Kind::Word && text.eq_ignore_ascii_case("AUTOINCREMENT") => {
+                return Err(
+                    "Rebuilding an AUTOINCREMENT table would require preserving its sequence high-water mark.",
+                );
+            }
+            _ if token.kind == Kind::Word && text.eq_ignore_ascii_case("CONSTRAINT") => {
+                if get(index + 1).is_some_and(|name| identifier_eq(name, constraint)) {
+                    return Err("A SQLite constraint already uses that name.");
+                }
+            }
+            _ => {}
+        }
+    }
+    let (last, close) = inside.ok_or(DEFINITION)?;
+    let modifiers = tokens[last + 1..]
+        .iter()
+        .map(|token| sql[token.bytes.clone()].to_ascii_uppercase())
+        .collect::<Vec<_>>();
+    let modifiers = modifiers.iter().map(String::as_str).collect::<Vec<_>>();
+    if !matches!(
+        modifiers.as_slice(),
+        [] | ["STRICT"]
+            | ["WITHOUT", "ROWID"]
+            | ["STRICT", ",", "WITHOUT", "ROWID"]
+            | ["WITHOUT", "ROWID", ",", "STRICT"]
+    ) {
+        return Err(DEFINITION);
+    }
+    Ok((&sql[tokens[3].bytes.start..close], &sql[close..]))
+}
+
+pub(crate) fn schema_has_clause(sql: &str, clause: &str) -> bool {
+    let significant = |text: &str| {
+        lex(text).ok().map(|tokens| {
+            tokens
+                .into_iter()
+                .filter(|token| token.kind != Kind::Comment)
+                .map(|token| token.bytes)
+                .collect::<Vec<_>>()
+        })
+    };
+    let Some((outer, inner)) = significant(sql).zip(significant(clause)) else {
+        return false;
+    };
+    !inner.is_empty()
+        && outer.windows(inner.len()).any(|window| {
+            window
+                .iter()
+                .zip(&inner)
+                .all(|(outer, inner)| sql[outer.clone()] == clause[inner.clone()])
+        })
+}
+
+fn identifier_eq(raw: &str, name: &str) -> bool {
+    let Some(first) = raw.chars().next() else {
+        return false;
+    };
+    match first {
+        '[' => raw[1..raw.len() - 1].eq_ignore_ascii_case(name),
+        '"' | '\'' | '`' => {
+            let unescaped =
+                raw[1..raw.len() - 1].replace(&format!("{first}{first}"), &first.to_string());
+            unescaped.eq_ignore_ascii_case(name)
+        }
+        _ => raw.eq_ignore_ascii_case(name),
+    }
+}
 fn complete(sql: &str, final_unit: bool, work: &mut usize) -> Result<bool, SyntaxError> {
     *work = work.checked_sub(sql.len()).ok_or(SyntaxError::Limit)?;
     let mut bytes = sql.as_bytes().to_vec();

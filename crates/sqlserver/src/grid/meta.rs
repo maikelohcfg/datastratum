@@ -1,0 +1,303 @@
+use super::{Statement, select_rows};
+use crate::{Error, Kind, Tds, net::Budget};
+use datastratum_core::{Row, TableColumnInfo, TableDataInfo, Value};
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct GridTable {
+    pub object_id: i32,
+    pub schema: String,
+    pub name: String,
+    pub(super) kind: String,
+    created: String,
+    modified: String,
+    memory_optimized: bool,
+    pub(super) columns: Vec<GridColumn>,
+    pub(super) key: Vec<usize>,
+    pub(super) rowversion: Option<usize>,
+    pub(super) can_insert: bool,
+    pub(super) can_update: bool,
+    pub(super) can_delete: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct GridColumn {
+    pub number: i16,
+    pub name: String,
+    pub ty: String,
+    type_schema: String,
+    native_type: String,
+    pub length: i32,
+    pub precision: i32,
+    pub scale: i32,
+    pub collation: Option<String>,
+    pub nullable: bool,
+    has_default: bool,
+    generated: bool,
+    identity: bool,
+}
+
+impl GridTable {
+    pub fn value_types(&self) -> Vec<String> {
+        self.columns
+            .iter()
+            .map(|column| column.ty.clone())
+            .collect()
+    }
+
+    pub(super) fn column(&self, number: i16) -> Result<usize, Error> {
+        self.columns
+            .iter()
+            .position(|column| column.number == number)
+            .ok_or_else(|| Error::new(Kind::Invalid))
+    }
+
+    pub(super) fn address(&self) -> String {
+        format!("{}.{}", quote(&self.schema), quote(&self.name))
+    }
+
+    pub(super) fn projection(&self) -> String {
+        self.columns
+            .iter()
+            .map(|column| {
+                let name = quote(&column.name);
+                match column.ty.as_str() {
+                    "money" => format!("CONVERT(decimal(19,4),{name})"),
+                    "smallmoney" => format!("CONVERT(decimal(10,4),{name})"),
+                    "timestamp" => format!("CONVERT(binary(8),{name})"),
+                    _ => name,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub fn info(&self, tab_id: String, connection_id: String, role: String) -> TableDataInfo {
+        let read_only_reason = if self.kind == "view" {
+            Some("This view opens as a read-only sample.")
+        } else if self.key.is_empty() {
+            Some("This table has no supported primary key. Showing one bounded sample.")
+        } else if self.memory_optimized {
+            Some("Memory-optimized tables open in read-only mode.")
+        } else if !self.can_insert && !self.can_update && !self.can_delete {
+            Some("The current database role has no supported write permission on this table.")
+        } else {
+            None
+        }
+        .map(str::to_owned);
+        TableDataInfo {
+            tab_id,
+            connection_id,
+            connection_revision: 0,
+            schema: self.schema.clone(),
+            name: self.name.clone(),
+            kind: self.kind.clone(),
+            role,
+            columns: self
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(index, column)| TableColumnInfo {
+                    number: column.number,
+                    name: column.name.clone(),
+                    native_type: column.display_type(),
+                    comparable: column.comparable(),
+                    nullable: column.nullable,
+                    has_default: column.has_default,
+                    generated: column.generated || column.ty == "timestamp",
+                    enum_options: None,
+                    identity: column.identity,
+                    insertable: self.can_insert && column.writable(),
+                    updatable: self.can_update && column.writable() && !self.key.contains(&index),
+                })
+                .collect(),
+            key_columns: self.key.iter().map(|&n| self.columns[n].number).collect(),
+            foreign_keys: vec![],
+            can_insert: self.can_insert,
+            can_update: self.can_update,
+            can_delete: self.can_delete,
+            read_only_reason,
+        }
+    }
+}
+
+impl GridColumn {
+    pub(super) fn declaration(&self) -> Option<String> {
+        let ty = self.ty.as_str();
+        let length = |len| {
+            if len == -1 {
+                "max".to_owned()
+            } else {
+                format!("{len}")
+            }
+        };
+        Some(match ty {
+            "nvarchar" | "nchar" => {
+                let len = if self.length == -1 {
+                    -1
+                } else {
+                    self.length / 2
+                };
+                format!("{ty}({})", length(len))
+            }
+            "varchar" | "char" | "varbinary" | "binary" => format!("{ty}({})", length(self.length)),
+            "decimal" | "numeric" => format!("{ty}({},{})", self.precision, self.scale),
+            "float" => format!("float({})", self.precision),
+            "time" | "datetime2" | "datetimeoffset" => format!("{ty}({})", self.scale),
+            "timestamp" => "binary(8)".to_owned(),
+            "bigint" | "int" | "smallint" | "tinyint" | "bit" | "real" | "money" | "smallmoney"
+            | "uniqueidentifier" | "date" | "datetime" | "smalldatetime" | "xml" => ty.to_owned(),
+            _ => return None,
+        })
+    }
+
+    pub(super) fn comparable(&self) -> bool {
+        self.ty != "xml" && self.declaration().is_some()
+    }
+
+    pub(super) fn writable(&self) -> bool {
+        !self.generated && !self.identity && self.ty != "timestamp" && self.comparable()
+    }
+
+    fn display_type(&self) -> String {
+        if self.type_schema != "sys" {
+            format!("{}.{}", self.type_schema, self.native_type)
+        } else if self.ty == "timestamp" {
+            "rowversion".to_owned()
+        } else {
+            self.declaration()
+                .unwrap_or_else(|| self.native_type.clone())
+        }
+    }
+}
+
+pub(super) fn quote(name: &str) -> String {
+    format!("[{}]", name.replace(']', "]]"))
+}
+
+pub(super) async fn inspect(
+    client: &mut Tds,
+    budget: &Budget,
+    object_id: i32,
+) -> Result<GridTable, Error> {
+    if object_id <= 0 {
+        return Err(Error::new(Kind::Invalid));
+    }
+    let sql = "SELECT TOP (257) s.name,o.name,CONVERT(nvarchar(5),CASE o.type WHEN 'U' THEN 'table' ELSE 'view' END),
+            CONVERT(nvarchar(30),o.create_date,126), CONVERT(nvarchar(30),o.modify_date,126),
+            CONVERT(bit,COALESCE(tb.is_memory_optimized,0)),
+            CONVERT(bit,COALESCE(HAS_PERMS_BY_NAME(QUOTENAME(s.name)+N'.'+QUOTENAME(o.name),'OBJECT','INSERT'),0)),
+            CONVERT(bit,COALESCE(HAS_PERMS_BY_NAME(QUOTENAME(s.name)+N'.'+QUOTENAME(o.name),'OBJECT','UPDATE'),0)),
+            CONVERT(bit,COALESCE(HAS_PERMS_BY_NAME(QUOTENAME(s.name)+N'.'+QUOTENAME(o.name),'OBJECT','DELETE'),0)),
+            c.column_id,c.name,COALESCE(base.name,t.name), SCHEMA_NAME(t.schema_id), t.name,
+            CONVERT(int,c.max_length),CONVERT(int,c.precision),CONVERT(int,c.scale),c.collation_name,
+            c.is_nullable,CONVERT(bit,CASE WHEN c.default_object_id<>0 OR t.default_object_id<>0 THEN 1 ELSE 0 END),
+            CONVERT(bit,CASE WHEN c.is_computed=1 OR c.generated_always_type<>0 OR c.is_hidden=1 OR c.is_column_set=1 THEN 1 ELSE 0 END),
+            c.is_identity,CONVERT(int,pk.key_ordinal),CONVERT(bit,CASE WHEN c.encryption_type IS NULL THEN 0 ELSE 1 END)
+        FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id
+        LEFT JOIN sys.tables AS tb ON tb.object_id=o.object_id
+        JOIN sys.columns AS c ON c.object_id=o.object_id
+        JOIN sys.types AS t ON t.user_type_id=c.user_type_id
+        LEFT JOIN sys.types AS base ON base.user_type_id=c.system_type_id AND base.system_type_id=c.system_type_id
+        OUTER APPLY (SELECT ic.key_ordinal FROM sys.indexes AS i JOIN sys.index_columns AS ic
+            ON i.object_id=ic.object_id AND i.index_id=ic.index_id
+            WHERE i.object_id=o.object_id AND i.is_primary_key=1 AND i.is_disabled=0
+                AND ic.column_id=c.column_id AND ic.key_ordinal>0) AS pk
+        WHERE o.object_id=@P1 AND o.type IN ('U','V') AND o.is_ms_shipped=0 ORDER BY c.column_id";
+    let mut statement = Statement::new(sql);
+    statement.int(object_id);
+    let result = select_rows(client, budget, &statement, 257).await?;
+    if result.limited || result.rows.len() > 256 {
+        return Err(Error::new(Kind::Limit));
+    }
+    let first = result
+        .rows
+        .first()
+        .ok_or_else(|| Error::new(Kind::TargetChanged))?;
+    let mut columns = Vec::with_capacity(result.rows.len());
+    let mut keys = Vec::new();
+    for row in &result.rows {
+        if flag(row, 23)? {
+            return Err(Error::new(Kind::UnsupportedType));
+        }
+        let column = GridColumn {
+            number: number(row, 9)?
+                .try_into()
+                .map_err(|_| Error::new(Kind::Limit))?,
+            name: text(row, 10)?.to_owned(),
+            ty: text(row, 11)?.to_owned(),
+            type_schema: text(row, 12)?.to_owned(),
+            native_type: text(row, 13)?.to_owned(),
+            length: number(row, 14)?,
+            precision: number(row, 15)?,
+            scale: number(row, 16)?,
+            collation: match &row[17] {
+                Value::Text(value)
+                    if value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+                {
+                    Some(value.clone())
+                }
+                Value::Null => None,
+                _ => return Err(Error::new(Kind::UnsupportedType)),
+            },
+            nullable: flag(row, 18)?,
+            has_default: flag(row, 19)?,
+            generated: flag(row, 20)?,
+            identity: flag(row, 21)?,
+        };
+        if !matches!(row[22], Value::Null) {
+            keys.push((number(row, 22)?, columns.len()));
+        }
+        columns.push(column);
+    }
+    keys.sort_unstable();
+    let key = if keys
+        .iter()
+        .all(|&(_, index)| columns[index].comparable() && !columns[index].nullable)
+    {
+        keys.into_iter().map(|(_, index)| index).collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
+    let rowversion = columns.iter().position(|column| column.ty == "timestamp");
+    let kind = text(first, 2)?.to_owned();
+    let memory_optimized = flag(first, 5)?;
+    let writable = kind == "table" && !key.is_empty() && !memory_optimized;
+    Ok(GridTable {
+        object_id,
+        schema: text(first, 0)?.to_owned(),
+        name: text(first, 1)?.to_owned(),
+        kind,
+        created: text(first, 3)?.to_owned(),
+        modified: text(first, 4)?.to_owned(),
+        memory_optimized,
+        columns,
+        key,
+        rowversion,
+        can_insert: writable && flag(first, 6)?,
+        can_update: writable && flag(first, 7)?,
+        can_delete: writable && flag(first, 8)?,
+    })
+}
+
+fn text(row: &Row, index: usize) -> Result<&str, Error> {
+    match row.get(index) {
+        Some(Value::Text(s)) => Ok(s),
+        _ => Err(Error::new(Kind::UnsupportedType)),
+    }
+}
+
+fn number(row: &Row, index: usize) -> Result<i32, Error> {
+    match row.get(index) {
+        Some(Value::Int64(s)) => s.parse().map_err(|_| Error::new(Kind::UnsupportedType)),
+        _ => Err(Error::new(Kind::UnsupportedType)),
+    }
+}
+
+fn flag(row: &Row, index: usize) -> Result<bool, Error> {
+    match row.get(index) {
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err(Error::new(Kind::UnsupportedType)),
+    }
+}

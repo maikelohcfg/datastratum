@@ -1,4 +1,5 @@
 use crate::{Error, Kind, Limits, Session};
+mod live_diagram;
 use datastratum_core::{Row, Value};
 use serde::Serialize;
 use std::fmt::Write;

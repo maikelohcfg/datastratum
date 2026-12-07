@@ -30,6 +30,14 @@ The cross-built Windows x64 NSIS installer passed archive verification. Its embe
 
 The Rust workspace passed 138 tests. Clippy with warnings denied, formatting and generated contract checks passed. The full Chromium desktop suite passed on macOS arm64, including MongoDB and PostgreSQL workflows. The approved editor layout was also checked at five viewport sizes from 390 × 700 to 1440 × 900.
 
+## Document grid and collection validators
+
+The grid stages supported scalar BSON changes to several fields in one document, inserts documents and reviews deletion of up to 24 selected documents from a retained page. Updates and deletes compare captured document values and BSON types against the live document. MongoDB applies each selected document independently and the receipt reports its outcome. BSON size and structure limits can make a document unavailable for a guarded change. The original Int64 inspector editor remains available.
+
+The database diagram opens a JSON Schema validator editor for a collection whose metadata is readable. Preview checks the proposed rule against existing documents in a bounded read. Apply compares the live validator and sends the native collection UUID with `collMod`. A concurrent validator change can still occur after the preflight comparison. Validation level and action come from the collection metadata and stay in effect when the rule changes.
+
+On Debian 13 amd64, the disposable MongoDB 8.0.20 regression changed an exact Int64 and a string in a document with a compound identifier, refused a stale delete, inserted a document and deleted a numeric `_id` while retaining its string lookalike. It applied a JSON Schema validator, verified the resulting rule and refused reuse of its earlier baseline. Chromium 156.0.8078.79 exercised F2, Tab, Enter, typed staging, explicit Apply and multi-document delete review against simulated desktop IPC. The grid and validator checks used the native driver over loopback and the production browser bundle. [Live grid regression](../../crates/mongodb/tests/grid.rs)
+
 ## Reproduce
 
 Use Docker, OpenSSL and the pinned Rust toolchain with the disposable local fixtures. These commands exercise both the native adapter and the actual Tauri IPC handlers.

@@ -11,8 +11,9 @@ type Props = {
 };
 
 export function rowTitle(s: MysqlTableSnapshot, row: (Value|null)[], idx?: number) {
-  return s.keyColumn===null ? (idx === undefined ? "Captured row" : "Sample row " + (idx+1)) :
-    s.columns[s.keyColumn].name + " = " + dataValue(row[s.keyColumn],true);
+  const keys = s.keyColumns ?? (s.keyColumn===null ? [] : [s.keyColumn]);
+  return !keys.length ? (idx === undefined ? "Captured row" : "Sample row " + (idx+1)) :
+    keys.map(key => s.columns[key].name + " = " + dataValue(row[key],true)).join(", ");
 }
 
 const verified = {

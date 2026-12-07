@@ -1,5 +1,6 @@
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import type { KeyGridQuery, LiveDiagram } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
 import { DocumentTabs, useExplorerAction, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { Icon, type IconName } from "./icons";
@@ -10,10 +11,16 @@ import { EditConfirmation, KeyEditPane, receiptLabels } from "./key-edit-pane";
 import { HashBrowser } from "./hash-browser";
 import { useHashRead } from "./hash-read";
 import { useKeyRead, type KeyRead } from "./key-read";
-import { keyFamily, type Target } from "./native";
+import { invoke, keyFamily, type Target } from "./native";
+import { navigateTabs } from "./layout";
 import { connectedKeyIdentity, keyAuthentication } from "./key-profile";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
+import { useGridSelection } from "./grid-edit-controls";
+import { PageCheckbox } from "./nosql-grid-controls";
+import { compareKeyBytes, emptyKeyQuery, keyIdentity, KeyGridEntry, KeyGridToolbar, KeyMutationReview, KeyQueryDialog, KeyRowActions, useKeyGrid } from "./key-grid";
 import "./key-workbench.css";
+
+const LiveDiagramWorkspace = lazy(() => import("./live-diagram-workspace"));
 
 const stops = {
   entry_limit: "The reply exceeded 256 key entries.", key_limit: "The next key exceeded the 4 KiB key limit.", byte_limit: "The next key exceeded the 128 KiB batch budget.",
@@ -51,7 +58,8 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const editing = useKeyEdit(target,read), change = editing.view;
   const hash=useHashRead(target,read), [hashTab,setHashTab]=useState(false);
   const [keyDocument,setKeyDocument]=useState(true), [hashDocument,setHashDocument]=useState(false);
-  const hasHash=hashDocument && !!hash.state, hashActive=hashTab && hasHash;
+  const [diagramOpen, setDiagramOpen] = useState(false), [diagramActive, setDiagramActive] = useState(false);
+  const hasHash=hashDocument && !!hash.state, hashActive=hashTab && hasHash && !diagramActive;
   const profiles = list && {...list,open:(id:string | null) => editing.beforeLeave(() => list.open(id),true)};
   const [side, setSide] = useState(() => !matchMedia("(max-width: 980px)").matches), [commands, setCommands] = useState(false);
   const [serverExpanded, setServerExpanded] = useState(true), [dbExpanded, setDbExpanded] = useState(true);
@@ -62,12 +70,21 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const previousEdit = useRef(change?.phase);
   const state = listState(read), page = scan.page;
   const labels = useMemo(() => page?.keys.map(escapedKey) ?? [], [page]);
+  const grid = useKeyGrid(owner.sessionId), selection = useGridSelection();
+  const [queryDialog, setQueryDialog] = useState<"pattern" | "exact" | null>(null), [sorted, setSorted] = useState(false);
+  const [inserting, setInserting] = useState(false), [rowMenu, setRowMenu] = useState<number | null>(null);
+  const editIndex = useRef<{ pageId: string; index: number } | null>(null);
+  const gridKeys = page?.keys ?? [];
+  const order = gridKeys.map((_, index) => index);
+  if (sorted) order.sort((a, b) => compareKeyBytes(gridKeys[a], gridKeys[b]));
+  const ids = [...new Set(order.map(index => keyIdentity(gridKeys[index])))];
+  const gridDisabled = ended || scan.phase === "loading" || grid.busy || !!grid.review || !!change;
   const ready = !ended && scan.phase === "ready", advance = !!page && page.end === "more" && !ended;
   const restart = !ready && !ended && scan.phase !== "loading", inspectable = !ended && !!detail && !detail.reading;
   useLayoutEffect(() => { if (!target.environmentLaunched) heading.current?.focus({ preventScroll: true }); }, [target.sessionId, target.environmentLaunched]);
   useEffect(() => { if (ended && !owner.environmentLaunched) checkCurrent?.(); }, [ended, owner.environmentLaunched, checkCurrent]);
   function focusRow(index: number) {
-    const row = options.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[index];
+    const row = options.current?.querySelector<HTMLButtonElement>('[data-key-index="' + index + '"]');
     (row ?? document.querySelector<HTMLElement>("#kb-next:enabled, #kb-restart:enabled, #kb-reopen:enabled"))?.focus();
   }
   useLayoutEffect(() => {
@@ -78,6 +95,17 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     }
     if (afterReopen.current && ready) { afterReopen.current = false; workspaceElement("kb-next")?.focus(); }
   }, [scan.phase, page, ended, ready, !!change]);
+  useLayoutEffect(() => { selection.clear(); setRowMenu(null); editIndex.current = null; }, [page?.pageId]);
+  useEffect(() => {
+    const captured = detail?.evidence, pending = editIndex.current;
+    if (pending && captured?.pageId === pending.pageId && captured.index === pending.index && page?.keys[pending.index]) {
+      editIndex.current = null;
+      if (captured.captureId) editing.start(captured, page.keys[pending.index]);
+    }
+  }, [detail, page]);
+  useEffect(() => {
+    if (grid.receipt?.status === "unknown" && grid.review?.target.sessionId === owner.sessionId && !ended) read.endSession(grid.receipt.code);
+  }, [grid.receipt]);
   useLayoutEffect(() => {
     if (change) setShowDetail(true);
     else if (previousEdit.current && showDetail) document.querySelector<HTMLButtonElement>("#kb-edit-string:enabled, #kb-inspect-again:enabled")?.focus({preventScroll:true});
@@ -102,11 +130,25 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     if (matchMedia("(max-width: 980px)").matches) setSide(false);
     if (!showDetail) { returningToList.current=false; focusRow(focused); }
   }
-  function askScan(next: boolean) {
+  function askScan(next: boolean, query?: KeyGridQuery) {
     editing.beforeLeave(() => {
       masterFocus.current = true; detailFocus.current = false; againFocus.current = false;
-      setFocused(0); setShowDetail(false); void read.request(next);
+      setFocused(0); setShowDetail(false); void read.request(next, query);
     });
+  }
+  function startRowEdit(index: number) {
+    if (!page || gridDisabled) return;
+    if (detail?.evidence?.pageId === page.pageId && detail.index === index && detail.evidence.captureId) {
+      editing.start(detail.evidence, page.keys[index]);
+      return;
+    }
+    editIndex.current = { pageId: page.pageId, index };
+    inspect(index, true);
+  }
+  function remove(indices: number[]) {
+    if (!page || !indices.length) return;
+    setRowMenu(null);
+    void grid.stage({ change: { kind: "delete_keys", generation: page.generation, pageId: page.pageId, indices } });
   }
   function inspect(i: number, again = false) {
     if (!page?.keys[i] || ended) return;
@@ -119,33 +161,48 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   }
   function arrows(event: KeyboardEvent<HTMLDivElement>) {
     if (!labels.length) return;
-    const index = event.key === "Home" ? 0 : event.key === "End" ? labels.length - 1 : event.key === "ArrowUp" ? Math.max(0, focused - 1)
-      : event.key === "ArrowDown" ? Math.min(focused + 1, labels.length - 1) : null;
-    if (index !== null) { event.preventDefault(); setFocused(index); focusRow(index); }
+    if (!(event.target instanceof HTMLButtonElement) || event.target.dataset.keyIndex == null) return;
+    const position = Math.max(0, order.indexOf(focused));
+    const next = event.key === "Home" ? 0 : event.key === "End" ? labels.length - 1 : event.key === "ArrowUp" ? Math.max(0, position - 1)
+      : event.key === "ArrowDown" ? Math.min(position + 1, labels.length - 1) : null;
+    if (next !== null) { event.preventDefault(); setFocused(order[next]); focusRow(order[next]); }
   }
   const selected=detail && page?.keys[detail.index], evidence=detail?.evidence;
   const browse=!ended && selected && evidence?.keyType.kind === "value" && evidence.keyType.value === "hash" && evidence.hashCaptureId
     ? () => { setHashDocument(true); setHashTab(true); void hash.open(evidence.hashCaptureId!,selected); } : undefined;
   function showTab(fields:boolean, focus=false) {
     if (!fields) setKeyDocument(true);
+    setDiagramActive(false);
     setHashTab(fields);
     if (focus) workspaceElement(fields ? "hash-tab" : "key-tab")?.focus({preventScroll:true});
   }
   function closeKeys() {
     editing.beforeLeave(() => {
+      if (!hasHash && diagramOpen) { setKeyDocument(false); setDiagramActive(true); return; }
       if (!hasHash) { dismiss?.(); return; }
       setKeyDocument(false);
       showTab(true,shared?.active);
     },true);
   }
   function closeHash() {
+    if (!keyDocument && diagramOpen) { setHashDocument(false); setDiagramActive(true); return; }
     if (!keyDocument) { dismiss?.(); return; }
     setHashDocument(false);
     showTab(false,hashActive && (!shared || shared.active));
   }
   function tabKeys(e:KeyboardEvent<HTMLDivElement>) {
+    if (diagramOpen) { navigateTabs(e); return; }
     if (!keyDocument || !hasHash || !["Home","End","ArrowLeft","ArrowRight"].includes(e.key)) return;
     e.preventDefault();showTab(e.key === "Home" ? false : e.key === "End" ? true : !hashActive,true);
+  }
+  function showDiagram() {
+    editing.beforeLeave(() => { setDiagramOpen(true); setDiagramActive(true); });
+  }
+  function closeDiagram() {
+    setDiagramOpen(false);
+    if (!diagramActive) return;
+    if (!keyDocument && !hasHash) { dismiss?.(); return; }
+    showTab(hasHash && (!keyDocument || hashTab), true);
   }
   const actions = [...(hashActive ? [
     ...(hash.state?.ended && hash.state.source ? [{label:"Reopen session",run:()=>{void hash.reopen();}}] : []),
@@ -162,6 +219,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   ]),
     ...(profiles?.available ? [{ label: "New connection", run: () => profiles.open(null) },
       { label: "Open connection profile", run: () => profiles.open(owner.connectionId) }] : []),
+    { label: "Database diagram", run: showDiagram },
   ];
   const shown=hashActive ? hash.state!.entry.target : owner, shownEnded=hashActive ? hash.state!.ended || ended : ended;
   const environment = shown.environment.charAt(0).toUpperCase() + shown.environment.slice(1);
@@ -170,6 +228,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const previousUnknown = editing.archives.at(-1);
   const announcement = badge ?? (detail?.reading ? "Inspecting key." : detail?.evidence ? "Key inspected. Type and expiry are available." : [state.status, state.count].join(". "));
   useExplorerAction(action => {
+    if (action.kind === "diagram") { showDiagram(); return true; }
     if (action.kind !== "keys") return false;
     showTab(false);
     return true;
@@ -189,30 +248,53 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
         <span className="server-name"><strong title={owner.connectionName}>{owner.connectionName}</strong><small>{keyFamily(owner.engine)}</small></span>{!ended && <span className="connection-dot" title="Connected"/>}</button>
         <ul className="branch-children" hidden={!serverExpanded}><li><button className="tree-line" aria-expanded={dbExpanded} onClick={() => setDbExpanded(v => !v)}>
           <Icon name="chevron" className="branch-arrow"/><Icon name="database"/><span className="tree-label">Database {owner.database}</span></button>
-          <ul className="branch-children" hidden={!dbExpanded}><li><button className="tree-item" aria-current="true" onClick={()=>{showTab(false);back();}}><Icon name="key"/><span>Keys</span></button></li></ul></li></ul></li></ul>
+          <ul className="branch-children" hidden={!dbExpanded}><li><button className="tree-item" aria-current={!hashActive && !diagramActive} onClick={()=>{showTab(false);back();}}><Icon name="key"/><span>Keys</span></button></li>
+            <li><button className="tree-item" aria-current={diagramActive} onClick={showDiagram}><Icon name="table"/><span>Database diagram</span></button></li></ul></li></ul></li></ul>
       {profiles && <SavedProfiles profiles={profiles} activeId={owner.connectionId}/>}</aside>
     <main className="workspace-main"><DocumentTabs label="Open documents" onKeyDown={tabKeys}>{keyDocument && <div className="table-doc-tab"><button className="editor-tab" id="key-tab" role="tab"
-      tabIndex={hashActive ? -1 : 0} aria-selected={!hashActive} aria-controls="kb-work" onClick={()=>{if(hashActive) showTab(false); else back();}}><Icon name="key"/>Keys</button>
+      tabIndex={hashActive || diagramActive ? -1 : 0} aria-selected={!hashActive && !diagramActive} aria-controls="kb-work" onClick={()=>{if(hashActive || diagramActive) showTab(false); else back();}}><Icon name="key"/>Keys</button>
       {shared && dismiss && <button className="table-close-tab" data-keep-workspace={!change} aria-label="Close key browser" onClick={closeKeys}><Icon name="close"/></button>}</div>}
       {hasHash && <div className="table-doc-tab"><button className="editor-tab" id="hash-tab" role="tab" aria-selected={hashActive} tabIndex={hashActive ? 0 : -1} aria-controls="hash-work" onClick={()=>showTab(true)}><Icon name="table"/>Hash fields</button>
-        <button className="table-close-tab" data-keep-workspace aria-label="Close hash fields" onClick={closeHash}><Icon name="close"/></button></div>}</DocumentTabs>
+        <button className="table-close-tab" data-keep-workspace aria-label="Close hash fields" onClick={closeHash}><Icon name="close"/></button></div>}
+      {diagramOpen && <div className="table-doc-tab"><button className="editor-tab" id="key-diagram-tab" role="tab" aria-selected={diagramActive}
+        tabIndex={diagramActive ? 0 : -1} aria-controls="key-diagram" onClick={showDiagram}><Icon name="table"/>Database diagram</button>
+        <button className="table-close-tab" data-keep-workspace aria-label="Close database diagram" onClick={closeDiagram}><Icon name="close"/></button></div>}</DocumentTabs>
       <div className="target-bar" aria-label="Key browser target"><span className="target-tag">{!shownEnded && <span className="connection-dot"/>}{environment}</span>
         <strong className="target-connection" title={shown.connectionName}>{shown.connectionName}</strong><Icon name="database"/><span className="kb-db">DB {shown.database}</span>
         <span className="kb-engine">{shown.engine}</span></div>
-      <section id="kb-work" role="tabpanel" aria-labelledby="key-tab" hidden={!keyDocument || hashActive}><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
+      <section id="kb-work" role="tabpanel" aria-labelledby="key-tab" hidden={!keyDocument || hashActive || diagramActive}><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
         <div><h1 id="key-workbench-title" ref={heading} tabIndex={-1}>Key browser</h1><p>Cursor scan <span>·</span> <code>COUNT 50</code> hint</p></div></div><div className="kb-heading-actions">
           {badge && <button className="ks-badge" data-warning={change?.phase === "lost" || !!change?.receipt && change.receipt.status !== "applied"} onClick={() => setShowDetail(true)}>{badge}</button>}
           {!badge && previousUnknown?.review && <button className="ks-badge" data-warning="true"
             onClick={() => { editing.recall(previousUnknown.review!.reviewId); setShowDetail(true); }}>Outcome unknown</button>}
+          {grid.archive && <button className="ks-badge" data-warning="true" onClick={grid.recall}>View uncertain key write</button>}
           {!change && detail?.evidence?.editDenied && <span className="kb-read-only"><Icon name="shield"/>Read only</span>}{profiles?.available && <button className="kb-button" onClick={() => profiles.open(owner.connectionId)}>Connection profile</button>}</div></header>
         <div className="kb-body" data-view={showDetail && (change || !ended && detail) ? "detail" : "keys"}><section className="kb-master" aria-labelledby="master-title">
-          <header className="kb-pane-heading"><div><h2 id="master-title">Returned keys</h2><p id="batch-label">{state.description}</p></div>
+          <header className="kb-pane-heading"><div><h2 id="master-title">Returned keys</h2><p id="batch-label">{read.query.exact != null ? "Exact key lookup" : sorted && page ? "Batch " + scan.batch + " · Byte order in this batch" : state.description}</p></div>
             <button id="kb-restart" className="kb-button" disabled={!restart} onClick={() => askScan(false)}><Icon name="refresh"/>Restart scan</button></header>
+          <KeyGridToolbar scope="keys" keys={ids} selected={selection.selected} disabled={gridDisabled} reversed={sorted}
+            toggle={() => selection.togglePage(ids)} sort={() => setSorted(value => !value)}
+            remove={() => remove(ids.filter(id => selection.selected.has(id)).map(id => gridKeys.findIndex(key => keyIdentity(key) === id)))}
+            filter={() => setQueryDialog("pattern")} exact={() => setQueryDialog("exact")}
+            clear={read.query.pattern !== null || read.query.exact !== null ? () => askScan(false, emptyKeyQuery) : undefined}
+            insert={() => setInserting(true)}/>
+          {grid.error && !grid.review && !inserting && <p className="nosql-mutation-status" role="alert">{grid.error}</p>}
           {!!labels.length && <div className="kb-captions" aria-hidden="true"><span>Key <small>· escaped bytes</small></span><span>Bytes</span></div>}
           <div className="kb-list-scroll"><div id="key-list" ref={options} role="listbox" aria-label="Returned keys" aria-describedby="kb-keys-help" onKeyDown={arrows}>
-            {page && labels.map((label, index) => <button role="option" className="kb-row" key={index} tabIndex={focused === index ? 0 : -1} aria-selected={change ? change.source.pageId === page.pageId && change.source.index === index : detail?.index === index}
-              aria-label={label + ", " + byteCount(page.keys[index].length)} onFocus={() => setFocused(index)} onClick={() => inspect(index)}>
-              <span><Icon name="key"/><code><KeyName label={label} empty={!page.keys[index].length}/></code></span><small>{page.keys[index].length}</small></button>)}</div>
+            {page && order.map(index => {
+              const label = labels[index], id = keyIdentity(page.keys[index]);
+              return <div className="nosql-record-row" key={index} data-selected={selection.selected.has(id)}
+                onContextMenu={event => { if (!gridDisabled) { event.preventDefault(); setRowMenu(index); } }}>
+                <span className="nosql-row-checkbox"><PageCheckbox label={"Select key " + label} checked={selection.selected.has(id)}
+                  disabled={gridDisabled} change={extend => selection.toggle(id, ids, extend)}/></span>
+                <button role="option" className="kb-row" data-key-index={index} tabIndex={focused === index ? 0 : -1}
+                  aria-selected={change ? change.source.pageId === page.pageId && change.source.index === index : detail?.index === index}
+                  aria-label={label + ", " + byteCount(page.keys[index].length)} onFocus={() => setFocused(index)} onClick={() => inspect(index)}
+                  onDoubleClick={() => startRowEdit(index)} onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); startRowEdit(index); } }}>
+                  <span><Icon name="key"/><code><KeyName label={label} empty={!page.keys[index].length}/></code></span><small>{page.keys[index].length}</small>
+                </button>
+              </div>;
+            })}</div>
             {state.title && <KeyState title={state.title} body={state.body} icon={state.icon} warning={state.warning}>{ready && !owner.environmentLaunched &&
               <dl className="kb-profile-facts"><dt>Server identity</dt><dd id="key-server-identity">{connectedKeyIdentity(owner.engine).text}</dd>
                 <dt>{authentication.label}</dt><dd id="key-acl-user"><bdi>{authentication.value}</bdi></dd>
@@ -222,13 +304,25 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
           <footer className="kb-page"><div><strong><Icon name={state.icon}/><span id="cursor-label">{state.status}</span></strong><span id="page-count">{state.count}</span></div>
             <button id="kb-next" className="kb-button kb-primary" disabled={!ready && !advance} onClick={() => askScan(advance)}>{ready ? "Start scan" : "Scan next"}<Icon name="arrowRight"/></button></footer></section>
           {change ? <KeyEditPane edit={editing} back={back}/> : <KeyInspector read={read} edit={editing} browse={browse} back={back} region={region} again={() => { if (detail) inspect(detail.index, true); }}/>}</div></section>
-      {hash.state && <HashBrowser hash={hash} active={hashActive}/>}</main>
+      {hash.state && <HashBrowser hash={hash} active={hashActive}/>}
+      {diagramOpen && <div id="key-diagram" role="tabpanel" aria-labelledby="key-diagram-tab" hidden={!diagramActive}>
+        <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace visible={diagramActive}
+          available={!ended} load={() => invoke<LiveDiagram>("key_live_diagram", { sessionId: owner.sessionId })}/></Suspense>
+      </div>}</main>
     <footer className="status-bar"><span className="status-field"><Icon name="plug"/><strong>{shownEnded ? "Session ended" : "Connected"}</strong></span>
       <span className="status-host" title={shown.host + ":" + shown.port}>{shown.host}:{shown.port}</span><span className="status-engine">{shown.engine}</span>
       <span className="status-field session-status" title={shown.sessionId}><Icon name="session"/><span>{shownEnded ? "Ended session" : "Key session"}</span><span className="session-id" title={shown.sessionId}>{shown.sessionId}</span></span></footer>
     <span id="kb-keys-help" className="kb-sr">Use Up, Down, Home or End to choose a key. Press Enter to inspect the selected bytes. Escape returns to this list.</span>
     <span className="kb-sr" role="status" aria-live="polite" hidden={hashActive}>{announcement}</span>
     {commands && <KeyCommands actions={actions} close={() => setCommands(false)}/>}
+    {queryDialog && <KeyQueryDialog mode={queryDialog} current={read.query} submit={query => askScan(false, query)} close={() => setQueryDialog(null)}/>}
+    {inserting && <KeyGridEntry close={() => setInserting(false)} busy={grid.busy} error={grid.error}
+      submit={(key, value) => grid.stage({ change: { kind: "insert_string", key, value } })}/>}
+    {rowMenu !== null && page?.keys[rowMenu] && <KeyRowActions name={page.keys[rowMenu]} label="Key actions" close={() => setRowMenu(null)}>
+      <button className="kb-button" onClick={() => { setRowMenu(null); startRowEdit(rowMenu); }}>Edit string</button>
+      <button className="kb-button" onClick={() => remove([rowMenu])}>Review key deletion</button>
+    </KeyRowActions>}
+    <KeyMutationReview grid={grid} refresh={() => askScan(false)} reopen={ended ? () => { void read.reopen(); } : undefined}/>
     {editing.confirmation && <EditConfirmation edit={editing}/>}</div>;
 }
 

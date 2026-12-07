@@ -9,10 +9,11 @@ export type ExplorerAction =
   | { kind: "query" }
   | { kind: "object"; schema: string; object: ObjectSummary }
   | { kind: "mysql-object"; after: string | null; name: string; search: string }
+  | { kind: "duck-data"; tableId: string | null }
   | { kind: "schema"; schema: string }
   | { kind: "new-table"; schema: string }
   | { kind: "collection"; name: string }
-  | { kind: "receipt" | "catalog" | "database" | "administration" | "keys" | "analytics" | "portable" | "snapshots" | "plugins" | "schedules" | "clients" | "activity" | "history" | "drafts" };
+  | { kind: "receipt" | "catalog" | "diagram" | "database" | "administration" | "keys" | "analytics" | "portable" | "snapshots" | "plugins" | "schedules" | "clients" | "activity" | "history" | "drafts" };
 
 type Request = { serial: number; action: ExplorerAction };
 export const WorkspacePresentation = createContext<{

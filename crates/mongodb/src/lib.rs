@@ -1,19 +1,23 @@
 //! Bounded native reads on an already authorized MongoDB database.
 
 pub mod aggregation;
+pub mod diagram;
 mod discovery;
 mod document;
 pub mod edit;
 mod filter;
+pub mod grid;
 pub mod inspector;
 mod pages;
 #[cfg(test)]
 mod tests;
+pub mod validator;
 
 pub use discovery::discover_databases;
 
 use datastratum_core::{
-    Document, MongoCollectionPage, MongoDocumentPage, MongoEqualityFilter, MongoPageEnd,
+    Document, MongoCollectionPage, MongoDocumentPage, MongoEqualityFilter, MongoGridQuery,
+    MongoPageEnd,
 };
 use mongodb::{
     Cursor, Database,
@@ -44,6 +48,12 @@ pub enum Error {
         "The MongoDB equality filter requires one literal field and a supported canonical Extended JSON scalar."
     )]
     Filter,
+    #[error("Choose a literal top-level BSON field that supports native sorting.")]
+    Sort,
+    #[error("This grid change requires bounded canonical BSON values and a complete document.")]
+    GridChange,
+    #[error("Enter a JSON Schema validator up to 16 KiB with unique field names.")]
+    Validator,
     #[error(
         "This field requires an existing top-level BSON Int64 and an immutable ObjectId document identifier."
     )]
@@ -170,13 +180,35 @@ impl DocumentCursor {
         collection: &str,
         equality: Option<&MongoEqualityFilter>,
     ) -> Result<Self, Error> {
+        Self::open_grid(database, collection, equality, None).await
+    }
+
+    pub async fn open_grid(
+        database: &Database,
+        collection: &str,
+        equality: Option<&MongoEqualityFilter>,
+        query: Option<&MongoGridQuery>,
+    ) -> Result<Self, Error> {
         if !valid_collection(collection) {
             return Err(Error::CollectionName);
         }
-        let predicate: BsonDocument = equality
-            .map(filter::predicate)
-            .transpose()?
-            .unwrap_or_default();
+        let predicate: BsonDocument =
+            match (equality, query.and_then(|query| query.comparison.as_ref())) {
+                (Some(filter), Some(comparison)) => filter::grid_predicate(filter, comparison)?,
+                (Some(filter), None) => filter::predicate(filter)?,
+                (None, None) => BsonDocument::new(),
+                (None, Some(_)) => return Err(Error::Filter),
+            };
+        let mut ordering = BsonDocument::new();
+        if let Some(sort) = query.and_then(|query| query.sort.as_ref()) {
+            if sort.field != "_id" && !grid::editable_field(&sort.field) {
+                return Err(Error::Sort);
+            }
+            ordering.insert(&sort.field, if sort.descending { -1 } else { 1 });
+        }
+        if !ordering.contains_key("_id") {
+            ordering.insert("_id", 1);
+        }
         bounded(async {
             let mut names = catalog(database, Some(collection)).await?;
             if !names.advance().await? || collection_name(names.current())? != collection {
@@ -186,7 +218,7 @@ impl DocumentCursor {
             let cursor = database
                 .collection::<RawDocumentBuf>(collection)
                 .find(predicate)
-                .sort(doc! { "_id": 1 })
+                .sort(ordering)
                 .collation(Collation::builder().locale("simple").build())
                 .batch_size(BATCH)
                 .allow_disk_use(false)

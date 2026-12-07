@@ -44,7 +44,7 @@ impl fmt::Display for Error {
             Kind::Protected => "This file is protected or cannot be safely opened as a local source.",
             Kind::Locked => "The source is in use or has an outstanding write-ahead log. Close the writer and try again.",
             Kind::Invalid => "The selected file could not be read as the requested source type.",
-            Kind::Permission => "Read access to the selected source was denied.",
+            Kind::Permission => "Access to the selected source was denied.",
             Kind::Limit => "The source exceeds this preview’s supported size, type or execution limits.",
             Kind::Unavailable => "DuckDB could not complete the local source operation.",
             Kind::Stale => "The selected table no longer matches this session’s catalog.",

@@ -1,4 +1,5 @@
 //! Catalog reads run on the already admitted socket and use binary-exact identifiers.
+mod live_diagram;
 use super::{Failure, IO_TIMEOUT, MysqlConnection};
 use mysql_async::{Params, Row, Value, prelude::Queryable};
 use std::fmt;
@@ -156,7 +157,7 @@ impl From<CatalogFailure> for CatalogError {
 }
 
 impl CatalogError {
-    fn driver(error: mysql_async::Error) -> Self {
+    pub(crate) fn driver(error: mysql_async::Error) -> Self {
         let fatal = error.is_fatal();
         let sanitized = super::Error::from_driver(error, Failure::Unavailable);
         let kind = match sanitized.code {
@@ -218,6 +219,17 @@ impl MysqlConnection {
         params: Params,
         max_rows: usize,
     ) -> Result<Vec<Row>, CatalogError> {
+        self.catalog_rows_bounded(query, params, max_rows, PAGE_BYTES)
+            .await
+    }
+
+    async fn catalog_rows_bounded(
+        &mut self,
+        query: &'static str,
+        params: Params,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<Row>, CatalogError> {
         if !self.usable {
             return Err(CatalogFailure::Connection.into());
         }
@@ -241,7 +253,7 @@ impl MysqlConnection {
                 }
                 // The static SQL bounds every field and the number of rows.
                 // An unexpected server response cannot be used for further reads.
-                if rows.len() >= max_rows || bytes > PAGE_BYTES {
+                if rows.len() >= max_rows || bytes > max_bytes {
                     return Err(CatalogFailure::Connection.into());
                 }
                 rows.push(row);

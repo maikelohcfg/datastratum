@@ -1,4 +1,7 @@
-use crate::{Column, Row};
+use crate::{
+    Column, Row, SqliteTableDirection, TableApplyReceipt, TableChangeReview, TableColumnInfo,
+    TableDraft, TableEditAction, TableEditRequest, TableFieldEdit, TableQuery, TableVerification,
+};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -38,12 +41,21 @@ pub struct DuckdbSourceChoice {
     pub kind: DuckdbSourceKind,
     pub name: String,
     pub path: String,
+    pub can_write: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DuckdbSourceTable {
     pub table_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DuckdbDataRelation {
+    pub table_id: String,
+    pub schema: String,
     pub name: String,
 }
 
@@ -60,6 +72,12 @@ pub struct DuckdbSourceReceipt {
     pub duckdb_version: String,
     pub tables: Vec<DuckdbSourceTable>,
     pub tables_limited: bool,
+    #[serde(default)]
+    pub data_tables: Vec<DuckdbDataRelation>,
+    #[serde(default)]
+    pub data_tables_limited: bool,
+    #[serde(default)]
+    pub writable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -70,4 +88,102 @@ pub struct DuckdbSourcePreview {
     pub columns: Vec<Column>,
     pub rows: Vec<Row>,
     pub limited: bool,
+}
+
+#[derive(Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DuckdbDataPage {
+    pub session_id: String,
+    pub table_id: Option<String>,
+    pub data_id: String,
+    pub version: u32,
+    pub page: u32,
+    pub query: TableQuery,
+    pub columns: Vec<TableColumnInfo>,
+    pub key_columns: Vec<i16>,
+    pub rows: Vec<Row>,
+    pub row_ids: Vec<String>,
+    pub has_next: bool,
+    pub has_previous: bool,
+    pub limited: bool,
+    pub can_write: bool,
+    pub batch: TableDraft,
+    pub batch_review: Option<TableChangeReview>,
+    pub batch_receipt: Option<TableApplyReceipt>,
+    pub batch_verification: Option<TableVerification>,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum DuckdbDataCommand {
+    Open {
+        table_id: Option<String>,
+    },
+    Page {
+        version: u32,
+        direction: SqliteTableDirection,
+    },
+    Query {
+        version: u32,
+        query: TableQuery,
+    },
+    Stage {
+        version: u32,
+        changes: Vec<TableEditRequest>,
+    },
+    Review {
+        version: u32,
+    },
+    Apply {
+        review_id: String,
+    },
+    Discard {
+        version: u32,
+        change_id: Option<String>,
+    },
+    Verify {
+        review_id: String,
+    },
+    Close,
+}
+
+/// Internal stdio worker input generated from a desktop-owned captured row.
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct DuckdbWriteChange {
+    pub id: String,
+    pub action: TableEditAction,
+    pub fields: Vec<TableFieldEdit>,
+    pub original: Option<Row>,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct DuckdbWritePlan {
+    pub schema: String,
+    pub table: String,
+    pub definition: String,
+    pub changes: Vec<DuckdbWriteChange>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub enum DuckdbWriteApplied {
+    Committed,
+    Conflict {
+        index: usize,
+        current: Option<Row>,
+    },
+    RolledBack {
+        native_type: Option<String>,
+        message: String,
+    },
+    Unknown {
+        native_type: Option<String>,
+        message: String,
+    },
 }

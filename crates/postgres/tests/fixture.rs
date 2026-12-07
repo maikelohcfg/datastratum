@@ -868,3 +868,293 @@ async fn only_a_fatal_server_end_confirms_a_retired_session() {
     ended.close().await.unwrap();
     observer.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture with schema creation privileges"]
+async fn live_diagram_reads_qualified_tables_and_ordered_composite_keys() {
+    use datastratum_core::{DiagramEngine, DiagramObjectRef, DiagramPage};
+
+    let database = env::var("PGDATABASE").unwrap();
+    assert!(matches!(
+        database.as_str(),
+        "ds_diagram_fixture" | "datastratum_fixture"
+    ));
+    let schema = format!("ds_live_{}", uuid::Uuid::new_v4().simple());
+    let reference_schema = format!("{schema}_ref");
+    let child = DiagramObjectRef::new(&schema, "Line Item");
+    let parent = DiagramObjectRef::new(&reference_schema, "Orders");
+    let mut pg = session().await;
+    for sql in [
+        format!("CREATE SCHEMA {schema}"),
+        format!("CREATE SCHEMA {reference_schema}"),
+        format!(
+            "CREATE TABLE {reference_schema}.\"Orders\" (id bigint, \"Region ID\" integer, PRIMARY KEY (\"Region ID\", id))"
+        ),
+        format!("CREATE TABLE {schema}.\"Orders\" (id integer)"),
+        format!(
+            "CREATE TABLE {schema}.\"Line Item\" (order_id bigint, region integer,
+            CONSTRAINT \"Order link\" FOREIGN KEY (region, order_id)
+            REFERENCES {reference_schema}.\"Orders\" (\"Region ID\", id) ON DELETE CASCADE)"
+        ),
+        format!("CREATE TABLE {schema}.inventory (on_hand integer)"),
+    ] {
+        collect(&mut pg, &sql, &[], PageLimits::default())
+            .await
+            .unwrap();
+    }
+
+    let diagram = pg
+        .live_diagram(&DiagramPage {
+            search: schema.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        (diagram.engine, diagram.database),
+        (DiagramEngine::Postgres, database)
+    );
+    assert_eq!(
+        diagram
+            .objects
+            .iter()
+            .map(|table| (table.schema.as_str(), table.name.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (schema.as_str(), "Line Item"),
+            (schema.as_str(), "Orders"),
+            (schema.as_str(), "inventory"),
+            (reference_schema.as_str(), "Orders"),
+        ]
+    );
+    assert!(diagram.next_after.is_none());
+    let [key] = diagram.relationships.as_slice() else {
+        panic!("expected one foreign key: {:?}", diagram.relationships);
+    };
+    assert_eq!((&key.source, key.target.as_ref()), (&child, Some(&parent)));
+    assert_eq!(
+        (key.name.as_str(), key.on_delete.as_deref()),
+        ("Order link", Some("CASCADE"))
+    );
+    assert_eq!(
+        key.pairs
+            .iter()
+            .map(|pair| (pair.source.as_deref(), pair.target.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (Some("region"), Some("Region ID")),
+            (Some("order_id"), Some("id")),
+        ]
+    );
+
+    let exact = pg
+        .live_diagram(&DiagramPage {
+            exact: Some(parent.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let [table] = exact.objects.as_slice() else {
+        panic!("expected one qualified table: {:?}", exact.objects);
+    };
+    assert_eq!((&table.schema, &table.name), (&parent.schema, &parent.name));
+    assert_eq!(
+        table
+            .columns
+            .iter()
+            .map(|column| (
+                column.name.as_str(),
+                column.native_type.as_str(),
+                column.primary_key_position
+            ))
+            .collect::<Vec<_>>(),
+        [("id", "bigint", Some(2)), ("Region ID", "integer", Some(1)),]
+    );
+    assert!(exact.relationships.is_empty());
+    for schema in [schema, reference_schema] {
+        collect(
+            &mut pg,
+            &format!("DROP SCHEMA {schema} CASCADE"),
+            &[],
+            PageLimits::default(),
+        )
+        .await
+        .unwrap();
+    }
+    pg.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture with schema creation privileges"]
+async fn diagram_ddl_revalidates_and_applies_exact_changes() {
+    use datastratum_core::{
+        DiagramChange, DiagramColumnType, DiagramEngine, DiagramObjectRef,
+        DiagramReferentialAction, DiagramSchemaOutcomeKind, DiagramSchemaPair, DiagramSchemaPlan,
+        compile_diagram_change,
+    };
+    async fn review(session: &mut Session, change: DiagramChange) -> DiagramSchemaPlan {
+        let state = session.read_diagram_schema(&change).await.unwrap();
+        DiagramSchemaPlan {
+            sql: compile_diagram_change(DiagramEngine::Postgres, &change, &state).unwrap(),
+            baseline: state.fingerprint,
+            change,
+        }
+    }
+    async fn execute(session: &mut Session, sql: &str) {
+        collect(session, sql, &[], PageLimits::default())
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        env::var("PGDATABASE").as_deref(),
+        Ok("ds_diagram_fixture" | "datastratum_fixture")
+    ));
+    let schema = format!("ds_diagram_{}", uuid::Uuid::new_v4().simple());
+    let child = DiagramObjectRef::new(&schema, "Line Item");
+    let parent = DiagramObjectRef::new(&schema, "Orders");
+    let mut editor = session().await;
+    let mut independent = session().await;
+    for sql in [
+        format!("CREATE SCHEMA {schema}"),
+        format!(
+            "CREATE TABLE {schema}.\"Orders\" (region integer, id bigint, PRIMARY KEY(region,id))"
+        ),
+        format!("CREATE TABLE {schema}.\"Line Item\" (region integer, order_id bigint)"),
+        format!("INSERT INTO {schema}.\"Orders\" VALUES (7,10)"),
+        format!("INSERT INTO {schema}.\"Line Item\" VALUES (7,10)"),
+    ] {
+        execute(&mut independent, &sql).await;
+    }
+
+    let add = DiagramChange::AddColumn {
+        table: child.clone(),
+        column: "amount".into(),
+        native_type: DiagramColumnType::Decimal {
+            precision: 20,
+            scale: 4,
+        },
+        nullable: true,
+    };
+    let stale = review(&mut editor, add.clone()).await;
+    execute(
+        &mut independent,
+        &format!(
+            "ALTER TABLE {schema}.\"Line Item\" ADD CONSTRAINT unique_line UNIQUE(region,order_id)"
+        ),
+    )
+    .await;
+    assert_eq!(
+        editor.apply_diagram_schema(&stale).await.state,
+        DiagramSchemaOutcomeKind::Drifted
+    );
+    let mut altered = review(&mut editor, add.clone()).await;
+    altered.sql = vec!["SELECT 1;".into()];
+    assert_eq!(
+        editor.apply_diagram_schema(&altered).await.state,
+        DiagramSchemaOutcomeKind::Drifted
+    );
+    let fresh = review(&mut editor, add).await;
+    let outcome = editor.apply_diagram_schema(&fresh).await;
+    assert_eq!(
+        outcome.state,
+        DiagramSchemaOutcomeKind::Applied,
+        "{}",
+        outcome.message
+    );
+    assert_eq!(rows(&mut independent,&format!("SELECT format_type(a.atttypid,a.atttypmod) FROM pg_attribute a WHERE a.attrelid='{schema}.\"Line Item\"'::regclass AND a.attname='amount'"),&[]).await,
+        vec![vec![Value::Text("numeric(20,4)".into())]]);
+
+    let rejected = review(
+        &mut editor,
+        DiagramChange::AddColumn {
+            table: child.clone(),
+            column: "required".into(),
+            native_type: DiagramColumnType::Text,
+            nullable: false,
+        },
+    )
+    .await;
+    let failure = editor.apply_diagram_schema(&rejected).await;
+    assert_eq!(failure.state, DiagramSchemaOutcomeKind::Failed);
+    assert!(failure.message.contains("23502"));
+    assert_eq!(rows(&mut independent,&format!("SELECT count(*) FROM pg_attribute WHERE attrelid='{schema}.\"Line Item\"'::regclass AND attname='required'"),&[]).await,
+        vec![vec![Value::Int64("0".into())]]);
+
+    let relation = review(
+        &mut editor,
+        DiagramChange::AddForeignKey {
+            table: child.clone(),
+            name: "order fk".into(),
+            target: parent,
+            pairs: vec![
+                DiagramSchemaPair {
+                    source: "region".into(),
+                    target: "region".into(),
+                },
+                DiagramSchemaPair {
+                    source: "order_id".into(),
+                    target: "id".into(),
+                },
+            ],
+            on_update: DiagramReferentialAction::NoAction,
+            on_delete: DiagramReferentialAction::Cascade,
+        },
+    )
+    .await;
+    let outcome = editor.apply_diagram_schema(&relation).await;
+    assert_eq!(
+        outcome.state,
+        DiagramSchemaOutcomeKind::Applied,
+        "{}",
+        outcome.message
+    );
+    let rename = review(
+        &mut editor,
+        DiagramChange::RenameColumn {
+            table: child.clone(),
+            column: "amount".into(),
+            name: "net amount".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        editor.apply_diagram_schema(&rename).await.state,
+        DiagramSchemaOutcomeKind::Applied
+    );
+    let rename = review(
+        &mut editor,
+        DiagramChange::RenameTable {
+            table: child,
+            name: "Items".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        editor.apply_diagram_schema(&rename).await.state,
+        DiagramSchemaOutcomeKind::Applied
+    );
+    execute(
+        &mut independent,
+        &format!("DELETE FROM {schema}.\"Orders\" WHERE region=7 AND id=10"),
+    )
+    .await;
+    assert_eq!(
+        rows(
+            &mut independent,
+            &format!("SELECT count(\"net amount\") FROM {schema}.\"Items\""),
+            &[]
+        )
+        .await,
+        vec![vec![Value::Int64("0".into())]]
+    );
+    assert_eq!(
+        rows(
+            &mut independent,
+            &format!("SELECT count(*) FROM {schema}.\"Items\""),
+            &[]
+        )
+        .await,
+        vec![vec![Value::Int64("0".into())]]
+    );
+    execute(&mut independent, &format!("DROP SCHEMA {schema} CASCADE")).await;
+}

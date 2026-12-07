@@ -1,6 +1,6 @@
 import { invoke } from "./native";
 import { useLayoutEffect, useRef, useState } from "react";
-import type { KeyBrowserError, KeyHashPage, KeyHashRead, KeyHashSource } from "../../../packages/contracts/src/index";
+import type { KeyBrowserError, KeyGridQuery, KeyHashPage, KeyHashRead, KeyHashSource } from "../../../packages/contracts/src/index";
 import { boundedBytes, sameBytes } from "./key-bytes";
 import { keyFault, sameKeySource, type KeyRead } from "./key-read";
 import type { Target } from "./native";
@@ -9,7 +9,7 @@ type Entry = {target:Target; key:number[]};
 type Detail = {index:number; reading:boolean; receipt?:KeyHashRead; error?:KeyBrowserError};
 type Phase = "opening" | "ready" | "scan" | "page" | "error";
 export type HashView = {entry:Entry; source?:KeyHashSource; phase:Phase; generation:number; batch:number; ended:boolean;
-  page?:KeyHashPage; detail?:Detail; error?:KeyBrowserError; earlier?:boolean; reopening?:boolean; reopenError?:string};
+  page?:KeyHashPage; detail?:Detail; error?:KeyBrowserError; earlier?:boolean; reopening?:boolean; reopenError?:string; query?:KeyGridQuery};
 const sameSession = (a:Target,b:Target) => a.sessionId === b.sessionId && sameKeySource(a,b);
 const malformed = (message:string):KeyBrowserError => ({kind:"read",code:null,message});
 function validSource(source:KeyHashSource, target:Target, key:number[]) {
@@ -51,17 +51,19 @@ export function useHashRead(target:Target, keys:KeyRead) {
   function stopIfEnded(ended:boolean,code:string | null=null) {
     if (ended) keys.endSession(code);
   }
-  async function scan(next:boolean, explicit?:HashView) {
+  async function scan(next:boolean, explicit?:HashView, query?:KeyGridQuery) {
     const s=explicit ?? latest.current, source=s?.source;
     if (!s || !source || s.ended || s.reopening || scanTicket.current || !sameSession(source.target,live.current) || next && s.page?.end !== "more") return;
     const previous=next ? s.page : undefined, generation=next ? s.generation : s.generation+1, batch=previous ? previous.batch+1 : 1;
     if (generation > 0xffffffff) { publish({...s,phase:"error",page:undefined,detail:undefined,error:malformed("Reopen this hash from a fresh key inspection.")}); return; }
     const ticket={}; scanTicket.current=ticket; readTicket.current=null;
-    const pending:HashView={...s,phase:"scan",page:undefined,detail:undefined,error:undefined,earlier:false,generation,batch};
+    const pending:HashView={...s,phase:"scan",page:undefined,detail:undefined,error:undefined,earlier:false,generation,batch,query:query ?? s.query};
     publish(pending);
     try {
       const args={sessionId:source.target.sessionId,hashId:source.hashId,generation};
-      const p=previous ? await invoke<KeyHashPage>("key_hash_next",{...args,pageId:previous.pageId}) : await invoke<KeyHashPage>("key_hash_start",args);
+      const configured = pending.query?.pattern != null || pending.query?.exact != null;
+      const p=previous ? await invoke<KeyHashPage>("key_hash_next",{...args,pageId:previous.pageId})
+        : await invoke<KeyHashPage>("key_hash_start", configured ? {...args,query:pending.query} : args);
       if (!active(pending,ticket)) return;
       if (!validPage(p,source,generation,batch,previous)) throw malformed("The field batch does not match this hash and session.");
       publish({...pending,phase:"page",page:p,ended:p.sessionEnded}); stopIfEnded(p.sessionEnded);
@@ -128,6 +130,11 @@ export function useHashRead(target:Target, keys:KeyRead) {
       if (attached.current && scanTicket.current === ticket) publish({...s,reopening:false,reopenError:keyFault(reason).message});
     } finally { if (scanTicket.current === ticket) scanTicket.current=null; }
   }
-  return {state,open,scan,inspect,reopen};
+  function mutationEnded(code: string | null) {
+    const s = latest.current;
+    if (s && !s.ended) publish({ ...s, ended: true });
+    stopIfEnded(true, code);
+  }
+  return {state,open,scan,inspect,reopen,mutationEnded};
 }
 export type HashRead = ReturnType<typeof useHashRead>;

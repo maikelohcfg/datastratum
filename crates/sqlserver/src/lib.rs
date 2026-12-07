@@ -1,7 +1,9 @@
 //! One verified TDS connection per editor. No reconnect or write replay.
 mod catalog;
+mod diagram_schema;
 mod environment;
 mod format;
+pub mod grid;
 mod net;
 mod read;
 mod script;
@@ -394,12 +396,15 @@ fn valid_name(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
 }
 async fn observe(client: &mut Tds) -> Result<(Identity, Transaction), Error> {
+    // The identity SELECT can start a statement transaction even while the session
+    // is idle. Capture the user transaction state before that read begins.
     const SQL: &str = "EXEC sys.sp_executesql N'
+        DECLARE @depth int=@@TRANCOUNT, @state int=XACT_STATE();
         SELECT CONVERT(int,@@SPID), CONVERT(nvarchar(128),DB_NAME()),
                CONVERT(nvarchar(128),SUSER_SNAME()), CONVERT(nvarchar(128),USER_NAME()),
                CONVERT(nvarchar(128),SERVERPROPERTY(''ProductVersion'')),
                CONVERT(nvarchar(256),SERVERPROPERTY(''Edition'')),
-               CONVERT(int,@@TRANCOUNT), CONVERT(int,XACT_STATE())'";
+               @depth, @state'";
     let row = client
         .simple_query(SQL)
         .await?

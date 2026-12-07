@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type {
   TableDataInfo,
   TableEditRequest,
+  TableFieldEdit,
   TableForeignKeyInfo,
   TableQuery,
   TableStagedChange,
@@ -11,10 +12,12 @@ import { proposalCell, type ProposalCell } from "./mcp-change-native";
 import { Icon } from "./icons";
 import type { ExportSource } from "./export-formats";
 import { useTableController } from "./table-controller";
-import { QueryForm, RowForm, TableDialog, type EditFormState } from "./table-forms";
+import { GridQueryForm } from "./grid-query-form";
+import { GridValueInput, gridEditKey, gridValueKind, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
+import { RowForm, TableDialog, type EditFormState } from "./table-forms";
 import { TableGrid, type CellIndex } from "./table-grid";
 import { ConflictDialog, ReviewDialog, VerificationDialog } from "./table-review";
-import { actionNames, changeSummary, identityLabel, tableError, valueLabel } from "./table-values";
+import { actionNames, changeSummary, identityLabel, postgresInput, tableError, valueLabel } from "./table-values";
 import "./table-workspace.css";
 
 type Props = {
@@ -84,11 +87,19 @@ function TableDocument({
   const [foreign, setForeign] = useState<{ row: string; keys: TableForeignKeyInfo[] } | null>(null),
     [following, setFollowing] = useState(false);
   const [localNote, setLocalNote] = useState("");
+  const [inline, setInline] = useState<{ point: CellIndex; text: string; sqlNull: boolean } | null>(null);
+  const [focusCell, setFocusCell] = useState<CellIndex | null>(null);
+  const beforeDelete = useRef(new Map<string, TableFieldEdit[]>());
+  const selectedRows = useGridSelection();
+  const activeNow = useRef(active);
+  activeNow.current = active;
   const followGate = useRef(false),
     restoreGrid = useRef(false),
     root = useRef<HTMLElement>(null);
   const gridPageFocus = useRef(false);
   useEffect(() => {
+    setInline(null);
+    selectedRows.clear();
     setCell(old => (old.row === 0 ? old : { row: 0, col: old.col }));
     if (gridPageFocus.current) {
       gridPageFocus.current = false;
@@ -107,7 +118,15 @@ function TableDocument({
     value = row?.values[selection.col];
   const selectedProposal=proposalCell(target,table,row,selection.col);
   const staged = changes.find(c => c.id === row?.rowId);
+  const selectableIds = page?.rows.filter(item => item.hasEditIdentity).map(item => item.rowId) ?? [];
+  const selectedIds = selectableIds.filter(id => selectedRows.selected.has(id));
+  const deleteIds = (selectedIds.length ? selectedIds : row?.hasEditIdentity ? [row.rowId] : [])
+    .filter(id => changes.find(change => change.id === id)?.action !== "delete");
   const receipt = watch?.receipt;
+  const savedCount = receipt?.affectedRows.reduce((total, count) => total + BigInt(count), 0n) ?? 0n;
+  useEffect(() => {
+    if (receipt?.state === "committed" || controller.archived) beforeDelete.current.clear();
+  }, [receipt?.state, controller.archived]);
   const busy = working || reading || following;
   const readOnly = !!table.readOnlyReason || !table.keyColumns.length;
   const canStage =
@@ -119,6 +138,7 @@ function TableDocument({
       pending ||
       lost ||
       working ||
+      !!inline ||
       panel === "row" ||
       panel === "delete" ||
       panel === "review");
@@ -191,7 +211,7 @@ function TableDocument({
     }
   }
   function remove() {
-    if (canStage && table.canDelete && row?.hasEditIdentity && staged?.action !== "delete") setPanel("delete");
+    if (canStage && !inline && table.canDelete && deleteIds.length) setPanel("delete");
   }
   async function save(request: TableEditRequest) {
     if (await controller.stage(request)) {
@@ -200,9 +220,93 @@ function TableDocument({
       setLocalNote("");
     }
   }
+  async function stageDeletions() {
+    const edits = deleteIds.map(rowId => ({ kind: "delete" as const, rowId }));
+    const staged = edits.length === 1 ? await controller.stage(edits[0]) : await controller.stageMany(edits);
+    if (!staged) return;
+    for (const id of deleteIds) {
+      const previous = changes.find(change => change.id === id && change.action === "update");
+      if (previous) beforeDelete.current.set(id, previous.fields);
+    }
+    selectedRows.clear();
+    setPanel(null);
+  }
+  async function discardChange(change: TableStagedChange) {
+    const previous = beforeDelete.current.get(change.id);
+    if (change.action === "delete" && previous && !conflict && !controller.localDiscard) {
+      if (await controller.stage({ kind: "update", rowId: change.id, fields: previous })) {
+        beforeDelete.current.delete(change.id);
+      }
+    } else if (await controller.discard(change.id)) {
+      beforeDelete.current.delete(change.id);
+    }
+  }
   async function openReview() {
-    if (active && !busy && !locked && !conflict && !controller.pageProblem && (await controller.prepare()))
+    if (active && !inline && !busy && !locked && !conflict && !controller.pageProblem && (await controller.prepare()))
       setPanel("review");
+  }
+  async function saveChanges() {
+    if (!active || !canStage || inline) return;
+    const next = await controller.prepare();
+    if (next && activeNow.current) await controller.apply(next);
+  }
+  function editCell(point: CellIndex) {
+    const current = page?.rows[point.row], field = table.columns[point.col];
+    const draftRow = changes.find(change => change.id === current?.rowId);
+    if (!active || !canStage || !table.canUpdate || !field?.updatable || !current?.hasEditIdentity || draftRow?.action === "delete") return;
+    const stagedField = draftRow?.fields.find(edit => edit.column === field.number);
+    const input = stagedField ? stagedField.value : postgresInput(current.values[point.col]);
+    setCell(point);
+    setInline({ point, text: input ?? "", sqlNull: input === null });
+  }
+  function finishEdit(point: CellIndex) {
+    setInline(null);
+    setCell(point);
+    setFocusCell({ ...point });
+  }
+  async function acceptEdit(direction?: GridEditDirection) {
+    if (!inline || !canStage || !page || !draft) return;
+    const { point, text, sqlNull } = inline;
+    const current = page.rows[point.row], field = table.columns[point.col];
+    const draftRow = changes.find(change => change.id === current.rowId);
+    const before = postgresInput(current.values[point.col]);
+    const next = sqlNull ? null : text;
+    const oldFields = draftRow?.fields ?? [];
+    const previousField = oldFields.find(edit => edit.column === field.number);
+    if ((previousField ? previousField.value : before) !== next) {
+      const fields = oldFields.filter(edit => edit.column !== field.number);
+      if (next !== before) fields.push({ column: field.number, value: next });
+      const changed = fields.length
+        ? await controller.stage({ kind: "update", rowId: current.rowId, fields })
+        : await controller.discard(current.rowId);
+      if (!changed) return;
+    }
+    const width = table.columns.length;
+    const index = Math.max(0, Math.min(page.rows.length * width - 1,
+      point.row * width + point.col + (direction === "forward" ? 1 : direction === "backward" ? -1 : 0)));
+    finishEdit(direction === "down" ? { row: Math.min(point.row + 1, page.rows.length - 1), col: point.col }
+      : { row: Math.floor(index / width), col: index % width });
+  }
+  function cellEditor(point: CellIndex) {
+    if (!inline || inline.point.row !== point.row || inline.point.col !== point.col) return null;
+    const field = table.columns[point.col];
+    return <div className="grid-inline-editor" onKeyDown={event => {
+      if (event.altKey && event.key.toLowerCase() === "n" && field.nullable) {
+        event.preventDefault();
+        setInline({ ...inline, sqlNull: !inline.sqlNull });
+        return;
+      }
+      gridEditKey(event, { cancel: () => { if (!working) finishEdit(point); }, accept: direction => void acceptEdit(direction) });
+    }}>
+      <GridValueInput label={"Edit " + field.name} nativeType={field.nativeType} value={inline.text}
+        kind={field.enumOptions ? "enum" : undefined} options={field.enumOptions}
+        onChange={text => setInline({ ...inline, text, sqlNull: false })} disabled={working} autoFocus/>
+      {field.nullable && <label title="SQL NULL (Alt+N)">
+        <input type="checkbox" checked={inline.sqlNull} disabled={working}
+          onChange={event => setInline({ ...inline, sqlNull: event.target.checked })}/> NULL
+      </label>}
+      <button type="button" disabled={working} onClick={() => void acceptEdit()}>Stage</button>
+    </div>;
   }
   async function follow(rowId: string, id: number) {
     if (followGate.current || locked || reading || controller.pageProblem) return;
@@ -242,7 +346,7 @@ function TableDocument({
         : conflict
           ? "A change did not affect the expected row. PostgreSQL rolled back the group. Your edits remain staged."
           : receipt?.state === "committed"
-            ? "Committed · " + receipt.affectedRows.join(" + ") + " affected rows"
+            ? "Saved " + savedCount.toString() + (savedCount === 1n ? " row." : " rows.")
             : receipt?.state === "aborted"
               ? "Transaction aborted. The Data session was retired."
               : receipt?.state === "rolled_back"
@@ -359,11 +463,11 @@ function TableDocument({
             </div>
           )}
           {banner && (
-            <div className={"td-notice " + (receipt?.state === "committed" ? "td-info" : "td-warning")} role="status">
+            <div className={"td-notice " + (receipt?.state === "committed" ? "" : "td-warning")} role="status">
               <Icon name={receipt?.state === "committed" ? "check" : "warning"} />
               <div>
                 <strong>{banner}</strong>
-                {receipt?.message && <small>{receipt.message}</small>}
+                {receipt?.message && (receipt.state !== "committed" || !receipt.auditRecorded) && <small>{receipt.message}</small>}
                 {receipt?.sqlstate && <small>SQLSTATE {receipt.sqlstate}</small>}
               </div>
               {pending && (
@@ -442,13 +546,13 @@ function TableDocument({
           )}
           <div className="td-toolbar">
             <div>
-              <button aria-label="Filter" disabled={busy || locked} onClick={() => setPanel("filter")}>
+              <button aria-label="Filter" disabled={!!inline || busy || locked} onClick={() => setPanel("filter")}>
                 <Icon name="sliders" />
                 Filter{query.filters.length ? " · " + query.filters.length : ""}
               </button>
               <button
                 aria-label="Sort"
-                disabled={busy || locked || !table.columns.some(c => c.comparable)}
+                disabled={!!inline || busy || locked || !table.columns.some(c => c.comparable)}
                 onClick={() => setPanel("sort")}
               >
                 <Icon name="format" />
@@ -462,24 +566,25 @@ function TableDocument({
               )}
             </div>
             <div>
-              <button disabled={!canStage || !table.canInsert} onClick={insert}>
+              <button disabled={!!inline || !canStage || !table.canInsert} onClick={insert}>
                 <Icon name="plus" />
                 Insert row
               </button>
               <button
-                disabled={!canStage || !table.canUpdate || !row?.hasEditIdentity || staged?.action === "delete"}
+                disabled={!!inline || !canStage || !table.canUpdate || !row?.hasEditIdentity || staged?.action === "delete"}
                 onClick={() => edit()}
               >
                 <Icon name="edit" />
                 Edit row
               </button>
               <button
-                disabled={!canStage || !table.canDelete || !row?.hasEditIdentity || staged?.action === "delete"}
+                disabled={!canStage || !!inline || !table.canDelete || !deleteIds.length}
                 onClick={remove}
               >
                 <Icon name="stop" />
-                Delete row
+                {selectedIds.length ? "Delete selected (" + deleteIds.length + ")" : "Delete row"}
               </button>
+              {!!selectedIds.length && <span role="status">{selectedIds.length} selected</span>}
               {table.kind === "table" && <button disabled={!active || !!target.environmentLaunched}
                 title={target.environmentLaunched ? "Requires a saved PostgreSQL profile" : undefined}
                 onClick={onAi}><Icon name="schema"/>Configure one turn</button>}
@@ -509,13 +614,21 @@ function TableDocument({
             active={active}
             editable={canStage}
             follows={!locked && !busy && !controller.pageProblem}
-            onEdit={() => edit()}
+            onEdit={editCell}
+            inlineEditor={cellEditor}
+            focusCell={focusCell}
+            selection={table.keyColumns.length ? {
+              keys: selectedRows.selected,
+              rowKey: index => page?.rows[index]?.hasEditIdentity ? page.rows[index].rowId : null,
+              toggle: (key, range) => { if (!inline && !busy) selectedRows.toggle(key, selectableIds, range); },
+              togglePage: () => { if (!inline && !busy) selectedRows.togglePage(selectableIds); },
+            } : undefined}
             onInspect={() => setPanel("inspect")}
             onDelete={remove}
             onInsert={insert}
             onForeign={chooseForeign}
             onPage={forward => {
-              if (busy || locked || (forward ? !page?.nextCursor : !controller.navigation.previous.length)) return;
+              if (inline || busy || locked || (forward ? !page?.nextCursor : !controller.navigation.previous.length)) return;
               gridPageFocus.current = true;
               if (forward) controller.next();
               else controller.previous();
@@ -544,13 +657,13 @@ function TableDocument({
                 {pageSummary}
               </span>
               <button
-                disabled={busy || locked || !controller.navigation.previous.length}
+                disabled={!!inline || busy || locked || !controller.navigation.previous.length}
                 aria-label="Previous page"
                 onClick={controller.previous}
               >
                 ‹
               </button>
-              <button disabled={busy || locked || !page?.nextCursor} aria-label="Next page" onClick={controller.next}>
+              <button disabled={!!inline || busy || locked || !page?.nextCursor} aria-label="Next page" onClick={controller.next}>
                 ›
               </button>
             </div>
@@ -561,12 +674,15 @@ function TableDocument({
                 <h3>Staged changes</h3>
                 <span className="td-count">{controller.archived ? 0 : changes.length}</span>
                 <button
-                  className="td-primary"
-                  disabled={!canStage || !changes.length}
+                  disabled={!canStage || !!inline || !changes.length}
                   aria-keyshortcuts="Alt+R"
                   onClick={() => void openReview()}
                 >
                   Review changes <Icon name="chevron" />
+                </button>
+                <button className="td-primary" disabled={!canStage || !!inline || !changes.length}
+                  onClick={() => void saveChanges()}>
+                  Save {changes.length} {changes.length === 1 ? "row" : "rows"}
                 </button>
               </header>
               {controller.archived || !changes.length ? (
@@ -592,9 +708,9 @@ function TableDocument({
                           busy || controller.draftRisk || (controller.localDiscard ? false : locked || !!conflict)
                         }
                         aria-label={"Discard staged " + d.action + " " + identityLabel(table, d.original, d.fields)}
-                        onClick={() => void controller.discard(d.id)}
+                        onClick={() => void discardChange(d)}
                       >
-                        Discard
+                        {d.action === "delete" ? "Undo deletion" : "Discard"}
                       </button>
                     </div>
                   </div>
@@ -605,9 +721,14 @@ function TableDocument({
         </>
       )}
       {active && (panel === "filter" || panel === "sort") && (
-        <QueryForm
+        <GridQueryForm
           mode={panel}
-          table={table}
+          columns={table.columns.map(column => ({ ...column,
+            kind: column.enumOptions ? "enum" : undefined, options: column.enumOptions,
+            contains: /^(?:text|character(?: varying)?(?:\(\d+\))?)$/.test(column.nativeType),
+            between: column.comparable && /^(integer|decimal|date|time|datetime)$/.test(gridValueKind(column.nativeType)),
+          }))}
+          keyColumns={table.keyColumns}
           query={query}
           close={close}
           submit={q => {
@@ -619,11 +740,11 @@ function TableDocument({
       {active && panel === "row" && form && (
         <RowForm table={table} form={form} busy={working} problem={problem} save={save} close={close} />
       )}
-      {active && panel === "delete" && row && (
+      {active && panel === "delete" && !!deleteIds.length && (
         <TableDialog
           compact
-          title="Stage row deletion?"
-          subtitle={table.schema + "." + table.name + " · " + identityLabel(table, row.values)}
+          title={deleteIds.length === 1 ? "Stage row deletion?" : "Stage " + deleteIds.length + " row deletions?"}
+          subtitle={table.schema + "." + table.name + (!selectedIds.length && row ? " · " + identityLabel(table, row.values) : "")}
           close={close}
           footer={
             <>
@@ -632,14 +753,14 @@ function TableDocument({
               </button>
               <button
                 disabled={working}
-                onClick={() => void save({ kind: "delete", rowId: staged?.id ?? row.rowId })}
+                onClick={() => void stageDeletions()}
               >
                 Stage deletion
               </button>
             </>
           }
         >
-          <p>The row stays in PostgreSQL until you review and apply the staged group.</p>
+          <p>The deletion takes effect when you save the staged changes.</p>
           {problem && <p role="alert">{problem}</p>}
         </TableDialog>
       )}

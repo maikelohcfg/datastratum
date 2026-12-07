@@ -1,4 +1,9 @@
 //! Run only on an explicitly provisioned project-owned SQL Server.
+#[path = "conformance/diagram_schema_fixture.rs"]
+mod diagram_schema_fixture;
+#[path = "conformance/grid_fixture.rs"]
+mod grid_fixture;
+
 use datastratum_core::Value;
 use datastratum_sqlserver::{Batch, Connect, Kind, Limits, Session, Transaction};
 use std::{env, fs, path::PathBuf, time::Duration};
@@ -26,10 +31,19 @@ fn fixture() -> Connect {
         ca_pem: Some(file_from_env("DS_SQLSERVER_FIXTURE_CA_FILE", 256 * 1024)),
     }
 }
+fn read_fixture() -> Option<Connect> {
+    let user = env::var("DS_SQLSERVER_FIXTURE_READONLY_USER").ok()?;
+    let mut input = fixture();
+    input.user = user;
+    Some(input)
+}
 async fn run(session: &mut Session, sql: &str) -> Batch {
     let (_sender, rx) = watch::channel(false);
     session.execute(sql, Limits::default(), rx).await.unwrap()
 }
+
+#[path = "conformance/diagram_fixture.rs"]
+mod diagram_fixture;
 #[tokio::test]
 #[ignore = "requires a project-owned TLS SQL Server on a supported x64 host"]
 async fn verified_tls_native_tsql_catalog_transactions_errors_and_attention() {

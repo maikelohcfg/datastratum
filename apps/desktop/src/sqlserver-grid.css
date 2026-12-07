@@ -1,0 +1,6 @@
+.tds-grid-workspace .mt-stage { max-height:35%; overflow:auto; }
+.tds-grid-stage header { flex-wrap:wrap; }
+.tds-grid-stage header > .sql-button:first-of-type { margin-left:auto; }
+.tds-grid-stage .mt-draft + .mt-draft { margin-top:4px; }
+.tds-grid-workspace .tds-grid-reason { padding:6px 15px; border-bottom:1px solid var(--line); color:var(--sub); font-size:12px; }
+.tds-grid-workspace .mt-grid-clip td:has(.mt-inline-editor) { overflow:visible; }
