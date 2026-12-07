@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
 
 // This bridge supplies only synthetic fixtures. The production entry uses the
 // same React + Monaco control through Tauri; parser and driver tests use Rust.
@@ -171,6 +176,68 @@ export function installSqlFixture() {
   } };
 }
 
+async function verifyEditorCaret(page, editor) {
+  // Check the painted token positions as well as Monaco's logical cursor under packaged-style CSP.
+  await editor.focus();
+  await page.keyboard.type("SELECT 111;");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("SELECT 222;");
+  const view = page.locator(".monaco-editor:visible");
+  await page.getByText("Ln 2, Col 12",{exact:true}).waitFor();
+  const point = await view.evaluate(root => {
+    const lines = [...root.querySelectorAll(".view-line")];
+    const gutter = [...root.querySelectorAll(".line-numbers")].filter(node => /^[12]$/.test(node.textContent));
+    const caret = root.querySelector(".cursor").getBoundingClientRect();
+    const tagged = root.querySelectorAll(".view-line[data-editor-geometry]").length;
+    const tokens = lines.map(line => {
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) if (/111|222/.test(node.textContent)) return node;
+      throw new Error("SQL fixture token not rendered.");
+    });
+    const glyph = document.createRange();
+    const bounds = tokens.map(node => { glyph.selectNodeContents(node); return glyph.getBoundingClientRect(); });
+    const gutterY = gutter.map(node => node.getBoundingClientRect().top);
+    glyph.setStart(tokens[1],tokens[1].textContent.indexOf("222")+3);
+    glyph.collapse(true);
+    return { tagged,textY:bounds.map(rect=>rect.top),gutterY,caretY:caret.top,caretHeight:caret.height,
+      x:glyph.getBoundingClientRect().left,y:bounds[1].top+bounds[1].height/2 };
+  });
+  assert.equal(point.tagged,0,"The live line renderer applies and removes the geometry metadata.");
+  assert.equal(point.textY.length,2);
+  assert.equal(point.gutterY.length,2);
+  assert.ok(Math.abs(point.textY[1]-point.textY[0]-24)<1,"The SQL glyph baselines follow the editor line height.");
+  assert.ok(Math.abs(point.caretY-point.gutterY[1])<1 && Math.abs(point.caretHeight-24)<1,"The caret follows the second gutter row.");
+  await page.mouse.click(point.x,point.y);
+  await page.keyboard.type("3");
+  await view.locator(".view-line").nth(1).getByText("2223",{exact:true}).waitFor();
+  assert.match(await view.locator(".view-line").first().textContent(),/111;/);
+}
+
+export async function verifySqlEditorDev(browser, _origin, watch) {
+  const cacheDir = await mkdtemp(join(tmpdir(), "datastratum-vite-sql-"));
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const server = await createServer({root,cacheDir,logLevel:"silent",server:{host:"127.0.0.1",port:0,strictPort:true}});
+  try {
+    await server.listen();
+    const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+    const page = await browser.newPage({viewport:{width:1440,height:900}});
+    try {
+      watch(page, origin);
+      await page.addInitScript(installSqlFixture);
+      await page.goto(origin);
+      await page.getByRole("button",{name:"type_cases",exact:true}).waitFor({timeout:20_000});
+      await page.getByRole("button",{name:"New SQL editor",exact:true}).click({timeout:20_000});
+      const editor=page.getByRole("textbox",{name:"SQL editor query-1.sql"});
+      await editor.waitFor({timeout:20_000});
+      await verifyEditorCaret(page,editor);
+    } finally { await page.close(); }
+  } finally {
+    await server.close();
+    await rm(cacheDir,{recursive:true,force:true});
+  }
+}
+
 export async function verifySqlWorkspace(browser, origin, watch) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(page);
@@ -212,6 +279,7 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   assert.equal(await button("Run all").isDisabled(), true);
   assert.equal(await editor(1).getAttribute("aria-multiline"), "true");
   await page.getByRole("contentinfo").getByText("Unsent editor · No database session", { exact: true }).waitFor();
+  await verifyEditorCaret(page, editor(1));
   const sql = "select 1;\nselect 2;\nselect 3;";
   await setText(1, sql);
   await page.getByRole("button", { name: /^Run statement/ }).waitFor();

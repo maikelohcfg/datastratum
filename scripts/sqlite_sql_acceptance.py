@@ -7,6 +7,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 
 from sqlite_file_acceptance import SQLITE_VERSION, descriptor_modes
@@ -62,7 +63,7 @@ def cell(column, row, kind, value):
     return ["cell", f"{column}, row {row}, {kind} · {value}"]
 
 
-def steps(path, version):
+def steps(path, version, *, check_caret=False):
     def press(name):
         return ["press", name]
 
@@ -103,6 +104,7 @@ def steps(path, version):
         press("Inspect table measurements"),
         ["named", "Columns 1–5"],
         press("New query"),
+        *([["caret", 1]] if check_caret else []),
         write(1, TYPED),
         press("Format SQL"),
         text("Formatted document."),
@@ -253,7 +255,7 @@ def steps(path, version):
 def exercise(binary, root, runner, screenshot):
     path, version = prepare(root)
     digest = hashlib.sha256(path.read_bytes()).digest()
-    recipe = steps(path, version)
+    recipe = steps(path, version, check_caret=sys.platform == "darwin" and screenshot is not None)
     (root / "steps.json").write_text(json.dumps(recipe))
     process = subprocess.Popen(
         [*runner, str(binary), str(root)],
@@ -339,6 +341,8 @@ def exercise(binary, root, runner, screenshot):
     verify_sqlite(path)
     if screenshot:
         shutil.copyfile(root / "sql.png", screenshot)
+        if sys.platform == "darwin":
+            shutil.copyfile(root / "caret.png", screenshot.with_name(screenshot.stem + "-caret.png"))
     print("Packaged SQLite SQL checks passed.", flush=True)
 
 

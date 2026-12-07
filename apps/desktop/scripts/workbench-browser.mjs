@@ -41,7 +41,7 @@ import {verifyPostgresImport} from "../tests/postgres-import-browser.mjs";
 import { verifyTableData } from "./table-data-browser.mjs";
 import { verifyExports } from "./export-browser.mjs";
 import { verifyQueryBuilder } from "./query-builder-browser.mjs";
-import { verifySqlWorkspace } from "./sql-workspace-browser.mjs";
+import { verifySqlEditorDev, verifySqlWorkspace } from "./sql-workspace-browser.mjs";
 import { verifySqlParameters } from "./sql-parameters-browser.mjs";
 import { verifySqlEstimate } from "./sql-estimate-browser.mjs";
 import { verifyQueryHistory } from "../tests/query-history-browser.mjs";
@@ -75,7 +75,7 @@ const suites = [
   verifyMongoAggregation, verifyKeyBrowser, verifyKeyProfiles, verifyMysqlProfiles,
   verifySqliteFiles, verifyDuckdbSources, verifyDuckdbSql, verifyAnalytics,
   verifySqliteCatalog, verifySqliteSql, verifyMysqlCatalog, verifyMysqlSql,
-  verifyMysqlTable, verifyKeyEditing, verifyHashBrowser, verifySqlWorkspace,
+  verifyMysqlTable, verifyKeyEditing, verifyHashBrowser, verifySqlWorkspace, verifySqlEditorDev,
   verifySqlParameters, verifySqlEstimate, verifyQueryHistory, verifyPrivateDrafts,
   verifyTableData, verifyPostgresImport, verifyCustomerTransfer, verifyCustomerComparison,
   verifyPostgresBackup, verifySchemaSnapshots, verifyPhysicalEr, verifyPostgresAdmin,
@@ -107,11 +107,11 @@ const modifier = process.platform === "darwin" ? "Meta" : "Control";
 let browser;
 const errors = [];
 
-function watch(page) {
+function watch(page, allowedOrigin = origin) {
   page.setDefaultTimeout(5000);
   page.on("pageerror", error => errors.push(error.message));
   page.on("request", request => {
-    if (!request.url().startsWith(origin + "/")) errors.push("Unexpected external request");
+    if (!request.url().startsWith(allowedOrigin + "/")) errors.push("Unexpected external request");
   });
 }
 

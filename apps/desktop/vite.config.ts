@@ -54,7 +54,9 @@ export default defineConfig({
     transformIndexHtml() {
       return [{ tag: "style", attrs: { id: "editor-style-policy" }, injectTo: "head" }];
     },
-    transform(code, id) {
+    transform(code, moduleId) {
+      // Vite serves dependency modules with a version query in development.
+      const id = moduleId.split("?", 1)[0];
       if (!id.includes("/monaco-editor/esm")) return;
       const rendersGeometry = id.includes("/vs/editor/browser/viewParts/") || id.endsWith("/view/viewOverlays.js")
         || id.endsWith("/view/domLineBreaksComputer.js") || id.endsWith("/viewLayout/viewLineRenderer.js");
