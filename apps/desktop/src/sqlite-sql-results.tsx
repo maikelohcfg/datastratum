@@ -3,7 +3,7 @@ import type { EditorRange, EditorState, SqliteEditorSnapshot } from "../../../pa
 import { Icon } from "./icons";
 import { navigateTabs, Splitter } from "./layout";
 import { sqliteEditor, sqliteSessionStatus, sqliteDiagnostic } from "./sqlite-editor-native";
-import { EditorResultPages, defaultResultPageSize } from "./editor-result-pages";
+import { EditorResultPages, RetainedLimitNotice, defaultResultPageSize, submittedExportRequest, type ReviewResultExport } from "./editor-result-pages";
 import { rangeLabel, scopeNames, stateNames } from "./sql-native";
 import type { EditorKey } from "./sql-native";
 import type { OutputLayout } from "./sql-results";
@@ -11,8 +11,9 @@ import type { OutputLayout } from "./sql-results";
 const title = (state:EditorState) => state === "cancelling" ? "Cancellation requested" : stateNames[state];
 function lines(range:EditorRange) { return rangeLabel(range.startLine,range.endLine); }
 
-export function SqliteSqlResults({snapshot,owner,visible,sourceActive,layout,name,submitted,cancelPending}:{
+export function SqliteSqlResults({snapshot,owner,visible,sourceActive,layout,name,submitted,cancelPending,canRunExport,reviewExport}:{
   snapshot:SqliteEditorSnapshot; owner:EditorKey; visible:boolean; sourceActive:boolean; layout:OutputLayout; name:string; submitted?:string; cancelPending:boolean;
+  canRunExport:boolean; reviewExport:ReviewResultExport;
 }) {
   const { editorId:id,batch } = snapshot;
   const [choice,setChoice] = useState<{id:string;step:number} | null>(null);
@@ -27,6 +28,8 @@ export function SqliteSqlResults({snapshot,owner,visible,sourceActive,layout,nam
   const failed = !!selected && ["failed","outcome_unknown","cancelled"].includes(selected.state);
   const view = tab?.id===key && tab.step===step ? tab.tab : failed ? "Messages" : "Results";
   const summary = selected?.result;
+  const capped = selected?.state==="completed" && summary?.limited && !summary.retentionWarning;
+  const rerun = capped && submittedExportRequest("sqlite",owner,key,submitted,selected.range);
   const readPage = useCallback((page:number,size?:number)=>sqliteEditor.page(owner,key,step,page,size),[owner,key,step]);
   const summaryLabel = batch?.active && (batch.cancelRequested || cancelPending) ? "Cancellation requested" : !batch ? "Ready" :
     current>=0 ? title(steps[current].state) : title(steps[terminal]?.state ?? "queued");
@@ -50,7 +53,8 @@ export function SqliteSqlResults({snapshot,owner,visible,sourceActive,layout,nam
     {batch && (batch.cancelRequested || cancelPending) && <div className="sql-warning" role="status"><span>{batch.active ? "Cancellation requested. Waiting for SQLite’s terminal outcome. Later statements stay unsent."
       : steps[terminal]?.state==="completed" ? "Batch stopped. The active statement completed before cancellation took effect."
       : "Batch stopped. Review each statement’s terminal outcome."}</span></div>}
-    {summary?.limited && <div className="sql-warning" role="status"><Icon name="warning"/><span>Retention limit reached · {summary.rows} {summary.rows==="1"?"row":"rows"} retained. Total row count may be higher. {selected.message}</span></div>}
+    {summary?.limited && !capped && <div className="sql-warning" role="status"><Icon name="warning"/><span>
+      {summary.retentionWarning ?? selected.message ?? "Result retention ended."}</span></div>}
     <div className="sql-result-body" role="tabpanel" id={output+"-body"} aria-labelledby={output+"-"+view}>
       {view==="Messages" ? selected ? <dl className="sql-messages"><dt>Statement {step+1}</dt><dd>{title(selected.state)} · {lines(selected.range)}</dd>
         <dt>Editor session</dt><dd>{id}</dd><dt>Execution scope</dt><dd>{mode}</dd>
@@ -59,6 +63,7 @@ export function SqliteSqlResults({snapshot,owner,visible,sourceActive,layout,nam
       </dl> : <div className="sql-empty-output">No statements have been submitted.</div>
       : <>{batch && selected && summary ? <EditorResultPages sqlite key={JSON.stringify([key,step])} readPage={readPage} statement={step}
           summary={summary} visible={visible} canRead={sourceActive} query={name} pageSize={pageSize} choosePageSize={setPageSize}
+          footerNotice={capped && <RetainedLimitNotice rows={summary.rows} disabled={!canRunExport} runAll={visible && rerun ? ()=>reviewExport(rerun) : undefined}/>}
           exportSource={sourceActive&&snapshot.available&&selected.state==="completed"?{engine:"sqlite",...owner,runId:key,statement:step,result:0}:undefined}/>
           : <div className="sql-empty-output">{selected ? <><strong>{selected.state==="completed" ? "Statement acknowledged" : title(selected.state)}</strong>
             {code && <small>{code}</small>}{selected.message && <small>{selected.message}</small>}

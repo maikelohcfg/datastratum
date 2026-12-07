@@ -20,6 +20,66 @@ static void focusSqlEditor(id field) {
     focus(field);
 }
 
+static CGPoint editorPosition(id field) {
+    CGPoint point = CGPointZero;
+    id position = attribute((__bridge AXUIElementRef)field, kAXPositionAttribute);
+    require(position && AXValueGetValue((__bridge AXValueRef)position, kAXValueCGPointType, &point), @"Missing the editor input position.");
+    return point;
+}
+
+static double textBaseline(NSBitmapImageRep *image, CGRect window, CGPoint caret) {
+    double scaleX = image.pixelsWide / window.size.width, scaleY = image.pixelsHigh / window.size.height;
+    NSInteger left = lround((caret.x - window.origin.x + 8) * scaleX);
+    NSInteger right = lround((caret.x - window.origin.x + 80) * scaleX);
+    NSInteger background = lround((caret.x - window.origin.x + 145) * scaleX);
+    NSInteger top = lround((caret.y - window.origin.y + 3) * scaleY);
+    NSInteger bottom = lround((caret.y - window.origin.y + 21) * scaleY);
+    require(left >= 0 && background < image.pixelsWide && top >= 0 && bottom < image.pixelsHigh, @"The SQL glyph sample was outside the captured window.");
+    NSUInteger ink = 0;
+    double sum = 0;
+    for (NSInteger y = top; y < bottom; y++) {
+        NSColor *paper = [[image colorAtX:background y:y] colorUsingColorSpace:NSColorSpace.deviceRGBColorSpace];
+        for (NSInteger x = left; x < right; x++) {
+            NSColor *pixel = [[image colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.deviceRGBColorSpace];
+            if (fabs(pixel.redComponent - paper.redComponent) + fabs(pixel.greenComponent - paper.greenComponent)
+                + fabs(pixel.blueComponent - paper.blueComponent) > 0.65) {
+                ink++;
+                sum += y;
+            }
+        }
+    }
+    require(ink >= 30, @"No SQL text was painted in the caret's row.");
+    return sum / ink / scaleY;
+}
+
+static void checkEditorCaret(id field, NSString *imagePath) {
+    focusSqlEditor(field);
+    fill(field, @"SELECT 111;\nSELECT 222;");
+    waitName(@"Ln 1, Col 1", nil, NO);
+    CGPoint first = editorPosition(field);
+    key(125, 0);
+    waitName(@"Ln 2, Col 1", nil, NO);
+    CGPoint second = editorPosition(field);
+    require(fabs(second.y - first.y - 24) < 2, @"The native editor input did not move to the next 24-point row.");
+    CGRect window = screenshot(imagePath);
+    require(!CGRectIsEmpty(window), @"Screen Recording permission is required for the caret image check.");
+    NSBitmapImageRep *image = [NSBitmapImageRep imageRepWithContentsOfFile:imagePath];
+    require(image != nil, @"The workbench screenshot could not be read.");
+    double firstBaseline = textBaseline(image, window, first);
+    double secondBaseline = textBaseline(image, window, second);
+    require(fabs(secondBaseline - firstBaseline - 24) < 2, @"The painted SQL rows do not follow the caret's line spacing.");
+
+    CGPoint endOfSecond = CGPointMake(second.x + 130, window.origin.y + secondBaseline);
+    for (NSNumber *type in @[@(kCGEventLeftMouseDown),@(kCGEventLeftMouseUp)]) {
+        CGEventRef event = CGEventCreateMouseEvent(NULL,type.unsignedIntValue,endOfSecond,kCGMouseButtonLeft);
+        CGEventPostToPid(product.processIdentifier,event);
+        CFRelease(event);
+    }
+    waitName(@"Ln 2, Col 12", nil, NO);
+    insertLine(@" -- edited");
+    require([selectedSource(field) isEqualToString:@"SELECT 111;\nSELECT 222; -- edited"], @"Clicking the painted second line must edit the second statement.");
+}
+
 static void localSqlAction(NSArray *action, NSString *root) {
     NSString *op = action[0];
     if ([op isEqualToString:@"write"]) {
@@ -27,6 +87,8 @@ static void localSqlAction(NSArray *action, NSString *root) {
         focusSqlEditor(field);
         nap(.3);
         fill(field,action[2]);
+    } else if ([op isEqualToString:@"caret"]) {
+        checkEditorCaret(mysqlTextArea(action[1]),[root stringByAppendingPathComponent:@"caret.png"]);
     } else if ([op isEqualToString:@"source"] || [op isEqualToString:@"formatted"]) {
         NSString *value = selectedSource(mysqlTextArea(action[1]));
         if ([op isEqualToString:@"source"]) require([value isEqualToString:action[2]], @"Undo did not restore the authored SQL.");

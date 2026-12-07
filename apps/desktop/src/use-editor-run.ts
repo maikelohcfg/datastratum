@@ -4,17 +4,19 @@ import type {DeferredEditor} from "./deferred-editor";
 import type { Target } from "./native";
 import { checkEditor, editorApi, nativeMessage, type SourceRange } from "./sql-native";
 
+type SubmittedRun={source:string; bindings:EditorBinding[][]};
+
 export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:DeferredEditor,exporting=false) {
   const [snapshot, setSnapshot] = useState(initial);
   const current = useRef(initial);
   const issued = useRef(0);
   const mounted = useRef(true);
   const action = useRef(false);
-  const pending = useRef<{ id: string; source: string; parameterized: boolean } | null>(null);
+  const pending = useRef<(SubmittedRun & {id:string}) | null>(null);
   const [working, setWorking] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [notice, setNotice] = useState("");
-  const sources = useRef(new Map<string, { source: string; parameterized: boolean }>());
+  const sources = useRef(new Map<string, SubmittedRun>());
   const editorId = initial.editorId;
   const sessionId = target.sessionId;
   const nativeKey=useCallback(()=>({sessionId,editorId:deferred?.opened?.editorId ?? editorId}),[sessionId,editorId,deferred]);
@@ -40,7 +42,7 @@ export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:D
     const wanted = pending.current;
     if (wanted && reply.batch?.id === wanted.id) {
       sources.current.clear();
-      sources.current.set(wanted.id, { source: wanted.source, parameterized: wanted.parameterized });
+      sources.current.set(wanted.id, wanted);
       pending.current = null;
     }
     if (!pending.current) setUncertain(false);
@@ -101,7 +103,8 @@ export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:D
       if(deferred){await deferred.ensure();if(!isLive() || !stillCurrent())return;}
       const id = crypto.randomUUID();
       const previous = pinned.batch?.id ?? null;
-      pending.current = { id, source: input.source, parameterized: required.size > 0 };
+      pending.current = { id, source: input.source,
+        bindings:statements.map(statement=>bindings?.filter(binding=>statement.keys.includes(binding.key))??[]) };
       const number = ++issued.current;
       sent = true;
       const reply = await editorApi.start(nativeKey(), id, previous, input, bindings);
@@ -142,13 +145,13 @@ export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:D
     }
   }
   const accepted = sources.current.get(snapshot.batch?.id ?? "");
-  function trackExport(id: string, source: string, parameterized: boolean) {
+  function trackExport(id: string, source: string, bindings: EditorBinding[]) {
     if (!isLive()) return;
     for (const previous of sources.current.keys()) {
       if (previous !== current.current.batch?.id) sources.current.delete(previous);
     }
-    sources.current.set(id, {source, parameterized});
+    sources.current.set(id, {source, bindings:[bindings.map(({key,value})=>({key,value}))]});
   }
   return { snapshot, working, uncertain, notice, refresh, start, cancel, trackExport, runSource: accepted?.source,
-    parameterizedRun: accepted?.parameterized ?? false };
+    runBindings:accepted?.bindings, parameterizedRun: accepted?.bindings.some(bindings=>bindings.length>0) ?? false };
 }

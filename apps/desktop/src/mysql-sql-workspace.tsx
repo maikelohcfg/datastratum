@@ -8,7 +8,7 @@ import type { SourceStatus } from "./mysql-catalog-data";
 import { mysqlEditor, mysqlSessionStatus, mysqlTransaction, type MysqlSqlInput } from "./mysql-sql-native";
 import { MysqlSqlResults } from "./mysql-sql-results";
 import { invoke, useOnScreen, type Target } from "./native";
-import { QueryExportButton } from "./query-export";
+import { QueryExportButton, useResultExport } from "./query-export";
 import { blankDraft, createEditor, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, type CatalogCompletion, type Draft } from "./sql-editor";
 import { nativeMessage, rangeLabel } from "./sql-native";
 import { useMysqlEditorRun } from "./use-mysql-editor-run";
@@ -48,9 +48,10 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
   const onScreen=useOnScreen(), shown=visible && onScreen;
   const available=status==="active", selected=draft.from!==draft.to;
   const run=useMysqlEditorRun(initial,available), snapshot=run.snapshot;
+  const resultExport=useResultExport(shown,(job,source)=>run.acceptExport(job.id,source.sql),job=>run.settleExport(job.id));
   const uncertainOutcome=snapshot.batch?.statements.some(s=>s.state==="outcome_unknown");
   const lost=!snapshot.available || snapshot.transaction==="unknown" || !!uncertainOutcome;
-  const busy=run.working || run.exportStarting || !!snapshot.batch?.active, mode=snapshot.sqlMode;
+  const busy=run.working || run.exportStarting || resultExport.active || !!snapshot.batch?.active, mode=snapshot.sqlMode;
   const locked=!available || closing || lost || mode===null || busy || run.uncertain || formatting;
   const current=useRef(false), activation=useRef(0);
   current.current=shown && available && !closing && !lost;
@@ -225,8 +226,9 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
           {run.uncertain && <button className="text-action" disabled={run.working} onClick={()=>void run.refresh()}>Check status</button>}
           <button className="text-action" onClick={newQuery}>Open fresh query</button></div>:null}
       {run.notice && <div className="sql-warning" role="status">{run.notice}</div>}
+      {resultExport.view}
       <MysqlSqlResults snapshot={snapshot} owner={run.owner} sourceActive={available} visible={shown} name={name} submitted={run.submitted} cancelPending={run.cancelPending}
-        layout={layout} newQuery={newQuery}/>
+        layout={layout} newQuery={newQuery} canRunExport={!locked} reviewExport={resultExport.review}/>
     </div>
     {shown && menu && <SqlActionDialog title={menu==="tx"?"Editor transaction":"Run SQL"} detail={name+" · "+id+" · "+mysqlSessionStatus(snapshot)} close={()=>setMenu(null)}>
       {menu==="run"?<><button disabled={!canRun("statement")} onClick={()=>execute("statement")}>Run current statement</button>

@@ -50,3 +50,5 @@ pnpm desktop:test
 python3 scripts/sqlite_sql_acceptance.py target/release/bundle/dmg/DataStratum_0.1.0_aarch64.dmg
 python3 scripts/sqlite_sql_acceptance.py target/linux-x86_64/bundle/deb/DataStratum_0.1.0_amd64.deb
 ```
+
+On macOS, pass `--screenshot /absolute/path/sql.png` to check that the two painted SQL lines follow the native text input's 24-point row spacing and that clicking the second line edits only that statement. The check uses the packaged workbench and its temporary SQLite fixture. It requires Accessibility and Screen Recording permissions and saves the caret image as `sql-caret.png` alongside the results image.

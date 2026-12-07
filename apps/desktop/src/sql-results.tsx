@@ -1,11 +1,11 @@
 import PluginPageExport from "./plugin-page-export";
 import { useEffect, useRef, useState } from "react";
-import type { EditorBatch, EditorPage, EditorSnapshot, EditorState, EditorStatement } from "../../../packages/contracts/src/index";
+import type { EditorBatch, EditorBinding, EditorPage, EditorSnapshot, EditorState, EditorStatement } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 import { navigateTabs, Splitter } from "./layout";
 import { editorApi, nativeMessage, rangeLabel, scopeNames, stateNames, transactionNames, type EditorKey } from "./sql-native";
 import { CellInspector, ResultGrid } from "./sql-result-grid";
-import { ResultPageSize, defaultResultPageSize } from "./editor-result-pages";
+import { ResultPageSize, RetainedLimitNotice, defaultResultPageSize, submittedExportRequest, type ReviewResultExport } from "./editor-result-pages";
 import { SqlPlan, planStatus, type SqlPlanProps } from "./sql-plan";
 import { QueryExportButton } from "./query-export";
 
@@ -18,9 +18,10 @@ function summary(batch: EditorBatch): EditorState {
     ?? (batch.statements.some(s => s.state === "not_run") ? "not_run" : "completed");
 }
 
-function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index, statement, visible, pageSize, choosePageSize }: {
+function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index, statement, visible, pageSize, choosePageSize,
+  source,bindings,canRunExport,reviewExport }: {
   openPlugins:()=>void;connectionId:string;revision:number;owner: EditorKey; batchId: string; index: number; statement: EditorStatement; visible: boolean;
-  pageSize:number; choosePageSize:(size:number)=>void;
+  pageSize:number; choosePageSize:(size:number)=>void; source?:string; bindings?:EditorBinding[]; canRunExport:boolean; reviewExport:ReviewResultExport;
 }) {
   const [exporting,setExporting]=useState(false);
   const [requested, setRequested] = useState(0);
@@ -31,7 +32,8 @@ function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index,
   const [inspecting, setInspecting] = useState(false);
   const { editorId, sessionId } = owner;
   const received = statement.pages;
-  const fetchable = received > 0 || (requested === 0 && statement.state === "completed");
+  const capped = statement.state === "completed" ? statement.retainedRows : undefined;
+  const fetchable = received > 0 || (requested === 0 && statement.state === "completed" && capped!=="0");
   const loadedHere = loaded?.index === requested && loaded.size === pageSize;
   const currentPage = loadedHere && loaded.received === received;
   const lastRequest = useRef(0);
@@ -59,11 +61,13 @@ function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index,
   const first = BigInt(loaded?.page.firstRow ?? "1");
   const count = loaded?.page.page.rows.length ?? 0;
   const last = first + BigInt(count - 1);
-  const rows = statement.state === "streaming" && last > BigInt(statement.rows) ? last.toString() : statement.rows;
+  const rerun = capped && submittedExportRequest("postgres",owner,batchId,source,statement.range);
+  const rows = capped ?? (statement.state === "streaming" && last > BigInt(statement.rows) ? last.toString() : statement.rows);
   const value = loaded?.page.page.rows[selected[0]]?.[selected[1]];
   const turn = (dir: number) => { const n = pos + dir; if (loadedHere && n >= 0 && n < pages) setRequested(n); };
   let empty = stateNames[statement.state] + ".";
   if (statement.state === "completed") empty = loaded ? (loaded.page.columns.length ? "No rows." : statement.commandTag || "Statement completed.") : "Loading stored result…";
+  if (capped === "0") empty = "No rows retained.";
   if (statement.message) empty = statement.message;
   return <>
     {error && <div className="sql-warning" role="status">Page {requested + 1} unavailable. {error} {loaded && `Showing page ${pos + 1}.`}
@@ -74,7 +78,7 @@ function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index,
       : <div className="sql-empty-output">{empty}{statement.sqlstate && <small>SQLSTATE {statement.sqlstate}</small>}
         {statement.affectedRows !== null && <small>{statement.affectedRows} rows affected</small>}</div>}
     <footer className="sql-grid-footer"><span className="readonly"><Icon name="lock" />Read-only result</span>
-      <span>{count ? `Rows ${first}–${last} of ${rows}` : `${rows} rows`}{statement.state === "streaming" ? " received" : ""}</span>
+      <span>{count ? `Rows ${first}–${last} of ${rows}` : `${rows} rows`}{statement.state === "streaming" ? " received" : capped!==undefined ? " retained" : ""}</span>
       {!!loaded?.page.columns.length && <ResultPageSize size={pageSize} choose={size=>{
         setRequested(0); setInspecting(false); setExporting(false); choosePageSize(size);
       }}/>}
@@ -84,7 +88,10 @@ function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index,
             statement:index,result:0,page:{index:pos,size:loaded.size}}}}/>}
         <button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search" />Inspect value</button>
         <button aria-label="Previous result page" disabled={!loadedHere || pos === 0} onClick={() => turn(-1)}>‹</button><span>Page {pos + 1} of {pages}</span>
-        <button aria-label="Next result page" disabled={!loadedHere || pos + 1 >= pages} onClick={() => turn(1)}>›</button></span></footer>
+        <button aria-label="Next result page" disabled={!loadedHere || pos + 1 >= pages} onClick={() => turn(1)}>›</button></span>
+      {capped!==undefined && <RetainedLimitNotice rows={capped} disabled={!canRunExport} runAll={visible && rerun && bindings
+        ? ()=>reviewExport({...rerun,source:{...rerun.source,bindings}}) : undefined}/>}
+    </footer>
     {visible && loaded && currentPage && loaded.page.columns.length>0 && statement.state==="completed" && <button className="text-action plugin-export-action" onClick={()=>setExporting(true)}>Export page with plugin…</button>}
     {exporting && visible && loaded && currentPage && <PluginPageExport source={{connectionId,connectionRevision:revision,sessionId,editorId,runId:batchId,statement:index,index:pos,pageSize,
       firstRow:loaded.page.firstRow,rows:count,columns:loaded.page.columns}} close={()=>setExporting(false)} manage={openPlugins}/>}
@@ -93,9 +100,10 @@ function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index,
   </>;
 }
 
-export function SqlResults({ documentId,openPlugins,snapshot, sessionId, source, layout, parameterized, plan, planRequest, active, reveal }: {
+export function SqlResults({ documentId,openPlugins,snapshot, sessionId, source, layout, parameterized, bindings, plan, planRequest, active, reveal,canRunExport,reviewExport }: {
   documentId:string;openPlugins:()=>void;snapshot: EditorSnapshot; sessionId: string; source?: string; layout: OutputLayout;
   parameterized: boolean; plan: SqlPlanProps; planRequest: number; active: boolean; reveal: () => void;
+  bindings?:EditorBinding[][];canRunExport:boolean;reviewExport:ReviewResultExport;
 }) {
   const id = documentId, batch = snapshot.batch;
   const [choice, setChoice] = useState<{ id: string; index: number } | null>(null);
@@ -166,7 +174,8 @@ export function SqlResults({ documentId,openPlugins,snapshot, sessionId, source,
       <div className="sql-plan-host" hidden={view !== "Plan"}><SqlPlan {...plan} /></div>
       {!selected || !batch ? view !== "Plan" && <div className="sql-empty-output">{view === "Results" ? "No query results." : "No execution messages."}</div> : <>
         <div className="sql-stored-result" hidden={view !== "Results"}><StoredResult key={`${batch.id}-${index}`} openPlugins={openPlugins} connectionId={snapshot.connectionId} revision={snapshot.connectionRevision} owner={owner} batchId={batch.id}
-          index={index} statement={selected} visible={layout.visible && view === "Results"} pageSize={pageSize} choosePageSize={setPageSize} /></div>
+          index={index} statement={selected} visible={layout.visible && view === "Results"} pageSize={pageSize} choosePageSize={setPageSize}
+          source={source} bindings={bindings?.[index]} canRunExport={canRunExport} reviewExport={reviewExport}/></div>
         {view === "Messages" && <dl className="sql-messages">
           <dt>Statement {index + 1}</dt><dd>{stateNames[selected.state]} · {rangeLabel(selected.range.startLine, selected.range.endLine)}</dd>
           <dt>Editor session</dt><dd>{id}</dd><dt>Execution scope</dt><dd>{scopeNames[batch.scope]}</dd>

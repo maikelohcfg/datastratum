@@ -182,6 +182,7 @@ async fn query_export_uses_original_session_and_streams_past_preview_quota() {
     assert_eq!(pipe.rows_sent(), 1305);
     let (cols, saved, _, complete) = editor.completed_output(id, 0).unwrap();
     assert!((1..1305).contains(&saved));
+    assert_eq!(receipt.retained_rows, Some(saved.to_string()));
     assert!(!complete);
     {
         let output = collected.lock().unwrap();
@@ -536,14 +537,14 @@ async fn closing_a_busy_editor_stops_the_batch_and_does_not_reuse_the_session() 
 #[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
 async fn delivery_loss_preserves_committed_effect_and_prior_page_information() {
     let mut fixture = Fixture::new();
-    // One small in-memory page, no spill. A one-row RETURNING result exceeds the store
-    // after ReadyForQuery, so delivery fails after PostgreSQL confirms autocommit.
+    // A one-row RETURNING result spills to an unavailable directory after
+    // ReadyForQuery, so delivery fails after PostgreSQL confirms autocommit.
     fixture.results = EditorResults(Arc::new(AsyncMutex::new(ResultStore::new(
-        fixture.directory.path(),
+        &fixture.directory.path().join("missing"),
         Limits {
             memory_bytes: 350,
             memory_per_result: 350,
-            spill_bytes: 0,
+            spill_bytes: 16_384,
             ..Limits::default()
         },
     ))));
@@ -552,6 +553,7 @@ async fn delivery_loss_preserves_committed_effect_and_prior_page_information() {
     let batch = completed.batch.unwrap();
     assert_eq!(batch.statements[2].state, EditorState::Completed);
     assert_eq!(batch.statements[2].affected_rows.as_deref(), Some("1"));
+    assert_eq!(batch.statements[2].retained_rows, None);
     assert!(
         batch.statements[2]
             .message
@@ -573,6 +575,43 @@ async fn delivery_loss_preserves_committed_effect_and_prior_page_information() {
     assert_eq!(
         editor.page(verify, 0, 0).await.unwrap().page.rows[0],
         [Value::Int64("1".into())]
+    );
+    editor.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn preview_quota_keeps_the_prefix_and_waits_for_postgres_completion() {
+    let mut fixture = Fixture::new();
+    fixture.results = EditorResults(Arc::new(AsyncMutex::new(ResultStore::new(
+        fixture.directory.path(),
+        Limits {
+            memory_per_result: 20_000,
+            spill_bytes: 0,
+            ..Limits::default()
+        },
+    ))));
+    let editor = fixture.editor(None).await;
+    let (id, snapshot) = run(
+        &editor,
+        "SELECT generate_series(1::bigint, 1200); SELECT 8;",
+    )
+    .await;
+    let batch = snapshot.batch.unwrap();
+    let completed = &batch.statements[0];
+    assert_eq!(completed.state, EditorState::Completed);
+    assert_eq!(completed.rows, "1200");
+    assert_eq!(completed.retained_rows.as_deref(), Some("500"));
+    assert!(completed.message.is_none());
+    assert_eq!(batch.statements[1].state, EditorState::Completed);
+    let first = editor.page(id, 0, 0).await.unwrap();
+    assert_eq!(
+        first.page.rows.first().unwrap()[0],
+        Value::Int64("1".into())
+    );
+    assert_eq!(
+        editor.page(id, 1, 0).await.unwrap().page.rows[0],
+        [Value::Int64("8".into())]
     );
     editor.close().await.unwrap();
 }

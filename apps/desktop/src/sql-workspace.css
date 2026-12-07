@@ -65,6 +65,7 @@
 .sql-empty { font: italic 12px var(--sans); color: var(--muted); }
 .sql-grid-footer { min-height: 34px; gap: 10px; padding: 4px 12px; border-top: 1px solid var(--line); color: var(--sub); font-size: 11px; flex-wrap: wrap; }
 .sql-grid-footer .readonly, .sql-grid-footer button { gap: 4px; }
+.sql-result-limit { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; flex-basis: 100%; }
 .sql-grid-footer .icon { width: 12px; height: 12px; }
 .sql-grid-footer .sql-page-size { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .sql-page-actions { margin-left: auto; gap: 8px; }

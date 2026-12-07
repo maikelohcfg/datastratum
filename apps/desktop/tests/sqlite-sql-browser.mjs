@@ -30,6 +30,11 @@ function editorHost() {
     e.batch.active=false;e.batch.statements.slice(1).forEach(s=>s.state="not_run");
   };
   window.__TAURI_INTERNALS__.invoke=async(cmd,a)=>{
+    if(cmd==="query_export_options"){
+      const source=a.request.source, doc=handles.get(source.editorId);
+      if(a.request.kind!=="run" || source.sessionId!==doc?.sessionId || source.previousRunId!==doc.batch?.id)throw "Wrong export scope";
+      return {formats:[{format:"csv",reason:null}],reviewSql:source.sql.slice(source.start,source.end)};
+    }
     if(!cmd.startsWith("sqlite_editor_") && !cmd.startsWith("sqlite_catalog_")) return upstream(cmd,a);
     f.calls.push({cmd,args:copy(a)});
     if(cmd==="sqlite_catalog_objects") return {sessionId:a.sessionId,pageId:"catalog-token",offset:0,schemaVersion:11,hasPrevious:false,hasNext:false,objects:[]};
@@ -73,7 +78,7 @@ function editorHost() {
         else if(sql.startsWith("SELECT absent")){step.state="failed";step.code=1;step.message="No such column.";break;}
         else if(sql.startsWith("ATTACH")){step.state="failed";step.code=23;step.message="This editor is limited to its selected file.";break;}
         else if(sql.startsWith("UPDATE") && e.access==="read_only"){step.state="failed";step.code=8;break;}
-        else if(/^select/i.test(sql)){step.result={rows:"2",pages:2,limited:!!f.limited};}
+        else if(/^select/i.test(sql)){step.result={rows:"2",pages:2,limited:!!f.limited,retentionWarning:f.retentionWarning};}
         else step.affectedRows="0";
       }
       if(f.lost){f.lost=false;throw "Reply lost";}
@@ -155,11 +160,19 @@ export async function verifySqliteSql(browser,origin,watch) {
     await text("SQLITE_BUSY · 5").waitFor();await button("Transaction · Open").waitFor();await tx("Open","Rollback transaction");
     await set({slow:true});await paste(1,source);await run();await button("Cancel").click();await page.getByRole("status",{name:"Cancellation requested"}).waitFor();
     await page.evaluate(()=>window.sql.finish("cancel"));await text("SQLITE_INTERRUPT · 9").waitFor();await tab("Statement 2 · Not run").waitFor();
-    await set({slow:false,limited:true,busy:false});await paste(1,select);await run();await page.getByText(/Total row count may be higher/).waitFor();
+    await set({slow:false,limited:true,busy:false});await paste(1,select);await run();
+    await text("Query completed. Showing the first 2 rows.").waitFor();
+    assert.equal(await page.locator(".sql-warning:visible").count(),0);
+    await paste(1,"SELECT 42;");await button("Run and export all rows…").click();
+    await dialog("Run and export").getByText(select,{exact:true}).waitFor();
+    await dialog("Run and export").getByRole("button",{name:"Back"}).click();
     for(const [width,height] of [[360,640],[390,650],[568,350],[690,580],[800,600],[1024,768],[1440,900]]) {
       await page.setViewportSize({width,height});const panel=page.getByRole("tabpanel",{name:"Query 1",exact:true});
       assert(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));assert(await button("Run all").isVisible());
     }
+    await set({retentionWarning:"Some RETURNING values could not be retained (SQLite code 7)."});await run();
+    await page.locator(".sql-warning").getByText("Some RETURNING values could not be retained (SQLite code 7).",{exact:true}).waitFor();
+    assert.equal(await button("Run and export all rows…").count(),0);
     await tx("Idle","Begin transaction");await set({unknown:true});await tx("Open","Commit transaction");
     await button("Open fresh query").waitFor();assert(await button("Run all").isDisabled());await button("Open fresh query").click();await editor(3).waitFor();
     assert(await button("Run all").isDisabled());await button("Close Query 3").click();await tab("Query 2").waitFor();

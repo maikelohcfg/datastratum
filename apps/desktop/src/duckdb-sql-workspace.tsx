@@ -4,7 +4,7 @@ import {catalogText} from "./catalog-identifier";
 import {duckdbEditor} from "./duckdb-editor-native";
 import {DuckdbSqlResults} from "./duckdb-sql-results";
 import {Icon} from "./icons";
-import {QueryExportButton} from "./query-export";
+import {QueryExportButton,useResultExport} from "./query-export";
 import {clamp,usePaneSize} from "./layout";
 import {SqlActionDialog} from "./sql-action-dialog";
 import {useLocalEditorRun} from "./use-local-editor-run";
@@ -21,7 +21,8 @@ export default function DuckdbSqlWorkspace({initial,sourceName,available,checkin
   const [height,setHeight]=useState<number|null>(null), size=usePaneSize(dock);
   const max=Math.max(76,size.height-99), min=Math.min(138,max), resultHeight=clamp(height??size.height*.51,min,max);
   const run=useLocalEditorRun(initial,available,duckdbEditor), {snapshot}=run;
-  const busy=!!snapshot.batch?.active || run.working || run.exporting, lost=!snapshot.available;
+  const resultExport=useResultExport(visible&&!checking,(job,source)=>run.startExport(job.id,source.sql),job=>void run.settleExport(job.id));
+  const busy=!!snapshot.batch?.active || run.working || run.exporting || resultExport.active, lost=!snapshot.available;
   const exportSql=useRef("");
   const catalog=useMemo<CatalogCompletion>(()=>({dialect:"duckdb",schema:"main",lookup:async(scope,prefix)=>{
     if (scope.schema!=="main" || !initial.relationName) return [];
@@ -59,10 +60,11 @@ export default function DuckdbSqlWorkspace({initial,sourceName,available,checkin
       <div className="sql-meta"><span role="status" aria-label={draft.scopeNote} title={draft.scopeNote}><Icon name="code"/>{draft.scopeNote}</span>
         {draft.note && <span className="sql-format-note" role="status">{draft.note}</span>}{draft.canUndo && <button className="text-action" onClick={draft.undoFormat}>Undo formatting</button>}
         <span className="sql-caret">Ln {draft.draft.line}, Col {draft.draft.column}</span></div>
+      {resultExport.view}
       {available && !lost ? <>
         {run.notice && <div className="sql-warning" role="status">{run.notice}{run.uncertain && <button className="text-action" disabled={run.working} onClick={()=>void run.refresh()}>Check status</button>}</div>}
         <div className="duck-output" hidden={checking}><DuckdbSqlResults snapshot={snapshot} owner={run.owner} visible={visible&&!checking} name={name} submitted={run.submitted}
-          cancelPending={run.cancelPending} layout={{visible:true,height:resultHeight,max,min,resize:setHeight}}/></div>
+          cancelPending={run.cancelPending} layout={{visible:true,height:resultHeight,max,min,resize:setHeight}} canRunExport={!draft.locked} reviewExport={resultExport.review}/></div>
       </>:<div className="sql-warning" role="status"><Icon name="warning"/><strong>{retired||lost?"Source session ended":"Source session unconfirmed"}</strong>
         <span>The draft is available locally. Retained results are unavailable.</span><button className="text-action" onClick={openReceipt}>Open connection receipt</button>
         {!retired && !lost && <button className="text-action" onClick={check}>Check source session</button>}</div>}

@@ -53,11 +53,14 @@ export function installSqlHost() {
     if(/^(SELECT|CALL)/i.test(text)) {
       const sample=text.includes("fixture_type_samples");
       const large=text.includes("fixture_large_result");
-      step.results=[{rows:large?"1260":sample && !f.limit?"2":"1",pages:large?26:sample && !f.limit?2:1,limited:!!f.limit}];
-      if(text.toUpperCase().startsWith("CALL"))step.results.push({rows:"1",pages:1,limited:false});
+      const capped=text.includes("fixture_capped_result"), storageUnavailable=text.includes("fixture_failed_result_storage");
+      step.results=[{rows:capped?"100000":large?"1260":sample?"2":"1",pages:capped?2000:large?26:sample?2:1,
+        limited:capped || storageUnavailable,incomplete:false,storageUnavailable}];
+      if(text.toUpperCase().startsWith("CALL"))step.results.push({rows:"1",pages:1,limited:false,incomplete:false,storageUnavailable:false});
+      if(capped)step.message="The result retention limit was reached. Additional rows were not kept.";
+      if(storageUnavailable)step.message="Temporary result storage was unavailable. Earlier retained rows are still available.";
     }else step.affectedRows="0";
     step.state="completed";
-    if(f.limit)step.message="The result byte budget was reached.";
   }
   f.finish=(id,outcome)=>{
     const e=f.editors[id], batch=e.batch, running=batch.statements.find(s=>s.state==="running" || s.state==="cancelling");
@@ -287,6 +290,26 @@ async function exercise(browser,origin,watch,family) {
       const frames=await page.evaluate(()=>{const seen=window.mysqlSql.frameCheck;window.mysqlSql.frameCheck=null;return seen;});
       assert.deepEqual(frames,{marked:true,stable:true,label:true});
       assert.equal((await calls("page")).length,reads);
+      const capped=["SELECT 1", "SELECT * FROM fixture_capped_result"], cappedSql=capped.join(";\n")+";";
+      await declare(cappedSql,capped);await setText(1,cappedSql);await run();
+      const footer=page.locator(".sql-grid-footer");
+      await footer.getByRole("status").getByText("Query completed. Showing the first 100,000 rows.").waitFor();
+      assert.equal(await page.locator(".sql-warning:visible").count(),0);
+      const savedRun=await page.evaluate(()=>window.mysqlSql.editors["mysql-sql-1"].batch.id);
+      const runCount=(await starts()).length;
+      await setText(1,"SELECT 999;");
+      await footer.getByRole("button",{name:"Run and export all rows…",exact:true}).click();
+      const reviewedCap=dialog("Run and export").getByLabel("SQL to execute",{exact:true});
+      await reviewedCap.waitFor();assert.equal(await reviewedCap.textContent(),capped[1]);
+      assert.deepEqual(await page.evaluate(()=>window.mysqlSql.exports.at(-1)),{kind:"run",source:{engine:"mysql",sessionId:(await starts()).at(-1).source.sessionId,
+        editorId:"mysql-sql-1",previousRunId:savedRun,sql:cappedSql,start:cappedSql.indexOf(capped[1]),end:cappedSql.length-1,bindings:[],sequence:null}});
+      await dialog("Run and export").getByRole("button",{name:"Back",exact:true}).click();
+      assert.equal((await starts()).length,runCount);
+      await tab("Statement 1 · Completed").click();
+      assert.equal(await footer.getByRole("button",{name:"Run and export all rows…"}).count(),0);
+      await setText(1,"SELECT * FROM fixture_failed_result_storage");await run();
+      await page.locator(".sql-warning").getByText(/Temporary result storage unavailable/).waitFor();
+      assert.equal(await footer.getByRole("button",{name:"Run and export all rows…"}).count(),0);
       await setText(1,"SELECT * FROM fixture_packet_result");await run();
       await tab("Statement 1 · Outcome unknown").waitFor();
       await note("Result packet too large").waitFor();assert.equal(await button("Open fresh query").count(),1);
@@ -352,8 +375,7 @@ async function exercise(browser,origin,watch,family) {
     const batch=["SELECT 1","SELECT absent_column","SELECT 3"],bad=batch.join(";\n")+";";await declare(bad,batch);await setText(1,bad);
     await run();await tab("Statement 2 · Failed").waitFor();await tab("Statement 3 · Not run").waitFor();await note("1054 · SQLSTATE 42S22").waitFor();
     await tab("Statement 1 · Completed").click();await by("sample","1, 1").waitFor();
-    await set({limit:true});await setText(1,sample+";");await run();await page.getByText(/Result retention ended · 1 rows? retained/).waitFor();
-    await set({limit:false});await setText(1,"CALL multiple_sets();");await run();await page.getByLabel("Result set",{exact:true}).selectOption("1");await by("sample","1, 2").waitFor();
+    await setText(1,"CALL multiple_sets();");await run();await page.getByLabel("Result set",{exact:true}).selectOption("1");await by("sample","1, 2").waitFor();
     const slow=["SELECT 1","SELECT SLEEP(8)","SELECT 3"],sleep=slow.join(";\n")+";";await declare(sleep,slow);await setText(1,sleep);
     await run();await tab("Statement 2 · Running").waitFor();
     await tab("Query 2").click();await setText(2,"SELECT 246;");await run();await by("sample","1, 1").waitFor();

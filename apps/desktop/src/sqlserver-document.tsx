@@ -1,16 +1,17 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
-import type {ExportJob,QueryExportRequest,SqlServerExecution,SqlServerCatalogColumn,SqlServerCatalogObject,SqlServerOpened,SqlServerTransaction} from "../../../packages/contracts/src/index";
+import type {ExportJob,QueryRunSource,SqlServerExecution,SqlServerCatalogColumn,SqlServerCatalogObject,SqlServerOpened,SqlServerTransaction} from "../../../packages/contracts/src/index";
 import {Icon} from "./icons";
 import {blankDraft,createEditor,isSameDraft,readDraft,replaceWithFormat,type CatalogCompletion} from "./sql-editor";
 import {catalogText} from "./catalog-identifier";
 import {TableDialog} from "./table-forms";
 import {nativeError,problem,server,transactionName} from "./sqlserver-native";
 import {ServerResults} from "./sqlserver-results";
-import {QueryExportButton} from "./query-export";
+import {QueryExportButton,useResultExport} from "./query-export";
 import {ObjectRows} from "./explorer";
 
 const text=(value:string)=>catalogText(value).text;
 type Action="format"|"catalog"|"columns"|"execute"|"export"|"close";
+type SubmittedSql=Pick<QueryRunSource,"sql"|"start"|"end">;
 export function ServerDocument({opened,name,visible,side,closeRequested,keep,remove,newQuery}:{
   opened:SqlServerOpened;name:string;visible:boolean;side:boolean;closeRequested:boolean;keep:()=>void;remove:()=>void;newQuery:()=>void;
 }){
@@ -18,7 +19,9 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
   const [draft,setDraft]=useState(blankDraft),[tx,setTx]=useState<SqlServerTransaction|null>({depth:0,state:0}),[retired,setRetired]=useState(false);
   const [batch,setBatch]=useState<SqlServerExecution|null>(null),[issue,setIssue]=useState(""),[note,setNote]=useState("");
   const [action,working]=useState<Action|null>(null),lock=useRef<Action|null>(null),request=useRef(""),[canceling,setCanceling]=useState(false);
-  const sequence=useRef(0),exportSequence=useRef(0),exportRun=useRef<{id:string;sequence:number}|null>(null);
+  const sequence=useRef(0),exportInput=useRef<QueryRunSource|null>(null),exportRun=useRef<{id:string;source:QueryRunSource}|null>(null);
+  const [submitted,setSubmitted]=useState<SubmittedSql|null>(null);
+  const resultExport=useResultExport(visible,exportAccepted,job=>void exportSettled(job));
   const [pageSize,setPageSize]=useState(50);
   const [objects,setObjects]=useState<SqlServerCatalogObject[]|null>(null),[after,setAfter]=useState<number|null>(null);
   const [searchDraft,setSearchDraft]=useState(""),[search,setSearch]=useState("");
@@ -73,28 +76,32 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
     if(!begin("execute"))return;
     const token=crypto.randomUUID();request.current=token;setShowTx(false);setBatch(null);setNote("");setCanceling(false);
     try{const receipt=await server.execute(sessionId,token,++sequence.current,source,scope,start,finish);
-      if(live.current){setBatch(receipt);setTx(receipt.transaction);}
+      if(live.current){setBatch(receipt);setTx(receipt.transaction);setSubmitted(receipt.completedBatches===1?{sql:source,start,end:finish}:null);}
     }catch(e){if(live.current)failure(e,true);}finally{request.current="";end();if(live.current)setCanceling(false);}
   }
-  function exportRequest():QueryExportRequest|null{
+  function captureExport(source:SubmittedSql){
+    const input:QueryRunSource={engine:"sqlserver",sessionId,editorId:sessionId,previousRunId:batch?.runId??null,
+      ...source,bindings:[],sequence:++sequence.current};
+    exportInput.current=input;
+    return {kind:"run" as const,source:input};
+  }
+  function exportRequest(){
     const captured=editor.current && readDraft(editor.current.view);
     if(!visible || retired || lock.current || !captured?.source.trim())return null;
     const {source,from,to}=captured;
     if(source.length>524288 || new TextEncoder().encode(source).length>524288){setIssue("The SQL draft exceeds 512 KiB.");return null;}
-    const next=++sequence.current;exportSequence.current=next;
-    return {kind:"run",source:{engine:"sqlserver",sessionId,editorId:sessionId,previousRunId:batch?.runId ?? null,
-      sql:source,start:from,end:to,bindings:[],sequence:next}};
+    return captureExport({sql:source,start:from,end:to});
   }
-  function exportAccepted(job:ExportJob){
+  function exportAccepted(job:ExportJob,source:QueryRunSource){
     if(!begin("export"))return;
-    exportRun.current={id:job.id,sequence:exportSequence.current};setShowTx(false);setNote("");
+    exportRun.current={id:job.id,source};setShowTx(false);setNote("");
   }
   async function exportSettled(job:ExportJob){
     const run=exportRun.current;
-    if(!run || run.id!==job.id)return;
+    if(!run || run.id!==job.id || run.source.sequence===null)return;
     try{
-      const receipt=await server.execution(sessionId,run.sequence);
-      if(live.current && receipt){setBatch(receipt);setTx(receipt.transaction);}
+      const receipt=await server.execution(sessionId,run.source.sequence);
+      if(live.current && receipt){setBatch(receipt);setTx(receipt.transaction);setSubmitted(run.source);}
     }catch(e){if(live.current){setBatch(null);failure(e,true);}}
     finally{exportRun.current=null;end();}
   }
@@ -163,14 +170,16 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
       <button className="sql-button" disabled={action!=="execute" || canceling} onClick={()=>void cancel()}><Icon name="stop"/>{canceling?"Cancelling…":"Cancel"}</button>
       <QueryExportButton request={exportRequest} disabled={!allowed || !visible} label="Run batch and export first result set…"
         runLabel="Run batch and export first result set"
-        onAccepted={exportAccepted} onSettled={job=>void exportSettled(job)}/>
+        onAccepted={job=>{if(exportInput.current)exportAccepted(job,exportInput.current);}} onSettled={job=>void exportSettled(job)}/>
       <button className="sql-button sql-run-all" aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter" disabled={!allowed} onClick={()=>void execute("all")}><Icon name="runAll"/>Run all</button>
       <button className="sql-button sql-primary" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={!allowed} onClick={()=>void execute(selected?"selection":"batch")}><Icon name="run"/>{selected?"Run selection":"Run batch"}</button></div></header>
       <div className="sql-editor-area"><div className="sql-editor-host" ref={host}/></div>
       <div className="sql-meta"><span>{selected?"Selected SQL":"Current GO-delimited batch"}</span>{canUndo && <button className="text-action" onClick={undoFormat}>Undo formatting</button>}<span className="sql-caret">Ln {draft.line}, Col {draft.column}</span></div>
       {(issue || note) && <div role="status" className="sql-warning">{issue || note}{retired && <button className="text-action" onClick={newQuery}>Open fresh query</button>}</div>}
+      {resultExport.view}
       {batch ? <ServerResults key={batch.runId} batch={batch} sessionId={sessionId} name={name} visible={visible}
-        canRead={!retired && !action} pageSize={pageSize} choosePageSize={setPageSize}/> : <section className="tds-results"><header><h2>Results</h2></header><div className="sql-empty-output" role="status">{action==="execute"?"Running…":action==="export"?"Running batch for export…":issue?"No result receipt for this operation.":"Run SQL to see results."}</div></section>}
+        canRead={!retired && !action} pageSize={pageSize} choosePageSize={setPageSize}
+        reviewExport={submitted ? ()=>{if(!lock.current && visible && !retired)resultExport.review(captureExport(submitted));} : undefined}/> : <section className="tds-results"><header><h2>Results</h2></header><div className="sql-empty-output" role="status">{action==="execute"?"Running…":action==="export"?"Running batch for export…":issue?"No result receipt for this operation.":"Run SQL to see results."}</div></section>}
     </section>
     <footer className="status-bar"><span>{retired?"Unavailable":"SQL Server"} · {text(identity.edition)}</span><span>Login {text(identity.login)}</span>
       <span>SPID {identity.spid}</span><span>Transaction · {transactionName(tx)}{tx && tx.depth>0?" · Depth "+tx.depth:""}</span></footer>

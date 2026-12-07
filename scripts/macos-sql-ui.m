@@ -283,20 +283,23 @@ static void completed(NSUInteger expected) {
             @"The result list contained more than the requested statements.");
 }
 
-static void screenshot(NSString *path) {
-    if (!path) return;
+static CGRect screenshot(NSString *path) {
+    if (!path) return CGRectZero;
     require(path.absolutePath && [path.pathExtension.lowercaseString isEqualToString:@"png"], @"Pass an absolute PNG screenshot path.");
     if (!CGPreflightScreenCaptureAccess()) {
-        fprintf(stderr, "Window capture unavailable. No system settings changed.\n"); return;
+        fprintf(stderr, "Window capture unavailable. No system settings changed.\n"); return CGRectZero;
     }
     NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
     NSNumber *windowID = nil;
+    CGRect frame = CGRectZero;
     for (NSDictionary *window in windows) {
         if ([window[(id)kCGWindowOwnerPID] intValue] == product.processIdentifier &&
             [window[(id)kCGWindowLayer] intValue] == 0) {
             NSDictionary *bounds = window[(id)kCGWindowBounds];
             if ([bounds[@"Width"] doubleValue] >= 760 && [bounds[@"Height"] doubleValue] >= 480) {
-                windowID = window[(id)kCGWindowNumber]; break;
+                windowID = window[(id)kCGWindowNumber];
+                require(CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &frame), @"Missing window capture bounds.");
+                break;
             }
         }
     }
@@ -311,6 +314,7 @@ static void screenshot(NSString *path) {
             [[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil][NSFileSize] unsignedLongLongValue] > 5000,
             @"The test window could not be saved.");
     fprintf(stderr, "Window screenshot: %s\n", path.fileSystemRepresentation);
+    return frame;
 }
 
 static void exercise(NSString *screenshotPath) {
