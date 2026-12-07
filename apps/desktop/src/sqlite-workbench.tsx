@@ -8,6 +8,7 @@ import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExpl
 import { SqliteCatalog } from "./sqlite-catalog";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
+import { RailBrand } from "./brand";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import { sqliteApi, type FileReceipt } from "./sqlite-file-native";
 import { CloseReview } from "./workbench";
@@ -134,7 +135,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   });
   return <div className="workbench sqlite-shell" data-side={side} data-shared-explorer={!!shared}>
     <nav className="rail" aria-label="Workbench areas">
-      <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
+      <RailBrand/>
       <button className="rail-button" aria-controls="sqlite-explorer" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(value => !value)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled={!queries.docs.length && !canOpen} onClick={()=>queries.docs.length ? visit(queries.docs.at(-1)!.initial.editorId) : newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
     <ShortcutPreferences/></nav>

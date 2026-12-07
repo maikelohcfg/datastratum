@@ -1,4 +1,4 @@
-# DataStratum
+# <img src="apps/desktop/src/brand/datastratum-icon.svg" alt="" width="40" height="40" /> DataStratum
 
 > **Technical preview — not production-ready.** DataStratum 0.1.0 is an early technical preview for evaluation against disposable or non-critical databases. Interfaces, file formats and stored state may change between preview versions. There is no published release: you build it from source, and the resulting installers are unsigned. Do not point it at production systems you cannot afford to disturb. See [known limitations](#known-limitations).
 
@@ -147,6 +147,7 @@ Build the renderer once with `pnpm desktop:build`. Use `pnpm desktop:test --list
 - [Installer qualification, benchmarks and ten reproducible POC scenarios](docs/verification/release-candidate.md)
 - [Portable scheduled job example](docs/design/workspace-schedules-v1/example/datastratum.yaml) and [native formatter SDK](docs/plugin-development/README.md)
 - [Architecture decisions](docs/adr/README.md) and [initial threat model](docs/security/threat-model.md)
+- [DataStratum brand assets and usage](docs/design/brand.md)
 - [Current workbench shell palette review](docs/design/workbench-shell-v2/review.md)
 - [Approved PostgreSQL connection profile](docs/design/connection-setup-v1/review.md)
 - [Contributing](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), [security reporting](SECURITY.md), [governance](GOVERNANCE.md) and [changelog](CHANGELOG.md)

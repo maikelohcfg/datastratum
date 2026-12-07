@@ -10,6 +10,7 @@ import { DuckdbPreview } from "./duckdb-preview";
 import { checkedDuckdbData, duckdbDataCommand, DuckdbTableData } from "./duckdb-table-data";
 import { duckdbDataRelations, duckdbSource, sameSource, sourceLabel, sourceProblem } from "./duckdb-source-native";
 import { Icon } from "./icons";
+import { RailBrand } from "./brand";
 import {CommandPalette} from "./layout";
 import {DocumentTabs,useActiveExplorerObject,useExplorerAction,useRevealExplorerObject,WorkspacePresentation} from "./workspace-documents";
 import {CloseReview} from "./workbench";
@@ -220,7 +221,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     return false;
   });
   return <div className="workbench sqlite-shell duck-shell" data-side={side} data-shared-explorer={!!shared}>
-    <nav className="rail" aria-label="Workbench areas"><div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
+    <nav className="rail" aria-label="Workbench areas"><RailBrand/>
       <button className="rail-button" aria-controls="duck-explorer" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(old => !old)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled={!canOpen&&!queries.docs.length} onClick={()=>queries.docs.length?visit(queries.docs.at(-1)!.initial.editorId):newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
     <ShortcutPreferences/></nav>

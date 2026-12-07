@@ -1,3 +1,4 @@
+import { RailBrand } from "./brand";
 import { networkObject } from "./explorer-identity";
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -250,7 +251,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     return true;
   });
   return <div className="workbench kb-shell" data-side={side} data-shared-explorer={!!shared}>
-    <nav className="rail" aria-label="Workbench areas"><div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
+    <nav className="rail" aria-label="Workbench areas"><RailBrand/>
       <button className="rail-button" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(v => !v)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button><ShortcutPreferences/></nav>
     <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider"/><span className="workspace-name"><Icon name="workspace"/>Local workspace</span>

@@ -18,6 +18,7 @@ import type { DuckdbSourceReceipt, DuckdbSourceKind } from "./duckdb-source-nati
 import type { FileReceipt } from "./sqlite-file-native";
 import { ConnectionShell, type PaneProps } from "./connection-shell";
 import { useExplorerAction, WorkspacePresentation } from "./workspace-documents";
+import { WorkbenchOpening } from "./brand";
 import "./workbench.css";
 
 const ConnectionSheet=lazy(()=>import("./connection-sheet").then(m=>({default:m.ConnectionSheet})));
@@ -208,8 +209,8 @@ function LaunchSurface(){
   const [sqlServer,setSqlServer]=useState<boolean|null>(()=>isTauri()?null:false);
   useEffect(()=>{let active=true;if(isTauri())void invoke<boolean>("sqlserver_launcher").then(value=>{if(active)setSqlServer(value===true);},()=>{if(active)setSqlServer(false);});
     return ()=>{active=false;};},[]);
-  if(sqlServer===null)return <div className="empty-workspace" role="status">Opening workbench…</div>;
-  return sqlServer ? <Suspense fallback={<div className="empty-workspace" role="status">Opening SQL Server workbench…</div>}><SqlServerWorkbench/></Suspense>
+  if(sqlServer===null)return <WorkbenchOpening/>;
+  return sqlServer ? <Suspense fallback={<WorkbenchOpening message="Opening SQL Server workbench…"/>}><SqlServerWorkbench/></Suspense>
     : <ConnectionShell single={<Desktop/>} pane={props => <Desktop {...props}/>}/>;
 }
 initializeAppearance();

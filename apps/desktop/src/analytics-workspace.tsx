@@ -1,3 +1,4 @@
+import { RailBrand } from "./brand";
 import {ShortcutPreferences,shortcutAria,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import {useCallback,useContext,useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from "react";
 import { WorkspaceKey } from "./native";
@@ -160,7 +161,7 @@ export default function AnalyticsWorkbench({workspaceId,documentOpen,reopen,open
     job?.state==="cancelled"?"Operation cancelled.":job?.state==="failed"?"The operation failed.":null);
   return <>{!documentOpen && !shared && <div className="window-workspace-empty"><h2>Local analytics</h2><button className="text-action" onClick={reopen}>Open local analytics</button></div>}
     <div className="workbench analytics-shell" hidden={!documentOpen} data-shared-explorer={!!shared && !side} style={{"--side-width":side?"214px":"0px"} as CSSProperties}>
-    <nav className="rail" aria-label="Workbench areas"><div className="brand" aria-label="DataStratum"><span className="brand-mark"><b/><b/><b/></span></div>
+    <nav className="rail" aria-label="Workbench areas"><RailBrand/>
       <button className="rail-button" aria-pressed={side} aria-controls="analytics-nav" onClick={showSide}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
     <ShortcutPreferences/></nav>

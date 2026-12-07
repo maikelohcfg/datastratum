@@ -5,6 +5,8 @@
 }
 .connection-shell[data-explorer-open=false] { grid-template-columns: var(--window-rail-width) 0 minmax(0, 1fr); }
 .connection-shell::before { content: ""; grid-column: 1; grid-row: 1; background: var(--rail); }
+.window-brand { grid-column: 1; grid-row: 1; z-index: 1; }
+.connection-shell:has(.connection-pane:not([hidden]) .workbench > .rail) > .window-brand { display: none; }
 .window-explorer {
   grid-column: 2; grid-row: 1; min-height: 0; min-width: 0; overflow: auto; background: var(--side);
   border-right: 1px solid var(--line);
