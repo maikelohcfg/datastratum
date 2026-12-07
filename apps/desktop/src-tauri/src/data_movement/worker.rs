@@ -4,7 +4,9 @@ use super::{
     journal::Boundary,
     mapping, schema,
 };
-use datastratum_core::{MovementPhase, MovementReceipt, MovementStep, Row};
+use datastratum_core::{
+    DiagramObjectRef, MovementEngine, MovementPhase, MovementReceipt, MovementStep, Row,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -302,6 +304,21 @@ async fn anchored_table(destination: &dyn Relational, created: &Table) -> Result
     Ok(current)
 }
 
+async fn check_anchor(
+    destination: &dyn Relational,
+    created: &[Table],
+    object: &DiagramObjectRef,
+) -> Result<()> {
+    let table = created
+        .iter()
+        .find(|table| &table.object == object)
+        .ok_or_else(|| {
+            End::Failed("The reviewed dependency has no confirmed destination identity.".into())
+        })?;
+    anchored_table(destination, table).await?;
+    Ok(())
+}
+
 async fn migrate(
     running: &mut Running,
     source: &dyn Relational,
@@ -328,6 +345,16 @@ async fn migrate(
     }
     let mut created = Vec::with_capacity(plan.tables.len());
     for (definition, step) in plan.tables.iter().zip(&plan.create) {
+        if matches!(
+            destination.endpoint().engine,
+            MovementEngine::Sqlite | MovementEngine::Duckdb
+        ) {
+            for dependency in &definition.source.foreign_keys {
+                let target =
+                    DiagramObjectRef::new(&definition.destination.schema, &dependency.target.name);
+                check_anchor(destination, &created, &target).await?;
+            }
+        }
         if destination
             .inspect(&definition.destination)
             .await?
@@ -368,10 +395,11 @@ async fn migrate(
     }
     for step in &plan.finish {
         running.check_stop()?;
-        for table in &created {
-            anchored_table(destination, table).await?;
+        check_anchor(destination, &created, &step.object).await?;
+        if let Some(reference) = &step.reference {
+            check_anchor(destination, &created, reference).await?;
         }
-        apply_step(running, source, destination, step).await?;
+        apply_step(running, source, destination, &step.step).await?;
     }
     for (definition, created) in plan.tables.iter().zip(&created) {
         destination.check_current().await?;
@@ -406,7 +434,10 @@ async fn native(
         }
         let to = if let Some(schema) = pair.schema {
             let latest = source.schema(&pair.from).await?;
-            if latest.definition != schema.definition || !latest.issues.is_empty() {
+            if latest.object != pair.from
+                || latest.definition != schema.definition
+                || !latest.issues.is_empty()
+            {
                 return Err(End::Failed(
                     "The original native definition changed after review.".into(),
                 ));
@@ -438,7 +469,9 @@ async fn native(
                 )
             })?;
             let observed_schema = destination.schema(&observed).await?;
-            if observed_schema.definition != schema.definition || !observed_schema.issues.is_empty()
+            if observed_schema.object != observed
+                || observed_schema.definition != schema.definition
+                || !observed_schema.issues.is_empty()
             {
                 return Err(End::Failed(
                     "The freshly read native schema differed from the approved definition.".into(),

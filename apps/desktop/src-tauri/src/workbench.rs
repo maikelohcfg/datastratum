@@ -14,13 +14,13 @@ mod editors;
 #[cfg(test)]
 mod history_tests;
 pub(crate) mod live_diagram;
+mod local_query_export;
 mod movement;
-mod movement_mysql;
 mod movement_duckdb;
+mod movement_mysql;
 mod movement_postgres;
 mod movement_rows;
 mod movement_sqlite;
-mod local_query_export;
 mod mysql;
 pub(crate) mod mysql_editors;
 pub(crate) mod mysql_tables;

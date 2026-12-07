@@ -10,7 +10,10 @@ use super::{CatalogObject, Error, Failure, Family, IO_TIMEOUT, MysqlConnection, 
 pub use batch::{TableGridApply, TableGridBatch, TableGridEvidence};
 use datastratum_core::{MysqlTableEditKind, TableQuery, Value};
 pub use grid::TableGridCursor;
-pub use movement::{MovementColumn, MovementDefinition, MovementForeignKey, MovementIndex, MovementTable, MovementWrite};
+pub use movement::{
+    MovementColumn, MovementDefinition, MovementForeignKey, MovementIndex, MovementTable,
+    MovementWrite,
+};
 pub const TABLE_GRID_COLUMN_LIMIT: usize = schema::MAX_COLUMNS;
 use mysql_async::{Conn, prelude::Queryable};
 use rows::rows;

@@ -212,6 +212,12 @@ pub(crate) trait NativeObjects: Send + Sync {
 pub(crate) trait Relational: Send + Sync {
     fn endpoint(&self) -> &MovementEndpoint;
 
+    /// Native device and inode or volume and file ID. Local paths and table names
+    /// can alias this same physical storage.
+    fn local_file_identity(&self) -> Option<[u8; 24]> {
+        None
+    }
+
     /// Revalidate original workspace/session/revision/file ownership immediately before dispatch.
     async fn check_current(&self) -> Result<(), String>;
 

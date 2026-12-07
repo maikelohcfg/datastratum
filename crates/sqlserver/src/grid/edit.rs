@@ -146,6 +146,12 @@ impl GridPlan {
         if !table.can_insert || table.key.is_empty() || !(1..=256).contains(&rows.len()) {
             return Err(Error::new(Kind::Invalid));
         }
+        let bytes = serde_json::to_vec(rows)
+            .map_err(|_| Error::new(Kind::Limit))?
+            .len();
+        if bytes > super::BYTE_LIMIT {
+            return Err(Error::new(Kind::Limit));
+        }
         let indexes = super::movement::mapped_columns(table, columns)?;
         if !table.key.iter().all(|index| indexes.contains(index)) {
             return Err(Error::new(Kind::Invalid));

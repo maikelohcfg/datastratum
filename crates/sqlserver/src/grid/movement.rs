@@ -3,15 +3,16 @@ use super::{
     edit::{control, observe_row},
     meta, page_statement, select_rows,
 };
-use crate::{Error, Kind, PROBE_LIMIT, Session, Transaction, observe};
+use crate::{Error, Kind, Session};
 use datastratum_core::{DiagramObjectRef, MovementObjects, Row, TableQuery, Value};
 use std::collections::HashSet;
 use tokio::{sync::mpsc, time::timeout};
 
+#[derive(Debug)]
 pub enum MovementCommit {
     Committed,
     Rejected(Error),
-    Unknown,
+    Unknown(Error),
 }
 
 pub struct MovementSchema {
@@ -161,7 +162,7 @@ impl Session {
         output: mpsc::Sender<Vec<Row>>,
         byte_limit: usize,
     ) -> Result<(), Error> {
-        if table.key.is_empty() {
+        if table.key.is_empty() || !(3..=super::BYTE_LIMIT).contains(&byte_limit) {
             return Err(Error::new(Kind::Invalid));
         }
         let mut client = self.grid_client()?;
@@ -241,7 +242,10 @@ impl Session {
                     .ok_or_else(|| Error::new(Kind::Invalid))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if key_positions.is_empty() || rows.iter().any(|row| row.len() != indexes.len()) {
+        if key_positions.is_empty()
+            || !(1..=256).contains(&rows.len())
+            || rows.iter().any(|row| row.len() != indexes.len())
+        {
             return Err(Error::new(Kind::Invalid));
         }
         let mut client = self.grid_client()?;
@@ -287,8 +291,25 @@ impl Session {
         let foreign_keys = self.movement_rows(&format!(
             "SELECT fk.name, sc.name, ts.name, tt.name, tc.name, CONVERT(int,fk.update_referential_action), CONVERT(int,fk.delete_referential_action) FROM sys.foreign_keys fk JOIN sys.foreign_key_columns k ON fk.object_id=k.constraint_object_id JOIN sys.tables tt ON k.referenced_object_id=tt.object_id JOIN sys.schemas ts ON tt.schema_id=ts.schema_id JOIN sys.columns sc ON k.parent_object_id=sc.object_id AND k.parent_column_id=sc.column_id JOIN sys.columns tc ON k.referenced_object_id=tc.object_id AND k.referenced_column_id=tc.column_id WHERE fk.parent_object_id={id} ORDER BY fk.object_id,k.constraint_column_id"
         ), 4096).await?;
+        let major = self
+            .identity
+            .version
+            .split('.')
+            .next()
+            .and_then(|part| part.parse::<u16>().ok())
+            .unwrap_or(0);
+        let graph = if major >= 14 {
+            " OR is_node=1 OR is_edge=1"
+        } else {
+            ""
+        };
+        let ledger = if major >= 16 {
+            " OR ledger_type<>0"
+        } else {
+            ""
+        };
         let features = self.movement_rows(&format!(
-            "SELECT CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM sys.tables WHERE object_id={id} AND (temporal_type<>0 OR is_memory_optimized=1 OR is_filetable=1 OR is_node=1 OR is_edge=1 OR ledger_type<>0)) OR EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id={id}) OR EXISTS(SELECT 1 FROM sys.triggers WHERE parent_id={id}) OR EXISTS(SELECT 1 FROM sys.security_predicates WHERE target_object_id={id}) OR EXISTS(SELECT 1 FROM sys.indexes WHERE object_id={id} AND index_id>0 AND (type NOT IN (1,2) OR has_filter=1 OR is_disabled=1 OR is_hypothetical=1 OR ignore_dup_key=1)) OR EXISTS(SELECT 1 FROM sys.index_columns WHERE object_id={id} AND (is_included_column=1 OR is_descending_key=1 AND index_id IN (SELECT index_id FROM sys.indexes WHERE object_id={id} AND is_primary_key=1))) OR EXISTS(SELECT 1 FROM sys.foreign_keys WHERE parent_object_id={id} AND (is_disabled=1 OR is_not_trusted=1 OR is_not_for_replication=1)) THEN 1 ELSE 0 END), CONVERT(int,HAS_PERMS_BY_NAME(N'{}','OBJECT','VIEW DEFINITION'))",
+            "SELECT CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM sys.tables WHERE object_id={id} AND (temporal_type<>0 OR is_memory_optimized=1 OR is_filetable=1{graph}{ledger})) OR EXISTS(SELECT 1 FROM sys.columns WHERE object_id={id} AND collation_name<>CONVERT(sysname,DATABASEPROPERTYEX(DB_NAME(),'Collation'))) OR EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id={id}) OR EXISTS(SELECT 1 FROM sys.triggers WHERE parent_id={id}) OR EXISTS(SELECT 1 FROM sys.security_predicates WHERE target_object_id={id}) OR EXISTS(SELECT 1 FROM sys.indexes WHERE object_id={id} AND index_id>0 AND (type NOT IN (1,2) OR has_filter=1 OR is_disabled=1 OR is_hypothetical=1 OR ignore_dup_key=1)) OR EXISTS(SELECT 1 FROM sys.index_columns WHERE object_id={id} AND (is_included_column=1 OR is_descending_key=1 AND index_id IN (SELECT index_id FROM sys.indexes WHERE object_id={id} AND is_primary_key=1))) OR EXISTS(SELECT 1 FROM sys.foreign_keys WHERE parent_object_id={id} AND (is_disabled=1 OR is_not_trusted=1 OR is_not_for_replication=1)) THEN 1 ELSE 0 END), CONVERT(int,HAS_PERMS_BY_NAME(N'{}','OBJECT','VIEW DEFINITION'))",
             table.address().replace('\'', "''")
         ), 1).await?;
         let supported = features
@@ -305,58 +326,82 @@ impl Session {
     }
 
     pub async fn movement_apply_schema(&mut self, statements: &[String]) -> MovementCommit {
+        if statements.is_empty()
+            || statements.len() > 128
+            || statements.iter().map(String::len).sum::<usize>() > 512 * 1024
+        {
+            return MovementCommit::Rejected(Error::new(Kind::Limit));
+        }
         let mut client = match self.grid_client() {
             Ok(client) => client,
             Err(error) => return MovementCommit::Rejected(error),
         };
-        let mut dispatched = false;
-        let mut committing = false;
-        let result = timeout(READ_TIMEOUT, async {
-            control(
-                &mut client,
-                &self.budget,
-                "SET LOCK_TIMEOUT 5000; SET XACT_ABORT OFF; BEGIN TRANSACTION;",
+        // Execute the reviewed plan in one native request. Dynamic batches
+        // make statement compilation errors catchable at the outer level.
+        // The reply itself proves that rollback ran on the writing connection.
+        let mut sql = String::from(
+            "SET NOCOUNT ON; SET LOCK_TIMEOUT 5000; SET XACT_ABORT OFF;
+             DECLARE @dispatched bit=0, @committing bit=0;
+             BEGIN TRY
+               BEGIN TRANSACTION;",
+        );
+        for statement in statements {
+            use std::fmt::Write;
+            write!(
+                sql,
+                " SET @dispatched=1; EXEC sys.sp_executesql N'{}';
+                  IF @@TRANCOUNT<>1 OR XACT_STATE()<>1
+                    THROW 50001, 'The reviewed SQL Server transaction changed', 1;",
+                statement.replace('\'', "''"),
             )
-            .await?;
-            for statement in statements {
-                dispatched = true;
-                control(&mut client, &self.budget, statement).await?;
-                self.budget.reset(PROBE_LIMIT);
-                let (identity, state) = observe(&mut client).await?;
-                if identity != self.identity || state != (Transaction { depth: 1, state: 1 }) {
-                    return Err(Error::new(Kind::OutcomeUnknown));
-                }
-            }
-            committing = true;
-            control(&mut client, &self.budget, "COMMIT TRANSACTION;").await?;
-            Ok(())
-        })
+            .expect("writing to a string");
+        }
+        sql.push_str(
+            " SET @committing=1; COMMIT TRANSACTION;
+              SELECT CONVERT(int,0),CONVERT(int,NULL),CONVERT(int,NULL),CONVERT(int,NULL),CONVERT(int,NULL);
+             END TRY
+             BEGIN CATCH
+              DECLARE @number int=ERROR_NUMBER(), @state int=ERROR_STATE(),
+                      @severity int=ERROR_SEVERITY(), @line int=ERROR_LINE(), @rolled_back bit=0;
+              IF @@TRANCOUNT>0
+              BEGIN
+                ROLLBACK TRANSACTION;
+                IF @@TRANCOUNT=0 AND XACT_STATE()=0 SET @rolled_back=1;
+              END;
+              SELECT CONVERT(int,CASE WHEN @dispatched=0 OR @rolled_back=1 OR (@committing=0 AND @number=1205)
+                     THEN 1 ELSE 2 END),@number,@state,@severity,@line;
+             END CATCH;",
+        );
+        let reply = match timeout(
+            READ_TIMEOUT,
+            select_rows(&mut client, &self.budget, &Statement::new(sql), 1),
+        )
         .await
-        .unwrap_or_else(|_| Err(Error::new(Kind::TimedOut)));
-        match result {
-            Ok(()) => MovementCommit::Committed,
-            Err(_) if committing => MovementCommit::Unknown,
-            Err(error) => {
-                let rollback = timeout(READ_TIMEOUT, async {
-                    self.budget.reset(PROBE_LIMIT);
-                    let (identity, state) = observe(&mut client).await?;
-                    if identity != self.identity || dispatched && state.depth == 0 {
-                        return Err(Error::new(Kind::OutcomeUnknown));
-                    }
-                    control(
-                        &mut client,
-                        &self.budget,
-                        "IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;",
-                    )
-                    .await
-                })
-                .await;
-                if !dispatched || matches!(rollback, Ok(Ok(()))) {
-                    MovementCommit::Rejected(error)
-                } else {
-                    MovementCommit::Unknown
-                }
-            }
+        {
+            Ok(Ok(reply)) if !reply.limited => reply.rows,
+            Ok(Err(error)) => return MovementCommit::Unknown(error),
+            Ok(Ok(_)) => return MovementCommit::Unknown(Error::new(Kind::Limit)),
+            Err(_) => return MovementCommit::Unknown(Error::new(Kind::TimedOut)),
+        };
+        let [row] = reply.as_slice() else {
+            return MovementCommit::Unknown(Error::new(Kind::OutcomeUnknown));
+        };
+        let number = |i| match row.get(i) {
+            Some(Value::Int64(value)) => value.parse::<u32>().ok(),
+            _ => None,
+        };
+        let error = Error {
+            number: number(1),
+            state: number(2).and_then(|value| u8::try_from(value).ok()),
+            severity: number(3).and_then(|value| u8::try_from(value).ok()),
+            line: number(4),
+            connection_retired: true,
+            ..Error::new(Kind::Server)
+        };
+        match number(0) {
+            Some(0) => MovementCommit::Committed,
+            Some(1) => MovementCommit::Rejected(error),
+            _ => MovementCommit::Unknown(error),
         }
     }
 }

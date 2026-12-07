@@ -15,12 +15,17 @@ use uuid::Uuid;
 struct Catalog {
     endpoint: MovementEndpoint,
     table: Table,
+    file_identity: Option<[u8; 24]>,
 }
 
 #[async_trait::async_trait]
 impl Relational for Catalog {
     fn endpoint(&self) -> &MovementEndpoint {
         &self.endpoint
+    }
+
+    fn local_file_identity(&self) -> Option<[u8; 24]> {
+        self.file_identity
     }
 
     async fn check_current(&self) -> Result<(), String> {
@@ -56,6 +61,7 @@ impl Relational for Catalog {
 
 fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalog> {
     Arc::new(Catalog {
+        file_identity: None,
         endpoint: MovementEndpoint {
             id: MovementEndpointId {
                 workspace_id: Uuid::new_v4().to_string(),
@@ -149,6 +155,30 @@ async fn keyless_destination_is_blocked_before_dispatch() {
     );
 }
 
+#[tokio::test]
+async fn local_file_alias_is_detected_independently_of_labels_and_table_names() {
+    let mut source = catalog("cluster1.database42", "reader", true);
+    let mut destination = catalog("cluster1.database43", "writer", true);
+    let first = Arc::get_mut(&mut source).unwrap();
+    first.endpoint.name = "original.sqlite3".into();
+    first.endpoint.engine = MovementEngine::Sqlite;
+    first.file_identity = Some([48; 24]);
+    let second = Arc::get_mut(&mut destination).unwrap();
+    second.endpoint.name = "renamed.sqlite3".into();
+    second.endpoint.engine = MovementEngine::Sqlite;
+    second.table.object.name = "separate".into();
+    second.file_identity = Some([48; 24]);
+    assert!(
+        preview(source.clone(), destination.clone())
+            .await
+            .issues
+            .iter()
+            .any(|issue| issue.contains("different destination file"))
+    );
+    Arc::get_mut(&mut destination).unwrap().file_identity = Some([49; 24]);
+    assert!(preview(source, destination).await.issues.is_empty());
+}
+
 #[test]
 fn bounded_unicode_and_temporal_types_have_distinct_meaning() {
     assert!(!mapping::lossless(
@@ -182,12 +212,14 @@ fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
             rows_verified: "100".into(),
             steps_committed: 0,
             steps_verified: 0,
-            message: "Dispatching another page.".into(),
+            message: "Native diagnostic might contain a private value.".into(),
         },
     };
     let journal = Journal::open(directory.path()).unwrap();
     journal.begin("main", &record).unwrap();
     journal.save(&record, Boundary::Dispatch).unwrap();
+    let persisted = journal.read("main", &record.receipt.id).unwrap().unwrap();
+    assert!(!persisted.receipt.message.contains("private value"));
     drop(journal);
     let reopened = Journal::open(directory.path()).unwrap();
     let saved = reopened.read("main", &record.receipt.id).unwrap().unwrap();

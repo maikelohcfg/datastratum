@@ -39,6 +39,7 @@ impl KeyPayload {
     }
 }
 
+#[derive(Debug)]
 pub enum KeyMovementOutcome {
     Committed,
     Rejected(Error),
@@ -170,6 +171,11 @@ impl KeyMovement {
             }
         }
         let mut wire = self.open().await?;
+        // An evicting server can reclaim keys before it enters EVAL. Check on
+        // this socket before dispatch and recheck inside the script as well.
+        timeout(IO_DEADLINE, check_destination(&mut wire))
+            .await
+            .map_err(|_| Error::TimedOut)??;
         let count = rows.len().to_string();
         let expiry = rows
             .iter()
@@ -229,6 +235,23 @@ impl KeyMovement {
             Ok(Err(error)) => KeyMovementOutcome::Unknown(error),
             Err(_) => KeyMovementOutcome::Unknown(Error::TimedOut),
         })
+    }
+}
+
+async fn check_destination(wire: &mut Wire) -> Result<(), Error> {
+    let Header::Bulk(size) = wire.reply("INFO", &[b"INFO", b"memory"]).await? else {
+        return Err(Error::Protocol);
+    };
+    let info = wire.body(size, 64 * 1024).await?;
+    if info.split(|byte| *byte == b'\n').any(|line| {
+        matches!(
+            line.strip_suffix(b"\r").unwrap_or(line),
+            b"maxmemory:0" | b"maxmemory_policy:noeviction"
+        )
+    }) {
+        Ok(())
+    } else {
+        Err(Error::MovementEviction)
     }
 }
 
@@ -366,7 +389,7 @@ mod tests {
         }
     }
 
-    async fn transfer(source: &KeyMovement, destination: &KeyMovement) {
+    async fn transfer(source: &KeyMovement, destination: &KeyMovement, local: &KeyMovement) {
         assert_eq!(source.reader().await.unwrap().count().await.unwrap(), 0);
         assert_eq!(
             destination.reader().await.unwrap().count().await.unwrap(),
@@ -403,15 +426,23 @@ mod tests {
         assert!(seen.contains(b"bin\x00\xff".as_slice()));
 
         let mut reader = source.reader().await.unwrap();
-        let images = [
+        let mut images = vec![
             reader.image(b"").await.unwrap().unwrap(),
             reader.image(b"bin\x00\xff").await.unwrap().unwrap(),
         ];
+        for key in seen
+            .iter()
+            .filter(|key| !key.is_empty() && key.as_slice() != b"bin\x00\xff")
+        {
+            images.push(reader.image(key).await.unwrap().unwrap());
+        }
         assert_eq!(images[1].expires_at, Some(deadline));
-        match destination.append(&images).await.unwrap() {
-            KeyMovementOutcome::Committed => (),
-            KeyMovementOutcome::Rejected(error) | KeyMovementOutcome::Unknown(error) => {
-                panic!("Fixture could not restore native images: {error}")
+        for page in images.chunks(PAGE_KEYS) {
+            match destination.append(page).await.unwrap() {
+                KeyMovementOutcome::Committed => (),
+                KeyMovementOutcome::Rejected(error) | KeyMovementOutcome::Unknown(error) => {
+                    panic!("Fixture could not restore native images: {error}")
+                }
             }
         }
         let mut observed = destination.reader().await.unwrap();
@@ -443,14 +474,18 @@ mod tests {
         };
         let corrupt = KeyImage {
             key: b"corrupt".to_vec(),
-            payload: KeyPayload::Dump(vec![0; 13]),
+            payload: KeyPayload::Dump(vec![b'x'; 13]),
             expires_at: None,
         };
-        assert!(matches!(
-            destination.append(&[new_key, corrupt]).await.unwrap(),
-            KeyMovementOutcome::Rejected(Error::MovementRestore(_))
-        ));
-        assert_eq!(observed.count().await.unwrap(), 2);
+        let outcome = destination.append(&[new_key, corrupt]).await.unwrap();
+        assert!(
+            matches!(
+                outcome,
+                KeyMovementOutcome::Rejected(Error::MovementRestore(_))
+            ),
+            "Unexpected corrupt image outcome: {outcome:?}"
+        );
+        assert_eq!(observed.count().await.unwrap(), 281);
 
         let expired = KeyImage {
             key: b"expired".to_vec(),
@@ -463,12 +498,87 @@ mod tests {
         ));
         assert!(observed.image(b"expired").await.unwrap().is_none());
 
+        let mut destination_admin = destination.open().await.unwrap();
+        expect(
+            &mut destination_admin,
+            "CONFIG",
+            &[b"CONFIG", b"SET", b"maxmemory", b"536870912"],
+            b"OK",
+        )
+        .await
+        .unwrap();
+        expect(
+            &mut destination_admin,
+            "CONFIG",
+            &[b"CONFIG", b"SET", b"maxmemory-policy", b"allkeys-lru"],
+            b"OK",
+        )
+        .await
+        .unwrap();
+        let guarded = KeyImage {
+            key: b"eviction-guard".to_vec(),
+            payload: KeyPayload::String(b"guard".to_vec()),
+            expires_at: None,
+        };
+        assert!(matches!(
+            destination.append(&[guarded]).await,
+            Err(Error::MovementEviction)
+        ));
+        assert!(observed.image(b"eviction-guard").await.unwrap().is_none());
+        expect(
+            &mut destination_admin,
+            "CONFIG",
+            &[b"CONFIG", b"SET", b"maxmemory-policy", b"noeviction"],
+            b"OK",
+        )
+        .await
+        .unwrap();
+        expect(
+            &mut destination_admin,
+            "CONFIG",
+            &[b"CONFIG", b"SET", b"maxmemory", b"0"],
+            b"OK",
+        )
+        .await
+        .unwrap();
+
         seed(source, b"bin\x00\xff", b"changed", Some(deadline)).await;
         let changed = reader.image(b"bin\x00\xff").await.unwrap().unwrap();
         assert!(changed.payload != images[1].payload);
         assert!(observed.image(b"bin\x00\xff").await.unwrap().as_ref() == Some(&images[1]));
         seed(source, b"already-expired", b"value", Some(1)).await;
         assert!(reader.image(b"already-expired").await.unwrap().is_none());
+
+        let mut source_wire = source.open().await.unwrap();
+        assert!(matches!(
+            source_wire
+                .reply("HSET", &[b"HSET", b"hash", b"bin\x00", b"\xff"])
+                .await
+                .unwrap(),
+            Header::Integer(1)
+        ));
+        let hash = reader.image(b"hash").await.unwrap().unwrap();
+        assert!(matches!(&hash.payload, KeyPayload::Dump(_)));
+        assert!(matches!(
+            local.append(std::slice::from_ref(&hash)).await.unwrap(),
+            KeyMovementOutcome::Committed
+        ));
+        assert!(
+            local
+                .reader()
+                .await
+                .unwrap()
+                .image(b"hash")
+                .await
+                .unwrap()
+                .as_ref()
+                == Some(&hash)
+        );
+        assert!(matches!(
+            destination.append(&[hash]).await.unwrap(),
+            KeyMovementOutcome::Rejected(Error::MovementRestore(_) | Error::MovementRoundTrip)
+        ));
+        assert!(observed.image(b"hash").await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -488,7 +598,8 @@ mod tests {
         ] {
             let source = fixture(source_engine, source_port, 12).await;
             let destination = fixture(destination_engine, destination_port, 13).await;
-            transfer(&source, &destination).await;
+            let local = fixture(source_engine, source_port, 14).await;
+            transfer(&source, &destination, &local).await;
         }
     }
 }

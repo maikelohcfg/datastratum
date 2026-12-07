@@ -174,6 +174,10 @@ impl Relational for Endpoint {
         &self.endpoint
     }
 
+    fn local_file_identity(&self) -> Option<[u8; 24]> {
+        Some(self.movement.file_identity())
+    }
+
     async fn check_current(&self) -> Result<(), String> {
         let _owner = self.owner().await?;
         let movement = self.movement.clone();

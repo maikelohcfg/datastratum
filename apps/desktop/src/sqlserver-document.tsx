@@ -194,7 +194,7 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
           {label:"Open Table Data",icon:"table",run:()=>openGrid(item)},
           ...(item.kind!=="view" ? [{label:"Show in diagram",icon:"schema" as const,run:()=>showInDiagram(item)}] : []),
           {label:"Copy qualified name",icon:"file",run:()=>copyExplorerName(qualifiedExplorerName(identityFor(item)),notice)},
-          {label:"Transfer data…",icon:"activity",run:()=>transfer(item)},
+          ...(item.kind!=="view" ? [{label:"Transfer data…",icon:"activity" as const,run:()=>transfer(item)}] : []),
         ],
       }))}/></ul>}
       {after!==null && <button className="text-action" disabled={!!action || retired} onClick={()=>void browse(after)}>More objects</button>}

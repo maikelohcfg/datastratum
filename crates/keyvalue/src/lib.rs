@@ -7,9 +7,9 @@ mod scan;
 mod tests;
 
 pub use connection::{
-    DatabaseIndexes, GridChange, GridOutcome, GridRequest, HashValue, KeyConnection,
-    KeyImage, KeyMovement, KeyMovementOutcome, KeyMovementReader, KeyPayload, StringConflict, StringEditOutcome,
-    Transport,
+    DatabaseIndexes, GridChange, GridOutcome, GridRequest, HashValue, KeyConnection, KeyImage,
+    KeyMovement, KeyMovementOutcome, KeyMovementReader, KeyPayload, StringConflict,
+    StringEditOutcome, Transport,
 };
 use datastratum_core::{KeyObservation, KeyStringPreview};
 pub use scan::{KeyScan, ScanBatch};

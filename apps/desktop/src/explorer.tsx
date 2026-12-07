@@ -202,18 +202,19 @@ function matchingObject(current: ExplorerObject | null, object: ExplorerObject) 
   return !!current && explorerObjectKey(current) === explorerObjectKey(object);
 }
 
-function usePinnedObject<T>(reveal: ExplorerReveal | null, listed: boolean, find: (name: string) => Promise<T | null>, notice: Navigation["notice"]) {
+function usePinnedObject<T>(reveal: ExplorerReveal | null, listed: boolean, find: (name: string, signal: AbortSignal) => Promise<T | null>, notice: Navigation["notice"]) {
   const [pin, setPin] = useState<{ serial: number; object: T } | null>(null);
   const request = reveal?.serial;
   useEffect(() => {
     if (!reveal || listed) return;
-    let live = true;
-    void find(reveal.object.name).then(object => {
-      if (!live) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void find(reveal.object.name, signal).then(object => {
+      if (signal.aborted) return;
       if (object) setPin({ serial: reveal.serial, object });
       else notice("This object is unavailable in Explorer.");
-    }, reason => { if (live) notice(nativeMessage(reason, "This object could not be revealed in Explorer.")); });
-    return () => { live = false; };
+    }, reason => { if (!signal.aborted) notice(nativeMessage(reason, "This object could not be revealed in Explorer.")); });
+    return () => controller.abort();
   }, [request, listed]);
   return pin?.serial === request ? pin?.object : undefined;
 }
@@ -257,7 +258,7 @@ function PostgresObjects({ source, schema, dispatch, search }: { source: Databas
     if (source.target.environmentLaunched && first && !search) signalReady(source.target.sessionId, first);
   }, [first, source.target.sessionId, source.target.environmentLaunched, search]);
   const { reveal, current, notice } = useObjectNavigation(source.workspace, source.target.sessionId, schema);
-  const pinned = usePinnedObject(page.started && !page.busy ? reveal : null, page.entries.some(object => object.name === reveal?.object.name), async name => {
+  const pinned = usePinnedObject(page.started && !page.busy ? reveal : null, page.entries.some(object => object.name === reveal?.object.name), async (name, signal) => {
     let after: string | null = null;
     const cursors = new Set<string>();
     do {
@@ -267,7 +268,7 @@ function PostgresObjects({ source, schema, dispatch, search }: { source: Databas
       after = result.nextAfter;
       if (after && cursors.has(after)) break;
       if (after) cursors.add(after);
-    } while (after);
+    } while (after && !signal.aborted);
     return null;
   }, notice);
   const entries = pinned && !page.entries.some(object => object.name === pinned.name) ? [pinned, ...page.entries] : page.entries;
@@ -304,14 +305,14 @@ function MysqlObjectPages({ source, dispatch, search }: { source: DatabaseSource
     return { entries: result.objects.map(object => ({ ...object, after })), next: result.nextAfter };
   });
   const { reveal, current, notice } = useObjectNavigation(source.workspace, source.target.sessionId, source.target.database);
-  const pinned = usePinnedObject(page.started && !page.busy ? reveal : null, page.entries.some(object => object.name === reveal?.object.name), async name => {
+  const pinned = usePinnedObject(page.started && !page.busy ? reveal : null, page.entries.some(object => object.name === reveal?.object.name), async (name, signal) => {
     let after: string | null = null;
     do {
       const result = await mysqlObjects(owner, after, source.workspace, name, "discover");
       const object = result.objects.find(object => object.name === name);
       if (object) return { ...object, after };
       after = result.nextAfter;
-    } while (after);
+    } while (after && !signal.aborted);
     return null;
   }, notice);
   const entries = pinned && !page.entries.some(object => object.name === pinned.name) ? [pinned, ...page.entries] : page.entries;
@@ -551,7 +552,7 @@ function SqliteObjectRows({ workspace, receipt, dispatch }: { workspace: string;
   useReachObject(reveal, page, row => row.object.name === reveal?.object.name, notice);
   const key = search.trim().toLowerCase();
   const entries = page.entries.filter(row => !key || row.object.name.toLowerCase().includes(key) || row.object.name === reveal?.object.name);
-  return <><li className="explorer-catalog-search"><input type="search" aria-label="Search tables and views" placeholder="Search tables and views"
+  return <><li className="explorer-catalog-search"><input type="search" aria-label="Search Explorer tables and views" placeholder="Search tables and views"
     value={search} maxLength={128} onChange={event => { navigation.clearReveal(); setSearch(event.target.value); }}/></li>
     <ObjectRows reveal={focusedObject(reveal)} rows={entries.map(({ object, pageId, schemaVersion }) => {
       const id = localObject("sqlite", receipt.sessionId, receipt.name, "main", object.name);

@@ -469,9 +469,9 @@ impl Relational for Adapter {
                 "SQL Server acknowledged the reviewed schema transaction.".into(),
             ),
             MovementCommit::Rejected(error) => (Commit::Rejected, error.to_string()),
-            MovementCommit::Unknown => (
+            MovementCommit::Unknown(error) => (
                 Commit::Unknown,
-                "SQL Server did not confirm the schema transaction outcome.".into(),
+                format!("SQL Server did not confirm the schema transaction outcome. {error}"),
             ),
         };
         Ok(BatchWrite {

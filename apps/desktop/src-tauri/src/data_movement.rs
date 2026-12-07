@@ -120,7 +120,11 @@ impl DataMovement {
         let label =
             |endpoint: &MovementEndpoint| format!("{} / {}", endpoint.name, endpoint.database);
         let object = |name: &DiagramObjectRef| {
-            if name.schema.is_empty() { name.name.clone() } else { format!("{}.{}", name.schema, name.name) }
+            if name.schema.is_empty() {
+                name.name.clone()
+            } else {
+                format!("{}.{}", name.schema, name.name)
+            }
         };
         let source = match review.request.source_objects.as_slice() {
             [one] => format!("{} · {}", label(&review.source), object(one)),
@@ -272,6 +276,12 @@ async fn review_relational(
 ) -> Result<Option<Plan>> {
     let request = &review.request;
     let issues = &mut review.issues;
+    if let Some(file) = source.local_file_identity()
+        && destination.local_file_identity() == Some(file)
+    {
+        issues.push("Choose a different destination file. The native writer needs access that the source snapshot holds on this file.".into());
+        return Ok(None);
+    }
     match request.mode {
         MovementMode::Copy => {
             let from = table(source.as_ref(), &request.source_objects[0]).await?;
@@ -363,6 +373,7 @@ async fn review_relational(
                     ));
                 }
             }
+            review.steps.extend(plan.conversions.iter().cloned());
             review.steps.extend(plan.create.iter().cloned());
             review
                 .steps
@@ -373,7 +384,9 @@ async fn review_relational(
                     ),
                     statement: None,
                 }));
-            review.steps.extend(plan.finish.iter().cloned());
+            review
+                .steps
+                .extend(plan.finish.iter().map(|step| step.step.clone()));
             Ok(Some(Plan::Migrate {
                 source,
                 destination,
@@ -410,7 +423,14 @@ async fn review_native(
             statement: None,
         });
         review.steps.push(MovementStep {
-            description: "SCAN reads a live keyspace. Pause other writes to the source for a stable copy.".into(),
+            description:
+                "SCAN reads a live keyspace. Pause other writes to the source for a stable copy."
+                    .into(),
+            statement: None,
+        });
+    } else if review.source.engine == Mongodb {
+        review.steps.push(MovementStep {
+            description: "MongoDB uses a snapshot when the source topology supports it. Writes to a standalone source can change which documents the copy sees.".into(),
             statement: None,
         });
     }
@@ -459,6 +479,12 @@ async fn review_native(
                     .into();
                 match source.schema(&pair.from).await {
                     Ok(schema) => {
+                        if schema.object != pair.from {
+                            return Err(
+                                "The native schema no longer matches the reviewed source object."
+                                    .into(),
+                            );
+                        }
                         review.issues.extend(schema.issues.iter().cloned());
                         match destination.plan_schema(&schema, &pair.to) {
                             Ok(steps) => {
@@ -567,6 +593,18 @@ pub(crate) async fn data_movement_review(
     };
     if let Some(reason) = &review.destination.write_blocker {
         review.issues.push(reason.clone());
+    }
+    if matches!(
+        review.source.engine,
+        datastratum_core::MovementEngine::Duckdb
+    ) || matches!(
+        review.destination.engine,
+        datastratum_core::MovementEngine::Duckdb
+    ) {
+        review.steps.push(MovementStep {
+            description: "DuckDB checks the selected file and table definition before native requests. An external table replacement with the same name and definition can retain the same identity evidence.".into(),
+            statement: None,
+        });
     }
     let plan = match (source, destination) {
         (Endpoint::Relational(source), Endpoint::Relational(destination)) => {

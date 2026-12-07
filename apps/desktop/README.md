@@ -548,6 +548,8 @@ For new objects, open the source database or local database's Explorer actions a
 
 The receipt records acknowledged writes and independent destination checks separately. **Stop after this write** settles the current write before stopping. Reopen the workflow and choose an entry under **Recent receipts** to see saved progress. An uncertain acknowledgement remains visible after a restart and requires checking the destination before starting another write.
 
+SQL Server uses the database opened by its environment launcher. Standalone MongoDB reads can see concurrent changes to the source. SQLite and DuckDB require separate source and destination files so the source snapshot and writer can coexist. DuckDB checks the selected file and table definition before each write. A table replaced externally with the same name and definition between DuckDB requests can look identical to the desktop.
+
 ### Transfer PostgreSQL customers to MySQL
 
 Open the source table from a saved PostgreSQL connection and choose **Transfer to MySQL…** in Table Data. Pick a saved MySQL connection and an existing InnoDB table. Check the seven column mappings, inspect the timestamp and select **Store UTC calendar values** if that is how the destination should represent the instant. **Review transfer…** shows the exact source, destination, row count and transaction limits. Confirm the named destination to begin.

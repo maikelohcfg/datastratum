@@ -116,6 +116,10 @@ const CHANGED: &str = "The selected SQLite table definition changed before the o
 const TOO_WIDE: &str = "The SQLite table exceeds the data movement metadata budget.";
 
 impl Movement {
+    pub fn file_identity(&self) -> [u8; 24] {
+        self.id.bytes()
+    }
+
     pub fn check(&self) -> Result<()> {
         self.loc
             .verify(crate::Intent::Open)

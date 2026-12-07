@@ -46,6 +46,7 @@ fn reviewed_cross_engine_copy_and_migration() {
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .unwrap();
+    let pg_schema = format!("movement_fixture_{}", uuid::Uuid::new_v4().simple());
     let (pg, other, pg_schema, mysql_schema, pg_owner) = block_on(async {
         let workspaces = app.state::<Workspaces>();
         let root = workspaces.sole();
@@ -82,18 +83,21 @@ fn reviewed_cross_engine_copy_and_migration() {
             .unwrap();
         let fields = material.fields.clone();
         let mut pg_live = material.connect(None).await.unwrap();
+        command(&mut pg_live.session, &format!("CREATE SCHEMA {pg_schema}"))
+            .await
+            .unwrap();
         for statement in [
-            "DROP TABLE IF EXISTS public.movement_fixture_child, public.movement_fixture_parent, public.movement_fixture_source, public.movement_fixture_return, public.movement_mysql_child, public.movement_mysql_parent",
             "CREATE TABLE public.movement_fixture_source (id BIGINT PRIMARY KEY, amount NUMERIC(18,4) NOT NULL, label VARCHAR(80), payload BYTEA, stamp TIMESTAMP(6))",
             "INSERT INTO public.movement_fixture_source VALUES (1,1234567890.1234,NULL,decode('00ff','hex'),NULL), (2,0.0000,'',decode('','hex'),'2026-12-07 09:23:45.123456'), (9007199254740993,-0.0001,'λ📦',NULL,'2026-12-07 12:00:00')",
             "CREATE TABLE public.movement_fixture_return (LIKE public.movement_fixture_source INCLUDING ALL)",
             "CREATE TABLE public.movement_fixture_parent (id BIGINT PRIMARY KEY, label VARCHAR(40) NOT NULL DEFAULT 'seed')",
-            "CREATE TABLE public.movement_fixture_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES public.movement_fixture_parent(id) ON DELETE RESTRICT ON UPDATE RESTRICT, label VARCHAR(40) NOT NULL DEFAULT 'test')",
+            "CREATE TABLE public.movement_fixture_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES public.movement_fixture_parent(id) ON DELETE RESTRICT ON UPDATE RESTRICT, label VARCHAR(40) NOT NULL DEFAULT 'test', note VARCHAR(30))",
             "CREATE INDEX movement_fixture_by_parent ON public.movement_fixture_child(parent_id)",
             "INSERT INTO public.movement_fixture_parent (id) VALUES (1)",
             "INSERT INTO public.movement_fixture_child (id,parent_id) VALUES (2,1)",
         ] {
-            command(&mut pg_live.session, statement).await.unwrap();
+            let statement = statement.replace("public.", &format!("{pg_schema}."));
+            command(&mut pg_live.session, &statement).await.unwrap();
         }
         let WorkbenchContext::Connected { target: pg_target } = root
             .workbench
@@ -131,7 +135,7 @@ fn reviewed_cross_engine_copy_and_migration() {
         (
             json!({"workspaceId":root.key(),"sessionId":pg_target.session_id}),
             json!({"workspaceId":second.key(),"sessionId":mysql_target.session_id}),
-            "public",
+            pg_schema,
             mysql_target.database,
             pg_owner,
         )
@@ -139,7 +143,7 @@ fn reviewed_cross_engine_copy_and_migration() {
     let endpoints = call(&window, "data_movement_endpoints", json!({}));
     assert_eq!(endpoints.as_array().unwrap().len(), 2);
     for (endpoint, schema, table) in [
-        (&pg, pg_schema, "movement_fixture_source"),
+        (&pg, pg_schema.as_str(), "movement_fixture_source"),
         (&other, mysql_schema.as_str(), "movement_fixture_target"),
     ] {
         let listing = call(
@@ -202,9 +206,9 @@ fn reviewed_cross_engine_copy_and_migration() {
             .await
             .unwrap();
         let mut live = material.connect(None).await.unwrap();
-        let difference = query(&mut live.session, "SELECT COUNT(*) FROM ((TABLE public.movement_fixture_source EXCEPT ALL TABLE public.movement_fixture_return) UNION ALL (TABLE public.movement_fixture_return EXCEPT ALL TABLE public.movement_fixture_source)) AS discrepancies", &[], 1).await.unwrap();
+        let difference = query(&mut live.session, &format!("SELECT COUNT(*) FROM ((TABLE {pg_schema}.movement_fixture_source EXCEPT ALL TABLE {pg_schema}.movement_fixture_return) UNION ALL (TABLE {pg_schema}.movement_fixture_return EXCEPT ALL TABLE {pg_schema}.movement_fixture_source)) AS discrepancies"), &[], 1).await.unwrap();
         assert_eq!(difference, vec![vec![Value::Int64("0".into())]]);
-        let migrated = query(&mut live.session, "SELECT p.label,c.label FROM public.movement_mysql_child c JOIN public.movement_mysql_parent p ON p.id=c.parent_id", &[], 1).await.unwrap();
+        let migrated = query(&mut live.session, &format!("SELECT p.label,c.label FROM {pg_schema}.movement_mysql_child c JOIN {pg_schema}.movement_mysql_parent p ON p.id=c.parent_id"), &[], 1).await.unwrap();
         assert_eq!(
             migrated,
             vec![vec![

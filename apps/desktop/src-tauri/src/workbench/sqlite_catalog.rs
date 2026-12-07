@@ -177,7 +177,12 @@ pub(crate) async fn sqlite_catalog_objects(
     let inventory = inventory.unwrap_or(false);
     let explorer = explorer.unwrap_or(false);
     let local = owner(&mut state, &session_id)?;
-    let listed = if explorer { &local.explorer_catalog } else { &local.catalog }.as_ref();
+    let listed = if explorer {
+        &local.explorer_catalog
+    } else {
+        &local.catalog
+    }
+    .as_ref();
     if direction != Direction::First
         && (listed.is_none_or(|listed| listed.inventory != inventory)
             || inventory && direction != Direction::Next)
@@ -225,14 +230,15 @@ pub(crate) async fn sqlite_catalog_objects(
             .collect(),
     };
     let local = owner(&mut state, &session_id)?;
-    let listed = if explorer { &mut local.explorer_catalog } else { &mut local.catalog };
+    let listed = if explorer {
+        &mut local.explorer_catalog
+    } else {
+        &mut local.catalog
+    };
     if inventory && direction == Direction::Next {
         // Each page remains an opaque grant within this inventory generation.
         // The driver bounds the total schema to 2,048 entries before paging.
-        listed.as_mut()
-            .ok_or_else(stale)?
-            .pages
-            .push(page.clone());
+        listed.as_mut().ok_or_else(stale)?.pages.push(page.clone());
     } else {
         *listed = Some(Listed {
             pages: vec![page.clone()],

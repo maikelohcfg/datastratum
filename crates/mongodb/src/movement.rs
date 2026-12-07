@@ -14,7 +14,7 @@ use mongodb::{
     options::{ReadPreference, SelectionCriteria},
 };
 use serde::{Deserialize, Serialize};
-use std::{ops::Deref, time::Duration};
+use std::{future::Future, ops::Deref, time::Duration};
 
 const METADATA_BYTES: usize = 64 * 1024;
 const INDEX_LIMIT: usize = 64;
@@ -264,7 +264,7 @@ impl Session {
         let mut documents = RawArrayBuf::new();
         documents.push(document);
         let command = rawdoc! {
-            "insert":&collection.name, "collectionUUID":collection.uuid.clone(),
+            "insert":collection.name.as_str(), "collectionUUID":collection.uuid.clone(),
             "ordered":true, "documents":documents,
         };
         Ok(self.write_raw(&self.db, command, true).await)
@@ -290,7 +290,7 @@ impl Session {
             if self.inspect(&collection.name).await?.as_ref() != Some(collection) {
                 return Err(Error::Unavailable);
             }
-            let mut command = rawdoc! {"find":&collection.name,"collectionUUID":collection.uuid.clone(),
+            let mut command = rawdoc! {"find":collection.name.as_str(),"collectionUUID":collection.uuid.clone(),
                 "filter":{"_id":eq},"collation":{"locale":"simple"},
                 "limit":1,"batchSize":1,"singleBatch":true,
                 "maxTimeMS":SERVER_TIME.as_millis() as i64};
@@ -355,7 +355,11 @@ fn write_reply(reply: &Document, insert: bool) -> EditOutcome {
             && edit::number(reply.get("n")) == Some(0)
             && let Some(code) = edit::code(error)
         {
-            return edit::rejected(code);
+            return if code == 361 {
+                Conflict
+            } else {
+                edit::rejected(code)
+            };
         }
         return Unknown { code: None };
     }
@@ -576,13 +580,17 @@ impl Session {
         })
     }
 
-    pub async fn apply_schema(
+    pub async fn apply_schema<Check, Checked>(
         &self,
         definition: &Definition,
         staging: &str,
         destination: &str,
-        before_dispatch: impl AsyncFn() -> bool,
-    ) -> Result<SchemaWrite, String> {
+        before_dispatch: Check,
+    ) -> Result<SchemaWrite, String>
+    where
+        Check: Fn() -> Checked + Send + Sync,
+        Checked: Future<Output = bool> + Send,
+    {
         let mut commands = definition
             .commands(self.db.name(), staging, destination)?
             .into_iter();

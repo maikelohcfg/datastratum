@@ -21,4 +21,4 @@
 .movement-steps summary { cursor:pointer; }
 .movement-steps pre { padding:9px; background:var(--side); margin:6px 0; white-space:pre-wrap; }
 .movement-heading { margin:0 0 8px; }
-.movement-stats { margin-top:12px !important; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); }
+.movement-workspace .movement-stats { margin-top:12px; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); }

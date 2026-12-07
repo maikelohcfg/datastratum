@@ -35,7 +35,7 @@ CREATE TABLE {DATABASE}.movement_fixture_target (
     id BIGINT PRIMARY KEY,
     amount DECIMAL(18,4) NOT NULL,
     label VARCHAR(80) CHARACTER SET utf8mb4,
-    payload VARBINARY(16),
+    payload LONGBLOB,
     stamp DATETIME(6)
 ) ENGINE=InnoDB;
 CREATE TABLE {DATABASE}.movement_mysql_parent (
@@ -46,6 +46,7 @@ CREATE TABLE {DATABASE}.movement_mysql_child (
     id BIGINT PRIMARY KEY,
     parent_id BIGINT NOT NULL,
     label VARCHAR(40) CHARACTER SET utf8mb4 NOT NULL DEFAULT 'child',
+    note VARCHAR(30) CHARACTER SET utf8mb4,
     INDEX movement_mysql_by_parent (parent_id),
     CONSTRAINT movement_mysql_fk FOREIGN KEY (parent_id) REFERENCES {DATABASE}.movement_mysql_parent (id) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE=InnoDB;

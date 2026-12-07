@@ -98,7 +98,9 @@ impl Journal {
     pub(super) fn begin(&self, owner: &str, history: &MovementHistory) -> Result<(), String> {
         let mut db = self.db.lock().map_err(|_| ERROR)?;
         let tx = db.transaction().map_err(|_| ERROR)?;
-        let receipt = serde_json::to_string(history).map_err(|_| ERROR)?;
+        let mut history = history.clone();
+        history.receipt.message = "The desktop is checking the reviewed objects.".into();
+        let receipt = serde_json::to_string(&history).map_err(|_| ERROR)?;
         tx.execute(
             "INSERT INTO movement VALUES (?1,?2,?3,?4,1)",
             params![history.receipt.id, owner, receipt, Boundary::Idle as i64],
@@ -116,7 +118,23 @@ impl Journal {
     pub(super) fn save(&self, history: &MovementHistory, boundary: Boundary) -> Result<(), String> {
         let mut db = self.db.lock().map_err(|_| ERROR)?;
         let tx = db.transaction().map_err(|_| ERROR)?;
-        save(&tx, history, boundary)?;
+        // Native diagnostics can include submitted values. Keep detailed messages only
+        // in the live workbench and persist the reviewed scope and write boundary.
+        let mut history = history.clone();
+        history.receipt.message = match history.receipt.phase {
+            MovementPhase::Running => match boundary {
+                Boundary::Dispatch => "The desktop recorded dispatch intent for a write.",
+                Boundary::Acknowledged => "The destination acknowledged a write. Independent verification is pending.",
+                Boundary::Verified => "The last destination readback matched.",
+                _ => "The desktop is checking the reviewed objects.",
+            },
+            MovementPhase::Verified => "The destination confirmed the writes and independent readback matched.",
+            MovementPhase::Failed => "The desktop ended the operation after a failure.",
+            MovementPhase::Partial => "Some writes were acknowledged before the operation ended. The receipt shows how much the desktop independently verified.",
+            MovementPhase::Stopped => "Stopped at a write boundary. The receipt includes any committed and verified work.",
+            MovementPhase::OutcomeUnknown => "The last acknowledgement was unconfirmed. Check the destination before making a new write decision.",
+        }.into();
+        save(&tx, &history, boundary)?;
         tx.commit().map_err(|_| ERROR.into())
     }
 

@@ -115,6 +115,19 @@ export async function verifyDataMovement(browser, origin, watch) {
     await copy.getByRole("button", { name: /Orders dev → Orders prod.*Verified/ }).click();
     await copy.getByRole("heading", { name: "Verified" }).waitFor();
     assert.equal(await count("data_movement_start"), 0);
+    await page.evaluate(() => {
+      const saved = JSON.parse(sessionStorage.getItem("movement-receipts"));
+      const original = Object.values(saved)[0];
+      const id = crypto.randomUUID();
+      saved[id] = { ...original, receipt: { ...original.receipt, id, phase: "outcome_unknown", message: "The last write acknowledgement was lost." } };
+      sessionStorage.setItem("movement-receipts", JSON.stringify(saved));
+    });
+    await page.reload();
+    await openCopy();
+    await copy.getByRole("heading", { name: "A previous write needs verification" }).waitFor();
+    await button("Read previous receipt", copy).click();
+    await copy.getByRole("heading", { name: "Outcome unknown" }).waitFor();
+    assert.equal(await count("data_movement_start"), 0);
     await button("Close", copy).click();
 
     const development = page.locator(".explorer-tree > li").filter({ has: page.getByRole("button", { name: /^Orders dev/ }) }).first();

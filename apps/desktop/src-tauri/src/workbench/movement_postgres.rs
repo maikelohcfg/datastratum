@@ -231,7 +231,7 @@ async fn begin(session: &mut Session, read_only: bool) -> Result<(), String> {
     let statement = if read_only {
         "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
     } else {
-        "BEGIN READ WRITE"
+        "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE"
     };
     command(session, statement)
         .await
@@ -400,6 +400,17 @@ async fn commit(session: &mut Session, proof: Option<serde_json::Value>) -> Batc
     }
 }
 
+async fn reject_batch(session: &mut Session, reason: String) -> Result<BatchWrite, String> {
+    match command(session, "ROLLBACK").await {
+        Ok(_) => Err(reason),
+        Err(_) => Ok(BatchWrite {
+            outcome: Commit::Unknown,
+            message: reason,
+            proof: None,
+        }),
+    }
+}
+
 #[async_trait::async_trait]
 impl Relational for PostgresMovement {
     fn endpoint(&self) -> &MovementEndpoint {
@@ -562,16 +573,13 @@ impl Relational for PostgresMovement {
                     "PostgreSQL changed a reviewed value or did not insert precisely one row."
                         .into()
                 });
-                let rollback = command(session, "ROLLBACK").await;
-                return match rollback {
-                    Ok(_) => Err(reason),
-                    Err(_) => Ok(BatchWrite {
-                        outcome: Commit::Unknown,
-                        message: reason,
-                        proof: None,
-                    }),
-                };
+                return reject_batch(session, reason).await;
             }
+        }
+        match describe(session, &native).await {
+            Ok(current) if current == *table => (),
+            Ok(_) => return reject_batch(session, CHANGED.into()).await,
+            Err(reason) => return reject_batch(session, reason).await,
         }
         self.check_current().await?;
         Ok(commit(session, Some(serde_json::Value::String(xid))).await)

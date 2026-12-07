@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 const KEYSPACE_NAME: &str = "Keyspace";
 const MAX_KEYS: usize = 100_000;
 const MAX_KEY_INDEX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SCAN_BATCHES: usize = 20_000;
 const SESSION_ENDED: &str = "The reviewed key session is no longer open.";
 
 fn explain(error: datastratum_keyvalue::Error) -> String {
@@ -178,7 +179,11 @@ impl NativeObjects for Keyspace {
         let mut key_bytes = 0;
         let mut page = Vec::new();
         let mut page_bytes = 0;
-        loop {
+        let mut complete = false;
+        for _ in 0..MAX_SCAN_BATCHES {
+            if output.is_closed() {
+                return Err("The key movement stopped.".into());
+            }
             self.check_current().await?;
             let result = scan.next().await.map_err(explain)?;
             if !matches!(result.end, KeyScanEnd::More | KeyScanEnd::Complete) {
@@ -227,8 +232,14 @@ impl NativeObjects for Keyspace {
                 });
             }
             if result.end == KeyScanEnd::Complete {
+                complete = true;
                 break;
             }
+        }
+        if !complete {
+            return Err(
+                "The native cursor did not finish within the key movement scan limit.".into(),
+            );
         }
         let final_count = reader.count().await.map_err(explain)?;
         if initial_count != final_count || final_count != seen.len() as u64 {

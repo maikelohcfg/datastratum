@@ -1,4 +1,4 @@
-use super::adapter::{DataType, ForeignKey, Index, Schema};
+use super::adapter::{Column, DataType, ForeignKey, Index, Schema};
 use super::mapping::lossless;
 use datastratum_core::{DiagramObjectRef, DiagramReferentialAction, MovementEngine, MovementStep};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,8 +12,15 @@ pub(super) struct Definition {
 
 pub(super) struct Plan {
     pub tables: Vec<Definition>,
+    pub conversions: Vec<MovementStep>,
     pub create: Vec<MovementStep>,
-    pub finish: Vec<MovementStep>,
+    pub finish: Vec<Finish>,
+}
+
+pub(super) struct Finish {
+    pub object: DiagramObjectRef,
+    pub reference: Option<DiagramObjectRef>,
+    pub step: MovementStep,
 }
 
 pub(super) fn namespace(engine: MovementEngine, database: &str) -> &str {
@@ -35,7 +42,10 @@ pub(super) fn plan(
 ) -> Plan {
     let inline = matches!(engine, MovementEngine::Sqlite | MovementEngine::Duckdb);
     let all: BTreeSet<_> = schemas.keys().cloned().collect();
-    let primary_keys: BTreeMap<_, _> = schemas.iter().map(|(name, schema)| (name.clone(), schema.table.primary_key.clone())).collect();
+    let primary_keys: BTreeMap<_, _> = schemas
+        .iter()
+        .map(|(name, schema)| (name.clone(), schema.table.primary_key.clone()))
+        .collect();
     let order = if inline {
         dependency_order(&schemas, issues)
     } else {
@@ -43,6 +53,7 @@ pub(super) fn plan(
     };
     let mut plan = Plan {
         tables: vec![],
+        conversions: vec![],
         create: vec![],
         finish: vec![],
     };
@@ -101,7 +112,10 @@ pub(super) fn plan(
         let table_sql = qualified(engine, &destination);
         let mut columns = Vec::new();
         for column in &source.table.columns {
-            let network_metadata = matches!(source_engine, MovementEngine::Postgres | MovementEngine::Mysql | MovementEngine::Mariadb);
+            let network_metadata = matches!(
+                source_engine,
+                MovementEngine::Postgres | MovementEngine::Mysql | MovementEngine::Mariadb
+            );
             if (!column.writable && !network_metadata) || !check_identifier(engine, &column.name) {
                 issues.push(format!(
                     "{}.{} cannot be created as an exact writable column.",
@@ -109,13 +123,26 @@ pub(super) fn plan(
                 ));
                 continue;
             }
-            let Some(data_type) = data_type(engine, &column.data_type) else {
+            let Some(data_type) = data_type(engine, column) else {
                 issues.push(format!(
                     "{}.{} has no lossless destination type for {}.",
                     object.name, column.name, column.native_type
                 ));
                 continue;
             };
+            if matches!(column.data_type, DataType::Text { limit: Some(_) })
+                && matches!(
+                    engine,
+                    MovementEngine::Sqlserver | MovementEngine::Sqlite | MovementEngine::Duckdb
+                )
+                || matches!(column.data_type, DataType::Utf16Text { .. })
+                    && engine != MovementEngine::Sqlserver
+            {
+                plan.conversions.push(MovementStep {
+                    description: format!("{}.{} uses {} at the destination. Its native text length constraint is widened from {}.", object.name, column.name, data_type, column.native_type),
+                    statement: None,
+                });
+            }
             let nullability = if column.nullable { "" } else { " NOT NULL" };
             let default = source
                 .defaults
@@ -177,7 +204,11 @@ pub(super) fn plan(
                 && !source.table.primary_key.starts_with(&key.columns)
                 && !source.indexes.iter().any(|index| {
                     index.columns.len() >= key.columns.len()
-                        && index.columns.iter().zip(&key.columns).all(|((name, descending), key)| name == key && !descending)
+                        && index
+                            .columns
+                            .iter()
+                            .zip(&key.columns)
+                            .all(|((name, descending), key)| name == key && !descending)
                 })
             {
                 issues.push(format!("Foreign key {} needs an explicit leading-column index to avoid an extra implicit destination index.", key.name));
@@ -185,10 +216,14 @@ pub(super) fn plan(
             }
             match foreign_key(engine, namespace, key) {
                 Ok(sql) if inline => columns.push(sql),
-                Ok(sql) => plan.finish.push(step(
-                    format!("Create foreign key {} on {}", key.name, object.name),
-                    format!("ALTER TABLE {table_sql} ADD {sql}"),
-                )),
+                Ok(sql) => plan.finish.push(Finish {
+                    object: destination.clone(),
+                    reference: Some(DiagramObjectRef::new(namespace, &key.target.name)),
+                    step: step(
+                        format!("Create foreign key {} on {}", key.name, object.name),
+                        format!("ALTER TABLE {table_sql} ADD {sql}"),
+                    ),
+                }),
                 Err(reason) => issues.push(reason),
             }
         }
@@ -214,10 +249,14 @@ pub(super) fn plan(
                 }
             }
             match create_index(engine, &destination, index) {
-                Ok(sql) => plan.finish.push(step(
-                    format!("Create index {} on {}", index.name, object.name),
-                    sql,
-                )),
+                Ok(sql) => plan.finish.push(Finish {
+                    object: destination.clone(),
+                    reference: None,
+                    step: step(
+                        format!("Create index {} on {}", index.name, object.name),
+                        sql,
+                    ),
+                }),
                 Err(reason) => issues.push(reason),
             }
         }
@@ -233,11 +272,7 @@ pub(super) fn plan(
     }
     // Foreign keys may reference a unique secondary index. Establish every
     // index before adding deferred foreign keys.
-    plan.finish.sort_by_key(|step| {
-        step.statement
-            .as_ref()
-            .is_some_and(|s| s.starts_with("ALTER TABLE "))
-    });
+    plan.finish.sort_by_key(|step| step.reference.is_some());
     plan
 }
 
@@ -356,7 +391,9 @@ fn foreign_key(
 ) -> Result<String, String> {
     use DiagramReferentialAction::*;
     let action = |value| match value {
-        NoAction if matches!(engine, MovementEngine::Mysql | MovementEngine::Mariadb) => Some("RESTRICT"),
+        NoAction if matches!(engine, MovementEngine::Mysql | MovementEngine::Mariadb) => {
+            Some("RESTRICT")
+        }
         NoAction => Some("NO ACTION"),
         Restrict if engine != MovementEngine::Sqlserver => Some("RESTRICT"),
         Cascade if engine != MovementEngine::Duckdb => Some("CASCADE"),
@@ -416,13 +453,13 @@ fn foreign_key(
     ))
 }
 
-fn data_type(engine: MovementEngine, kind: &DataType) -> Option<String> {
+fn data_type(engine: MovementEngine, column: &Column) -> Option<String> {
     use DataType::*;
     use MovementEngine::*;
     let mysql = matches!(engine, Mysql | Mariadb);
     let local = engine == Sqlite;
     let tds = engine == Sqlserver;
-    let ty = match kind {
+    let ty = match &column.data_type {
         Boolean if !mysql && !local => if tds { "BIT" } else { "BOOLEAN" }.into(),
         Integer { bits, signed } => {
             let bits = *bits + u8::from(!signed && matches!(engine, Postgres | Sqlite | Sqlserver));
@@ -465,17 +502,19 @@ fn data_type(engine: MovementEngine, kind: &DataType) -> Option<String> {
         }
         .into(),
         Text { limit } => match (engine, limit) {
-            (Sqlserver, Some(_)) => return None,
+            (Sqlserver, Some(n)) if *n <= 2000 => format!("NVARCHAR({})", 2 * n),
+            (Sqlserver, Some(_)) => "NVARCHAR(MAX)".into(),
             (Sqlserver, None) => "NVARCHAR(MAX)".into(),
             (Mysql | Mariadb, Some(n)) if *n <= 4096 => {
                 format!("VARCHAR({n}) CHARACTER SET utf8mb4")
             }
             (Mysql | Mariadb, _) => "LONGTEXT CHARACTER SET utf8mb4".into(),
             (Postgres, Some(n)) => format!("VARCHAR({n})"),
-            (_, None) => "TEXT".into(),
-            (_, Some(_)) => return None,
+            (_, _) => "TEXT".into(),
         },
         Utf16Text { limit } if tds && *limit <= 4000 => format!("NVARCHAR({limit})"),
+        Utf16Text { limit } if engine == Postgres => format!("VARCHAR({limit})"),
+        Utf16Text { .. } if matches!(engine, Sqlite | Duckdb) => "TEXT".into(),
         Bytes { .. } => match engine {
             Postgres => "BYTEA",
             Sqlserver => "VARBINARY(MAX)",
@@ -512,7 +551,14 @@ fn data_type(engine: MovementEngine, kind: &DataType) -> Option<String> {
         Uuid if matches!(engine, Postgres | Duckdb | Sqlserver) => {
             if tds { "UNIQUEIDENTIFIER" } else { "UUID" }.into()
         }
-        Json if matches!(engine, Postgres | Duckdb) => "JSON".into(),
+        Json if column.native_type.eq_ignore_ascii_case("jsonb") && engine == Postgres => {
+            "JSONB".into()
+        }
+        Json if column.native_type.eq_ignore_ascii_case("json")
+            && matches!(engine, Postgres | Duckdb) =>
+        {
+            "JSON".into()
+        }
         _ => return None,
     };
     Some(ty)
@@ -556,7 +602,12 @@ fn default_literal(engine: MovementEngine, value: &datastratum_core::Value) -> O
     }
 }
 
-pub(super) fn compare(engine: MovementEngine, expected: &Definition, observed: &Schema, full: bool) -> Result<(), String> {
+pub(super) fn compare(
+    engine: MovementEngine,
+    expected: &Definition,
+    observed: &Schema,
+    full: bool,
+) -> Result<(), String> {
     let source = &expected.source;
     let errors = || {
         format!(
@@ -599,7 +650,12 @@ pub(super) fn compare(engine: MovementEngine, expected: &Definition, observed: &
     Ok(())
 }
 
-fn foreign_keys_match(engine: MovementEngine, source: &Schema, observed: &Schema, namespace: &str) -> bool {
+fn foreign_keys_match(
+    engine: MovementEngine,
+    source: &Schema,
+    observed: &Schema,
+    namespace: &str,
+) -> bool {
     if source.foreign_keys.len() != observed.foreign_keys.len() {
         return false;
     }
@@ -607,7 +663,9 @@ fn foreign_keys_match(engine: MovementEngine, source: &Schema, observed: &Schema
     let normalize = |key: &mut ForeignKey| {
         if matches!(engine, MovementEngine::Mysql | MovementEngine::Mariadb) {
             for action in [&mut key.on_update, &mut key.on_delete] {
-                if *action == DiagramReferentialAction::NoAction { *action = DiagramReferentialAction::Restrict; }
+                if *action == DiagramReferentialAction::NoAction {
+                    *action = DiagramReferentialAction::Restrict;
+                }
             }
         }
     };

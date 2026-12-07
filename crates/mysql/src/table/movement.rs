@@ -113,7 +113,7 @@ async fn observed_table(
             .ok_or(TableFailure::Changed)?,
         Some(Family::Mariadb) => {
             let uid: Option<(String, String)> = conn
-                .query_first("SHOW GLOBAL STATUS LIKE 'server_uid'")
+                .query_first("SHOW GLOBAL VARIABLES LIKE 'server_uid'")
                 .await?;
             match uid {
                 Some((_, uid)) if !uid.is_empty() => uid,
@@ -125,6 +125,14 @@ async fn observed_table(
     let trigger: Option<u8> = conn.exec_first(
         "SELECT EXISTS(SELECT 1 FROM information_schema.TRIGGERS WHERE BINARY EVENT_OBJECT_SCHEMA=BINARY ? AND BINARY EVENT_OBJECT_TABLE=BINARY ?)", (database, name),
     ).await?;
+    // MariaDB renders implicit NULL defaults as the unquoted string NULL.
+    // A literal text default of 'NULL' includes quotes in the same metadata.
+    let implicit_nulls: Vec<String> = if family == Some(Family::Mariadb) {
+        conn.exec("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? \
+            AND IS_NULLABLE='YES' AND BINARY COLUMN_DEFAULT='NULL' LIMIT 65", (database, name)).await?
+    } else {
+        Vec::new()
+    };
     let physical = format!(
         "{:x}",
         Sha256::digest(format!("{family:?}:{server:?}:{database:?}:{name:?}"))
@@ -145,7 +153,9 @@ async fn observed_table(
             native_type: field.native_type.clone(),
             nullable: field.nullable,
             writable: field.insert && !field.generated && field.kind != Kind::Unsupported,
-            defaulted: field.has_default || field.generated || field.automatic(),
+            defaulted: field.has_default && !implicit_nulls.contains(&field.name)
+                || field.generated
+                || field.automatic(),
             text_chars: field.text_chars,
             text_bytes: field.text_bytes,
             supported: field.kind != Kind::Unsupported,

@@ -410,10 +410,17 @@ async fn sqlserver_movement_copies_typed_batches_and_verifies_schema() {
         format!("CREATE TABLE dbo.{absent} (id int PRIMARY KEY)"),
         format!("CREATE TABLE dbo.{absent} (id int PRIMARY KEY)"),
     ];
-    assert!(matches!(
-        destination.movement_apply_schema(&ddl).await,
-        MovementCommit::Rejected(_)
-    ));
+    let rejected = destination.movement_apply_schema(&ddl).await;
+    assert!(
+        matches!(
+            rejected,
+            MovementCommit::Rejected(datastratum_sqlserver::Error {
+                number: Some(2714),
+                ..
+            })
+        ),
+        "{rejected:?}"
+    );
     let mut fresh = Session::connect(fixture()).await.unwrap();
     assert!(
         fresh

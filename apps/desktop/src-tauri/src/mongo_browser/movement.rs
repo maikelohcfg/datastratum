@@ -183,6 +183,21 @@ fn native_record(rows: &[NativeRecord]) -> Result<native::Record, String> {
     })
 }
 
+async fn check_bound(workspace: &Workspace, connection: &Arc<Connected>) -> Result<(), String> {
+    if workspace.is_closing() {
+        return Err(stale().message);
+    }
+    let current = workspace
+        .mongo
+        .connection(&connection.target.session_id)
+        .await
+        .map_err(|error| error.message)?;
+    if workspace.is_closing() || !Arc::ptr_eq(connection, &current) {
+        return Err(stale().message);
+    }
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl NativeObjects for MongoMovement {
     fn endpoint(&self) -> &MovementEndpoint {
@@ -190,19 +205,7 @@ impl NativeObjects for MongoMovement {
     }
 
     async fn check_current(&self) -> Result<(), String> {
-        if self.workspace.is_closing() {
-            return Err(stale().message);
-        }
-        let current = self
-            .workspace
-            .mongo
-            .connection(&self.endpoint.id.session_id)
-            .await
-            .map_err(|error| error.message)?;
-        if self.workspace.is_closing() || !Arc::ptr_eq(&self.connection, &current) {
-            return Err(stale().message);
-        }
-        Ok(())
+        check_bound(&self.workspace, &self.connection).await
     }
 
     async fn list(&self, after: Option<DiagramObjectRef>) -> Result<MovementObjects, String> {
@@ -352,9 +355,13 @@ impl NativeObjects for MongoMovement {
             serde_json::from_value(source.definition.clone()).map_err(|_| SCHEMA)?;
         let session = self.session().await?;
         let staging = format!("_datastratum_staging_{}", Uuid::new_v4().simple());
+        let workspace = self.workspace.clone();
+        let connection = self.connection.clone();
         let written = session
-            .apply_schema(&definition, &staging, &destination.name, async || {
-                self.check_current().await.is_ok()
+            .apply_schema(&definition, &staging, &destination.name, move || {
+                let workspace = workspace.clone();
+                let connection = connection.clone();
+                async move { check_bound(&workspace, &connection).await.is_ok() }
             })
             .await?;
         let mut receipt = outcome(written.outcome, None);

@@ -636,6 +636,8 @@ mod tests {
         let engine = Engine::open_mode(Some(database.to_str().unwrap()), true).unwrap();
         engine.execute("CREATE TABLE sample(id BIGINT PRIMARY KEY, amount DECIMAL(24,6), note VARCHAR, payload BLOB);
                         CREATE INDEX sample_note ON sample(note);").unwrap();
+        drop(engine);
+        let engine = Engine::open(None).unwrap();
         engine.execute("LOAD parquet").unwrap();
         engine
             .execute(&format!(

@@ -38,7 +38,7 @@ async fn guarded_native_movement_preserves_bson_and_collection_definition() {
     assert!(preview[1].1.contains("ranking"));
     assert!(preview[2].1.contains("dropTarget"));
     let outcome = movement
-        .apply_schema(&schema, "staging_test", "destination", async || true)
+        .apply_schema(&schema, "staging_test", "destination", || async { true })
         .await
         .unwrap();
     assert_eq!(outcome.outcome, EditOutcome::Applied, "{}", outcome.message);
@@ -48,7 +48,9 @@ async fn guarded_native_movement_preserves_bson_and_collection_definition() {
     assert_eq!(movement.schema(&destination).await.unwrap(), schema);
     assert!(
         movement
-            .apply_schema(&schema, "staging_collision", "destination", async || true)
+            .apply_schema(&schema, "staging_collision", "destination", || async {
+                true
+            })
             .await
             .is_err()
     );

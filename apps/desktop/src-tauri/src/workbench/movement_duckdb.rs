@@ -237,6 +237,14 @@ impl Relational for Endpoint {
         &self.endpoint
     }
 
+    fn local_file_identity(&self) -> Option<[u8; 24]> {
+        let (device, file) = self.selection.identity();
+        let mut identity = [0; 24];
+        identity[..8].copy_from_slice(&device.to_be_bytes());
+        identity[8..].copy_from_slice(&file.to_be_bytes());
+        Some(identity)
+    }
+
     async fn check_current(&self) -> Result<(), String> {
         let _owner = self.owner().await?;
         let selection = self.selection.clone();
