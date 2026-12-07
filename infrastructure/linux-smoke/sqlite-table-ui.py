@@ -17,10 +17,10 @@ ui = local_file.profile
 class TableData(local_file.LocalFile):
     def capture_review(self):
         dialog = self.wait(
-            "Review staged change",
-            lambda n: n.get_role_name() == "dialog" and n.get_name() == "Review staged change",
+            "Review staged changes",
+            lambda n: n.get_role_name() == "dialog" and n.get_name() == "Review staged changes",
         )
-        button = self.wait("Apply and commit", lambda n: n.get_name() == "Apply and commit", dialog)
+        button = self.wait("Apply 1 change", lambda n: n.get_name() == "Apply 1 change", dialog)
         # WebKitGTK can expose a modal to AT-SPI before X11 paints its first
         # frame. Check a patch of the visible primary button at its native bounds.
         deadline = time.monotonic() + 10
@@ -38,7 +38,7 @@ class TableData(local_file.LocalFile):
                         self.capture_window(str(self.root / "table.png"))
                         return
             time.sleep(0.08)
-        raise RuntimeError("The review dialog did not paint its Apply and commit button")
+        raise RuntimeError("The review dialog did not paint its apply button")
 
     def cell(self, label):
         grid = self.wait(
@@ -58,6 +58,14 @@ class TableData(local_file.LocalFile):
             self.action(args[0])
         elif op == "pick":
             self.pick("Choose file…", args[0], "open")
+        elif op == "receipt":
+            branch = self.wait(
+                args[0],
+                lambda n: n.get_role_name() == "push button" and (n.get_name() or "").startswith(args[0]),
+            )
+            if not branch.get_state_set().contains(ui.Atspi.StateType.EXPANDED):
+                branch.do_action(0)
+            self.action("Connection details")
         elif op == "tab":
             tab = self.wait(
                 args[0],
@@ -90,13 +98,13 @@ class TableData(local_file.LocalFile):
                 "row conflict",
                 lambda n: (
                     (n.get_role_name(), n.get_name())
-                    in (("dialog", "Row changed"), ("push button", "Compare row"))
+                    in (("dialog", "Compare conflicting row"), ("push button", "Compare row"))
                 ),
             )
             if control.get_role_name() == "push button":
                 self.action("Compare row")
         elif op == "rolledback":
-            self.label("SQLITE_BUSY · 5")
+            self.label("The SQLite database is busy or locked. SQLite applied no changes.")
         elif op == "observe":
             (self.root / (args[0] + ".request")).touch()
             start = time.monotonic()

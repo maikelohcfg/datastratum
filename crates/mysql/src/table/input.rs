@@ -41,6 +41,25 @@ pub(super) fn canonical(field: &Field, value: &Value) -> Option<Value> {
             };
             supported.then(|| Value::Text(input.to_owned()))
         }
+        (Kind::Boolean, Value::Bool(value)) => Some(Value::Bool(*value)),
+        (Kind::Enum(options), Value::Text(input)) if options.contains(input) => {
+            Some(Value::Text(input.clone()))
+        }
+        (Kind::Json, Value::Json(input)) if input.len() <= CELL_BYTES => {
+            serde_json::from_str::<serde_json::Value>(input)
+                .ok()
+                .map(|_| Value::Json(input.clone()))
+        }
+        (Kind::Time(scale), Value::Temporal(input)) => {
+            duration(input, *scale as usize).map(Value::Temporal)
+        }
+        (Kind::Timestamp(scale), Value::Temporal(input)) => {
+            let raw = input
+                .strip_suffix("+00:00")
+                .or_else(|| input.strip_suffix('Z'))
+                .unwrap_or(input);
+            datetime(raw, *scale as usize).map(|date| Value::Temporal(format!("{date}+00:00")))
+        }
         (Kind::Date, Value::Temporal(input)) => {
             date(input).then(|| Value::Temporal(input.to_owned()))
         }
@@ -161,4 +180,38 @@ fn datetime(input: &str, scale: usize) -> Option<String> {
     } else {
         format!("{day} {clock}.{fraction:0<scale$}")
     })
+}
+
+fn duration(input: &str, scale: usize) -> Option<String> {
+    let negative = input.starts_with('-');
+    let raw = input.strip_prefix('-').unwrap_or(input);
+    let (clock, fraction) = raw.split_once('.').unwrap_or((raw, ""));
+    let mut parts = clock.split(':');
+    let hours = parts.next()?;
+    let hours = digits(hours, hours.len().min(3))?;
+    let minutes = digits(parts.next()?, 2)?;
+    let seconds = digits(parts.next()?, 2)?;
+    if hours > 838
+        || minutes > 59
+        || seconds > 59
+        || parts.next().is_some()
+        || fraction.len() > scale
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let sign = if negative
+        && (hours + minutes + seconds > 0 || fraction.bytes().any(|byte| byte != b'0'))
+    {
+        "-"
+    } else {
+        ""
+    };
+    if scale == 0 {
+        Some(format!("{sign}{hours:02}:{minutes:02}:{seconds:02}"))
+    } else {
+        Some(format!(
+            "{sign}{hours:02}:{minutes:02}:{seconds:02}.{fraction:0<scale$}"
+        ))
+    }
 }

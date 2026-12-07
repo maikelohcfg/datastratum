@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ProfileSummary } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
+import { duckdbDataRelations } from "./duckdb-source-native";
 import { discoverNames } from "./explorer-native";
 import { Icon, type IconName } from "./icons";
 import { catalogOwner, mysqlObjects } from "./mysql-catalog-data";
@@ -223,18 +224,24 @@ function DatabaseContents({ source, dispatch, select }: { source: DatabaseSource
   }, [target.engine, target.environmentLaunched, target.sessionId]);
   if (target.engine === "MongoDB") return <>
     <Action icon="folder" run={() => dispatch(workspace, { kind: "catalog" })}>Collection catalog</Action>
+    <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Collection diagram</Action>
     <DiscoveredNames kind="collections" source={source} empty="No visible collections" more="More collections">
       {name => <Action key={name} icon="collection" run={() => dispatch(workspace, { kind: "collection", name })}>{catalogText(name).text}</Action>}
     </DiscoveredNames>
   </>;
-  if (keyFamily(target.engine)) return <Action icon="keys" run={() => dispatch(workspace, { kind: "keys" })}>Browse keys</Action>;
+  if (keyFamily(target.engine)) return <>
+    <Action icon="keys" run={() => dispatch(workspace, { kind: "keys" })}>Browse keys</Action>
+    <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Keyspace diagram</Action>
+  </>;
   return <>
     <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>
     {mysqlFamily(target.engine) ? <>
       <Action icon="plug" run={() => dispatch(workspace, { kind: "receipt" })}>Connection details</Action>
       <Action icon="schema" run={() => dispatch(workspace, { kind: "catalog" })}>Database catalog</Action>
+      <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Database diagram</Action>
       <ObjectSearch>{search=><MysqlObjectPages key={search} source={source} dispatch={dispatch} search={search}/>}</ObjectSearch>
     </> : <>
+      <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Database diagram</Action>
       <li><details className="explorer-tool-group"><summary className="tree-item">Database tools</summary>
         <ul className="explorer-children">
           <Action icon="database" run={() => dispatch(workspace, { kind: "database" })}>Database overview</Action>
@@ -378,13 +385,22 @@ function LocalSource({ source, dispatch, select, close }: { source: Source; disp
   const live = context.state === "sqlite" || context.state === "duckdb" || context.state === "analytics";
   const name = context.state === "analytics" ? "Local analytics" : context.receipt.name;
   return <Branch name={name} icon="file" open={open} meta={live ? "Open" : "Closed"} toggle={() => {
-    select(workspace, live && context.state !== "analytics", name); setOpen(value => !value);
+    const query = context.state === "sqlite" || context.state === "duckdb" && !context.receipt.writable;
+    select(workspace, query, name); setOpen(value => !value);
   }} actions={<button className="icon-button explorer-node-action" aria-label={"Close " + name} onClick={close}><Icon name="close"/></button>}>
     {open && <ul className="explorer-children">
       <Action icon="file" run={() => dispatch(workspace, { kind: context.state === "analytics" ? "analytics" : "receipt" })}>
         {context.state === "analytics" ? "Open analytics" : "Connection details"}</Action>
-      {live && context.state !== "analytics" && <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>}
+      {live && context.state !== "analytics" && !(context.state==="duckdb" && context.receipt.writable) &&
+        <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>}
       {live && context.state === "sqlite" && <Action icon="schema" run={() => dispatch(workspace, { kind: "catalog" })}>Database catalog</Action>}
+      {(context.state === "sqlite" || context.state === "duckdb") &&
+        <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>{context.state === "duckdb" && context.receipt.kind === "parquet" ? "Parquet schema" : "Database diagram"}</Action>}
+      {context.state === "duckdb" && (context.receipt.kind === "parquet"
+        ? <Action icon="table" run={() => dispatch(workspace, {kind:"duck-data",tableId:null})}>Browse data</Action>
+        : duckdbDataRelations(context.receipt).map(table => <Action key={table.tableId} icon="table"
+          run={() => dispatch(workspace,{kind:"duck-data",tableId:table.tableId})}>
+          {catalogText(table.schema).text}.{catalogText(table.name).text}</Action>))}
     </ul>}
   </Branch>;
 }

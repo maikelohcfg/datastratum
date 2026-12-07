@@ -1,12 +1,17 @@
 //! Session-scoped, read-only access to native picker selections.
+mod data;
+use super::duckdb_writer::Writer;
 use super::{State, Workbench, sqlite_files::display_name};
 use crate::{MongoBrowser, activity::journal, export_picker, profiles::Profiles};
+pub(crate) use data::{
+    __cmd__duckdb_source_data, __tauri_command_name_duckdb_source_data, duckdb_source_data,
+};
 use datastratum_activity::Action;
 use datastratum_application::read_activity::ReadActivity;
 use datastratum_core::{
-    DuckdbSourceChoice, DuckdbSourceError as Error, DuckdbSourceErrorKind as Kind,
-    DuckdbSourceKind as SourceKind, DuckdbSourcePreview, DuckdbSourceReceipt as Receipt,
-    DuckdbSourceTable, OperationState, WorkbenchContext,
+    DuckdbDataRelation, DuckdbSourceChoice, DuckdbSourceError as Error,
+    DuckdbSourceErrorKind as Kind, DuckdbSourceKind as SourceKind, DuckdbSourcePreview,
+    DuckdbSourceReceipt as Receipt, DuckdbSourceTable, OperationState, WorkbenchContext,
 };
 use datastratum_duckdb as driver;
 use std::{
@@ -102,19 +107,77 @@ pub(super) struct LocalSource {
     pub(super) editors: super::duckdb_editors::Editors,
     pub(super) revoked: Arc<AtomicBool>,
     client: Arc<Mutex<Option<driver::Session>>>,
+    pub(super) writer: Option<Writer>,
     tables: HashMap<String, driver::Table>,
+    data_tables: HashMap<String, driver::Table>,
     activity: ReadActivity,
+    data: HashMap<Uuid, data::Tab>,
 }
 
 impl LocalSource {
-    async fn run<T: Send + 'static>(
+    pub(super) async fn read_diagram_schema(
+        &self,
+        change: datastratum_core::DiagramChange,
+    ) -> Result<datastratum_core::DiagramSchemaState> {
+        if let Some(writer) = self.writer.clone() {
+            return tokio::task::spawn_blocking(move || writer.read_schema(change))
+                .await
+                .map_err(|_| worker())?;
+        }
+        self.run(move |session| session.read_diagram_schema(&change))
+            .await
+    }
+
+    pub(super) async fn apply_diagram_schema(
+        &self,
+        plan: datastratum_core::DiagramSchemaPlan,
+    ) -> datastratum_core::DiagramSchemaOutcome {
+        use datastratum_core::{DiagramSchemaOutcome, DiagramSchemaOutcomeKind};
+        let Some(writer) = self.writer.clone() else {
+            return DiagramSchemaOutcome {state:DiagramSchemaOutcomeKind::Failed,
+                message:"Open the selected DuckDB file with read and write access to apply schema changes.".into()};
+        };
+        tokio::task::spawn_blocking(move || writer.apply_schema(plan))
+            .await
+            .unwrap_or_else(|_| DiagramSchemaOutcome {
+                state: DiagramSchemaOutcomeKind::OutcomeUnknown,
+                message: "The isolated worker did not confirm the schema transaction.".into(),
+            })
+    }
+
+    pub(super) async fn live_diagram(
+        &mut self,
+        page: datastratum_core::DiagramPage,
+    ) -> Result<datastratum_core::LiveDiagram> {
+        self.activity
+            .begin(Action::Metadata)
+            .await
+            .map_err(|_| journal_error())?;
+        let read = self.run(move |session| session.live_diagram(&page)).await;
+        let end = if read.is_ok() {
+            OperationState::Completed
+        } else {
+            OperationState::Failed
+        };
+        let logged = self.activity.finish(end).await;
+        let model = read?;
+        logged.map_err(|_| journal_error())?;
+        Ok(model)
+    }
+
+    pub(super) async fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut driver::Session) -> std::result::Result<T, driver::Error>
         + Send
         + 'static,
     ) -> Result<T> {
         let client = self.client.clone();
+        let writer = self.writer.clone();
         tokio::task::spawn_blocking(move || {
+            if let Some(writer) = writer {
+                let mut opened = writer.selection.open().map_err(native)?;
+                return operation(&mut opened).map_err(native);
+            }
             let mut held = client.lock().map_err(|_| worker())?;
             operation(held.as_mut().ok_or_else(stale)?).map_err(native)
         })
@@ -124,6 +187,9 @@ impl LocalSource {
 
     pub(super) async fn close(mut self) -> Result<()> {
         let editors = std::mem::take(&mut self.editors).close_all().await;
+        for tab in std::mem::take(&mut self.data).into_values() {
+            let _ = tab.close().await;
+        }
         let closed = tokio::task::spawn_blocking(move || {
             // Even a poisoned worker still owns a native file handle.
             if let Some(session) = self.client.lock().unwrap_or_else(|p| p.into_inner()).take() {
@@ -145,24 +211,55 @@ impl LocalSource {
             _ => Err(stale()),
         }
     }
+    fn data_table(&self, table_id: Option<&str>) -> Result<Option<driver::Table>> {
+        match (self.receipt.kind, table_id) {
+            (SourceKind::Database, Some(id)) => self
+                .data_tables
+                .get(id)
+                .cloned()
+                .map(Some)
+                .ok_or_else(stale),
+            (SourceKind::Parquet, None) => Ok(None),
+            _ => Err(stale()),
+        }
+    }
 
     pub(super) async fn open_editor(
         &self,
         table_id: Option<&str>,
     ) -> Result<driver::editor::Editor> {
+        if self.writer.is_some() {
+            return Err(error(
+                Kind::Permission,
+                "Open the file read-only to use SQL editors. A retained SQL reader prevents the reviewed writer from acquiring its file lock.",
+            ));
+        }
         let table = self.table(table_id)?;
         self.run(move |session| session.open_editor(table.as_ref()))
             .await
     }
 
     async fn preview(&mut self, table_id: Option<String>) -> Result<DuckdbSourcePreview> {
-        let table = self.table(table_id.as_deref())?;
+        let table = self.table(table_id.as_deref())?.map(|table| table.name);
         self.activity
             .begin(Action::TableBrowse)
             .await
             .map_err(|_| journal_error())?;
         let result = self
-            .run(move |session| session.preview(table.as_ref()))
+            .run(move |session| {
+                let table = table
+                    .as_ref()
+                    .map(|name| {
+                        session
+                            .tables()
+                            .iter()
+                            .find(|t| t.name == *name)
+                            .cloned()
+                            .ok_or(driver::Kind::Stale)
+                    })
+                    .transpose()?;
+                session.preview(table.as_ref())
+            })
             .await;
         let outcome = if result.is_ok() {
             OperationState::Completed
@@ -193,7 +290,16 @@ async fn retire(state: &mut State, cause: Error) {
 
 pub(super) async fn context(state: &mut State) -> Option<WorkbenchContext> {
     if let State::Duckdb(source) = state {
-        match source.run(|s| s.status()).await {
+        let status = if let Some(writer) = &source.writer {
+            let selection = writer.selection.clone();
+            tokio::task::spawn_blocking(move || selection.verify_grant().map_err(native))
+                .await
+                .map_err(|_| worker())
+                .and_then(|result| result)
+        } else {
+            source.run(|s| s.status()).await
+        };
+        match status {
             Ok(()) if !source.revoked.load(Ordering::Acquire) => {
                 return Some(WorkbenchContext::Duckdb {
                     receipt: source.receipt.clone(),
@@ -263,6 +369,7 @@ impl Workbench {
             kind,
             name: display_name(path.file_name().ok_or_else(stale)?),
             path: display_name(path.as_os_str()),
+            can_write: kind == SourceKind::Database,
         };
         registry.reset();
         registry.file = Some(Picked {
@@ -277,6 +384,7 @@ impl Workbench {
         profiles: &Profiles,
         selection_id: String,
         request_id: String,
+        writable: bool,
     ) -> Result<WorkbenchContext> {
         Uuid::parse_str(&request_id).map_err(|_| stale())?;
         let selection_key = Uuid::parse_str(&selection_id).map_err(|_| stale())?;
@@ -284,7 +392,7 @@ impl Workbench {
         if let Some(receipt) = receipt(&state)
             && receipt.request_id == request_id
         {
-            if receipt.selection_id != selection_id {
+            if receipt.selection_id != selection_id || receipt.writable != writable {
                 return Err(stale());
             }
             return context(&mut state).await.ok_or_else(stale);
@@ -310,19 +418,45 @@ impl Workbench {
             return Err(stale());
         }
         let picked = registry.file.take().ok_or_else(stale)?;
+        let writer = if writable {
+            if !picked.choice.can_write {
+                return Err(error(
+                    Kind::Permission,
+                    "This source supports read-only access.",
+                ));
+            }
+            Some(Writer::new(
+                picked.selection.clone(),
+                std::path::absolute(profiles.directory()).map_err(|_| worker())?,
+            ))
+        } else {
+            None
+        };
         // Revoke SQLite grants while no DuckDB read lock exists on this file.
         self.file_choices.lock().await.release_pins();
-        let (opened, picked, mut state) =
-            tokio::task::spawn_blocking(move || (picked.selection.open(), picked, state))
-                .await
-                .map_err(|_| worker())?;
+        let admitted = writer.clone();
+        let (opened, picked, mut state) = tokio::task::spawn_blocking(move || {
+            let result = admitted
+                .as_ref()
+                .map_or(Ok(()), Writer::probe)
+                .and_then(|()| picked.selection.open().map_err(native));
+            (result, picked, state)
+        })
+        .await
+        .map_err(|_| worker())?;
         let client = match opened {
             Ok(s) => s,
             Err(e) => {
-                if e.kind == driver::Kind::Locked {
+                if e.kind == Kind::Busy
+                    || writable
+                        && matches!(
+                            e.kind,
+                            Kind::Permission | Kind::Protected | Kind::Unavailable
+                        )
+                {
                     registry.file = Some(picked);
                 }
-                return Err(native(e));
+                return Err(e);
             }
         };
         registry.reset();
@@ -344,6 +478,28 @@ impl Workbench {
                     name: table.name.clone(),
                 }
             })
+            .collect::<Vec<_>>();
+        let mut data_tables = tables.clone();
+        let data_grants = client
+            .data_tables()
+            .iter()
+            .map(|table| {
+                let main_id = (table.schema == "main")
+                    .then(|| {
+                        grants
+                            .iter()
+                            .find(|g| g.name == table.name)
+                            .map(|g| g.table_id.clone())
+                    })
+                    .flatten();
+                let id = main_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+                data_tables.insert(id.clone(), table.clone());
+                DuckdbDataRelation {
+                    table_id: id,
+                    schema: table.schema.clone(),
+                    name: table.name.clone(),
+                }
+            })
             .collect();
         let receipt = Box::new(Receipt {
             session_id: activity.session_id().to_string(),
@@ -356,14 +512,20 @@ impl Workbench {
             duckdb_version: client.version().to_owned(),
             tables: grants,
             tables_limited: client.tables_limited(),
+            data_tables: data_grants,
+            data_tables_limited: client.data_tables_limited(),
+            writable,
         });
         *state = State::Duckdb(Box::new(LocalSource {
             receipt: receipt.clone(),
             editors: Default::default(),
             revoked: Default::default(),
-            client: Arc::new(Mutex::new(Some(client))),
+            client: Arc::new(Mutex::new(if writable { None } else { Some(client) })),
+            writer,
             tables,
+            data_tables,
             activity,
+            data: HashMap::new(),
         }));
         Ok(WorkbenchContext::Duckdb { receipt })
     }
@@ -424,6 +586,7 @@ pub(crate) async fn duckdb_source_open(
     mongo: crate::workspaces::Scoped<MongoBrowser>,
     selection_id: String,
     request_id: String,
+    writable: Option<bool>,
 ) -> Result<WorkbenchContext> {
     let _action = workbench.profile_action(&profiles.actions).await;
     if workbench.workspace().is_closing() {
@@ -434,7 +597,12 @@ pub(crate) async fn duckdb_source_open(
         return Err(busy());
     }
     let result = workbench
-        .open_duck_source(&profiles, selection_id, request_id)
+        .open_duck_source(
+            &profiles,
+            selection_id,
+            request_id,
+            writable.unwrap_or(false),
+        )
         .await;
     if let Some(message) = workbench.closed_meanwhile().await {
         return Err(error(Kind::Stale, &message));

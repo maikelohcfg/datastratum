@@ -13,6 +13,7 @@ import { PrivateDraftSession } from "./private-draft-session";
 import { Icon, type IconName } from "./icons";
 import { clamp, CommandPalette, navigateTabs, Splitter, useLayout, usePaneSize, type Command } from "./layout";
 import { DocumentTabs, useExplorerAction, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
+import { liveDiagram } from "./live-diagram-native";
 import { editorAdoption, useMcpQueryHandoff } from "./use-mcp-query-handoff";
 import { useMcpPlanHandoff } from "./use-mcp-plan-handoff";
 import { closeApply } from "./migration-apply-native";
@@ -37,7 +38,9 @@ const draftsDocument = "private-drafts";
 const historyDocument = "query-history";
 const SchemaSnapshotWorkspace = lazy(() => import("./schema-snapshot-workspace"));
 const PhysicalErWorkspace = lazy(() => import("./physical-er-workspace"));
+const LiveDiagramWorkspace = lazy(() => import("./live-diagram-workspace"));
 const diagramDocument = "pg-physical-er";
+const liveDiagramDocument = "pg-live-diagram";
 const SchemaComparisonWorkspace = lazy(() => import("./schema-comparison-workspace"));
 const MigrationPlanWorkspace = lazy(() => import("./migration-plan-workspace"));
 const MigrationApplyWorkspace = lazy(() => import("./migration-apply-workspace"));
@@ -218,6 +221,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const [schemaOpen, setSchemaOpen] = useState(false);
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [diagram, setDiagram] = useState<{ receipt: SnapshotReceipt; initialFocus: string | null; opening: number } | null>(null);
+  const [liveDiagramSession, setLiveDiagramSession] = useState<string | null>(null);
   const [comparison, setComparison] = useState<{ reference: SnapshotReceipt; target: SnapshotReceipt } | null>(null);
   const [apply, setApply] = useState<{ reference: SnapshotReceipt; target: SnapshotReceipt; fingerprint: string } | null>(null);
   const [planOpen, setPlanOpen] = useState(false);
@@ -227,6 +231,16 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const [activeQuery, setActiveQuery] = useState<string | null>(null);
   const [workspaceTabClosed,setWorkspaceTabClosed]=useState(false);
   const showObject = useCallback((key: string | null) => { setActiveQuery(null); setActiveName(key); }, []);
+  function openLiveDiagram() {
+    if (!target) return;
+    setLiveDiagramSession(target.sessionId);
+    setSnapshotNavigation(false);
+    showObject(liveDiagramDocument);
+  }
+  function closeLiveDiagram() {
+    setLiveDiagramSession(null);
+    if (activeName === liveDiagramDocument) showObject(null);
+  }
   function showWorkspace(choose=false) {
     setWorkspaceTabClosed(false);showObject(null);
     if(choose)portable.choose();
@@ -292,6 +306,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const snapshotsActive = !activeQuery && snapshotsOpen && activeName === snapshotDocument;
   const comparisonActive = !activeQuery && !!comparison && activeName === comparisonDocument;
   const diagramActive = !activeQuery && !!diagram && activeName === diagramDocument;
+  const liveDiagramActive = !activeQuery && !!liveDiagramSession && activeName === liveDiagramDocument;
   const planActive = !activeQuery && !!comparison && planOpen && activeName === migrationDocument;
   const applyActive = !activeQuery && !!apply && activeName === applyDocument;
   const databaseActive = !activeQuery && databaseOpen && activeName === databaseDocument;
@@ -314,7 +329,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     else shared?.dismiss();
   }
   const utilityActive=!activeQuery && !!activeName && utilities.includes(activeName);
-  const dedicatedPanel = utilityActive || portableActive || snapshotPanel || !!activeAi || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
+  const dedicatedPanel = utilityActive || portableActive || snapshotPanel || liveDiagramActive || !!activeAi || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
   const explorerSelection = activeObject ?? activeAi ?? activeBuilder ?? activeImport ?? activeTransfer ?? activeCustomerCompare;
   const activeTabId = activeObject ? `object-tab-${activeObject.key}` : "workspace-tab";
   const resultsVisible = !activeObject && !dedicatedPanel && layout.resultsOpen;
@@ -753,6 +768,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       case "schema": if (!target) return false; showSchema(action.schema); break;
       case "new-table": if (!target) return false; newTable(action.schema); break;
       case "database": if (!target) return false; showDatabase(false); break;
+      case "diagram": if (!target) return false; openLiveDiagram(); break;
       case "administration": if (!target) return false; openAdministration(); break;
       case "history": if (!target) return false; showHistory(); break;
       case "drafts": if (!target) return false; showDrafts(); break;
@@ -772,7 +788,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     { label: "Show saved queries", run: () => showArea("Queries") },
     { label: "Show activity", run: () => showArea("Activity") },
     { label: "Show workspace", run: () => showObject(null) },
-    ...(target ? [{ label: "Inspect PostgreSQL schema", run: showSchema }, { label: "New table…", run: newTable }] : []),
+    ...(target ? [{ label: "Inspect PostgreSQL schema", run: showSchema }, { label: "Database diagram", run: openLiveDiagram }, { label: "New table…", run: newTable }] : []),
     ...(profiles.available ? [{ label: "Open saved schema snapshots", run: () => showSnapshots(true) }] : []),
     ...(profiles.available ? [{ label: "New connection", run: () => profiles.open(null) }] : []),
     ...(target ? [{ label: "Open query history", run: showHistory }, { label: "Open private drafts", run: showDrafts }, { label: "New SQL editor", run: () => void newQuery() }, { label: "Disconnect current session", run: () => void disconnectCurrent() }] : []),
@@ -815,7 +831,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         </div>
       </header>
       <aside id="side-panel" className="side-panel" aria-label="Workspace navigation" hidden={!layout.sideOpen}>
-        {!shared && target && <CatalogExplorer target={target} visible={explorerVisible} selected={explorerSelection?.schema === target.schema ? explorerSelection.name : null} inspect={data.inspect} inspectSchema={showSchema} newTable={() => newTable(target.schema)} reload={catalogReload} inspectDatabase={() => showDatabase(false)} openAdministration={openAdministration} fixture={fixtureOpen ? {active:fixtureActive,open:showFixture} : undefined}
+        {!shared && target && <CatalogExplorer target={target} visible={explorerVisible} selected={explorerSelection?.schema === target.schema ? explorerSelection.name : null} inspect={data.inspect} inspectSchema={showSchema} newTable={() => newTable(target.schema)} reload={catalogReload} inspectDatabase={() => showDatabase(false)} openDiagram={openLiveDiagram} openAdministration={openAdministration} fixture={fixtureOpen ? {active:fixtureActive,open:showFixture} : undefined}
           onRead={setLatest} checkCurrent={checkCurrent} profiles={profiles} />}
         {!target && area === "Explorer" && <>
           <SideHeading name="Explorer"><NewConnection profiles={profiles} /></SideHeading><h2 className="side-section">Connections</h2>
@@ -909,6 +925,12 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
             <button aria-label={d.table?"Close table designer for "+catalogText(d.table).text:"Close new table"} className="table-close-tab" tabIndex={designer.active?.key===d.key?0:-1}
               onClick={()=>designer.close(d.key)}><Icon name="close"/></button>
           </div>)}
+          {liveDiagramSession && <div className="table-doc-tab">
+            <button role="tab" className="editor-tab" id="pg-live-diagram-tab" aria-selected={liveDiagramActive} tabIndex={liveDiagramActive ? 0 : -1}
+              aria-controls="pg-live-diagram-panel" onClick={() => showObject(liveDiagramDocument)}
+              onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closeLiveDiagram(); } }}><Icon name="schema"/>Database diagram</button>
+            <button className="table-close-tab" aria-label="Close database diagram" onClick={closeLiveDiagram}><Icon name="close"/></button>
+          </div>}
           {diagram && <div className="table-doc-tab">
             <button role="tab" className="editor-tab" id="pg-diagram-tab" aria-selected={diagramActive} tabIndex={diagramActive ? 0 : -1}
               aria-controls="pg-diagram-panel" onClick={() => showObject(diagramDocument)}
@@ -1084,6 +1106,12 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
             <DesignerWorkspace document={d} active={designer.active?.key===d.key} current={target} retain={v=>designer.retain(d.key,v)}
               rename={(table,columns)=>designer.rename(d.key,table,columns)} adopt={()=>{designer.adopt(d.key);setCatalogReload(n=>n+1);}}/>
           </Suspense></div>)}
+        {liveDiagramSession && <div className="live-diagram-panel" id="pg-live-diagram-panel" role="tabpanel" aria-labelledby="pg-live-diagram-tab" hidden={!liveDiagramActive}>
+          <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={liveDiagramActive}
+            available={target?.sessionId === liveDiagramSession}
+            schemaSource={{ engine: "postgres", sessionId: liveDiagramSession }}
+            load={page => liveDiagram({ engine: "postgres", sessionId: liveDiagramSession }, page)}/></Suspense>
+        </div>}
         {diagram && <div className="workspace-dock" id="pg-diagram-panel" role="tabpanel" aria-labelledby="pg-diagram-tab" hidden={!diagramActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening physical diagram…</p>}>
             <PhysicalErWorkspace key={diagram.opening} receipt={diagram.receipt} initialFocus={diagram.initialFocus} visible={diagramActive} />

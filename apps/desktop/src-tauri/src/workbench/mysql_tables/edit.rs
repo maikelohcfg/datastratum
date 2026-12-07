@@ -46,6 +46,9 @@ impl Data {
             }
             return Err(invalid("This review is no longer current."));
         }
+        if self.batch.is_some() {
+            return self.apply_batch(tab, id).await;
+        }
         let review = self.require_review(id)?.clone();
         let client = self.client.as_mut().ok_or_else(closed)?;
         self.audit
@@ -63,6 +66,9 @@ impl Data {
             sqlstate: None,
             verification: None,
             verification_session: None,
+            affected_rows: None,
+            change_id: None,
+            observations: vec![],
         };
         let (state, affected) = match applied {
             Ok(TableApply::Committed) => {
@@ -194,7 +200,8 @@ pub(crate) async fn mysql_table_stage(
     let mut data = tab.data.lock().await;
     tab.owner.current().await?;
     data.check(version)?;
-    if data.uncertain()
+    if data.batch.is_some()
+        || data.uncertain()
         || data
             .snapshot
             .receipt
@@ -235,6 +242,10 @@ pub(crate) async fn mysql_table_review(
     data.check(version)?;
     if data.snapshot.receipt.is_some() {
         return Err(invalid("Resolve the existing receipt first."));
+    }
+    if data.batch.is_some() {
+        data.review_batch()?;
+        return Ok(data.snapshot.clone());
     }
     let review = data
         .review
@@ -287,6 +298,10 @@ pub(crate) async fn mysql_table_resolve(
     let mut data = tab.data.lock().await;
     tab.owner.current().await?;
     data.check(version)?;
+    if data.batch.is_some() {
+        data.resolve_batch(&tab, action).await?;
+        return Ok(data.snapshot.clone());
+    }
     match action {
         Resolution::Rebase => {
             let current = data
@@ -375,6 +390,10 @@ pub(crate) async fn mysql_table_verify(
         .is_none_or(|r| r.state != Outcome::OutcomeUnknown)
     {
         return Err(invalid("This change does not have an uncertain commit."));
+    }
+    if data.batch.is_some() {
+        data.verify_batch(&tab, id).await?;
+        return Ok(data.snapshot.clone());
     }
     let review = data.require_review(id)?.clone();
     let mut session = None;

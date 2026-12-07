@@ -1,6 +1,10 @@
 //! An opaque catalog grant opens a Data tab with its own SQLite connection.
 mod data;
 mod edit;
+mod grid;
+pub(crate) use grid::{
+    __cmd__sqlite_table_grid, __tauri_command_name_sqlite_table_grid, sqlite_table_grid,
+};
 
 use super::{
     State, Workbench,
@@ -269,6 +273,18 @@ impl Workbench {
             draft: None,
             receipt: None,
             read_error: None,
+            query: datastratum_core::TableQuery {
+                limit: 25,
+                ..Default::default()
+            },
+            can_delete: false,
+            batch: datastratum_core::TableDraft {
+                version: 0,
+                changes: vec![],
+            },
+            batch_review: None,
+            batch_receipt: None,
+            batch_verification: None,
         };
         let mut data = Data::new(snapshot, client, audit, selection);
         if let Err(e) = data.read(Direction::Refresh).await {

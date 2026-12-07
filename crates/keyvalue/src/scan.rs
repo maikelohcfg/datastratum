@@ -18,6 +18,7 @@ pub struct KeyScan {
     session: Session,
     shares_inspector: bool,
     hash_key: Option<Vec<u8>>,
+    pattern: Option<Vec<u8>>,
 }
 impl KeyScan {
     pub(super) fn new(wire: Wire, session: Session) -> Self {
@@ -27,6 +28,7 @@ impl KeyScan {
             session,
             shares_inspector: false,
             hash_key: None,
+            pattern: None,
         }
     }
     pub(super) fn shared(wire: SharedWire, session: Session) -> Self {
@@ -36,11 +38,22 @@ impl KeyScan {
             session,
             shares_inspector: true,
             hash_key: None,
+            pattern: None,
         }
     }
     pub(super) fn for_hash(mut self, key: &[u8]) -> Self {
         self.hash_key = Some(key.to_vec());
         self
+    }
+    pub fn with_pattern(mut self, pattern: Option<Vec<u8>>) -> Result<Self, Error> {
+        if pattern
+            .as_ref()
+            .is_some_and(|pattern| pattern.len() > KEY_BYTES)
+        {
+            return Err(Error::InvalidKey);
+        }
+        self.pattern = pattern;
+        Ok(self)
     }
     pub async fn next(&mut self) -> Result<ScanBatch, Error> {
         let Some(cursor) = self.next.take() else {
@@ -51,7 +64,14 @@ impl KeyScan {
             let mut socket = self.wire.lock().await;
             let mut wire = socket.take().ok_or(Error::SessionEnded)?;
             let align = self.shares_inspector && self.hash_key.is_none();
-            let result = one(&mut wire, &cursor, self.hash_key.as_deref(), align).await;
+            let result = one(
+                &mut wire,
+                &cursor,
+                self.hash_key.as_deref(),
+                self.pattern.as_deref(),
+                align,
+            )
+            .await;
             let reusable = match &result {
                 Ok((batch, _)) => {
                     align
@@ -88,21 +108,20 @@ async fn one(
     wire: &mut Wire,
     cursor: &[u8],
     hash_key: Option<&[u8]>,
+    pattern: Option<&[u8]>,
     align: bool,
 ) -> Result<(ScanBatch, Vec<u8>), Error> {
-    let header = match hash_key {
-        Some(key) => {
-            wire.reply(
-                "HSCAN",
-                &[b"HSCAN", key, cursor, b"COUNT", b"50", b"NOVALUES"],
-            )
-            .await?
-        }
-        None => {
-            wire.reply("SCAN", &[b"SCAN", cursor, b"COUNT", b"50"])
-                .await?
-        }
+    let (command, mut args): (_, Vec<&[u8]>) = match hash_key {
+        Some(key) => (
+            "HSCAN",
+            vec![b"HSCAN", key, cursor, b"COUNT", b"50", b"NOVALUES"],
+        ),
+        None => ("SCAN", vec![b"SCAN", cursor, b"COUNT", b"50"]),
     };
+    if let Some(pattern) = pattern {
+        args.extend([b"MATCH".as_slice(), pattern]);
+    }
+    let header = wire.reply(command, &args).await?;
     if !matches!(header, Header::Array(2)) {
         return Err(Error::Protocol);
     }

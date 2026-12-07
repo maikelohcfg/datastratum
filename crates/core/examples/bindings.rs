@@ -44,16 +44,23 @@ use datastratum_core::{
     DesignerVerification, DesignerView,
 };
 use datastratum_core::{
+    DiagramChange, DiagramColumn, DiagramColumnType, DiagramEngine, DiagramFact, DiagramObject,
+    DiagramObjectKind, DiagramObjectRef, DiagramPage, DiagramPair, DiagramReferentialAction,
+    DiagramRelationship, DiagramSchemaOutcome, DiagramSchemaOutcomeKind, DiagramSchemaPair,
+    DiagramSchemaPending, DiagramSchemaReview, LiveDiagram, LiveDiagramTarget,
+};
+use datastratum_core::{
     DraftTicketKind, MAX_PRIVATE_DRAFT_BYTES, PrivateDraftDocument, PrivateDraftError,
     PrivateDraftErrorKind, PrivateDraftSummary,
 };
 use datastratum_core::{
-    DuckdbEditorBatch, DuckdbEditorResult, DuckdbEditorSnapshot, DuckdbEditorState,
-    DuckdbEditorStatement,
+    DuckdbDataCommand, DuckdbDataPage, DuckdbDataRelation, DuckdbSourceChoice, DuckdbSourceError,
+    DuckdbSourceErrorKind, DuckdbSourceKind, DuckdbSourcePreview, DuckdbSourceReceipt,
+    DuckdbSourceTable,
 };
 use datastratum_core::{
-    DuckdbSourceChoice, DuckdbSourceError, DuckdbSourceErrorKind, DuckdbSourceKind,
-    DuckdbSourcePreview, DuckdbSourceReceipt, DuckdbSourceTable,
+    DuckdbEditorBatch, DuckdbEditorResult, DuckdbEditorSnapshot, DuckdbEditorState,
+    DuckdbEditorStatement,
 };
 use datastratum_core::{
     EditorBatch, EditorBinding, EditorCloseError, EditorPage, EditorParameterOccurrence,
@@ -79,7 +86,8 @@ use datastratum_core::{
 };
 use datastratum_core::{
     KeyBrowserError, KeyEditIdentity, KeyEditObservation, KeyEditReceipt, KeyEditReview,
-    KeyEditStatus, KeyErrorKind, KeyHashPage, KeyHashRead, KeyHashSource, KeyHashValue,
+    KeyEditStatus, KeyErrorKind, KeyGridChange, KeyGridFieldEdit, KeyGridItem, KeyGridQuery,
+    KeyGridReceipt, KeyGridReview, KeyHashPage, KeyHashRead, KeyHashSource, KeyHashValue,
     KeyInspection, KeyObservation, KeyScanEnd, KeyScanPage, KeyStringPreview,
 };
 use datastratum_core::{
@@ -94,8 +102,11 @@ use datastratum_core::{
     MongoBrowseResponse, MongoCollectionPage, MongoDesktopData, MongoDesktopError,
     MongoDesktopPage, MongoDocumentPage, MongoDocumentSummary, MongoEditField,
     MongoEditObservation, MongoEditReceipt, MongoEditReview, MongoEditStatus, MongoEqualityFilter,
-    MongoErrorKind, MongoField, MongoInspection, MongoObservedKind, MongoPageEnd, MongoReadPage,
-    MongoSlot,
+    MongoErrorKind, MongoField, MongoGridCell, MongoGridChange, MongoGridChangeKind,
+    MongoGridComparison, MongoGridDifference, MongoGridItem, MongoGridQuery, MongoGridReceipt,
+    MongoGridResult, MongoGridReview, MongoGridSort, MongoGridValue, MongoInspection,
+    MongoObservedKind, MongoPageEnd, MongoReadPage, MongoSlot, MongoValidatorCapture,
+    MongoValidatorReceipt, MongoValidatorReview,
 };
 use datastratum_core::{
     McpCatalogEdge, McpCatalogGrant, McpCatalogObject, McpCatalogPair, McpCatalogReview,
@@ -133,6 +144,7 @@ use datastratum_core::{
     MysqlOmittedCell, MysqlResultSummary,
 };
 use datastratum_core::{
+    MysqlGridBatch, MysqlGridChange, MysqlGridEdit, MysqlGridFieldEdit, MysqlGridObservation,
     MysqlTableDirection, MysqlTableDraft, MysqlTableEditKind, MysqlTableField,
     MysqlTableObservation, MysqlTableOutcome, MysqlTableReceipt, MysqlTableResolution,
     MysqlTableSnapshot,
@@ -160,9 +172,9 @@ use datastratum_core::{
     SqliteFileReceipt,
 };
 use datastratum_core::{
-    SqliteTableDirection, SqliteTableDraft, SqliteTableField, SqliteTableObservation,
-    SqliteTableOutcome, SqliteTableReceipt, SqliteTableResolution, SqliteTableRow,
-    SqliteTableSnapshot,
+    SqliteGridCommand, SqliteTableDirection, SqliteTableDraft, SqliteTableField,
+    SqliteTableObservation, SqliteTableOutcome, SqliteTableReceipt, SqliteTableResolution,
+    SqliteTableRow, SqliteTableSnapshot,
 };
 use datastratum_core::{
     TransferDifference, TransferEndpoint, TransferEntry, TransferMapping, TransferPhase,
@@ -322,6 +334,25 @@ fn main() -> io::Result<()> {
         ErPair::decl(&config),
         ErPage::decl(&config),
         ErDetail::decl(&config),
+        DiagramEngine::decl(&config),
+        LiveDiagramTarget::decl(&config),
+        DiagramObjectRef::decl(&config),
+        DiagramPage::decl(&config),
+        DiagramObjectKind::decl(&config),
+        DiagramColumn::decl(&config),
+        DiagramFact::decl(&config),
+        DiagramObject::decl(&config),
+        DiagramPair::decl(&config),
+        DiagramRelationship::decl(&config),
+        LiveDiagram::decl(&config),
+        DiagramColumnType::decl(&config),
+        DiagramReferentialAction::decl(&config),
+        DiagramSchemaPair::decl(&config),
+        DiagramChange::decl(&config),
+        DiagramSchemaOutcomeKind::decl(&config),
+        DiagramSchemaOutcome::decl(&config),
+        DiagramSchemaReview::decl(&config),
+        DiagramSchemaPending::decl(&config),
         BackupCheck::decl(&config),
         BackupDifference::decl(&config),
         BackupTableSample::decl(&config),
@@ -400,6 +431,7 @@ fn main() -> io::Result<()> {
         SqliteTableSnapshot::decl(&config),
         SqliteTableDirection::decl(&config),
         SqliteTableResolution::decl(&config),
+        SqliteGridCommand::decl(&config),
         DuckdbSourceKind::decl(&config),
         AnalyticsInput::decl(&config),
         AnalyticsDataset::decl(&config),
@@ -414,8 +446,11 @@ fn main() -> io::Result<()> {
         AnalyticsSnapshot::decl(&config),
         DuckdbSourceChoice::decl(&config),
         DuckdbSourceTable::decl(&config),
+        DuckdbDataRelation::decl(&config),
         DuckdbSourceReceipt::decl(&config),
         DuckdbSourcePreview::decl(&config),
+        DuckdbDataPage::decl(&config),
+        DuckdbDataCommand::decl(&config),
         DuckdbSourceErrorKind::decl(&config),
         DuckdbSourceError::decl(&config),
         DuckdbEditorState::decl(&config),
@@ -437,6 +472,12 @@ fn main() -> io::Result<()> {
         KeyMetadata::decl(&config),
         KeyScanEnd::decl(&config),
         KeyScanPage::decl(&config),
+        KeyGridQuery::decl(&config),
+        KeyGridFieldEdit::decl(&config),
+        KeyGridChange::decl(&config),
+        KeyGridItem::decl(&config),
+        KeyGridReview::decl(&config),
+        KeyGridReceipt::decl(&config),
         KeyObservation::decl(&config),
         KeyStringPreview::decl(&config),
         KeyInspection::decl(&config),
@@ -454,6 +495,21 @@ fn main() -> io::Result<()> {
         CapabilityStatus::decl(&config),
         OperationContext::decl(&config),
         MongoEqualityFilter::decl(&config),
+        MongoGridSort::decl(&config),
+        MongoGridComparison::decl(&config),
+        MongoGridQuery::decl(&config),
+        MongoGridCell::decl(&config),
+        MongoGridValue::decl(&config),
+        MongoGridChange::decl(&config),
+        MongoGridChangeKind::decl(&config),
+        MongoGridDifference::decl(&config),
+        MongoGridItem::decl(&config),
+        MongoGridReview::decl(&config),
+        MongoGridResult::decl(&config),
+        MongoGridReceipt::decl(&config),
+        MongoValidatorCapture::decl(&config),
+        MongoValidatorReview::decl(&config),
+        MongoValidatorReceipt::decl(&config),
         MongoCollectionPage::decl(&config),
         MongoPageEnd::decl(&config),
         MongoDocumentPage::decl(&config),
@@ -499,6 +555,11 @@ fn main() -> io::Result<()> {
         MysqlEditorStatement::decl(&config),
         MysqlEditorBatch::decl(&config),
         MysqlEditorSnapshot::decl(&config),
+        MysqlGridFieldEdit::decl(&config),
+        MysqlGridEdit::decl(&config),
+        MysqlGridChange::decl(&config),
+        MysqlGridBatch::decl(&config),
+        MysqlGridObservation::decl(&config),
         MysqlTableEditKind::decl(&config),
         MysqlTableField::decl(&config),
         MysqlTableDraft::decl(&config),

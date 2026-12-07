@@ -258,6 +258,17 @@ impl MetadataSession {
         .map(|(_, origin)| origin)
     }
 
+    pub async fn live_diagram(
+        &mut self,
+        page: &datastratum_core::DiagramPage,
+    ) -> Result<datastratum_core::LiveDiagram, Error> {
+        self.inspect(Actor::Desktop, async |native| {
+            native.live_diagram(page).await
+        })
+        .await
+        .map(|(_, diagram)| diagram)
+    }
+
     pub async fn snapshot_schemas(
         &mut self,
         after: Option<&str>,

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { MongoEqualityFilter } from "../../../packages/contracts/src/index";
+import type { MongoEqualityFilter, MongoGridComparison } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 
 const encoder = new TextEncoder();
@@ -48,13 +48,16 @@ export function scalarType(raw: string) {
   throw new Error("Check the canonical value for " + tag + ".");
 }
 
-export function MongoFilter({ database, collection, applied, dismiss, submit }: {
-  database: string; collection: string; applied: MongoEqualityFilter | null; dismiss: () => void;
-  submit: (value: MongoEqualityFilter) => Promise<string | undefined>;
+export function MongoFilter({ database, collection, applied, comparison, identity = false, dismiss, submit }: {
+  database: string; collection: string; applied: MongoEqualityFilter | null; identity?: boolean; dismiss: () => void;
+  comparison: MongoGridComparison | null;
+  submit: (value: MongoEqualityFilter, comparison: MongoGridComparison | null) => Promise<string | undefined>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null), input = useRef<HTMLInputElement>(null);
-  const [field, setField] = useState(applied?.field ?? "");
-  const [raw, setRaw] = useState(applied?.valueEjson ?? "");
+  const [field, setField] = useState(identity ? "_id" : applied?.field ?? "");
+  const [raw, setRaw] = useState(identity && applied?.field !== "_id" ? "" : applied?.valueEjson ?? "");
+  const [op, setOp] = useState(comparison?.kind === "contains" || comparison?.kind === "between" ? comparison.kind : "equals");
+  const [upper, setUpper] = useState(comparison?.kind === "between" ? comparison.upperEjson : "");
   const [serverError, setServerError] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
@@ -74,7 +77,10 @@ export function MongoFilter({ database, collection, applied, dismiss, submit }: 
   try {
     if (!field) throw new Error("Enter a top-level field name.");
     if (field.includes("\0") || encoder.encode(field).length > 255) throw new Error("Use a field name of up to 255 UTF-8 bytes without NUL.");
-    type = scalarType(raw);
+    type = identity && /^bson:(?:[0-9a-f]{2})+$/i.test(raw) && raw.length <= 8192 ? "BSON identity" : scalarType(raw);
+    if (!identity && op === "contains" && type !== "String") throw new Error("Contains uses a BSON string.");
+    if (!identity && op === "between" && (!["String", "Int32", "Int64", "Double", "Decimal128", "Date"].includes(type)
+      || scalarType(upper) !== type)) throw new Error("Choose matching BSON number, string, or date bounds.");
   } catch (e) { issue = e instanceof Error ? e.message : "Check the canonical scalar."; }
   const feedback = serverError || (field || raw ? issue : "");
   return <dialog className="mg-filter-dialog" ref={dialog} aria-labelledby="mg-filter-title"
@@ -84,27 +90,37 @@ export function MongoFilter({ database, collection, applied, dismiss, submit }: 
       if (issue || pending.current) return;
       pending.current = true;
       setBusy(true);
-      const failure = await submit({ field, valueEjson: raw });
+      const nextComparison = identity ? { kind: "identity" as const } : op === "contains" ? { kind: "contains" as const }
+        : op === "between" ? { kind: "between" as const, upperEjson: upper } : null;
+      const failure = await submit({ field, valueEjson: raw }, nextComparison);
       pending.current = false;
       if (mounted.current) {
         setBusy(false);
         if (failure) setServerError(failure); else dismiss();
       }
     }}>
-      <header><h2 id="mg-filter-title">Filter documents</h2><p>{database} / {collection}</p></header>
+      <header><h2 id="mg-filter-title">{identity ? "Select document by _id" : "Filter documents"}</h2><p>{database} / {collection}</p></header>
       <div className="mg-filter-main">
         <label htmlFor="filter-field">Top-level field</label>
         <input id="filter-field" ref={input} value={field} aria-describedby="mg-field-hint" spellCheck={false}
-          autoCapitalize="off" autoComplete="off" disabled={busy} onChange={e => { setField(e.target.value); setServerError(""); }} />
+          autoCapitalize="off" autoComplete="off" readOnly={identity} disabled={busy} onChange={e => { setField(e.target.value); setServerError(""); }} />
         <small id="mg-field-hint">Dots and $ are part of the literal field name.</small>
+        {!identity && <label>Comparison
+          <select value={op} disabled={busy} onChange={event => { setOp(event.target.value as typeof op); setServerError(""); }}>
+            <option value="equals">Equals</option><option value="contains">Contains</option><option value="between">Between</option>
+          </select>
+        </label>}
         <label htmlFor="filter-value">Canonical Extended JSON value</label>
         <textarea id="filter-value" value={raw} aria-describedby="mg-value-hint" spellCheck={false}
           autoCapitalize="off" autoComplete="off" disabled={busy} onChange={e => { setRaw(e.target.value); setServerError(""); }} />
-        <small id="mg-value-hint">Match the BSON type and value. Use null for a present BSON null and "" for an empty string.</small>
+        <small id="mg-value-hint">{identity ? "Enter a canonical BSON scalar or an exact bson: token from a document row." : 'Use null for a present BSON null and "" for an empty string.'}</small>
+        {!identity && op === "between" && <label>Upper value, inclusive
+          <textarea value={upper} onChange={event => { setUpper(event.target.value); setServerError(""); }} disabled={busy} spellCheck={false}/>
+        </label>}
         <p role="status" className="mg-filter-feedback" data-error={!!feedback}>{feedback || (type ? "BSON type · " + type : "")}</p>
       </div>
       <footer><button type="button" className="mg-button" disabled={busy} onClick={dismiss}>Cancel</button>
-        <button type="submit" className="mg-button mg-primary" disabled={!!issue || busy}><Icon name="check" />Apply filter</button></footer>
+        <button type="submit" className="mg-button mg-primary" disabled={!!issue || busy}><Icon name="check" />{identity ? "Find document" : "Apply filter"}</button></footer>
     </form>
   </dialog>;
 }

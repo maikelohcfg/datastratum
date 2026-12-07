@@ -250,7 +250,7 @@ export function useTableController(table: TableDataInfo, target: Target, initial
           throw new Error("The returned review no longer matches this table draft.");
         if (!alive.current) return false;
         setReview(result);
-        return true;
+        return result;
       })) ?? false
     );
   }
@@ -309,21 +309,20 @@ export function useTableController(table: TableDataInfo, target: Target, initial
     return () => window.clearTimeout(timer);
   }, [pending, watch, reconcile]);
 
-  async function apply() {
+  async function apply(request = review) {
     if (
-      !review ||
+      !request ||
       !draft ||
       draftRisk ||
-      review.tabId !== tab ||
-      review.version !== draft.version ||
+      request.tabId !== tab ||
+      request.version !== draft.version ||
       gate.current ||
       issued.current ||
       locked ||
       conflict ||
-      observed.current?.review.id === review.id
+      observed.current?.review.id === request.id
     )
       return;
-    const request = review;
     updateWatch({ review: request, missing: false, receipt: null });
     setReview(null);
     setProblem("");
@@ -401,6 +400,7 @@ export function useTableController(table: TableDataInfo, target: Target, initial
     },
     clearReview: () => setReview(null),
     stage: (edit: TableEditRequest) => change(v => tableNative.stage(session, tab, v, edit)),
+    stageMany: (edits: TableEditRequest[]) => change(v => tableNative.stageMany(session, tab, v, edits)),
     discard: (id: string | null) =>
       change(
         v => tableNative.discard(session, tab, v, id),

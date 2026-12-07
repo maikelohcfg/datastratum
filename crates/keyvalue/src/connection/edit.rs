@@ -25,7 +25,7 @@ pub enum StringEditOutcome {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
+pub(super) enum Phase {
     Clean,
     Watched,
     Multi,
@@ -33,7 +33,7 @@ enum Phase {
     Complete,
 }
 
-async fn expect(
+pub(super) async fn expect(
     wire: &mut Wire,
     command: &'static str,
     args: &[&[u8]],
@@ -45,7 +45,7 @@ async fn expect(
     }
 }
 
-fn valid_type(value: &[u8]) -> bool {
+pub(super) fn valid_type(value: &[u8]) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value
@@ -85,7 +85,7 @@ async fn compare(
     }
 }
 
-async fn reset(wire: &mut Wire, phase: Phase, deadline: Instant) -> bool {
+pub(super) async fn reset(wire: &mut Wire, phase: Phase, deadline: Instant) -> bool {
     let command = match phase {
         Phase::Clean | Phase::Complete => return true,
         Phase::Watched => "UNWATCH",

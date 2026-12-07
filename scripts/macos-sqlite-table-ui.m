@@ -8,6 +8,12 @@ static void tableStep(NSArray *action, NSString *root) {
     else if ([op isEqualToString:@"pick"]) {
         raiseWorkbench();
         chooseFixture(@"Choose file…",name,@"open",root);
+    } else if ([op isEqualToString:@"receipt"]) {
+        if (!lookup(@"Connection details",@"AXButton",NO)) {
+            NSString *file = [name stringByAppendingString:@" Open"];
+            press(await(file,^id {return lookup(file,@"AXButton",NO) ?: lookup(name,@"AXButton",NO);}));
+        }
+        press(mongoControl(@"Connection details"));
     } else if ([op isEqualToString:@"tab"]) {
         press(await(name,^id {return lookup(name,@"AXRadioButton",NO) ?: lookup(name,@"AXTabButton",NO);}));
     } else if ([op isEqualToString:@"cell"] || [op isEqualToString:@"edit"] || [op isEqualToString:@"inspect"]) {
@@ -24,9 +30,9 @@ static void tableStep(NSArray *action, NSString *root) {
             return control && ![attribute((__bridge AXUIElementRef)control,kAXEnabledAttribute) boolValue] ? control : nil;
         });
     } else if ([op isEqualToString:@"conflict"]) {
-        id choice = await(@"row conflict",^id {return lookup(@"Row changed",nil,NO) ?: lookup(@"Compare row",@"AXButton",NO);});
+        id choice = await(@"row conflict",^id {return lookup(@"Compare conflicting row",nil,NO) ?: lookup(@"Compare row",@"AXButton",NO);});
         if ([role((__bridge AXUIElementRef)choice) isEqualToString:@"AXButton"]) press(choice);
-    } else if ([op isEqualToString:@"rolledback"]) waitName(@"SQLITE_BUSY · 5",nil,NO);
+    } else if ([op isEqualToString:@"rolledback"]) waitName(@"The SQLite database is busy or locked. SQLite applied no changes.",nil,NO);
     else if ([op isEqualToString:@"observe"]) databaseCheckpoint(root,name);
     else if ([op isEqualToString:@"screenshot"]) screenshot([root stringByAppendingPathComponent:@"table.png"]);
     else require(NO,@"Unknown SQLite Table Data acceptance action.");

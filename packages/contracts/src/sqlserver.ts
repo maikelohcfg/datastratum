@@ -1,5 +1,7 @@
 // Generated from datastratum-sqlserver. Run cargo run -p datastratum-sqlserver --example bindings.
-import type { Column, Value } from "./index";
+import type { Column, Value, TableApplyState, TableDataInfo, TableDataRow } from "./index";
+
+export const SQL_SERVER_GRID_EDIT_LIMIT = 50;
 
 export type SqlServerIdentity = { spid: number, database: string, login: string, databaseUser: string, version: string, edition: string, };
 
@@ -24,3 +26,13 @@ export type SqlServerSetSummary = { batchIndex: number, rows: string, pages: num
 export type SqlServerExecution = { runId: string, sets: Array<SqlServerSetSummary>, completedBatches: number, transaction: SqlServerTransaction, };
 
 export type SqlServerOpened = { sessionId: string, identity: SqlServerIdentity, };
+
+export type SqlServerGridDirection = "first" | "refresh" | "next" | "previous";
+
+export type SqlServerGridPage = { version: number, rows: Array<TableDataRow>, hasNext: boolean, hasPrevious: boolean, limited: boolean, };
+
+export type SqlServerGridOpened = { table: TableDataInfo, identity: SqlServerIdentity, page: SqlServerGridPage, valueTypes: Array<string>, };
+
+export type SqlServerGridReceipt = { reviewId: string, state: TableApplyState, affectedRows: number, error: SqlServerNativeError | null, connectionRetired: boolean, canVerify: boolean, journalError: boolean, };
+
+export type SqlServerGridVerification = { matching: number, missing: number, differing: number, spid: number, };

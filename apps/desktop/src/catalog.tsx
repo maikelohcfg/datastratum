@@ -72,9 +72,9 @@ const categoryLabels = new Map([
   ["BASE TABLE", "Tables"], ["VIEW", "Views"], ["FOREIGN", "Foreign tables"], ["LOCAL TEMPORARY", "Temporary tables"],
 ]);
 
-export function CatalogExplorer({ target, visible, selected, inspect, inspectSchema, newTable, reload = 0, inspectDatabase, openAdministration, fixture, onRead, checkCurrent, profiles }: {
+export function CatalogExplorer({ target, visible, selected, inspect, inspectSchema, newTable, reload = 0, inspectDatabase, openDiagram, openAdministration, fixture, onRead, checkCurrent, profiles }: {
   fixture?: { active: boolean; open: () => void };
-  target: Target; visible: boolean; openAdministration: () => void; inspectDatabase: () => void; inspectSchema: (schema: string) => void; newTable?: () => void; reload?: number; selected: string | null; inspect: (object: ObjectSummary) => void;
+  target: Target; visible: boolean; openAdministration: () => void; inspectDatabase: () => void; openDiagram: () => void; inspectSchema: (schema: string) => void; newTable?: () => void; reload?: number; selected: string | null; inspect: (object: ObjectSummary) => void;
   onRead: (read: CatalogRead) => void; checkCurrent: () => void; profiles: ExplorerProfiles;
 }) {
   const [visited, setVisited] = useState(visible);
@@ -155,6 +155,7 @@ export function CatalogExplorer({ target, visible, selected, inspect, inspectSch
       <ul className="catalog-tree" aria-label="Database objects" onKeyDown={navigateTree}>
         <Branch name={target.connectionName} icon="database" connection caption={target.engine} {...branch("connection")}>
           <Branch name={target.database} icon="database" inspect={inspectDatabase} {...branch("database")}>
+            <li><button className="tree-item" data-tree-node onClick={openDiagram}><Icon name="schema"/><span>Database diagram</span></button></li>
             {fixture && <li><button className="tree-item" data-tree-node aria-current={fixture.active || undefined} onClick={fixture.open}><Icon name="table" /><span>Private fixture</span></button></li>}
             <li><button className="tree-item" data-tree-node onClick={openAdministration}><Icon name="activity" /><span>Administration</span></button></li>
             <Branch name="Schemas" icon="folder" {...branch("schemas")}>

@@ -1,5 +1,5 @@
 use crate::Error;
-use datastratum_core::{MONGO_MAX_FILTER_BYTES, MongoEqualityFilter};
+use datastratum_core::{MONGO_MAX_FILTER_BYTES, MongoEqualityFilter, MongoGridComparison};
 use mongodb::bson::{Bson, Document, doc};
 use serde::{Deserialize, Serialize};
 
@@ -47,18 +47,34 @@ struct Binary {
     subtype: String,
 }
 
-pub(super) fn predicate(filter: &MongoEqualityFilter) -> Result<Document, Error> {
-    if filter.field.is_empty()
-        || filter.field.len() > 255
-        || filter.field.contains('\0')
-        || filter.value_ejson.len() > MONGO_MAX_FILTER_BYTES
-    {
+pub(super) fn scalar(text: &str) -> Result<Bson, Error> {
+    if text.len() > MONGO_MAX_FILTER_BYTES {
         return Err(Error::Filter);
     }
-    let scalar: Scalar = serde_json::from_str(&filter.value_ejson).map_err(|_| Error::Filter)?;
+    let scalar: Scalar = serde_json::from_str(text).map_err(|_| Error::Filter)?;
     let syntax = serde_json::to_value(scalar).map_err(|_| Error::Filter)?;
     let value = Bson::try_from(syntax.clone()).map_err(|_| Error::Filter)?;
-    let kind = match &value {
+    if value.clone().into_canonical_extjson() != syntax {
+        return Err(Error::Filter);
+    }
+    Ok(value)
+}
+
+pub(super) fn predicate(filter: &MongoEqualityFilter) -> Result<Document, Error> {
+    if filter.field.is_empty() || filter.field.len() > 255 || filter.field.contains('\0') {
+        return Err(Error::Filter);
+    }
+    let value = scalar(&filter.value_ejson)?;
+    let kind = comparable_kind(&value)?;
+    let field = field(&filter.field);
+    Ok(doc! { "$expr": { "$and": [
+        { "$eq": [{ "$type": field.clone() }, kind] },
+        { "$eq": [field, { "$literal": value }] }
+    ] } })
+}
+
+fn comparable_kind(value: &Bson) -> Result<&'static str, Error> {
+    Ok(match value {
         Bson::String(_) => "string",
         Bson::Boolean(_) => "bool",
         Bson::Null => "null",
@@ -70,16 +86,56 @@ pub(super) fn predicate(filter: &MongoEqualityFilter) -> Result<Document, Error>
         Bson::DateTime(_) => "date",
         Bson::Binary(_) => "binData",
         _ => return Err(Error::Filter),
-    };
-    if value.clone().into_canonical_extjson() != syntax {
-        return Err(Error::Filter);
-    }
+    })
+}
+
+fn field(name: &str) -> Document {
     // $getField addresses literal top-level keys, including periods and '$'.
     // Aggregation $type distinguishes the whole field's type from its elements
     // and reports "missing" for an absent key.
-    let field = doc! { "$getField": { "field": { "$literal": &filter.field }, "input": "$$ROOT" } };
-    Ok(doc! { "$expr": { "$and": [
-        { "$eq": [{ "$type": field.clone() }, kind] },
-        { "$eq": [field, { "$literal": value }] }
-    ] } })
+    doc! { "$getField": { "field": { "$literal": name }, "input": "$$ROOT" } }
+}
+
+pub(super) fn grid_predicate(
+    filter: &MongoEqualityFilter,
+    comparison: &MongoGridComparison,
+) -> Result<Document, Error> {
+    if filter.field.is_empty() || filter.field.len() > 255 || filter.field.contains('\0') {
+        return Err(Error::Filter);
+    }
+    if matches!(comparison, MongoGridComparison::Identity) {
+        if filter.field != "_id" {
+            return Err(Error::Filter);
+        }
+        return crate::grid::identity_predicate(&filter.value_ejson);
+    }
+    let value = scalar(&filter.value_ejson)?;
+    let field = field(&filter.field);
+    match comparison {
+        MongoGridComparison::Contains if matches!(value, Bson::String(_)) => Ok(doc! {
+            "$expr": { "$cond": [
+                {"$eq":[{"$type":field.clone()},"string"]},
+                {"$gte":[{"$indexOfCP":[field,{"$literal":value}]},0]},
+                false
+            ]}
+        }),
+        MongoGridComparison::Between { upper_ejson } => {
+            let upper = scalar(upper_ejson)?;
+            let kind = comparable_kind(&value)?;
+            if kind != comparable_kind(&upper)?
+                || !matches!(
+                    kind,
+                    "int" | "long" | "double" | "decimal" | "string" | "date"
+                )
+            {
+                return Err(Error::Filter);
+            }
+            Ok(doc! { "$expr": { "$and": [
+                {"$eq":[{"$type":field.clone()},kind]},
+                {"$gte":[field.clone(),{"$literal":value}]},
+                {"$lte":[field,{"$literal":upper}]}
+            ]}})
+        }
+        _ => Err(Error::Filter),
+    }
 }

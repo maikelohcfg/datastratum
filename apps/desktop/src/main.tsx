@@ -96,6 +96,10 @@ function ProfileDesktop({ workbench,openAnalytics,request,sharedProfiles,prepare
   const shared = useContext(WorkspacePresentation);
   const [keyBrowserOpen, setKeyBrowserOpen] = useState(false);
   useExplorerAction(action => {
+    if (action.kind === "diagram" && !keyBrowserOpen && context.state === "connected" && keyFamily(context.target.engine)) {
+      setKeyBrowserOpen(true);
+      return false;
+    }
     if (action.kind !== "keys" || keyBrowserOpen) return false;
     setKeyBrowserOpen(true);
     return true;

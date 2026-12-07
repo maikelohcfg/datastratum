@@ -1,6 +1,6 @@
 import { invoke } from "./native";
 import { useLayoutEffect, useRef, useState } from "react";
-import type { KeyBrowserError, KeyInspection, KeyScanPage } from "../../../packages/contracts/src/index";
+import type { KeyBrowserError, KeyGridQuery, KeyInspection, KeyScanPage } from "../../../packages/contracts/src/index";
 import { keyFamily, signalReady, type Target } from "./native";
 import { boundedBytes } from "./key-bytes";
 export function sameKeySource(a: Target, b: Target) {
@@ -53,6 +53,7 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
   const [openError, setOpenError] = useState(""), [scan, setScan] = useState<Scan>(initial);
   const [endedCode, setEndedCode] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [query, setQuery] = useState<KeyGridQuery>({ pattern: null, exact: null });
   const scanOp = useRef<object | null>(null), readOp = useRef<object | null>(null), openOp = useRef<object | null>(null);
   const ended = closed || owner.sessionId !== target.sessionId || !sameKeySource(owner, target);
   // The owning workbench can be replaced while the WebView is waiting for a native reply.
@@ -70,9 +71,11 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
     if (error.kind === "session_ended") { setClosed(true); setEndedCode(error.code); setScan(initial); }
     else setScan({ phase: "error", batch: 0, error });
   }
-  async function request(next: boolean) {
+  async function request(next: boolean, override?: KeyGridQuery) {
     if (ended || scanOp.current || next && scan.page?.end !== "more") return;
     const previous = next ? scan.page : null, batch = previous ? previous.batch + 1 : 1, op = {};
+    const requested = override ?? query;
+    if (!next && override) setQuery(override);
     scanOp.current = op; readOp.current = null; setDetail(null); setScan({ phase: "loading", batch });
     try {
       let generation: number;
@@ -80,7 +83,7 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
       catch { throw { kind: "session_ended", message: "Open a new session to start another scan.", code: null }; }
       const args = { sessionId: owner.sessionId, generation };
       const p = previous ? await invoke<KeyScanPage>("key_scan_next", { ...args, pageId: previous.pageId })
-        : await invoke<KeyScanPage>("key_scan_start", args);
+        : await invoke<KeyScanPage>("key_scan_start", requested.pattern != null || requested.exact != null ? { ...args, query: requested } : args);
       if (scanOp.current !== op) return;
       if (!validPage(p, owner.sessionId, generation, batch, previous)) throw { kind: "read", code: null, message: "The native reply does not match the requested key scan." };
       setScan({ phase: "page", page: p, batch }); scanOp.current = null;
@@ -118,6 +121,6 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
     finally { if (openOp.current === op) { setOpening(false); openOp.current = null; } }
   }
   function endSession(code: string | null = null) { stop({ kind:"session_ended", code, message:"The key session ended." }); }
-  return { owner, ended, endedCode, opening, openError, reopen, endSession, scan: ended ? initial : scan, detail: ended ? null : detail, inspect, request };
+  return { owner, ended, endedCode, opening, openError, reopen, endSession, scan: ended ? initial : scan, detail: ended ? null : detail, inspect, request, query };
 }
 export type KeyRead = ReturnType<typeof useKeyRead>;

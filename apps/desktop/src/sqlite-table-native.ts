@@ -1,5 +1,5 @@
 import { invoke } from "./native";
-import type { SqliteCatalogError, SqliteCatalogObject, SqliteCatalogObjects, SqliteTableDirection, SqliteTableResolution, SqliteTableSnapshot, Value } from "../../../packages/contracts/src/index";
+import type { SqliteCatalogError, SqliteCatalogObject, SqliteCatalogObjects, SqliteGridCommand, SqliteTableDirection, SqliteTableResolution, SqliteTableSnapshot, Value } from "../../../packages/contracts/src/index";
 import { sqliteClass, sqlValueText } from "./sql-result-grid";
 
 export type TableSelection = Pick<SqliteCatalogObjects, "pageId" | "schemaVersion"> & Pick<SqliteCatalogObject, "objectId" | "name" | "kind">;
@@ -11,6 +11,7 @@ export const sqliteTable = {
   open: (sessionId: string, selection: TableSelection, requestId: string) => call("open",{sessionId,pageId:selection.pageId,objectId:selection.objectId,requestId}),
   status: (owner: Owner) => call("status",owner),
   page: (owner: Versioned, direction: SqliteTableDirection) => call("page",{...owner,direction}),
+  grid: (owner: Versioned, command: SqliteGridCommand) => call("grid",{...owner,command}),
   stage: (owner: Versioned, rowId: string, column: number, integer: string) => call("stage",{...owner,rowId,column,integer}),
   review: (owner: Versioned) => call("review",owner),
   apply: (owner: Owner, reviewId: string) => call("apply",{...owner,reviewId}),
@@ -31,6 +32,7 @@ export function checkedData(s:SqliteTableSnapshot, expected:Expected) {
     s.rows.some(r=>!r.rowId || !Array.isArray(r.values) || r.values.length!==s.columns.length) ||
     new Set(s.rows.map(r=>r.rowId)).size!==s.rows.length || s.draft && (!validColumn(s.draft.column) ||
     s.draft.row.length!==s.columns.length || s.draft.row[s.draft.column]?.kind!=="int64") ||
+    s.batch && !Array.isArray(s.batch.changes) || s.batchReview && (s.batchReview.tabId!==s.dataId || s.batchReview.version!==s.batch.version) ||
     s.receipt?.current && s.receipt.current.length!==s.columns.length) throw new Error("The native row capture is incomplete.");
   return s;
 }

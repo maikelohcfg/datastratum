@@ -417,6 +417,7 @@ export function FilterForm({
           }}
         >
           {(Object.keys(comparisonNames) as FilterOperator[])
+            .filter(op => op !== "contains")
             .filter(op => column?.comparable || isNullTest(op))
             .map(op => (
               <option value={op} key={op}>

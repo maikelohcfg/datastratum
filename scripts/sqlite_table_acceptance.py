@@ -68,12 +68,12 @@ def recipe(path):
     def edit():
         return [
             ["edit", first[1]],
-            ["input", "Proposed integer", str(BASE + 1)],
-            press("Stage change"),
+            ["input", "Edit sequence", str(BASE + 1)],
+            press("Stage cell edit"),
         ]
 
     def disconnect():
-        return [["tab", "Connection"], press("Disconnect"), ["text", "Disconnected"]]
+        return [["receipt", path.name], press("Disconnect"), ["text", "Disconnected"]]
 
     return [
         *connect(False),
@@ -87,7 +87,7 @@ def recipe(path):
         ["inspect", first[1]],
         ["text", str(BASE)],
         press("Done"),
-        ["disabled", "Edit integer"],
+        ["disabled", "Edit cell"],
         press("Next row page"),
         cell("id", 1, "INTEGER", "1067"),
         press("Previous row page"),
@@ -98,22 +98,23 @@ def recipe(path):
         *connect(True),
         *edit(),
         ["observe", "staged"],
-        press("Review change"),
-        ["text", "Review staged change"],
+        press("Review changes"),
+        ["text", "Review staged changes"],
         ["screenshot"],
         ["observe", "compete"],
-        press("Apply and commit"),
+        press("Apply 1 change"),
         ["conflict"],
-        ["text", "Row changed"],
+        ["text", "Compare conflicting row"],
         ["observe", "conflict"],
-        press("Use current row as base"),
-        press("Review change"),
+        press("Discard conflicting change"),
+        *edit(),
+        press("Review changes"),
         ["observe", "hold_reader"],
-        press("Apply and commit"),
+        press("Apply 1 change"),
         ["rolledback"],
         ["observe", "release_reader"],
-        press("Review change"),
-        press("Apply and commit"),
+        press("Review changes"),
+        press("Apply 1 change"),
         cell("sequence", 1, "INTEGER", BASE + 1),
         ["observe", "committed"],
         *disconnect(),

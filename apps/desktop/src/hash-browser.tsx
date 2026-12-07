@@ -1,10 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { KeyHashSource } from "../../../packages/contracts/src/index";
-import { base64, escapedKey, hex } from "./key-bytes";
+import type { KeyGridQuery, KeyHashSource } from "../../../packages/contracts/src/index";
+import { base64, escapedKey, hex, replacementBytes } from "./key-bytes";
 import { ByteViews, KeyName, KeyState } from "./key-inspector";
 import { Icon, type IconName } from "./icons";
 import { keyAuthentication } from "./key-profile";
 import type { HashRead, HashView } from "./hash-read";
+import { gridEditKey, useGridSelection } from "./grid-edit-controls";
+import { PageCheckbox } from "./nosql-grid-controls";
+import { compareKeyBytes, emptyKeyQuery, keyIdentity, KeyGridEntry, KeyGridToolbar, KeyMutationReview, KeyQueryDialog, KeyRowActions, useKeyGrid } from "./key-grid";
 import "./hash-browser.css";
 
 const limits={entry_limit:"The reply exceeded 256 field names.",key_limit:"The next field name exceeded 4 KiB.",byte_limit:"The next field name exceeded the 128 KiB batch budget."};
@@ -107,8 +110,19 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
   const masterFocus=useRef(true), detailFocus=useRef(false), returnFocus=useRef(false);
   const labels=useMemo(()=>p?.fields.map(fieldLabel) ?? [],[p]);
   const locked=s.ended || !!s.reopening, pending=s.phase === "opening" || s.phase === "scan";
+  const grid = useKeyGrid(s.entry.target.sessionId), selection = useGridSelection();
+  const [queryDialog, setQueryDialog] = useState<"pattern" | "exact" | null>(null), [sorted, setSorted] = useState(false);
+  const [inserting, setInserting] = useState(false), [menu, setMenu] = useState<number | null>(null);
+  const [editing, setEditing] = useState<{ index: number; text: string } | null>(null);
+  const [drafts, setDrafts] = useState<Record<number, number[]>>({});
+  const [inputError, setInputError] = useState("");
+  const nextEdit = useRef<number | null>(null);
+  const fields = p?.fields ?? [], order = fields.map((_, i) => i);
+  if (sorted) order.sort((a, b) => compareKeyBytes(fields[a], fields[b]));
+  const ids = [...new Set(order.map(i => keyIdentity(fields[i])))];
+  const gridDisabled = locked || pending || !s.source || grid.busy || !!grid.review;
   function focusRow(i:number) {
-    const row=options.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[i];
+    const row=options.current?.querySelector<HTMLButtonElement>('[data-field-index="' + i + '"]');
     (row ?? document.querySelector<HTMLElement>("#hash-next:enabled, #hash-restart:enabled"))?.focus({preventScroll:true});
     row?.scrollIntoView({block:"nearest"});
   }
@@ -121,6 +135,17 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
       if (!document.querySelector("dialog[open]") && ["","kb-browse-fields","hash-restart","hash-next","hash-read-again"].includes(document.activeElement?.id ?? "")) focusRow(0);
     }
   },[s.phase,p,active]);
+  useLayoutEffect(() => { selection.clear(); setDrafts({}); setEditing(null); setMenu(null); nextEdit.current = null; }, [p?.pageId]);
+  useLayoutEffect(() => {
+    const i = nextEdit.current, value = s.detail?.receipt?.value;
+    if (i !== null && i === s.detail?.index && value?.kind === "bytes") {
+      nextEdit.current = null;
+      setEditing({ index: i, text: hex(drafts[i] ?? value.bytes) });
+    }
+  }, [s.detail]);
+  useLayoutEffect(() => {
+    if (grid.receipt?.status === "unknown" && grid.review?.target.sessionId === s.entry.target.sessionId && !s.ended) hash.mutationEnded(grid.receipt.code);
+  }, [grid.receipt]);
   useLayoutEffect(()=>{
     if (!active) return;
     if (detailFocus.current && face && s.detail) { detailFocus.current=false; scroll.current?.scrollTo(0,0); h.current?.focus({preventScroll:true}); }
@@ -132,12 +157,29 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
     detailFocus.current=true; setFocused(index); setFace(true); void hash.inspect(index);
   }
   function move(event:KeyboardEvent<HTMLDivElement>) {
-    if(!labels.length) return;
-    const i=event.key === "Home" ? 0 : event.key === "End" ? labels.length-1 : event.key === "ArrowDown" ? Math.min(labels.length-1,focused+1)
-      : event.key === "ArrowUp" ? Math.max(0,focused-1) : null;
-    if(i!==null) {event.preventDefault();setFocused(i);focusRow(i);}
+    if(!labels.length || !(event.target instanceof HTMLButtonElement) || event.target.dataset.fieldIndex == null) return;
+    const at = Math.max(0, order.indexOf(focused));
+    const i=event.key === "Home" ? 0 : event.key === "End" ? labels.length-1 : event.key === "ArrowDown" ? Math.min(labels.length-1,at+1)
+      : event.key === "ArrowUp" ? Math.max(0,at-1) : null;
+    if(i!==null) {event.preventDefault();setFocused(order[i]);focusRow(order[i]);}
   }
-  function scan(next:boolean) { masterFocus.current=true;detailFocus.current=false;setFace(false);setFocused(0);void hash.scan(next); }
+  function scan(next:boolean, query?:KeyGridQuery) { masterFocus.current=true;detailFocus.current=false;setFace(false);setFocused(0);void hash.scan(next,undefined,query); }
+  function editField(i: number) {
+    if (gridDisabled) return;
+    setFace(false);
+    setInputError("");
+    const current = s.detail?.index === i ? s.detail.receipt?.value : undefined;
+    if (current?.kind === "bytes") setEditing({ index: i, text: hex(drafts[i] ?? current.bytes) });
+    else { nextEdit.current = i; void hash.inspect(i); }
+  }
+  function stage(fields: {index:number; value:number[] | null}[]) {
+    if (!p || !s.source || !fields.length) return;
+    void grid.stage({ change: { kind: "edit_hash", hashId: s.source.hashId, pageId: p.pageId, fields } });
+  }
+  function deleteFields(indices: number[]) {
+    setMenu(null);
+    stage(indices.map(index => ({index, value: null})));
+  }
   function reopen() { if (!s.reopening) { masterFocus.current=true; void hash.reopen(); } }
   const initial=s.phase === "ready";
   const announcement=s.detail?.receipt?.value.kind === "bytes" ? byteCount(s.detail.receipt.value.bytes.length)+" returned."
@@ -145,16 +187,50 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
   return <section id="hash-work" role="tabpanel" aria-labelledby="hash-tab" hidden={!active}>
     <header className="kb-heading kh-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="table"/></span>
       <div><h1>Hash fields</h1><p id="hash-path"><Icon name="key"/><KeyName label={escapedKey(s.entry.key)} empty={!s.entry.key.length}/></p></div></div>
-      <div className="kb-heading-actions"><span className="kb-read-only"><Icon name="shield"/>Read only</span><button className="kb-button" disabled={!s.source} onClick={()=>setSourceOpen(true)} aria-haspopup="dialog"><Icon name="route"/>Source</button></div></header>
+      <div className="kb-heading-actions">{grid.archive && <button className="ks-badge" data-warning="true" onClick={grid.recall}>View uncertain field write</button>}
+        <button className="kb-button" disabled={!s.source} onClick={()=>setSourceOpen(true)} aria-haspopup="dialog"><Icon name="route"/>Source</button></div></header>
     <div className="kb-body" data-view={face && s.detail ? "detail" : "keys"}><section className="kb-master" aria-labelledby="hash-list-title">
-      <header className="kb-pane-heading"><div><h2 id="hash-list-title">Returned fields</h2><p id="hash-batch-label">{info.batch}</p></div>
+      <header className="kb-pane-heading"><div><h2 id="hash-list-title">Returned fields</h2><p id="hash-batch-label">{s.query?.exact != null ? "Exact field lookup" : sorted && p ? "Batch " + p.batch + " · Byte order in this batch" : info.batch}</p></div>
         <button id="hash-restart" className="kb-button" disabled={s.reopening || !s.source || !s.ended && (pending || initial)} onClick={()=>s.ended ? reopen() : scan(false)}>
           <Icon name={s.ended ? "plug" : "refresh"}/>{s.ended ? "Reopen session" : "Restart scan"}</button></header>
+      <KeyGridToolbar scope="fields" keys={ids} selected={selection.selected} disabled={gridDisabled} reversed={sorted}
+        toggle={() => selection.togglePage(ids)} sort={() => setSorted(value => !value)}
+        remove={() => deleteFields(ids.filter(id => selection.selected.has(id)).map(id => fields.findIndex(field => keyIdentity(field) === id)))}
+        filter={() => setQueryDialog("pattern")} exact={() => setQueryDialog("exact")}
+        clear={s.query?.pattern != null || s.query?.exact != null ? () => scan(false, emptyKeyQuery) : undefined}
+        insert={() => setInserting(true)}/>
+      {Object.keys(drafts).length > 0 && <div className="nosql-grid-tools"><button className="kb-button" disabled={gridDisabled || !!editing}
+        onClick={() => stage(Object.entries(drafts).map(([index,value]) => ({index:Number(index),value})))}>Save hash fields</button>
+        <button className="kb-button" disabled={gridDisabled} onClick={() => setDrafts({})}>Discard field edits</button></div>}
+      {(inputError || grid.error && !grid.review && !inserting) && <p className="nosql-mutation-status" role="alert">{inputError || grid.error}</p>}
       {!!labels.length && <div className="kb-captions" aria-hidden="true"><span>Field <small>· escaped bytes</small></span><span>Bytes</span></div>}
       <div className="kb-list-scroll"><div ref={options} id="hash-field-list" role="listbox" aria-label="Returned fields" aria-describedby="hash-keys-help" onKeyDown={move}>
-        {p && labels.map((label,i)=><button key={i} className="kb-row" role="option" tabIndex={i === focused ? 0 : -1}
-          aria-disabled={locked} aria-selected={s.detail?.index === i} aria-label={label+", "+byteCount(p.fields[i].length)} onFocus={()=>setFocused(i)} onClick={()=>choose(i)}>
-          <span><Icon name="table"/><code><KeyName label={label} empty={!p.fields[i].length} emptyLabel="Empty field name"/></code></span><small>{p.fields[i].length}</small></button>)}</div>
+        {p && order.map(i => {
+          const label = labels[i], id = keyIdentity(fields[i]);
+          return <div className="nosql-record-row" key={i} data-selected={selection.selected.has(id)}
+            onContextMenu={event => { if (!gridDisabled) { event.preventDefault(); setMenu(i); } }}>
+            <span className="nosql-row-checkbox"><PageCheckbox label={"Select field " + label}
+              checked={selection.selected.has(id)} disabled={gridDisabled} change={extend => selection.toggle(id,ids,extend)}/></span>
+            <button className="kb-row" role="option" data-field-index={i} tabIndex={i === focused ? 0 : -1}
+              aria-disabled={locked} aria-selected={s.detail?.index === i} aria-label={label+", "+byteCount(fields[i].length)}
+              onFocus={()=>setFocused(i)} onClick={()=>choose(i)} onDoubleClick={() => editField(i)}
+              onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); editField(i); } }}>
+              <span><Icon name="table"/><code><KeyName label={label} empty={!fields[i].length} emptyLabel="Empty field name"/></code></span><small>{fields[i].length}</small>
+            </button>
+            {editing?.index === i && <input aria-label={"Hex bytes for " + label} value={editing.text} autoFocus maxLength={12288}
+              onChange={event => setEditing({index:i,text:event.target.value})} onKeyDown={event => gridEditKey(event, {
+                cancel: () => setEditing(null),
+                accept: direction => {
+                  const result = replacementBytes(editing.text, "Hex", !editing.text);
+                  if (!result.bytes) { setInputError(result.problem); return; }
+                  setDrafts({...drafts,[i]:result.bytes}); setEditing(null); setInputError("");
+                  const next = order[order.indexOf(i) + (direction === "backward" ? -1 : 1)];
+                  if (next != null) editField(next);
+                }
+              })}/>}
+            {drafts[i] && editing?.index !== i && <small>Staged</small>}
+          </div>;
+        })}</div>
         {info.title && <KeyState title={info.title} body={info.text} icon={info.icon} warning={info.warning}/>}
         {s.reopenError && <Notice title="Hash session unavailable" body={s.reopenError+" Inspect the key again in Keys to open a new field browser."} warning/>}</div>
       <footer className="kb-page"><div><strong><Icon name={info.icon}/><span id="hash-cursor-label">{info.status}</span></strong><span id="hash-page-count">{info.count}</span>
@@ -168,5 +244,14 @@ export function HashBrowser({hash,active}:{hash:HashRead;active:boolean}) {
         <FieldDetail s={s} reopen={reopen}/></div></section></div>
     <span id="hash-keys-help" className="kb-sr">Use Up, Down, Home or End to choose a field. Enter requests its value. Escape returns to the field list.</span>
     <span className="kb-sr" role="status" aria-live="polite">{announcement}</span>
-    {sourceOpen && active && s.source && <SourceDialog source={s.source} ended={s.ended} close={()=>setSourceOpen(false)}/>}</section>;
+    {sourceOpen && active && s.source && <SourceDialog source={s.source} ended={s.ended} close={()=>setSourceOpen(false)}/>}
+    {active && queryDialog && <KeyQueryDialog field mode={queryDialog} current={s.query} submit={query => scan(false,query)} close={() => setQueryDialog(null)}/>}
+    {active && inserting && s.source && <KeyGridEntry field busy={grid.busy} error={grid.error} close={() => setInserting(false)}
+      submit={(field,value) => grid.stage({ change: { kind: "insert_hash_field", hashId: s.source!.hashId, field, value } })}/>}
+    {active && menu !== null && fields[menu] && <KeyRowActions name={fields[menu]} label="Hash field actions" close={() => setMenu(null)}>
+      <button className="kb-button" onClick={() => { setMenu(null); editField(menu); }}>Edit field</button>
+      <button className="kb-button" onClick={() => deleteFields([menu])}>Review field deletion</button>
+    </KeyRowActions>}
+    {active && <KeyMutationReview grid={grid} refresh={() => scan(false)} reopen={s.ended ? reopen : undefined}/>}
+  </section>;
 }

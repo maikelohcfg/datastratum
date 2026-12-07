@@ -86,6 +86,98 @@ fn native_flags_kinds_shadow_names_and_undeclared_types() {
 }
 
 #[test]
+fn live_diagram_reads_isolated_tables_and_implicit_composite_targets() {
+    use datastratum_core::{DiagramEngine, DiagramObjectRef, DiagramPage};
+
+    let f = Files::new();
+    f.writer.execute_batch(r#"
+        CREATE TABLE "Orders" (id INTEGER, "Region ID" TEXT, PRIMARY KEY ("Region ID", id)) WITHOUT ROWID;
+        CREATE TABLE "Line Item" (order_id INTEGER, region TEXT,
+            FOREIGN KEY (region, order_id) REFERENCES "ORDERS" ON DELETE CASCADE);
+        CREATE TABLE inventory (on_hand INTEGER);
+        CREATE VIEW summary AS SELECT on_hand FROM inventory;
+    "#).unwrap();
+    let before = fs::read(&f.path).unwrap();
+    let mut session = f.session(Access::ReadOnly);
+    let database = "catalog.sqlite3".to_owned();
+    let diagram = session
+        .live_diagram(database.clone(), &DiagramPage::default())
+        .unwrap();
+    assert_eq!(
+        (diagram.engine, &diagram.database),
+        (DiagramEngine::Sqlite, &database)
+    );
+    assert_eq!(
+        diagram
+            .objects
+            .iter()
+            .map(|table| (table.schema.as_str(), table.name.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("main", "Line Item"),
+            ("main", "Orders"),
+            ("main", "inventory"),
+        ]
+    );
+    assert!(diagram.next_after.is_none());
+    let [key] = diagram.relationships.as_slice() else {
+        panic!("expected one foreign key: {:?}", diagram.relationships);
+    };
+    let parent = DiagramObjectRef::new("main", "Orders");
+    assert_eq!(key.source, DiagramObjectRef::new("main", "Line Item"));
+    assert_eq!(key.target.as_ref(), Some(&parent));
+    assert_eq!(key.on_delete.as_deref(), Some("CASCADE"));
+    assert_eq!(
+        key.pairs
+            .iter()
+            .map(|pair| (pair.source.as_deref(), pair.target.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (Some("region"), Some("Region ID")),
+            (Some("order_id"), Some("id")),
+        ]
+    );
+
+    let exact = session
+        .live_diagram(
+            database.clone(),
+            &DiagramPage {
+                exact: Some(parent),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let [table] = exact.objects.as_slice() else {
+        panic!("expected one qualified table: {:?}", exact.objects);
+    };
+    assert_eq!(
+        table
+            .columns
+            .iter()
+            .map(|column| (
+                column.name.as_str(),
+                column.native_type.as_str(),
+                column.primary_key_position
+            ))
+            .collect::<Vec<_>>(),
+        [("id", "INTEGER", Some(2)), ("Region ID", "TEXT", Some(1)),]
+    );
+    let search = session
+        .live_diagram(
+            database,
+            &DiagramPage {
+                search: "MAIN.INVENTORY".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(search.objects.as_slice(), &diagram.objects[2..]);
+    assert!(search.relationships.is_empty());
+    session.close().unwrap();
+    assert_eq!(fs::read(&f.path).unwrap(), before);
+}
+
+#[test]
 fn qualified_metadata_and_bound_identifiers_are_independent_of_main_names() {
     let f = Files::new();
     f.writer.execute_batch("CREATE TABLE pragma_table_list(dummy); CREATE TABLE pragma_table_xinfo(dummy); CREATE TABLE \"tickets ' / ?\"(\"quote \"\"day\" TEXT); CREATE VIEW daily AS SELECT dummy FROM pragma_table_list;").unwrap();

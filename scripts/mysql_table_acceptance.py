@@ -52,29 +52,29 @@ def steps():
         ["edit", first],
         ["input", "Edit exact_value", PROPOSED],
         ["press", "Stage"],
-        ["text", "Save change"],
+        ["text", "Save 1 row"],
         ["checkpoint", "staged"],
-        ["press", "Save change"],
-        ["dialog", "Review staged change", [ORIGINAL, PROPOSED]],
+        ["press", "Review changes"],
+        ["dialog", "Review staged changes", [ORIGINAL, PROPOSED]],
         ["screenshot"],
-        ["disclose", "Comparison and bound values"],
+        ["disclose", "Statement and bound values"],
         [
             "dialog",
-            "Review staged change",
+            "Review staged changes",
             ["`id`", "`exact_value`", ORIGINAL, PROPOSED],
         ],
         ["checkpoint", "reviewed"],  # An independent writer changes the target and a neighboring field.
-        ["press", "Save 1 change"],
+        ["press", "Save 1 row"],
         ["conflict"],
         ["dialog", "Row conflict", [ORIGINAL, PROPOSED, "0.000000000000000000", "Empty string"]],
         ["checkpoint", "conflict"],
-        ["press", "Use current value as base"],
-        ["press", "Save change"],
-        ["dialog", "Review staged change", ["0.000000000000000000", PROPOSED]],
-        ["disclose", "Comparison and bound values"],
+        ["press", "Use current row as base"],
+        ["press", "Review changes"],
+        ["dialog", "Review staged changes", ["0.000000000000000000", PROPOSED]],
+        ["disclose", "Statement and bound values"],
         [
             "dialog",
-            "Review staged change",
+            "Review staged changes",
             [
                 "`id`",
                 "`exact_value`",
@@ -82,8 +82,8 @@ def steps():
             ],
         ],
         ["checkpoint", "rebased"],
-        ["press", "Save 1 change"],
-        ["text", "Change committed"],
+        ["press", "Save 1 row"],
+        ["text", "Saved 1 row."],
         ["cell", "exact_value, row 1, " + PROPOSED],
         ["cell", "notes, row 1, Empty string"],
         ["checkpoint", "committed"],
@@ -151,23 +151,24 @@ def server_checks(fixture, bridge, child):
             "connected": 0,
             "selected": 0,
             "opened": 1,
-            "committed": 4,
-            "disconnected": 4,
+            "rebased": 4,
+            "committed": 5,
+            "disconnected": 5,
         }.get(phase, 3)
         assert len(page_reads) == expected_pages, f"Unexpected page read at {phase}"
-        for marker, phases in (
-            (
-                "datastratum_table_conflict",
-                {"conflict", "rebased", "committed", "disconnected"},
-            ),
-            ("datastratum_table_committed", {"committed", "disconnected"}),
-        ):
-            key_reads = [
-                (thread, sql) for thread, sql in records if f"/* {marker} */" in sql
-            ]
-            assert len(key_reads) == int(phase in phases) and all(
-                thread == data and "`id` = " in sql for thread, sql in key_reads
-            ), f"Missing, repeated or unscoped {marker} read at {phase}"
+        key_reads = [
+            (thread, sql)
+            for thread, sql in records
+            if "/* datastratum_grid_observe */" in sql
+        ]
+        expected_reads = (
+            2 if phase in ("committed", "disconnected")
+            else 1 if phase in ("conflict", "rebased")
+            else 0
+        )
+        assert len(key_reads) == expected_reads and all(
+            thread == data and "`id` = " in sql for thread, sql in key_reads
+        ), f"Missing, repeated or unscoped before-image read at {phase}"
         if phase == "connected":
             assert len(active) == 1 and len(set(fixture.observations(WRITER))) >= 2, (
                 "No separate saved target session"

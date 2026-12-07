@@ -26,6 +26,12 @@ The local Windows x64 installer passed NSIS archive integrity and executable che
 | Debian amd64 DEB | 18,900,826 | `57bd4588342f1b9008a747a1de69f7c15f4f3b4afe05a0d3aea66b8deb1828c9` |
 | Windows x64 NSIS | 10,080,970 | `aacd00cbcc232776ba5eeabf6682531a266fba9cab9654b6fa827dc61e235b23` |
 
+## Reviewed field changes
+
+The hash grid supports native `HSCAN MATCH`, exact binary field lookup and reviewed inserts, edits and deletions of bounded field values. Writes address the pinned hash and compare the captured values and parent expiry in a watched transaction. Deleting the last field also removes the hash and its expiry. Where the server supports field-level expiry, the grid withholds value replacements for fields with their own expiration because `HSET` clears that expiry.
+
+On Debian 13 amd64, Redis 7.4.12 and Valkey 8.1.3 each passed binary field replacement and deletion while preserving the parent expiry and a separate field. On Redis 7.4.12 an independently assigned field expiry blocked a previously staged replacement and a new replacement review, and the original bytes remained present. The Chromium 156.0.8078.79 browser checks also passed the existing hash field workflow. [Live grid regression](../../crates/keyvalue/tests/grid.rs)
+
 ## Reproduce
 
 Run with the repository toolchains and local disposable fixtures.

@@ -40,6 +40,7 @@ mod platform {
     pub struct EnginePath {
         pub path: PathBuf,
         _aliases: Option<tempfile::TempDir>,
+        _directory: Option<File>,
     }
     impl EnginePath {
         pub fn new(pin: &File, original: &Path, kind: SourceKind) -> Result<Self> {
@@ -49,6 +50,7 @@ mod platform {
                 return Ok(Self {
                     path: descriptor,
                     _aliases: None,
+                    _directory: None,
                 });
             }
             // Preserve the selected database's catalog name. Only this private alias is created.
@@ -62,7 +64,43 @@ mod platform {
             Ok(Self {
                 path,
                 _aliases: Some(aliases),
+                _directory: None,
             })
+        }
+        pub fn writable(original: &Path) -> Result<Self> {
+            let parent = original.parent().ok_or(Kind::Invalid)?;
+            let directory = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(parent)?;
+            let metadata = directory.metadata()?;
+            let uid = unsafe { libc::geteuid() };
+            if metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
+                return Err(Kind::Permission.into());
+            }
+            let name = original.file_name().ok_or(Kind::Invalid)?;
+            #[cfg(target_os = "linux")]
+            let path = descriptor_path(&directory).join(name);
+            #[cfg(not(target_os = "linux"))]
+            let path = {
+                datastratum_workspace::unix_permissions::check_private(&directory)?;
+                // The isolated writer is the only owner of its process working directory.
+                if unsafe { libc::fchdir(directory.as_raw_fd()) } != 0 {
+                    return Err(io::Error::last_os_error().into());
+                }
+                Path::new(".").join(name)
+            };
+            Ok(Self {
+                path,
+                _aliases: None,
+                _directory: Some(directory),
+            })
+        }
+        #[cfg(target_os = "macos")]
+        pub fn verify_held_directory(&self) -> Result<()> {
+            let directory = self._directory.as_ref().ok_or(Kind::Changed)?;
+            datastratum_workspace::unix_permissions::check_private(directory)?;
+            Ok(())
         }
     }
 }
@@ -134,6 +172,20 @@ mod platform {
     impl EnginePath {
         pub fn new(_pin: &File, original: &Path, _kind: SourceKind) -> Result<Self> {
             // Hold every resolved directory without delete sharing. The source file pin has the same policy.
+            let directories = original
+                .ancestors()
+                .skip(1)
+                .map(|p| attributes(p, FILE_SHARE_READ | FILE_SHARE_WRITE))
+                .collect::<io::Result<_>>()?;
+            Ok(Self {
+                path: original.into(),
+                _directories: directories,
+            })
+        }
+        pub fn writable(original: &Path) -> Result<Self> {
+            let parent = original.parent().ok_or(Kind::Invalid)?;
+            datastratum_workspace::windows_acl::check_private_file_directory(parent)
+                .map_err(|_| Kind::Permission)?;
             let directories = original
                 .ancestors()
                 .skip(1)
@@ -254,6 +306,12 @@ impl ReadOnlyFile {
 }
 
 impl Pinned {
+    pub fn id(&self) -> (u64, u128) {
+        self.identity
+    }
+    pub fn engine_entry_matches(&self, path: &EnginePath) -> bool {
+        platform::entry(&path.path).is_ok_and(|identity| identity == (self.identity, 1))
+    }
     fn verify_contents_identity(&self) -> Result<()> {
         self.verify()?;
         self.same_contents()
@@ -341,6 +399,77 @@ impl Pinned {
     pub fn engine_path(&self, kind: SourceKind) -> Result<EnginePath> {
         self.ready(kind)?;
         EnginePath::new(&self.pin, &self.resolved, kind)
+    }
+    pub fn writer_path(&self) -> Result<EnginePath> {
+        self.verify_writer()?;
+        let path = EnginePath::writable(&self.resolved)?;
+        if !self.engine_entry_matches(&path) {
+            return Err(Kind::Changed.into());
+        }
+        Ok(path)
+    }
+    #[cfg(unix)]
+    pub fn verify_writer(&self) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        self.verify()?;
+        let uid = unsafe { libc::geteuid() };
+        let parent = self.resolved.parent().ok_or(Kind::Invalid)?;
+        let directory = fs::metadata(parent)?;
+        if directory.uid() != uid || directory.mode() & 0o022 != 0 {
+            return Err(Kind::Permission.into());
+        }
+        #[cfg(target_os = "macos")]
+        datastratum_workspace::unix_permissions::check_private(&self.pin)?;
+        let mut wal = self.resolved.as_os_str().to_os_string();
+        wal.push(".wal");
+        let wal = Path::new(&wal);
+        for path in [self.resolved.as_path(), wal] {
+            let metadata = match fs::symlink_metadata(path) {
+                Ok(metadata) => metadata,
+                Err(e) if path == wal && e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if !metadata.is_file()
+                || metadata.nlink() != 1
+                || metadata.uid() != uid
+                || metadata.mode() & 0o022 != 0
+            {
+                return Err(Kind::Protected.into());
+            }
+            protect(&self.state, path)?;
+            #[cfg(target_os = "macos")]
+            if path == wal {
+                datastratum_workspace::unix_permissions::check_private(&platform::pin(path)?)?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    pub fn verify_writer(&self) -> Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        self.verify()?;
+        let parent = self.resolved.parent().ok_or(Kind::Invalid)?;
+        datastratum_workspace::windows_acl::check_private_file_directory(parent)
+            .map_err(|_| Kind::Permission)?;
+        let mut wal = self.resolved.as_os_str().to_os_string();
+        wal.push(".wal");
+        let wal = Path::new(&wal);
+        for path in [self.resolved.as_path(), wal] {
+            let metadata = match fs::symlink_metadata(path) {
+                Ok(metadata) => metadata,
+                Err(e) if path == wal && e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if !metadata.is_file()
+                || metadata.file_attributes() & 0x400 != 0
+                || platform::entry(path)?.1 != 1
+            {
+                return Err(Kind::Protected.into());
+            }
+            datastratum_workspace::windows_acl::check(path, true).map_err(|_| Kind::Permission)?;
+            protect(&self.state, path)?;
+        }
+        Ok(())
     }
     #[cfg(windows)]
     pub fn lock_parquet_for_import(&self) -> Result<(EnginePath, File)> {

@@ -1,15 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type {
-  FilterOperator,
   TableDataInfo,
   TableEditRequest,
   TableFieldEdit,
-  TableFilter,
-  TableQuery,
   TableStagedChange,
   Value,
 } from "../../../packages/contracts/src/index";
+import { GridValueInput, type GridValueKind } from "./grid-edit-controls";
 import { Icon } from "./icons";
 import { actionNames, identityLabel, postgresInput, textLabel, valueLabel } from "./table-values";
 
@@ -80,6 +78,8 @@ export function RowForm({
   problem,
   save,
   close,
+  formatValue = postgresInput,
+  valueKind,
 }: {
   table: TableDataInfo;
   form: EditFormState;
@@ -87,6 +87,8 @@ export function RowForm({
   problem: string;
   save: (edit: TableEditRequest) => Promise<void>;
   close: () => void;
+  formatValue?: (value: Value) => string | null;
+  valueKind?: (column: TableDataInfo["columns"][number]) => GridValueKind;
 }) {
   const insert = form.kind === "insert";
   const editable = table.columns.filter(c => !c.generated && (insert ? c.insertable : c.updatable));
@@ -169,7 +171,7 @@ export function RowForm({
                       text: values.has(c.number)
                         ? v.text
                         : old && old.kind !== "native_binary"
-                          ? (postgresInput(old) ?? "")
+                          ? (formatValue(old) ?? "")
                           : "",
                     });
                   }}
@@ -181,13 +183,9 @@ export function RowForm({
                   {c.nullable && <option value="null">SQL NULL</option>}
                 </select>
                 {v.mode === "value" ? (
-                  <textarea
-                    rows={2}
-                    aria-label={c.name + " value"}
-                    value={v.text}
-                    disabled={busy}
-                    onChange={e => update(c.number, { ...v, text: e.target.value })}
-                  />
+                  <GridValueInput label={c.name + " value"} nativeType={c.nativeType}
+                    kind={valueKind?.(c) ?? (c.enumOptions ? "enum" : undefined)} options={c.enumOptions} value={v.text}
+                    disabled={busy} onChange={text => update(c.number, { ...v, text })}/>
                 ) : (
                   <span className="td-field-hint">
                     {v.mode === "null"
@@ -198,7 +196,7 @@ export function RowForm({
                           ? "Database default"
                           : c.nullable
                             ? "Omitted"
-                            : "Required unless supplied by PostgreSQL"}
+                            : "Required unless supplied by the database"}
                   </span>
                 )}
               </div>
@@ -230,208 +228,6 @@ export function RowForm({
           </p>
         )}
       </form>
-    </TableDialog>
-  );
-}
-
-const operators: Record<FilterOperator, string> = {
-  eq: "=",
-  ne: "≠",
-  lt: "<",
-  le: "≤",
-  gt: ">",
-  ge: "≥",
-  is_null: "Is SQL NULL",
-  is_not_null: "Is not SQL NULL",
-};
-export function QueryForm({
-  mode,
-  table,
-  query,
-  submit,
-  close,
-}: {
-  mode: "filter" | "sort";
-  table: TableDataInfo;
-  query: TableQuery;
-  submit: (q: TableQuery) => void;
-  close: () => void;
-}) {
-  const [filters, setFilters] = useState(query.filters),
-    [sort, setSort] = useState(query.order);
-  const compatible = table.columns.filter(c => c.comparable);
-  const [message, setMessage] = useState("");
-  function changeFilter(i: number, next: Partial<TableFilter>) {
-    setFilters(old => old.map((f, index) => (index === i ? { ...f, ...next } : f)));
-  }
-  function apply() {
-    if (new Set(sort.map(s => s.column)).size !== sort.length) {
-      setMessage("Choose each sort column once.");
-      return;
-    }
-    submit({ ...query, filters, order: sort });
-  }
-  return (
-    <TableDialog
-      compact
-      title={mode === "filter" ? "Filter rows" : "Sort rows"}
-      subtitle={
-        mode === "filter"
-          ? "Rows must match all active conditions."
-          : "The native pager adds reliable key columns as tie-breakers when available."
-      }
-      close={close}
-      footer={
-        <>
-          <button onClick={close}>Cancel</button>
-          <button className="td-primary" onClick={apply}>
-            {mode === "filter" ? "Apply filter" : "Apply sort"}
-          </button>
-        </>
-      }
-    >
-      {mode === "filter" ? (
-        <>
-          {!filters.length && <p className="td-help">All rows are included.</p>}
-          {filters.map((f, i) => {
-            const c = table.columns.find(c => c.number === f.column);
-            const nullOp = f.operator === "is_null" || f.operator === "is_not_null";
-            return (
-              <div className="td-condition" key={i}>
-                <select
-                  aria-label={"Filter column " + (i + 1)}
-                  value={f.column}
-                  onChange={e => {
-                    const col = table.columns.find(c => c.number === Number(e.target.value))!;
-                    changeFilter(i, {
-                      column: col.number,
-                      operator: col.comparable ? "eq" : "is_null",
-                      value: col.comparable ? { kind: "text", value: "" } : null,
-                    });
-                  }}
-                >
-                  {table.columns.map(c => (
-                    <option value={c.number} key={c.number}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label={"Filter operator " + (i + 1)}
-                  value={f.operator}
-                  onChange={e => {
-                    const op = e.target.value as FilterOperator;
-                    changeFilter(i, {
-                      operator: op,
-                      value:
-                        op === "is_null" || op === "is_not_null" ? null : (f.value ?? { kind: "text", value: "" }),
-                    });
-                  }}
-                >
-                  {Object.entries(operators)
-                    .filter(([op]) => c?.comparable || op.startsWith("is_"))
-                    .map(([op, label]) => (
-                      <option key={op} value={op}>
-                        {label}
-                      </option>
-                    ))}
-                </select>
-                {!nullOp && (
-                  <input
-                    aria-label={"Filter value " + (i + 1)}
-                    value={f.value ? (postgresInput(f.value) ?? "") : ""}
-                    onChange={e => changeFilter(i, { value: { kind: "text", value: e.target.value } })}
-                  />
-                )}
-                <button
-                  aria-label={"Remove filter " + (i + 1)}
-                  onClick={() => setFilters(filters.filter((_, n) => n !== i))}
-                >
-                  <Icon name="close" />
-                </button>
-              </div>
-            );
-          })}
-          <button
-            disabled={!table.columns.length || filters.length >= 32}
-            onClick={() => {
-              const c = table.columns[0];
-              setFilters([
-                ...filters,
-                {
-                  column: c.number,
-                  operator: c.comparable ? "eq" : "is_null",
-                  value: c.comparable ? { kind: "text", value: "" } : null,
-                },
-              ]);
-            }}
-          >
-            Add filter
-          </button>
-        </>
-      ) : (
-        <>
-          {!sort.length && (
-            <p className="td-help">
-              {table.keyColumns.length
-                ? "Using the table’s reliable key order."
-                : "The current sample has no reliable key."}
-            </p>
-          )}
-          {sort.map((s, i) => (
-            <div className="td-condition" key={i}>
-              <select
-                aria-label={"Sort column " + (i + 1)}
-                value={s.column}
-                onChange={e => setSort(sort.map((v, n) => (n === i ? { ...v, column: Number(e.target.value) } : v)))}
-              >
-                {compatible.map(c => (
-                  <option key={c.number} value={c.number}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label={"Sort direction " + (i + 1)}
-                value={s.descending ? "desc" : "asc"}
-                onChange={e =>
-                  setSort(sort.map((v, n) => (n === i ? { ...v, descending: e.target.value === "desc" } : v)))
-                }
-              >
-                <option value="asc">Ascending</option>
-                <option value="desc">Descending</option>
-              </select>
-              <select
-                aria-label={"Null placement " + (i + 1)}
-                value={s.nullsFirst ? "first" : "last"}
-                onChange={e =>
-                  setSort(sort.map((v, n) => (n === i ? { ...v, nullsFirst: e.target.value === "first" } : v)))
-                }
-              >
-                <option value="last">NULL last</option>
-                <option value="first">NULL first</option>
-              </select>
-              <button aria-label={"Remove sort " + (i + 1)} onClick={() => setSort(sort.filter((_, n) => n !== i))}>
-                <Icon name="close" />
-              </button>
-            </div>
-          ))}
-          <button
-            disabled={sort.length >= 8 || sort.length >= compatible.length}
-            onClick={() => {
-              const c = compatible.find(c => !sort.some(s => s.column === c.number));
-              if (c) setSort([...sort, { column: c.number, descending: false, nullsFirst: false }]);
-            }}
-          >
-            Add sort column
-          </button>
-        </>
-      )}
-      {message && (
-        <p role="alert" className="td-form-error">
-          {message}
-        </p>
-      )}
     </TableDialog>
   );
 }

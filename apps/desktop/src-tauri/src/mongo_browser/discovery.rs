@@ -3,11 +3,53 @@ use crate::database_discovery::{limited, names_page, validate_cursor};
 use datastratum_activity::Action;
 use datastratum_application::read_activity::ReadActivity;
 use datastratum_core::{
-    ConnectionDiscoveryPage, MongoDesktopData, MongoErrorKind, MongoSlot, OperationState,
+    ConnectionDiscoveryPage, DiagramPage, LiveDiagram, MongoDesktopData, MongoErrorKind, MongoSlot,
+    OperationState,
 };
 use uuid::Uuid;
 
 const JOURNAL: &str = "The local activity journal is unavailable for MongoDB database discovery.";
+
+#[tauri::command]
+pub async fn mongo_live_diagram(
+    browser: crate::workspaces::Scoped<MongoBrowser>,
+    session_id: String,
+    page: DiagramPage,
+) -> Result<LiveDiagram, String> {
+    let connection = browser
+        .connection(&session_id)
+        .await
+        .map_err(|e| e.message)?;
+    let owner = Uuid::parse_str(&connection.target.connection_id).map_err(|_| stale().message)?;
+    let client = connection.client.lock().await;
+    connection.ensure_open().map_err(|e| e.message)?;
+    let mut audit = ReadActivity::open(
+        connection.activity.clone(),
+        owner,
+        connection.target.connection_revision,
+    )
+    .await
+    .map_err(|_| JOURNAL)?;
+    audit.begin(Action::Metadata).await.map_err(|_| JOURNAL)?;
+    let result = client
+        .as_ref()
+        .ok_or_else(|| stale().message)?
+        .live_diagram(&page)
+        .await;
+    let observation = if result.is_ok() {
+        OperationState::Completed
+    } else {
+        OperationState::Failed
+    };
+    let recorded = audit.finish(observation).await;
+    let closed = audit.close().await;
+    drop(client);
+    browser.validate(&connection).await.map_err(|e| e.message)?;
+    if recorded.is_err() || closed.is_err() {
+        return Err(JOURNAL.into());
+    }
+    result.map_err(|e| driver_error(e).message)
+}
 
 impl MongoBrowser {
     pub(crate) async fn discover_databases(

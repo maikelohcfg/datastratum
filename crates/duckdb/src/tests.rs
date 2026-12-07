@@ -472,3 +472,339 @@ fn writer_lock_is_retryable_and_a_read_session_holds_the_file() {
 
 mod analytics;
 mod editor;
+
+#[test]
+fn table_data_filters_and_sorts_exact_bound_values_in_database_and_parquet() {
+    use datastratum_core::{FilterOperator, TableFilter, TableQuery, TableSort};
+    let f = Fixture::new();
+    for kind in [SourceKind::Database, SourceKind::Parquet] {
+        let source = f.select(kind).open().unwrap();
+        let tab = source.open_data(source.tables().first()).unwrap();
+        let mut query = TableQuery {
+            limit: 1,
+            filters: vec![],
+            order: vec![TableSort {
+                column: 1,
+                descending: true,
+                nulls_first: false,
+            }],
+        };
+        let first = tab.read(&query, 0).unwrap();
+        assert_eq!(first.rows[0][1], Value::Int64("9007199254740993".into()));
+        assert!(first.has_next);
+        assert_eq!(
+            tab.read(&query, 1).unwrap().rows[0][1],
+            Value::Int64("-9007199254740993".into())
+        );
+        query.filters.push(TableFilter {
+            column: 2,
+            operator: FilterOperator::Eq,
+            value: Some(Value::Decimal("123456789012345.12345678".into())),
+        });
+        let exact = tab.read(&query, 0).unwrap();
+        assert_eq!(exact.rows.len(), 1);
+        assert_eq!(exact.rows[0][1], Value::Int64("9007199254740993".into()));
+        assert!(!exact.has_next);
+        query.filters = vec![TableFilter {
+            column: 3,
+            operator: FilterOperator::Eq,
+            value: Some(Value::Text("' OR 1=1 --".into())),
+        }];
+        assert!(tab.read(&query, 0).unwrap().rows.is_empty());
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn writable_fixture() -> (TempDir, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("review.duckdb");
+    let engine = Engine::open_mode(Some(database.to_str().unwrap()), true).unwrap();
+    engine
+        .execute(
+            "CREATE TABLE review(i BIGINT PRIMARY KEY, status VARCHAR, amount DECIMAL(32,8));
+        INSERT INTO review VALUES (1, 'open', 123456789012345.12345678), (2, '', NULL);",
+        )
+        .unwrap();
+    drop(engine);
+    (root, database)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn duckdb_grid_writable_fixture_checks_every_original_and_rolls_back_the_batch() {
+    use data::write::{Applied, Change};
+    use datastratum_core::{TableEditAction as Action, TableFieldEdit, TableQuery};
+    let (root, path) = writable_fixture();
+    let selection =
+        Selection::capture(&path, &root.path().join("state"), SourceKind::Database).unwrap();
+    let reader = selection.open().unwrap();
+    let tab = reader.open_data_for(reader.tables().first(), true).unwrap();
+    let page = tab.read(&TableQuery::default(), 0).unwrap();
+    assert!(page.can_write);
+    assert_eq!(page.key_columns, vec![0]);
+    let changes = vec![
+        Change {
+            id: "first".into(),
+            action: Action::Update,
+            original: Some(page.rows[0].clone()),
+            fields: vec![TableFieldEdit {
+                column: 2,
+                value: Some("123456789012345.12345679".into()),
+            }],
+        },
+        Change {
+            id: "second".into(),
+            action: Action::Delete,
+            original: Some(page.rows[1].clone()),
+            fields: vec![],
+        },
+        Change {
+            id: "third".into(),
+            action: Action::Insert,
+            original: None,
+            fields: vec![
+                TableFieldEdit {
+                    column: 0,
+                    value: Some("3".into()),
+                },
+                TableFieldEdit {
+                    column: 1,
+                    value: Some(String::new()),
+                },
+            ],
+        },
+    ];
+    let (plan, statements) = reader.review_grid("review", &changes).unwrap();
+    assert!(statements[0].sql.contains("CAST(? AS DECIMAL(32,8))"));
+    assert_eq!(
+        statements[0].parameters[0].value.as_deref(),
+        Some("123456789012345.12345679")
+    );
+    drop(tab);
+    drop(reader);
+    let writer = selection.open_writer().unwrap();
+    writer
+        .engine
+        .execute("UPDATE review SET status='concurrent' WHERE i=2")
+        .unwrap();
+    let conflict = writer.apply_grid(&plan).unwrap();
+    assert!(matches!(
+        conflict,
+        Applied::Conflict {
+            index: 1,
+            current: Some(_)
+        }
+    ));
+    let observed = writer.verify_grid(&plan).unwrap();
+    assert_eq!(observed[0], plan.changes[0].original);
+    assert_eq!(observed[2], None);
+    writer
+        .engine
+        .execute("UPDATE review SET status='' WHERE i=2")
+        .unwrap();
+    assert!(matches!(
+        writer.apply_grid(&plan).unwrap(),
+        Applied::Committed
+    ));
+    drop(writer);
+    let fresh = selection.open().unwrap();
+    let observed = fresh.verify_grid(&plan).unwrap();
+    assert_eq!(
+        observed[0].as_ref().unwrap()[2],
+        Value::Decimal("123456789012345.12345679".into())
+    );
+    assert_eq!(observed[1], None);
+    assert_eq!(observed[2].as_ref().unwrap()[1], Value::Text(String::new()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn duckdb_isolated_lock_child() {
+    use std::io::Read;
+    let Some(root) = std::env::var_os("DS_DUCK_TEST_LOCK_FIXTURE").map(PathBuf::from) else {
+        return;
+    };
+    let selected = Selection::capture(
+        &root.join("review.duckdb"),
+        &root.join("state"),
+        SourceKind::Database,
+    )
+    .unwrap();
+    let writer = selected.open_writer().unwrap();
+    writer
+        .engine
+        .execute("UPDATE review SET status='committed inside helper' WHERE i=1")
+        .unwrap();
+    fs::write(root.join("ready"), b"ready").unwrap();
+    let _ = std::io::stdin().read(&mut [0u8; 1]);
+    drop(writer);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_duckdb_write_survives_parent_file_handles_and_recovers_adjacent_wal_after_crash() {
+    use std::{
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    let (root, path) = writable_fixture();
+    let selection =
+        Selection::capture(&path, &root.path().join("state"), SourceKind::Database).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::duckdb_isolated_lock_child"])
+        .env("DS_DUCK_TEST_LOCK_FIXTURE", root.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let ready = root.path().join("ready");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready.exists() && Instant::now() < deadline && child.try_wait().unwrap().is_none() {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        ready.exists(),
+        "the helper did not open the selected fixture"
+    );
+    drop(std::fs::File::open(&path).unwrap());
+    let reader = Engine::open(Some(path.to_str().unwrap())).err().unwrap();
+    assert_eq!(reader.kind, Kind::Locked);
+    let second_writer = Engine::open_mode(Some(path.to_str().unwrap()), true)
+        .err()
+        .unwrap();
+    assert_eq!(second_writer.kind, Kind::Locked);
+    let wal = root.path().join("review.duckdb.wal");
+    assert!(
+        wal.is_file(),
+        "the active WAL must live beside the selected file"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        wal.is_file(),
+        "a killed writer must leave its recoverable WAL beside the file"
+    );
+    let wal_before = fs::read(&wal).unwrap();
+    let verifier = selection.open_verifier().unwrap();
+    let observed = verifier
+        .engine
+        .strings("SELECT status::VARCHAR FROM review WHERE i=1", 1, 1, 128)
+        .unwrap()
+        .0;
+    assert_eq!(observed, vec![vec![Some("committed inside helper".into())]]);
+    assert!(
+        verifier
+            .engine
+            .execute("UPDATE review SET status='invalid verification' WHERE i=1")
+            .is_err()
+    );
+    drop(verifier);
+    assert_eq!(fs::read(&wal).unwrap(), wal_before);
+    let recovered = selection.open_writer().unwrap();
+    let observed = recovered
+        .engine
+        .strings("SELECT status::VARCHAR FROM review WHERE i=1", 1, 1, 128)
+        .unwrap()
+        .0;
+    assert_eq!(observed, vec![vec![Some("committed inside helper".into())]]);
+    drop(recovered);
+    let held = root.path().join("original.duckdb");
+    fs::rename(&path, &held).unwrap();
+    fs::copy(&held, &path).unwrap();
+    let moved = selection.open_writer().err().unwrap();
+    assert_eq!(moved.kind, Kind::Changed);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn duckdb_table_data_keeps_duplicate_user_schema_tables_separate() {
+    use data::write::{Applied, Change};
+    use datastratum_core::{TableEditAction, TableFieldEdit, TableQuery};
+    let (root, path) = writable_fixture();
+    let selected =
+        Selection::capture(&path, &root.path().join("state"), SourceKind::Database).unwrap();
+    let seed = selected.open_writer().unwrap();
+    seed.engine.execute("CREATE SCHEMA other; CREATE TABLE other.review(i BIGINT PRIMARY KEY,status VARCHAR,amount DECIMAL(32,8));
+        INSERT INTO other.review SELECT * FROM main.review;").unwrap();
+    drop(seed);
+    let source = selected.open().unwrap();
+    assert_eq!(source.tables().len(), 1);
+    let main = source
+        .data_tables()
+        .iter()
+        .find(|table| table.schema == "main" && table.name == "review")
+        .unwrap();
+    let other = source
+        .data_tables()
+        .iter()
+        .find(|table| table.schema == "other" && table.name == "review")
+        .unwrap();
+    let read = |table: &Table| {
+        source
+            .open_data_for(Some(table), true)
+            .unwrap()
+            .read(&TableQuery::default(), 0)
+            .unwrap()
+            .rows
+    };
+    let captured = read(other);
+    assert_eq!(captured, read(main));
+    let changes = vec![Change {
+        id: "qualified".into(),
+        action: TableEditAction::Update,
+        original: Some(captured[0].clone()),
+        fields: vec![TableFieldEdit {
+            column: 1,
+            value: Some("only the selected schema".into()),
+        }],
+    }];
+    let (plan, review) = source
+        .review_grid_relation("other", "review", &changes)
+        .unwrap();
+    assert!(review[0].sql.contains("\"other\".\"review\""));
+    drop(source);
+    let writer = selected.open_writer().unwrap();
+    assert!(matches!(
+        writer.apply_grid(&plan).unwrap(),
+        Applied::Committed
+    ));
+    drop(writer);
+    let source = selected.open().unwrap();
+    let observed = |schema: &str| {
+        let table = source
+            .data_tables()
+            .iter()
+            .find(|table| table.schema == schema && table.name == "review")
+            .unwrap();
+        source
+            .open_data(Some(table))
+            .unwrap()
+            .read(&TableQuery::default(), 0)
+            .unwrap()
+            .rows
+    };
+    assert_eq!(observed("main"), captured);
+    assert_eq!(
+        observed("other")[0][1],
+        Value::Text("only the selected schema".into())
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn worker_admission_retains_the_file_lease_through_a_sibling_data_tab() {
+    let (root, path) = writable_fixture();
+    let selected =
+        Selection::capture(&path, &root.path().join("state"), SourceKind::Database).unwrap();
+    let reader = selected.open().unwrap();
+    let data = reader.open_data(reader.tables().first()).unwrap();
+    drop(reader);
+    drop(std::fs::File::open(&path).unwrap());
+    assert!(matches!(selected.reserve_worker_write(),Err(error) if error.kind==Kind::Locked));
+    drop(data);
+    let reserved = selected.reserve_worker_write().unwrap();
+    assert!(matches!(selected.open(),Err(error) if error.kind==Kind::Locked));
+    drop(reserved);
+    assert!(selected.open().is_ok());
+}

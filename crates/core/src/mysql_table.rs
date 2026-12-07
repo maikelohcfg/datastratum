@@ -1,5 +1,5 @@
-//! Snapshots of a host-owned MySQL-family table and its single reviewed edit.
-use crate::{MysqlCatalogError, MysqlCatalogSource, Value};
+//! Snapshots of a host-owned MySQL-family table and its reviewed edits.
+use crate::{MysqlCatalogError, MysqlCatalogSource, TableEditAction, TableQuery, Value};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -13,6 +13,10 @@ pub enum MysqlTableEditKind {
     Text,
     Date,
     Datetime,
+    Time,
+    Boolean,
+    Enum,
+    Json,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -23,6 +27,10 @@ pub struct MysqlTableField {
     pub editable: bool,
     pub nullable: bool,
     pub edit_kind: Option<MysqlTableEditKind>,
+    pub comparable: bool,
+    pub insertable: bool,
+    pub has_default: bool,
+    pub options: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -69,6 +77,68 @@ pub struct MysqlTableReceipt {
     pub observed: bool,
     pub verification: Option<MysqlTableObservation>,
     pub verification_session: Option<String>,
+    pub affected_rows: Option<usize>,
+    pub change_id: Option<String>,
+    pub observations: Vec<MysqlGridObservation>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MysqlGridFieldEdit {
+    pub column: usize,
+    pub value: Value,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum MysqlGridEdit {
+    Update {
+        row: usize,
+        field: MysqlGridFieldEdit,
+    },
+    Insert {
+        fields: Vec<MysqlGridFieldEdit>,
+    },
+    Delete {
+        rows: Vec<usize>,
+    },
+    Discard {
+        change_id: String,
+    },
+    UndoDelete {
+        change_id: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MysqlGridChange {
+    pub id: String,
+    pub action: TableEditAction,
+    pub original: Option<Vec<Option<Value>>>,
+    pub fields: Vec<MysqlGridFieldEdit>,
+    pub sql: Option<String>,
+    pub bindings: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MysqlGridBatch {
+    pub review_id: Option<String>,
+    pub changes: Vec<MysqlGridChange>,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MysqlGridObservation {
+    pub change_id: String,
+    pub state: MysqlTableObservation,
+    pub current: Option<Vec<Option<Value>>>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -85,6 +155,11 @@ pub struct MysqlTableSnapshot {
     pub has_next: bool,
     pub has_previous: bool,
     pub key_column: Option<usize>,
+    pub key_columns: Vec<usize>,
+    pub can_insert: bool,
+    pub can_delete: bool,
+    pub query: TableQuery,
+    pub batch: Option<MysqlGridBatch>,
     pub read_only_reason: Option<String>,
     pub draft: Option<MysqlTableDraft>,
     pub receipt: Option<MysqlTableReceipt>,
@@ -103,6 +178,8 @@ pub enum MysqlTableDirection {
 #[serde(rename_all = "snake_case")]
 pub enum MysqlTableResolution {
     Discard,
+    DiscardConflict,
     Rebase,
     Archive,
+    Resume,
 }

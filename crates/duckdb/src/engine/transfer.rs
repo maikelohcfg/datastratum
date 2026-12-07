@@ -2,7 +2,7 @@
 //! of the source projection contains bounded VARCHAR representations for counting the
 //! exact encoded rows. Only the original typed vectors are appended.
 use super::{Chunk, Engine, Output, native_error};
-use crate::{Error, Kind, Result, analytics, ffi, preview::Format};
+use crate::{Error, Kind, Result, Value, analytics, ffi, preview::Format};
 use std::{ffi::CString, ptr};
 
 struct Statement(ffi::Handle);
@@ -46,13 +46,72 @@ impl Drop for Types {
 
 impl Engine {
     pub(super) fn streaming(&self, sql: &str) -> Result<Output> {
+        self.streaming_bound(sql, &[])
+    }
+    pub(super) fn streaming_bound(&self, sql: &str, bindings: &[Value]) -> Result<Output> {
+        self.prepared_bound(sql, bindings, true)
+    }
+    pub(super) fn prepared_bound(
+        &self,
+        sql: &str,
+        bindings: &[Value],
+        streaming: bool,
+    ) -> Result<Output> {
         let input = CString::new(sql).map_err(|_| Kind::Invalid)?;
         let mut statement = Statement(ptr::null_mut());
         if unsafe { ffi::duckdb_prepare(self.connection, input.as_ptr(), &mut statement.0) } != 0 {
             return Err(Kind::Invalid.into());
         }
+        for (index, value) in bindings.iter().enumerate() {
+            let i = (index + 1) as u64;
+            let bound = unsafe {
+                match value {
+                    Value::Null => ffi::duckdb_bind_null(statement.0, i),
+                    Value::Bytes(bytes) => ffi::duckdb_bind_blob(
+                        statement.0,
+                        i,
+                        bytes.as_ptr().cast(),
+                        bytes.len() as u64,
+                    ),
+                    Value::Bool(value) => {
+                        let text = if *value { "true" } else { "false" };
+                        ffi::duckdb_bind_varchar_length(
+                            statement.0,
+                            i,
+                            text.as_ptr().cast(),
+                            text.len() as u64,
+                        )
+                    }
+                    Value::Int64(text)
+                    | Value::UInt64(text)
+                    | Value::Decimal(text)
+                    | Value::Float(text)
+                    | Value::Text(text)
+                    | Value::Temporal(text)
+                    | Value::Uuid(text)
+                    | Value::Json(text)
+                    | Value::NativeText(text) => ffi::duckdb_bind_varchar_length(
+                        statement.0,
+                        i,
+                        text.as_ptr().cast(),
+                        text.len() as u64,
+                    ),
+                    Value::NativeBinary(_) => return Err(Kind::Invalid.into()),
+                }
+            };
+            if bound != 0 {
+                return Err(Kind::Invalid.into());
+            }
+        }
         let mut result = Output(ffi::QueryResult::default());
-        if unsafe { ffi::duckdb_execute_prepared_streaming(statement.0, &mut result.0) } != 0 {
+        let result_code = unsafe {
+            if streaming {
+                ffi::duckdb_execute_prepared_streaming(statement.0, &mut result.0)
+            } else {
+                ffi::duckdb_execute_prepared(statement.0, &mut result.0)
+            }
+        };
+        if result_code != 0 {
             return Err(native_error(unsafe {
                 ffi::duckdb_result_error_type(&mut result.0)
             }));

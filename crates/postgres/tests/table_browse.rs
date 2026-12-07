@@ -602,3 +602,58 @@ async fn read_only_connection_preserves_role_search_path_and_reports_oversized_v
     assert_eq!(s.transaction_status(), TransactionStatus::Unknown);
     s.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn grid_literal_contains_and_enum_edits() {
+    use datastratum_postgres::table::changes::{ApplyOutcome, Change, FieldEdit, apply, prepare};
+    let mut s = session().await;
+    sql(&mut s, "CREATE TEMP TABLE grid_anchor (id int)").await;
+    sql(
+        &mut s,
+        "CREATE TYPE pg_temp.grid_priority AS ENUM ('low', 'high', 'done')",
+    )
+    .await;
+    sql(&mut s, "CREATE TEMP TABLE grid_enum (id int PRIMARY KEY, note text, priority pg_temp.grid_priority)").await;
+    sql(
+        &mut s,
+        "INSERT INTO grid_enum VALUES (1, 'title %_', 'high'), (2, 'title abc', 'low')",
+    )
+    .await;
+    let ns = schema(&mut s).await;
+    let table = Table::describe(&mut s, &ns, "grid_enum").await.unwrap();
+    assert_eq!(
+        table.column(3).unwrap().enum_options,
+        ["low", "high", "done"]
+    );
+    let filter = TableQuery {
+        filters: vec![criterion(
+            2,
+            FilterOperator::Contains,
+            Some(Value::Text("%_".into())),
+        )],
+        ..query(2)
+    };
+    let contains = table.page(&mut s, &filter, None).await.unwrap();
+    assert_eq!(contains.rows.len(), 1);
+    assert_eq!(contains.rows[0].values[0], integer(1));
+    let prepared = prepare(
+        &s,
+        &table,
+        vec![Change::Update {
+            original: contains.rows[0].identity.clone().unwrap(),
+            fields: vec![FieldEdit {
+                column: "priority".into(),
+                value: Some("done".into()),
+            }],
+        }],
+    )
+    .unwrap();
+    assert!(matches!(apply(&mut s, prepared, |_| ready(true)).await,
+        ApplyOutcome::Committed { affected } if affected == vec![1]));
+    assert_eq!(
+        sql(&mut s, "SELECT priority::text FROM grid_enum WHERE id=1").await[0],
+        [Value::Text("done".into())]
+    );
+    s.close().await.unwrap();
+}

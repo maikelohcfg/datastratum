@@ -272,6 +272,12 @@ fn launcher_engine(
 }
 
 fn main() {
+    if workbench::duckdb_writer::mode() {
+        if workbench::duckdb_writer::main().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
     let smoke_test = has("--smoke-test");
@@ -336,6 +342,7 @@ fn main() {
             app.manage(export_commands::Exports::open(&directory));
             app.manage(import_commands::Imports::open(&directory));
             app.manage(workbench::snapshots::Snapshots::open(&directory));
+            app.manage(workbench::live_diagram::schema::Reviews::default());
             app.manage(mcp_clients::McpClients::new(directory.clone()));
             app.manage(index_proposals::IndexProposals::new(directory.clone()));
             app.manage(ai_context::AiContexts::new(directory.clone()));
@@ -405,6 +412,16 @@ fn main() {
             workbench::snapshots::designer::execution::pg_designer_verify,
             workbench::administration::pg_admin_observe,
             workbench::snapshots::physical_er::snapshot_er_page,
+            workbench::live_diagram::live_diagram_read,
+            workbench::live_diagram::schema::live_diagram_schema_review,
+            workbench::live_diagram::schema::live_diagram_schema_apply,
+            workbench::live_diagram::schema::live_diagram_schema_verify,
+            workbench::live_diagram::schema::live_diagram_schema_pending,
+            sqlserver::sqlserver_live_diagram,
+            sqlserver::sqlserver_diagram_schema_review,
+            sqlserver::sqlserver_diagram_schema_apply,
+            sqlserver::sqlserver_diagram_schema_verify,
+            sqlserver::sqlserver_diagram_schema_pending,
             workbench::snapshots::physical_er::snapshot_er_detail,
             workbench::snapshots::physical_er::snapshot_er_columns,
             workbench::snapshots::comparison::snapshot_compare_page,
@@ -484,6 +501,13 @@ fn main() {
             sqlserver::sqlserver_page,
             sqlserver::sqlserver_cancel,
             sqlserver::sqlserver_close,
+            sqlserver::grid::sqlserver_grid_open,
+            sqlserver::grid::sqlserver_grid_page,
+            sqlserver::grid::sqlserver_grid_review,
+            sqlserver::grid::sqlserver_grid_apply,
+            sqlserver::grid::sqlserver_grid_receipt,
+            sqlserver::grid::sqlserver_grid_verify,
+            sqlserver::grid::sqlserver_grid_close,
             portable_workspace::portable_state,
             portable_workspace::portable_trust,
             portable_workspace::portable_forget,
@@ -566,6 +590,7 @@ fn main() {
             workbench::sqlite_tables::sqlite_table_resolve,
             workbench::sqlite_tables::sqlite_table_verify,
             workbench::sqlite_tables::sqlite_table_close,
+            workbench::sqlite_tables::sqlite_table_grid,
             workbench::sqlite_catalog::sqlite_catalog_complete,
             workbench::sqlite_catalog::sqlite_catalog_objects,
             workbench::sqlite_catalog::sqlite_catalog_columns,
@@ -602,6 +627,7 @@ fn main() {
             workbench::duckdb_sources::duckdb_source_open,
             workbench::duckdb_sources::duckdb_source_status,
             workbench::duckdb_sources::duckdb_source_preview,
+            workbench::duckdb_sources::duckdb_source_data,
             workbench::duckdb_sources::workbench_disconnect,
             workbench::sqlite_files::sqlite_file_pick,
             workbench::sqlite_files::sqlite_file_admit,
@@ -616,6 +642,7 @@ fn main() {
             workbench::mysql_tables::mysql_table_status,
             workbench::mysql_tables::mysql_table_page,
             workbench::mysql_tables::edit::mysql_table_stage,
+            workbench::mysql_tables::grid_edit::mysql_table_grid_stage,
             workbench::mysql_tables::edit::mysql_table_review,
             workbench::mysql_tables::edit::mysql_table_apply,
             workbench::mysql_tables::edit::mysql_table_resolve,
@@ -646,6 +673,11 @@ fn main() {
             key_browser::editing::key_edit_discard,
             key_browser::editing::key_edit_refresh,
             key_browser::editing::key_edit_verify,
+            key_browser::grid::key_grid_stage,
+            key_browser::grid::key_grid_apply,
+            key_browser::grid::key_grid_discard,
+            key_browser::grid::key_grid_verify,
+            key_browser::discovery::key_live_diagram,
             mongo_browser::mongo_open,
             mongo_browser::mongo_next,
             mongo_browser::mongo_close,
@@ -660,6 +692,16 @@ fn main() {
             mongo_browser::editing::mongo_edit_receipt,
             mongo_browser::editing::mongo_edit_rebase,
             mongo_browser::editing::mongo_edit_verify,
+            mongo_browser::grid::mongo_grid_stage,
+            mongo_browser::grid::mongo_grid_apply,
+            mongo_browser::grid::mongo_grid_discard,
+            mongo_browser::grid::mongo_grid_verify,
+            mongo_browser::discovery::mongo_live_diagram,
+            mongo_browser::validator::mongo_validator_read,
+            mongo_browser::validator::mongo_validator_stage,
+            mongo_browser::validator::mongo_validator_apply,
+            mongo_browser::validator::mongo_validator_discard,
+            mongo_browser::validator::mongo_validator_verify,
             import_commands::import_pick,
             import_commands::import_release,
             import_commands::import_review,
@@ -691,6 +733,7 @@ fn main() {
             table_commands::table_follow,
             table_commands::table_draft,
             table_commands::table_stage,
+            table_commands::table_stage_many,
             table_commands::table_discard,
             table_commands::table_rebase,
             table_commands::table_review,

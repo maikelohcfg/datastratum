@@ -9,9 +9,11 @@ pub mod ai_context;
 pub mod backup;
 pub mod comparison;
 pub mod designer;
+mod diagram_schema;
 mod discovery;
 mod estimate;
 pub mod index_proposal;
+mod live_diagram;
 pub mod migration;
 mod page;
 mod parameter;
@@ -104,6 +106,10 @@ pub enum Error {
     TransactionRolledBack { transaction: TransactionStatus },
     #[error("the metadata page size must be between 1 and 1000")]
     InvalidMetadataLimit,
+    #[error(transparent)]
+    Diagram(#[from] datastratum_core::DiagramCatalogError),
+    #[error("Changing the PostgreSQL table requires its owner role.")]
+    DiagramSchemaOwner,
     #[error(
         "PostgreSQL did not confirm that it rolled back the open transaction before the session closed."
     )]

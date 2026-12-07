@@ -67,6 +67,139 @@ pub struct MongoEqualityFilter {
     pub value_ejson: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MongoGridSort {
+    pub field: String,
+    pub descending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MongoGridComparison {
+    Contains,
+    Between {
+        #[serde(rename = "upperEjson")]
+        upper_ejson: String,
+    },
+    Identity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MongoGridQuery {
+    pub sort: Option<MongoGridSort>,
+    pub comparison: Option<MongoGridComparison>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoGridCell {
+    pub field: String,
+    pub native_type: String,
+    pub display: String,
+    pub editable_ejson: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MongoGridValue {
+    pub field: String,
+    pub value_ejson: String,
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MongoGridChange {
+    Update {
+        index: u16,
+        fields: Vec<MongoGridValue>,
+    },
+    Insert {
+        fields: Vec<MongoGridValue>,
+    },
+    Delete {
+        indices: Vec<u16>,
+    },
+}
+
+#[derive(Debug, Copy, Clone, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MongoGridChangeKind {
+    Update,
+    Insert,
+    Delete,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoGridDifference {
+    pub field: String,
+    pub original: Option<String>,
+    pub proposed: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoGridItem {
+    pub identity: String,
+    pub kind: MongoGridChangeKind,
+    pub differences: Vec<MongoGridDifference>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoGridReview {
+    pub review_id: String,
+    pub target: crate::WorkbenchTarget,
+    pub collection: String,
+    pub items: Vec<MongoGridItem>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoGridResult {
+    pub identity: String,
+    pub status: Option<MongoEditStatus>,
+    pub code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoGridReceipt {
+    pub review_id: String,
+    pub results: Vec<MongoGridResult>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoValidatorCapture {
+    pub capture_id: String,
+    pub collection: String,
+    pub validator: String,
+    pub validation_level: String,
+    pub validation_action: String,
+    pub editable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoValidatorReview {
+    pub review_id: String,
+    pub target: crate::WorkbenchTarget,
+    pub original: MongoValidatorCapture,
+    pub proposed: String,
+    pub existing_invalid_document: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoValidatorReceipt {
+    pub review_id: String,
+    pub status: MongoEditStatus,
+    pub code: Option<i32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MongoCollectionPage {
@@ -118,6 +251,8 @@ pub enum MongoSlot {
 pub struct MongoDocumentSummary {
     pub id: String,
     pub preview: String,
+    pub identity: Option<String>,
+    pub cells: Vec<MongoGridCell>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

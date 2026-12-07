@@ -1,7 +1,9 @@
 //! Present only a retained native document. The BSON element tag supplies its
 //! type even when an ordinary embedded object resembles an Extended JSON tag.
 use crate::Error;
-use datastratum_core::{Document, MONGO_MAX_DOCUMENT_BYTES, MongoDocumentSummary, MongoField};
+use datastratum_core::{
+    Document, MONGO_MAX_DOCUMENT_BYTES, MongoDocumentSummary, MongoField, MongoGridCell,
+};
 use mongodb::bson::{Bson, RawBsonRef, RawDocument};
 
 fn raw(document: &Document) -> Result<&RawDocument, Error> {
@@ -58,19 +60,45 @@ pub fn summary(document: &Document) -> Result<MongoDocumentSummary, Error> {
         .map_err(|_| Error::InvalidResponse)?
         .ok_or(Error::InvalidResponse)?;
     let mut parts = Vec::with_capacity(2);
-    for field in doc {
+    let mut cells = Vec::with_capacity(8);
+    for field in doc.into_iter().take(13) {
         let (name, value) = field.map_err(|_| Error::InvalidResponse)?;
         if name != "_id" {
-            parts.push(format!("{} {}", short(name, 40), short(&brief(value)?, 80)));
-            if parts.len() == 2 {
-                break;
+            let display = brief(value)?;
+            if parts.len() < 2 {
+                parts.push(format!("{} {}", short(name, 40), short(&display, 80)));
+            }
+            if name.len() <= 255 {
+                let editable_ejson = if crate::grid::editable_field(name) {
+                    scalar_ejson(value).filter(|v| v.len() <= 1024)
+                } else {
+                    None
+                };
+                cells.push(MongoGridCell {
+                    field: name.to_owned(),
+                    native_type: native_type(value).to_owned(),
+                    display,
+                    editable_ejson,
+                });
             }
         }
     }
     Ok(MongoDocumentSummary {
         id: short(&brief(id)?, 96),
         preview: parts.join(" · "),
+        identity: scalar_ejson(id)
+            .filter(|v| v.len() <= 4096)
+            .or_else(|| crate::grid::encoded_identity(id)),
+        cells,
     })
+}
+
+fn scalar_ejson(value: RawBsonRef<'_>) -> Option<String> {
+    let text = Bson::try_from(value)
+        .ok()?
+        .into_canonical_extjson()
+        .to_string();
+    crate::filter::scalar(&text).ok().map(|_| text)
 }
 
 pub(super) fn native_type(value: RawBsonRef<'_>) -> &'static str {

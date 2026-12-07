@@ -357,3 +357,107 @@ fn project_fixture_copy_commits_and_verifies_exact_integer() {
     );
     assert_eq!(std::fs::read(&fixture).unwrap(), fixture_bytes);
 }
+
+#[test]
+fn native_typed_grid_pager_and_multi_row_transaction_preserve_exact_values() {
+    use datastratum_core::{
+        FilterOperator, TableEditAction, TableFieldEdit, TableFilter, TableQuery, TableSort,
+    };
+    let fixture=Fixture::new("CREATE TABLE events(id INTEGER PRIMARY KEY,n INTEGER,note TEXT,payload BLOB);
+        INSERT INTO events VALUES (1,9007199254740993,'same',X'00FF'), (2,2,'same',X''), (3,3,NULL,X'FF');");
+    let mut session = fixture.session(Access::ReadWrite);
+    let mut tab = table(&mut session, "events");
+    let mut query = TableQuery {
+        limit: 1,
+        filters: vec![],
+        order: vec![TableSort {
+            column: 2,
+            descending: true,
+            nulls_first: true,
+        }],
+    };
+    let first = tab.page_with(&query, None).unwrap();
+    assert_eq!(first.rows[0][0], Some(Value::Int64("3".into())));
+    let second = tab.page_with(&query, first.next.as_ref()).unwrap();
+    assert_eq!(second.rows[0][0], Some(Value::Int64("1".into())));
+    let third = tab.page_with(&query, second.next.as_ref()).unwrap();
+    assert_eq!(third.rows[0][0], Some(Value::Int64("2".into())));
+    query.limit = 25;
+    query.filters.push(TableFilter {
+        column: 2,
+        operator: FilterOperator::Contains,
+        value: Some(Value::Text("am".into())),
+    });
+    assert!(tab.page_with(&query, second.next.as_ref()).is_err());
+    let page = tab.page_with(&query, None).unwrap();
+    assert_eq!(page.rows.len(), 2);
+    let changes = vec![
+        page.change(
+            Some(0),
+            TableEditAction::Update,
+            &[
+                TableFieldEdit {
+                    column: 1,
+                    value: Some("9007199254740994".into()),
+                },
+                TableFieldEdit {
+                    column: 3,
+                    value: Some("\\xCAFE".into()),
+                },
+            ],
+        )
+        .unwrap(),
+        page.change(Some(1), TableEditAction::Delete, &[]).unwrap(),
+        page.change(
+            None,
+            TableEditAction::Insert,
+            &[
+                TableFieldEdit {
+                    column: 0,
+                    value: Some("4".into()),
+                },
+                TableFieldEdit {
+                    column: 2,
+                    value: Some(String::new()),
+                },
+            ],
+        )
+        .unwrap(),
+    ];
+    fixture
+        .db()
+        .execute("UPDATE events SET note='competing' WHERE id=2", [])
+        .unwrap();
+    assert!(matches!(
+        tab.apply_batch(&changes).unwrap(),
+        BatchApply::Conflict(1, Some(_))
+    ));
+    let f = session.verify_changes(&changes, &[]).unwrap();
+    assert_eq!(
+        f[0].as_ref().unwrap().as_ref().unwrap()[1],
+        Value::Int64("9007199254740993".into())
+    );
+    assert_eq!(f[2], Some(None));
+    fixture
+        .db()
+        .execute("UPDATE events SET note='same' WHERE id=2", [])
+        .unwrap();
+    assert!(matches!(
+        tab.apply_batch(&changes).unwrap(),
+        BatchApply::Committed
+    ));
+    let f = session.verify_changes(&changes, &[]).unwrap();
+    assert_eq!(
+        f[0].as_ref().unwrap().as_ref().unwrap()[1],
+        Value::Int64("9007199254740994".into())
+    );
+    assert_eq!(
+        f[0].as_ref().unwrap().as_ref().unwrap()[3],
+        Value::Bytes(vec![0xca, 0xfe])
+    );
+    assert_eq!(f[1], Some(None));
+    assert_eq!(
+        f[2].as_ref().unwrap().as_ref().unwrap()[2],
+        Value::Text(String::new())
+    );
+}

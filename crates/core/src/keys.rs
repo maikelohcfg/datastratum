@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
@@ -20,6 +20,76 @@ pub struct KeyScanPage {
     pub batch: u32,
     pub keys: Vec<Vec<u8>>,
     pub end: KeyScanEnd,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyGridQuery {
+    pub pattern: Option<Vec<u8>>,
+    pub exact: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyGridFieldEdit {
+    pub index: u16,
+    pub value: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KeyGridChange {
+    DeleteKeys {
+        generation: u32,
+        #[serde(rename = "pageId")]
+        page_id: String,
+        indices: Vec<u16>,
+    },
+    InsertString {
+        key: Vec<u8>,
+        value: Vec<u8>,
+    },
+    EditHash {
+        #[serde(rename = "hashId")]
+        hash_id: String,
+        #[serde(rename = "pageId")]
+        page_id: String,
+        fields: Vec<KeyGridFieldEdit>,
+    },
+    InsertHashField {
+        #[serde(rename = "hashId")]
+        hash_id: String,
+        field: Vec<u8>,
+        value: Vec<u8>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyGridItem {
+    pub key: Vec<u8>,
+    pub field: Option<Vec<u8>>,
+    pub native_type: String,
+    pub expires_at: Option<String>,
+    pub original: Option<Vec<u8>>,
+    pub proposed: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyGridReview {
+    pub review_id: String,
+    pub target: crate::WorkbenchTarget,
+    pub items: Vec<KeyGridItem>,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyGridReceipt {
+    pub review_id: String,
+    pub status: KeyEditStatus,
+    pub affected: Option<u32>,
+    pub code: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]

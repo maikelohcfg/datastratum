@@ -54,7 +54,22 @@ unsafe extern "C" {
     pub fn duckdb_destroy_extracted(statements: *mut Handle);
     pub fn duckdb_prepare(connection: Handle, sql: *const c_char, out: *mut Handle) -> u32;
     pub fn duckdb_destroy_prepare(statement: *mut Handle);
+    pub fn duckdb_bind_null(statement: Handle, index: u64) -> u32;
+    pub fn duckdb_bind_varchar_length(
+        statement: Handle,
+        index: u64,
+        value: *const c_char,
+        length: u64,
+    ) -> u32;
+    pub fn duckdb_bind_blob(
+        statement: Handle,
+        index: u64,
+        value: *const c_void,
+        length: u64,
+    ) -> u32;
     pub fn duckdb_execute_prepared_streaming(statement: Handle, out: *mut QueryResult) -> u32;
+    pub fn duckdb_execute_prepared(statement: Handle, out: *mut QueryResult) -> u32;
+    pub fn duckdb_rows_changed(result: *mut QueryResult) -> u64;
     pub fn duckdb_appender_create(
         connection: Handle,
         schema: *const c_char,

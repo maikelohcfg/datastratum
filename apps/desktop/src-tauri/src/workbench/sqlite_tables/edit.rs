@@ -32,11 +32,12 @@ impl Data {
             ));
         }
         self.current().await?;
-        if self
-            .snapshot
-            .receipt
-            .as_ref()
-            .is_some_and(|r| r.state == Outcome::Conflict)
+        if !self.batch_changes.is_empty()
+            || self
+                .snapshot
+                .receipt
+                .as_ref()
+                .is_some_and(|r| r.state == Outcome::Conflict)
         {
             return Err(stale());
         }

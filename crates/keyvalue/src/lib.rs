@@ -7,7 +7,8 @@ mod scan;
 mod tests;
 
 pub use connection::{
-    DatabaseIndexes, HashValue, KeyConnection, StringConflict, StringEditOutcome, Transport,
+    DatabaseIndexes, GridChange, GridOutcome, GridRequest, HashValue, KeyConnection,
+    StringConflict, StringEditOutcome, Transport,
 };
 use datastratum_core::{KeyObservation, KeyStringPreview};
 pub use scan::{KeyScan, ScanBatch};
@@ -59,6 +60,14 @@ pub enum Error {
     InvalidEdit,
     #[error("The guarded string edit was stopped before EXEC.")]
     EditAdmission,
+    #[error(
+        "The keys or fields changed or do not meet the reviewed operation's existence requirement."
+    )]
+    GridConflict,
+    #[error("This selection exceeds the guarded key or hash field limits.")]
+    GridLimit,
+    #[error("This hash field has its own expiry. Changing its value would clear that expiry.")]
+    HashFieldExpiry,
     #[error("{command} returned {code}.")]
     Server { command: &'static str, code: String },
 }

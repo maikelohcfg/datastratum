@@ -135,7 +135,7 @@ fn update_command(collection: &str, capture: &Int64Capture, proposed: i64) -> Bs
     "writeConcern":{"w":1,"wtimeout":4000},"maxTimeMS":SERVER_TIME.as_millis() as i64}
 }
 
-fn number(value: Option<&Bson>) -> Option<i64> {
+pub(super) fn number(value: Option<&Bson>) -> Option<i64> {
     match value {
         Some(Bson::Int32(n)) => Some((*n).into()),
         Some(Bson::Int64(n)) => Some(*n),
@@ -143,11 +143,11 @@ fn number(value: Option<&Bson>) -> Option<i64> {
     }
 }
 
-fn code(doc: &BsonDocument) -> Option<i32> {
+pub(super) fn code(doc: &BsonDocument) -> Option<i32> {
     number(doc.get("code")).and_then(|n| i32::try_from(n).ok())
 }
 
-fn rejected(code: i32) -> EditOutcome {
+pub(super) fn rejected(code: i32) -> EditOutcome {
     if code == 13 {
         EditOutcome::Denied { code }
     } else {
@@ -155,7 +155,7 @@ fn rejected(code: i32) -> EditOutcome {
     }
 }
 
-fn receipt(reply: &BsonDocument) -> EditOutcome {
+pub(super) fn receipt(reply: &BsonDocument) -> EditOutcome {
     if let Some(wc) = reply.get("writeConcernError") {
         return EditOutcome::Unknown {
             code: wc.as_document().and_then(code),
@@ -186,7 +186,7 @@ fn receipt(reply: &BsonDocument) -> EditOutcome {
     }
 }
 
-fn failed(cause: mongodb::error::Error) -> EditOutcome {
+pub(super) fn failed(cause: mongodb::error::Error) -> EditOutcome {
     let before_dispatch = matches!(
         cause.kind.as_ref(),
         ErrorKind::ServerSelection { .. }

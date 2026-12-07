@@ -1,6 +1,8 @@
 pub mod aggregation;
-mod discovery;
+pub(crate) mod discovery;
 pub mod editing;
+pub mod grid;
+pub mod validator;
 use crate::activity::journal;
 use crate::profiles::Profiles;
 use crate::workspaces::held::{Held, Ledger};
@@ -12,8 +14,8 @@ use datastratum_application::{
 };
 use datastratum_core::{
     Document, MONGO_MAX_FILTER_BYTES, MONGO_MAX_PAGE_ROWS, MongoDesktopData, MongoDesktopError,
-    MongoDesktopPage, MongoEqualityFilter, MongoErrorKind, MongoInspection, MongoPageEnd,
-    MongoReadPage, MongoSlot, WorkbenchContext, WorkbenchTarget,
+    MongoDesktopPage, MongoEqualityFilter, MongoErrorKind, MongoGridQuery, MongoInspection,
+    MongoPageEnd, MongoReadPage, MongoSlot, WorkbenchContext, WorkbenchTarget,
 };
 use datastratum_core::{ProfileEnvironment, ProfileFields};
 use datastratum_mongodb::{Error as DriverError, inspector};
@@ -45,7 +47,10 @@ fn stale() -> MongoDesktopError {
 fn driver_error(cause: DriverError) -> MongoDesktopError {
     use MongoErrorKind::*;
     let kind = match cause {
-        DriverError::Filter | DriverError::GroupField => InvalidFilter,
+        DriverError::Filter
+        | DriverError::Sort
+        | DriverError::Validator
+        | DriverError::GroupField => InvalidFilter,
         DriverError::Server(13 | 18) | DriverError::Authentication => PermissionDenied,
         DriverError::Server(50) | DriverError::TimedOut => Timeout,
         DriverError::Server(26) | DriverError::Unavailable | DriverError::CollectionName => {
@@ -83,6 +88,7 @@ fn read_error(cause: mongo::Error) -> MongoDesktopError {
 struct Request {
     collection: Option<String>,
     filter: Option<MongoEqualityFilter>,
+    query: Option<MongoGridQuery>,
     limit: u16,
 }
 
@@ -113,14 +119,20 @@ impl Request {
         Ok(Self {
             collection,
             filter,
+            query: None,
             limit,
         })
     }
 
     fn browse(&self) -> BrowseRequest {
-        match &self.collection {
-            None => BrowseRequest::Collections,
-            Some(collection) => BrowseRequest::Documents {
+        match (&self.collection, &self.query) {
+            (None, _) => BrowseRequest::Collections,
+            (Some(collection), Some(query)) => BrowseRequest::GridDocuments {
+                collection: collection.clone(),
+                filter: self.filter.clone(),
+                query: query.clone(),
+            },
+            (Some(collection), None) => BrowseRequest::Documents {
                 collection: collection.clone(),
                 filter: self.filter.clone(),
             },
@@ -320,6 +332,8 @@ struct Connected {
     discovery_catalog: Mutex<Slot>,
     collection: Mutex<Slot>,
     edits: Mutex<editing::Edits>,
+    grid: Mutex<grid::Reviews>,
+    validators: Mutex<validator::Validator>,
     aggregations: Mutex<aggregation::Runs>,
     closed: AtomicBool,
     profile: Option<(Profiles, (Uuid, u32))>,
@@ -386,6 +400,8 @@ impl Connected {
             discovery_catalog: Mutex::default(),
             collection: Mutex::default(),
             edits: Mutex::default(),
+            grid: Mutex::default(),
+            validators: Mutex::default(),
             aggregations: Mutex::default(),
             closed: AtomicBool::new(false),
             profile,
@@ -398,6 +414,15 @@ impl Connected {
         if !self.edits.lock().await.flush().await {
             return Err("The last document write is waiting to be recorded. The workbench will retry closing its session.".into());
         }
+        if !self.grid.lock().await.flush().await {
+            return Err("The last document grid write is waiting to be recorded.".into());
+        }
+        self.validators
+            .lock()
+            .await
+            .flush()
+            .await
+            .map_err(|fault| fault.message)?;
         let mut clean = true;
         for slot in [&self.catalog, &self.discovery_catalog, &self.collection] {
             clean &= slot.lock().await.retire().await.is_ok();
@@ -728,6 +753,7 @@ impl MongoBrowser {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn open(
         &self,
         session_id: &str,
@@ -736,9 +762,14 @@ impl MongoBrowser {
         collection: Option<String>,
         filter: Option<MongoEqualityFilter>,
         limit: u16,
+        query: Option<MongoGridQuery>,
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
         let connection = self.connection(session_id).await?;
-        let request = Request::new(slot, collection, filter, limit)?;
+        let mut request = Request::new(slot, collection, filter, limit)?;
+        if query.is_some() && slot != MongoSlot::Collection {
+            return Err(driver_error(DriverError::Sort));
+        }
+        request.query = query;
         let outcome = connection
             .lock_for_page_change(slot)
             .await?
@@ -861,6 +892,7 @@ impl MongoBrowser {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn mongo_open(
     browser: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
@@ -869,9 +901,18 @@ pub async fn mongo_open(
     collection: Option<String>,
     filter: Option<MongoEqualityFilter>,
     limit: u16,
+    query: Option<MongoGridQuery>,
 ) -> Result<MongoDesktopPage, MongoDesktopError> {
     browser
-        .open(&session_id, slot, generation, collection, filter, limit)
+        .open(
+            &session_id,
+            slot,
+            generation,
+            collection,
+            filter,
+            limit,
+            query,
+        )
         .await
 }
 

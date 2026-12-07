@@ -12,8 +12,9 @@ import {ObjectRows} from "./explorer";
 const text=(value:string)=>catalogText(value).text;
 type Action="format"|"catalog"|"columns"|"execute"|"export"|"close";
 type SubmittedSql=Pick<QueryRunSource,"sql"|"start"|"end">;
-export function ServerDocument({opened,name,visible,side,closeRequested,keep,remove,newQuery}:{
+export function ServerDocument({opened,name,visible,side,closeRequested,keep,remove,newQuery,openGrid,openingGrid}:{
   opened:SqlServerOpened;name:string;visible:boolean;side:boolean;closeRequested:boolean;keep:()=>void;remove:()=>void;newQuery:()=>void;
+  openGrid:(item:SqlServerCatalogObject)=>void;openingGrid:boolean;
 }){
   const {sessionId,identity}=opened,host=useRef<HTMLDivElement>(null),editor=useRef<ReturnType<typeof createEditor>|null>(null);
   const [draft,setDraft]=useState(blankDraft),[tx,setTx]=useState<SqlServerTransaction|null>({depth:0,state:0}),[retired,setRetired]=useState(false);
@@ -159,7 +160,9 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
         disabled:!!action || retired,current:item.id===object?.id,run:()=>void browse(0,item),
       }))}/></ul>}
       {after!==null && <button className="text-action" disabled={!!action || retired} onClick={()=>void browse(after)}>More objects</button>}
-      {object && <section className="tds-columns"><h2>{text(object.schema)}.{text(object.name)}</h2>{columns ? columns.length ? <dl>{columns.map(c=><div key={c.ordinal}>
+      {object && <section className="tds-columns"><h2>{text(object.schema)}.{text(object.name)}</h2>
+        <button className="text-action" disabled={!!action || retired || openingGrid || !columns?.length} onClick={()=>openGrid(object)}>Open Table Data</button>
+        {columns ? columns.length ? <dl>{columns.map(c=><div key={c.ordinal}>
         <dt>{text(c.name)}</dt><dd>{text(c.typeSchema)}.{text(c.nativeType)} · {c.nullable?"NULL":"NOT NULL"}</dd>
         <dd>Length {c.maxLength===-1?"max":c.maxLength} · Precision {c.precision} · Scale {c.scale}</dd></div>)}</dl> : <p>No visible columns.</p> : <p>{action==="columns"?"Reading columns…":"Column receipt unavailable."}</p>}</section>}</div></aside>
     <section role="tabpanel" aria-labelledby={"tds-tab-"+sessionId} className="sql-document tds-pane">

@@ -1,0 +1,300 @@
+//! A separate process owns DuckDB's POSIX lock during every local write.
+use super::duckdb_sources::native;
+use datastratum_core::{
+    DiagramChange, DiagramSchemaOutcome, DiagramSchemaOutcomeKind, DiagramSchemaPlan,
+    DiagramSchemaState, DuckdbSourceError, DuckdbSourceErrorKind, DuckdbSourceKind, Row,
+};
+use datastratum_duckdb::{
+    self as driver,
+    data::write::{Applied, Plan},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{self, Read, Write},
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const MODE: &str = "--internal-duckdb-writer";
+const BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    path: PathBuf,
+    private: PathBuf,
+    device: u64,
+    inode: u128,
+    task: Task,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum Task {
+    Probe,
+    Apply { plan: Plan },
+    Verify { plan: Plan },
+    ApplySchema { plan: DiagramSchemaPlan },
+    ReadSchema { change: DiagramChange },
+}
+
+#[derive(Serialize, Deserialize)]
+enum Reply {
+    Ready,
+    Applied(Applied),
+    Observed(Vec<Option<Row>>),
+    SchemaRead(DiagramSchemaState),
+    Schema(DiagramSchemaOutcome),
+    Rejected(DuckdbSourceError),
+}
+
+enum DeliveryError {
+    BeforeDispatch(DuckdbSourceError),
+    WithoutReceipt(DuckdbSourceError),
+}
+impl DeliveryError {
+    fn error(self) -> DuckdbSourceError {
+        match self {
+            Self::BeforeDispatch(error) | Self::WithoutReceipt(error) => error,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Writer {
+    pub selection: driver::Selection,
+    private: PathBuf,
+}
+
+impl Writer {
+    pub fn new(selection: driver::Selection, private: PathBuf) -> Self {
+        Self { selection, private }
+    }
+
+    pub fn probe(&self) -> Result<(), DuckdbSourceError> {
+        match self.run(Task::Probe) {
+            Ok(Reply::Ready) => Ok(()),
+            Ok(Reply::Rejected(e)) => Err(e),
+            Err(error) => Err(error.error()),
+            _ => Err(worker(
+                "The write worker did not confirm the selected file.",
+            )),
+        }
+    }
+
+    pub fn apply(&self, plan: Plan) -> Result<Applied, DuckdbSourceError> {
+        match self.run(Task::Apply { plan }) {
+            Ok(Reply::Applied(result)) => Ok(result),
+            Ok(Reply::Rejected(e)) | Err(DeliveryError::BeforeDispatch(e)) => Err(e),
+            _ => Ok(Applied::Unknown {
+                native_type: None,
+                message: "The isolated write worker did not confirm the transaction.".into(),
+            }),
+        }
+    }
+
+    pub fn verify(&self, plan: Plan) -> Result<Vec<Option<Row>>, DuckdbSourceError> {
+        match self.run(Task::Verify { plan }) {
+            Ok(Reply::Observed(rows)) => Ok(rows),
+            Ok(Reply::Rejected(error)) => Err(error),
+            Err(error) => Err(error.error()),
+            _ => Err(worker("The fresh read did not return the requested rows.")),
+        }
+    }
+
+    pub fn read_schema(
+        &self,
+        change: DiagramChange,
+    ) -> Result<DiagramSchemaState, DuckdbSourceError> {
+        match self.run(Task::ReadSchema { change }) {
+            Ok(Reply::SchemaRead(state)) => Ok(state),
+            Ok(Reply::Rejected(error)) => Err(error),
+            Err(error) => Err(error.error()),
+            _ => Err(worker(
+                "The fresh read did not return the requested schema.",
+            )),
+        }
+    }
+
+    pub fn apply_schema(&self, plan: DiagramSchemaPlan) -> DiagramSchemaOutcome {
+        match self.run(Task::ApplySchema { plan }) {
+            Ok(Reply::Schema(outcome)) => outcome,
+            Ok(Reply::Rejected(error)) | Err(DeliveryError::BeforeDispatch(error)) => {
+                DiagramSchemaOutcome {
+                    state: DiagramSchemaOutcomeKind::Failed,
+                    message: error.message,
+                }
+            }
+            _ => DiagramSchemaOutcome {
+                state: DiagramSchemaOutcomeKind::OutcomeUnknown,
+                message: "The isolated worker did not confirm the schema transaction.".into(),
+            },
+        }
+    }
+
+    fn run(&self, task: Task) -> Result<Reply, DeliveryError> {
+        let before = |message| DeliveryError::BeforeDispatch(worker(message));
+        let _admission = if matches!(
+            &task,
+            Task::Probe | Task::Apply { .. } | Task::ApplySchema { .. }
+        ) {
+            Some(
+                self.selection
+                    .reserve_worker_write()
+                    .map_err(|error| DeliveryError::BeforeDispatch(native(error)))?,
+            )
+        } else {
+            None
+        };
+        let (device, inode) = self.selection.identity();
+        let request = Request {
+            path: self.selection.path().to_owned(),
+            private: self.private.clone(),
+            device,
+            inode,
+            task,
+        };
+        let frame =
+            serde_json::to_vec(&request).map_err(|_| before("Could not encode the review."))?;
+        if frame.len() as u64 >= BYTES {
+            return Err(before(
+                "The reviewed batch exceeded the write worker limit.",
+            ));
+        }
+        let executable = std::env::current_exe()
+            .map_err(|_| before("Could not locate the local write worker."))?;
+        let mut child = Command::new(executable)
+            .arg(MODE)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| before("Could not launch the local write worker."))?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(before("The local write worker could not set up its pipes."));
+        };
+        let response = std::thread::scope(|scope| -> io::Result<Reply> {
+            let reader = scope.spawn(move || -> io::Result<Reply> {
+                let mut input = stdin;
+                input.write_all(&frame)?;
+                drop(input);
+                let mut reply = Vec::new();
+                stdout.take(BYTES).read_to_end(&mut reply)?;
+                if reply.len() as u64 >= BYTES {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                serde_json::from_slice(&reply).map_err(io::Error::other)
+            });
+            let deadline = Instant::now() + Duration::from_secs(12);
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Ok(status),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    result => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(result
+                            .err()
+                            .unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
+                    }
+                }
+            };
+            let reply = reader
+                .join()
+                .map_err(|_| io::Error::other("DuckDB worker pipe failed"))??;
+            if status?.success() {
+                Ok(reply)
+            } else {
+                Err(io::ErrorKind::InvalidData.into())
+            }
+        });
+        if response.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        response.map_err(|_| {
+            DeliveryError::WithoutReceipt(worker(
+                "The isolated DuckDB write worker ended without a receipt.",
+            ))
+        })
+    }
+}
+
+fn worker(message: &str) -> DuckdbSourceError {
+    DuckdbSourceError {
+        kind: DuckdbSourceErrorKind::Unavailable,
+        message: message.into(),
+        native_type: None,
+    }
+}
+
+fn execute(request: Request) -> Result<Reply, DuckdbSourceError> {
+    let selection =
+        driver::Selection::capture(&request.path, &request.private, DuckdbSourceKind::Database)
+            .map_err(native)?;
+    if selection.identity() != (request.device, request.inode) {
+        return Err(DuckdbSourceError {
+            kind: DuckdbSourceErrorKind::Replaced,
+            message: "The file changed before the isolated writer could open it.".into(),
+            native_type: None,
+        });
+    }
+    let read_only = matches!(&request.task, Task::Verify { .. } | Task::ReadSchema { .. });
+    let opened = if read_only {
+        selection.open_verifier()
+    } else {
+        selection.open_writer()
+    };
+    let session = opened.map_err(|e| {
+        let mut error = native(e);
+        if error.kind == DuckdbSourceErrorKind::Permission {
+            error.message =
+                "The database and its log require a private directory and file access.".into();
+        }
+        error
+    })?;
+    let reply = match request.task {
+        Task::Probe => Reply::Ready,
+        Task::Apply { plan } => Reply::Applied(session.apply_grid(&plan).map_err(native)?),
+        Task::Verify { plan } => Reply::Observed(session.verify_grid(&plan).map_err(native)?),
+        Task::ApplySchema { plan } => Reply::Schema(session.apply_diagram_schema(&plan)),
+        Task::ReadSchema { change } => {
+            Reply::SchemaRead(session.read_diagram_schema(&change).map_err(native)?)
+        }
+    };
+    // Release the native file lock before sending the reply.
+    session.close();
+    Ok(reply)
+}
+
+pub(crate) fn mode() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    args.next().is_some_and(|arg| arg == MODE) && args.next().is_none()
+}
+
+pub(crate) fn main() -> io::Result<()> {
+    #[cfg(unix)]
+    unsafe {
+        libc::umask(0o077);
+    }
+    let mut frame = Vec::new();
+    io::stdin().lock().take(BYTES).read_to_end(&mut frame)?;
+    if frame.len() as u64 >= BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let request = serde_json::from_slice(&frame).map_err(io::Error::other)?;
+    let reply = execute(request).unwrap_or_else(Reply::Rejected);
+    let mut frame = serde_json::to_vec(&reply).map_err(io::Error::other)?;
+    if frame.len() as u64 >= BYTES {
+        frame = serde_json::to_vec(&Reply::Rejected(worker(
+            "The isolated worker response exceeded its limit.",
+        )))
+        .map_err(io::Error::other)?;
+    }
+    io::stdout().lock().write_all(&frame)
+}

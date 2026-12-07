@@ -1,0 +1,466 @@
+use super::{BUSY, Failure, GONE, Result, SqlServer, tab};
+use datastratum_activity::Action;
+use datastratum_application::read_activity::ReadActivity;
+use datastratum_core::{
+    OperationState, Row, TableApplyState, TableChangeReview, TableDataRow, TableEditRequest,
+    TableQuery,
+};
+use datastratum_sqlserver::{
+    Connect, Identity, Session,
+    grid::{
+        GridDirection, GridOpened, GridPage, GridPlan, GridReceipt, GridTable, GridVerification,
+        VerificationPlan,
+    },
+};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+};
+use tauri::{Manager, State, WebviewWindow};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit};
+use uuid::Uuid;
+
+const STALE: Failure = Failure::Local("The SQL Server page or change review is no longer current.");
+const JOURNAL: Failure = Failure::Local("The local SQL Server activity receipt is unavailable.");
+const CURSOR_LIMIT: usize = 4 * 1024 * 1024;
+
+pub(super) type Grids = Arc<Mutex<HashMap<Uuid, Entry>>>;
+
+pub(super) struct Entry {
+    pub owner: String,
+    data: Arc<AsyncMutex<GridTab>>,
+}
+
+struct GridTab {
+    id: Uuid,
+    source: Uuid,
+    session: Session,
+    table: GridTable,
+    audit: ReadActivity,
+    query: TableQuery,
+    version: u32,
+    rows: HashMap<String, Row>,
+    starts: Vec<(Option<Row>, usize)>,
+    cursor_bytes: usize,
+    next: Option<Row>,
+    review: Option<(Uuid, GridPlan)>,
+    receipt: Option<GridReceipt>,
+    verification: Option<VerificationPlan>,
+    needs_refresh: bool,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl SqlServer {
+    fn grids(&self) -> Result<MutexGuard<'_, HashMap<Uuid, Entry>>> {
+        self.grids.lock().map_err(|_| Failure::Local(GONE))
+    }
+
+    fn grid_tab(&self, id: Uuid, window: &str) -> Result<OwnedMutexGuard<GridTab>> {
+        self.grids()?
+            .get(&id)
+            .filter(|grid| grid.owner == window)
+            .ok_or(Failure::Local(GONE))?
+            .data
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| Failure::Local(BUSY))
+    }
+}
+
+impl GridTab {
+    async fn page(
+        &mut self,
+        direction: GridDirection,
+        changed: Option<TableQuery>,
+    ) -> Result<GridPage> {
+        if !self.session.is_open() || self.verification.is_some() {
+            return Err(Failure::Local(GONE));
+        }
+        if changed.is_some() && !matches!(direction, GridDirection::First) {
+            return Err(STALE);
+        }
+        let pending = match direction {
+            GridDirection::First => (None, 0),
+            GridDirection::Refresh => self.starts.last().cloned().ok_or(STALE)?,
+            GridDirection::Previous if !self.needs_refresh && self.starts.len() > 1 => {
+                self.starts[self.starts.len() - 2].clone()
+            }
+            GridDirection::Next if !self.needs_refresh => {
+                let cursor = self.next.as_ref().ok_or(STALE)?;
+                let bytes = serde_json::to_vec(cursor).map_err(|_| STALE)?.len();
+                if self.starts.len() >= 4096 || self.cursor_bytes + bytes > CURSOR_LIMIT {
+                    return Err(Failure::Local(
+                        "This tab reached its page navigation limit. Return to the first page to continue.",
+                    ));
+                }
+                (Some(cursor.clone()), bytes)
+            }
+            _ => return Err(STALE),
+        };
+        let version = self.version.checked_add(1).ok_or(STALE)?;
+        let query = changed.as_ref().unwrap_or(&self.query);
+        self.audit
+            .begin(Action::TableBrowse)
+            .await
+            .map_err(|_| JOURNAL)?;
+        let result = self
+            .session
+            .grid_page(&self.table, query, pending.0.as_ref())
+            .await;
+        self.audit
+            .finish(if result.is_ok() {
+                OperationState::Completed
+            } else {
+                OperationState::Failed
+            })
+            .await
+            .map_err(|_| JOURNAL)?;
+        let result = result?;
+        match direction {
+            GridDirection::First => {
+                self.starts.truncate(1);
+                self.cursor_bytes = 0;
+            }
+            GridDirection::Next => {
+                self.cursor_bytes += pending.1;
+                self.starts.push(pending);
+            }
+            GridDirection::Previous => {
+                self.cursor_bytes -= self.starts.pop().expect("a previous page exists").1;
+            }
+            GridDirection::Refresh => {}
+        }
+        if let Some(query) = changed {
+            self.query = query;
+        }
+        self.version = version;
+        self.next = result.next;
+        self.rows.clear();
+        self.review = None;
+        self.needs_refresh = false;
+        let info = self.table.info(String::new(), String::new(), String::new());
+        let rows = result
+            .rows
+            .into_iter()
+            .map(|values| {
+                let row_id = Uuid::new_v4().to_string();
+                self.rows.insert(row_id.clone(), values.clone());
+                TableDataRow {
+                    row_id,
+                    values,
+                    has_edit_identity: info.can_update || info.can_delete,
+                }
+            })
+            .collect();
+        Ok(GridPage {
+            version,
+            rows,
+            has_next: self.next.is_some(),
+            has_previous: self.starts.len() > 1,
+            limited: result.limited,
+        })
+    }
+
+    fn review(&mut self, version: u32, changes: &[TableEditRequest]) -> Result<TableChangeReview> {
+        if !self.session.is_open() || self.needs_refresh || self.version != version {
+            return Err(STALE);
+        }
+        let plan = GridPlan::new(&self.table, &self.rows, changes)?;
+        let id = Uuid::new_v4();
+        let statements = plan.statements();
+        self.review = Some((id, plan));
+        Ok(TableChangeReview {
+            id: id.to_string(),
+            tab_id: self.id.to_string(),
+            version,
+            statements,
+        })
+    }
+
+    async fn apply(&mut self, id: Uuid) -> Result<GridReceipt> {
+        if let Some(receipt) = &self.receipt
+            && receipt.review_id == id.to_string()
+        {
+            return Ok(receipt.clone());
+        }
+        if !self.session.is_open() || self.review.as_ref().is_none_or(|(review, _)| *review != id) {
+            return Err(STALE);
+        }
+        self.audit
+            .begin_table_apply(id)
+            .await
+            .map_err(|_| JOURNAL)?;
+        let (_, plan) = self
+            .review
+            .take()
+            .expect("the reviewed batch was validated");
+        self.needs_refresh = true;
+        let result = self.session.grid_apply(&plan).await;
+        let (state, count) = match result.state {
+            TableApplyState::Committed => (
+                OperationState::Completed,
+                Some(u64::from(result.affected_rows)),
+            ),
+            TableApplyState::CommitUnknown => (OperationState::OutcomeUnknown, None),
+            _ => (OperationState::Failed, Some(0)),
+        };
+        let journal_error = self.audit.finish_counted(state, count).await.is_err();
+        let receipt = GridReceipt {
+            review_id: id.to_string(),
+            state: result.state,
+            affected_rows: result.affected_rows,
+            error: result.error,
+            connection_retired: !self.session.is_open(),
+            can_verify: result.verification.is_some(),
+            journal_error,
+        };
+        self.verification = result.verification;
+        self.receipt = Some(receipt.clone());
+        Ok(receipt)
+    }
+}
+
+pub(super) fn same_target(source: &Identity, actual: &Identity) -> bool {
+    source.database == actual.database
+        && source.login == actual.login
+        && source.database_user == actual.database_user
+        && source.version == actual.version
+        && source.edition == actual.edition
+}
+
+#[tauri::command]
+pub(crate) async fn sqlserver_grid_open(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    object_id: i32,
+) -> Result<GridOpened> {
+    let source_identity = {
+        let source = state.session(session_id, window.label())?;
+        if !source.is_open() {
+            return Err(Failure::Local(GONE));
+        }
+        source.identity().clone()
+    };
+    let permit = state
+        .opens
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Failure::Local("Close a SQL Server tab before opening another."))?;
+    let mut session = Session::connect(Connect::from_environment()?).await?;
+    let identity = session.identity().clone();
+    if !same_target(&source_identity, &identity) || source_identity.spid == identity.spid {
+        return Err(Failure::Local(
+            "The new SQL Server session did not match the Explorer target.",
+        ));
+    }
+    let directory = std::env::var_os("DATASTRATUM_STATE_DIR")
+        .map(std::path::PathBuf::from)
+        .map_or_else(|| window.app_handle().path().app_local_data_dir(), Ok)
+        .map_err(|_| JOURNAL)?;
+    let activity = crate::activity::journal(directory)
+        .await
+        .map_err(|_| JOURNAL)?;
+    let mut audit = ReadActivity::open(activity, session_id, 0)
+        .await
+        .map_err(|_| JOURNAL)?;
+    audit
+        .begin(Action::TableBrowse)
+        .await
+        .map_err(|_| JOURNAL)?;
+    let table = session.grid_table(object_id).await;
+    audit
+        .finish(if table.is_ok() {
+            OperationState::Completed
+        } else {
+            OperationState::Failed
+        })
+        .await
+        .map_err(|_| JOURNAL)?;
+    let table = table?;
+    let id = audit.session_id();
+    let info = table.info(
+        id.to_string(),
+        session_id.to_string(),
+        identity.database_user.clone(),
+    );
+    let value_types = table.value_types();
+    let mut data = GridTab {
+        id,
+        source: session_id,
+        session,
+        table,
+        audit,
+        query: TableQuery::default(),
+        version: 0,
+        rows: HashMap::new(),
+        starts: vec![(None, 0)],
+        cursor_bytes: 0,
+        next: None,
+        review: None,
+        receipt: None,
+        verification: None,
+        needs_refresh: false,
+        _permit: permit,
+    };
+    let page = data.page(GridDirection::First, None).await?;
+    let editors = state.editors()?;
+    tab(&editors, session_id, window.label())?;
+    let mut grids = state.grids()?;
+    if window
+        .app_handle()
+        .get_webview_window(window.label())
+        .is_none()
+    {
+        return Err(Failure::Local(GONE));
+    }
+    grids.insert(
+        id,
+        Entry {
+            owner: window.label().into(),
+            data: Arc::new(AsyncMutex::new(data)),
+        },
+    );
+    Ok(GridOpened {
+        table: info,
+        identity,
+        page,
+        value_types,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn sqlserver_grid_page(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    version: u32,
+    direction: GridDirection,
+    query: Option<TableQuery>,
+) -> Result<GridPage> {
+    let mut grid = state.grid_tab(session_id, window.label())?;
+    if grid.version != version {
+        return Err(STALE);
+    }
+    grid.page(direction, query).await
+}
+
+#[tauri::command]
+pub(crate) fn sqlserver_grid_review(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    version: u32,
+    changes: Vec<TableEditRequest>,
+) -> Result<TableChangeReview> {
+    state
+        .grid_tab(session_id, window.label())?
+        .review(version, &changes)
+}
+
+#[tauri::command]
+pub(crate) async fn sqlserver_grid_apply(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    review_id: Uuid,
+) -> Result<GridReceipt> {
+    let mut grid = state.grid_tab(session_id, window.label())?;
+    tokio::spawn(async move { grid.apply(review_id).await })
+        .await
+        .map_err(|_| {
+            Failure::Local(
+                "The apply worker stopped. Check the receipt before taking further action.",
+            )
+        })?
+}
+
+#[tauri::command]
+pub(crate) fn sqlserver_grid_receipt(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    review_id: Uuid,
+) -> Result<Option<GridReceipt>> {
+    let grid = state.grid_tab(session_id, window.label())?;
+    Ok(grid
+        .receipt
+        .clone()
+        .filter(|receipt| receipt.review_id == review_id.to_string()))
+}
+
+#[tauri::command]
+pub(crate) async fn sqlserver_grid_verify(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    review_id: Uuid,
+) -> Result<GridVerification> {
+    let grid = state.grid_tab(session_id, window.label())?;
+    if grid.receipt.as_ref().is_none_or(|receipt| {
+        receipt.review_id != review_id.to_string()
+            || receipt.state != TableApplyState::CommitUnknown
+    }) {
+        return Err(STALE);
+    }
+    let expected = grid.verification.as_ref().ok_or(STALE)?;
+    let _permit = state.opens.clone().try_acquire_owned().map_err(|_| {
+        Failure::Local("Close another SQL Server tab to open a fresh verification connection.")
+    })?;
+    let mut fresh = Session::connect(Connect::from_environment()?).await?;
+    if !same_target(grid.session.identity(), fresh.identity()) {
+        return Err(Failure::Local(
+            "The verification session did not match the reviewed target.",
+        ));
+    }
+    let directory = std::env::var_os("DATASTRATUM_STATE_DIR")
+        .map(std::path::PathBuf::from)
+        .map_or_else(|| window.app_handle().path().app_local_data_dir(), Ok)
+        .map_err(|_| JOURNAL)?;
+    let activity = crate::activity::journal(directory)
+        .await
+        .map_err(|_| JOURNAL)?;
+    let mut audit = ReadActivity::open(activity, grid.source, 0)
+        .await
+        .map_err(|_| JOURNAL)?;
+    audit
+        .begin(Action::TableBrowse)
+        .await
+        .map_err(|_| JOURNAL)?;
+    let read = fresh.grid_verify(expected).await;
+    audit
+        .finish(if read.is_ok() {
+            OperationState::Completed
+        } else {
+            OperationState::Failed
+        })
+        .await
+        .map_err(|_| JOURNAL)?;
+    audit.close().await.map_err(|_| JOURNAL)?;
+    Ok(read?)
+}
+
+#[tauri::command]
+pub(crate) async fn sqlserver_grid_close(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+) -> Result<()> {
+    let mut grid = {
+        let mut grids = state.grids()?;
+        let Some(entry) = grids.get(&session_id) else {
+            return Ok(());
+        };
+        if entry.owner != window.label() {
+            return Err(Failure::Local(GONE));
+        }
+        let data = entry
+            .data
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| Failure::Local(BUSY))?;
+        grids.remove(&session_id);
+        data
+    };
+    grid.audit.close().await.map_err(|_| JOURNAL)
+}

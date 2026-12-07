@@ -3,9 +3,9 @@ use super::{
 };
 use datastratum_activity::Action;
 use datastratum_core::{
-    KeyHashPage, KeyHashRead, KeyHashSource, KeyHashValue, KeyObservation, KeyScanEnd,
+    KeyGridQuery, KeyHashPage, KeyHashRead, KeyHashSource, KeyHashValue, KeyObservation, KeyScanEnd,
 };
-use datastratum_keyvalue::{Error, HashValue, KeyScan};
+use datastratum_keyvalue::{Error, HashValue, KeyScan, ScanBatch};
 use uuid::Uuid;
 
 fn stale() -> KeyBrowserError {
@@ -31,6 +31,7 @@ struct Pin {
     opened_from: String,
     resumed: bool,
     generation: u32,
+    query: KeyGridQuery,
     scan: Option<KeyScan>,
     page: Option<Page>,
 }
@@ -44,6 +45,27 @@ pub(super) struct HashBrowser {
 }
 
 impl HashBrowser {
+    pub(super) fn grid_key(&self, hash_id: &str) -> Result<&[u8], KeyBrowserError> {
+        self.pin
+            .as_ref()
+            .filter(|pin| pin.handle.id == hash_id)
+            .map(|pin| pin.handle.key.as_slice())
+            .ok_or_else(stale)
+    }
+
+    pub(super) fn grid_fields(
+        &self,
+        hash_id: &str,
+        page_id: &str,
+    ) -> Result<&[Vec<u8>], KeyBrowserError> {
+        self.pin
+            .as_ref()
+            .filter(|pin| pin.handle.id == hash_id)
+            .and_then(|pin| pin.page.as_ref())
+            .filter(|page| page.receipt.page_id == page_id)
+            .map(|page| page.receipt.fields.as_slice())
+            .ok_or_else(stale)
+    }
     pub(super) fn clear_capture(&mut self) {
         self.capture = None;
     }
@@ -91,6 +113,7 @@ impl HashBrowser {
                 opened_from: id,
                 resumed: resume,
                 generation: 0,
+                query: KeyGridQuery::default(),
                 scan: None,
                 page: None,
             });
@@ -133,6 +156,7 @@ impl Session {
         hash_id: String,
         generation: u32,
         from: Option<String>,
+        query: KeyGridQuery,
     ) -> Result<KeyHashPage, KeyBrowserError> {
         self.audit.flush().await.map_err(audit_fault)?;
         let pin = self
@@ -148,7 +172,11 @@ impl Session {
             && let Some(page) = &pin.page
             && page.from == from
         {
-            return Ok(page.receipt.clone());
+            return if from.is_some() || pin.query == query {
+                Ok(page.receipt.clone())
+            } else {
+                Err(stale())
+            };
         }
         let batch = match &from {
             None if generation > pin.generation => 1,
@@ -170,12 +198,26 @@ impl Session {
             .begin(&mut self.audit, Action::KeyHashScan)
             .await?;
         pin.generation = generation;
+        if from.is_none() {
+            pin.query = query;
+        }
         pin.page = None;
         let cursor = pin.scan.take().filter(|_| from.is_some());
         let result = async {
+            if let Some(exact) = &pin.query.exact {
+                let found = self.client.grid_exact(&pin.handle.key, Some(exact)).await?;
+                return Ok(ScanBatch {
+                    keys: found.then(|| exact.clone()).into_iter().collect(),
+                    end: KeyScanEnd::Complete,
+                });
+            }
             let mut scan = match cursor {
                 Some(scan) => scan,
-                None => self.client.hash_scan(&pin.handle.key).await?,
+                None => self
+                    .client
+                    .hash_scan(&pin.handle.key)
+                    .await?
+                    .with_pattern(pin.query.pattern.clone())?,
             };
             let reply = scan.next().await?;
             if reply.end == KeyScanEnd::More {
@@ -298,9 +340,12 @@ pub async fn key_hash_start(
     session_id: String,
     hash_id: String,
     generation: u32,
+    query: Option<KeyGridQuery>,
 ) -> Result<KeyHashPage, KeyBrowserError> {
     let mut session = workbench.keys.current(&session_id).await?;
-    let result = session.hash_page(hash_id, generation, None).await;
+    let result = session
+        .hash_page(hash_id, generation, None, super::grid::query(query)?)
+        .await;
     session.source.verify().await?;
     result
 }
@@ -314,7 +359,9 @@ pub async fn key_hash_next(
     page_id: String,
 ) -> Result<KeyHashPage, KeyBrowserError> {
     let mut session = workbench.keys.current(&session_id).await?;
-    let result = session.hash_page(hash_id, generation, Some(page_id)).await;
+    let result = session
+        .hash_page(hash_id, generation, Some(page_id), KeyGridQuery::default())
+        .await;
     session.source.verify().await?;
     result
 }

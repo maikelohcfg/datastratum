@@ -13,6 +13,7 @@ pub enum FilterOperator {
     Ge,
     IsNull,
     IsNotNull,
+    Contains,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize, TS)]
@@ -71,6 +72,9 @@ pub struct TableColumnInfo {
     pub identity: bool,
     pub insertable: bool,
     pub updatable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub enum_options: Option<Vec<String>>,
 }
 
 #[derive(Clone, Serialize, TS)]
@@ -163,7 +167,7 @@ pub enum TableEditRequest {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum TableEditAction {
     Insert,
@@ -244,7 +248,7 @@ pub struct TableApplyReceipt {
     pub audit_recorded: bool,
 }
 
-#[derive(Serialize, TS)]
+#[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TableObservation {
     pub change_id: String,
@@ -253,7 +257,7 @@ pub struct TableObservation {
     pub current: Option<Row>,
 }
 
-#[derive(Serialize, TS)]
+#[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TableVerification {
     pub review_id: String,

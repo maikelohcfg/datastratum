@@ -267,36 +267,37 @@ fn charge(budget: &mut usize, bytes: usize) -> Result<(), MutationError> {
     Ok(())
 }
 
-/// Codec allowlist is by PostgreSQL's stable builtin type OID. In particular,
-/// a user-defined type with the same name never obtains an editable text cast.
+/// Use PostgreSQL's stable builtin type OIDs and catalog-identified enum types
+/// for native text input.
 pub fn editable_type(column: &TableColumn) -> bool {
-    column.type_schema == "pg_catalog"
-        && matches!(
-            Type::from_oid(column.type_oid),
-            Some(
-                Type::BOOL
-                    | Type::BYTEA
-                    | Type::INT8
-                    | Type::INT2
-                    | Type::INT4
-                    | Type::TEXT
-                    | Type::OID
-                    | Type::JSON
-                    | Type::FLOAT4
-                    | Type::FLOAT8
-                    | Type::BPCHAR
-                    | Type::VARCHAR
-                    | Type::DATE
-                    | Type::TIME
-                    | Type::TIMESTAMP
-                    | Type::TIMESTAMPTZ
-                    | Type::INTERVAL
-                    | Type::TIMETZ
-                    | Type::NUMERIC
-                    | Type::UUID
-                    | Type::JSONB
+    column.is_enum
+        || column.type_schema == "pg_catalog"
+            && matches!(
+                Type::from_oid(column.type_oid),
+                Some(
+                    Type::BOOL
+                        | Type::BYTEA
+                        | Type::INT8
+                        | Type::INT2
+                        | Type::INT4
+                        | Type::TEXT
+                        | Type::OID
+                        | Type::JSON
+                        | Type::FLOAT4
+                        | Type::FLOAT8
+                        | Type::BPCHAR
+                        | Type::VARCHAR
+                        | Type::DATE
+                        | Type::TIME
+                        | Type::TIMESTAMP
+                        | Type::TIMESTAMPTZ
+                        | Type::INTERVAL
+                        | Type::TIMETZ
+                        | Type::NUMERIC
+                        | Type::UUID
+                        | Type::JSONB
+                )
             )
-        )
 }
 
 pub fn prepare(

@@ -446,3 +446,74 @@ fn local_picker_grants_preserve_the_database_lock_until_disconnect() {
     assert!(released);
     release_writer(final_writer);
 }
+
+#[test]
+#[ignore = "requires the generated project DuckDB files"]
+fn table_data_is_a_native_grant_with_exact_filtering_and_a_read_only_boundary() {
+    let desktop = Desktop::new();
+    let directory = tempfile::tempdir().unwrap();
+    for (kind, filename) in [
+        (Kind::Database, "analytics.duckdb"),
+        (Kind::Parquet, "samples.parquet"),
+    ] {
+        let path = copy_fixture(directory.path(), filename);
+        let grant = capture(&desktop, &path, kind);
+        let result = open(&desktop, args(&grant)).unwrap();
+        let receipt = &result["receipt"];
+        let session = &receipt["sessionId"];
+        let table = if kind == Kind::Database {
+            receipt["tables"][0]["tableId"].clone()
+        } else {
+            Value::Null
+        };
+        let id = Uuid::new_v4().to_string();
+        let run = |command| {
+            invoke(
+                &desktop.main,
+                "duckdb_source_data",
+                json!({"sessionId":session,"dataId":id,"command":command}),
+            )
+        };
+        let page = run(json!({"kind":"open","tableId":table})).unwrap();
+        assert_eq!(page["dataId"], id);
+        assert_eq!(page["tableId"], table);
+        assert_eq!(page["canWrite"], false);
+        assert!(!page["rows"].as_array().unwrap().is_empty());
+        let decimals = page["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|c| c["nativeType"].as_str().unwrap().starts_with("DECIMAL"));
+        if let Some(column) = decimals {
+            let lexeme = page["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|row| row[column]["value"].as_str())
+                .unwrap();
+            let filtered=run(json!({"kind":"query","version":page["version"],"query":{
+                "filters":[{"column":column,"operator":"eq","value":{"kind":"decimal","value":lexeme}}],
+                "order":[],"limit":25
+            }})).unwrap();
+            assert!(!filtered["rows"].as_array().unwrap().is_empty());
+            assert!(
+                filtered["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row[column]["value"] == lexeme)
+            );
+            assert!(run(json!({"kind":"stage","version":filtered["version"],"changes":[{"kind":"delete","rowId":filtered["rowIds"][0]}]})).is_err());
+        }
+        run(json!({"kind":"close"})).unwrap();
+        assert!(
+            run(json!({"kind":"page","version":page["version"],"direction":"refresh"})).is_err()
+        );
+        invoke(
+            &desktop.main,
+            "workbench_disconnect",
+            json!({"sessionId":session}),
+        )
+        .unwrap();
+    }
+}

@@ -206,6 +206,7 @@ impl TableTab {
                     identity: c.identity,
                     insertable: writable && c.insertable,
                     updatable: writable && c.updatable,
+                    enum_options: c.is_enum.then(|| c.enum_options.clone()),
                 }
             })
             .collect();

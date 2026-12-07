@@ -458,6 +458,34 @@ impl MongoConnection {
         datastratum_mongodb::edit::apply_int64(&self.database, collection, capture, proposed).await
     }
 
+    pub async fn apply_grid_change(
+        &self,
+        collection: &str,
+        change: &datastratum_mongodb::grid::Change,
+    ) -> datastratum_mongodb::edit::EditOutcome {
+        datastratum_mongodb::grid::apply(&self.database, collection, change).await
+    }
+
+    pub async fn verify_grid_change(
+        &self,
+        collection: &str,
+        change: &datastratum_mongodb::grid::Change,
+    ) -> Result<datastratum_mongodb::grid::Observation, Error> {
+        let client =
+            Client::with_options(self.options.clone()).map_err(|_| Error::Configuration)?;
+        let result = datastratum_mongodb::grid::verify(
+            &client.database(self.database_name()),
+            collection,
+            change,
+        )
+        .await;
+        let closed =
+            tokio::time::timeout(Duration::from_secs(3), client.shutdown().immediate(true)).await;
+        let observation = result?;
+        closed.map_err(|_| Error::ShutdownTimeout)?;
+        Ok(observation)
+    }
+
     pub async fn observe_int64(
         &self,
         collection: &str,
@@ -543,6 +571,67 @@ impl MongoConnection {
         after: Option<&str>,
     ) -> Result<Vec<String>, datastratum_mongodb::Error> {
         datastratum_mongodb::discover_databases(&self.database, after).await
+    }
+
+    pub async fn live_diagram(
+        &self,
+        page: &datastratum_core::DiagramPage,
+    ) -> Result<datastratum_core::LiveDiagram, datastratum_mongodb::Error> {
+        datastratum_mongodb::diagram::live_diagram(&self.database, page).await
+    }
+
+    pub async fn validator(
+        &self,
+        collection: &str,
+    ) -> Result<datastratum_mongodb::validator::Capture, datastratum_mongodb::Error> {
+        datastratum_mongodb::validator::read(&self.database, collection).await
+    }
+
+    pub async fn preview_validator(
+        &self,
+        collection: &str,
+        validator: &datastratum_mongodb::validator::Proposal,
+    ) -> Result<bool, datastratum_mongodb::Error> {
+        datastratum_mongodb::validator::preview(&self.database, collection, validator).await
+    }
+
+    pub async fn apply_validator(
+        &self,
+        collection: &str,
+        expected: &datastratum_mongodb::validator::Capture,
+        rule: &datastratum_mongodb::validator::Proposal,
+        before_dispatch: impl AsyncFnOnce() -> bool,
+    ) -> datastratum_mongodb::edit::EditOutcome {
+        datastratum_mongodb::validator::apply(
+            &self.database,
+            collection,
+            expected,
+            rule,
+            before_dispatch,
+        )
+        .await
+    }
+
+    pub async fn verify_validator(
+        &self,
+        collection: &str,
+        expected: &datastratum_mongodb::validator::Capture,
+        rule: &datastratum_mongodb::validator::Proposal,
+    ) -> Result<String, Error> {
+        let client =
+            Client::with_options(self.options.clone()).map_err(|_| Error::Configuration)?;
+        let result = datastratum_mongodb::validator::verify(
+            &client.database(self.database_name()),
+            collection,
+            expected,
+            rule,
+        )
+        .await;
+        let closed =
+            tokio::time::timeout(Duration::from_secs(3), client.shutdown().immediate(true)).await;
+        let observation = result?;
+        closed.map_err(|_| Error::ShutdownTimeout)?;
+        Ok(observation)
     }
 
     /// Close the connection after its cursors have been released.

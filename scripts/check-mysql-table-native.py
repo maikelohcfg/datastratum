@@ -165,6 +165,52 @@ GRANT UPDATE(exact_value) ON {DATABASE}.fixture_big TO '{WRITER}'@'%'""")
             )
 
 
+def run_grid_case(binary, family, image):
+    with tempfile.TemporaryDirectory(prefix="ds-grid-") as temp:
+        root = Path(temp)
+        with start(root, family, image=image) as fixture, relay(fixture.port) as proxy:
+            secret = (root / "reader").read_text().strip()
+            fixture._admin(f"""
+USE {DATABASE};
+CREATE TABLE fixture_grid (
+  a INT NOT NULL,b INT NOT NULL,label VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  planned DATETIME(6),weight DOUBLE,large_value LONGTEXT,
+  status ENUM('draft','done') NOT NULL DEFAULT 'draft',active BIT(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY(a,b)
+) ENGINE=InnoDB;
+INSERT INTO fixture_grid VALUES
+  (1,1,'zulu','2025-10-01 00:00:01.123456',1.1,REPEAT('x',17000),'draft',0),
+  (1,2,'Zulu','2025-10-01 00:00:02.123456',1.2,'','done',1),
+  (2,1,'beta %_ literal',NULL,1.3,'','draft',0),
+  (2,2,NULL,NULL,1.4,'','draft',0);
+CREATE TABLE fixture_grid_simple (id INT PRIMARY KEY,label VARCHAR(50) NULL) ENGINE=InnoDB;
+INSERT INTO fixture_grid_simple VALUES (1,''),(2,'delete');
+CREATE USER 'ds_grid_writer'@'%' IDENTIFIED BY '{secret}' REQUIRE SSL;
+GRANT SELECT,UPDATE,INSERT,DELETE ON {DATABASE}.* TO 'ds_grid_writer'@'%'
+""")
+            env = {**os.environ, "DS_TABLE_ROOT": temp, "DS_TABLE_FAMILY": family,
+                   "DS_TABLE_PORT": str(proxy.server_address[1])}
+            with subprocess.Popen([binary, "--ignored", "--exact", "grid_batch_data", "--nocapture"], env=env) as child:
+                try:
+                    wait_for(child, (root / "grid_conflict").exists, "grid conflict")
+                    fixture._admin(f"UPDATE {DATABASE}.fixture_grid SET planned=NULL WHERE a=1 AND b=2")
+                    (root / "grid_conflict.ok").touch()
+                    wait_for(child, (root / "grid_commit").exists, "grid COMMIT")
+                    proxy.allow_replies.clear()
+                    (root / "grid_commit.ok").touch()
+                    wait_for(child, lambda: fixture._admin(
+                        f"SELECT COUNT(*) FROM {DATABASE}.fixture_grid_simple WHERE id=3 AND label IS NULL") == ["1"], "grid commit visible")
+                    proxy.cut(held_only=True)
+                    if child.wait(timeout=25):
+                        raise RuntimeError("Native grid batch failed")
+                finally:
+                    proxy.cut()
+                    if child.poll() is None:
+                        child.kill()
+            assert fixture._admin(f"SELECT id,label FROM {DATABASE}.fixture_grid_simple ORDER BY id") == ["1\tkept update", "3\tNULL"]
+            print(f"{family} {fixture.version} grid batch passed on {platform.system()} {platform.machine()}.", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("releases", nargs="*")
@@ -195,3 +241,4 @@ if __name__ == "__main__":
     ]
     for key in cases:
         run_case(test, *MATRIX[key])
+        run_grid_case(test, *MATRIX[key])

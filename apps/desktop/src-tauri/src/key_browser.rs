@@ -1,16 +1,17 @@
-mod discovery;
+pub(crate) mod discovery;
 pub(crate) mod editing;
+pub(crate) mod grid;
 pub(crate) mod hash;
 use crate::workspaces::held::{Held, Ledger};
 use crate::{activity::journal, profiles::Profiles, workbench::Workbench};
 use datastratum_activity::Action;
 use datastratum_application::{connection::ConnectionMode, read_activity::ReadActivity};
 use datastratum_core::{
-    KeyBrowserError, KeyErrorKind, KeyInspection, KeyObservation, KeyScanEnd, KeyScanPage,
-    KeyStringPreview, OperationState, ProfileEnvironment, ProfileFields, WorkbenchContext,
-    WorkbenchTarget,
+    KeyBrowserError, KeyErrorKind, KeyGridQuery, KeyInspection, KeyObservation, KeyScanEnd,
+    KeyScanPage, KeyStringPreview, OperationState, ProfileEnvironment, ProfileFields,
+    WorkbenchContext, WorkbenchTarget,
 };
-use datastratum_keyvalue::{Error, KeyConnection, KeyEngine, KeyScan, Transport};
+use datastratum_keyvalue::{Error, KeyConnection, KeyEngine, KeyScan, ScanBatch, Transport};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -92,6 +93,7 @@ struct Session {
     client: KeyConnection,
     audit: ReadActivity,
     generation: u32,
+    query: KeyGridQuery,
     scan: Option<KeyScan>,
     page: Option<Page>,
     ended: bool,
@@ -138,6 +140,7 @@ impl Session {
         &mut self,
         generation: u32,
         from: Option<String>,
+        query: KeyGridQuery,
     ) -> Result<KeyScanPage, KeyBrowserError> {
         self.audit.flush().await.map_err(audit_fault)?;
         if generation == 0 || generation < self.generation {
@@ -147,7 +150,11 @@ impl Session {
             && let Some(page) = &self.page
             && page.from == from
         {
-            return Ok(page.receipt.clone());
+            return if from.is_some() || self.query == query {
+                Ok(page.receipt.clone())
+            } else {
+                Err(stale())
+            };
         }
         let batch = if let Some(source) = &from {
             let previous = self.page.as_ref().ok_or_else(stale)?;
@@ -171,12 +178,24 @@ impl Session {
         if from.is_none() {
             self.retire_scan();
             self.generation = generation;
+            self.query = query;
         }
         // A partial reply or a lost connection cannot leave a reusable cursor.
         let read = async {
+            if let Some(exact) = &self.query.exact {
+                let found = self.client.grid_exact(exact, None).await?;
+                return Ok(ScanBatch {
+                    keys: found.then(|| exact.clone()).into_iter().collect(),
+                    end: KeyScanEnd::Complete,
+                });
+            }
             let mut scan = match self.scan.take() {
                 Some(scan) => scan,
-                None => self.client.scan().await?,
+                None => self
+                    .client
+                    .scan()
+                    .await?
+                    .with_pattern(self.query.pattern.clone())?,
             };
             let data = scan.next().await?;
             if data.end == KeyScanEnd::More {
@@ -313,6 +332,7 @@ enum Retirement {
 struct State {
     edits: editing::Reviews,
     session: Option<Session>,
+    grid: grid::Reviews,
     replaced: Option<String>,
     failure: Option<String>,
     retirement: Option<Retirement>,
@@ -498,6 +518,7 @@ impl KeyBrowser {
             source,
             audit,
             generation: 0,
+            query: KeyGridQuery::default(),
             scan: None,
             page: None,
             ended: false,
@@ -605,8 +626,11 @@ impl KeyBrowser {
         let target = Box::new(session.target.clone());
         let mut edits = std::mem::take(&mut state.edits);
         edits.prune_revisions(owner);
+        let mut grid = std::mem::take(&mut state.grid);
+        grid.reopen(owner);
         *state = State {
             edits,
+            grid,
             session: Some(session),
             ..State::default()
         };
@@ -726,9 +750,10 @@ pub async fn key_scan_start(
     workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,
     generation: u32,
+    query: Option<KeyGridQuery>,
 ) -> Result<KeyScanPage, KeyBrowserError> {
     let mut session = workbench.keys.current(&session_id).await?;
-    let result = session.advance(generation, None).await;
+    let result = session.advance(generation, None, grid::query(query)?).await;
     session.source.verify().await?;
     result
 }
@@ -740,7 +765,9 @@ pub async fn key_scan_next(
     page_id: String,
 ) -> Result<KeyScanPage, KeyBrowserError> {
     let mut session = workbench.keys.current(&session_id).await?;
-    let result = session.advance(generation, Some(page_id)).await;
+    let result = session
+        .advance(generation, Some(page_id), KeyGridQuery::default())
+        .await;
     session.source.verify().await?;
     result
 }

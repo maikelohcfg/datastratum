@@ -72,6 +72,7 @@ export const formatGuides: Record<ExportFormat, FormatGuide> = {
 };
 
 const operators: Record<FilterOperator, string> = {
+  contains: "Contains",
   eq: "=",
   ne: "≠",
   lt: "<",

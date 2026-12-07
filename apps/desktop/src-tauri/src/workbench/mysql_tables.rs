@@ -1,6 +1,7 @@
 //! A catalog-authorized Data tab owns a native connection, its row images and one reviewed write.
 mod data;
 pub(crate) mod edit;
+pub(crate) mod grid_edit;
 use super::{State, Workbench, catalog::source_matches, mysql::MysqlSession};
 use crate::{activity::journal, profiles::Profiles};
 use data::Data;
@@ -9,7 +10,7 @@ use datastratum_application::read_activity::ReadActivity;
 use datastratum_core::{
     MysqlCatalogError as Error, MysqlCatalogErrorKind as Kind, MysqlCatalogSource,
     MysqlTableDirection as Direction, MysqlTableResolution as Resolution,
-    MysqlTableSnapshot as Snapshot,
+    MysqlTableSnapshot as Snapshot, TableQuery,
 };
 use datastratum_mysql::{CatalogObject, MysqlConnection, TableError, TableFailure};
 use std::{
@@ -332,12 +333,13 @@ pub(crate) async fn mysql_table_page(
     data_id: String,
     version: u32,
     direction: Direction,
+    query: Option<TableQuery>,
 ) -> Result<Snapshot> {
     let tab = workbench.mysql_data_tab(&source, &data_id).await?;
     let mut data = tab.data.lock().await;
     tab.owner.current().await?;
     data.check(version)?;
-    data.read_page(&tab.object, direction).await?;
+    data.read_query(&tab.object, direction, query).await?;
     tab.owner.current().await?;
     Ok(data.snapshot.clone())
 }

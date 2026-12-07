@@ -198,6 +198,22 @@ pub async fn table_stage(
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
+pub async fn table_stage_many(
+    workbench: crate::workspaces::Scoped<Workbench>,
+    session_id: String,
+    tab_id: String,
+    version: u32,
+    edits: Vec<TableEditRequest>,
+) -> Result<TableDraft, String> {
+    let (catalog, tab) = reference(&session_id, &tab_id)?;
+    workbench
+        .table(catalog, tab)
+        .await?
+        .stage_many(version, edits)
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
 pub async fn table_discard(
     workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,

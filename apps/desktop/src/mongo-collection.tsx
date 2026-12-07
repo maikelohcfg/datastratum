@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
-import type { MongoDesktopError, MongoDesktopPage, MongoDocumentSummary, MongoEqualityFilter } from "../../../packages/contracts/src/index";
+import type { MongoDesktopError, MongoDesktopPage, MongoDocumentSummary, MongoEqualityFilter, MongoGridChange, MongoGridComparison, MongoGridSort } from "../../../packages/contracts/src/index";
 import { Icon, type IconName } from "./icons";
 import { MongoFilter } from "./mongo-filter";
 import { MongoInspector } from "./mongo-inspector";
 import type { MongoEditing } from "./mongo-edit";
 import { EditBanner, MongoEditPane } from "./mongo-edit-pane";
 import { hasNext, useMongoRead } from "./mongo-read";
+import { MongoGridRows, MongoInsert, MongoMutationReview, useMongoGrid } from "./mongo-grid";
 import type { Target } from "./native";
 
 const symbols = {
@@ -43,9 +44,11 @@ export function ErrorState({ fault, catalog, retry, back }: {
   </MongoState>;
 }
 
-function Documents({ page, docs, number, before, busy, next, onStale, edit, target, collection, fresh, permission }: {
+function Documents({ page, docs, number, before, busy, next, onStale, edit, target, collection, fresh, permission, stage, sort, findIdentity }: {
   page: MongoDesktopPage; docs: MongoDocumentSummary[]; number: number; before: number; busy: boolean; next: () => void; onStale: () => void;
   edit: MongoEditing; target: Target; collection: string; fresh: (id?: string) => void; permission: (readOnly: boolean) => void;
+  stage: (change: MongoGridChange) => Promise<boolean>; sort: MongoGridSort | null;
+  findIdentity: (identity: string) => void;
 }) {
   const [selected, setSelected] = useState(0), [detail, setDetail] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -74,7 +77,7 @@ function Documents({ page, docs, number, before, busy, next, onStale, edit, targ
     if (index !== selected) edit.beforeLeave(move); else move();
   }
   function keys(event: KeyboardEvent<HTMLDivElement>) {
-    if (busy) return;
+    if (busy || !(event.target instanceof HTMLButtonElement) || event.target.getAttribute("role") !== "option") return;
     let i = selected;
     switch (event.key) {
       case "ArrowDown": i = Math.min(i + 1, docs.length - 1); break;
@@ -87,16 +90,18 @@ function Documents({ page, docs, number, before, busy, next, onStale, edit, targ
     event.preventDefault();
     if (i !== selected) edit.beforeLeave(() => { setSelected(i); setDetail(false); listFocus(i); });
   }
+  const rowButton = (doc: MongoDocumentSummary, i: number) => <button key={i} type="button" role="option" className="mg-doc-row"
+    aria-selected={selected === i} disabled={busy} tabIndex={selected === i ? 0 : -1}
+    aria-label={"Document " + (before + i + 1) + ", _id " + doc.id} title={doc.identity ?? doc.id}
+    onClick={() => open(i)}><span className="mg-doc-symbol"><Icon name="file" /></span>
+    <span className="mg-doc-lines"><strong>{doc.id}</strong><small>{doc.preview}</small></span></button>;
   return <div className="mg-browser" data-view={detail || edit.state.mode !== "browse" ? "detail" : "list"}>
     <section className="mg-master" aria-label="Document list">
-      <header><h2>Documents</h2><span><MongoIcon name="sort" />_id ascending</span></header>
+      <header><h2>Documents</h2><span><MongoIcon name="sort" />{sort?.field ?? "_id"} {sort?.descending ? "descending" : "ascending"}</span></header>
       <div className="mg-list-scroll"><div id="page-list" role="listbox" aria-label="Page documents"
         aria-describedby="mg-doc-keys" onKeyDown={keys} ref={list}>
-        {docs.map((doc, i) => <button key={i} type="button" role="option" className="mg-doc-row"
-          aria-selected={selected === i} disabled={busy} tabIndex={selected === i ? 0 : -1}
-          aria-label={"Document " + (before + i + 1) + ", _id " + doc.id} title={doc.id}
-          onClick={() => open(i)}><span className="mg-doc-symbol"><Icon name="file" /></span>
-          <span className="mg-doc-lines"><strong>{doc.id}</strong><small>{doc.preview}</small></span></button>)}
+        {docs.every(doc => Array.isArray(doc.cells)) ? <MongoGridRows docs={docs} before={before} busy={busy}
+          rowButton={rowButton} stage={stage} findIdentity={findIdentity}/> : docs.map(rowButton)}
       </div></div>
       <footer className="mg-list-pager"><div aria-live="polite"><strong>Page {number}</strong>
         <span>{docs.length} {docs.length === 1 ? "document" : "documents"}</span></div>
@@ -120,12 +125,18 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
 }) {
   const { page, number, before, busy, error, next, open, reset } = useMongoRead(target.sessionId, "collection");
   const [applied, setApplied] = useState<MongoEqualityFilter | null>(null), [limit, setLimit] = useState(25);
-  const [filtering, setFiltering] = useState(false);
+  const [filtering, setFiltering] = useState<"filter" | "identity" | null>(null);
+  const [sort, setSort] = useState<MongoGridSort | null>(null);
+  const [comparison, setComparison] = useState<MongoGridComparison | null>(null);
+  const [inserting, setInserting] = useState(false);
+  const grid = useMongoGrid(target.sessionId);
   const [readOnly, setReadOnly] = useState(true);
   useEffect(() => {
-    if (hold) { reset(); setFiltering(false); }
+    if (hold) { reset(); setFiltering(null); setInserting(false); }
     else void open(25, name);
     setApplied(null);
+    setSort(null);
+    setComparison(null);
     setLimit(25);
   }, [name, hold, open, reset]);
   useEffect(() => { if (error?.kind === "stale") stale(); }, [error, stale]);
@@ -139,15 +150,23 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
   const stopped = end === "document_too_large" || end === "unrepresentable";
   const notice = stopped && docs.length ? terminalNotice[end] : end === "more" && docs.length < limit
     ? "This page reached its byte budget. Next page continues with the next unread document." : "";
-  const summary = applied ? applied.field + " = " + applied.valueEjson : "All documents";
-  const ready = !!data && !busy && !hold && !edit.busy;
-  const refresh = () => { void open(limit, name, applied); };
-  const clear = () => { setApplied(null); void open(limit, name); };
+  const summary = applied ? applied.field + (comparison?.kind === "contains" ? " contains " : comparison?.kind === "between" ? " between " : " = ")
+    + applied.valueEjson + (comparison?.kind === "between" ? " and " + comparison.upperEjson : "") : "All documents";
+  const ready = !!data && !busy && !hold && !edit.busy && !grid.busy && !grid.review;
+  const refresh = () => { void open(limit, name, applied, { sort, comparison }); };
+  const clear = () => { setApplied(null); setComparison(null); void open(limit, name, null, { sort, comparison: null }); };
+  const resetQuery = () => { setApplied(null); setComparison(null); setSort(null); void open(limit, name); };
+  const stage = (change: MongoGridChange) => page ? grid.stage({ generation: page.generation, pageId: page.pageId, change }) : Promise.resolve(false);
   const fresh = (id?: string) => {
     if (hold) { reopen(); return; }
     const filter = id ? { field: "_id", valueEjson: JSON.stringify({ $oid: id }) } : applied;
-    setApplied(filter); void open(limit, name, filter);
+    const nextComparison = id ? { kind: "identity" as const } : comparison;
+    setApplied(filter); setComparison(nextComparison); void open(limit, name, filter, { sort, comparison: nextComparison });
   };
+  const findIdentity = (identity: string) => edit.beforeLeave(() => {
+    const filter = { field: "_id", valueEjson: identity }, next = { kind: "identity" as const };
+    setApplied(filter); setComparison(next); void open(limit, name, filter, { sort, comparison: next });
+  });
   const restricted = readOnly || edit.denied.has(name);
   const status = hold || error ? "Cursor unavailable" : busy ? (data ? "Reading next page…" : "Reading first page…")
     : end === "document_too_large" ? "Cursor ended · document limit"
@@ -156,12 +175,28 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
     <header className="mg-heading"><div className="mg-title"><span className="mg-symbol"><MongoIcon name="collection" /></span>
       <div><h1 title={name}>{name}</h1><p>Collection</p></div></div><span className="mg-read-only"><Icon name={restricted ? "shield" : "edit"} />{restricted ? "Read only" : "Field editing"}</span></header>
     <div className="mg-tools">
-      <button id="filter" className="mg-button" disabled={!ready} aria-haspopup="dialog" onClick={() => edit.beforeLeave(() => setFiltering(true))}><MongoIcon name="filter" />Filter…</button>
+      <button id="filter" className="mg-button" disabled={!ready} aria-haspopup="dialog" onClick={() => edit.beforeLeave(() => setFiltering("filter"))}><MongoIcon name="filter" />Filter…</button>
+      <button className="mg-button" disabled={!ready} aria-haspopup="dialog" onClick={() => edit.beforeLeave(() => setFiltering("identity"))}>Find _id…</button>
       <div className="mg-filter-state" data-active={!!applied}><span title={summary}>{summary}</span>
         {applied && <button className="icon-button" aria-label="Clear filter" disabled={!ready} onClick={() => edit.beforeLeave(clear)}><Icon name="close" /></button>}</div>
       <button id="refresh" className="mg-button" disabled={!ready} onClick={() => edit.beforeLeave(refresh)} title="Read again from the first document"><Icon name="refresh" />Refresh</button>
+      {error && (applied || sort) && <button className="mg-button" disabled={busy || hold} onClick={resetQuery}>Reset filter and sort</button>}
+      <button className="mg-button" disabled={!ready} onClick={() => edit.beforeLeave(() => setInserting(true))}>Insert document…</button>
+      {grid.archive && <button className="mg-button" onClick={grid.recall}>View uncertain document write</button>}
       <button id="open-aggregation" className="mg-button" disabled={hold || edit.busy} onClick={aggregate}><MongoIcon name="pipeline" />Aggregation…</button>
     </div>
+    {grid.error && !grid.review && !inserting && <p role="alert" className="nosql-mutation-status">{grid.error}</p>}
+    {data && <div className="nosql-grid-tools">
+      <label>Sort field <select value={sort?.field ?? "_id"} disabled={!ready} onChange={event => {
+        const next = { field: event.target.value, descending: sort?.descending ?? false };
+        edit.beforeLeave(() => { setSort(next); void open(limit, name, applied, { sort: next, comparison }); });
+      }}>{[...new Set(["_id", ...(sort ? [sort.field] : []), ...docs.flatMap(doc => doc.cells?.filter(cell =>
+        !cell.field.startsWith("$") && !cell.field.includes(".")).map(cell => cell.field) ?? [])])].map(field => <option key={field}>{field}</option>)}</select></label>
+      <button className="mg-button" disabled={!ready} onClick={() => {
+        const next = { field: sort?.field ?? "_id", descending: !(sort?.descending ?? false) };
+        edit.beforeLeave(() => { setSort(next); void open(limit, name, applied, { sort: next, comparison }); });
+      }}>{sort?.descending ? "Sort ascending" : "Sort descending"}</button>
+    </div>}
     {notice && <div className="mg-notice" role="status"><Icon name="warning" />{notice}</div>}
     {(!docs.length || hold) && edit.state.mode === "browse" && <EditBanner edit={edit} collection={name}/>}
     {(!docs.length || hold) && edit.state.mode !== "browse" ? <MongoEditPane edit={edit} fresh={fresh}/>
@@ -169,8 +204,8 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
       <button id="mg-reopen" className="mg-button mg-primary" onClick={reopen}><MongoIcon name="collection" />Reopen collection</button></MongoState>
       : error ? <ErrorState fault={error} retry={refresh} back={back} />
       : !page || !data ? <MongoState title="Reading documents…" body="Waiting for the read on the current collection session." icon="file" />
-      : docs.length ? <Documents key={page.pageId} page={page} docs={docs} number={number} before={before} busy={busy || edit.busy} next={() => edit.beforeLeave(() => void next())}
-          onStale={stale} edit={edit} target={target} collection={name} fresh={fresh} permission={setReadOnly}/>
+      : docs.length ? <Documents key={page.pageId} page={page} docs={docs} number={number} before={before} busy={busy || edit.busy || grid.busy || !!grid.review} next={() => edit.beforeLeave(() => void next())}
+          onStale={stale} edit={edit} target={target} collection={name} fresh={fresh} permission={setReadOnly} stage={stage} sort={sort} findIdentity={findIdentity}/>
       : stopped ? <MongoState icon="warning" title="Read stopped before the first document" body={end === "document_too_large"
         ? "The next document exceeds the read limit. No part of that document was returned."
         : "The BSON field structure cannot be represented faithfully in JSON. The cursor has ended."} />
@@ -180,17 +215,19 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
     <footer className="mg-browse-foot"><span role="status" title="Up to 1 MiB of encoded document data per page and 256 KiB per raw BSON document.">
       <MongoIcon name="cursor" />{edit.state.receipt?.status === "unknown" ? "Original write outcome unknown" : status}</span><label htmlFor="page-size">Documents per page</label>
       <select id="page-size" value={limit} disabled={!ready} onChange={event => {
-        const size = Number(event.target.value); edit.beforeLeave(() => { setLimit(size); void open(size, name, applied); });
+        const size = Number(event.target.value); edit.beforeLeave(() => { setLimit(size); void open(size, name, applied, { sort, comparison }); });
       }}>{[10, 25, 50, 100].map(n => <option key={n}>{n}</option>)}</select>
     </footer>
-    {filtering && <MongoFilter database={target.database} collection={name} applied={applied} dismiss={() => setFiltering(false)}
-      submit={async value => {
-        const result = await open(limit, name, value);
+    {filtering && <MongoFilter database={target.database} collection={name} applied={applied} identity={filtering === "identity"}
+      comparison={comparison} dismiss={() => setFiltering(null)} submit={async (value, nextComparison) => {
+        const result = await open(limit, name, value, { sort, comparison: nextComparison });
         if (result?.error?.kind === "invalid_filter") {
-          void open(limit, name, applied);
+          void open(limit, name, applied, { sort, comparison });
           return result.error.message;
         }
-        if (result) setApplied(value);
+        if (result) { setApplied(value); setComparison(nextComparison); }
       }} />}
+    {inserting && <MongoInsert close={() => setInserting(false)} stage={fields => stage({ kind: "insert", fields })} busy={grid.busy} error={grid.error}/>}
+    <MongoMutationReview grid={grid} refresh={refresh}/>
   </section>;
 }

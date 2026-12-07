@@ -1,0 +1,33 @@
+.nosql-grid-tools { display: flex; align-items: center; gap: 6px; padding: 6px 12px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.nosql-grid-tools small { color: var(--muted); }
+.nosql-grid-tools input, .nosql-grid-tools select { max-width: 160px; }
+.nosql-grid-dialog { width: min(600px, calc(100vw - 28px)); max-height: 88dvh; padding: 0; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); box-shadow: 0 20px 60px #13254545; }
+.nosql-grid-dialog::backdrop { background: #14244155; }
+.nosql-grid-dialog > header { padding: 16px 20px 0; }
+.nosql-grid-dialog > header h2 { font-size: 19px; }
+.nosql-grid-dialog > header p { margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; }
+.nosql-grid-dialog-body { padding: 14px 20px; display: grid; gap: 9px; }
+.nosql-grid-dialog-body label { display: grid; gap: 5px; }
+.nosql-grid-dialog-body code, .nosql-grid-dialog-body pre { overflow-wrap: anywhere; white-space: pre-wrap; font-family: var(--mono); }
+.nosql-grid-dialog-body li { margin-bottom: 8px; }
+.nosql-grid-dialog > footer { padding: 12px 20px; display: flex; justify-content: end; gap: 8px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.nosql-grid-dialog input:not([type=checkbox]), .nosql-grid-dialog select, .nosql-grid-dialog textarea, .mongo-data-cell :is(input,select,textarea) { padding: 5px 7px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--ink); }
+.nosql-record-row { display: flex; align-items: stretch; min-width: max-content; border-bottom: 1px solid var(--line); }
+.nosql-row-checkbox { display: flex; align-items: center; padding: 0 7px; }
+.nosql-record-row .kb-row, .nosql-record-row .mg-doc-row { border-bottom: 0; }
+.nosql-record-row .kb-row { min-width: 0; flex: 1; }
+.nosql-record-row:has(.kb-row) { min-width: 100%; }
+.nosql-record-row[data-selected=true] { background: var(--dark-blue-surface, #eaf1ff); }
+.nosql-mutation-status { margin: 5px 12px; font-size: 12px; overflow-wrap: anywhere; }
+.mongo-data-grid { min-width: max-content; }
+.mongo-data-grid .mg-doc-row { flex: none; width: 152px; min-height: 36px; padding: 6px; }
+.mongo-data-grid .mg-doc-row strong, .mongo-data-grid .mg-doc-row small { max-width: 112px; }
+.mongo-data-grid .mg-doc-symbol { display: none; }
+.mongo-data-grid .mongo-data-title { min-height: 32px; align-items: center; font-size: 11px; font-weight: 600; }
+.mongo-data-identity { width: 152px; padding-left: 6px; }
+.mongo-data-cell { display: flex; min-width: 0; width: 132px; flex: none; overflow: hidden; align-items: center; border-left: 1px solid var(--line); padding: 5px; }
+.mongo-data-cell button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; text-align: left; }
+.mongo-data-cell :is(input,select,textarea) { width: 100%; min-width: 0; }
+.mongo-data-cell[data-dirty=true] { box-shadow: inset 0 -2px var(--rule); }
+.mongo-insert-row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 6px; }
+.mongo-insert-row > * { min-width: 0; }

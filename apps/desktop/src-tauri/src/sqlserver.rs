@@ -1,4 +1,6 @@
 //! Explicit native environment launcher. Each editor owns one TDS connection.
+pub(crate) mod grid;
+
 use crate::query_export::{QueryOrigin, ResultCapture, RunCapture, UNCONFIRMED_OUTCOME};
 use datastratum_core::{
     EditorPage, QueryExportChunk, QueryExportSink, QueryResultSource, QueryRunSource,
@@ -82,6 +84,7 @@ pub(crate) struct SqlServer {
     enabled: bool,
     opens: Arc<Semaphore>,
     editors: Arc<Mutex<HashMap<Uuid, Editor>>>,
+    grids: grid::Grids,
 }
 impl SqlServer {
     pub(crate) fn new(enabled: bool) -> Self {
@@ -89,6 +92,7 @@ impl SqlServer {
             enabled,
             opens: Arc::new(Semaphore::new(8)),
             editors: Arc::new(Mutex::new(HashMap::new())),
+            grids: Arc::default(),
         }
     }
     pub(crate) fn release_window(&self, owner: &str) {
@@ -102,6 +106,9 @@ impl SqlServer {
                 }
                 false
             });
+        }
+        if let Ok(mut grids) = self.grids.lock() {
+            grids.retain(|_, tab| tab.owner != owner);
         }
     }
     fn editors(&self) -> Result<std::sync::MutexGuard<'_, HashMap<Uuid, Editor>>> {
@@ -440,6 +447,217 @@ pub(crate) fn sqlserver_format(sql: String) -> Result<String> {
 #[tauri::command]
 pub(crate) fn sqlserver_launcher(state: State<'_, SqlServer>) -> bool {
     state.enabled
+}
+
+#[tauri::command]
+pub(crate) async fn sqlserver_live_diagram(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    page: datastratum_core::DiagramPage,
+) -> Result<datastratum_core::LiveDiagram> {
+    crate::workbench::live_diagram::check_page(&page).map_err(|_| {
+        Failure::Local("The diagram search or page cursor exceeds its supported size.")
+    })?;
+    let origin = state.diagram_origin(session_id, window.label())?;
+    let mut session = state.session(session_id, window.label())?;
+    if !grid::same_target(&origin, session.identity()) {
+        return Err(Failure::Local(
+            "The database selected for this diagram changed.",
+        ));
+    }
+    Ok(session.live_diagram(&page).await?)
+}
+
+type DiagramReviewResult<T> = std::result::Result<T, String>;
+impl SqlServer {
+    fn diagram_origin(&self, id: Uuid, owner: &str) -> Result<Identity> {
+        let editors = self.editors()?;
+        Ok(tab(&editors, id, owner)?.identity.clone())
+    }
+}
+fn diagram_scope(
+    window: &WebviewWindow,
+    source: &datastratum_core::LiveDiagramTarget,
+) -> DiagramReviewResult<(Uuid, crate::workbench::live_diagram::schema::Scope)> {
+    use crate::workbench::live_diagram::schema::Scope;
+    if source.engine != datastratum_core::DiagramEngine::Sqlserver {
+        return Err("The schema request is not for SQL Server.".into());
+    }
+    let id = source.session_id.parse().map_err(|_| GONE)?;
+    Ok((id, Scope::SqlServer(window.label().into(), id)))
+}
+
+#[tauri::command]
+pub(crate) async fn sqlserver_diagram_schema_review(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    reviews: State<'_, crate::workbench::live_diagram::schema::Reviews>,
+    source: datastratum_core::LiveDiagramTarget,
+    change: datastratum_core::DiagramChange,
+    expected: Vec<datastratum_core::DiagramObject>,
+) -> DiagramReviewResult<datastratum_core::DiagramSchemaReview> {
+    let (id, scope) = diagram_scope(&window, &source)?;
+    let origin = state
+        .diagram_origin(id, window.label())
+        .map_err(Failure::message)?;
+    let mut session = state
+        .session(id, window.label())
+        .map_err(Failure::message)?;
+    if !grid::same_target(&origin, session.identity()) {
+        return Err("The database selected for this diagram changed.".into());
+    }
+    let database = session.identity().database.clone();
+    let current = session
+        .read_diagram_schema(&change)
+        .await
+        .map_err(|error| error.to_string())?;
+    let plan = crate::workbench::live_diagram::schema::approved_plan(
+        source.engine,
+        change,
+        &expected,
+        current,
+        None,
+    )?;
+    reviews.remember(scope, source, database, plan, &expected)
+}
+
+#[tauri::command]
+pub(crate) async fn sqlserver_diagram_schema_apply(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    reviews: State<'_, crate::workbench::live_diagram::schema::Reviews>,
+    source: datastratum_core::LiveDiagramTarget,
+    review_id: Uuid,
+) -> DiagramReviewResult<datastratum_core::DiagramSchemaOutcome> {
+    let (id, scope) = diagram_scope(&window, &source)?;
+    let origin = state
+        .diagram_origin(id, window.label())
+        .map_err(Failure::message)?;
+    reviews
+        .apply(scope, source, review_id, async |plan| {
+            use datastratum_application::read_activity::ReadActivity;
+            use datastratum_core::{DiagramSchemaOutcome, DiagramSchemaOutcomeKind};
+            let journal = "The local activity journal could not record the schema change.";
+            let mut session = match state.session(id, window.label()) {
+                Ok(session) if grid::same_target(&origin, session.identity()) => session,
+                Ok(_) => {
+                    return DiagramSchemaOutcome::new(
+                        DiagramSchemaOutcomeKind::Failed,
+                        "The database selected for this diagram changed.",
+                    );
+                }
+                Err(error) => {
+                    return DiagramSchemaOutcome::new(
+                        DiagramSchemaOutcomeKind::Failed,
+                        error.message(),
+                    );
+                }
+            };
+            let opened = async {
+                let directory = std::env::var_os("DATASTRATUM_STATE_DIR")
+                    .map(std::path::PathBuf::from)
+                    .map_or_else(|| window.app_handle().path().app_local_data_dir(), Ok)
+                    .map_err(|_| journal)?;
+                let activity = crate::activity::journal(directory)
+                    .await
+                    .map_err(|_| journal)?;
+                ReadActivity::open(activity, id, 0)
+                    .await
+                    .map_err(|_| journal)
+            }
+            .await;
+            let mut audit = match opened {
+                Ok(audit) => audit,
+                Err(problem) => {
+                    return DiagramSchemaOutcome::new(DiagramSchemaOutcomeKind::Failed, problem);
+                }
+            };
+            if audit.begin_sql(review_id).await.is_err() {
+                let _ = audit.close().await;
+                return DiagramSchemaOutcome::new(DiagramSchemaOutcomeKind::Failed, journal);
+            }
+            let mut result = session.apply_diagram_schema(&plan).await;
+            if audit
+                .finish(crate::workbench::live_diagram::schema::audit_state(&result))
+                .await
+                .is_err()
+            {
+                result
+                    .message
+                    .push_str(" The local activity journal could not record the result.");
+            }
+            let _ = audit.close().await;
+            result
+        })
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn sqlserver_diagram_schema_verify(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    reviews: State<'_, crate::workbench::live_diagram::schema::Reviews>,
+    source: datastratum_core::LiveDiagramTarget,
+    review_id: Uuid,
+) -> DiagramReviewResult<datastratum_core::DiagramSchemaOutcome> {
+    let (id, scope) = diagram_scope(&window, &source)?;
+    let origin = state
+        .diagram_origin(id, window.label())
+        .map_err(Failure::message)?;
+    reviews
+        .verify(scope, &source, review_id, async |mut change| {
+            let _permit = state.opens.clone().try_acquire_owned().map_err(
+                |_| "Close another SQL Server tab before opening a verification session.",
+            )?;
+            let mut session =
+                Session::connect(Connect::from_environment().map_err(|error| error.to_string())?)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            if !grid::same_target(&origin, session.identity())
+                || state
+                    .diagram_origin(id, window.label())
+                    .map_err(Failure::message)?
+                    != origin
+            {
+                return Err("The database selected for this diagram changed.".into());
+            }
+            if matches!(change, datastratum_core::DiagramChange::RenameTable { .. }) {
+                let original = session
+                    .live_diagram(&datastratum_core::DiagramPage {
+                        exact: Some(change.table().clone()),
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if original.objects.is_empty() {
+                    change = crate::workbench::live_diagram::schema::renamed_evidence(change);
+                }
+            }
+            let read = session
+                .read_diagram_schema(&change)
+                .await
+                .map_err(|error| error.to_string());
+            if state
+                .diagram_origin(id, window.label())
+                .map_err(Failure::message)?
+                != origin
+            {
+                return Err(GONE.into());
+            }
+            read
+        })
+        .await
+}
+
+#[tauri::command]
+pub(crate) fn sqlserver_diagram_schema_pending(
+    window: WebviewWindow,
+    reviews: State<'_, crate::workbench::live_diagram::schema::Reviews>,
+    source: datastratum_core::LiveDiagramTarget,
+) -> DiagramReviewResult<Option<datastratum_core::DiagramSchemaPending>> {
+    let (_, scope) = diagram_scope(&window, &source)?;
+    reviews.pending(&scope, &source)
 }
 
 #[tauri::command]

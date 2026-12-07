@@ -1,7 +1,10 @@
 //! Scoped browsing and reviewed INTEGER changes on independently admitted SQLite connections.
+mod batch;
+mod query;
 mod rows;
 mod schema;
 use crate::{Access, Session, catalog};
+pub use batch::{BatchApply, Change};
 use datastratum_core::Value;
 use rusqlite::{
     Connection,
@@ -65,9 +68,7 @@ impl From<crate::Error> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.kind {
-            Failure::Invalid => {
-                "The row, integer value or Data session does not match this review."
-            }
+            Failure::Invalid => "The row, value or Data session does not match this request.",
             Failure::Denied => "This object or value cannot be edited through this Data session.",
             Failure::Changed => {
                 "The SQLite schema or object definition changed. Reopen it from the catalog."
@@ -87,6 +88,9 @@ pub struct Column {
     pub name: String,
     pub declared_type: String,
     pub editable: bool,
+    pub nullable: bool,
+    pub has_default: bool,
+    pub insertable: bool,
 }
 
 struct Owner {
@@ -99,6 +103,8 @@ struct Owner {
 pub struct Cursor {
     owner: Arc<Owner>,
     values: Vec<Value>,
+    query: Option<datastratum_core::TableQuery>,
+    offset: Option<usize>,
 }
 #[derive(Clone)]
 pub struct Page {
@@ -111,6 +117,9 @@ pub struct Page {
     owner: Arc<Owner>,
 }
 impl Page {
+    pub fn can_delete(&self) -> bool {
+        self.read_only.is_none() && self.owner.shape.can_delete
+    }
     pub fn row_reason(&self, row: usize) -> Option<&'static str> {
         let row = self.rows.get(row)?;
         if row.len() != self.owner.shape.columns.len() || row.iter().any(Option::is_none) {
@@ -364,13 +373,27 @@ impl Table {
         }
     }
     pub fn page(&mut self, after: Option<&Cursor>) -> Result<Page> {
+        self.read_page(None, after)
+    }
+    pub fn page_with(
+        &mut self,
+        query: &datastratum_core::TableQuery,
+        after: Option<&Cursor>,
+    ) -> Result<Page> {
+        self.read_page(Some(query), after)
+    }
+    fn read_page(
+        &mut self,
+        query: Option<&datastratum_core::TableQuery>,
+        after: Option<&Cursor>,
+    ) -> Result<Page> {
         self.active()?;
-        if after.is_some_and(|c| !Arc::ptr_eq(&self.owner, &c.owner)) {
+        if after.is_some_and(|c| !Arc::ptr_eq(&self.owner, &c.owner) || c.query.as_ref() != query) {
             return Err(Failure::Invalid.into());
         }
         read(&mut self.file, |db| {
             self.owner.shape.validate(db)?;
-            rows::page(db, &self.owner, after)
+            rows::page(db, &self.owner, query, after)
         })
     }
     pub fn close(self) -> Result<()> {
