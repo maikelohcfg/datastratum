@@ -115,7 +115,11 @@ Identifiers such as table and column names can appear in a saved template. Comme
 
 Open a PostgreSQL table’s **Data** tab from Explorer. On MySQL, MariaDB and SQL Server, choose **Open Table Data** for the selected object. In a SQLite catalog or DuckDB connection receipt, choose **Browse data**. A Parquet file also supports **Browse data** in a read-only grid.
 
-The relational grids offer filters and sorting on supported columns. Where row edits are available, double-click a cell or press **F2**. **Enter** stages the value and **Escape** cancels the inline edit. Use **Insert row** to supply values or let the database fill eligible defaults. Use row checkboxes to select rows before staging a deletion. Review the displayed target and changes before applying them. The engine, permissions, field types and available row identity determine which actions are enabled.
+Right-click an Explorer object or press **Shift+F10** to open its actions. Depending on the object, the menu offers **Open Table Data**, **Open collection**, **Show in diagram** or **Copy qualified name**. Where available, **Reveal in Explorer** in a tab’s action menu or the diagram inspector returns to the corresponding object.
+
+Use **Filter** and **Sort** on supported relational columns. Active filter and sort chips let you edit or remove individual conditions. From a column menu, choose **Filter this column…**, **Sort ascending** or **Sort descending**. A supported cell menu offers **Filter by this value…** or **Filter by SQL NULL…**. Drag a column header to reorder it, press **Alt+Left Arrow** or **Alt+Right Arrow** on a focused header, or use **Move column left** and **Move column right** in its menu. **Reset column order** restores the catalog order.
+
+Where row edits are available, double-click a cell or press **F2**. **Enter** stages the value and **Escape** cancels the inline edit. Use **Insert row** to supply values or let the database fill eligible defaults. Use row checkboxes to select rows before staging a deletion. Review the displayed target and changes before applying them. The engine, permissions, field types and available row identity determine which actions are enabled.
 
 ### PostgreSQL Table Data
 
@@ -131,15 +135,17 @@ Select a table or view in **Explorer**. **Data** shows the columns visible to th
 
 ## Explore the live database diagram
 
-Choose **Database diagram** under the connected database in Explorer. In the SQL Server workbench, use **Database diagram** on the workbench rail. The diagram opens in a closable tab. Search the catalog, use **Load more tables** when available, or switch to **Catalog list**. Select a table to inspect its native columns and keys. Select a relationship to see its ordered foreign-key column pairs. **Focus related tables** or **Focus loaded neighbors** narrows the canvas around the selected table. **Fit database** restores the overview. PostgreSQL shows user tables by default and offers **Include system tables**.
+Choose **Database diagram** under the connected database in Explorer or on the SQL Server workbench rail. **Find tables** searches the accessible catalog as you type, including tables outside the current canvas. Choose a match to center it, highlight it and open its inspector. The finder displays a notice when results reach its limit. Switch between **Diagram** and **Catalog list** to browse the displayed objects. PostgreSQL shows user tables by default and offers **Include system tables**.
+
+Drag a card by its header or focus the move button and use the arrow keys. DataStratum saves placements on this device for each saved profile, database and engine, and for opened SQLite and DuckDB database files. **Reset layout** restores automatic placement. Select a connector to see its ordered foreign-key column pairs. **Show related tables** loads visible tables that reference the selected table or that it references, including tables beyond the current canvas. **Fit database** returns to the overview.
 
 For a writable relational source, use the inspector to rename a table or add a column. Double-click a column name to rename it. Where **Add foreign key** is available, drag a source column to a referenced column or open the form and set the column pairs in order. Choose **Stage change**, then **Review SQL** and **Apply change**. The review shows the database, the native statements and whether applying them commits implicitly, as on MySQL and MariaDB. SQLite may rebuild an eligible table to add a foreign key. DuckDB offers table and column changes on files opened **Read and write**. If the acknowledgement is lost, use **Verify outcome** to inspect the database before another attempt.
 
 | Source | What the diagram shows |
 | --- | --- |
 | Relational databases | Visible tables, native columns, primary keys and foreign keys from the live catalog, including tables without relationships. |
-| MongoDB | Visible collections, field types sampled from up to four documents per collection, and available index and validation metadata. **Open collection validator…** lets authorized users review and apply a supported JSON Schema validator. |
-| Redis and Valkey | A bounded sample of visible keys grouped by native type and the bytes before the first colon. The inspector shows observed counts and example keys. |
+| MongoDB | **Find collections** searches accessible collection names. Cards show field types from up to four sampled documents per collection and available index and validator metadata. **Open collection validator…** lets authorized users review and apply a supported JSON Schema validator. |
+| Redis and Valkey | **Find key groups** searches this SCAN capture. The diagram groups up to 120 observed keys from up to six SCAN batches by native type and the bytes before the first colon. The inspector shows observed counts and up to four example keys per group. A notice identifies a capture that stopped before observing the full keyspace. |
 | Parquet | **File diagram** shows the selected file’s fields and native types in the read-only **Parquet schema** view. |
 
 ## Build a PostgreSQL query
