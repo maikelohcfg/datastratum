@@ -4,6 +4,7 @@ import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} fro
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
+import { RailBrand } from "./brand";
 import { CommandPalette } from "./layout";
 import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { MysqlCatalog } from "./mysql-catalog";
@@ -115,7 +116,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     return false;
   });
   return <div className="workbench mysql-shell" data-side={side} data-shared-explorer={!!shared}>
-    <nav className="rail" aria-label="Workbench areas"><div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b/><b/><b/></span></div>
+    <nav className="rail" aria-label="Workbench areas"><RailBrand/>
       <button className="rail-button" aria-controls="mysql-side" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(value => !value)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled={!queries.docs.length && !canOpen}
         onClick={()=>queries.docs.length ? showPanel(queries.docs.at(-1)!.initial.editorId) : newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>

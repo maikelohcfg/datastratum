@@ -1,6 +1,6 @@
-# Native desktop workbench
+# <img src="src/brand/datastratum-icon.svg" alt="" width="40" height="40" /> Native desktop workbench
 
-The desktop opens the approved Cobalt workbench inside the operating system’s WebView. Rust manages saved profiles, credential references and each open connection’s database sessions. The default launch starts disconnected. [Approved Cobalt concept](../../docs/design/workbench-shell-v2/review.md)
+The desktop opens the approved Cobalt workbench inside the operating system’s WebView. Rust manages saved profiles, credential references and each open connection’s database sessions. The default launch starts disconnected. [Approved Cobalt concept](../../docs/design/workbench-shell-v2/review.md) · [DataStratum brand](../../docs/design/brand.md)
 
 ## Build locally
 

@@ -267,6 +267,15 @@
     "shortDescription": "Local-first database workbench",
     "longDescription": "DataStratum is an open-source, local-first desktop workbench for PostgreSQL, MySQL, MariaDB, SQL Server, SQLite, MongoDB, Redis, Valkey and DuckDB. Connections, credentials and query execution stay on this computer. The package includes the desktop application, the datastratum command-line client, the local MCP companion and the DuckDB runtime.",
     "linux": { "deb": { "depends": ["libssl3 | libssl3t64"] } },
-    "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"]
+    "icon": [
+      "icons/32x32.png",
+      "icons/16x16.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
   }
 }

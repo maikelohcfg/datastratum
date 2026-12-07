@@ -1,3 +1,4 @@
+import { RailBrand } from "./brand";
 import {lazy,Suspense,useEffect,useRef,useState} from "react";
 import type {CSSProperties} from "react";
 import type {DiagramObjectRef,SqlServerCatalogObject,SqlServerGridOpened,SqlServerOpened,WorkspaceList} from "../../../packages/contracts/src/index";
@@ -97,7 +98,7 @@ export default function SqlServerWorkbench(){
     finally { pending.current = false; setClosing(""); }
   }
   return <WorkspaceKey.Provider value={workspace}><div className="workbench tds-shell" data-side={side} style={{"--side-width":side?"238px":"0px"} as CSSProperties}>
-    <nav className="rail" aria-label="Workbench areas"><div className="brand" title="DataStratum"><span className="brand-mark"><b/><b/><b/></span></div>
+    <nav className="rail" aria-label="Workbench areas"><RailBrand/>
       <button className="rail-button" aria-pressed={side} onClick={()=>setSide(v=>!v)}><Icon name="database"/>Explorer</button>
       <button className="rail-button" disabled={opening} onClick={()=>void open("diagram")}><Icon name="schema"/>Database diagram</button>
       <button className="rail-button" disabled={opening} onClick={()=>void open()}><Icon name="plus"/>New query</button><ShortcutPreferences/></nav>

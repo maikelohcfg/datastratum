@@ -1,3 +1,4 @@
+import { RailBrand } from "./brand";
 import {DeferredEditor} from "./deferred-editor";
 import "./sql-dialog.css";
 import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
@@ -820,7 +821,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   return (
     <div className={`workbench${activeQuery ? " sql-active" : ""}${libraryActive ? " history-active" : ""}${(snapshotPanel || activeTransfer || activeCustomerCompare) ? " snapshot-active" : ""}${snapshotNavigation ? " snapshot-nav-open" : ""}`} data-shared-explorer={!!shared && area === "Explorer"} style={{ "--side-width": (layout.sideOpen ? sideWidth : 0) + "px" } as CSSProperties}>
       <nav className="rail" aria-label="Workbench areas">
-        <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b /><b /><b /></span></div>
+        <RailBrand/>
         {areas.map(name => <button className="rail-button" key={name} aria-controls="side-panel"
           aria-pressed={area === name && sideShown} onClick={() => { if (shared && name === "Explorer" && area === "Explorer") shared.toggleExplorer(); else openRailArea(name); }}><Icon name={areaIcons[name]} />{name}</button>)}
         <ShortcutPreferences/>

@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, us
 import type { DiagramObjectRef, LiveDiagram } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
+import { RailBrand } from "./brand";
 import { CommandPalette, type Command } from "./layout";
 import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { ErrorState, MongoCollection, MongoIcon, MongoState } from "./mongo-collection";
@@ -187,7 +188,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   }
   return <div className="workbench mg-shell" data-side={side} data-shared-explorer={!!shared}>
     <nav className="rail" aria-label="Workbench areas">
-      <div className="brand" title="DataStratum"><span className="brand-mark" aria-hidden="true"><b /><b /><b /></span></div>
+      <RailBrand/>
       <button className="rail-button" aria-pressed={shared?.explorerOpen ?? side} onClick={toggleSide}><Icon name="database" />Explorer</button>
       <button className="rail-button" disabled title="SQL editors are unavailable for this target"><Icon name="code" />Queries</button>
       <button className="rail-button" disabled><Icon name="activity" />Activity</button>

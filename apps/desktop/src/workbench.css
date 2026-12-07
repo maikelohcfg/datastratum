@@ -50,12 +50,15 @@ button:disabled { cursor: default; color: var(--muted); }
   grid-column: 1; grid-row: 1/-1; display: flex; flex-direction: column; align-items: center;
   background: var(--rail); color: var(--rail-ink); overflow-y: auto;
 }
-.brand { width: 100%; height: 53px; flex: 0 0 auto; display: grid; place-items: center; margin-bottom: 20px; }
-.brand-mark { width: 31px; height: 30px; position: relative; }
-.brand-mark b { position: absolute; height: 8px; background: var(--accent); transform: skewX(-21deg); border-radius: 1.5px; }
-.brand-mark b:nth-child(1) { width: 26px; top: 2px; left: 5px; }
-.brand-mark b:nth-child(2) { width: 22px; top: 12px; left: 3px; }
-.brand-mark b:nth-child(3) { width: 15px; top: 22px; left: 1px; }
+.brand { width: 100%; height: 53px; flex: 0 0 auto; display: grid; place-items: center; margin-bottom: 20px; color: var(--accent); }
+.brand-mark {
+  width: 33px; height: 30px; background-color: currentColor;
+  -webkit-mask: url("./brand/datastratum-mark.svg") center / contain no-repeat;
+  mask: url("./brand/datastratum-mark.svg") center / contain no-repeat;
+}
+@media (forced-colors: active) {
+  .brand-mark { color: CanvasText; forced-color-adjust: none; }
+}
 .rail-button {
   display: flex; flex-direction: column; justify-content: center; align-items: center; position: relative;
   flex: 0 0 auto; width: 54px; min-height: 56px; gap: 4px; margin-bottom: 6px;
@@ -163,6 +166,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
   flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 6px; padding: 12px 20px; text-align: center;
 }
+.brand-launch { min-height: 100vh; min-height: 100dvh; gap: 12px; }
 .empty-icon { display: grid; place-items: center; width: 36px; height: 36px; margin-bottom: 3px; border: 1px solid var(--line); border-radius: 7px; background: var(--side); color: var(--emphasis); }
 .empty-icon .icon { width: 19px; height: 19px; }
 .empty-workspace h2 { font-size: 17px; letter-spacing: -.45px; font-weight: 620; }

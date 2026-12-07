@@ -1,0 +1,5 @@
+<!-- Generated from datastratum-mark.svg by scripts/generate-brand-icons.mjs. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect width="48" height="48" rx="11" fill="#14244A"/>
+  <path d="M7 1h26l-3 8H4zM5 11h22l-3 8H2zM3 21h15l-3 8H0z" transform="translate(7.5 9)" fill="#BCD3FF"/>
+</svg>

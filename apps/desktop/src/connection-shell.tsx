@@ -12,6 +12,7 @@ import { CloseReview } from "./workbench";
 import { WorkspacePresentation, type ExplorerAction } from "./workspace-documents";
 import { explorerObjectKey, ownsExplorerObject, type ExplorerObject, type ExplorerReveal, type ScopedExplorerObject } from "./explorer-identity";
 import { navigateTabs } from "./layout";
+import { RailBrand, WorkbenchOpening } from "./brand";
 const DataMovementWorkspace = lazy(() => import("./data-movement-workspace"));
 import "./connection-shell.css";
 
@@ -290,7 +291,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   }
 
   if (solo) return <>{single}</>;
-  if (!keys) return <div className="empty-workspace" role="status">Opening workbench…</div>;
+  if (!keys) return <WorkbenchOpening/>;
   const sources: Source[] = keys.filter(key => !children.current.has(key) && contexts[key]).map(workspace => ({ workspace, context: contexts[workspace] }));
   const profiles = { ...profileList, open: (profile: string | null) => { void openProfile(profile); } };
   const liveDatabases = keys.flatMap(workspace => contexts[workspace]?.state === "connected" ? [{ workspace, target: contexts[workspace].target }] : []);
@@ -306,6 +307,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   const closingDocumentSummary = documentCount ? ` ${documentCount} open ${documentCount === 1 ? "document closes" : "documents close"}.` : "";
   const unsavedDocuments = closingTabs.some(tab => !tab.id.endsWith("-tab-connection"));
   return <div className="connection-shell" data-explorer-open={explorerOpen}>
+    <div className="window-brand"><RailBrand/></div>
     <Explorer sources={sources} profiles={profiles} connect={database} dispatch={dispatch} close={setClosing}
       activeObject={selectedObject} reveal={revealSource} liveDatabases={liveDatabases} parentWorkspace={key => children.current.get(key) ?? key}
       notice={setNotice} clearReveal={() => setReveal(null)} openTransfer={() => { setMovement({ mode: "copy", serial: ++serial.current }); setMovementActive(true); }}
