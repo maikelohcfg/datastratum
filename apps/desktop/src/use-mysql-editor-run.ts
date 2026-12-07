@@ -56,17 +56,17 @@ export function useMysqlEditorRun(initial:MysqlEditorSnapshot, sourceActive:bool
     schedule();
     return () => { stop = true; clearTimeout(timer); };
   },[refresh,sourceActive,working,uncertain,snapshot.batch?.active,exportStarting]);
-  function acceptExport(id:string,sql:string) {
+  const acceptExport=useCallback((id:string,sql:string) => {
     if (!mounted.current || !active.current) return;
     exporting.current={id,sql}; setExportStarting(true);
     void refresh();
-  }
-  async function settleExport(id:string) {
+  },[refresh]);
+  const settleExport=useCallback(async (id:string) => {
     await refresh();
     if (mounted.current && exporting.current?.id===id) {
       exporting.current=null; setExportStarting(false);
     }
-  }
+  },[refresh]);
   async function start(input:MysqlSqlInput, stillSelected:()=>boolean) {
     const pinned = current.current;
     if (!active.current || operation.current || uncertain || pending.current || exporting.current || !pinned.available || pinned.sqlMode === null

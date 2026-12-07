@@ -741,7 +741,7 @@ export type SqliteCatalogErrorKind = "closed" | "changed" | "stale" | "limit" | 
 
 export type SqliteCatalogError = { kind: SqliteCatalogErrorKind, message: string, code: number | null, symbol: string | null, };
 
-export type SqliteEditorResult = { rows: string, pages: number, limited: boolean, };
+export type SqliteEditorResult = { rows: string, pages: number, limited: boolean, retentionWarning?: string, };
 
 export type SqliteEditorStatement = { range: EditorRange, state: EditorState, result: SqliteEditorResult | null, affectedRows: string | null, code: number | null, message: string | null, };
 
@@ -965,7 +965,7 @@ export type MysqlEditorOutlineEntry = { range: EditorRange, coreFrom: number, co
 
 export type MysqlEditorOutline = { entries: Array<MysqlEditorOutlineEntry>, directives: Array<[number, number]>, };
 
-export type MysqlResultSummary = { rows: string, pages: number, limited: boolean, incomplete: boolean, };
+export type MysqlResultSummary = { rows: string, pages: number, limited: boolean, incomplete: boolean, storageUnavailable: boolean, };
 
 export type MysqlOmittedCell = { "kind": "omitted", bytes: number, };
 
@@ -1111,7 +1111,7 @@ export type EditorTransaction = "idle" | "active" | "failed" | "unknown";
 
 export type EditorState = "queued" | "running" | "streaming" | "cancelling" | "completed" | "failed" | "cancelled" | "outcome_unknown" | "not_run";
 
-export type EditorStatement = { range: EditorRange, state: EditorState, pages: number, rows: string, affectedRows: string | null, commandTag: string | null, sqlstate: string | null, message: string | null, };
+export type EditorStatement = { range: EditorRange, state: EditorState, pages: number, rows: string, retainedRows?: string, affectedRows: string | null, commandTag: string | null, sqlstate: string | null, message: string | null, };
 
 export type EditorBatch = { id: string, scope: EditorScope, active: boolean, cancelRequested: boolean,
 /**

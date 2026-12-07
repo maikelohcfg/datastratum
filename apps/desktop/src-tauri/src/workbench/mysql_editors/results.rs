@@ -17,6 +17,7 @@ pub(super) fn summary(set: &NativeSet) -> MysqlResultSummary {
         },
         limited: set.limited,
         incomplete: set.incomplete,
+        storage_unavailable: set.storage_unavailable,
     }
 }
 

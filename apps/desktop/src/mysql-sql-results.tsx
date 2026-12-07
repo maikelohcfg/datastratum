@@ -3,15 +3,17 @@ import type { EditorRange, EditorState, MysqlEditorSnapshot } from "../../../pac
 import { Icon } from "./icons";
 import { navigateTabs, Splitter } from "./layout";
 import { mysqlEditor, mysqlSessionStatus, type MysqlEditorOwner } from "./mysql-sql-native";
-import { EditorResultPages } from "./editor-result-pages";
+import { EditorResultPages, RetainedLimitNotice, submittedExportRequest, type ReviewResultExport } from "./editor-result-pages";
 import { rangeLabel, scopeNames, stateNames } from "./sql-native";
 import type { OutputLayout } from "./sql-results";
 
 const title = (state:EditorState) => state === "cancelling" ? "Cancellation requested" : stateNames[state];
 function lines(range:EditorRange) { return rangeLabel(range.startLine,range.endLine); }
 
-export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name,submitted,cancelPending,newQuery}:{
+export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,visible,sourceActive,layout,name,submitted,cancelPending,newQuery,
+  canRunExport,reviewExport}:{
   snapshot:MysqlEditorSnapshot; owner:MysqlEditorOwner; visible:boolean; sourceActive:boolean; layout:OutputLayout; name:string; submitted?:string; cancelPending:boolean; newQuery:()=>void;
+  canRunExport:boolean; reviewExport:ReviewResultExport;
 }) {
   const { editorId:id,batch } = snapshot;
   const [choice,setChoice] = useState<{id:string;step:number} | null>(null);
@@ -31,6 +33,8 @@ export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,vis
   const summary = selected?.results[result];
   const interrupted = steps.find(s=>s.state==="outcome_unknown");
   const retained = summary?.limited || summary?.incomplete;
+  const capped = selected?.state==="completed" && summary?.limited && !summary.incomplete && !summary.storageUnavailable;
+  const runExport = capped && result===0 && submittedExportRequest("mysql",{sessionId:owner.source.sessionId,editorId:id},key,submitted,selected.range);
   const readPage = useCallback((page:number,size?:number)=>mysqlEditor.page(owner,key,step,result,page,size),[owner,key,step,result]);
   const summaryLabel = batch?.active && (batch.cancelRequested || cancelPending) ? "Cancellation requested" : !batch ? "Ready" :
     current>=0 ? title(steps[current].state) : title(steps[terminal]?.state ?? "queued");
@@ -59,8 +63,9 @@ export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,vis
       <strong>{interrupted.packetTooLarge ? "Result packet too large" : "Outcome unknown"}</strong>
       <span>{interrupted.message ?? "The server acknowledgement is unavailable. Verify the outcome on a fresh session."}</span>
       {sourceActive && <button className="text-action" onClick={newQuery}>Open fresh query</button>}
-    </div> : (summary?.limited || summary?.incomplete || partial) && <div className="sql-warning" role="status"><Icon name="warning"/><span>
-      {summary?.incomplete || partial ? "Result incomplete" : "Result retention ended"}{summary && ` · ${summary.rows} ${summary.rows==="1"?"row":"rows"} retained`}. {selected.message}</span></div>}
+    </div> : (summary?.storageUnavailable || summary?.incomplete || partial || (summary?.limited && !capped)) && <div className="sql-warning" role="status"><Icon name="warning"/><span>
+      {summary?.storageUnavailable ? "Temporary result storage unavailable" : summary?.incomplete || partial ? "Result incomplete" : "Result retention ended"}
+      {summary && ` · ${summary.rows} ${summary.rows==="1"?"row":"rows"} retained`}. {selected.message}</span></div>}
     <div className="sql-result-body" role="tabpanel" id={output+"-body"} aria-labelledby={output+"-"+view}>
       {view==="Messages" ? selected ? <dl className="sql-messages"><dt>Statement {step+1}</dt><dd>{title(selected.state)} · {lines(selected.range)}</dd>
         <dt>Editor session</dt><dd>{id}</dd><dt>Execution scope</dt><dd>{mode}</dd>
@@ -72,6 +77,8 @@ export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,vis
           {selected.results.map((_,index)=><option key={index} value={index}>{index+1} of {selected.results.length}</option>)}</select></label>}
         {batch && selected && summary ? <EditorResultPages key={JSON.stringify([key,step,result])} readPage={readPage} statement={step}
           summary={summary} visible={visible} canRead={sourceActive} query={name} pageSize={pageSize} choosePageSize={setPageSize}
+          footerNotice={capped && <RetainedLimitNotice rows={summary.rows} disabled={!canRunExport}
+            runAll={visible && runExport ? ()=>reviewExport(runExport) : undefined}/>}
           exportSource={selected.state==="completed" && !summary.incomplete ? {
             engine:"mysql",sessionId:owner.source.sessionId,editorId:id,runId:key,statement:step,result,
           } : undefined}/>

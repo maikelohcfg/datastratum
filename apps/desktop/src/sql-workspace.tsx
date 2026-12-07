@@ -366,7 +366,8 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
           {snapshot.transaction === "failed" && !locked && <button className="text-action" onClick={() => transaction("ROLLBACK")}>Roll back</button>}
         </div>}
         {snapshot.batch?.historyWarning && <div className="sql-warning" role="status"><Icon name="warning" />{snapshot.batch.historyWarning}</div>}
-        <SqlResults documentId={id} openPlugins={openPlugins} snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} parameterized={run.parameterizedRun}
+        <SqlResults documentId={id} openPlugins={openPlugins} snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} parameterized={run.parameterizedRun} bindings={run.runBindings}
+          canRunExport={!locked && snapshot.transaction!=="failed"} reviewExport={setExportRequest}
           planRequest={estimate.viewRequest} plan={{ snapshot: estimate.snapshot, originalSql: estimate.capture?.text ?? null, name, target, editorId:storage.editorId,
             staleReason: earlierReason, notice: estimate.notice, issue: estimate.issue, uncertain: estimate.uncertain, working: estimate.working, cancelling: estimate.cancelling,
             transaction: snapshot.transaction, canEstimate, canCancel: estimate.canCancel, reviewingParameters: parameters.open && parameters.purpose === "estimate",
@@ -377,7 +378,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
       {parameters.open && <SqlParameters controller={parameters} name={name} target={target} documentId={id} editorId={storage.deferred && !storage.deferred.opened ? null : storage.editorId} hasSelection={selection} onClose={closeParameters} />}
     </div>
     {visible && exportRequest && <QueryExportDialog request={exportRequest} close={()=>setExportRequest(null)} accepted={job=>{
-      run.trackExport(job.id,exportRequest.source.sql,exportRequest.source.bindings.length>0);
+      run.trackExport(job.id,exportRequest.source.sql,exportRequest.source.bindings);
       setExportJob(job);setExportRequest(null);revealResults();
     }}/>}
   </div>;

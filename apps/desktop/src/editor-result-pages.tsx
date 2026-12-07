@@ -1,11 +1,28 @@
-import {useEffect,useState} from "react";
-import type {EditorPage,MysqlEditorPage,QueryResultSource} from "../../../packages/contracts/src/index";
+import {useEffect,useState,type ReactNode} from "react";
+import type {EditorPage,EditorRange,MysqlEditorPage,QueryExportEngine,QueryExportRequest,QueryResultSource} from "../../../packages/contracts/src/index";
 import {Icon} from "./icons";
 import {QueryExportButton} from "./query-export";
 import {CellInspector,ResultGrid} from "./sql-result-grid";
 import {nativeMessage} from "./sql-native";
 
 export const defaultResultPageSize = 50;
+export type ReviewResultExport = (request:Extract<QueryExportRequest,{kind:"run"}>)=>void;
+
+export function submittedExportRequest(engine:QueryExportEngine,owner:{editorId:string;sessionId:string},previousRunId:string,
+  sql:string|undefined,range:EditorRange) {
+  if(!sql || range.from>=range.to || range.to>sql.length)return undefined;
+  return {kind:"run" as const,source:{engine,...owner,previousRunId,sql,start:range.from,end:range.to,bindings:[],sequence:null}};
+}
+
+export function RetainedLimitNotice({rows,runAll,disabled,label="Run and export all rows…"}: {
+  rows:string;runAll?:()=>void;disabled?:boolean;label?:string;
+}) {
+  return <div className="sql-result-limit">
+    <span role="status">Query completed. {rows==="0" ? "No rows could be retained." : rows==="1" ? "Showing the first row." :
+      `Showing the first ${Number(rows).toLocaleString("en-US")} rows.`}</span>
+    {runAll && <button className="sql-button query-export-trigger" disabled={disabled} onClick={runAll}><Icon name="export"/>{label}</button>}
+  </div>;
+}
 
 export function ResultPageSize({size,choose,disabled}: {size:number;choose:(size:number)=>void;disabled?:boolean}) {
   return <label className="sql-page-size">Rows per page <select aria-label="Rows per page" value={size} disabled={disabled}
@@ -14,10 +31,11 @@ export function ResultPageSize({size,choose,disabled}: {size:number;choose:(size
   </select></label>;
 }
 
-export function EditorResultPages({readPage,statement,summary,visible,canRead,query,sqlite=false,duckdb=false,sqlserver=false,pageSize,choosePageSize,exportSource}:{
+export function EditorResultPages({readPage,statement,summary,visible,canRead,query,sqlite=false,duckdb=false,sqlserver=false,pageSize,choosePageSize,exportSource,footerNotice}:{
   readPage:(page:number,size?:number)=>Promise<EditorPage|MysqlEditorPage>; statement:number;
   summary:{rows:string;pages:number;limited:boolean;incomplete?:boolean}; sqlite?:boolean; duckdb?:boolean; visible:boolean; canRead:boolean; query:string;
   pageSize?:number; choosePageSize?:(size:number)=>void; sqlserver?:boolean; exportSource?:Omit<QueryResultSource,"page">;
+  footerNotice?:ReactNode;
 }) {
   const [wanted,setWanted] = useState(0), [retry,setRetry] = useState(0);
   const [loaded,setLoaded] = useState<{index:number;size?:number;data:EditorPage|MysqlEditorPage} | null>(null), [error,setError] = useState("");
@@ -63,7 +81,8 @@ export function EditorResultPages({readPage,statement,summary,visible,canRead,qu
           <QueryExportButton disabled={!currentPage} request={{kind:"retained",source:{...exportSource,page:{index:loaded.index,size:loaded.size??null}}}}/>}
         <button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search"/>Inspect value</button>
         <button aria-label="Previous result page" disabled={!canRead || pos===0 || !!choosePageSize && !currentPage} onClick={()=>turn(-1)}>‹</button><span>{pageLabel}</span>
-        <button aria-label="Next result page" disabled={!canRead || pos+1>=pages || !!choosePageSize && !currentPage} onClick={()=>turn(1)}>›</button></span></div>
+        <button aria-label="Next result page" disabled={!canRead || pos+1>=pages || !!choosePageSize && !currentPage} onClick={()=>turn(1)}>›</button></span>
+      {footerNotice}</div>
     {visible && inspecting && loaded && value && <CellInspector sqlite={sqlite} duckdb={duckdb} query={sqlserver?undefined:query + " · Statement " + (statement+1)}
       value={value} column={loaded.data.columns[selected[1]]} row={String(first+BigInt(selected[0]))} close={()=>setInspecting(false)}/>}
   </>;

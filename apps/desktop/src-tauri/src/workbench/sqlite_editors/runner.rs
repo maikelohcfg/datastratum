@@ -75,6 +75,7 @@ impl View {
                 rows: summary.rows,
                 pages: summary.pages,
                 limited: summary.limited,
+                retention_warning: out.retention_warning.clone(),
             })
         } else {
             None

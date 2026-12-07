@@ -27,6 +27,7 @@ pub struct MysqlResultSummary {
     pub pages: u32,
     pub limited: bool,
     pub incomplete: bool,
+    pub storage_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

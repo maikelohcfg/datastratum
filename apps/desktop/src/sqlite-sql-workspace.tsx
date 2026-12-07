@@ -4,7 +4,7 @@ import type { Column, SqliteEditorSnapshot } from "../../../packages/contracts/s
 import { invoke } from "./native";
 import type { CatalogCompletion } from "./sql-editor";
 import { Icon } from "./icons";
-import { QueryExportButton } from "./query-export";
+import { QueryExportButton, useResultExport } from "./query-export";
 import { clamp, usePaneSize } from "./layout";
 import { sqliteEditor, sqliteSessionStatus, sqliteTransaction } from "./sqlite-editor-native";
 import { SqliteSqlResults } from "./sqlite-sql-results";
@@ -23,9 +23,10 @@ export default function SqliteSqlWorkspace({initial,receipt,available,retired,vi
   const [height,setHeight]=useState<number|null>(null), size=usePaneSize(dock);
   const max=Math.max(76,size.height-99), min=Math.min(138,max), resultHeight=clamp(height ?? size.height*.51,min,max);
   const run=useSqliteEditorRun(initial,available), snapshot=run.snapshot;
+  const resultExport=useResultExport(visible,(job,source)=>run.startExport(job.id,source.sql),job=>void run.settleExport(job.id));
   const uncertainOutcome=snapshot.batch?.statements.some(s=>s.state==="outcome_unknown");
   const lost=!snapshot.available || snapshot.transaction==="unknown" || !!uncertainOutcome;
-  const busy=run.working || run.exporting || !!snapshot.batch?.active;
+  const busy=run.working || run.exporting || resultExport.active || !!snapshot.batch?.active;
   const exportSql=useRef("");
   const catalog=useMemo<CatalogCompletion>(()=>({dialect:"sqlite",schema:"main",lookup:(scope,prefix)=>
     scope.schema!=="main" ? Promise.resolve([]) : invoke<Column[]>("sqlite_catalog_complete",{
@@ -79,8 +80,9 @@ export default function SqliteSqlWorkspace({initial,receipt,available,retired,vi
           {run.uncertain && <button className="text-action" disabled={run.working} onClick={()=>void run.refresh()}>Check status</button>}
           <button className="text-action" onClick={newQuery}>Open fresh query</button></div>:null}
       {run.notice && <div className="sql-warning" role="status">{run.notice}</div>}
+      {resultExport.view}
       <SqliteSqlResults snapshot={snapshot} owner={run.owner} sourceActive={available} visible={visible} name={name} submitted={run.submitted} cancelPending={run.cancelPending}
-        layout={{visible:true,height:resultHeight,max,min,resize:setHeight}}/>
+        layout={{visible:true,height:resultHeight,max,min,resize:setHeight}} canRunExport={!locked} reviewExport={resultExport.review}/>
     </div>
     {visible && menu && <SqlActionDialog title={menu==="tx"?"Editor transaction":"Run SQL"} detail={name+" · "+id+" · "+sqliteSessionStatus(snapshot)} close={()=>setMenu(null)}>
       {menu==="run"?<><button disabled={!canRun("statement")} onClick={()=>execute("statement")}>Run current statement</button>

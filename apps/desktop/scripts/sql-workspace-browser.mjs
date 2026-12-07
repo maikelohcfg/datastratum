@@ -109,6 +109,11 @@ export function installSqlFixture() {
       if (window.probeUnavailable) throw "Fixture presence unavailable.";
       return sessions.has(args.editorId);
     }
+    if (command === "query_export_options") {
+      const source=args.request.source, snap=sessions.get(source.editorId);
+      if(args.request.kind!=="run" || source.sessionId!==target.sessionId || source.previousRunId!==snap?.batch?.id) throw "Wrong export scope";
+      return {formats:[{format:"csv",reason:null}],reviewSql:source.sql.slice(source.start,source.end)};
+    }
     const snap = sessions.get(args.editorId);
     if (!snap || args.sessionId !== target.sessionId) throw "Wrong editor identity";
     if (["editor_estimate", "editor_estimate_status", "editor_cancel_estimate"].includes(command)) {
@@ -150,6 +155,7 @@ export function installSqlFixture() {
       if (mode === "parameter_type_error") Object.assign(statements[0], {
         state: "failed", pages: 0, rows: "0", sqlstate: "42P18", message: "PostgreSQL reported SQLSTATE 42P18.",
       });
+      if (mode === "capped") Object.assign(statements.at(-1), { rows:"500", retainedRows:"2" });
       if (mode === "unknown") { snap.transaction = "unknown"; statements[0].state = "outcome_unknown"; statements[0].message = "Acknowledgement unavailable."; }
       snap.batch = { id: args.requestId, scope: args.scope, active: mode === "busy", cancelRequested: false, statements };
       window.nextSqlState = undefined;
@@ -511,6 +517,27 @@ export async function verifySqlWorkspace(browser, origin, watch) {
     assert.ok(box && box.x >= 0 && box.x + box.width <= width, "Run statement off screen at " + width);
   }
   await page.setViewportSize({ width: 1440, height: 900 });
+  const cappedStatements=["SELECT :first::integer;","SELECT :second::integer;"],cappedSql=cappedStatements.join("\n");
+  await setText(2,cappedSql);
+  await page.evaluate(statements=>{
+    window.nextSqlState="capped";
+    window.sqlBindingCases=statements.map((text,index)=>({text,keys:[index ? ":second" : ":first"],
+      occurrences:[{keyIndex:0,from:7,to:index ? 14 : 13,cast:"integer"}]}));
+  },cappedStatements);
+  await button("Run all").click();
+  await page.getByRole("textbox",{name:"Value for :first"}).fill("12");
+  await page.getByRole("textbox",{name:"Value for :second"}).fill("34");
+  await button("Run 2 statements").click();await tab("Statement 2, Completed").click();
+  await note("Query completed. Showing the first 2 rows.").waitFor();
+  assert.equal(await page.locator(".sql-warning:visible").count(),0);
+  await setText(2,"SELECT 56;");
+  await button("Run and export all rows…").click();
+  const cappedReview=page.getByRole("dialog",{name:"Run and export"});
+  await cappedReview.getByText(cappedStatements[1],{exact:true}).waitFor();
+  const cappedExport=(await calls("query_export_options")).at(-1).request.source;
+  assert.deepEqual(cappedExport.bindings,[{key:":second",value:"34"}]);
+  assert.equal(cappedExport.sql,(await starts()).at(-1).source);
+  await cappedReview.getByRole("button",{name:"Back"}).click();
   async function openAttachedBlank(n){
     await newDoc.click();await editor(n).waitFor();
     await button("Transaction · Idle").click();await button("Begin transaction").click();

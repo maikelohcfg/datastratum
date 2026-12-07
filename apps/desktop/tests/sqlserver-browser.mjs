@@ -22,7 +22,7 @@ function host(){
       assertObject(source.sessionId===source.editorId && sessions.has(source.sessionId));
       const current=results.get(source.sessionId);
       if(a.request.kind==="retained")assertObject(current.receipt.runId===source.runId);
-      const reviewSql=a.request.kind==="run"?source.sql.slice(source.start,source.end):null;
+      const reviewSql=a.request.kind==="run"?(source.start===source.end?source.sql:source.sql.slice(source.start,source.end)):null;
       if(cmd==="query_export_options")return {
         formats:[{format:"csv",reason:null}],entireUnavailable:a.request.kind==="retained" && current.sets[source.result].limited?"Retention ended.":null,
         pageUnavailable:null,rows:a.request.kind==="retained"?"1050":null,pageRows:a.request.kind==="retained"?"50":null,
@@ -79,6 +79,7 @@ function host(){
       if(fixture.mode==="fail"){Object.assign(tx,fixture.error.transaction);throw fixture.error;}
       if(fixture.mode==="slow")return new Promise((_,reject)=>{fixture.cancel={id:a.requestId,sid:a.sessionId,reply:()=>reject({...fixture.error,kind:"cancelled",number:null,state:null,severity:null,line:null,transaction:tx,completedBatches:0})};});
       if(fixture.mode==="unknown")throw {...fixture.error,kind:"outcome_unknown",connectionRetired:true,transaction:null};
+      if(fixture.mode==="capped")return outcome(a,tx,[{batchIndex:0,columns:[{name:"value",nativeType:"int"}],rows:[[{kind:"int64",value:"99"}]],limited:true}],1);
       return outcome(a,tx,[{batchIndex:0,columns:[{name:"amount",nativeType:"decimal"}],rows:Array.from({length:1050},(_,i)=>[
         {kind:"decimal",value:i===0?"-9007199254740993.0100":String(i+1)+".0000"}]),limited:false},
         {batchIndex:1,columns:[{name:"payload",nativeType:"varbinary"}],rows:[[{kind:"bytes",value:[0,255]}]],limited:true}],2);
@@ -138,7 +139,10 @@ export async function verifySqlserver(browser,origin,watch){
     assert.deepEqual(exportPage.request.source.page,{index:1,size:1000});
     assert.equal(exportPage.request.source.runId,page.runId);
     assert.equal((await calls("sqlserver_execute")).length,runCount);
-    await doc().getByLabel("Result set").selectOption("1");await doc().getByText(/Result retention ended/).waitFor();await b("Inspect value").click();
+    await doc().getByLabel("Result set").selectOption("1");await doc().getByText("Query completed. Showing the first row.",{exact:true}).waitFor();
+    assert.equal(await doc().locator(".sql-warning:visible").count(),0);
+    assert.equal(await b("Run and export all rows…").count(),0);
+    await b("Inspect value").click();
     await p.getByRole("dialog",{name:"Inspect value"}).getByText("00 FF",{exact:true}).waitFor();await p.keyboard.press("Escape");
     await b("Export…").click();
     exportDialog=p.getByRole("dialog",{name:"Export query result"});
@@ -167,6 +171,11 @@ export async function verifySqlserver(browser,origin,watch){
     assert.equal(exportRun.request.source.previousRunId,"retained-"+selected.requestId);
     assert.equal(exportRun.request.source.sql.slice(exportRun.request.source.start,exportRun.request.source.end),"SELECT 2;");
     assert.equal((await calls("sqlserver_execute")).length,runCount+1);
+    await mode("capped");await area.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText("SELECT 99;");
+    await b("Run all").click();await doc().getByText("Query completed. Showing the first row.",{exact:true}).waitFor();
+    await area.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText("SELECT 42;");
+    await b("Run and export all rows…").click();await runDialog.getByText("SELECT 99;",{exact:true}).waitFor();
+    await runDialog.getByRole("button",{name:"Back"}).click();await mode("");
     await b("Transaction · Idle").click();await b("Begin transaction").click();await b("Transaction · Active").waitFor();await b("New SQL editor").click();
     await b("Transaction · Idle").waitFor();await p.getByRole("tab",{name:"Query 1",exact:true}).click();await b("Transaction · Active").waitFor();
     await mode("fail");await b("Run all").click();await doc().getByText(/Number 2627 · State 1 · Severity 14 · Line 3/).waitFor();

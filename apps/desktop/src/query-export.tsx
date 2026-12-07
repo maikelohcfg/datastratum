@@ -1,5 +1,5 @@
 import {useContext,useEffect,useRef,useState} from "react";
-import type {ExportDestination,ExportFormat,ExportJob,QueryExportOptions,QueryExportRequest,QueryExportScope} from "../../../packages/contracts/src/index";
+import type {ExportDestination,ExportFormat,ExportJob,QueryExportOptions,QueryExportRequest,QueryExportScope,QueryRunSource} from "../../../packages/contracts/src/index";
 import {exportNative} from "./export-native";
 import {formatGuides} from "./export-formats";
 import {Icon} from "./icons";
@@ -41,6 +41,19 @@ export function QueryExportButton({request,disabled,label,runLabel,onAccepted,on
     {source && <QueryExportDialog request={source} runLabel={runLabel} close={()=>setSource(null)} accepted={latest=>{setJob(latest);setSource(null);onAccepted?.(latest);}}/>}
     {job && <QueryExportProgress initial={job} onSettled={latest=>{setJob(latest);onSettled?.(latest);}}/>}
   </>;
+}
+
+/** Keep a result's export review and progress alive when executing replaces that result. */
+export function useResultExport(visible:boolean,onAccepted:(job:ExportJob,source:QueryRunSource)=>void,onSettled:(job:ExportJob)=>void) {
+  const [request,review]=useState<Extract<QueryExportRequest,{kind:"run"}>|null>(null);
+  const [job,setJob]=useState<ExportJob|null>(null);
+  useEffect(()=>{if(!visible)review(null);},[visible]);
+  return {review,active:!!job&&activePhase(job.phase),view:<>
+    {visible && request && <QueryExportDialog request={request} close={()=>review(null)} accepted={value=>{
+      onAccepted(value,request.source);setJob(value);review(null);
+    }}/>}
+    {job && <QueryExportProgress initial={job} onSettled={value=>{setJob(value);onSettled(value);}}/>}
+  </>};
 }
 
 export function QueryExportDialog({request,runLabel,close,accepted}: {

@@ -25,6 +25,11 @@ function editorHost() {
     if(state==="completed")batch.statements[0].result={rows:"2",pages:2,limited:false};
   };
   window.__TAURI_INTERNALS__.invoke=async(cmd,a)=>{
+    if(cmd==="query_export_options"){
+      const source=a.request.source, doc=docs.get(source.editorId);
+      if(a.request.kind!=="run" || source.sessionId!==doc?.sessionId || source.previousRunId!==doc.batch?.id)throw "Wrong export scope";
+      return {formats:[{format:"csv",reason:null}],reviewSql:source.sql.slice(source.start,source.end)};
+    }
     if(!cmd.startsWith("duckdb_editor_"))return upstream(cmd,a);
     const op=cmd.slice("duckdb_editor_".length);f.calls.push([op,copy(a)]);
     const {receipt}=window.duck.current;
@@ -143,7 +148,12 @@ export async function verifyDuckdbSql(browser,origin,watch) {
     await set({limited:true,lose:true});
     await paste(1,"SELECT 1;\nSELECT * FROM other_table;\nSELECT 9;");await run();await tab("Statement 2 · Refused").waitFor();
     await text("Read only from this tab’s admitted relation.").waitFor();await tab("Statement 3 · Not sent").waitFor();
-    await tab("Statement 1 · Completed").click();await page.getByText(/Retention limit reached/).waitFor();
+    await tab("Statement 1 · Completed").click();await text("Query completed. Showing the first 2 rows.").waitFor();
+    assert.equal(await page.locator(".sql-warning:visible").count(),0);
+    await paste(1,"SELECT 42;");await button("Run and export all rows…").click();
+    const exportDialog=page.getByRole("dialog",{name:"Run and export"});
+    await exportDialog.getByText("SELECT 1;",{exact:true}).waitFor();
+    await exportDialog.getByRole("button",{name:"Back"}).click();
     await paste(1,"SELECT absent_col;");await run();await text("Binder").waitFor();
     await set({slow:true});await paste(1,"SELECT 1;\nSELECT 2;");await run();
     const first=(await calls("run")).at(-1).editorId;await tab("Query 2").click();await run();

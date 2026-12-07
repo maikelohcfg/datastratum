@@ -8,6 +8,9 @@ pub struct SqliteEditorResult {
     pub rows: String,
     pub pages: u32,
     pub limited: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retention_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

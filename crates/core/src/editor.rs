@@ -93,6 +93,9 @@ pub struct EditorStatement {
     pub state: EditorState,
     pub pages: u32,
     pub rows: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retained_rows: Option<String>,
     pub affected_rows: Option<String>,
     pub command_tag: Option<String>,
     pub sqlstate: Option<String>,

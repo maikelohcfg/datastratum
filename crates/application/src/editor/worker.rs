@@ -474,7 +474,10 @@ async fn execute_batch(
             let batch = live.batch.as_mut().expect("owned batch");
             let view = &mut batch.view.statements[index];
             let affected = render(view, result, statement, delivery_failure);
-            if export.is_some() && !preview.load(std::sync::atomic::Ordering::Relaxed) {
+            if export.is_some()
+                && !preview.load(std::sync::atomic::Ordering::Relaxed)
+                && view.retained_rows.is_none()
+            {
                 let note = "The editor could not retain the full preview. See the export job for file status.";
                 if let Some(message) = &mut view.message {
                     message.push(' ');
@@ -557,26 +560,31 @@ async fn receive_event(
     export: Option<QueryExportSink>,
     preview: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), EditorError> {
-    let Some(sink) = export else {
-        return receive(shared, index, id, context, event).await;
-    };
     use std::sync::atomic::Ordering;
     match event {
         Event::Columns(columns) => {
+            let Some(sink) = export else {
+                return receive(shared, index, id, context, Event::Columns(columns)).await;
+            };
             receive(shared, index, id, context, Event::Columns(columns.clone())).await?;
             if !columns.is_empty() && !sink.is_closed() {
                 let _ = sink.send(QueryExportChunk::Columns(columns)).await;
             }
         }
         Event::Page(page) => {
-            if !sink.is_closed() {
+            if let Some(sink) = &export
+                && !sink.is_closed()
+            {
                 let _ = sink.send(QueryExportChunk::Rows(page.rows.clone())).await;
             }
             if preview.load(Ordering::Relaxed)
-                && receive(shared, index, id, context, Event::Page(page))
-                    .await
-                    .is_err()
+                && let Err(error) = receive(shared, index, id, context, Event::Page(page)).await
             {
+                // A preview quota ends retention. The driver still waits for the
+                // server's terminal result within the existing execution deadline.
+                if export.is_none() && !matches!(error, EditorError::RetentionQuota) {
+                    return Err(error);
+                }
                 preview.store(false, Ordering::Relaxed);
             }
         }
@@ -606,10 +614,17 @@ async fn receive(
         }
         Event::Page(page) => {
             let count = page.rows.len() as u64;
-            shared
+            let result = shared
                 .results
                 .access(move |store| store.append(&context, page))
-                .await?;
+                .await;
+            if matches!(result, Err(EditorError::RetentionQuota)) {
+                let mut state = shared.lock();
+                let batch = state.batch.as_mut().expect("owned batch");
+                batch.view.statements[index].retained_rows =
+                    Some(batch.outputs[index].retained_rows.to_string());
+            }
+            result?;
             let first = {
                 let mut state = shared.lock();
                 let batch = state.batch.as_mut().expect("owned batch");

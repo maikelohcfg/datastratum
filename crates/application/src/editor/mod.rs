@@ -66,6 +66,8 @@ pub enum EditorError {
     ExportStatement,
     #[error("The result store could not retain this output within its limits.")]
     Storage,
+    #[error("The result storage quota was reached.")]
+    RetentionQuota,
     #[error(
         "PostgreSQL did not confirm that this session ended or that it rolled back its transaction."
     )]
@@ -102,7 +104,10 @@ impl EditorResults {
         tokio::task::spawn_blocking(move || operation(&mut store))
             .await
             .map_err(|_| EditorError::Worker)?
-            .map_err(|_| EditorError::Storage)
+            .map_err(|error| match error {
+                datastratum_results::Error::Quota => EditorError::RetentionQuota,
+                _ => EditorError::Storage,
+            })
     }
 }
 
@@ -450,6 +455,7 @@ impl Shared {
                 state: EditorState::Queued,
                 pages: 0,
                 rows: "0".into(),
+                retained_rows: None,
                 affected_rows: None,
                 command_tag: None,
                 sqlstate: None,
