@@ -433,6 +433,53 @@ pub(crate) fn data_movement_setups_remove(
 
 #[cfg(test)]
 #[test]
+fn packaged_workbench_capability_allows_registered_movement_commands() {
+    use std::collections::BTreeSet;
+
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+    let capability = config["app"]["security"]["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|capability| capability["identifier"] == "main-shell")
+        .unwrap();
+    assert_eq!(
+        capability["windows"],
+        serde_json::json!(["main", "workbench-*"])
+    );
+    let permissions: BTreeSet<_> = capability["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|permission| permission.starts_with("allow-data-movement-"))
+        .map(str::to_owned)
+        .collect();
+    let registered: BTreeSet<_> = include_str!("../../build.rs")
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+        .filter(|command| command.starts_with("data_movement_"))
+        .map(|command| format!("allow-{}", command.replace('_', "-")))
+        .collect();
+    let handlers: BTreeSet<_> = include_str!("../main.rs")
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("data_movement::")?
+                .strip_suffix(',')
+        })
+        .filter_map(|path| path.rsplit("::").next())
+        .filter(|command| command.starts_with("data_movement_"))
+        .map(|command| format!("allow-{}", command.replace('_', "-")))
+        .collect();
+    assert!(registered.contains("allow-data-movement-review"));
+    assert_eq!(registered, handlers);
+    assert_eq!(permissions, registered);
+}
+
+#[cfg(test)]
+#[test]
 fn saved_setup_store_reopens_without_connection_sessions() {
     use datastratum_core::{MovementColumnMapping, MovementEngine, MovementWriteMode};
 
