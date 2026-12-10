@@ -5,6 +5,108 @@ use datastratum_core::{
 };
 use datastratum_sqlserver::{Session, grid::GridPlan};
 use std::collections::HashMap;
+use tokio::sync::mpsc;
+
+#[tokio::test]
+#[ignore = "requires the project-owned TLS SQL Server fixture"]
+async fn sqlserver_transfer_uses_native_text_and_uuid_key_equality() {
+    let mut setup = Session::connect(fixture()).await.unwrap();
+    let first_uuid = "aa000000-0000-4000-8000-000000000001";
+    let second_uuid = "aa000000-0000-4000-8000-000000000002";
+    for (suffix, collation, case_disposition) in [
+        ("binary", "Latin1_General_100_BIN2", Disposition::Inserted),
+        ("folded", "Latin1_General_100_CI_AS", Disposition::Skipped),
+    ] {
+        let name = format!("movement_text_{}_{}", setup.identity().spid, suffix);
+        run(&mut setup, &format!(
+            "CREATE TABLE dbo.{name} (token uniqueidentifier NOT NULL, code nvarchar(32) COLLATE {collation} NOT NULL,
+             payload nvarchar(32) NOT NULL, PRIMARY KEY (token,code));
+             INSERT INTO dbo.{name} VALUES ('{first_uuid}',N'Case',N'local case'),('{first_uuid}',N'Pad',N'local pad');"
+        )).await;
+        let mut writer = Session::connect(fixture()).await.unwrap();
+        let object = writer
+            .objects_matching(0, 10, &name, Some("dbo"), true)
+            .await
+            .unwrap()
+            .items
+            .remove(0);
+        let table = writer.grid_table(object.id).await.unwrap();
+        let row = |token: &str, code: &str, payload: &str| {
+            vec![
+                Value::Uuid(token.into()),
+                Value::Text(code.into()),
+                Value::Text(payload.into()),
+            ]
+        };
+        let rows = [
+            row(first_uuid, "case", "source case"),
+            row(first_uuid, "Pad ", "source pad"),
+            row(second_uuid, "Case", "other uuid"),
+        ];
+        let (send, keys) = mpsc::channel(2);
+        send.send(rows.iter().map(|row| row[..2].to_vec()).collect())
+            .await
+            .unwrap();
+        drop(send);
+        writer.movement_check_text_keys(&table, keys).await.unwrap();
+        let columns = ["token".into(), "code".into(), "payload".into()];
+        let plan = GridPlan::movement_keyed(&table, &columns, &rows, Mode::InsertMissing).unwrap();
+        let (first, effects) = writer.grid_apply_keyed(&plan).await;
+        assert_eq!(first.state, TableApplyState::Committed, "{:?}", first.error);
+        assert_eq!(
+            effects,
+            [
+                case_disposition,
+                Disposition::Skipped,
+                Disposition::Inserted
+            ]
+        );
+        let (second, effects) = writer.grid_apply_keyed(&plan).await;
+        assert_eq!(
+            second.state,
+            TableApplyState::Committed,
+            "{:?}",
+            second.error
+        );
+        assert_eq!(effects, [Disposition::Skipped; 3]);
+
+        let mut check = Session::connect(fixture()).await.unwrap();
+        let (send, keys) = mpsc::channel(2);
+        send.send(vec![row(first_uuid, "Pad", "first")[..2].to_vec()])
+            .await
+            .unwrap();
+        send.send(vec![row(first_uuid, "Pad ", "second")[..2].to_vec()])
+            .await
+            .unwrap();
+        drop(send);
+        let duplicate = check
+            .movement_check_text_keys(&table, keys)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(duplicate.number, Some(2601 | 2627)),
+            "{duplicate:?}"
+        );
+
+        let values = run(
+            &mut setup,
+            &format!("SELECT payload FROM dbo.{name} ORDER BY payload;"),
+        )
+        .await;
+        let mut expected = vec!["local case", "local pad", "other uuid"];
+        if case_disposition == Disposition::Inserted {
+            expected.push("source case");
+        }
+        assert_eq!(
+            values.sets[0].rows,
+            expected
+                .into_iter()
+                .map(|text| vec![Value::Text(text.into())])
+                .collect::<Vec<_>>()
+        );
+        run(&mut setup, &format!("DROP TABLE dbo.{name};")).await;
+    }
+}
 
 #[tokio::test]
 #[ignore = "requires the project-owned TLS SQL Server fixture"]
@@ -531,6 +633,22 @@ async fn sqlserver_movement_copies_typed_batches_and_verifies_schema() {
             batch.len() as u64
         );
     }
+    let mut current = Vec::new();
+    Session::connect(fixture())
+        .await
+        .unwrap()
+        .movement_observe(
+            &target_table,
+            &columns,
+            &[
+                vec![batches[0][0][0].clone()],
+                vec![Value::Int64("0".into())],
+            ],
+            |row| current.push(row),
+        )
+        .await
+        .unwrap();
+    assert_eq!(current, [Some(batches[0][0].clone()), None]);
 
     let ddl = vec![
         format!("CREATE TABLE dbo.{absent} (id int PRIMARY KEY)"),

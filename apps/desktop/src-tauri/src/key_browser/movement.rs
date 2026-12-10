@@ -42,10 +42,12 @@ impl KeyBrowser {
             KeyEngine::Redis => MovementEngine::Redis,
             KeyEngine::Valkey => MovementEngine::Valkey,
         };
-        let mut endpoint = network_endpoint(workspace, engine, &session.target);
-        if let Err(error) = session.client.movement() {
-            endpoint.write_blocker = Some(explain(error));
-        }
+        let target = session.target.clone();
+        let profiles = session.source.profiles.clone();
+        let write_blocker = session.client.movement().err().map(explain);
+        drop(state);
+        let mut endpoint = network_endpoint(workspace, engine, &target, profiles.as_ref()).await;
+        endpoint.write_blocker = write_blocker;
         Some(endpoint)
     }
 

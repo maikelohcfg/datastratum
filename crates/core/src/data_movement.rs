@@ -43,6 +43,10 @@ pub struct MovementEndpoint {
     pub database: String,
     pub environment: String,
     pub write_blocker: Option<String>,
+    /// Opaque binding for a saved network connection route and database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub setup_binding: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -162,6 +166,37 @@ pub struct MovementReview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tables: Option<Vec<MovementTableReview>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub setup_available: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementSetupEndpoint {
+    pub engine: MovementEngine,
+    pub name: String,
+    pub database: String,
+    pub environment: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementSetupSummary {
+    pub id: String,
+    pub revision: u32,
+    pub name: String,
+    pub source: MovementSetupEndpoint,
+    pub destination: MovementSetupEndpoint,
+    pub table_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementSetupDraft {
+    pub setup: MovementSetupSummary,
+    pub review: MovementReview,
+    pub changed_tables: Vec<DiagramObjectRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -206,6 +241,29 @@ pub struct MovementReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub resumable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub verification_target: Option<MovementVerificationTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub destination_observation: Option<MovementDestinationObservation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementVerificationTarget {
+    pub engine: MovementEngine,
+    pub database: String,
+    pub object: DiagramObjectRef,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementDestinationObservation {
+    pub matched: u32,
+    pub different: u32,
+    pub missing: u32,
+    pub observed_at: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

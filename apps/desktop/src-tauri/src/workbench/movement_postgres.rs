@@ -2,6 +2,7 @@
 mod tests;
 
 use super::{EditorSource, State, Workbench};
+use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::{
     data_movement::adapter::{
         BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, PAGE_BYTES, PAGE_ROWS,
@@ -220,6 +221,7 @@ async fn describe(session: &mut Session, table: &NativeTable) -> Result<Table, S
         object: DiagramObjectRef::new(&table.schema, &table.name),
         physical_identity: identity.physical,
         revision: identity.revision,
+        setup_revision: Some(identity.setup_revision),
         columns,
         primary_key,
         unique_keys: Vec::new(),
@@ -692,18 +694,31 @@ impl Relational for PostgresMovement {
             if keys.is_empty() {
                 return Err(CHANGED.into());
             }
-            let conflict = keys.iter().map(|&i| names[i].as_str()).collect::<Vec<_>>().join(", ");
+            let key = native.key.as_ref().filter(|key| key.primary).ok_or(CHANGED)?;
+            let constraint = query(
+                session,
+                "SELECT conname::pg_catalog.text FROM pg_catalog.pg_constraint WHERE conrelid=$1 AND conindid=$2 AND contype='p' AND convalidated AND NOT condeferrable",
+                &[&native.oid, &key.index_oid],
+                1,
+            ).await?;
+            let conflict = match constraint.as_slice() {
+                [row] => match row.as_slice() {
+                    [Value::Text(name)] => quote(name),
+                    _ => return Err(CHANGED.into()),
+                },
+                _ => return Err(CHANGED.into()),
+            };
             let key_predicate = keys.iter().enumerate().map(|(i, &key)| {
-                format!("{} = ${}", names[key], i + 1)
+                format!("{} OPERATOR(pg_catalog.=) ${}", names[key], i + 1)
             }).collect::<Vec<_>>().join(" AND ");
             let update_predicate = keys.iter().map(|&key| {
-                format!("{} = ${}", names[key], key + 1)
+                format!("{} OPERATOR(pg_catalog.=) ${}", names[key], key + 1)
             }).collect::<Vec<_>>().join(" AND ");
             let path = native.qualified_name();
             let names = names.join(", ");
             let lookup = format!("SELECT 1 FROM ONLY {path} WHERE {key_predicate} LIMIT 1");
             let insert = format!(
-                "INSERT INTO {path} ({names}) VALUES ({}) ON CONFLICT ({conflict}) DO NOTHING RETURNING {names}, xmin::text",
+                "INSERT INTO {path} ({names}) VALUES ({}) ON CONFLICT ON CONSTRAINT {conflict} DO NOTHING RETURNING {names}, xmin::text",
                 placeholders(columns.len())
             );
             let update = format!(
@@ -809,7 +824,7 @@ impl Relational for PostgresMovement {
             .primary_key
             .iter()
             .enumerate()
-            .map(|(index, name)| format!("{} = ${}", quote(name), index + 1))
+            .map(|(index, name)| format!("{} OPERATOR(pg_catalog.=) ${}", quote(name), index + 1))
             .collect::<Vec<_>>()
             .join(" AND ");
         let sql = format!(
@@ -829,6 +844,62 @@ impl Relational for PostgresMovement {
         }
         self.check_current().await?;
         Ok(matched)
+    }
+
+    fn can_observe_destination(&self) -> bool {
+        true
+    }
+
+    fn verification_authority(&self) -> Option<String> {
+        match &self.source {
+            EditorSource::Saved(_, owner, _) => Some(authority_digest(owner)),
+            EditorSource::Launcher(_) => None,
+        }
+    }
+
+    async fn observe_destination(
+        &self,
+        table: &Table,
+        evidence: &Evidence,
+    ) -> Result<Counts, String> {
+        let mut connection = self.fresh().await?;
+        let session = &mut connection.session;
+        let native = self.admitted(session, table, true).await?;
+        if evidence.match_columns != table.primary_key
+            || evidence.columns.is_empty()
+            || evidence
+                .columns
+                .iter()
+                .any(|name| !table.columns.iter().any(|column| &column.name == name))
+        {
+            return Err(CHANGED.into());
+        }
+        let names = evidence
+            .columns
+            .iter()
+            .map(|name| quote(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let predicate = table
+            .primary_key
+            .iter()
+            .enumerate()
+            .map(|(index, name)| format!("{} = ${}", quote(name), index + 1))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let sql = format!(
+            "SELECT {names} FROM ONLY {} WHERE {predicate} LIMIT 2",
+            native.qualified_name()
+        );
+        let mut counts = Counts::default();
+        for key in &evidence.keys {
+            let mut rows = bound_query(session, &sql, key, 2).await?;
+            if rows.len() > 1 {
+                return Err(CHANGED.into());
+            }
+            evidence.observe(&mut counts, rows.pop());
+        }
+        Ok(counts)
     }
 
     async fn verify_skipped(
@@ -870,7 +941,7 @@ impl Relational for PostgresMovement {
             .primary_key
             .iter()
             .enumerate()
-            .map(|(i, key)| format!("{} = ${}", quote(key), i + 1))
+            .map(|(i, key)| format!("{} OPERATOR(pg_catalog.=) ${}", quote(key), i + 1))
             .collect::<Vec<_>>()
             .join(" AND ");
         let sql = format!(

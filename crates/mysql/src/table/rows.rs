@@ -35,7 +35,9 @@ pub(super) fn parameter(v: &Value) -> Res<Wire> {
         Value::Temporal(s) => {
             Wire::Bytes(s.strip_suffix("+00:00").unwrap_or(s).as_bytes().to_owned())
         }
-        Value::Decimal(s) | Value::Text(s) | Value::Json(s) => Wire::Bytes(s.as_bytes().to_owned()),
+        Value::Decimal(s) | Value::Text(s) | Value::Json(s) | Value::Uuid(s) => {
+            Wire::Bytes(s.as_bytes().to_owned())
+        }
         _ => return Err(TableFailure::Invalid.into()),
     })
 }
@@ -47,9 +49,14 @@ pub(super) fn expression_with_limit(f: &Field, max_bytes: usize) -> String {
         return "NULL".into();
     }
     let id = quoted(&f.name);
+    let bytes = if f.kind == Kind::Uuid {
+        format!("CAST(CAST({id} AS CHAR CHARACTER SET ascii) AS BINARY)")
+    } else {
+        format!("CAST({id} AS BINARY)")
+    };
     // The marker distinguishes an oversized cell from NULL and from an empty byte sequence.
     format!(
-        "CASE WHEN {id} IS NULL THEN NULL WHEN OCTET_LENGTH(CAST({id} AS BINARY))>{max_bytes} THEN X'00' ELSE CONCAT(X'01',CAST({id} AS BINARY)) END"
+        "CASE WHEN {id} IS NULL THEN NULL WHEN OCTET_LENGTH({bytes})>{max_bytes} THEN X'00' ELSE CONCAT(X'01',{bytes}) END"
     )
 }
 pub(super) fn decode(value: Wire, f: &Field) -> Res<Option<Value>> {
@@ -76,6 +83,11 @@ pub(super) fn decode(value: Wire, f: &Field) -> Res<Option<Value>> {
     Ok(Some(match f.kind {
         Kind::Bytes => Value::Bytes(data.to_owned()),
         Kind::Text | Kind::Enum(_) => Value::Text(text()?),
+        Kind::Uuid => Value::Uuid(
+            uuid::Uuid::parse_str(&text()?)
+                .map_err(|_| TableFailure::Changed)?
+                .to_string(),
+        ),
         Kind::Json => Value::Json(text()?),
         Kind::Boolean => Value::Bool(match data {
             [0] => false,

@@ -69,9 +69,12 @@ fn temporal(value: &str) -> String {
     }
 }
 
-pub(super) fn matches_cells(row: &Row, expected: &[(usize, Value)]) -> bool {
+pub(super) fn matches_cells<'a>(
+    row: &Row,
+    expected: impl IntoIterator<Item = &'a (usize, Value)>,
+) -> bool {
     expected
-        .iter()
+        .into_iter()
         .all(|(index, value)| match (row.get(*index), value) {
             (Some(Value::Decimal(a)), Value::Decimal(b)) => decimal(a) == decimal(b),
             (Some(Value::Temporal(a)), Value::Temporal(b)) => temporal(a) == temporal(b),
@@ -100,6 +103,100 @@ fn literal(name: &str) -> Result<String, Error> {
 }
 
 impl Session {
+    pub async fn movement_check_text_keys(
+        &mut self,
+        table: &GridTable,
+        mut keys: mpsc::Receiver<Vec<Row>>,
+    ) -> Result<(), Error> {
+        if table.key.is_empty() {
+            return Err(Error::new(Kind::Invalid));
+        }
+        let mut fields = Vec::with_capacity(table.key.len());
+        let mut names = Vec::with_capacity(table.key.len());
+        for (i, &index) in table.key.iter().enumerate() {
+            let column = &table.columns[index];
+            let name = format!("k{i}");
+            let declaration = column
+                .declaration()
+                .ok_or_else(|| Error::new(Kind::UnsupportedType))?;
+            let collation = match column.collation.as_deref() {
+                None => String::new(),
+                Some(name)
+                    if !name.is_empty()
+                        && name
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') =>
+                {
+                    format!(" COLLATE {name}")
+                }
+                Some(_) => return Err(Error::new(Kind::UnsupportedType)),
+            };
+            fields.push(format!("{name} {declaration}{collation} NOT NULL"));
+            names.push(name);
+        }
+        let mut client = self.grid_client()?;
+        let preflight = async {
+            if &meta::inspect(&mut client, &self.budget, table.object_id).await? != table {
+                return Err(Error::new(Kind::TargetChanged));
+            }
+            control(
+                &mut client,
+                &self.budget,
+                &format!(
+                    "CREATE TABLE #ds_movement_seen ({}, PRIMARY KEY NONCLUSTERED ({}));",
+                    fields.join(", "),
+                    names.join(", ")
+                ),
+            )
+            .await
+        };
+        timeout(READ_TIMEOUT, preflight)
+            .await
+            .map_err(|_| Error::new(Kind::TimedOut))??;
+        while let Some(page) = keys.recv().await {
+            if !(1..=256).contains(&page.len())
+                || page.iter().any(|row| row.len() != table.key.len())
+            {
+                return Err(Error::new(Kind::Invalid));
+            }
+            // SQL Server permits up to 2,100 parameters per statement.
+            for rows in page.chunks(2000 / table.key.len()) {
+                let mut statement = Statement::new("");
+                let mut values = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let parameters = table
+                        .key
+                        .iter()
+                        .zip(row)
+                        .map(|(&index, value)| statement.typed(&table.columns[index], value, false))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    values.push(format!("({})", parameters.join(", ")));
+                }
+                statement.finalize(format!(
+                    "SET NOCOUNT ON; INSERT INTO #ds_movement_seen VALUES {}; SELECT CONVERT(int,1);",
+                    values.join(", ")
+                ));
+                timeout(
+                    READ_TIMEOUT,
+                    select_rows(&mut client, &self.budget, &statement, 1),
+                )
+                .await
+                .map_err(|_| Error::new(Kind::TimedOut))??;
+            }
+        }
+        let finish = async {
+            control(&mut client, &self.budget, "DROP TABLE #ds_movement_seen;").await?;
+            if &meta::inspect(&mut client, &self.budget, table.object_id).await? != table {
+                return Err(Error::new(Kind::TargetChanged));
+            }
+            Ok(())
+        };
+        let result = timeout(READ_TIMEOUT, finish)
+            .await
+            .unwrap_or_else(|_| Err(Error::new(Kind::TimedOut)));
+        self.settled_read(client, result).await
+    }
+
     async fn movement_rows(&mut self, statement: &str, limit: usize) -> Result<Vec<Row>, Error> {
         let mut client = self.grid_client()?;
         let result = timeout(READ_TIMEOUT, async {
@@ -237,7 +334,18 @@ impl Session {
         columns: &[String],
         rows: &[Row],
     ) -> Result<u64, Error> {
-        self.movement_verify_rows(table, columns, rows, None).await
+        self.movement_verify_rows(table, columns, rows, None, false)
+            .await
+    }
+
+    pub async fn movement_verify_keyed(
+        &mut self,
+        table: &GridTable,
+        columns: &[String],
+        rows: &[Row],
+    ) -> Result<u64, Error> {
+        self.movement_verify_rows(table, columns, rows, None, true)
+            .await
     }
 
     pub async fn movement_verify_skipped(
@@ -252,8 +360,45 @@ impl Session {
             MovementWriteMode::UpdateOnly => false,
             MovementWriteMode::Append => return Err(Error::new(Kind::Invalid)),
         };
-        self.movement_verify_rows(table, columns, rows, Some(exists))
+        self.movement_verify_rows(table, columns, rows, Some(exists), false)
             .await
+    }
+
+    pub async fn movement_observe(
+        &mut self,
+        table: &GridTable,
+        columns: &[String],
+        keys: &[Row],
+        mut observe: impl FnMut(Option<Row>) + Send,
+    ) -> Result<(), Error> {
+        let indexes = mapped_columns(table, columns)?;
+        if table.key.is_empty()
+            || !(1..=256).contains(&keys.len())
+            || keys
+                .iter()
+                .any(|key| key.len() != table.key.len() || key.contains(&Value::Null))
+        {
+            return Err(Error::new(Kind::Invalid));
+        }
+        let mut client = self.grid_client()?;
+        let result = timeout(READ_TIMEOUT, async {
+            if &meta::inspect(&mut client, &self.budget, table.object_id).await? != table {
+                return Err(Error::new(Kind::TargetChanged));
+            }
+            for key in keys {
+                let observed = observe_row(&mut client, &self.budget, table, key, false).await?;
+                observe(
+                    observed.map(|row| indexes.iter().map(|&index| row[index].clone()).collect()),
+                );
+            }
+            if &meta::inspect(&mut client, &self.budget, table.object_id).await? != table {
+                return Err(Error::new(Kind::TargetChanged));
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|_| Err(Error::new(Kind::TimedOut)));
+        self.settled_read(client, result).await
     }
 
     async fn movement_verify_rows(
@@ -262,6 +407,7 @@ impl Session {
         columns: &[String],
         rows: &[Row],
         skipped_exists: Option<bool>,
+        equivalent_keys: bool,
     ) -> Result<u64, Error> {
         let indexes = mapped_columns(table, columns)?;
         let key_positions = table
@@ -295,14 +441,17 @@ impl Session {
                 let matched = match skipped_exists {
                     Some(expected) => observed.is_some() == expected,
                     None => observed.as_ref().is_some_and(|observed| {
-                        matches_cells(
-                            observed,
-                            &indexes
-                                .iter()
-                                .copied()
-                                .zip(row.iter().cloned())
-                                .collect::<Vec<_>>(),
-                        )
+                        let expected = indexes
+                            .iter()
+                            .copied()
+                            .zip(row.iter().cloned())
+                            .filter(|(index, value)| {
+                                !(equivalent_keys
+                                    && table.key.contains(index)
+                                    && matches!(value, Value::Text(_)))
+                            })
+                            .collect::<Vec<_>>();
+                        matches_cells(observed, &expected)
                     }),
                 };
                 if matched {

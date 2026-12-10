@@ -635,7 +635,11 @@ export type MovementEngine = "postgres" | "mysql" | "mariadb" | "sqlite" | "duck
 
 export type MovementEndpointId = { workspaceId: string, sessionId: string, };
 
-export type MovementEndpoint = { id: MovementEndpointId, engine: MovementEngine, name: string, database: string, environment: string, writeBlocker: string | null, };
+export type MovementEndpoint = { id: MovementEndpointId, engine: MovementEngine, name: string, database: string, environment: string, writeBlocker: string | null,
+/**
+ * Opaque binding for a saved network connection route and database.
+ */
+setupBinding?: string, };
 
 export type MovementObjects = { objects: Array<DiagramObjectRef>, nextAfter: DiagramObjectRef | null, };
 
@@ -661,7 +665,13 @@ export type MovementStep = { description: string, statement: string | null, };
 
 export type MovementTableReview = { table: MovementTableRequest, sourceColumns: Array<MovementColumnInfo>, destinationColumns: Array<MovementColumnInfo>, mappings: Array<MovementMappingReview>, matchColumns: Array<string>, matchCandidates?: Array<Array<string>>, steps: Array<MovementStep>, issues: Array<string>, };
 
-export type MovementReview = { id: string, request: MovementRequest, source: MovementEndpoint, destination: MovementEndpoint, sourceColumns: Array<MovementColumnInfo>, destinationColumns: Array<MovementColumnInfo>, mappings: Array<MovementMappingReview>, steps: Array<MovementStep>, issues: Array<string>, tables?: Array<MovementTableReview>, };
+export type MovementReview = { id: string, request: MovementRequest, source: MovementEndpoint, destination: MovementEndpoint, sourceColumns: Array<MovementColumnInfo>, destinationColumns: Array<MovementColumnInfo>, mappings: Array<MovementMappingReview>, steps: Array<MovementStep>, issues: Array<string>, tables?: Array<MovementTableReview>, setupAvailable?: boolean, };
+
+export type MovementSetupEndpoint = { engine: MovementEngine, name: string, database: string, environment: string, };
+
+export type MovementSetupSummary = { id: string, revision: number, name: string, source: MovementSetupEndpoint, destination: MovementSetupEndpoint, tableCount: number, };
+
+export type MovementSetupDraft = { setup: MovementSetupSummary, review: MovementReview, changedTables: Array<DiagramObjectRef>, };
 
 export type MovementPhase = "running" | "verified" | "failed" | "partial" | "stopped" | "outcome_unknown";
 
@@ -669,7 +679,11 @@ export type MovementTablePhase = "pending" | "running" | "verified" | "failed" |
 
 export type MovementTableReceipt = { source: DiagramObjectRef, destination: DiagramObjectRef | null, phase: MovementTablePhase, rowsInserted: string, rowsUpdated: string, rowsSkipped: string, rowsVerified: string, message: string, };
 
-export type MovementReceipt = { id: string, phase: MovementPhase, rowsCommitted: string, rowsVerified: string, stepsCommitted: number, stepsVerified: number, message: string, tables?: Array<MovementTableReceipt>, resumable?: boolean, };
+export type MovementVerificationTarget = { engine: MovementEngine, database: string, object: DiagramObjectRef, };
+
+export type MovementDestinationObservation = { matched: number, different: number, missing: number, observedAt: string, };
+
+export type MovementReceipt = { id: string, phase: MovementPhase, rowsCommitted: string, rowsVerified: string, stepsCommitted: number, stepsVerified: number, message: string, tables?: Array<MovementTableReceipt>, resumable?: boolean, verificationTarget?: MovementVerificationTarget, destinationObservation?: MovementDestinationObservation, };
 
 export type MovementHistory = { mode: MovementMode, source: string, destination: string, receipt: MovementReceipt, request?: MovementRequest | null, };
 

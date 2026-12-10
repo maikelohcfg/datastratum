@@ -1,6 +1,9 @@
-use super::batch;
+use super::{batch, recovery};
 use crate::private_state::{Ownership, open_authority_store};
-use datastratum_core::{MovementHistory, MovementPhase, MovementTablePhase};
+use datastratum_core::{
+    MovementDestinationObservation, MovementHistory, MovementPhase, MovementReceipt,
+    MovementTablePhase,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     fs::File,
@@ -55,7 +58,7 @@ impl Journal {
                 .map_err(|_| ERROR)?;
             tx.pragma_update(None, "user_version", 1)
                 .map_err(|_| ERROR)?;
-        } else if application != APP_ID || !matches!(version, 1..=3) {
+        } else if application != APP_ID || !matches!(version, 1..=4) {
             return Err(ERROR.into());
         }
         if version < 2 {
@@ -77,6 +80,18 @@ impl Journal {
             )
             .map_err(|_| ERROR)?;
             tx.pragma_update(None, "user_version", 3)
+                .map_err(|_| ERROR)?;
+        }
+        if version < 4 {
+            tx.execute_batch(&format!(
+                "CREATE TABLE movement_recovery (
+                  job TEXT PRIMARY KEY, evidence TEXT NOT NULL
+                  CHECK(length(CAST(evidence AS BLOB)) <= {})
+                ) STRICT;",
+                recovery::EVIDENCE_BYTES,
+            ))
+            .map_err(|_| ERROR)?;
+            tx.pragma_update(None, "user_version", 4)
                 .map_err(|_| ERROR)?;
         }
         let unsettled = {
@@ -114,6 +129,14 @@ impl Journal {
             };
             history.receipt.phase = phase;
             history.receipt.message = message.into();
+            if phase != MovementPhase::OutcomeUnknown {
+                history.receipt.verification_target = None;
+                tx.execute(
+                    "DELETE FROM movement_recovery WHERE job=?1",
+                    [&history.receipt.id],
+                )
+                .map_err(|_| ERROR)?;
+            }
             if let Some(tables) = history.receipt.tables.as_mut() {
                 let state = read_state(&tx, &history.receipt.id)?.ok_or(ERROR)?;
                 for table in tables
@@ -127,7 +150,9 @@ impl Journal {
                     };
                     table.message = message.into();
                 }
-                history.receipt.resumable = Some(batch::resumable(tables, &state));
+                history.receipt.resumable = Some(
+                    phase != MovementPhase::OutcomeUnknown && batch::resumable(tables, &state),
+                );
                 if history.receipt.resumable == Some(false) {
                     tx.execute(
                         "DELETE FROM movement_page WHERE job=?1",
@@ -215,12 +240,12 @@ impl Journal {
             [],
         )
         .map_err(|_| ERROR)?;
+        tx.execute(
+            "DELETE FROM movement_recovery WHERE job NOT IN (SELECT id FROM movement)",
+            [],
+        )
+        .map_err(|_| ERROR)?;
         tx.commit().map_err(|_| ERROR.into())
-    }
-
-    #[cfg(test)]
-    pub(super) fn save(&self, history: &MovementHistory, boundary: Boundary) -> Result<(), String> {
-        self.save_with_batch(history, boundary, None, None)
     }
 
     pub(super) fn save_with_batch(
@@ -229,6 +254,7 @@ impl Journal {
         boundary: Boundary,
         state: Option<&batch::State>,
         evidence: Option<&batch::VerifiedPage>,
+        recovery: Option<&recovery::Evidence>,
     ) -> Result<(), String> {
         let mut db = self.db.lock().map_err(|_| ERROR)?;
         let tx = db.transaction().map_err(|_| ERROR)?;
@@ -283,6 +309,23 @@ impl Journal {
             tx.execute(
                 "INSERT INTO movement_page VALUES (?1,?2,?3,?4)",
                 params![history.receipt.id, index, start, evidence],
+            )
+            .map_err(|_| ERROR)?;
+        }
+        if let Some(recovery) = recovery {
+            let evidence = serde_json::to_string(recovery).map_err(|_| ERROR)?;
+            if boundary != Boundary::Dispatch || evidence.len() > recovery::EVIDENCE_BYTES {
+                return Err(ERROR.into());
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO movement_recovery VALUES (?1,?2)",
+                params![history.receipt.id, evidence],
+            )
+            .map_err(|_| ERROR)?;
+        } else if history.receipt.phase != MovementPhase::OutcomeUnknown {
+            tx.execute(
+                "DELETE FROM movement_recovery WHERE job=?1",
+                [&history.receipt.id],
             )
             .map_err(|_| ERROR)?;
         }
@@ -341,6 +384,34 @@ impl Journal {
         read_batch(&db, owner, id)
     }
 
+    pub(super) fn recovery(&self, owner: &str, id: &str) -> Result<recovery::Evidence, String> {
+        let db = self.db.lock().map_err(|_| ERROR)?;
+        let (history, evidence) = recovery_record(&db, owner, id)?;
+        let evidence: recovery::Evidence = serde_json::from_str(&evidence).map_err(|_| ERROR)?;
+        if history.receipt.verification_target.as_ref() != Some(&evidence.target()) {
+            return Err(recovery::UNAVAILABLE.into());
+        }
+        Ok(evidence)
+    }
+
+    pub(super) fn record_observation(
+        &self,
+        owner: &str,
+        id: &str,
+        observation: MovementDestinationObservation,
+    ) -> Result<MovementReceipt, String> {
+        let db = self.db.lock().map_err(|_| ERROR)?;
+        let (mut history, _) = recovery_record(&db, owner, id)?;
+        history.receipt.destination_observation = Some(observation);
+        let encoded = serde_json::to_string(&history).map_err(|_| ERROR)?;
+        db.execute(
+            "UPDATE movement SET receipt=?2 WHERE id=?1",
+            params![id, encoded],
+        )
+        .map_err(|_| ERROR)?;
+        Ok(history.receipt)
+    }
+
     pub(super) fn spool(&self) -> Result<File, String> {
         tempfile::tempfile_in(&self.directory)
             .map_err(|_| "The private transfer snapshot could not be created.".into())
@@ -361,6 +432,30 @@ impl Journal {
         ).optional().map_err(|_| ERROR)?.ok_or_else(|| "The previous write has no retained verification evidence.".to_owned())?;
         serde_json::from_str(&evidence).map_err(|_| ERROR.into())
     }
+}
+
+fn recovery_record(
+    db: &Connection,
+    owner: &str,
+    id: &str,
+) -> Result<(MovementHistory, String), String> {
+    let row = db
+        .query_row(
+            "SELECT receipt,evidence FROM movement JOIN movement_recovery ON job=id
+         WHERE id=?1 AND running=0 AND (owner=?2 OR ?2='main')",
+            [id, owner],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|_| ERROR)?
+        .ok_or(recovery::UNAVAILABLE)?;
+    let history: MovementHistory = serde_json::from_str(&row.0).map_err(|_| ERROR)?;
+    if history.receipt.phase != MovementPhase::OutcomeUnknown
+        || history.receipt.verification_target.is_none()
+    {
+        return Err(recovery::UNAVAILABLE.into());
+    }
+    Ok((history, row.1))
 }
 
 fn read_state(db: &Connection, id: &str) -> Result<Option<batch::State>, String> {

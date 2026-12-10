@@ -1,4 +1,5 @@
 use super::{State, Workbench, movement_rows::Rows, state_cell::StateGuard};
+use crate::data_movement::recovery::{Counts, Evidence};
 use crate::{
     data_movement::adapter::{
         BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, Relational, Schema,
@@ -90,6 +91,7 @@ impl Endpoint {
             object: relation.object.clone(),
             physical_identity: relation.physical_identity.clone(),
             revision: relation.revision.clone(),
+            setup_revision: Some(relation.setup_revision.clone()),
             columns: relation
                 .columns
                 .iter()
@@ -239,6 +241,26 @@ impl Relational for Endpoint {
         table.write_blocker.clone()
     }
 
+    fn text_key_check_description(&self) -> Option<&'static str> {
+        Some(
+            "Check for duplicate mapped keys in a private local index using the destination collations before writing rows.",
+        )
+    }
+
+    async fn check_text_keys(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        mut keys: mpsc::Receiver<Vec<Row>>,
+    ) -> Result<(), String> {
+        let relation = self.resolve(table).await?;
+        let match_columns = match_columns.to_vec();
+        self.run(move |movement| {
+            movement.check_match_keys(&relation, &match_columns, || keys.blocking_recv())
+        })
+        .await
+    }
+
     async fn write_keyed(
         &self,
         table: &Table,
@@ -284,6 +306,31 @@ impl Relational for Endpoint {
         let rows = rows.to_vec();
         self.run(move |movement| movement.verify(&relation, &columns, &rows))
             .await
+    }
+
+    fn can_observe_destination(&self) -> bool {
+        true
+    }
+
+    async fn observe_destination(
+        &self,
+        table: &Table,
+        evidence: &Evidence,
+    ) -> Result<Counts, String> {
+        let relation = self.resolve(table).await?;
+        let evidence = evidence.clone();
+        self.run(move |movement| {
+            let mut counts = Counts::default();
+            movement.observe_destination(
+                &relation,
+                &evidence.match_columns,
+                &evidence.columns,
+                &evidence.keys,
+                |row| evidence.observe(&mut counts, row),
+            )?;
+            Ok(counts)
+        })
+        .await
     }
 
     async fn verify_skipped(

@@ -9,6 +9,8 @@ pub(crate) use datastratum_core::MovementRowDisposition as RowDisposition;
 
 pub(crate) const PAGE_ROWS: usize = 256;
 pub(crate) const PAGE_BYTES: usize = 1024 * 1024;
+pub(crate) const DUPLICATE_MATCH_KEY: &str =
+    "Two source rows have the same mapped match key under destination equality.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DataType {
@@ -82,6 +84,8 @@ pub(crate) struct Table {
     pub physical_identity: String,
     /// Native definition and access revision, opaque to the coordinator.
     pub revision: String,
+    /// Table-local identity without transient server epochs or database-wide DDL generations.
+    pub setup_revision: Option<String>,
     pub columns: Vec<Column>,
     /// Metadata-ordered, non-null primary-key columns.
     pub primary_key: Vec<String>,
@@ -93,6 +97,16 @@ pub(crate) struct Table {
 impl Table {
     pub fn same_physical_object(&self, other: &Self) -> bool {
         same_physical_identity(&self.physical_identity, &other.physical_identity)
+    }
+
+    pub fn has_text_key(&self, match_columns: &[String]) -> bool {
+        self.columns.iter().any(|column| {
+            match_columns.contains(&column.name)
+                && matches!(
+                    column.data_type,
+                    DataType::Text { .. } | DataType::Utf16Text { .. }
+                )
+        })
     }
 }
 
@@ -286,6 +300,21 @@ pub(crate) trait Relational: Send + Sync {
         Some("This destination cannot apply the selected keyed write mode.".into())
     }
 
+    fn text_key_check_description(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Check a complete stream of mapped keys in the reviewed key order using
+    /// the destination's collation and comparison rules, before any copy writes.
+    async fn check_text_keys(
+        &self,
+        _table: &Table,
+        _match_columns: &[String],
+        _keys: mpsc::Receiver<Vec<Row>>,
+    ) -> Result<(), String> {
+        Err("This destination cannot check text keys using native equality.".into())
+    }
+
     async fn write_keyed(
         &self,
         _table: &Table,
@@ -305,6 +334,23 @@ pub(crate) trait Relational: Send + Sync {
         rows: &[Row],
         proof: &serde_json::Value,
     ) -> Result<u64, String>;
+
+    fn can_observe_destination(&self) -> bool {
+        false
+    }
+
+    fn verification_authority(&self) -> Option<String> {
+        None
+    }
+
+    /// Observe each retained key through a new native session without writing.
+    async fn observe_destination(
+        &self,
+        _table: &Table,
+        _evidence: &super::recovery::Evidence,
+    ) -> Result<super::recovery::Counts, String> {
+        Err(super::recovery::UNAVAILABLE.into())
+    }
 
     async fn verify_keyed(
         &self,

@@ -264,8 +264,10 @@ fn convert(value: &Value, source: &DataType, target: &DataType) -> Result<Value,
         | (Value::Float(_), Float { .. })
         | (Value::Decimal(_), Decimal { .. })
         | (Value::Temporal(_), Date | Time { .. } | Timestamp { .. } | TimestampOffset { .. })
-        | (Value::Uuid(_), Uuid)
         | (Value::Json(_), Json) => Ok(value.clone()),
+        (Value::Uuid(value), Uuid) => uuid::Uuid::parse_str(value)
+            .map(|value| Value::Uuid(value.to_string()))
+            .map_err(|_| "A source UUID is outside the reviewed native representation.".into()),
         (Value::Text(text), Text { limit })
             if limit.is_none_or(|max| text.chars().count() <= max as usize) =>
         {

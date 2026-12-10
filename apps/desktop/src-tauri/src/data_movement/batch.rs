@@ -10,6 +10,7 @@ use datastratum_core::{
     MovementWriteMode,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -62,6 +63,8 @@ impl From<&Table> for Identity {
 pub(super) struct Checkpoint {
     source: Option<Identity>,
     destination: Option<Identity>,
+    #[serde(skip)]
+    setup_revisions: [Option<String>; 2],
     pub manifest: Option<String>,
     pub processed: u64,
     #[serde(default)]
@@ -89,6 +92,26 @@ pub(super) struct State {
 }
 
 impl State {
+    pub fn setup_signatures(&self) -> Vec<[Option<String>; 2]> {
+        let digest = |identity: &Identity| {
+            let encoded = serde_json::to_vec(identity).expect("plain values serialize");
+            format!("{:x}", Sha256::digest(encoded))
+        };
+        self.tables
+            .iter()
+            .map(|pair| {
+                [
+                    pair.setup_revisions[0]
+                        .clone()
+                        .or_else(|| pair.source.as_ref().map(digest)),
+                    pair.setup_revisions[1]
+                        .clone()
+                        .or_else(|| pair.destination.as_ref().map(digest)),
+                ]
+            })
+            .collect()
+    }
+
     pub fn check_resume(&self, previous: &Self) -> Result<()> {
         if self.engines != previous.engines
             || self.tables.len() != previous.tables.len()
@@ -198,7 +221,7 @@ pub(super) async fn review(
     source: Arc<dyn Relational>,
     destination: Arc<dyn Relational>,
     review: &mut MovementReview,
-) -> Result<Option<(Plan, State)>> {
+) -> Result<(Option<Plan>, State)> {
     let tables = review
         .request
         .tables
@@ -315,7 +338,7 @@ pub(super) async fn review(
     }
     review.tables = Some(results);
     if !review.issues.is_empty() {
-        return Ok(None);
+        return Ok((None, state));
     }
     let mut dependencies = BTreeMap::new();
     if copies.len() > 1 || (!copies.is_empty() && !creates.tables.is_empty()) {
@@ -353,36 +376,27 @@ pub(super) async fn review(
         Ok(copies) => copies,
         Err(error) => {
             review.issues.push(error);
-            return Ok(None);
+            return Ok((None, state));
         }
     };
-    Ok(Some((
-        Plan {
+    Ok((
+        Some(Plan {
             source,
             destination,
             copies,
             creates,
-        },
+        }),
         state,
-    )))
+    ))
 }
 
 pub(super) async fn review_native(
     source: Arc<dyn NativeObjects>,
     destination: Arc<dyn NativeObjects>,
     review: &mut MovementReview,
-) -> Result<Option<(NativePlan, State)>> {
+) -> Result<(Option<NativePlan>, State)> {
     use MovementEngine::{Mongodb, Redis, Valkey};
     let engines = (review.source.engine, review.destination.engine);
-    if !matches!(
-        engines,
-        (Mongodb, Mongodb) | (Redis | Valkey, Redis | Valkey)
-    ) {
-        review
-            .issues
-            .push("There is no exact transfer between these native object types.".into());
-        return Ok(None);
-    }
     let tables = review
         .request
         .tables
@@ -399,6 +413,15 @@ pub(super) async fn review_native(
         creates_started: false,
         resume_supported: false,
     };
+    if !matches!(
+        engines,
+        (Mongodb, Mongodb) | (Redis | Valkey, Redis | Valkey)
+    ) {
+        review
+            .issues
+            .push("There is no exact transfer between these native object types.".into());
+        return Ok((None, state));
+    }
     for (index, entry) in tables.iter().enumerate() {
         let mut result = MovementTableReview {
             table: entry.clone(),
@@ -470,14 +493,14 @@ pub(super) async fn review_native(
         description: "This native transfer retains its receipt. A new review is required after interruption because its source cannot be revalidated at a verified checkpoint.".into(),
         statement: None,
     });
-    Ok(Some((
-        NativePlan {
+    Ok((
+        Some(NativePlan {
             source,
             destination,
             objects,
-        },
+        }),
         state,
-    )))
+    ))
 }
 
 async fn inspect_native(
@@ -603,6 +626,7 @@ async fn inspect_pair(
         }
     };
     state.tables[index].source = Some((&from).into());
+    state.tables[index].setup_revisions[0].clone_from(&from.setup_revision);
     result.source_columns = from
         .columns
         .iter()
@@ -644,6 +668,7 @@ async fn inspect_pair(
         return;
     };
     state.tables[index].destination = Some((&to).into());
+    state.tables[index].setup_revisions[1].clone_from(&to.setup_revision);
     result.destination_columns = to
         .columns
         .iter()
@@ -673,7 +698,7 @@ async fn inspect_pair(
         } else if let Some(key) = candidates.first() {
             result.match_columns.clone_from(key);
         } else {
-            issues.push("No supported match key was found. Keyed transfers require a verified non-null destination key made of integral or Boolean columns.".into());
+            issues.push("No supported match key was found. Choose a verified non-null destination key made of integer, Boolean, text or native UUID columns.".into());
         }
         result.match_candidates = Some(candidates);
         if !result.match_columns.is_empty()
@@ -695,6 +720,15 @@ async fn inspect_pair(
     state.tables[index]
         .match_columns
         .clone_from(&result.match_columns);
+    if entry.write_mode != MovementWriteMode::Append
+        && to.has_text_key(&result.match_columns)
+        && let Some(description) = destination.text_key_check_description()
+    {
+        result.steps.push(MovementStep {
+            description: description.into(),
+            statement: None,
+        });
+    }
     result.steps.push(MovementStep {
         description: match entry.write_mode {
             MovementWriteMode::Append => {
@@ -732,7 +766,11 @@ fn exact_equality(table: &Table, key: &[String]) -> bool {
                     !column.nullable
                         && matches!(
                             column.data_type,
-                            DataType::Integer { .. } | DataType::Boolean
+                            DataType::Integer { .. }
+                                | DataType::Boolean
+                                | DataType::Text { .. }
+                                | DataType::Utf16Text { .. }
+                                | DataType::Uuid
                         )
                 })
         })

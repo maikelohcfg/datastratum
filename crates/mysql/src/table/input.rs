@@ -41,6 +41,9 @@ pub(super) fn canonical(field: &Field, value: &Value) -> Option<Value> {
             };
             supported.then(|| Value::Text(input.to_owned()))
         }
+        (Kind::Uuid, Value::Uuid(input)) => uuid::Uuid::parse_str(input)
+            .ok()
+            .map(|value| Value::Uuid(value.to_string())),
         (Kind::Boolean, Value::Bool(value)) => Some(Value::Bool(*value)),
         (Kind::Enum(options), Value::Text(input)) if options.contains(input) => {
             Some(Value::Text(input.clone()))

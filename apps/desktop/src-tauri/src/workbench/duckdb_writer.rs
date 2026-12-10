@@ -8,7 +8,7 @@ use datastratum_core::{
 use datastratum_duckdb::{
     self as driver,
     data::write::{Applied, Plan},
-    movement::{Batch as MovementBatch, Outcome as MovementOutcome},
+    movement::{Batch as MovementBatch, Outcome as MovementOutcome, Relation as MovementRelation},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -56,6 +56,11 @@ enum Task {
         batch: MovementBatch,
         skipped: Option<MovementWriteMode>,
     },
+    MovementObserve {
+        relation: MovementRelation,
+        columns: Vec<String>,
+        keys: Vec<Row>,
+    },
     MovementSchema {
         statements: Vec<String>,
     },
@@ -66,8 +71,17 @@ impl Task {
         match self {
             Self::MovementKeyedWrite { .. }
             | Self::MovementVerify { .. }
+            | Self::MovementObserve { .. }
             | Self::MovementSchema { .. } => MOVEMENT_BYTES,
             _ => BYTES,
+        }
+    }
+
+    fn reply_limit(&self) -> u64 {
+        if matches!(self, Self::MovementObserve { .. }) {
+            MOVEMENT_BYTES
+        } else {
+            BYTES
         }
     }
 }
@@ -223,6 +237,26 @@ impl Writer {
         }
     }
 
+    pub fn observe_movement(
+        &self,
+        relation: MovementRelation,
+        columns: Vec<String>,
+        keys: Vec<Row>,
+    ) -> Result<Vec<Option<Row>>, DuckdbSourceError> {
+        match self.run(Task::MovementObserve {
+            relation,
+            columns,
+            keys,
+        }) {
+            Ok(Reply::Observed(rows)) => Ok(rows),
+            Ok(Reply::Rejected(error)) => Err(error),
+            Err(error) => Err(error.error()),
+            _ => Err(worker(
+                "The fresh DuckDB read did not return the requested rows.",
+            )),
+        }
+    }
+
     fn run(&self, task: Task) -> Result<Reply, DeliveryError> {
         let before = |message| DeliveryError::BeforeDispatch(worker(message));
         let _admission = if matches!(
@@ -243,6 +277,7 @@ impl Writer {
         };
         let (device, inode) = self.selection.identity();
         let frame_limit = task.frame_limit();
+        let reply_limit = task.reply_limit();
         let request = Request {
             path: self.selection.path().to_owned(),
             private: self.private.clone(),
@@ -277,8 +312,8 @@ impl Writer {
                 input.write_all(&frame)?;
                 drop(input);
                 let mut reply = Vec::new();
-                stdout.take(BYTES).read_to_end(&mut reply)?;
-                if reply.len() as u64 >= BYTES {
+                stdout.take(reply_limit).read_to_end(&mut reply)?;
+                if reply.len() as u64 >= reply_limit {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
                 serde_json::from_slice(&reply).map_err(io::Error::other)
@@ -341,7 +376,10 @@ fn execute(request: Request) -> Result<Reply, DuckdbSourceError> {
     }
     let read_only = matches!(
         &request.task,
-        Task::Verify { .. } | Task::ReadSchema { .. } | Task::MovementVerify { .. }
+        Task::Verify { .. }
+            | Task::ReadSchema { .. }
+            | Task::MovementVerify { .. }
+            | Task::MovementObserve { .. }
     );
     let opened = if read_only {
         selection.open_verifier()
@@ -377,6 +415,15 @@ fn execute(request: Request) -> Result<Reply, DuckdbSourceError> {
             .map_err(native)?;
             Reply::MovementCount(count)
         }
+        Task::MovementObserve {
+            relation,
+            columns,
+            keys,
+        } => Reply::Observed(
+            session
+                .movement_observe(&relation, &columns, &keys)
+                .map_err(native)?,
+        ),
         Task::MovementSchema { statements } => {
             Reply::MovementWrite(session.movement_apply_schema(&statements).map_err(native)?)
         }
@@ -408,9 +455,10 @@ pub(crate) fn main() -> io::Result<()> {
     if frame.len() as u64 >= request.task.frame_limit() {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    let reply_limit = request.task.reply_limit();
     let reply = execute(request).unwrap_or_else(Reply::Rejected);
     let mut frame = serde_json::to_vec(&reply).map_err(io::Error::other)?;
-    if frame.len() as u64 >= BYTES {
+    if frame.len() as u64 >= reply_limit {
         frame = serde_json::to_vec(&Reply::Rejected(worker(
             "The isolated worker response exceeded its limit.",
         )))

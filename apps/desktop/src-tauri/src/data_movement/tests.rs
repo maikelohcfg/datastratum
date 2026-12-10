@@ -57,6 +57,10 @@ impl Relational for Catalog {
     ) -> Result<u64, String> {
         unreachable!("review does not write")
     }
+
+    fn can_observe_destination(&self) -> bool {
+        true
+    }
 }
 
 fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalog> {
@@ -72,11 +76,13 @@ fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalo
             database: "customers".into(),
             environment: "Development".into(),
             write_blocker: None,
+            setup_binding: None,
         },
         table: Table {
             object: DiagramObjectRef::new("public", "contacts"),
             physical_identity: format!("{database_identity}.oid=32768"),
             revision: revision.into(),
+            setup_revision: None,
             columns: vec![Column {
                 name: "id".into(),
                 native_type: "bigint".into(),
@@ -118,6 +124,7 @@ async fn preview(source: Arc<Catalog>, destination: Arc<Catalog>) -> MovementRev
         steps: vec![],
         issues: vec![],
         tables: None,
+        setup_available: None,
     };
     review_relational(source, destination, &mut review)
         .await
@@ -205,7 +212,27 @@ fn bounded_unicode_and_temporal_types_have_distinct_meaning() {
 
 #[test]
 fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
+    use datastratum_core::{MovementDestinationObservation, MovementWriteMode, Value};
+
     let directory = tempfile::tempdir().unwrap();
+    let adapter = catalog("bound database", "bound definition", true);
+    let evidence = super::recovery::Evidence::capture(
+        adapter.as_ref(),
+        &adapter.table,
+        &["id".into()],
+        &["id".into(), "label".into()],
+        &[vec![
+            Value::Int64("1".into()),
+            Value::Text("private mapped value".into()),
+        ]],
+        MovementWriteMode::Append,
+    )
+    .unwrap();
+    assert!(
+        !serde_json::to_string(&evidence)
+            .unwrap()
+            .contains("private mapped value")
+    );
     let record = MovementHistory {
         mode: MovementMode::Copy,
         source: "Source customers".into(),
@@ -220,12 +247,16 @@ fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
             message: "Native diagnostic might contain a private value.".into(),
             tables: None,
             resumable: None,
+            verification_target: Some(evidence.target()),
+            destination_observation: None,
         },
         request: None,
     };
     let journal = Journal::open(directory.path()).unwrap();
     journal.begin("main", &record).unwrap();
-    journal.save(&record, Boundary::Dispatch).unwrap();
+    journal
+        .save_with_batch(&record, Boundary::Dispatch, None, None, Some(&evidence))
+        .unwrap();
     let persisted = journal.read("main", &record.receipt.id).unwrap().unwrap();
     assert!(!persisted.receipt.message.contains("private value"));
     drop(journal);
@@ -235,12 +266,37 @@ fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
     assert_eq!(saved.source, record.source);
     assert_eq!(saved.destination, record.destination);
     assert_eq!(saved.receipt.rows_verified, "100");
+    assert_eq!(
+        saved.receipt.verification_target,
+        record.receipt.verification_target
+    );
+    assert!(reopened.recovery("other", &record.receipt.id).is_err());
+    let retained = reopened.recovery("main", &record.receipt.id).unwrap();
+    assert_eq!(retained.keys, evidence.keys);
     assert!(
         reopened
             .read("other", &record.receipt.id)
             .unwrap()
             .is_none()
     );
+    let observation = MovementDestinationObservation {
+        matched: 0,
+        different: 0,
+        missing: 1,
+        observed_at: "2026-12-10T12:30:00Z".into(),
+    };
+    let checked = reopened
+        .record_observation("main", &record.receipt.id, observation.clone())
+        .unwrap();
+    assert_eq!(checked.phase, MovementPhase::OutcomeUnknown);
+    assert_eq!(checked.rows_committed, "100");
+    drop(reopened);
+    let saved = Journal::open(directory.path())
+        .unwrap()
+        .read("main", &record.receipt.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.receipt.destination_observation, Some(observation));
 }
 
 #[test]
@@ -279,7 +335,10 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
          INSERT INTO staging VALUES (1,'Approved');
          INSERT INTO incoming VALUES (9,'unique-token');
          CREATE TABLE imported_labels(id INTEGER NOT NULL PRIMARY KEY, region INTEGER NOT NULL, code INTEGER NOT NULL, label TEXT NOT NULL);
-         INSERT INTO imported_labels VALUES (90,4,5,'Updated'),(92,4,6,'Absent');"
+         INSERT INTO imported_labels VALUES (90,4,5,'Updated'),(92,4,6,'Absent');
+         CREATE TABLE recovery_incoming(code TEXT NOT NULL PRIMARY KEY, label TEXT NOT NULL);
+         INSERT INTO recovery_incoming VALUES ('ACME','Preserved'),('OTHER','Proposed'),('THIRD','New');
+         CREATE TABLE recovery_archive(code TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);"
     ).unwrap();
     Connection::open(&to).unwrap().execute_batch(
         "CREATE TABLE contacts(id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, picture BLOB);
@@ -289,7 +348,9 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
          INSERT INTO token_store VALUES (8,'unique-token');
          CREATE TABLE known_labels(id INTEGER NOT NULL PRIMARY KEY, region INTEGER NOT NULL, code INTEGER NOT NULL,
            label TEXT NOT NULL, notes TEXT NOT NULL, UNIQUE(region,code));
-         INSERT INTO known_labels VALUES (91,4,5,'Old','Preserved');"
+         INSERT INTO known_labels VALUES (91,4,5,'Old','Preserved');
+         CREATE TABLE recovery_archive(code TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);
+         INSERT INTO recovery_archive VALUES ('acme','Preserved'),('OTHER','Earlier');"
     ).unwrap();
 
     let shared = Shared::default();
@@ -309,7 +370,12 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
             data_movement::data_movement_review,
             data_movement::data_movement_start,
             data_movement::data_movement_status,
+            data_movement::data_movement_verify,
             data_movement::data_movement_history,
+            data_movement::setups::data_movement_setups_list,
+            data_movement::setups::data_movement_setups_save,
+            data_movement::setups::data_movement_setups_load,
+            data_movement::setups::data_movement_setups_remove,
         ]))
         .build(desktop_context())
         .unwrap();
@@ -452,6 +518,139 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
         .unwrap();
     assert_eq!(retained, (91, "Updated".into(), "Preserved".into()));
 
+    let reusable = batch_review(
+        json!([
+            {"source":{"schema":"main","name":"contacts"},"destination":{"schema":"main","name":"contacts"},
+             "action":"copy","mappings":null,"writeMode":"insert_missing"},
+            {"source":{"schema":"main","name":"imported_labels"},"destination":{"schema":"main","name":"known_labels"},
+             "action":"copy","mappings":null,"writeMode":"update_only","matchColumns":["region","code"]}
+        ]),
+        None,
+    );
+    assert_eq!(reusable["issues"], json!([]), "{reusable}");
+    assert_eq!(reusable["setupAvailable"], true);
+    let saved = invoke(
+        "data_movement_setups_save",
+        json!({"reviewId":reusable["id"],"name":"Refresh orders_staging"}),
+    );
+    assert_eq!(saved["tableCount"], 2);
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        invoke("data_movement_setups_list", json!({})),
+        json!([saved])
+    );
+    assert!(
+        call(
+            &window,
+            None,
+            "data_movement_setups_load",
+            json!({
+                "setupId":saved["id"], "source":destination, "destination":source,
+            })
+        )
+        .is_err()
+    );
+
+    let load = || {
+        invoke(
+            "data_movement_setups_load",
+            json!({
+                "setupId":saved["id"], "source":source, "destination":destination,
+            }),
+        )
+    };
+    let loaded = load();
+    assert_eq!(loaded["changedTables"], json!([]), "{loaded}");
+    assert_eq!(
+        loaded["review"]["request"]["tables"][0]["matchColumns"],
+        json!(["id"])
+    );
+    assert_eq!(
+        loaded["review"]["request"]["tables"][0]["mappings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(
+        call(
+            &window,
+            None,
+            "data_movement_start",
+            json!({"reviewId":loaded["review"]["id"]})
+        )
+        .is_err()
+    );
+    let stored: String = Connection::open_with_flags(
+        private.path().join("movement-setups/setups.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row("SELECT definition FROM setup", [], |row| row.get(0))
+    .unwrap();
+    for secret in [
+        "9007199254740993",
+        "Updated",
+        source["sessionId"].as_str().unwrap(),
+        destination["sessionId"].as_str().unwrap(),
+    ] {
+        assert!(!stored.contains(secret));
+    }
+
+    Connection::open(&to)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE known_labels RENAME TO old_known_labels;
+         CREATE TABLE known_labels(id INTEGER NOT NULL PRIMARY KEY, region INTEGER NOT NULL,
+           code INTEGER NOT NULL, label TEXT NOT NULL, notes TEXT NOT NULL);",
+        )
+        .unwrap();
+    let drifted = load();
+    assert_eq!(
+        drifted["changedTables"],
+        json!([{"schema":"main","name":"imported_labels"}]),
+        "{drifted}"
+    );
+    assert!(
+        drifted["review"]["tables"][0]["issues"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        drifted["review"]["tables"][1]["issues"]
+            .to_string()
+            .contains("unique key")
+    );
+    let mut repaired = drifted["review"]["request"]["tables"].clone();
+    repaired[1]["matchColumns"] = json!(["id"]);
+    repaired[1]["mappings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source":"id","destination":"id"}));
+    let reviewed_again = batch_review(repaired, None);
+    assert_eq!(reviewed_again["issues"], json!([]), "{reviewed_again}");
+    let replace = json!({"reviewId":reviewed_again["id"],"name":saved["name"],"setupId":saved["id"],"setupRevision":saved["revision"]});
+    let updated_setup = invoke("data_movement_setups_save", replace.clone());
+    assert_eq!(updated_setup["id"], saved["id"]);
+    assert_eq!(updated_setup["revision"], 2);
+    assert!(call(&window, None, "data_movement_setups_save", replace).is_err());
+    assert_eq!(load()["changedTables"], json!([]));
+    assert!(
+        call(
+            &window,
+            None,
+            "data_movement_setups_remove",
+            json!({"setupId":saved["id"],"setupRevision":saved["revision"]})
+        )
+        .is_err()
+    );
+    invoke(
+        "data_movement_setups_remove",
+        json!({"setupId":saved["id"],"setupRevision":updated_setup["revision"]}),
+    );
+    assert_eq!(invoke("data_movement_setups_list", json!({})), json!([]));
+
     let pending = json!([
         {"source":{"schema":"main","name":"staging"},"destination":{"schema":"main","name":"archive"},
          "action":"copy","mappings":null,"writeMode":"append"},
@@ -526,4 +725,80 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
     assert!(!invalid);
     let receipts = invoke("data_movement_history", json!({"mode":"migrate"}));
     assert_eq!(receipts[0]["receipt"], migrated);
+
+    let reviewed = batch_review(
+        json!([
+            {"source":{"schema":"main","name":"recovery_incoming"},"destination":{"schema":"main","name":"recovery_archive"},
+             "action":"copy","mappings":null,"writeMode":"insert_missing"}
+        ]),
+        None,
+    );
+    let review_id = reviewed["id"].as_str().unwrap();
+    app.state::<data_movement::DataMovement>()
+        .lose_acknowledgement_for(Uuid::parse_str(review_id).unwrap());
+    let uncertain = begin(&reviewed);
+    assert_eq!(uncertain["phase"], "outcome_unknown", "{uncertain:?}");
+    assert_eq!(uncertain["resumable"], false);
+    assert_eq!(uncertain["rowsCommitted"], "0");
+    assert_eq!(uncertain["rowsVerified"], "0");
+    assert!(uncertain["destinationObservation"].is_null());
+    assert_eq!(
+        uncertain["verificationTarget"]["object"]["name"],
+        "recovery_archive"
+    );
+    let inserted: String = fresh
+        .query_row(
+            "SELECT label FROM recovery_archive WHERE code='THIRD'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(inserted, "New");
+    writer
+        .execute("DELETE FROM recovery_archive WHERE code='THIRD'", [])
+        .unwrap();
+
+    assert!(
+        call(
+            &window,
+            None,
+            "data_movement_verify",
+            json!({"reviewId":review_id, "destination":source})
+        )
+        .is_err()
+    );
+    let checked = invoke(
+        "data_movement_verify",
+        json!({"reviewId":review_id, "destination":destination}),
+    );
+    assert_eq!(checked["phase"], "outcome_unknown");
+    assert_eq!(checked["resumable"], false);
+    assert_eq!(checked["rowsCommitted"], "0");
+    assert_eq!(checked["rowsVerified"], "0");
+    let observed = &checked["destinationObservation"];
+    assert_eq!(
+        (
+            observed["matched"].as_u64(),
+            observed["different"].as_u64(),
+            observed["missing"].as_u64()
+        ),
+        (Some(1), Some(1), Some(1))
+    );
+    assert!(observed["observedAt"].is_string());
+    let persisted = invoke("data_movement_history", json!({"mode":"copy"}));
+    assert_eq!(persisted[0]["receipt"]["destinationObservation"], *observed);
+    let values: Vec<(String, String)> = fresh
+        .prepare("SELECT code,label FROM recovery_archive ORDER BY code")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        values,
+        vec![
+            ("acme".into(), "Preserved".into()),
+            ("OTHER".into(), "Earlier".into())
+        ]
+    );
 }

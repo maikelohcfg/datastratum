@@ -3,6 +3,7 @@ use crate::data_movement::adapter::{
     BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, PAGE_BYTES, Relational,
     RowDisposition, Schema, Table,
 };
+use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::workbench::sqlserver::SavedSqlServer;
 use crate::workspaces::Workspace;
 use datastratum_core::{
@@ -60,6 +61,7 @@ impl SqlServer {
                 database: editor.identity.database.clone(),
                 environment: "Launcher".into(),
                 write_blocker: None,
+                setup_binding: None,
             })
             .collect::<Vec<_>>();
         endpoints.sort_by(|left, right| left.name.cmp(&right.name));
@@ -238,6 +240,7 @@ impl Adapter {
                 object: target.clone(),
                 physical_identity,
                 revision,
+                setup_revision: None,
                 columns,
                 primary_key: key,
                 unique_keys: Vec::new(),
@@ -460,6 +463,36 @@ impl Relational for Adapter {
         table.write_blocker.clone()
     }
 
+    fn text_key_check_description(&self) -> Option<&'static str> {
+        Some(
+            "Check for duplicate mapped keys in a session-local destination table using the destination collations before writing rows.",
+        )
+    }
+
+    async fn check_text_keys(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        keys: mpsc::Receiver<Vec<Row>>,
+    ) -> Result<(), String> {
+        if match_columns != table.primary_key {
+            return Err(STALE.into());
+        }
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        connection
+            .movement_check_text_keys(&grid, keys)
+            .await
+            .map_err(|error| {
+                if matches!(error.number, Some(2601 | 2627)) {
+                    crate::data_movement::adapter::DUPLICATE_MATCH_KEY.into()
+                } else {
+                    message(error)
+                }
+            })?;
+        self.check_current().await
+    }
+
     async fn write_keyed(
         &self,
         table: &Table,
@@ -545,6 +578,39 @@ impl Relational for Adapter {
             .map_err(message)
     }
 
+    fn can_observe_destination(&self) -> bool {
+        true
+    }
+
+    fn verification_authority(&self) -> Option<String> {
+        let profile = self.catalog.as_ref().map(|(_, catalog)| catalog.owner);
+        Some(authority_digest((
+            profile,
+            &self.identity.login,
+            &self.identity.database_user,
+        )))
+    }
+
+    async fn observe_destination(
+        &self,
+        table: &Table,
+        evidence: &Evidence,
+    ) -> Result<Counts, String> {
+        if evidence.match_columns != table.primary_key {
+            return Err(STALE.into());
+        }
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        let mut counts = Counts::default();
+        connection
+            .movement_observe(&grid, &evidence.columns, &evidence.keys, |row| {
+                evidence.observe(&mut counts, row)
+            })
+            .await
+            .map_err(message)?;
+        Ok(counts)
+    }
+
     async fn verify_skipped(
         &self,
         table: &Table,
@@ -563,6 +629,29 @@ impl Relational for Adapter {
         let grid = self.checked(&mut connection, table).await?;
         connection
             .movement_verify_skipped(&grid, columns, rows, mode)
+            .await
+            .map_err(message)
+    }
+
+    async fn verify_keyed(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        proof: &serde_json::Value,
+    ) -> Result<u64, String> {
+        let expected = digest(&(&table.physical_identity, &table.revision, columns, rows))?;
+        if match_columns != table.primary_key || proof.as_str() != Some(expected.as_str()) {
+            return Err(
+                "SQL Server movement verification evidence does not match the reviewed batch."
+                    .into(),
+            );
+        }
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        connection
+            .movement_verify_keyed(&grid, columns, rows)
             .await
             .map_err(message)
     }

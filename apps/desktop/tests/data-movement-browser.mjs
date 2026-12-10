@@ -6,6 +6,7 @@ function movementHost() {
   const calls = window.movementCalls = [];
   const reviews = new Map();
   const saved = JSON.parse(sessionStorage.getItem("movement-receipts") ?? "{}");
+  const setups = JSON.parse(sessionStorage.getItem("movement-setups") ?? "{}");
   const column = (name, nativeType) => ({ name, nativeType, nullable: false, writable: true, required: true });
   const id = column("id", "bigint");
   const sourceColumns = [column("original_id", "bigint"), column("id", "jsonb")];
@@ -33,9 +34,18 @@ function movementHost() {
     if (!command.startsWith("data_movement_")) return original(command, args, options);
     calls.push({ command, args: structuredClone(args) });
     switch (command) {
-      case "data_movement_endpoints": return endpoints;
+      case "data_movement_endpoints": {
+        if (!window.changedSetupConnections) return endpoints;
+        const dev = endpoints.find(endpoint => endpoint.name === "Orders dev");
+        return [
+          ...endpoints.map(endpoint => endpoint.name === "Orders prod" ? { ...endpoint, name: "Orders renamed" } : endpoint),
+          { ...dev, id: { ...dev.id, workspaceId: "second-development-session" } },
+        ];
+      }
       case "data_movement_objects": {
         const selected = assertEndpoint(args.endpoint);
+        if (sessionStorage.getItem("twenty-table-fixture") && selected.engine === "postgres")
+          return { objects: Array.from({ length: 20 }, (_, i) => table(`quality_${String(i + 1).padStart(2, "0")}`)), nextAfter: null };
         if (selected.engine === "parquet") return { objects: [{ schema: "main", name: "readings" }], nextAfter: null };
         if (selected.engine === "mongodb" || selected.engine === "redis") {
           return { objects: [{ schema: selected.database, name: selected.engine === "mongodb" ? "orders" : "keys" }], nextAfter: null };
@@ -67,9 +77,50 @@ function movementHost() {
         const review = { id: crypto.randomUUID(), request, source, destination,
           sourceColumns: [], destinationColumns: [], mappings: [],
           steps: request.mode === "migrate" ? [{ description: "Create table archive.items", statement: 'CREATE TABLE "archive"."items" ("id" BIGINT PRIMARY KEY)' }] : [],
-          issues: [], tables };
+          issues: [], tables, setupAvailable: source.engine === "postgres" && destination.engine === "postgres" && !request.resumeFrom };
         reviews.set(review.id, review);
         return review;
+      }
+      case "data_movement_setups_list": return Object.values(setups).map(item => item.setup);
+      case "data_movement_setups_save": {
+        const review = structuredClone(reviews.get(args.reviewId));
+        if (!review?.setupAvailable) throw "Prepare a fresh relational transfer review.";
+        const { name } = args;
+        const previous = setups[args.setupId]?.setup;
+        if (args.setupId && (!previous || args.setupRevision !== previous.revision)) throw "The saved setup changed. Reload it before updating.";
+        const setup = { name, id: previous?.id ?? crypto.randomUUID(), revision: (previous?.revision ?? 0) + 1,
+          source: review.source, destination: review.destination, tableCount: review.tables.length };
+        review.request.tables = review.tables.map(row => ({
+          ...row.table, mappings: row.table.action === "copy" ? row.mappings.map(cell => cell.mapping) : null,
+          matchColumns: row.table.action === "copy" && row.table.writeMode !== "append" ? row.matchColumns : null,
+        }));
+        setups[setup.id] = { setup, review };
+        sessionStorage.setItem("movement-setups", JSON.stringify(setups));
+        return setup;
+      }
+      case "data_movement_setups_load": {
+        const { setup, review } = structuredClone(setups[args.setupId]);
+        const source = assertEndpoint(args.source), destination = assertEndpoint(args.destination);
+        if (source.name !== setup.source.name || destination.name !== setup.destination.name)
+          throw "The open connection does not match the saved destination identity.";
+        const changed = review.tables.find(row => row.table.source.name === "invoices");
+        if (changed) {
+          changed.matchCandidates = [["id"]];
+          changed.issues = ["The saved destination match key account_id is no longer available."];
+        }
+        review.id = crypto.randomUUID();
+        review.source = source;
+        review.destination = destination;
+        review.request.source = source.id;
+        review.request.destination = destination.id;
+        review.setupAvailable = false;
+        return { setup, review, changedTables: changed ? [changed.table.source] : [] };
+      }
+      case "data_movement_setups_remove": {
+        if (setups[args.setupId]?.setup.revision !== args.setupRevision) throw "The setup changed before removal.";
+        delete setups[args.setupId];
+        sessionStorage.setItem("movement-setups", JSON.stringify(setups));
+        return;
       }
       case "data_movement_start": {
         const review = reviews.get(args.reviewId);
@@ -95,6 +146,17 @@ function movementHost() {
         }
         return saved[args.reviewId].receipt;
       }
+      case "data_movement_verify": {
+        const history = saved[args.reviewId];
+        if (!history?.receipt.verificationTarget || history.receipt.phase !== "outcome_unknown")
+          throw "This receipt has no retained destination check.";
+        const destination = assertEndpoint(args.destination);
+        if (destination.name !== history.destination) throw "The connection does not match the bound destination.";
+        store({ ...history, receipt: { ...history.receipt, destinationObservation: {
+          matched: 2, different: 1, missing: 3, observedAt: "2026-12-10T12:30:00Z",
+        } } });
+        return saved[args.reviewId].receipt;
+      }
       case "data_movement_history": return Object.values(saved).filter(history => history.mode === args.mode);
       default: throw "Unexpected movement command " + command;
     }
@@ -105,6 +167,107 @@ function movementHost() {
     if (!found) throw "Incorrect native endpoint owner.";
     return found;
   }
+}
+
+async function checkSavedSetup(page, copy, button) {
+  await page.reload();
+  await button("Transfer data…").click();
+  await copy.getByLabel("Saved setup").selectOption({ label: "Refresh orders_staging · 4 tables" });
+  const source = copy.getByLabel(/Setup source connection/);
+  const destination = copy.getByLabel(/Setup destination connection/);
+  const load = button("Load setup", copy);
+  assert.match(await source.locator("option:checked").innerText(), /Orders dev/);
+  assert.match(await destination.locator("option:checked").innerText(), /Orders prod/);
+  assert.equal(await load.isEnabled(), true);
+  await page.evaluate(() => { window.changedSetupConnections = true; });
+  await button("Refresh connections", copy).click();
+  await destination.locator("option", { hasText: "Orders renamed" }).waitFor({ state: "attached" });
+  assert.equal(await source.inputValue(), "");
+  assert.equal(await destination.inputValue(), "");
+  assert.equal(await load.isDisabled(), true);
+  await source.selectOption({ index: 3 });
+  await page.evaluate(() => { window.changedSetupConnections = false; });
+  await button("Refresh connections", copy).click();
+  await destination.locator("option", { hasText: "Orders prod" }).waitFor({ state: "attached" });
+  assert.equal(await source.inputValue(), "");
+  await source.selectOption({ label: "Orders dev · orders · development" });
+  await destination.selectOption({ label: "Orders dev · orders · development" });
+  await load.click();
+  await copy.getByText(/does not match the saved destination identity/).waitFor();
+  assert.equal(await button("Approve transfer…", copy).count(), 0);
+  await destination.selectOption({ label: "Orders prod · orders · production" });
+  await load.click();
+  await copy.getByText("1 of 4 tables changed since saving").waitFor();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 740 });
+  assert.ok(await copy.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  await page.setViewportSize(viewport);
+  const pair = name => button(`Mapping for public.${name}`, copy);
+  assert.equal(await pair("items").count(), 0);
+  await button("Show all tables", copy).click();
+  await pair("items").waitFor();
+  await button("Show changed tables", copy).click();
+  await pair("invoices").click();
+  const key = copy.getByLabel("Destination match key");
+  assert.equal(await key.locator("option:checked").innerText(), "account_id (no longer available)");
+  await key.selectOption({ label: "id" });
+  assert.equal(await button("Approve transfer…", copy).count(), 0);
+  await button("Review transfer", copy).click();
+  await button("Approve transfer…", copy).waitFor();
+  const { request, saved, starts } = await page.evaluate(() => ({
+    request: window.movementCalls.filter(call => call.command === "data_movement_review").at(-1).args.request,
+    saved: Object.values(JSON.parse(sessionStorage.getItem("movement-setups")))[0].review.request,
+    starts: window.movementCalls.filter(call => call.command === "data_movement_start").length,
+  }));
+  const invoices = saved.tables.find(row => row.source.name === "invoices");
+  invoices.matchColumns = ["id"];
+  assert.deepEqual(request.tables, saved.tables);
+  assert.equal(starts, 0);
+  await button("Update saved setup…", copy).click();
+  await button("Save changes", copy).click();
+  await copy.getByText("Saved “Refresh orders_staging”.").waitFor();
+  assert.equal(await page.evaluate(() => Object.values(JSON.parse(sessionStorage.getItem("movement-setups")))[0].setup.revision), 2);
+  await button("Remove setup…", copy).click();
+  await button("Keep setup", copy).click();
+  await button("Remove setup…", copy).click();
+  await button("Remove saved setup", copy).click();
+  await copy.getByText("Transfer setup removed.").waitFor();
+  await button("Approve transfer…", copy).click();
+  await page.getByRole("dialog").getByText("Match key · id", { exact: true }).first().waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.evaluate(() => window.movementCalls.some(call => call.command === "data_movement_start")), false);
+}
+
+async function checkTwentyTableSetup(page, copy, button) {
+  await page.evaluate(() => sessionStorage.setItem("twenty-table-fixture", "1"));
+  await page.reload();
+  await button("Transfer data…").click();
+  await copy.getByLabel("Source connection").selectOption({ label: "Orders dev · orders · PostgreSQL" });
+  await copy.getByLabel("Destination connection").selectOption({ label: "Orders prod · orders · PostgreSQL" });
+  await button("Select matching", copy).click();
+  await copy.getByLabel("Default write mode").selectOption("insert_missing");
+  for (const name of ["quality_19", "quality_20"]) {
+    await button(`Mapping for public.${name}`, copy).click();
+    await copy.getByLabel("Write mode for this table").selectOption("upsert");
+  }
+  await button("Review transfer", copy).click();
+  await button("Save transfer setup…", copy).click();
+  await copy.getByLabel("Setup name").fill("Refresh orders_staging");
+  await button("Save setup", copy).click();
+  await copy.getByText("Saved “Refresh orders_staging”.").waitFor();
+  await page.reload();
+  await button("Transfer data…").click();
+  await copy.getByLabel("Saved setup").selectOption({ label: "Refresh orders_staging · 20 tables" });
+  await button("Load setup", copy).click();
+  await copy.getByText("20 selected", { exact: true }).waitFor();
+  assert.equal(await button("Approve transfer…", copy).count(), 0);
+  await button("Review transfer", copy).click();
+  await button("Approve transfer…", copy).click();
+  assert.match(await page.getByRole("dialog").innerText(), /20 tables in the reviewed plan · 18 Insert missing · 2 Upsert/);
+  assert.equal(await page.evaluate(() => window.movementCalls.some(call => call.command === "data_movement_start")), false);
+  await button("Start copy", page.getByRole("dialog")).click();
+  await copy.getByRole("table", { name: "Table receipts" }).waitFor();
+  assert.equal(await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_start").length), 1);
 }
 
 export async function verifyDataMovement(browser, origin, watch) {
@@ -163,6 +326,13 @@ export async function verifyDataMovement(browser, origin, watch) {
     await button("Update review", copy).click();
     const description = await pair("public.invoices").evaluate(button => document.getElementById(button.getAttribute("aria-describedby")).textContent);
     assert.match(description, /Destination public\.invoices_2026\. Write mode Insert missing\.\s+Match key account_id\./);
+    await button("Save transfer setup…", copy).click();
+    assert.equal(await copy.getByLabel("Setup name").evaluate(node => node === document.activeElement), true);
+    await copy.getByLabel("Setup name").fill("Refresh orders_staging");
+    await button("Save setup", copy).click();
+    await copy.getByText("Saved “Refresh orders_staging”.").waitFor();
+    assert.equal(await button("Update saved setup…", copy).evaluate(node => node === document.activeElement), true);
+    assert.equal(await count("data_movement_start"), 0);
     await page.setViewportSize({ width: 795, height: 600 });
     await page.emulateMedia({ colorScheme: "dark" });
     await page.waitForFunction(() => document.documentElement.dataset.appearance === "dark");
@@ -192,6 +362,7 @@ export async function verifyDataMovement(browser, origin, watch) {
     await page.setViewportSize({ width: 795, height: 600 });
     assert.ok(await copy.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
 
+    await checkSavedSetup(page, copy, button);
     await page.reload();
     await openCopy();
     await copy.getByRole("button", { name: /Orders dev → Orders prod.*Partial/ }).click();
@@ -210,7 +381,13 @@ export async function verifyDataMovement(browser, origin, watch) {
       const original = Object.values(saved)[0];
       const id = crypto.randomUUID();
       saved[id] = { ...original, receipt: { ...original.receipt, id, phase: "outcome_unknown", resumable: false,
-        message: "The last write acknowledgement was lost." } };
+        message: "The last write acknowledgement was lost.",
+        verificationTarget: { engine: "postgres", database: "orders", object: { schema: "public", name: "invoices_2026" } },
+      } };
+      const legacyId = crypto.randomUUID();
+      saved[legacyId] = { ...original, source: "Older transfer", receipt: { ...original.receipt,
+        id: legacyId, phase: "outcome_unknown", resumable: false, message: "The last write acknowledgement was lost.",
+      } };
       sessionStorage.setItem("movement-receipts", JSON.stringify(saved));
     });
     await page.reload();
@@ -220,6 +397,28 @@ export async function verifyDataMovement(browser, origin, watch) {
     await copy.getByRole("heading", { name: "Outcome unknown" }).waitFor();
     assert.equal(await button("Resume remaining tables…", copy).count(), 0);
     assert.equal(await count("data_movement_start"), 0);
+    assert.equal(await count("data_movement_verify"), 0);
+    await copy.getByText("orders · public.invoices_2026", { exact: true }).waitFor();
+    const verifyDestination = copy.getByLabel("Verification destination connection");
+    await verifyDestination.selectOption({ label: "Orders dev · orders · PostgreSQL" });
+    await button("Verify destination", copy).click();
+    await copy.getByText("The connection does not match the bound destination.").waitFor();
+    await verifyDestination.selectOption({ label: "Orders prod · orders · PostgreSQL" });
+    await button("Verify destination", copy).click();
+    await copy.getByRole("heading", { name: "Last observed destination values" }).waitFor();
+    const checks = copy.getByRole("region", { name: "Verify destination", exact: true });
+    assert.deepEqual(await checks.locator("dd").allTextContents(), ["2", "1", "3"]);
+    assert.equal(await count("data_movement_verify"), 2);
+    assert.equal(await count("data_movement_start"), 0);
+    assert.equal(await button("Resume remaining tables…", copy).count(), 0);
+    await page.reload();
+    await openCopy();
+    await button("Read previous receipt", copy).click();
+    await copy.getByRole("heading", { name: "Last observed destination values" }).waitFor();
+    assert.equal(await count("data_movement_verify"), 0);
+    await copy.getByRole("button", { name: /Older transfer.*Outcome unknown/ }).click();
+    await copy.getByRole("heading", { name: "Destination verification unavailable" }).waitFor();
+    assert.equal(await button("Verify destination", copy).count(), 0);
     await button("Close", copy).click();
 
     for (const fixture of [
@@ -254,6 +453,7 @@ export async function verifyDataMovement(browser, origin, watch) {
     await migration.getByText("Create table archive.items", { exact: true }).click();
     await migration.getByText(/CREATE TABLE "archive"\."items"/).waitFor();
     assert.equal(await count("data_movement_start"), 0);
+    await checkTwentyTableSetup(page, copy, button);
   } finally { await page.close(); }
   console.log("Data movement renderer passed · catalog search, write policies, alternative match keys, approval focus, dark layout, native effects, partial receipts, resume and schema migration.");
 }

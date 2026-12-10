@@ -1,5 +1,6 @@
 use super::adapter::{NativeObjects, Relational};
 use crate::{
+    profiles::Profiles,
     sqlserver::SqlServer,
     workspaces::{Workspace, Workspaces},
 };
@@ -7,6 +8,7 @@ use datastratum_core::{
     DiagramObjectRef, MovementEndpoint, MovementEndpointId, MovementEngine, MovementObjects,
     WorkbenchTarget,
 };
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -21,6 +23,17 @@ impl Endpoint {
             Self::Relational(adapter) => adapter.endpoint(),
             Self::Native(adapter) => adapter.endpoint(),
         }
+    }
+
+    pub fn setup_binding(&self) -> Option<String> {
+        if let Self::Relational(adapter) = self
+            && let Some(file) = adapter.local_file_identity()
+        {
+            let scope = serde_json::to_vec(&(self.info().engine, &self.info().database, file))
+                .expect("plain values serialize");
+            return Some(format!("file:{:x}", Sha256::digest(scope)));
+        }
+        self.info().setup_binding.clone()
     }
 
     pub async fn check_current(&self) -> Result<(), String> {
@@ -38,11 +51,13 @@ impl Endpoint {
     }
 }
 
-pub(crate) fn network_endpoint(
+pub(crate) async fn network_endpoint(
     workspace: &Workspace,
     engine: MovementEngine,
     target: &WorkbenchTarget,
+    profiles: Option<&Profiles>,
 ) -> MovementEndpoint {
+    let setup_binding = setup_route(engine, target, profiles).await;
     MovementEndpoint {
         id: MovementEndpointId {
             workspace_id: workspace.key().to_string(),
@@ -53,7 +68,38 @@ pub(crate) fn network_endpoint(
         database: target.database.clone(),
         environment: target.environment.clone(),
         write_blocker: None,
+        setup_binding,
     }
+}
+
+async fn setup_route(
+    engine: MovementEngine,
+    target: &WorkbenchTarget,
+    profiles: Option<&Profiles>,
+) -> Option<String> {
+    if target.environment_launched {
+        return None;
+    }
+    let id = Uuid::parse_str(&target.connection_id).ok()?;
+    let (revision, fields, host_key, _) = profiles?
+        .run(move |registry| registry.migration_profile(id))
+        .await
+        .ok()?;
+    if revision != target.connection_revision || fields.ssh.is_some() != host_key.is_some() {
+        return None;
+    }
+    let host = datastratum_profiles::canonical_host(&fields.host)?;
+    let scope = serde_json::to_vec(&(
+        engine,
+        id,
+        host,
+        fields.port,
+        &target.database,
+        fields.ssh,
+        host_key,
+    ))
+    .expect("plain values serialize");
+    Some(format!("profile:{:x}", Sha256::digest(scope)))
 }
 
 async fn describe(workspace: &Workspace) -> Option<MovementEndpoint> {

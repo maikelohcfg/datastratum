@@ -28,9 +28,10 @@ def main():
         root = Path(directory)
         with start(root, args.engine, image=args.image) as fixture:
             secret = (root / "reader").read_text().strip()
+            binary = "utf8mb4_0900_bin" if args.engine == "mysql" else "utf8mb4_nopad_bin"
             fixture._admin(f"""
 CREATE USER 'ds_movement'@'%' IDENTIFIED BY '{secret}' REQUIRE SSL;
-GRANT SELECT, INSERT, CREATE, ALTER, INDEX, REFERENCES, TRIGGER ON {DATABASE}.* TO 'ds_movement'@'%';
+GRANT SELECT, INSERT, CREATE, CREATE TEMPORARY TABLES, ALTER, INDEX, REFERENCES, TRIGGER ON {DATABASE}.* TO 'ds_movement'@'%';
 CREATE TABLE {DATABASE}.movement_fixture_target (
     id BIGINT PRIMARY KEY,
     amount DECIMAL(18,4) NOT NULL,
@@ -51,7 +52,27 @@ CREATE TABLE {DATABASE}.movement_mysql_child (
     CONSTRAINT movement_mysql_fk FOREIGN KEY (parent_id) REFERENCES {DATABASE}.movement_mysql_parent (id) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE=InnoDB;
 INSERT INTO {DATABASE}.movement_mysql_parent (id) VALUES (1);
-INSERT INTO {DATABASE}.movement_mysql_child (id,parent_id) VALUES (2,1)
+INSERT INTO {DATABASE}.movement_mysql_child (id,parent_id) VALUES (2,1);
+CREATE TABLE {DATABASE}.movement_text_binary (
+    tenant INTEGER NOT NULL,
+    code VARCHAR(32) CHARACTER SET utf8mb4 COLLATE {binary} NOT NULL,
+    label VARCHAR(32) CHARACTER SET utf8mb4 NOT NULL,
+    PRIMARY KEY (tenant,code)
+) ENGINE=InnoDB;
+CREATE TABLE {DATABASE}.movement_text_folded LIKE {DATABASE}.movement_text_binary;
+ALTER TABLE {DATABASE}.movement_text_folded MODIFY code VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL;
+INSERT INTO {DATABASE}.movement_text_binary VALUES (7,'Case','local case'),(7,'Pad','local pad'),(9,'keep','local keep');
+INSERT INTO {DATABASE}.movement_text_folded SELECT * FROM {DATABASE}.movement_text_binary;
+""")
+            if args.engine == "mariadb":
+                fixture._admin(f"""
+CREATE TABLE {DATABASE}.movement_uuid_text (
+    token UUID NOT NULL,
+    code VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL,
+    label VARCHAR(32) CHARACTER SET utf8mb4 NOT NULL,
+    PRIMARY KEY (token,code)
+) ENGINE=InnoDB;
+INSERT INTO {DATABASE}.movement_uuid_text VALUES ('aa000000-0000-4000-8000-000000000001','Case','local uuid');
 """)
             (root / "port").write_text(str(fixture.port))
             settings = dict(os.environ, DS_MOVEMENT_MYSQL_FIXTURE=directory, DS_MOVEMENT_MYSQL_FAMILY=args.engine)
@@ -73,7 +94,14 @@ INSERT INTO {DATABASE}.movement_mysql_child (id,parent_id) VALUES (2,1)
             migrated = fixture._admin(f"""SELECT parent.label, child.label FROM {DATABASE}.movement_fixture_child child
                 JOIN {DATABASE}.movement_fixture_parent parent ON parent.id=child.parent_id""")
             assert migrated == ["seed\ttest"]
-            print(f"{args.engine} {fixture.version}: exact copied values, independent round-trip and migrated foreign key fixture")
+            for table, expected in {
+                "movement_text_binary": ["different tenant", "local case", "local keep", "local pad", "source case", "source pad"],
+                "movement_text_folded": ["different tenant", "local case", "local keep", "local pad"],
+            }.items():
+                assert fixture._admin(f"SELECT label FROM {DATABASE}.{table} ORDER BY label") == expected
+            if args.engine == "mariadb":
+                assert fixture._admin(f"SELECT label FROM {DATABASE}.movement_uuid_text ORDER BY label") == ["local uuid", "source pad", "source uuid"]
+            print(f"{args.engine} {fixture.version}: exact copy, round-trip, native key equality, and migrated foreign key fixture")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 use super::{Profiles, State, Workbench};
+use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::{
     data_movement::adapter::{
         BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, Relational, Schema,
@@ -166,6 +167,7 @@ fn data_type(column: &MovementColumn) -> DataType {
     }
     match kind {
         "bit" if args == Some("1") => Boolean,
+        "uuid" => Uuid,
         "decimal" if !unsigned => args
             .and_then(|args| args.split_once(','))
             .and_then(|(p, s)| {
@@ -228,6 +230,7 @@ fn describe(object: DiagramObjectRef, native: &MovementTable) -> Table {
         object,
         physical_identity: native.physical.clone(),
         revision: native.revision.clone(),
+        setup_revision: None,
         columns,
         primary_key: native.primary_key.clone(),
         unique_keys: native.unique_keys.clone(),
@@ -347,6 +350,34 @@ impl Relational for MysqlMovement {
         })
     }
 
+    fn text_key_check_description(&self) -> Option<&'static str> {
+        Some(
+            "Check for duplicate mapped keys in a session-local destination table before writing rows. This check requires CREATE TEMPORARY TABLES.",
+        )
+    }
+
+    async fn check_text_keys(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        keys: mpsc::Receiver<Vec<Row>>,
+    ) -> Result<(), String> {
+        let mut connection = self.fresh().await?;
+        let native = self.admitted(&mut connection, table).await?;
+        connection
+            .movement_check_text_keys(&native, match_columns, keys)
+            .await
+            .map_err(|error| match error.code {
+                Some(1062) => crate::data_movement::adapter::DUPLICATE_MATCH_KEY.into(),
+                Some(1044 | 1142 | 1227) => format!(
+                    "Checking destination text keys requires CREATE TEMPORARY TABLES. {}",
+                    native_error(error)
+                ),
+                _ => native_error(error),
+            })?;
+        self.check_current().await
+    }
+
     async fn write_keyed(
         &self,
         table: &Table,
@@ -390,6 +421,35 @@ impl Relational for MysqlMovement {
             .map_err(native_error)?;
         self.check_current().await?;
         Ok(rows)
+    }
+
+    fn can_observe_destination(&self) -> bool {
+        true
+    }
+
+    fn verification_authority(&self) -> Option<String> {
+        Some(authority_digest(self.owner))
+    }
+
+    async fn observe_destination(
+        &self,
+        table: &Table,
+        evidence: &Evidence,
+    ) -> Result<Counts, String> {
+        let mut connection = self.fresh().await?;
+        let native = self.admitted(&mut connection, table).await?;
+        let mut counts = Counts::default();
+        connection
+            .movement_observe(
+                &native,
+                &evidence.match_columns,
+                &evidence.columns,
+                &evidence.keys,
+                |row| evidence.observe(&mut counts, row),
+            )
+            .await
+            .map_err(native_error)?;
+        Ok(counts)
     }
 
     async fn verify_skipped(
