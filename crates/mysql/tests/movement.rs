@@ -288,7 +288,7 @@ async fn integer_batches_keep_order_and_roll_back_unrelated_unique_conflicts() {
             Value::Int64(ordinal.to_string()),
             Value::Decimal("9007199254740993.000321".into()),
             Value::Temporal("2026-12-09 10:11:12.654321".into()),
-            if ordinal % 5 == 0 {
+            if ordinal.is_multiple_of(5) {
                 Value::Null
             } else {
                 Value::Bytes(vec![ordinal as u8; 3000])
