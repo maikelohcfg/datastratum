@@ -1,22 +1,22 @@
-use super::{Capture, QueryOrigin, worker};
+use super::{Capture, fixture_destination as destination, worker};
 use crate::sqlserver::SqlServer;
 use datastratum_core::{
-    ExportFormat, ExportJob, ExportPhase, QueryExportEngine, QueryResultPage, QueryResultSource,
-    QueryRunSource,
+    ExportFormat, ExportPhase, QueryExportEngine, QueryResultPage, QueryResultSource,
+    QueryRunSource, Value,
 };
-use datastratum_export_jobs::{Admission, Destination, Store, now_ms};
+use datastratum_export_jobs::Store;
 use datastratum_sqlserver::{Connect, Session};
-use std::{env, fs, path::Path, sync::Arc};
+use std::{env, fs};
 use uuid::Uuid;
 
 const WINDOW: &str = "sqlserver-test";
-const ROWS: usize = 51_025;
+const ROWS: usize = 101_025;
 const CREATE: &str =
     "CREATE TABLE #ds_export(id int NOT NULL PRIMARY KEY, amount decimal(38,4) NOT NULL);
     WITH digits(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) d(n))
-    INSERT #ds_export SELECT TOP (51025) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS row_id,
+    INSERT #ds_export SELECT TOP (101025) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS row_id,
         CONVERT(decimal(38,4),'9007199254740993.0100')
-    FROM digits a CROSS JOIN digits b CROSS JOIN digits c CROSS JOIN digits d CROSS JOIN digits e ORDER BY row_id;";
+    FROM digits a CROSS JOIN digits b CROSS JOIN digits c CROSS JOIN digits d CROSS JOIN digits e CROSS JOIN digits f ORDER BY row_id;";
 const OUTPUT: &str = "UPDATE #ds_export SET amount = amount + 1
     OUTPUT inserted.id, inserted.amount;
     SELECT COUNT(*) AS remaining FROM #ds_export;";
@@ -42,40 +42,6 @@ fn connection() -> Connect {
             .to_owned(),
         ca_pem: Some(file("DS_SQLSERVER_FIXTURE_CA_FILE", 256 * 1024)),
     }
-}
-
-fn destination(
-    store: &Store,
-    path: &Path,
-    id: Uuid,
-    origin: &QueryOrigin,
-) -> Arc<datastratum_export_jobs::Run> {
-    let format = ExportFormat::Csv;
-    let destination = Destination::capture(path, format).unwrap();
-    let job = ExportJob {
-        id: id.to_string(),
-        format,
-        phase: ExportPhase::Queued,
-        connection_id: origin.connection_id.clone(),
-        connection_revision: origin.connection_revision,
-        database: origin.database.clone(),
-        schema: String::new(),
-        table: "Query result".into(),
-        role: origin.role.clone(),
-        source_tab_id: origin.editor_id.clone(),
-        session_id: None,
-        scope: "Fixture".into(),
-        destination: destination.path().display().to_string(),
-        rows: "0".into(),
-        bytes: None,
-        started_at_ms: now_ms(),
-        elapsed_ms: 0,
-        message: None,
-    };
-    let Admission::New(run) = store.admit(id, &[0; 32], job, destination).unwrap() else {
-        panic!("new job expected");
-    };
-    Arc::new(run)
 }
 
 fn result_source(id: Uuid, run: String, result: u32, index: u32, size: u32) -> QueryResultSource {
@@ -110,13 +76,14 @@ async fn sqlserver_exports_retained_files_and_acknowledges_explicit_tds_batch_be
     let store = Store::open(directory.path()).unwrap();
     let query = format!(
         "{CREATE} UPDATE #ds_export SET amount=amount+1
-        OUTPUT inserted.id, inserted.amount WHERE id<=1050;"
+        OUTPUT inserted.id, inserted.amount;
+        UPDATE #ds_export SET amount=amount+10 WHERE id<=1050;"
     );
     let first = server
         .execute_editor(id, WINDOW, Uuid::new_v4(), 1, &query)
         .await
         .unwrap();
-    let source = result_source(id, first.run_id, 0, 1, 1000);
+    let source = result_source(id, first.run_id, 0, 100, 1000);
     assert!(
         server
             .capture_result(&source, "wrong-window")
@@ -125,13 +92,26 @@ async fn sqlserver_exports_retained_files_and_acknowledges_explicit_tds_batch_be
     );
     for is_page in [false, true] {
         let result = server.capture_result(&source, WINDOW).await.unwrap();
-        assert_eq!(result.rows, 1050);
+        assert_eq!(result.rows, ROWS as u64);
         assert!(result.entire_unavailable.is_none());
         let page = if is_page {
-            Some((result.read)(source.page).await.unwrap())
+            let page = (result.read)(source.page).await.unwrap();
+            assert_eq!(page.first_row, "100001");
+            assert_eq!(page.page_count, Some(102));
+            Some(page)
         } else {
             None
         };
+        let page_ids = page.as_ref().map(|page| {
+            page.page
+                .rows
+                .iter()
+                .map(|row| match &row[0] {
+                    Value::Int64(id) => id.parse::<usize>().unwrap(),
+                    _ => panic!("SQL Server result identity should be exact"),
+                })
+                .collect::<Vec<_>>()
+        });
         let file = directory
             .path()
             .join(if is_page { "page.csv" } else { "entire.csv" });
@@ -142,12 +122,21 @@ async fn sqlserver_exports_retained_files_and_acknowledges_explicit_tds_batch_be
             .unwrap();
         let file = fs::read_to_string(file).unwrap();
         assert_eq!(file.lines().next(), Some("id,amount"));
-        assert_eq!(file.lines().count(), if is_page { 51 } else { 1051 });
-        assert!(
-            file.lines()
-                .skip(1)
-                .all(|line| line.ends_with(",9007199254740994.0100"))
-        );
+        assert_eq!(file.lines().count(), if is_page { 1001 } else { ROWS + 1 });
+        let mut seen = vec![false; ROWS + 1];
+        for (index, line) in file.lines().skip(1).enumerate() {
+            let (id, amount) = line.split_once(',').unwrap();
+            let id = id.parse::<usize>().unwrap();
+            assert!((1..=ROWS).contains(&id));
+            assert_eq!(amount, "9007199254740994.0100");
+            assert!(!std::mem::replace(&mut seen[id], true));
+            if let Some(page_ids) = &page_ids {
+                assert_eq!(id, page_ids[index]);
+            }
+        }
+        if !is_page {
+            assert!(seen[1..].iter().all(|found| *found));
+        }
         assert_eq!(
             store.get(job).unwrap().unwrap().phase,
             ExportPhase::Published
@@ -186,9 +175,9 @@ async fn sqlserver_exports_retained_files_and_acknowledges_explicit_tds_batch_be
         assert_eq!(
             amount,
             if n <= 1050 {
-                "9007199254740995.0100"
+                "9007199254741005.0100"
             } else {
-                "9007199254740994.0100"
+                "9007199254740995.0100"
             }
         );
     }
@@ -207,7 +196,7 @@ async fn sqlserver_exports_retained_files_and_acknowledges_explicit_tds_batch_be
             .await
             .unwrap()
             .entire_unavailable
-            .is_some()
+            .is_none()
     );
     let later_set = result_source(id, job.to_string(), 1, 0, 50);
     assert_eq!(

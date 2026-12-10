@@ -2,6 +2,7 @@ use crate::{Error, Kind, Limits, Session, Transaction};
 use datastratum_core::{
     DiagramChange, DiagramEngine, DiagramObjectRef, DiagramSchemaOutcome, DiagramSchemaOutcomeKind,
     DiagramSchemaPlan, DiagramSchemaState, Value, compile_diagram_change,
+    diagram_foreign_key_effect,
 };
 use tokio::sync::watch;
 
@@ -32,8 +33,7 @@ impl Session {
                     if schema == &object.schema && name == &object.name)
             };
             let is_source = refers_to(source);
-            let is_reference =
-                matches!(change, DiagramChange::AddForeignKey { target, .. } if refers_to(target));
+            let is_reference = change.referenced_table().is_some_and(refers_to);
             if row.get(9) != Some(&Value::Bool(true))
                 || is_source && row.get(8) != Some(&Value::Bool(true))
                 || is_reference && row.get(10) != Some(&Value::Bool(true))
@@ -100,9 +100,22 @@ impl Session {
                 return Ok(false);
             }
             wrote = true;
-            self.schema_statement(&plan.sql[0]).await?;
-            if self.transaction() != Some(Transaction { depth: 1, state: 1 }) {
-                return Err(Error::new(Kind::OutcomeUnknown));
+            for sql in &plan.sql {
+                self.schema_statement(sql).await?;
+                if self.transaction() != Some(Transaction { depth: 1, state: 1 }) {
+                    return Err(Error::new(Kind::OutcomeUnknown));
+                }
+            }
+            if matches!(
+                &plan.change,
+                DiagramChange::AddForeignKey { .. }
+                    | DiagramChange::DropForeignKey { .. }
+                    | DiagramChange::ReplaceForeignKey { .. }
+            ) {
+                let after = self.diagram_schema_state(&plan.change).await?;
+                if !diagram_foreign_key_effect(DiagramEngine::Sqlserver, &plan.change, &after) {
+                    return Err(Error::new(Kind::TargetChanged));
+                }
             }
             Ok(true)
         }
@@ -166,7 +179,6 @@ impl Session {
 
 fn matches_review(observed: &DiagramSchemaState, plan: &DiagramSchemaPlan) -> bool {
     observed.fingerprint == plan.baseline
-        && plan.sql.len() == 1
         && compile_diagram_change(DiagramEngine::Sqlserver, &plan.change, observed)
             .is_ok_and(|sql| sql == plan.sql)
 }

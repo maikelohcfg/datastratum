@@ -27,6 +27,10 @@ pub(super) struct Budget {
     exceeded: Arc<AtomicBool>,
 }
 impl Budget {
+    pub(super) fn same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.remaining, &other.remaining)
+    }
+
     pub fn new(bytes: usize) -> Self {
         Self {
             remaining: Arc::new(AtomicUsize::new(bytes)),
@@ -49,13 +53,46 @@ impl Budget {
 pub(super) struct Wire {
     stream: Compat<Box<dyn Transport>>,
     budget: Budget,
+    transport: TransportProbe,
 }
+
+/// Inspect only the record kind on the first post-login request. Tiberius
+/// chooses the session protocol in PRELOGIN but does not expose that choice.
+#[derive(Clone, Default)]
+pub(super) struct TransportProbe(Arc<std::sync::atomic::AtomicU8>);
+
+impl TransportProbe {
+    pub fn arm(&self) {
+        self.0.store(1, Ordering::Relaxed);
+    }
+
+    pub fn encrypted(&self) -> Option<bool> {
+        match self.0.load(Ordering::Relaxed) {
+            2 => Some(false),
+            3 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn observe(&self, first_byte: u8) {
+        let transport = match first_byte {
+            0x01 => 2, // TDS SQL Batch packet.
+            0x17 => 3, // TLS Application Data record.
+            _ => 4,
+        };
+        let _ = self
+            .0
+            .compare_exchange(1, transport, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
 impl Wire {
-    pub fn new(io: impl Transport, budget: Budget) -> Self {
+    pub fn new(io: impl Transport, budget: Budget, transport: TransportProbe) -> Self {
         let io: Box<dyn Transport> = Box::new(io);
         Self {
             stream: io.compat_write(),
             budget,
+            transport,
         }
     }
 }
@@ -92,6 +129,9 @@ impl AsyncWrite for Wire {
         cx: &mut Context<'_>,
         b: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if let Some(first_byte) = b.first() {
+            self.transport.observe(*first_byte);
+        }
         Pin::new(&mut self.stream).poll_write(cx, b)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

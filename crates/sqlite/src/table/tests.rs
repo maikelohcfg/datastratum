@@ -51,7 +51,7 @@ fn wide_table_projects_later_columns_and_keeps_the_native_key() {
         "CREATE TABLE wide({columns}, note TEXT, id INTEGER PRIMARY KEY);
          INSERT INTO wide(c128,note,id) VALUES (7,'λ',9007199254740993),(8,'',9007199254740994);
          CREATE TABLE keyless({columns}, note TEXT);
-         INSERT INTO keyless(note) VALUES ('a'),('b');"
+         INSERT INTO keyless(note) VALUES ('a'),('b'),('b'),('excluded');"
     ));
     let mut session = fixture.session(Access::ReadWrite);
     let mut wide = table(&mut session, "wide");
@@ -87,9 +87,52 @@ fn wide_table_projects_later_columns_and_keeps_the_native_key() {
     assert_eq!(wide.page_with(&query, None).unwrap().columns, first.columns);
 
     let mut keyless = table(&mut session, "keyless");
-    let page = keyless.page_with_columns(&query, &["note".into()]).unwrap();
-    assert_eq!(page.rows.len(), 1);
-    assert!(page.read_only.is_some() && page.key.is_empty() && page.next.is_none());
+    let query = datastratum_core::TableQuery {
+        filters: vec![datastratum_core::TableFilter {
+            column: 0,
+            operator: datastratum_core::FilterOperator::Lt,
+            value: Some(Value::Text("excluded".into())),
+        }],
+        order: vec![datastratum_core::TableSort {
+            column: 0,
+            descending: true,
+            nulls_first: false,
+        }],
+        ..query
+    };
+    let first = keyless.page_with_columns(&query, &["note".into()]).unwrap();
+    assert_eq!(first.rows, [vec![Some(Value::Text("b".into()))]]);
+    assert!(
+        first
+            .read_only
+            .as_deref()
+            .unwrap()
+            .contains("no declared primary key")
+    );
+    assert!(first.key.is_empty() && !first.can_delete() && !first.columns[0].insertable);
+    assert!(first.review(0, 0, "9").is_err());
+    let second = keyless.page_with(&query, first.next.as_ref()).unwrap();
+    assert_eq!(second.rows, first.rows);
+    let last = keyless.page_with(&query, second.next.as_ref()).unwrap();
+    assert_eq!(last.rows, [vec![Some(Value::Text("a".into()))]]);
+    assert!(last.next.is_none());
+}
+
+#[test]
+fn keyless_initial_page_has_a_read_only_continuation() {
+    let fixture = Fixture::new(
+        "CREATE TABLE events(value INTEGER);
+         WITH RECURSIVE events(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM events WHERE n<26)
+         INSERT INTO events SELECT n FROM events;",
+    );
+    let mut session = fixture.session(Access::ReadWrite);
+    let mut table = table(&mut session, "events");
+    let first = table.page(None).unwrap();
+    assert_eq!(first.rows.len(), 25);
+    assert!(first.key.is_empty() && first.read_only.is_some() && !first.can_delete());
+    let last = table.page(first.next.as_ref()).unwrap();
+    assert_eq!(last.rows, [vec![Some(Value::Int64("26".into()))]]);
+    assert!(last.next.is_none());
 }
 #[test]
 fn mixed_storage_classes_and_whole_row_verification() {

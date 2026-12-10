@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { MOVEMENT_MAX_TABLES } from "../../../packages/contracts/src/index";
 import type {
-  DiagramObjectRef, MovementColumnMapping, MovementEndpoint, MovementHistory, MovementMode, MovementObjects,
-  MovementReceipt, MovementReview,
+  DiagramObjectRef, MovementEndpoint, MovementHistory, MovementMode, MovementObjects,
+  MovementReceipt, MovementRequest, MovementReview, MovementTableRequest, MovementWriteMode,
 } from "../../../packages/contracts/src/index";
 import { movement, movementError } from "./data-movement-native";
+import { plannedTable, ReviewedSteps, SourceTables, TablePairs, writeModeDescription, writeModes, type ObjectKind, type TableChoice } from "./data-movement-tables";
 import { Icon } from "./icons";
+import { endpointKey, objectKey, objectName, useMovementCatalog } from "./use-movement-catalog";
 import "./transfer.css";
 import "./data-movement.css";
 
@@ -22,10 +25,15 @@ const phase = {
 } satisfies Record<MovementReceipt["phase"], string>;
 
 const emptyPage: MovementObjects = { objects: [], nextAfter: null };
-const endpointKey = (value: MovementEndpoint) => JSON.stringify([value.id.workspaceId, value.id.sessionId]);
-const objectKey = (value: DiagramObjectRef) => JSON.stringify([value.schema, value.name]);
-const objectName = (value: DiagramObjectRef) => value.schema ? `${value.schema}.${value.name}` : value.name;
 const endpointName = (value: MovementEndpoint) => `${value.name} · ${value.database} · ${engine[value.engine]}`;
+const schemaEngines = new Set<MovementEndpoint["engine"]>(["postgres", "sqlserver", "duckdb"]);
+const reviewBlocked = (review: MovementReview) => !!review.issues.length || !!review.tables?.some(table => table.issues.length);
+
+function objectKind(engine: MovementEndpoint["engine"] | undefined): ObjectKind {
+  if (engine === "mongodb") return "collection";
+  if (engine === "redis" || engine === "valkey") return "keyspace";
+  return "table";
+}
 
 function defaultNamespace(endpoint: MovementEndpoint) {
   switch (endpoint.engine) {
@@ -46,15 +54,19 @@ function mergeObjects(existing: DiagramObjectRef[], incoming: DiagramObjectRef[]
   return [...new Map([...existing, ...incoming].map(object => [objectKey(object), object])).values()];
 }
 
-function EndpointSelect({ label, endpoints, value, set, destination, disabled }: {
-  label: string; endpoints: MovementEndpoint[]; value: string; set: (key: string) => void; destination?: boolean; disabled: boolean;
+function EndpointSelect({ label, endpoints, value, set, destination, kind, disabled }: {
+  label: string; endpoints: MovementEndpoint[]; value: string; set: (key: string) => void;
+  destination?: boolean; kind?: ObjectKind; disabled: boolean;
 }) {
   return <label>{label}
     <select value={value} onChange={event => set(event.currentTarget.value)} disabled={disabled}>
       <option value="">Choose a connection</option>
-      {endpoints.map(endpoint => <option key={endpointKey(endpoint)} value={endpointKey(endpoint)} disabled={destination && !!endpoint.writeBlocker}>
-        {endpointName(endpoint)}{destination && endpoint.writeBlocker ? ` — ${endpoint.writeBlocker}` : ""}
-      </option>)}
+      {endpoints.map(endpoint => {
+        const blocker = destination && (endpoint.writeBlocker || (kind && objectKind(endpoint.engine) !== kind ? "Different data model" : ""));
+        return <option key={endpointKey(endpoint)} value={endpointKey(endpoint)} disabled={!!blocker}>
+          {endpointName(endpoint)}{blocker ? ` — ${blocker}` : ""}
+        </option>;
+      })}
     </select>
   </label>;
 }
@@ -75,32 +87,77 @@ function ObjectSelect({ label, page, value, choose, more, disabled }: {
 
 function Confirm({ review, cancel, apply }: { review: MovementReview; cancel: () => void; apply: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  const back = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    const previous = document.activeElement;
+    if (!element) return;
+    element.showModal();
+    back.current?.focus({ preventScroll: true });
+    return () => {
+      if (element.open) element.close();
+      if (previous instanceof HTMLElement && previous.isConnected && !previous.closest("[hidden], [inert]") && !previous.matches(":disabled")) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, []);
   const migration = review.request.mode === "migrate";
-  return <dialog className="xf-dialog" ref={dialog} aria-labelledby="movement-approval-title" onCancel={event => { event.preventDefault(); cancel(); }}>
-    <h2 id="movement-approval-title">{migration ? "Apply schema and copy data?" : "Copy data to this destination?"}</h2>
+  const resume = !!review.request.resumeFrom;
+  const kind = objectKind(review.source.engine);
+  const tables = review.tables?.map(row => row.table) ?? review.request.tables;
+  const matchKeys = new Map(review.tables?.map(row => [objectKey(row.table.source), row.matchColumns] as const));
+  const activeTables = tables?.filter(table => table.action !== "skip");
+  return <dialog className="xf-dialog" ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); cancel(); }}>
+    <h2 id={titleId}>{resume ? "Resume this transfer?" : migration ? "Apply schema and copy data?" : "Copy data to this destination?"}</h2>
     <dl>
-      <dt>Source</dt><dd>{endpointName(review.source)}<small>{review.request.sourceObjects.map(objectName).join(", ")}</small></dd>
+      <dt>Source</dt><dd>{endpointName(review.source)}{!tables && <small>{review.request.sourceObjects.map(objectName).join(", ")}</small>}</dd>
       <dt>Destination</dt><dd>{endpointName(review.destination)}<small>{review.destination.environment}{review.request.destinationObject ? ` · ${objectName(review.request.destinationObject)}` : ""}</small></dd>
     </dl>
-    <p>{migration ? "This creates the reviewed objects and copies their data." : "This appends rows to the selected object. Existing identifiers cause a conflict."} The desktop checks each acknowledged write with a fresh destination read.</p>
-    <footer><button type="button" className="xf-btn" autoFocus onClick={cancel}>Back to review</button>
-      <button type="button" className="xf-btn primary" onClick={apply}>{migration ? "Migrate schema and data" : "Start copy"}</button></footer>
+    {activeTables ? <>
+      <p>{activeTables.length} {kind}{activeTables.length === 1 ? "" : "s"} in the reviewed plan.</p>
+      <ol className="movement-confirm-tables">{activeTables.map(table => {
+        const key = objectKey(table.source);
+        const matchKey = matchKeys.get(key);
+        return <li key={key}>
+        <strong>{objectName(table.source)} → {table.destination && objectName(table.destination)}</strong>
+        <small>{table.action === "create" ? `Create ${kind} · ` : ""}{writeModes[table.writeMode][0]} · {writeModeDescription(table.writeMode, kind)}</small>
+        {!!matchKey?.length && <small>Match key · {matchKey.join(", ")}</small>}
+        </li>;
+      })}</ol>
+    </> : <p>{migration ? "This creates the reviewed objects and copies their data." : "This appends rows to the selected object. Existing identifiers cause a conflict."} The desktop checks each acknowledged write with a fresh destination read.</p>}
+    <footer><button type="button" ref={back} className="xf-btn" onClick={cancel}>Back to review</button>
+      <button type="button" className="xf-btn primary" onClick={apply}>{resume ? "Resume transfer" : migration ? "Migrate schema and data" : "Start copy"}</button></footer>
   </dialog>;
 }
 
-function Receipt({ receipt, stop, busy }: { receipt: MovementReceipt; stop: () => void; busy: boolean }) {
+const tablePhase = { ...phase, pending: "Pending", skipped: "Skipped" };
+const rowCount = (value: string) => BigInt(value).toLocaleString();
+
+function Receipt({ receipt, stop, resume, busy, kind }: { receipt: MovementReceipt; stop: () => void; resume?: () => void; busy: boolean; kind: ObjectKind }) {
   const running = receipt.phase === "running";
   return <section className={`xf-notice ${receipt.phase === "verified" ? "good" : running ? "" : "warn"}`} aria-live="polite">
     <div className="xf-section-heading movement-heading"><h2>{phase[receipt.phase]}</h2>
       {running && <button type="button" className="xf-btn" onClick={stop} disabled={busy}>Stop after this write</button>}
+      {resume && <button type="button" className="xf-btn" onClick={resume} disabled={busy}>Resume remaining tables…</button>}
     </div>
     <p>{receipt.message}</p>
     <dl className="xf-stats movement-stats">
-      <div><dt>Rows committed</dt><dd>{BigInt(receipt.rowsCommitted).toLocaleString()}</dd></div>
-      <div><dt>Rows verified</dt><dd>{BigInt(receipt.rowsVerified).toLocaleString()}</dd></div>
+      <div><dt>Rows committed</dt><dd>{rowCount(receipt.rowsCommitted)}</dd></div>
+      <div><dt>Rows verified</dt><dd>{rowCount(receipt.rowsVerified)}</dd></div>
       {receipt.stepsCommitted > 0 && <div><dt>Schema steps verified</dt><dd>{receipt.stepsVerified} / {receipt.stepsCommitted}</dd></div>}
     </dl>
+    {!!receipt.tables?.length && <div className="xf-scroll-table movement-receipt-table">
+      <table className="xf-proof"><caption>{kind === "collection" ? "Collection" : kind === "keyspace" ? "Keyspace" : "Table"} receipts</caption><thead><tr>
+        <th scope="col">Source → Destination</th><th scope="col">Outcome</th><th scope="col">Inserted</th>
+        <th scope="col">Updated</th><th scope="col">Skipped</th><th scope="col">Verified</th>
+      </tr></thead><tbody>{receipt.tables.map(table => <tr key={objectKey(table.source)}>
+        <th scope="row"><code>{objectName(table.source)}</code>{table.destination && <> → <code>{objectName(table.destination)}</code></>}</th>
+        <td>{tablePhase[table.phase]}{table.message && <small>{table.message}</small>}</td>
+        <td>{rowCount(table.rowsInserted)}</td><td>{rowCount(table.rowsUpdated)}</td>
+        <td>{rowCount(table.rowsSkipped)}</td><td>{rowCount(table.rowsVerified)}</td>
+      </tr>)}</tbody></table>
+    </div>}
   </section>;
 }
 
@@ -113,40 +170,20 @@ function Recent({ history, choose, disabled }: { history: MovementHistory[]; cho
   </section>;
 }
 
-function ReviewDetails({ review, mappings, map }: {
-  review: MovementReview; mappings: MovementColumnMapping[] | null; map: (destination: string, source: string) => void;
-}) {
-  const active = mappings ?? review.mappings.map(row => row.mapping);
-  const omitted = review.sourceColumns.filter(column => !active.some(mapping => mapping.source === column.name));
+function ReviewDetails({ review }: { review: MovementReview }) {
+  const issues = new Set(review.issues);
+  for (const table of review.tables ?? []) {
+    for (const message of table.issues) issues.add(`${objectName(table.table.source)}. ${message}`);
+  }
   return <>
-    {review.destinationColumns.length > 0 && <section className="xf-panel movement-mapping" aria-label="Column mappings">
-      <header><h3>Column mappings</h3></header>
-      <div className="xf-map-head"><span>Destination</span><span>Source</span><span>Review</span></div>
-      {review.destinationColumns.map(column => {
-        const selected = active.find(mapping => mapping.destination === column.name)?.source ?? "";
-        const match = review.mappings.find(row => row.mapping.destination === column.name && row.mapping.source === selected);
-        return <div className="xf-map-row" key={column.name}>
-          <span><b>{column.name}</b><small>{column.nativeType}{column.required ? " · Required" : ""}</small></span>
-          <select aria-label={`Source for ${column.name}`} value={selected} disabled={!column.writable} onChange={event => map(column.name, event.currentTarget.value)}>
-            <option value="">{column.writable ? "Skip this column" : "Generated or read-only"}</option>
-            {review.sourceColumns.map(source => <option key={source.name} value={source.name}>{source.name} · {source.nativeType}</option>)}
-          </select>
-          <span className={match?.issue ? "xf-warning-text" : undefined}>{match?.issue ?? (match ? "Exact type mapping" : selected ? "Review this mapping" : "")}</span>
-        </div>;
-      })}
-      {omitted.length > 0 && <p className="movement-omitted">Source columns outside this copy · {omitted.map(column => column.name).join(", ")}</p>}
-    </section>}
-    {review.steps.length > 0 && <section className="xf-panel movement-steps" aria-label="Reviewed steps">
-      <header><h3>Reviewed steps</h3></header>
-      <ol>{review.steps.map((step, index) => <li key={`${index}-${step.description}`}>
-        {step.statement ? <details><summary>{step.description}</summary><pre><code>{step.statement}</code></pre></details> : step.description}
-      </li>)}</ol>
-    </section>}
-    {!!review.issues.length && <section className="xf-notice warn" aria-live="polite"><h2>Review needs attention</h2>
-      <ul>{review.issues.map((issue, index) => <li key={`${index}-${issue}`}>{issue}</li>)}</ul>
+    <ReviewedSteps steps={review.steps}/>
+    {!!issues.size && <section className="xf-notice warn" aria-live="polite"><h2>Review needs attention</h2>
+      <ul>{[...issues].map(issue => <li key={issue}>{issue}</li>)}</ul>
     </section>}
   </>;
 }
+
+type ResumePlan = { id: string; request: MovementRequest; sourceKey: string; destinationKey: string };
 
 export default function DataMovementWorkspace({ mode, initialSource, close }: Props) {
   const migration = mode === "migrate";
@@ -155,26 +192,48 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
   const [sourceKey, setSourceKey] = useState("");
   const [destinationKey, setDestinationKey] = useState("");
   const [sourcePage, setSourcePage] = useState(emptyPage);
-  const [destinationPage, setDestinationPage] = useState(emptyPage);
   const [sources, setSources] = useState<DiagramObjectRef[]>([]);
-  const [destinationObject, setDestinationObject] = useState<DiagramObjectRef | null>(null);
   const [namespace, setNamespace] = useState("");
+  const [defaultMode, setDefaultMode] = useState<MovementWriteMode>("append");
+  const [choices, setChoices] = useState<Map<string, TableChoice>>(new Map());
+  const [sourceCatalogVersion, setSourceCatalogVersion] = useState(0);
+  const [destinationCatalogVersion, setDestinationCatalogVersion] = useState(0);
   const [review, setReview] = useState<MovementReview | null>(null);
-  const [mappings, setMappings] = useState<MovementColumnMapping[] | null>(null);
   const [dirty, setDirty] = useState(false);
   const [receipt, setReceipt] = useState<MovementReceipt | null>(null);
+  const [receiptRequest, setReceiptRequest] = useState<MovementRequest | null>(null);
+  const [resume, setResume] = useState<ResumePlan | null>(null);
   const [history, setHistory] = useState<MovementHistory[]>([]);
   const [awaiting, setAwaiting] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const schemasId = useId();
   const live = useRef(false);
   const locked = useRef(false);
   const source = endpoints.find(endpoint => endpointKey(endpoint) === sourceKey);
   const destination = endpoints.find(endpoint => endpointKey(endpoint) === destinationKey);
+  const kind = objectKind(source?.engine);
+  const destinationMatches = !!destination && objectKind(destination.engine) === kind;
+  const sourceCatalog = useMovementCatalog(!migration ? source : undefined, sourceCatalogVersion);
+  const destinationCatalog = useMovementCatalog(!migration && destinationMatches ? destination : undefined, destinationCatalogVersion);
+  const destinationTables = destinationCatalog.objects.filter(object => object.schema === namespace);
+  const destinationByKey = new Map(destinationTables.map(object => [objectKey(object), object]));
+  const pairs = !migration ? sources.map(source => {
+    const options = choices.get(objectKey(source)) ?? {};
+    return { source, options, selected: plannedTable(source, options, destinationByKey, namespace, defaultMode),
+      review: review?.tables?.find(table => objectKey(table.table.source) === objectKey(source)) };
+  }) : [];
+  const readyTables = pairs.map(pair => pair.selected).filter((table): table is MovementTableRequest => table !== null);
+  const canReviewTables = destinationMatches && !destination?.writeBlocker && !!namespace && !destinationCatalog.loading && !destinationCatalog.error
+    && readyTables.length === sources.length && readyTables.some(table => table.action !== "skip");
   const executing = receipt?.phase === "running" || awaiting !== null;
   const disabled = !!busy || executing;
   const uncertain = history.find(item => item.receipt.phase === "outcome_unknown");
+  const resumable = !!receipt?.resumable && !!receiptRequest?.tables?.length;
+  const receiptSource = endpoints.find(endpoint => endpoint.id.workspaceId === receiptRequest?.source.workspaceId && endpoint.id.sessionId === receiptRequest?.source.sessionId);
+  const receiptKind = receiptSource ? objectKind(receiptSource.engine) : kind;
+  const destinationSchemas = [...new Set(destinationCatalog.objects.map(object => object.schema).filter(Boolean))].sort();
 
   useEffect(() => {
     live.current = true;
@@ -220,7 +279,7 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
       const list = await movement.endpoints();
       const selected = !sourceKey ? list.find(endpoint => initialMatch(endpoint, initialSource)) : undefined;
       if (!selected) return { list, selected, page: emptyPage, suggested: [] as DiagramObjectRef[] };
-      const page = await movement.objects(selected.id, null);
+      const page = migration ? await movement.objects(selected.id, null) : emptyPage;
       const suggested = initialSource?.object
         ? [page.objects.find(object => object.name === initialSource.object && (!initialSource.schema || object.schema === initialSource.schema))
           ?? { schema: initialSource.schema ?? "", name: initialSource.object }]
@@ -228,6 +287,8 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
       return { list, selected, page, suggested };
     }, ({ list, selected, page, suggested }) => {
       setEndpoints(list);
+      if ((sourceKey && !list.some(endpoint => endpointKey(endpoint) === sourceKey))
+        || (destinationKey && !list.some(endpoint => endpointKey(endpoint) === destinationKey))) resetReview();
       if (selected) {
         setSourceKey(endpointKey(selected));
         setSourcePage({ ...page, objects: mergeObjects(suggested, page.objects) });
@@ -238,64 +299,95 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
 
   function resetReview() {
     setReview(null);
-    setMappings(null);
     setDirty(false);
     setReceipt(null);
+    setReceiptRequest(null);
+    setConfirm(false);
     setError("");
   }
 
   function selectEndpoint(key: string, side: "source" | "destination") {
     resetReview();
+    setChoices(new Map());
     const selected = endpoints.find(endpoint => endpointKey(endpoint) === key);
     if (side === "source") {
       setSourceKey(key);
       setSourcePage(emptyPage);
       setSources([]);
+      if (!migration && selected && destination && objectKind(selected.engine) !== objectKind(destination.engine)) {
+        setDestinationKey("");
+        setNamespace("");
+      }
     } else {
       setDestinationKey(key);
-      setDestinationPage(emptyPage);
-      setDestinationObject(null);
       setNamespace(selected ? defaultNamespace(selected) : "");
     }
-    if (selected && (side === "source" || !migration)) void loadObjects(selected, null, side);
+    if (selected && side === "source" && migration) void loadObjects(selected, null);
   }
 
-  function loadObjects(selected: MovementEndpoint, after: DiagramObjectRef | null, side: "source" | "destination") {
-    const publish = side === "source" ? setSourcePage : setDestinationPage;
+  function loadObjects(selected: MovementEndpoint, after: DiagramObjectRef | null) {
     return task("Reading available objects", () => movement.objects(selected.id, after), page => {
-      publish(previous => ({ ...page, objects: after ? mergeObjects(previous.objects, page.objects) : page.objects }));
+      setSourcePage(previous => ({ ...page, objects: after ? mergeObjects(previous.objects, page.objects) : page.objects }));
     });
   }
 
   function chooseSource(key: string) {
     resetReview();
     const selected = sourcePage.objects.find(object => objectKey(object) === key);
-    if (migration) {
-      if (selected) setSources(previous => mergeObjects(previous, [selected]));
-    } else setSources(selected ? [selected] : []);
+    if (selected) setSources(previous => mergeObjects(previous, [selected]));
   }
 
-  function chooseDestination(key: string) {
-    resetReview();
-    setDestinationObject(destinationPage.objects.find(object => objectKey(object) === key) ?? null);
-  }
-
-  function map(destination: string, source: string) {
-    setMappings(previous => {
-      const next = (previous ?? review?.mappings.map(row => row.mapping) ?? []).filter(mapping => mapping.destination !== destination);
-      return source ? [...next, { source, destination }] : next;
-    });
+  function invalidateTables() {
     setDirty(true);
+    setConfirm(false);
+    setReceipt(null);
+    setReceiptRequest(null);
+    setError("");
+  }
+
+  function editTable(object: DiagramObjectRef, patch: Partial<TableChoice>) {
+    invalidateTables();
+    setChoices(previous => {
+      const key = objectKey(object);
+      return new Map(previous).set(key, { ...previous.get(key), ...patch });
+    });
+  }
+
+  function changeSources(next: DiagramObjectRef[]) {
+    if (next.length > MOVEMENT_MAX_TABLES) return;
+    invalidateTables();
+    setSources(next);
+  }
+
+  function toggleSource(object: DiagramObjectRef) {
+    const key = objectKey(object);
+    changeSources(sources.some(source => objectKey(source) === key)
+      ? sources.filter(source => objectKey(source) !== key) : [...sources, object]);
   }
 
   function prepare() {
-    if (!source || !destination || !sources.length || (!migration && !destinationObject)) return;
+    if (!source || !destination || !sources.length || (!migration && !canReviewTables)) return;
     setReceipt(null);
+    setReceiptRequest(null);
     void task("Preparing native review", () => movement.review({
       mode, source: source.id, sourceObjects: sources, destination: destination.id,
-      destinationObject: migration ? null : destinationObject,
+      destinationObject: null,
       destinationNamespace: migration ? namespace || null : null,
-      mappings: migration ? null : mappings,
+      mappings: null,
+      ...(!migration ? { tables: readyTables } : {}),
+    }), approved => {
+      setReview(approved);
+      setDirty(false);
+    });
+  }
+
+  function prepareResume() {
+    if (!resume) return;
+    const resumeSource = endpoints.find(endpoint => endpointKey(endpoint) === resume.sourceKey);
+    const resumeDestination = endpoints.find(endpoint => endpointKey(endpoint) === resume.destinationKey);
+    if (!resumeSource || !resumeDestination || resumeDestination.writeBlocker) return;
+    void task("Checking remaining tables", () => movement.review({
+      ...resume.request, source: resumeSource.id, destination: resumeDestination.id, resumeFrom: resume.id,
     }), approved => {
       setReview(approved);
       setDirty(false);
@@ -305,23 +397,39 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
   function acceptReceipt(latest: MovementReceipt) {
     setReceipt(latest);
     setAwaiting(null);
+    setResume(null);
   }
 
   function start() {
-    if (!review || review.issues.length || dirty || executing || locked.current) return;
+    if (!review || reviewBlocked(review) || dirty || executing || locked.current || (receipt && !resume)) return;
     setConfirm(false);
     setAwaiting(review.id);
+    setReceiptRequest(review.request);
     void task("Sending approved write", () => movement.start(review.id), acceptReceipt);
   }
 
-  function readReceipt(id: string) {
+  function readReceipt(id: string, request?: MovementRequest | null) {
     return task("Reading write receipt", () => movement.status(id), latest => {
-      if (latest) acceptReceipt(latest);
+      if (latest) {
+        if (request !== undefined) {
+          setReceiptRequest(request);
+          setReview(null);
+        }
+        acceptReceipt(latest);
+      }
       else {
         setAwaiting(null);
-        setError("The desktop has no write receipt for this review.");
+        setReceiptRequest(resume?.request ?? null);
+        setReview(null);
+        setError("The desktop has no write receipt for this review. Prepare a fresh review before sending another decision.");
       }
     });
+  }
+
+  function changeResumeEndpoint(side: "sourceKey" | "destinationKey", value: string) {
+    setResume(previous => previous && { ...previous, [side]: value });
+    setReview(null);
+    setConfirm(false);
   }
 
   return <section className="xf-workspace movement-workspace" aria-label={title}>
@@ -330,13 +438,13 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
       {uncertain && !receipt && <section className="xf-notice warn">
         <h2>A previous write needs verification</h2>
         <p>{uncertain.source} → {uncertain.destination}</p>
-        <button type="button" className="xf-btn" disabled={disabled} onClick={() => void readReceipt(uncertain.receipt.id)}>Read previous receipt</button>
+        <button type="button" className="xf-btn" disabled={disabled} onClick={() => void readReceipt(uncertain.receipt.id, uncertain.request ?? null)}>Read previous receipt</button>
       </section>}
-      <div className="xf-route movement-route">
+      {!resume && <div className="xf-route movement-route">
         <section className="xf-origin"><h2>Source</h2>
           <EndpointSelect label="Source connection" endpoints={endpoints} value={sourceKey} set={key => selectEndpoint(key, "source")} disabled={disabled}/>
-          {source && <ObjectSelect label={migration ? "Add a source object" : "Source object"} page={sourcePage} value={!migration && sources[0] ? objectKey(sources[0]) : ""}
-            choose={chooseSource} more={() => void loadObjects(source, sourcePage.nextAfter, "source")} disabled={disabled}/>}
+          {source && migration && <ObjectSelect label="Add a source object" page={sourcePage} value=""
+            choose={chooseSource} more={() => void loadObjects(source, sourcePage.nextAfter)} disabled={disabled}/>}
           {migration && sources.length > 0 && <ul className="movement-selected">{sources.map(object => <li key={objectKey(object)}>
             <code>{objectName(object)}</code><button className="xf-btn" disabled={disabled} type="button" aria-label={`Remove ${objectName(object)}`} onClick={() => {
               resetReview(); setSources(previous => previous.filter(value => objectKey(value) !== objectKey(object)));
@@ -344,30 +452,78 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
         </section>
         <span aria-hidden="true">→</span>
         <section className="xf-origin to"><h2>Destination</h2>
-          <EndpointSelect label="Destination connection" endpoints={endpoints} value={destinationKey} destination set={key => selectEndpoint(key, "destination")} disabled={disabled}/>
-          {destination && (migration ? <label>Destination namespace<input value={namespace} maxLength={255} disabled={disabled} onChange={event => {
+          <EndpointSelect label="Destination connection" endpoints={endpoints} value={destinationKey} destination
+            kind={!migration && source ? kind : undefined} set={key => selectEndpoint(key, "destination")} disabled={disabled}/>
+          {destination && migration && <label>Destination namespace<input value={namespace} maxLength={255} disabled={disabled} onChange={event => {
             resetReview(); setNamespace(event.currentTarget.value);
-          }}/></label> : <ObjectSelect label="Destination object" page={destinationPage} value={destinationObject ? objectKey(destinationObject) : ""}
-            choose={chooseDestination} more={() => void loadObjects(destination, destinationPage.nextAfter, "destination")} disabled={disabled}/>)}
+          }}/></label>}
+          {destinationMatches && destination && !migration && schemaEngines.has(destination.engine) && <label>Destination schema
+            <input value={namespace} list={schemasId} maxLength={255} disabled={disabled} onChange={event => {
+              const next = event.currentTarget.value;
+              invalidateTables();
+              setNamespace(next);
+              setChoices(previous => new Map([...previous].map(([key, choice]) => [key,
+                { ...choice, destination: undefined, mappings: null, matchColumns: null }])));
+            }}/>
+            <datalist id={schemasId}>{destinationSchemas.map(schema => <option key={schema} value={schema}/>)}</datalist>
+          </label>}
         </section>
-      </div>
+      </div>}
+      {!migration && source && !resume && <div className="movement-plan">
+        <SourceTables key={sourceKey} catalog={sourceCatalog} selected={sources} limit={MOVEMENT_MAX_TABLES} kind={kind}
+          toggle={toggleSource} add={matches => changeSources(mergeObjects(sources, matches))} clear={() => changeSources([])}
+          retry={() => setSourceCatalogVersion(version => version + 1)} disabled={disabled}/>
+        {destinationCatalog.loading && <p className="xf-working" role="status">Reading the destination catalog…</p>}
+        {destination && destinationCatalog.error && <section className="xf-notice warn" role="alert"><p>{destinationCatalog.error}</p>
+          <button type="button" className="xf-btn" disabled={disabled} onClick={() => setDestinationCatalogVersion(version => version + 1)}>Retry destination catalog</button>
+        </section>}
+        {destinationMatches && pairs.length > 0 && <TablePairs pairs={pairs} destinationTables={destinationTables} namespace={namespace} kind={kind}
+          defaultMode={defaultMode} setDefaultMode={mode => { invalidateTables(); setDefaultMode(mode); }}
+          edit={editTable} remove={toggleSource} disabled={disabled} dirty={dirty}/>}
+      </div>}
+      {resume && <section className="xf-panel movement-resume" aria-label="Resume remaining tables">
+        <header><h3>Resume remaining tables</h3></header>
+        <div className="xf-pad">
+          <p>Choose the open connections for this receipt. The desktop checks the original table identities and verified checkpoints before preparing a continuation.</p>
+          <div className="movement-pair-controls">
+            <EndpointSelect label="Resume source connection" endpoints={endpoints} value={resume.sourceKey} set={value => changeResumeEndpoint("sourceKey", value)} disabled={disabled}/>
+            <EndpointSelect label="Resume destination connection" endpoints={endpoints} value={resume.destinationKey} set={value => changeResumeEndpoint("destinationKey", value)} destination disabled={disabled}/>
+          </div>
+          <div className="xf-buttons">
+            <button type="button" className="xf-btn" disabled={disabled} onClick={() => { setResume(null); setReview(null); setError(""); }}>Cancel resume</button>
+            <button type="button" className="xf-btn primary" disabled={disabled || !resume.sourceKey || !resume.destinationKey} onClick={prepareResume}>Review remaining tables</button>
+          </div>
+        </div>
+      </section>}
       {!endpoints.length && !busy && <p role="status">Open the source and destination connections in this window.</p>}
       <div className="xf-buttons">
         <button className="xf-btn" type="button" disabled={disabled} onClick={() => void refreshEndpoints()}>Refresh connections</button>
-        <button className={`xf-btn ${review ? "" : "primary"}`} type="button" disabled={disabled || !source || !destination || !sources.length || (!migration && !destinationObject)} onClick={prepare}>
+        {!resume && <button className={`xf-btn ${review ? "" : "primary"}`} type="button" disabled={disabled || !source || !destination || !sources.length
+          || (!migration && !canReviewTables)} onClick={prepare}>
           {review ? "Update review" : migration ? "Review migration" : "Review transfer"}
-        </button>
-        {review && !receipt && <button className="xf-btn primary" type="button" disabled={disabled || dirty || review.issues.length > 0} onClick={() => setConfirm(true)}>
-          {migration ? "Approve migration…" : "Approve transfer…"}
+        </button>}
+        {review && (!receipt || resume) && <button className="xf-btn primary" type="button" disabled={disabled || dirty || reviewBlocked(review)} onClick={() => setConfirm(true)}>
+          {resume ? "Approve resume…" : migration ? "Approve migration…" : "Approve transfer…"}
         </button>}
       </div>
       {busy && <p className="xf-working" role="status">{busy}…</p>}
       {error && <section className="xf-notice warn" role="alert"><p>{error}</p>
         {(awaiting || receipt?.phase === "running") && <button className="xf-btn" type="button" disabled={!!busy} onClick={() => void readReceipt(awaiting ?? receipt!.id)}>Read write receipt</button>}
       </section>}
-      {receipt && <Receipt receipt={receipt} busy={!!busy} stop={() => void task("Requesting stop", () => movement.stop(receipt.id), acceptReceipt)}/>}
-      {review && !receipt && <ReviewDetails review={review} mappings={mappings} map={map}/>}
-      {history.length > 0 && <Recent history={history} choose={id => void readReceipt(id)} disabled={disabled}/>}
+      {review && (!receipt || resume) && (!dirty || resume) && <ReviewDetails review={review}/>}
+      {resume && review?.tables && <section className="xf-panel movement-resume-review" aria-label="Reviewed table outcomes">
+        <header><h3>Reviewed table outcomes</h3></header>
+        <ol className="movement-confirm-tables">{review.tables.map(({ table, matchColumns, steps }) => <li key={objectKey(table.source)}>
+          <strong>{objectName(table.source)}{table.destination && ` → ${objectName(table.destination)}`}</strong>
+          <small>{table.action === "skip" ? "Skipped" : writeModes[table.writeMode][0]}{matchColumns.length > 0 && ` · Key ${matchColumns.join(", ")}`}</small>
+          <ReviewedSteps steps={steps}/>
+        </li>)}</ol>
+      </section>}
+      {receipt && <Receipt receipt={receipt} busy={!!busy} kind={receiptKind} stop={() => void task("Requesting stop", () => movement.stop(receipt.id), acceptReceipt)}
+        resume={resumable && !resume ? () => {
+          setReview(null); setResume({ id: receipt.id, request: receiptRequest!, sourceKey: "", destinationKey: "" });
+        } : undefined}/>}
+      {history.length > 0 && <Recent history={history} choose={id => void readReceipt(id, history.find(item => item.receipt.id === id)?.request ?? null)} disabled={disabled}/>}
     </div></div>
     {confirm && review && <Confirm review={review} cancel={() => setConfirm(false)} apply={start}/>}
   </section>;

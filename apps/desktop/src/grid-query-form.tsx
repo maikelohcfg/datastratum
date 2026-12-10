@@ -164,6 +164,10 @@ export function useGridQuery({columns, keyColumns, query, submit, active, disabl
 
 export type GridQueryControls = ReturnType<typeof useGridQuery>;
 
+export function BestEffortPaging() {
+  return <span title="Rows may repeat or be skipped when sort values tie or data changes.">Best-effort paging</span>;
+}
+
 export function GridColumnState({ query, number }: { query?: TableQuery; number: number }) {
   const order = query?.order.findIndex(item => item.column === number) ?? -1;
   const count = query?.filters.filter(item => item.column === number).length ?? 0;

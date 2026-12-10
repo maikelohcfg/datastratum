@@ -1,6 +1,7 @@
+use datastratum_core::{MovementRowDisposition as Disposition, MovementWriteMode as Mode};
 use datastratum_mongodb::{
     edit::{EditOutcome, GuardedDatabase},
-    movement::{Independent, Session},
+    movement::{Independent, Record, Session},
 };
 use mongodb::{
     bson::{Decimal128, Document, doc, oid::ObjectId},
@@ -74,7 +75,7 @@ async fn guarded_native_movement_preserves_bson_and_collection_definition() {
         movement.append(&destination, &record).await.unwrap(),
         EditOutcome::Rejected { code: Some(11000) }
     );
-    let independent = Independent::new(GuardedDatabase::open(options, &database).unwrap());
+    let independent = Independent::new(GuardedDatabase::open(options.clone(), &database).unwrap());
     assert!(independent.verify(&destination, &record).await.unwrap());
     independent.close().await.unwrap();
     let observed = db
@@ -84,6 +85,77 @@ async fn guarded_native_movement_preserves_bson_and_collection_definition() {
         .unwrap()
         .unwrap();
     assert_eq!(mongodb::bson::to_vec(&observed).unwrap(), record.body);
+
+    assert_eq!(
+        movement
+            .write_keyed(&destination, &record, Mode::InsertMissing)
+            .await
+            .unwrap(),
+        (EditOutcome::Applied, Some(Disposition::Skipped))
+    );
+    let target = db.collection::<Document>("destination");
+    target
+        .update_one(
+            doc! {"note":"original"},
+            doc! {"$set":{"targetOnly":"retained"}},
+        )
+        .await
+        .unwrap();
+    let mut changed = original;
+    changed.insert("note", "changed");
+    let updated = Record {
+        id: record.id.clone(),
+        body: mongodb::bson::to_vec(&changed).unwrap(),
+    };
+    assert_eq!(
+        movement
+            .write_keyed(&destination, &updated, Mode::UpdateOnly)
+            .await
+            .unwrap(),
+        (EditOutcome::Applied, Some(Disposition::Updated))
+    );
+    let independent = Independent::new(GuardedDatabase::open(options, &database).unwrap());
+    assert!(
+        independent
+            .verify_keyed(&destination, &updated)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        target
+            .find_one(doc! {"note":"changed"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("targetOnly"),
+        Ok("retained")
+    );
+    let id = ObjectId::new();
+    let missing = Record {
+        id: mongodb::bson::to_vec(&doc! {"_id":id}).unwrap(),
+        body: mongodb::bson::to_vec(&doc! {"_id":id,"note":"new","rank":1_i64}).unwrap(),
+    };
+    assert_eq!(
+        movement
+            .write_keyed(&destination, &missing, Mode::UpdateOnly)
+            .await
+            .unwrap(),
+        (EditOutcome::Applied, Some(Disposition::Skipped))
+    );
+    assert_eq!(
+        movement
+            .write_keyed(&destination, &missing, Mode::Upsert)
+            .await
+            .unwrap(),
+        (EditOutcome::Applied, Some(Disposition::Inserted))
+    );
+    assert!(
+        independent
+            .verify_keyed(&destination, &missing)
+            .await
+            .unwrap()
+    );
+    independent.close().await.unwrap();
 
     db.collection::<Document>("destination")
         .drop()

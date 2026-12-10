@@ -34,6 +34,7 @@
 .live-diagram-edge, .live-diagram-edge-hit { fill: none; }
 .live-diagram-edge { stroke: currentColor; stroke-width: 1.6; opacity: .65; }
 .live-diagram-edge[data-external=true] { stroke-dasharray: 5 4; }
+.live-diagram-edge[data-enforcement]:not([data-enforcement=enforced]) { stroke-dasharray: 2 4; }
 .live-diagram-edges g[role=button] { cursor: pointer; }
 .live-diagram-edges g:is(:hover, :focus-visible, [aria-pressed=true]) .live-diagram-edge { stroke-width: 3; opacity: 1; }
 .live-diagram-edge-hit { stroke: transparent; stroke-width: 15; }

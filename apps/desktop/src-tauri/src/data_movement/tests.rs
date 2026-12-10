@@ -86,9 +86,11 @@ fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalo
                 },
                 nullable: false,
                 writable: true,
+                updatable: true,
                 defaulted: false,
             }],
             primary_key: if primary { vec!["id".into()] } else { vec![] },
+            unique_keys: vec![],
             write_blocker: None,
         },
     })
@@ -105,6 +107,8 @@ async fn preview(source: Arc<Catalog>, destination: Arc<Catalog>) -> MovementRev
             destination_object: Some(destination.table.object.clone()),
             destination_namespace: None,
             mappings: None,
+            tables: None,
+            resume_from: None,
         },
         source: source.endpoint.clone(),
         destination: destination.endpoint.clone(),
@@ -113,6 +117,7 @@ async fn preview(source: Arc<Catalog>, destination: Arc<Catalog>) -> MovementRev
         mappings: vec![],
         steps: vec![],
         issues: vec![],
+        tables: None,
     };
     review_relational(source, destination, &mut review)
         .await
@@ -213,7 +218,10 @@ fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
             steps_committed: 0,
             steps_verified: 0,
             message: "Native diagnostic might contain a private value.".into(),
+            tables: None,
+            resumable: None,
         },
+        request: None,
     };
     let journal = Journal::open(directory.path()).unwrap();
     journal.begin("main", &record).unwrap();
@@ -265,11 +273,23 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
          CREATE TABLE members(id INTEGER NOT NULL PRIMARY KEY, team INTEGER NOT NULL REFERENCES teams(id), note TEXT);
          CREATE INDEX members_team ON members(team);
          INSERT INTO teams VALUES (17,'Planning');
-         INSERT INTO members VALUES (33,17,'Analyst');"
+         INSERT INTO members VALUES (33,17,'Analyst');
+         CREATE TABLE staging(id INTEGER NOT NULL PRIMARY KEY, label TEXT NOT NULL);
+         CREATE TABLE incoming(id INTEGER NOT NULL PRIMARY KEY, token TEXT NOT NULL);
+         INSERT INTO staging VALUES (1,'Approved');
+         INSERT INTO incoming VALUES (9,'unique-token');
+         CREATE TABLE imported_labels(id INTEGER NOT NULL PRIMARY KEY, region INTEGER NOT NULL, code INTEGER NOT NULL, label TEXT NOT NULL);
+         INSERT INTO imported_labels VALUES (90,4,5,'Updated'),(92,4,6,'Absent');"
     ).unwrap();
     Connection::open(&to).unwrap().execute_batch(
         "CREATE TABLE contacts(id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, picture BLOB);
-         INSERT INTO contacts VALUES (500,'Existing',NULL);"
+         INSERT INTO contacts VALUES (500,'Existing',NULL);
+         CREATE TABLE archive(id INTEGER NOT NULL PRIMARY KEY, label TEXT NOT NULL);
+         CREATE TABLE token_store(id INTEGER NOT NULL PRIMARY KEY, token TEXT NOT NULL UNIQUE);
+         INSERT INTO token_store VALUES (8,'unique-token');
+         CREATE TABLE known_labels(id INTEGER NOT NULL PRIMARY KEY, region INTEGER NOT NULL, code INTEGER NOT NULL,
+           label TEXT NOT NULL, notes TEXT NOT NULL, UNIQUE(region,code));
+         INSERT INTO known_labels VALUES (91,4,5,'Old','Preserved');"
     ).unwrap();
 
     let shared = Shared::default();
@@ -379,6 +399,97 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
         })
         .unwrap();
     assert_eq!(existing, 1);
+
+    let batch_review = |tables: Value, resume: Option<&Value>| {
+        invoke(
+            "data_movement_review",
+            json!({"request":{
+                "mode":"copy","source":source,"sourceObjects":[],
+                "destination":destination,"destinationObject":null,"destinationNamespace":null,"mappings":null,
+                "tables":tables,"resumeFrom":resume,
+            }}),
+        )
+    };
+    let batch = json!([
+        {"source":{"schema":"main","name":"contacts"},"destination":{"schema":"main","name":"contacts"},
+         "action":"copy","mappings":null,"writeMode":"insert_missing"},
+        {"source":{"schema":"main","name":"teams"},"destination":{"schema":"main","name":"business_teams"},
+         "action":"create","mappings":null,"writeMode":"append"},
+        {"source":{"schema":"main","name":"members"},"destination":null,"action":"skip","mappings":null,
+         "writeMode":"append"}
+    ]);
+    let reviewed = batch_review(batch, None);
+    assert_eq!(reviewed["tables"][0]["matchColumns"], json!(["id"]));
+    assert!(reviewed["tables"][1]["steps"][0]["statement"].is_string());
+    let copied_batch = begin(&reviewed);
+    assert_eq!(copied_batch["phase"], "verified", "{copied_batch:?}");
+    assert_eq!(copied_batch["tables"][0]["rowsInserted"], "0");
+    assert_eq!(copied_batch["tables"][0]["rowsSkipped"], "2");
+    assert_eq!(copied_batch["tables"][1]["rowsInserted"], "1");
+    assert_eq!(copied_batch["tables"][2]["phase"], "skipped");
+
+    let secondary = batch_review(
+        json!([
+            {"source":{"schema":"main","name":"imported_labels"},"destination":{"schema":"main","name":"known_labels"},
+             "action":"copy","mappings":null,"writeMode":"update_only","matchColumns":["region","code"]}
+        ]),
+        None,
+    );
+    assert_eq!(
+        secondary["tables"][0]["matchColumns"],
+        json!(["region", "code"])
+    );
+    let updated = begin(&secondary);
+    assert_eq!(updated["phase"], "verified", "{updated:?}");
+    assert_eq!(updated["tables"][0]["rowsUpdated"], "1");
+    assert_eq!(updated["tables"][0]["rowsSkipped"], "1");
+    let retained: (u32, String, String) = fresh
+        .query_row(
+            "SELECT id,label,notes FROM known_labels WHERE region=4 AND code=5",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(retained, (91, "Updated".into(), "Preserved".into()));
+
+    let pending = json!([
+        {"source":{"schema":"main","name":"staging"},"destination":{"schema":"main","name":"archive"},
+         "action":"copy","mappings":null,"writeMode":"append"},
+        {"source":{"schema":"main","name":"incoming"},"destination":{"schema":"main","name":"token_store"},
+         "action":"copy","mappings":null,"writeMode":"insert_missing"}
+    ]);
+    let partial = begin(&batch_review(pending.clone(), None));
+    assert_eq!(partial["phase"], "partial", "{partial:?}");
+    assert_eq!(partial["resumable"], true);
+    assert_eq!(partial["tables"][0]["phase"], "verified");
+    assert_eq!(partial["tables"][1]["phase"], "failed");
+    let writer = Connection::open(&to).unwrap();
+    writer
+        .execute_batch(
+            "UPDATE archive SET label='Intervening edit' WHERE id=1;
+         DELETE FROM token_store WHERE id=8;",
+        )
+        .unwrap();
+    let blocked = begin(&batch_review(pending.clone(), Some(&partial["id"])));
+    assert_eq!(blocked["phase"], "partial", "{blocked:?}");
+    assert!(
+        blocked["message"]
+            .as_str()
+            .unwrap()
+            .contains("previously verified destination row")
+    );
+    let unsent: u32 = fresh
+        .query_row("SELECT count(*) FROM token_store", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(unsent, 0);
+    writer
+        .execute("UPDATE archive SET label='Approved' WHERE id=1", [])
+        .unwrap();
+    let resumed = begin(&batch_review(pending, Some(&blocked["id"])));
+    assert_eq!(resumed["phase"], "verified", "{resumed:?}");
+    assert_eq!(resumed["rowsCommitted"], "2");
+    assert_eq!(resumed["tables"][0]["rowsInserted"], "1");
+    assert_eq!(resumed["tables"][1]["rowsInserted"], "1");
 
     let review = invoke(
         "data_movement_review",

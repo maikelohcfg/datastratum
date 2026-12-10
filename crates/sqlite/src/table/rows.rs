@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 const PAGE_ROWS: usize = 25;
 const CELL_BYTES: usize = 64 * 1024;
+const MAX_OFFSET: usize = 500_000;
 // A BLOB octet can occupy four JSON bytes. Account for this before retaining it.
 const PAGE_BYTES: usize = 512 * 1024;
 
@@ -137,7 +138,12 @@ pub(super) fn page(
 ) -> Result<Page> {
     let shape = &owner.shape;
     let mut sql = format!("SELECT {} FROM {}", projection(shape), shape.table_sql());
-    let (values, order, offset, mut limit) = if let Some(query) = query {
+    let fallback = TableQuery {
+        limit: PAGE_ROWS as u16,
+        ..Default::default()
+    };
+    let effective_query = query.or_else(|| shape.key.is_empty().then_some(&fallback));
+    let (values, order, offset, mut limit) = if let Some(query) = effective_query {
         let clauses = super::query::clauses(shape, query, after)?;
         sql.push_str(&clauses.sql);
         (
@@ -162,7 +168,7 @@ pub(super) fn page(
             PAGE_ROWS,
         )
     };
-    if offset.is_some_and(|offset| offset > 500_000) {
+    if offset.is_some_and(|offset| offset > MAX_OFFSET) {
         return Err(Failure::Limit.into());
     }
     // The public query and the existing 25-row preview both use bounded capture.
@@ -193,14 +199,19 @@ pub(super) fn page(
         rows.push(values);
     }
     let mut limited = rows.iter().flatten().any(Option::is_none);
-    let projected = shape.columns.len() < shape.column_options.len();
-    let next = if more && offset.is_some() && !projected {
-        Some(Cursor {
-            owner: owner.clone(),
-            values: vec![],
-            query: query.cloned(),
-            offset: offset.map(|n| n + rows.len()),
-        })
+    let next = if more && let Some(offset) = offset {
+        let next = offset + rows.len();
+        if rows.is_empty() || next > MAX_OFFSET {
+            limited = true;
+            None
+        } else {
+            Some(Cursor {
+                owner: owner.clone(),
+                values: vec![],
+                query: query.cloned(),
+                offset: Some(next),
+            })
+        }
     } else if more && !shape.key.is_empty() {
         let last = rows.last().ok_or(Failure::Limit)?;
         let key = order
@@ -233,7 +244,7 @@ pub(super) fn page(
         rows,
         key: shape.key.clone(),
         next,
-        read_only: if owner.access == Access::ReadOnly {
+        read_only: if owner.access == Access::ReadOnly && !shape.key.is_empty() {
             Some("The file was opened read-only.".into())
         } else {
             shape.read_only.clone()

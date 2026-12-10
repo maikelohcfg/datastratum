@@ -1,7 +1,8 @@
 use super::{GRID_EDIT_LIMIT, GridTable, READ_TIMEOUT, Statement, meta, quote, select_rows};
 use crate::{Error, Kind, Session, Tds, net::Budget, observe};
 use datastratum_core::{
-    Row, TableApplyState, TableEditRequest, TableFieldEdit, TableReviewStatement, Value,
+    MovementRowDisposition, MovementWriteMode, Row, TableApplyState, TableEditRequest,
+    TableFieldEdit, TableReviewStatement, Value,
 };
 use futures_util::TryStreamExt;
 use serde::Serialize;
@@ -16,6 +17,7 @@ const DRAFT_BYTES: usize = 512 * 1024;
 pub struct GridPlan {
     table: GridTable,
     changes: Vec<Change>,
+    movement_mode: MovementWriteMode,
 }
 
 struct Change {
@@ -24,6 +26,8 @@ struct Change {
     delete: bool,
     write: Statement,
     expected: Option<Vec<(usize, Value)>>,
+    movement_key: Option<Row>,
+    movement_update: Option<Statement>,
 }
 
 pub struct GridApply {
@@ -134,16 +138,33 @@ impl GridPlan {
                 delete,
                 write,
                 expected: None,
+                movement_key: None,
+                movement_update: None,
             });
         }
         Ok(Self {
             table: table.clone(),
             changes,
+            movement_mode: MovementWriteMode::Append,
         })
     }
 
     pub fn movement(table: &GridTable, columns: &[String], rows: &[Row]) -> Result<Self, Error> {
-        if !table.can_insert || table.key.is_empty() || !(1..=256).contains(&rows.len()) {
+        Self::movement_keyed(table, columns, rows, MovementWriteMode::Append)
+    }
+
+    pub fn movement_keyed(
+        table: &GridTable,
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<Self, Error> {
+        use MovementWriteMode::{Append, UpdateOnly, Upsert};
+        if (mode != UpdateOnly && !table.can_insert)
+            || (matches!(mode, UpdateOnly | Upsert) && !table.can_update)
+            || table.key.is_empty()
+            || !(1..=256).contains(&rows.len())
+        {
             return Err(Error::new(Kind::Invalid));
         }
         let bytes = serde_json::to_vec(rows)
@@ -153,10 +174,21 @@ impl GridPlan {
             return Err(Error::new(Kind::Limit));
         }
         let indexes = super::movement::mapped_columns(table, columns)?;
-        if !table.key.iter().all(|index| indexes.contains(index)) {
-            return Err(Error::new(Kind::Invalid));
-        }
-        let (declare, output, select) = insert_keys(table)?;
+        let key_positions = table
+            .key
+            .iter()
+            .map(|index| {
+                indexes
+                    .iter()
+                    .position(|candidate| candidate == index)
+                    .ok_or_else(|| Error::new(Kind::Invalid))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let insert = if mode == UpdateOnly {
+            None
+        } else {
+            Some(insert_keys(table)?)
+        };
         let names = columns
             .iter()
             .map(|name| quote(name))
@@ -171,29 +203,62 @@ impl GridPlan {
             let mut write = Statement::new("");
             let mut parameters = Vec::with_capacity(indexes.len());
             let mut expected = Vec::with_capacity(indexes.len());
+            let mut update = Statement::new("");
+            let mut assignments = Vec::new();
             for (&index, value) in indexes.iter().zip(row) {
                 let column = &table.columns[index];
-                if !column.writable() {
-                    return Err(Error::new(Kind::Invalid));
+                if insert.is_some() {
+                    if !column.writable() {
+                        return Err(Error::new(Kind::Invalid));
+                    }
+                    parameters.push(write.typed(column, value, false)?);
                 }
-                parameters.push(write.typed(column, value, false)?);
+                if matches!(mode, UpdateOnly | Upsert) && !table.key.contains(&index) {
+                    if !column.writable() {
+                        return Err(Error::new(Kind::Invalid));
+                    }
+                    let parameter = update.typed(column, value, false)?;
+                    assignments.push(format!("{} = {parameter}", quote(&column.name)));
+                }
                 expected.push((index, value.clone()));
             }
-            write.finalize(format!(
-                "{declare}\nINSERT INTO {address} ({names}) {output} VALUES ({});\n{select}",
-                parameters.join(", ")
-            ));
+            let key = key_positions
+                .iter()
+                .map(|&i| row[i].clone())
+                .collect::<Row>();
+            if key.contains(&Value::Null) {
+                return Err(Error::new(Kind::Invalid));
+            }
+            if let Some((declare, output, select)) = &insert {
+                write.finalize(format!(
+                    "{declare}\nINSERT INTO {address} ({names}) {output} VALUES ({});\n{select}",
+                    parameters.join(", ")
+                ));
+            }
+            let movement_update = if assignments.is_empty() {
+                None
+            } else {
+                let condition = key_condition(table, &mut update, &key)?;
+                update.finalize(format!(
+                    "UPDATE {address} SET {} WHERE {condition};\nSELECT CONVERT(int,@@ROWCOUNT);",
+                    assignments.join(", ")
+                ));
+                Some(update)
+            };
             changes.push(Change {
                 id: position.to_string(),
                 original: None,
                 delete: false,
                 write,
                 expected: Some(expected),
+                movement_key: (mode != Append).then_some(key),
+                movement_update,
             });
         }
         Ok(Self {
             table: table.clone(),
             changes,
+            movement_mode: mode,
         })
     }
 
@@ -216,16 +281,29 @@ impl GridPlan {
 
 impl Session {
     pub async fn grid_apply(&mut self, plan: &GridPlan) -> GridApply {
+        self.grid_apply_keyed(plan).await.0
+    }
+
+    pub async fn grid_apply_keyed(
+        &mut self,
+        plan: &GridPlan,
+    ) -> (GridApply, Vec<MovementRowDisposition>) {
+        use MovementRowDisposition::{Inserted, Skipped, Updated};
+        use MovementWriteMode::{Append, InsertMissing, UpdateOnly};
         let table = &plan.table;
+        let mut dispositions = Vec::with_capacity(plan.changes.len());
         let mut client = match self.grid_client() {
             Ok(client) => client,
             Err(error) => {
-                return GridApply {
-                    state: TableApplyState::Rejected,
-                    affected_rows: 0,
-                    error: Some(error),
-                    verification: None,
-                };
+                return (
+                    GridApply {
+                        state: TableApplyState::Rejected,
+                        affected_rows: 0,
+                        error: Some(error),
+                        verification: None,
+                    },
+                    dispositions,
+                );
             }
         };
         let mut verification = None;
@@ -251,6 +329,29 @@ impl Session {
             }
             let mut keys = Vec::with_capacity(plan.changes.len());
             for change in &plan.changes {
+                let mut write = &change.write;
+                let mut existing = change.original.is_some();
+                if let Some(key) = &change.movement_key {
+                    existing = observe_row(&mut client, &self.budget, table, key, true)
+                        .await?
+                        .is_some();
+                    let disposition = match (plan.movement_mode, existing, &change.movement_update)
+                    {
+                        (InsertMissing, true, _) | (UpdateOnly, false, _) | (_, true, None) => {
+                            Skipped
+                        }
+                        (_, true, Some(update)) => {
+                            write = update;
+                            keys.push((key.clone(), false, change));
+                            Updated
+                        }
+                        (_, false, _) => Inserted,
+                    };
+                    dispositions.push(disposition);
+                    if disposition == Skipped {
+                        continue;
+                    }
+                }
                 if let Some(original) = &change.original {
                     let key = key_values(table, original);
                     let current = observe_row(&mut client, &self.budget, table, &key, true).await?;
@@ -260,10 +361,10 @@ impl Session {
                     {
                         return Ok(TableApplyState::Conflict);
                     }
-                    keys.push((key, change.delete));
+                    keys.push((key, change.delete, change));
                 }
                 writes = true;
-                let output = select_rows(&mut client, &self.budget, &change.write, 2).await?;
+                let output = select_rows(&mut client, &self.budget, write, 2).await?;
                 self.budget.reset(crate::PROBE_LIMIT);
                 let (identity, transaction) = observe(&mut client).await?;
                 if identity != self.identity || transaction.depth != 1 || transaction.state != 1 {
@@ -272,7 +373,7 @@ impl Session {
                 if output.limited || output.rows.len() != 1 {
                     return Err(Error::new(Kind::Connection));
                 }
-                if change.original.is_some() {
+                if existing {
                     if output.rows[0].as_slice() != [Value::Int64("1".into())] {
                         return Ok(TableApplyState::Conflict);
                     }
@@ -281,12 +382,12 @@ impl Session {
                     if key.len() != table.key.len() || key.contains(&Value::Null) {
                         return Err(Error::new(Kind::UnsupportedType));
                     }
-                    keys.push((key, false));
+                    keys.push((key, false, change));
                 }
             }
             let mut observed_rows = Vec::with_capacity(keys.len());
             let mut bytes = 0;
-            for ((key, deleted), change) in keys.into_iter().zip(&plan.changes) {
+            for (key, deleted, change) in keys {
                 let observed = observe_row(&mut client, &self.budget, table, &key, true).await?;
                 if deleted != observed.is_none() {
                     // A trigger changed the reviewed row identity or resurrected a deleted key.
@@ -374,20 +475,27 @@ impl Session {
             error.may_have_effects = state == TableApplyState::CommitUnknown;
             error.transaction = self.transaction();
         }
-        GridApply {
-            state,
-            affected_rows: if state == TableApplyState::Committed {
-                plan.changes.len() as u32
-            } else {
-                0
+        let affected_rows = if state != TableApplyState::Committed {
+            dispositions.clear();
+            0
+        } else if plan.movement_mode == Append {
+            plan.changes.len() as u32
+        } else {
+            dispositions.iter().filter(|&&item| item != Skipped).count() as u32
+        };
+        (
+            GridApply {
+                state,
+                affected_rows,
+                error,
+                verification: if state == TableApplyState::CommitUnknown {
+                    verification
+                } else {
+                    None
+                },
             },
-            error,
-            verification: if state == TableApplyState::CommitUnknown {
-                verification
-            } else {
-                None
-            },
-        }
+            dispositions,
+        )
     }
 
     pub async fn grid_verify(

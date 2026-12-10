@@ -38,6 +38,7 @@ fn fields(storage: ProfileStorage) -> ProfileFields {
         ssh: None,
         mongo: None,
         mysql: None,
+        sqlserver: None,
         key: None,
     }
 }

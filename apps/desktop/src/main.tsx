@@ -11,6 +11,7 @@ import {ScheduleClose} from "./schedule-close";
 import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
 import { mysqlFamily } from "./mysql-profile";
+import { isSqlServer } from "./sqlserver-native";
 import type { SourceStatus } from "./mysql-catalog-data";
 import { nativeMessage } from "./sql-native";
 import { useExportJobs } from "./use-export-jobs";
@@ -87,10 +88,10 @@ function Desktop({ workspace, initial, report, request = null, profiles, prepare
     </main>;
   }
   if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastMongo.current = null;
-  return <ProfileDesktop workbench={workbench} openAnalytics={()=>{setAnalyticsLobby(true);setAnalyticsDocumentOpen(true);}} request={request} sharedProfiles={profiles} prepareClose={prepareClose}/>;
+  return <ProfileDesktop workbench={workbench} workspace={workspace} openAnalytics={()=>{setAnalyticsLobby(true);setAnalyticsDocumentOpen(true);}} request={request} sharedProfiles={profiles} prepareClose={prepareClose}/>;
 }
 
-function ProfileDesktop({ workbench,openAnalytics,request,sharedProfiles,prepareClose }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void; sharedProfiles:Pane["profiles"] } & Pick<Pane,"request"|"prepareClose">) {
+function ProfileDesktop({ workbench,workspace,openAnalytics,request,sharedProfiles,prepareClose }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void; sharedProfiles:Pane["profiles"] } & Pick<Pane,"workspace"|"request"|"prepareClose">) {
   const { context, refresh, checkCurrent, accept } = workbench;
   const soloProfiles = useProfileList(!sharedProfiles);
   const profiles = sharedProfiles ?? soloProfiles;
@@ -169,6 +170,10 @@ function ProfileDesktop({ workbench,openAnalytics,request,sharedProfiles,prepare
   const mongo = context.state === "connected" && context.target.engine === "MongoDB" ? context.target : null;
   const keys = context.state === "connected" && keyFamily(context.target.engine) ? context.target : null;
   const connectedMysql = context.state === "connected" && (context.target.mysqlIdentity || mysqlFamily(context.target.engine)) ? context.target : null;
+  const savedSqlServer = useRef<Target | null>(null);
+  if (context.state === "connected") savedSqlServer.current = isSqlServer(context.target.engine) ? context.target : null;
+  else if (context.state !== "loading" && context.state !== "unavailable") savedSqlServer.current = null;
+  const sqlServer = savedSqlServer.current;
   if (context.state === "connected" && browsedMysql.current && (!connectedMysql
     || connectedMysql.sessionId !== browsedMysql.current.sessionId || connectedMysql.connectionId !== browsedMysql.current.connectionId
     || connectedMysql.connectionRevision !== browsedMysql.current.connectionRevision || connectedMysql.database !== browsedMysql.current.database)) browsedMysql.current = null;
@@ -182,6 +187,8 @@ function ProfileDesktop({ workbench,openAnalytics,request,sharedProfiles,prepare
     {duck ? <Suspense fallback={<div className="empty-workspace" role="status">Opening local source…</div>}>
       <DuckdbWorkbench key={duck.sessionId} receipt={duck} confirmed={context.state === "duckdb"} accept={accept}
         retired={context.state === "duckdb_closed" ? context.error : null} reselect={() => setSheet({ id: null, duckdb: duck.kind })}/>
+    </Suspense> : sqlServer ? <Suspense fallback={<div className="empty-workspace" role="status">Opening SQL Server…</div>}>
+      <SqlServerWorkbench key={sqlServer.sessionId} saved={{workspace,target:sqlServer}} editorRisk={editorRisk}/>
     </Suspense> : file ? <Suspense fallback={<div className="empty-workspace" role="status">Opening SQLite…</div>}><SqliteWorkbench key={file.sessionId} receipt={file} retired={context.state === "sqlite_closed" ? context.error : null}
       confirmed={context.state === "sqlite"} profiles={explorerProfiles} accept={accept} checkCurrent={checkCurrent}
       reselect={() => setSheet({ id: null, sqlite: true })}/></Suspense> : mysql ? <Suspense fallback={<div className="empty-workspace" role="status">Opening database connection…</div>}>
@@ -199,7 +206,7 @@ function ProfileDesktop({ workbench,openAnalytics,request,sharedProfiles,prepare
     {jobs.detailsId && <Suspense fallback={<p role="status">Opening export details…</p>}><ExportDetails store={jobs}/></Suspense>}
     {shared ? createPortal(profileSheet, document.body) : profileSheet}
     {disconnectReview && createPortal(<CloseReview title="Disconnect this session?" action="Disconnect"
-      body={mysql ? "Disconnecting closes this profile’s query and Table Data sessions. Unsent SQL, stored results and staged edits will be discarded. An open transaction may roll back. Verify changes whose acknowledgements are unavailable." :
+      body={mysql || sqlServer ? "Disconnecting closes this profile’s query and Table Data sessions. Unsent SQL, stored results and staged edits will be discarded. An open transaction may roll back. Verify changes whose acknowledgements are unavailable." :
         "Disconnecting closes this target’s tabs and discards temporary text, unconfirmed edits, staged changes and results. Confirmed private drafts stay on this device. PostgreSQL rolls back open transactions when those sessions end."}
       dismiss={() => finishDisconnect(false)} apply={() => finishDisconnect(true)} />, document.body)}
   </>;

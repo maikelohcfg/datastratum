@@ -1,8 +1,9 @@
 use crate::{Engine, Error, Kind, Result, Session, SourceKind, literal};
 use datastratum_core::{
     DIAGRAM_MAX_COLUMNS, DIAGRAM_MAX_OBJECTS, DIAGRAM_MAX_PAIRS, DiagramCatalog,
-    DiagramCatalogError, DiagramColumn, DiagramEngine, DiagramObject, DiagramObjectKind,
-    DiagramObjectRef, DiagramPage, DiagramPair, DiagramRelationship, LiveDiagram,
+    DiagramCatalogError, DiagramColumn, DiagramEngine, DiagramForeignKeyEnforcement, DiagramObject,
+    DiagramObjectKind, DiagramObjectRef, DiagramPage, DiagramPair, DiagramRelationship,
+    LiveDiagram,
 };
 
 impl From<DiagramCatalogError> for Error {
@@ -217,6 +218,9 @@ pub(super) fn observe(engine: &Engine, database: &str, page: &DiagramPage) -> Re
                 pairs: Vec::new(),
                 on_update: Some("NO ACTION".into()),
                 on_delete: Some("NO ACTION".into()),
+                enforcement: DiagramForeignKeyEnforcement::Enforced,
+                native_id: None,
+                advanced: false,
             },
             DiagramPair {
                 source: fields.next().flatten(),

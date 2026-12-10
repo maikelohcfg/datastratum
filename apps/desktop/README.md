@@ -34,7 +34,7 @@ Saved MySQL, MariaDB, MongoDB, Redis and Valkey profiles can use the same bastio
 3. Choose **Test connection**. On first use, the receipt shows the bastion’s ED25519 fingerprint. Compare it with one obtained independently from the bastion administrator, enter it and choose **Compare and trust this host**. The pin covers that bastion host and port on this device, for every profile that uses it.
 4. Test again, then save. **Connect** opens the workspace through the bastion.
 
-Each database session opens its own private OpenSSH channel: MySQL and MariaDB query tabs, Data tabs and their control connections, MongoDB’s monitoring and pooled connections, and every Redis or Valkey socket. When using verified TLS, the driver checks the certificate against the profile’s database hostname and CA. MongoDB connects to the one saved server only, so topology discovery cannot reach other hosts through the bastion. A changed bastion key blocks every new session with **SSH host key changed** until you review the profile. If the bastion drops, the affected session reports a connection failure. Nothing is resent automatically. Disconnecting or quitting closes the session’s channels and its private loopback listener. [Verification](../../docs/verification/ssh-all-engines.md)
+Each database session opens its own private OpenSSH channel. This includes MySQL and MariaDB query and Data tabs and their control connections, SQL Server TDS sessions, MongoDB’s monitoring and pooled connections, and every Redis or Valkey socket. When using verified TLS, the driver checks the certificate against the profile’s database hostname and CA. MongoDB connects to the one saved server only, so topology discovery cannot reach other hosts through the bastion. A changed bastion key blocks every new session with **SSH host key changed** until you review the profile. If the bastion drops, the affected session reports a connection failure. Nothing is resent automatically. Disconnecting or quitting closes the session’s channels and its private loopback listener. [Verification](../../docs/verification/ssh-all-engines.md)
 
 ## Work with several connections
 
@@ -42,13 +42,13 @@ Explorer shows the saved servers in one tree. Connect a server and expand it to 
 
 Opening a query or data view creates a document for that server and database. Selecting a different node in Explorer chooses the target for new work. Look at the document's target before running SQL or applying a change. Its session, transaction and pending edits stay attached to that target while you browse elsewhere. Choose **Open in New Window** when you want another workbench.
 
-Disconnecting a server ends its database sessions. A PostgreSQL close is confirmed when the server acknowledges the end of the session. If a connection drops with a statement in flight, inspect its outcome before retrying. The desktop shares its PostgreSQL editor and background job limits across open connections. SQL Server still uses its separate launcher. [Session lifecycle](../../docs/adr/0022-sessions-and-transactions.md) · [Server profiles](../../docs/adr/0023-server-explorer.md)
+Disconnecting a server ends its database sessions. A PostgreSQL close is confirmed when the server acknowledges the end of the session. If a connection drops with a statement in flight, inspect its outcome before retrying. The desktop shares its PostgreSQL editor and background job limits across open connections. [Session lifecycle](../../docs/adr/0022-sessions-and-transactions.md) · [Server profiles](../../docs/adr/0023-server-explorer.md)
 
 ### Choose encryption and authentication
 
 Saved network profiles default to verified TLS. Select **Plain text** for a server that expects an unencrypted database connection. Test and Connect use the same selection. Configure the SSH route separately when you connect through a bastion.
 
-Select the authentication your server expects. MongoDB, Redis and Valkey support **No authentication**. PostgreSQL, MySQL and MariaDB keep the database username for passwordless connections. When a password is required, enter it in the native prompt.
+Select the authentication your server expects. MongoDB, Redis and Valkey support **No authentication**. PostgreSQL, MySQL and MariaDB keep the database username for passwordless connections. SQL Server uses SQL login passwords. Enter required passwords through the native prompt.
 
 Connect to a saved server once, then open any database your account can access from the Explorer. Existing profiles reuse their saved login automatically. If the server denies access to a database, your other open databases stay connected.
 
@@ -74,9 +74,11 @@ Revision 2 supports PostgreSQL 16 sessions using UTF-8 and standard-conforming s
 
 ### Export SQL results
 
-Open a completed result in PostgreSQL, MySQL, MariaDB, SQLite, DuckDB or SQL Server and choose **Export…**. **Entire result** includes every retained row of the selected result set when the complete set is available. **Current page** uses the exact page and rows-per-page size you are viewing. Both read from the original run. Pick CSV, Spreadsheet CSV or JSON and choose the destination before starting.
+Open a completed result in PostgreSQL, MySQL, MariaDB, SQLite, DuckDB or SQL Server. Choose up to 1,000 rows per page and enter a page number to jump through a large result. Wide rows can reduce the number shown per page. DataStratum keeps captured rows in bounded native storage and spills larger captures to private temporary files.
 
-For a result that exceeded editor retention, use **Run and export…** in the originating editor. Review the current statement or one complete selected statement, choose a destination, and confirm. This sends that SQL on the editor's session, with the usual transaction and permission rules, and streams the first result set to the file. SQL Server uses one T-SQL batch. This action can have database effects. A file error and a database outcome appear in their respective receipts.
+Choose **Export…** for the selected result set. **Entire result** writes every row from the original run, even if the source data has changed. **Current page** writes the exact page you are viewing. If a capture limit was reached, DataStratum marks the result as partial and lists the export scopes still available. Pick CSV, Spreadsheet CSV or JSON and choose the destination before starting.
+
+**Run and export…** is a separate execution. Review the current statement or one complete selected statement, choose a destination, and confirm to run it on the editor's session and stream its first result set to the file. SQL Server uses one T-SQL batch. Standard transaction and permission rules apply. A file error and a database outcome appear in their respective receipts.
 
 CSV keeps duplicate headings in order. JSON needs unique headings and preserves exact numeric values as strings. The query result formats remain bounded by native protocol and writer limits. Parquet requires a lossless declared column schema and remains available for qualifying table exports.
 
@@ -119,13 +121,15 @@ Right-click an Explorer object or press **Shift+F10** to open its actions. Depen
 
 Use **Filter** and **Sort** on supported relational columns. Active filter and sort chips let you edit or remove individual conditions. From a column menu, choose **Filter this column…**, **Sort ascending** or **Sort descending**. A supported cell menu offers **Filter by this value…** or **Filter by SQL NULL…**. Drag a column header to reorder it, press **Alt+Left Arrow** or **Alt+Right Arrow** on a focused header, or use **Move column left** and **Move column right** in its menu. **Reset column order** restores the catalog order.
 
+Use **Next page** and **Previous page** to browse bounded results. When Table Data shows **Best-effort paging**, each page reads the current source at a bounded offset. Tied sort values or changes to the source between reads can repeat or skip rows. Sorting on distinguishing columns helps. Keyless tables and views support browsing, filtering and sorting. Table Data explains why row changes are disabled. Parquet sources are read-only.
+
 Where row edits are available, double-click a cell or press **F2**. **Enter** stages the value and **Escape** cancels the inline edit. Use **Insert row** to supply values or let the database fill eligible defaults. Use row checkboxes to select rows before staging a deletion. Review the displayed target and changes before applying them. The engine, permissions, field types and available row identity determine which actions are enabled.
 
 ### PostgreSQL Table Data
 
 Select a table or view in **Explorer**. **Data** shows the columns visible to the current role. **Structure** shows their native types and editing capabilities. If a read retires the session, **Reopen Data tab** opens a fresh session while you can still inspect or discard the old draft. The tab has its own connection to PostgreSQL. The target bar identifies the database role, and the footer identifies the Data session.
 
-- **Browse.** Use **Filter** and **Sort** to change the native query. A primary key or an eligible non-null unique index supplies a stable tie-breaker. **Next page** and **Previous page** move between bounded reads. A relation without a reliable key shows one sample page and lets you refine the filter. **Inspect value** shows the full value received for the selected cell. The foreign-key arrow opens the related object on a separate session and **Back** returns to the original tab.
+- **Browse.** Use **Filter** and **Sort** to change the native query. A primary key or an eligible non-null unique index supplies a stable tie-breaker. **Next page** and **Previous page** move between bounded reads. **Inspect value** shows the full value received for the selected cell. The foreign-key arrow opens the related object on a separate session and **Back** returns to the original tab.
 - **Stage.** Select a cell and choose **Edit row** or **Delete row**, or choose **Insert row**. An edit stays in the tab until Apply. The form distinguishes an omitted field, an explicit SQL NULL and an empty string. Writability depends on relation type, reliable identity, supported field types and the current role.
 - **Apply.** Choose **Review changes** to inspect the target, statement order, parameterized SQL and exact bound values. **Apply** submits that reviewed batch once in one transaction. A committed receipt includes the affected row count for each statement.
 - **Resolve a conflict.** A changed row rolls back the group. **Resolve conflict** compares the original, the current visible row and the staged values. **Rebase draft** captures a new version and requires a new review. A deleted or newly invisible row can be discarded from the draft.
@@ -332,7 +336,7 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 
 ## Browse and edit MySQL or MariaDB Table Data
 
-1. Connect a saved profile, choose **Browse objects**, select a table or view, and choose **Open Table Data**. Each Data tab has its own database connection. The arrows beneath the grid page through a supported primary key. A keyless table or view shows one bounded sample. Use **Filter** and **Sort** to narrow or order the query. In a narrow window, select the row to see its fields.
+1. Connect a saved profile, choose **Browse objects**, select a table or view, and choose **Open Table Data**. Each Data tab has its own database connection. Use the arrows beneath the grid to page, and **Filter** and **Sort** to narrow or order the query. In a narrow window, select the row to see its fields.
 2. Select a cell and choose **Inspect value** to read its native type and captured value. Unsigned integers and fixed-point decimals keep all their digits. SQL NULL, an empty string, zero bytes and values beyond the capture limit appear separately.
 3. Double-click an editable field or press F2 to edit inline. Supported fields include integers, decimals, text, dates and date-times. For a nullable field, check **SQL NULL** to set it to NULL. You can also stage inserts and deletions on eligible InnoDB tables. Review the target, exact values and SQL before applying the staged changes.
 4. The update requires the original key and field value to match. **Keep database values** discards the staged edit after a conflict. **Use current value as base** lets you review a new attempt. A confirmed commit is followed by an exact-key read and a refresh of the displayed page.
@@ -364,7 +368,7 @@ Select a result cell to inspect its actual SQLite storage class and value. An in
 
 ## Browse and edit SQLite table data
 
-Select a table or view in **Database catalog**, then choose **Browse data**. Each cell shows its SQLite storage class. **Inspect value** shows the captured value, including exact 64-bit integers and BLOB bytes. Tables with a supported declared key offer paging. Views and tables without a supported key show a bounded sample. Use **Filter rows** and **Sort rows** to control the read.
+Select a table or view in **Database catalog**, then choose **Browse data**. Each cell shows its SQLite storage class. **Inspect value** shows the captured value, including exact 64-bit integers and BLOB bytes. Use **Filter rows** and **Sort rows** to control the read.
 
 In a read/write file session, choose **Edit cell**, **Insert row**, or use the row checkboxes to stage a deletion when the table and row are eligible. **Review changes** shows the file, key, original and proposed values, and the SQL with its bindings. Apply checks the captured rows while holding the write lock.
 
@@ -548,13 +552,26 @@ If a CHECK validation fails on existing rows, the run ends as **First transactio
 
 ### Transfer data or migrate schema and data
 
-Open the source and destination in the same workbench window. Choose **Transfer data…** under **Workspace** in Explorer, or open the source object's actions for a preselected source. Choose an existing destination object, review the column mappings and approve the append. Relational copies use mapped primary-key columns to verify each write. Existing keys can cause a conflict. The review shows unsupported conversions and any conditional mappings that could stop the copy.
+Open the source and destination in the same workbench window. In Explorer, choose **Transfer data…** from a database or table. Select the destination database once, search the source catalog, and check up to 64 objects. Selecting a different search filter keeps the tables already checked. Review the proposed destination for each source. You can map to an existing table, create a supported missing table, or skip it.
 
-For new objects, open the source database or local database's Explorer actions and choose **Migrate schema and data…**. Select the source objects and an existing destination namespace. Review the required dependencies and exact schema steps before approving. The migration copies data and verifies the supported definitions, including indexes and foreign keys. The review lists any definitions the destination cannot represent. Parquet can supply data for a transfer. MongoDB copies native documents, and Redis and Valkey copy compatible native key types with their absolute expiration. A keyspace migration requires an empty logical destination, and its source scan can see concurrent writes.
+Choose a write mode for the selection and override it for individual tables where needed.
 
-The receipt records acknowledged writes and independent destination checks separately. **Stop after this write** settles the current write before stopping. Reopen the workflow and choose an entry under **Recent receipts** to see saved progress. An uncertain acknowledgement remains visible after a restart and requires checking the destination before starting another write.
+| Write mode | When the key is new | When the key exists |
+|---|---|---|
+| Append | Insert | Report the conflict |
+| Insert missing | Insert | Keep the destination row |
+| Upsert | Insert | Update mapped writable values |
+| Update only | Skip | Update mapped writable values |
 
-SQL Server uses the database opened by its environment launcher. Standalone MongoDB reads can see concurrent changes to the source. SQLite and DuckDB require separate source and destination files so the source snapshot and writer can coexist. DuckDB checks the selected file and table definition before each write. A table replaced externally with the same name and definition between DuckDB requests can look identical to the desktop.
+The review shows the match columns, column mappings, and any conditions that prevent copying. For example, use **Insert missing** when seeding a test database whose rows contain local edits. An unrelated unique constraint can still reject a write. The receipt identifies the affected table and records earlier committed work.
+
+For relational tables, **Insert missing**, **Upsert** and **Update only** match on a verified key whose columns are non-null integers or booleans. MySQL, MariaDB and SQLite can also use a compatible unique key, including a composite key. The review lists the choices for the selected destination.
+
+Parquet can supply rows. MongoDB matches documents by `_id`. Updating a match sets its supplied top-level fields and preserves destination-only top-level fields. Redis and Valkey match exact keys. Updating a match replaces the entire native value and its absolute expiry. Live document and keyspace scans can observe concurrent writes. SQLite and DuckDB use separate source and destination files. DuckDB checks the selected file and table definition before each write. An external replacement with the same name and definition can look identical between checks.
+
+For a schema migration, choose **Migrate schema and data…** from the database. Review the destination namespace, dependencies, native schema operations, and conversion limits. A keyspace migration requires an empty logical destination.
+
+**Stop after this write** finishes the active write. **Recent receipts** shows each table's outcome and distinguishes acknowledged writes from independently verified rows. For eligible relational copies, reconnect the endpoints and review the resume request. DataStratum compares the source snapshot and previously verified destination rows before sending more writes. An uncertain acknowledgement requires inspecting the destination before deciding how to proceed. [Engine verification](../../docs/verification/workbench-data-workflows.md)
 
 ### Transfer PostgreSQL customers to MySQL
 
@@ -672,6 +689,10 @@ Build or obtain a `.dsplugin` for your operating system and CPU. Open **Export f
 
 ### Open the SQL Server workbench
 
-Launch `datastratum-desktop --connect-env --engine sqlserver` with the environment fields described in the CLI guide. Each query tab opens a hostname-verified TDS connection. The editor supports T-SQL batches, ordered result sets, an explicit cancellation request and transaction state for that tab. SQL Server 2022 and 2025 live qualification requires the supported x64 fixture. [Connection settings](../cli/README.md) · [Driver limits and conformance procedure](../../crates/sqlserver/README.md)
+Choose **New connection**, then **SQL Server**. Enter the database host and port, an optional database name and your SQL login. An empty database field starts in `master`. Enter the password through **Open native entry**, then choose **Test connection**, **Save profile** and **Connect**. Verified TLS checks the database certificate and hostname. Choose a private CA under **Transport & trust** when needed. **Plain text** requests an unencrypted database connection, subject to the server’s encryption policy. The test and connection show the transport negotiated with the server.
+
+Expand the connected server in Explorer to choose an accessible database. Opening another database or choosing **Open in New Window** uses the saved login while its credential is available. SQL editors and Table Data open their own sessions for the selected database. Each editor tracks its own transaction and supports T-SQL batches, ordered result sets and cancellation.
+
+The environment launcher remains available with `datastratum-desktop --connect-env --engine sqlserver`. The Linux x64 workbench fixture uses SQL Server 2022 CU20. SQL Server 2025 qualification remains open. [Environment settings](../cli/README.md) · [Driver limits and conformance](../../crates/sqlserver/README.md)
 
 Select a table in **Explorer**, then choose **Open Table Data**. Use **Filter**, **Sort** and the page controls to browse. For eligible rows, stage cell edits, inserts or deletions and use **Review changes** to inspect the exact statements before applying one transaction. Identity and generated fields remain read-only in existing rows.

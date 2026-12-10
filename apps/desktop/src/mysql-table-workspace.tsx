@@ -6,7 +6,7 @@ import type { SourceStatus } from "./mysql-catalog-data";
 import { draftRow, gridDraft, MysqlTableGrid, type Position } from "./mysql-table-grid";
 import { checkedTable, dataError, dataValue, mysqlGridKind, mysqlRowKey, mysqlTable, typedTableInput } from "./mysql-table-native";
 import { GridValueInput, gridEditKey, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
-import { useGridQuery } from "./grid-query-form";
+import { BestEffortPaging, useGridQuery } from "./grid-query-form";
 import { connectedGridSource, nextGridCell, useGridColumnOrder } from "./grid-column-order";
 import { MysqlGridInsert, MysqlGridReview } from "./mysql-grid-sheets";
 import { MysqlTableSheet, rowTitle, type Sheet } from "./mysql-table-sheets";
@@ -240,7 +240,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
     }
     window.addEventListener("keydown",shortcut); return ()=>window.removeEventListener("keydown",shortcut);
   });
-  const count=s.rows.length+" "+(s.rows.length===1?"row":"rows")+(!keys.length?" · Bounded sample":" · Page "+s.page);
+  const count=s.rows.length+" "+(s.rows.length===1?"row":"rows")+" · Page "+s.page;
   const message = !available ? status==="revised"?"Saved profile changed":"Database session unavailable" :
     receipt?.state==="committed" ? (receipt.affectedRows == null ? "Change committed" : null) : receipt?.state==="archived" ?
     "Checked change archived · Commit outcome unknown" : receipt?.state==="outcome_unknown" ? "Commit outcome unknown" :
@@ -321,7 +321,8 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
       <div className="mt-row-body mt-unavailable">{retired ? "The original Data session has ended." : "Row data unavailable."}</div>}
     <div className="mt-pager" role="group" aria-label={available && !s.readError && !retired ? count : "No page available"}>
       <span>{s.query?.order.length ? s.query.order.map(sort=>s.columns[sort.column]?.name+(sort.descending?" ↓":" ↑")).join(", ")
-        : !keys.length ? "Unordered sample" : keys.map(key=>s.columns[key].name+" ↑").join(", ")}</span>
+        : keys.map(key=>s.columns[key].name+" ↑").join(", ")}
+        {!keys.length && <>{s.query?.order.length ? " · " : ""}<BestEffortPaging/></>}</span>
       <span>{available && !s.readError && !retired ? count : "No page available"}</span>
       <button className="mc-page prev" aria-label="Previous row page" disabled={readLocked || !s.hasPrevious} onClick={()=>turn("previous")}><Icon name="chevron"/></button>
       <button className="mc-page" aria-label="Next row page" disabled={readLocked || !s.hasNext} onClick={()=>turn("next")}><Icon name="chevron"/></button></div>

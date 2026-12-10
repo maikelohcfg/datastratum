@@ -4,13 +4,14 @@ use super::{
 };
 use crate::{
     data_movement::adapter::{
-        BatchWrite, Column, Commit, DataType, ForeignKey, Index, Relational, Schema, Table,
+        BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, Relational, Schema,
+        Table,
     },
     workspaces::Workspace,
 };
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementObjects, MovementStep,
-    Row, Value,
+    MovementWriteMode, Row, Value,
 };
 use datastratum_duckdb::{
     Selection, Session,
@@ -153,10 +154,12 @@ impl Endpoint {
                     data_type: data_type(&column.native_type),
                     nullable: column.nullable,
                     writable: !column.generated,
+                    updatable: !column.generated,
                     defaulted: column.default.is_some(),
                 })
                 .collect(),
             primary_key: relation.primary_key.clone(),
+            unique_keys: Vec::new(),
             write_blocker: self.endpoint.write_blocker.clone(),
         }
     }
@@ -308,6 +311,55 @@ impl Relational for Endpoint {
         Ok(receipt(outcome, Some(proof)))
     }
 
+    fn keyed_write_blocker(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        _mode: MovementWriteMode,
+    ) -> Option<String> {
+        if match_columns != table.primary_key {
+            return Some(
+                "This destination requires its native primary key for the selected write mode."
+                    .into(),
+            );
+        }
+        table.write_blocker.clone()
+    }
+
+    async fn write_keyed(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<KeyedWrite, String> {
+        if match_columns != table.primary_key {
+            return Err(
+                "The selected match columns differ from this destination's native primary key."
+                    .into(),
+            );
+        }
+        let relation = self.resolve(table).await?;
+        let proof = serde_json::Value::String(relation.revision.clone());
+        let batch = Batch {
+            relation,
+            columns: columns.to_vec(),
+            rows: rows.to_vec(),
+        };
+        let (outcome, dispositions) = self
+            .write(move |writer| {
+                writer
+                    .write_movement(batch, mode)
+                    .map_err(|error| error.message)
+            })
+            .await?;
+        Ok(KeyedWrite {
+            write: receipt(outcome, Some(proof)),
+            dispositions,
+        })
+    }
+
     async fn verify(
         &self,
         table: &Table,
@@ -328,6 +380,34 @@ impl Relational for Endpoint {
         };
         self.write(move |writer| writer.verify_movement(batch).map_err(|error| error.message))
             .await
+    }
+
+    async fn verify_skipped(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<u64, String> {
+        if match_columns != table.primary_key {
+            return Err(
+                "The selected match columns differ from this destination's native primary key."
+                    .into(),
+            );
+        }
+        let relation = self.resolve(table).await?;
+        let batch = Batch {
+            relation,
+            columns: columns.to_vec(),
+            rows: rows.to_vec(),
+        };
+        self.write(move |writer| {
+            writer
+                .read_movement(batch, Some(mode))
+                .map_err(|error| error.message)
+        })
+        .await
     }
 
     async fn schema(&self, table: &Table) -> Result<Schema, String> {

@@ -3,6 +3,8 @@ use crate::DiagramObjectRef;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+pub const MOVEMENT_MAX_TABLES: usize = 64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum MovementMode {
@@ -57,6 +59,46 @@ pub struct MovementColumnMapping {
     pub destination: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementWriteMode {
+    #[default]
+    Append,
+    InsertMissing,
+    Upsert,
+    UpdateOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementRowDisposition {
+    Inserted,
+    Updated,
+    Skipped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementTableAction {
+    Copy,
+    Create,
+    Skip,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementTableRequest {
+    pub source: DiagramObjectRef,
+    pub destination: Option<DiagramObjectRef>,
+    pub action: MovementTableAction,
+    pub mappings: Option<Vec<MovementColumnMapping>>,
+    #[serde(default)]
+    pub write_mode: MovementWriteMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub match_columns: Option<Vec<String>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MovementRequest {
@@ -68,6 +110,12 @@ pub struct MovementRequest {
     pub destination_namespace: Option<String>,
     /// None proposes exact-name mappings. Some is the operator's mapping.
     pub mappings: Option<Vec<MovementColumnMapping>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub tables: Option<Vec<MovementTableRequest>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub resume_from: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -77,6 +125,9 @@ pub struct MovementColumnInfo {
     pub native_type: String,
     pub nullable: bool,
     pub writable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updatable: Option<bool>,
     pub required: bool,
 }
 
@@ -108,6 +159,24 @@ pub struct MovementReview {
     pub mappings: Vec<MovementMappingReview>,
     pub steps: Vec<MovementStep>,
     pub issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tables: Option<Vec<MovementTableReview>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementTableReview {
+    pub table: MovementTableRequest,
+    pub source_columns: Vec<MovementColumnInfo>,
+    pub destination_columns: Vec<MovementColumnInfo>,
+    pub mappings: Vec<MovementMappingReview>,
+    pub match_columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub match_candidates: Option<Vec<Vec<String>>>,
+    pub steps: Vec<MovementStep>,
+    pub issues: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -131,6 +200,38 @@ pub struct MovementReceipt {
     pub steps_committed: u32,
     pub steps_verified: u32,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tables: Option<Vec<MovementTableReceipt>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resumable: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementTablePhase {
+    Pending,
+    Running,
+    Verified,
+    Failed,
+    Partial,
+    Stopped,
+    OutcomeUnknown,
+    Skipped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementTableReceipt {
+    pub source: DiagramObjectRef,
+    pub destination: Option<DiagramObjectRef>,
+    pub phase: MovementTablePhase,
+    pub rows_inserted: String,
+    pub rows_updated: String,
+    pub rows_skipped: String,
+    pub rows_verified: String,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -140,4 +241,7 @@ pub struct MovementHistory {
     pub source: String,
     pub destination: String,
     pub receipt: MovementReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub request: Option<MovementRequest>,
 }

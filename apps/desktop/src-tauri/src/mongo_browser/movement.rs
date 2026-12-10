@@ -2,7 +2,8 @@ use super::{Connected, MongoBrowser, Status, stale};
 use crate::{
     data_movement::{
         adapter::{
-            BatchWrite, Commit, NativeObject, NativeObjects, NativeRecord, NativeSchema, PAGE_BYTES,
+            BatchWrite, Commit, KeyedWrite, NativeObject, NativeObjects, NativeRecord,
+            NativeSchema, PAGE_BYTES,
         },
         endpoints::network_endpoint,
     },
@@ -10,6 +11,7 @@ use crate::{
 };
 use datastratum_core::{
     DiagramObjectRef, MovementEndpoint, MovementEngine, MovementObjects, MovementStep,
+    MovementWriteMode,
 };
 use datastratum_mongodb::{edit::EditOutcome, movement as native};
 use serde_json::{Value, json};
@@ -198,6 +200,37 @@ async fn check_bound(workspace: &Workspace, connection: &Arc<Connected>) -> Resu
     Ok(())
 }
 
+impl MongoMovement {
+    async fn verify_document(
+        &self,
+        object: &NativeObject,
+        rows: &[NativeRecord],
+        proof: &Value,
+        keyed: bool,
+    ) -> Result<u64, String> {
+        if proof.as_str() != Some(object.physical_identity.as_str()) {
+            return Err("The verification proof belongs to a different MongoDB collection.".into());
+        }
+        let row = native_record(rows)?;
+        let session = self.fresh().await?;
+        let verified = async {
+            let collection = self.collection(&session, object).await?;
+            if keyed {
+                session.verify_keyed(&collection, &row).await
+            } else {
+                session.verify(&collection, &row).await
+            }
+            .map_err(|error| error.to_string())
+        }
+        .await;
+        let closed = session.close().await.map_err(|error| error.to_string());
+        self.check_current().await?;
+        let verified = verified?;
+        closed?;
+        Ok(u64::from(verified))
+    }
+}
+
 #[async_trait::async_trait]
 impl NativeObjects for MongoMovement {
     fn endpoint(&self) -> &MovementEndpoint {
@@ -283,30 +316,54 @@ impl NativeObjects for MongoMovement {
         Ok(outcome(observed, Some(json!(object.physical_identity))))
     }
 
+    fn keyed_write_blocker(
+        &self,
+        _object: &NativeObject,
+        _mode: MovementWriteMode,
+    ) -> Option<String> {
+        None
+    }
+
+    async fn write_keyed(
+        &self,
+        object: &NativeObject,
+        rows: &[NativeRecord],
+        mode: MovementWriteMode,
+    ) -> Result<KeyedWrite, String> {
+        let row = native_record(rows)?;
+        let session = self.session().await?;
+        let collection = self.collection(&session, object).await?;
+        self.check_current().await?;
+        let (observed, disposition) = session
+            .write_keyed(&collection, &row, mode)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut write = outcome(observed, Some(json!(object.physical_identity)));
+        if write.outcome == Commit::Unknown {
+            write.proof = None;
+        }
+        Ok(KeyedWrite {
+            write,
+            dispositions: disposition.into_iter().collect(),
+        })
+    }
+
     async fn verify(
         &self,
         object: &NativeObject,
         rows: &[NativeRecord],
         proof: &Value,
     ) -> Result<u64, String> {
-        if proof.as_str() != Some(object.physical_identity.as_str()) {
-            return Err("The verification proof belongs to a different MongoDB collection.".into());
-        }
-        let row = native_record(rows)?;
-        let session = self.fresh().await?;
-        let verified = async {
-            let collection = self.collection(&session, object).await?;
-            session
-                .verify(&collection, &row)
-                .await
-                .map_err(|error| error.to_string())
-        }
-        .await;
-        let closed = session.close().await.map_err(|error| error.to_string());
-        self.check_current().await?;
-        let verified = verified?;
-        closed?;
-        Ok(u64::from(verified))
+        self.verify_document(object, rows, proof, false).await
+    }
+
+    async fn verify_keyed(
+        &self,
+        object: &NativeObject,
+        rows: &[NativeRecord],
+        proof: &Value,
+    ) -> Result<u64, String> {
+        self.verify_document(object, rows, proof, true).await
     }
 
     async fn schema(&self, object: &NativeObject) -> Result<NativeSchema, String> {

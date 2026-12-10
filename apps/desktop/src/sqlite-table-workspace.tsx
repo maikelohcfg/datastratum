@@ -8,7 +8,7 @@ import {rowIdentity,SqliteTableGrid} from "./sqlite-table-grid";
 import {cellText,checkedData,isDraftRow,sameCell,sqliteTable,tableError} from "./sqlite-table-native";
 import {SqliteTableSheet,type TableSheet} from "./sqlite-table-sheets";
 import type {Position} from "./table-row-grid";
-import {useGridQuery} from "./grid-query-form";
+import {BestEffortPaging,useGridQuery} from "./grid-query-form";
 import {nextGridCell,useGridColumnOrder} from "./grid-column-order";
 import {postgresInput} from "./table-values";
 import {useGridSelection,type GridEditDirection} from "./grid-edit-controls";
@@ -243,9 +243,10 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
             batch?.changes.some(change=>change.action==="delete" && change.original && sqliteSelectionKey(s,change.original)===rowKeys[index]))return [];
           return [{label:"Stage row deletion",run:()=>stageGrid([{kind:"delete",rowId:record.rowId}],selection.clear)}];
         } }}
-      selection={useBatch ? {keys:selection.selected,rowKey:i=>rowKeys[i],toggle:(key,range)=>selection.toggle(key,rowKeys,range),togglePage:()=>selection.togglePage(rowKeys)} : undefined}/>
+      selection={useBatch && s.keyColumns.length ? {keys:selection.selected,rowKey:i=>rowKeys[i],toggle:(key,range)=>selection.toggle(key,rowKeys,range),togglePage:()=>selection.togglePage(rowKeys)} : undefined}/>
       : <div className="mt-row-body mt-unavailable">{unknown?"Previous Data session ended.":"Rows withdrawn."}</div>}
-    <div className="mt-pager" role="group" aria-label="Row pages"><span>{s.query?.order.length ? "Custom sort" : keys?"Order by "+keys:"Unordered sample"}</span>
+    <div className="mt-pager" role="group" aria-label="Row pages"><span>{s.query?.order.length ? "Custom sort" : keys?"Order by "+keys:null}
+      {!keys && <>{s.query?.order.length ? " · " : ""}<BestEffortPaging/></>}</span>
       {readable && <span>Page {s.page} · {s.rows.length} {s.rows.length===1?"row":"rows"}</span>}
       <button className="icon-button prev" aria-label="Previous row page" disabled={locked || !readable || conflict || !!inline || !s.hasPrevious} onClick={()=>turn("previous")}><Icon name="chevron"/></button>
       <button className="icon-button" aria-label="Next row page" disabled={locked || !readable || conflict || !!inline || !s.hasNext} onClick={()=>turn("next")}><Icon name="chevron"/></button></div>

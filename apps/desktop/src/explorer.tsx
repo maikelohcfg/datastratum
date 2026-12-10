@@ -13,6 +13,7 @@ import { mysqlFamily } from "./mysql-profile";
 import { keyFamily, schemaObjects, signalReady, type SessionContext, type Target } from "./native";
 import { engineLabels, environmentLabels, profileEngine, type ExplorerProfiles } from "./profiles";
 import { nativeMessage } from "./sql-native";
+import { isSqlServer, server as sqlServer } from "./sqlserver-native";
 import type { ExplorerAction } from "./workspace-documents";
 
 export type Source = { workspace: string; context: SessionContext };
@@ -379,6 +380,11 @@ function DatabaseContents({ source, dispatch, select }: { source: DatabaseSource
         run: () => dispatch(workspace, { kind: "key-object", name: key.name }) }] : []),
     ]}/><Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Keyspace diagram</Action></>;
   }
+  if (isSqlServer(target.engine)) return <>
+    <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>
+    <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Database diagram</Action>
+    <ObjectSearch>{search => <SqlServerObjectPages key={search} source={source} dispatch={dispatch} search={search}/>}</ObjectSearch>
+  </>;
   return <>
     <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>
     {mysqlFamily(target.engine) ? <>
@@ -401,6 +407,35 @@ function DatabaseContents({ source, dispatch, select }: { source: DatabaseSource
       </DiscoveredSchemas>
     </>}
   </>;
+}
+
+function SqlServerObjectPages({ source, dispatch, search }: { source: DatabaseSource; dispatch: Dispatch; search: string }) {
+  const { workspace, target } = source;
+  const { reveal, current, notice } = useObjectNavigation(workspace, target.sessionId);
+  const focus = reveal?.object;
+  const page = usePages(async after => {
+    const result = await sqlServer.catalogObjects(workspace, target.sessionId, after === null ? 0 : Number(after), search);
+    return { entries: result.items, next: result.after === null ? null : String(result.after) };
+  });
+  const { entries } = page;
+  const [revealed, setRevealed] = useState<(typeof entries)[number] | null>(null);
+  useEffect(() => {
+    if (!focus || entries.some(item => item.name === focus.name && item.schema === focus.schema)) return;
+    let live = true;
+    void sqlServer.catalogObjects(workspace, target.sessionId, 0, focus.name, focus.schema, true).then(result => {
+      if (live) setRevealed(result.items.find(item => item.name === focus.name && item.schema === focus.schema) ?? null);
+    }, reason => { if (live) notice(nativeMessage(reason, "This table could not be revealed in Explorer.")); });
+    return () => { live = false; };
+  }, [reveal?.serial, entries]);
+  const items = revealed && focus?.name === revealed.name && focus?.schema === revealed.schema && !entries.some(item => item.id === revealed.id)
+    ? [revealed, ...entries] : entries;
+  return <><ObjectRows reveal={focusedObject(reveal)} rows={items.map(item => {
+    const label = [item.schema, item.name].map(value => catalogText(value).text).join(".");
+    const object = networkObject(target, item.schema, item.name, "relation", label);
+    const run = () => dispatch(workspace, { kind: "sqlserver-object", id: item.id, schema: item.schema, name: item.name, objectKind: item.kind });
+    return { name: item.name, label, icon: item.kind === "view" ? "view" as const : "table" as const,
+      object, current: matchingObject(current, object), run, menu: objectMenu(workspace, object, run, dispatch, notice, item.kind !== "view") };
+  })}/><PageStatus page={page} empty="No visible tables or views" more="More objects"/></>;
 }
 
 function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelection, current, initiallyOpen = false, liveScopes, close }: {
@@ -444,7 +479,9 @@ function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelect
   useEffect(() => { if (initiallyOpen) { setVisited(true); setOpen(true); void admit(); } }, [initiallyOpen]);
   return <Branch name={keyFamily(server.target.engine) ? "Database " + name : name} icon="database" open={open}
     current={!!source && current === source.workspace}
-    menu={source ? [{ label: "Migrate schema and data…", icon: "activity",
+    menu={source ? [{ label: "Transfer data…", icon: "activity",
+      run: () => dispatch(source.workspace, { kind: "transfer-database", sessionId: source.target.sessionId }) },
+      { label: "Migrate schema and data…", icon: "activity",
       run: () => dispatch(source.workspace, { kind: "migrate-database", sessionId: source.target.sessionId }) }] : undefined}
     actions={source && source.workspace !== server.workspace ? <button className="icon-button explorer-node-action"
       aria-label={"Disconnect database " + name} title="Disconnect database" onClick={() => close(source.workspace)}><Icon name="plug"/></button> : undefined}
@@ -579,8 +616,10 @@ function LocalSource({ source, dispatch, select, close }: { source: Source; disp
   return <Branch name={name} icon="file" open={open} meta={live ? "Open" : "Closed"} toggle={() => {
     const query = context.state === "sqlite" || context.state === "duckdb" && !context.receipt.writable;
     select(workspace, query, name); setVisited(true); setOpen(value => !value);
-  }} menu={hasSession && (context.state === "sqlite" || context.state === "duckdb" && context.receipt.kind === "database")
-    ? [{ label: "Migrate schema and data…", icon: "activity", run: () => dispatch(workspace, { kind: "migrate-database", sessionId: context.receipt.sessionId }) }] : undefined}
+  }} menu={hasSession && (context.state === "sqlite" || context.state === "duckdb")
+    ? [{ label: "Transfer data…", icon: "activity", run: () => dispatch(workspace, { kind: "transfer-database", sessionId: context.receipt.sessionId }) },
+      ...(context.state === "sqlite" || context.receipt.kind === "database" ? [{ label: "Migrate schema and data…", icon: "activity" as const,
+        run: () => dispatch(workspace, { kind: "migrate-database", sessionId: context.receipt.sessionId }) }] : [])] : undefined}
     actions={<button className="icon-button explorer-node-action" aria-label={"Close " + name} onClick={close}><Icon name="close"/></button>}>
     {visited && <ul className="explorer-children" hidden={!open}>
       <Action icon="file" run={() => dispatch(workspace, { kind: context.state === "analytics" ? "analytics" : "receipt" })}>

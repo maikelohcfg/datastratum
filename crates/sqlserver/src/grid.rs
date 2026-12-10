@@ -22,6 +22,7 @@ use value::{Binding, Statement};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const BYTE_LIMIT: usize = 2 * 1024 * 1024;
+const MAX_OFFSET: usize = 500_000;
 pub const GRID_EDIT_LIMIT: usize = 50;
 pub const GRID_COLUMN_LIMIT: usize = 256;
 
@@ -79,8 +80,32 @@ pub struct GridReceipt {
 
 pub struct GridRows {
     pub rows: Vec<Row>,
-    pub next: Option<Row>,
+    pub next: Option<GridCursor>,
     pub limited: bool,
+}
+
+/// Browse-only continuation. A position never authorizes a row mutation.
+#[derive(Clone)]
+pub struct GridCursor {
+    session: Budget,
+    object_id: i32,
+    version: (String, String),
+    columns: Option<Vec<String>>,
+    query: TableQuery,
+    position: GridPosition,
+}
+
+#[derive(Clone, Serialize)]
+enum GridPosition {
+    Key(Row),
+    Offset(usize),
+}
+
+impl GridCursor {
+    pub fn byte_len(&self) -> usize {
+        serde_json::to_vec(&(&self.version, &self.columns, &self.query, &self.position))
+            .map_or(usize::MAX, |bytes| bytes.len())
+    }
 }
 
 struct Rows {
@@ -208,9 +233,20 @@ impl Session {
         &mut self,
         table: &GridTable,
         query: &TableQuery,
-        cursor: Option<&Row>,
+        cursor: Option<&GridCursor>,
     ) -> Result<GridRows, Error> {
-        let (statement, order) = page_statement(table, query, cursor)?;
+        let version = table.movement_version();
+        if cursor.is_some_and(|cursor| {
+            !self.budget.same_session(&cursor.session)
+                || cursor.object_id != table.object_id
+                || (cursor.version.0.as_str(), cursor.version.1.as_str()) != version
+                || cursor.columns != table.selection
+                || cursor.query != *query
+        }) {
+            return Err(Error::new(Kind::TargetChanged));
+        }
+        let (statement, order, offset) =
+            page_statement(table, query, cursor.map(|cursor| &cursor.position))?;
         let mut client = self.grid_client()?;
         let result = timeout(READ_TIMEOUT, async {
             let before = meta::inspect_projected(
@@ -243,12 +279,25 @@ impl Session {
             if result.limited && result.rows.is_empty() {
                 return Err(Error::new(Kind::Limit));
             }
-            let next = if result.limited && !table.key.is_empty() {
-                let last = result.rows.last().expect("a limited page retains a row");
-                Some(order.iter().map(|sort| last[sort.index].clone()).collect())
-            } else {
+            let position = if !result.limited {
                 None
+            } else if let Some(offset) = offset {
+                let next = offset + result.rows.len();
+                (next <= MAX_OFFSET).then_some(GridPosition::Offset(next))
+            } else {
+                let last = result.rows.last().expect("a limited page retains a row");
+                Some(GridPosition::Key(
+                    order.iter().map(|sort| last[sort.index].clone()).collect(),
+                ))
             };
+            let next = position.map(|position| GridCursor {
+                session: self.budget.clone(),
+                object_id: table.object_id,
+                version: (version.0.into(), version.1.into()),
+                columns: table.selection.clone(),
+                query: query.clone(),
+                position,
+            });
             Ok(GridRows {
                 rows: result.rows,
                 limited: result.limited && next.is_none(),
@@ -270,8 +319,8 @@ struct Sort {
 fn page_statement(
     table: &GridTable,
     query: &TableQuery,
-    cursor: Option<&Row>,
-) -> Result<(Statement, Vec<Sort>), Error> {
+    cursor: Option<&GridPosition>,
+) -> Result<(Statement, Vec<Sort>, Option<usize>), Error> {
     if !(1..=250).contains(&query.limit) || query.filters.len() > 32 || query.order.len() > 8 {
         return Err(Error::new(Kind::Invalid));
     }
@@ -349,7 +398,15 @@ fn page_statement(
             });
         }
     }
-    if let Some(cursor) = cursor {
+    let offset = match cursor {
+        Some(GridPosition::Offset(offset)) if table.key.is_empty() && *offset <= MAX_OFFSET => {
+            Some(*offset)
+        }
+        Some(GridPosition::Offset(_)) => return Err(Error::new(Kind::Invalid)),
+        None if table.key.is_empty() => Some(0),
+        _ => None,
+    };
+    if let Some(GridPosition::Key(cursor)) = cursor {
         if table.key.is_empty() || cursor.len() != order.len() {
             return Err(Error::new(Kind::Invalid));
         }
@@ -392,9 +449,33 @@ fn page_statement(
         }
         predicates.push(format!("({})", greater.join(" OR ")));
     }
+    if offset.is_some() {
+        // Keep automatic tie breakers small enough for SQL Server's sort-key limit.
+        let extra = table
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(index, column)| {
+                column.comparable()
+                    && (1..=128).contains(&column.length)
+                    && !order.iter().any(|sort| sort.index == *index)
+            })
+            .take(8 - order.len())
+            .map(|(index, _)| Sort {
+                index,
+                descending: false,
+                nulls_first: true,
+            })
+            .collect::<Vec<_>>();
+        order.extend(extra);
+    }
+    let top = if offset.is_none() {
+        format!("TOP ({}) ", query.limit + 1)
+    } else {
+        String::new()
+    };
     let mut sql = format!(
-        "SELECT TOP ({}) {} FROM {}",
-        query.limit + 1,
+        "SELECT {top}{} FROM {}",
         table.projection(),
         table.address()
     );
@@ -421,7 +502,16 @@ fn page_statement(
             ));
         }
         sql.push_str(&terms.join(", "));
+    } else if offset.is_some() {
+        // SQL Server requires ORDER BY for OFFSET, even when no column is sortable.
+        sql.push_str(" ORDER BY (SELECT NULL)");
+    }
+    if let Some(offset) = offset {
+        sql.push_str(&format!(
+            " OFFSET {offset} ROWS FETCH NEXT {} ROWS ONLY",
+            query.limit + 1
+        ));
     }
     statement.finalize(sql);
-    Ok((statement, order))
+    Ok((statement, order, offset))
 }

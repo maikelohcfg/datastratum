@@ -311,7 +311,6 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     let captured = block_on(host.capture_mysql_result(&saved)).unwrap();
     assert!(captured.entire_unavailable.is_none());
     assert_eq!(captured.rows, 1060);
-    assert_eq!(captured.default_pages, 22);
     let page = block_on((captured.read)(saved.page)).unwrap();
     assert_eq!(page.first_row, "1001");
     assert_eq!(page.page.rows.len(), 60);
@@ -332,7 +331,7 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         json!({"kind":"omitted","bytes":9437184})
     );
     assert_eq!(page["page"]["rows"][1][1]["value"], "following");
-    first.all("SELECT seq, IF(seq=1,REPEAT('x',80000),'following') AS payload FROM fixture_numbers WHERE seq<=26 ORDER BY seq");
+    first.all("SELECT seq, IF(seq=1,REPEAT('x',300000),'following') AS payload FROM fixture_numbers WHERE seq<=26 ORDER BY seq");
     let saved = first.export_source(QueryResultPage {
         index: 0,
         size: Some(25),

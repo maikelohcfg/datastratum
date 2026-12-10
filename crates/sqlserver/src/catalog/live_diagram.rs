@@ -1,8 +1,8 @@
 use super::{Error, Kind, Row, Session, Value, metadata_literal, number, text};
 use datastratum_core::{
     DIAGRAM_MAX_COLUMNS, DIAGRAM_MAX_OBJECTS, DIAGRAM_MAX_PAIRS, DiagramCatalog,
-    DiagramCatalogError, DiagramColumn, DiagramEngine, DiagramObjectRef, DiagramPage, DiagramPair,
-    DiagramRelationship, LiveDiagram,
+    DiagramCatalogError, DiagramColumn, DiagramEngine, DiagramForeignKeyEnforcement,
+    DiagramObjectRef, DiagramPage, DiagramPair, DiagramRelationship, LiveDiagram,
 };
 
 impl From<DiagramCatalogError> for Error {
@@ -33,7 +33,11 @@ const COLUMNS: &str = "SELECT p.schema_name,p.table_name,c.name,
 
 const KEYS: &str = "SELECT p.schema_name,p.table_name,k.name,s.name,t.name,a.name,b.name,
     CONVERT(nvarchar(20),REPLACE(k.update_referential_action_desc,'_',' ')),
-    CONVERT(nvarchar(20),REPLACE(k.delete_referential_action_desc,'_',' '))
+    CONVERT(nvarchar(20),REPLACE(k.delete_referential_action_desc,'_',' ')),
+    k.is_disabled,k.is_not_trusted,k.object_id,
+    CONVERT(bit,CASE WHEN k.is_not_for_replication=1 OR EXISTS (
+      SELECT 1 FROM sys.extended_properties e WHERE e.class=1 AND e.major_id=k.object_id
+    ) THEN 1 ELSE 0 END)
     FROM selected p JOIN sys.foreign_keys k ON k.parent_object_id=p.object_id
     JOIN sys.foreign_key_columns f ON f.constraint_object_id=k.object_id
     JOIN sys.columns a ON a.object_id=p.object_id AND a.column_id=f.parent_column_id
@@ -229,6 +233,23 @@ impl Session {
                         pairs: Vec::new(),
                         on_update: optional(row, 7)?,
                         on_delete: optional(row, 8)?,
+                        enforcement: match (row.get(9), row.get(10)) {
+                            (Some(Value::Bool(true)), Some(Value::Bool(_))) => {
+                                DiagramForeignKeyEnforcement::Disabled
+                            }
+                            (Some(Value::Bool(false)), Some(Value::Bool(true))) => {
+                                DiagramForeignKeyEnforcement::Unvalidated
+                            }
+                            (Some(Value::Bool(false)), Some(Value::Bool(false))) => {
+                                DiagramForeignKeyEnforcement::Enforced
+                            }
+                            _ => return Err(Error::new(Kind::UnsupportedType)),
+                        },
+                        native_id: Some(number(row, 11)?.to_string()),
+                        advanced: match row.get(12) {
+                            Some(Value::Bool(advanced)) => *advanced,
+                            _ => return Err(Error::new(Kind::UnsupportedType)),
+                        },
                     },
                     DiagramPair {
                         source: optional(row, 5)?,

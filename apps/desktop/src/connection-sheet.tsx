@@ -29,10 +29,11 @@ const matchesSettings = (a: ProfileFields, b: ProfileFields) =>
 function withCa(fields: ProfileFields, ca: ProfileCaIdentity | null): ProfileFields {
   if (fields.key) return { ...fields, key: { ...fields.key, ca } };
   if (fields.mysql) return { ...fields, mysql: { ...fields.mysql, ca } };
+  if (fields.sqlserver) return { ...fields, sqlserver: { ...fields.sqlserver, ca } };
   if (fields.mongo) return { ...fields, mongo: { ...fields.mongo, ca } };
   return fields;
 }
-const caFor = (fields: ProfileFields) => fields.key?.ca ?? fields.mysql?.ca ?? fields.mongo?.ca ?? null;
+const caFor = (fields: ProfileFields) => fields.key?.ca ?? fields.mysql?.ca ?? fields.mongo?.ca ?? fields.sqlserver?.ca ?? null;
 function confirmsTarget(target: Target, draft: ProfileDraft, fields: ProfileFields) {
   if (target.connectionId !== draft.profileId || target.connectionRevision !== draft.revision || !target.sessionId) return false;
   if (fields.mysql) return !target.environmentLaunched && mysqlFamily(target.engine) === fields.mysql.engine
@@ -43,12 +44,15 @@ function confirmsTarget(target: Target, draft: ProfileDraft, fields: ProfileFiel
   if (fields.key) return !target.environmentLaunched && keyFamily(target.engine) === engineLabels[fields.key.engine]
     && target.database === initialDatabase(fields) && target.keyUsername === fields.username && hostIdentity(target.host) === hostIdentity(fields.host)
     && target.port === fields.port;
+  if (fields.sqlserver) return !target.environmentLaunched && /^SQL Server /.test(target.engine)
+    && target.database === initialDatabase(fields) && hostIdentity(target.host) === hostIdentity(fields.host) && target.port === fields.port;
   return fields.mongo ? target.engine === "MongoDB" : /^PostgreSQL(?: |$)/.test(target.engine);
 }
 const engines = [
   { engine: "postgresql", id: "postgres-engine", icon: "table", description: "Relational database" },
   { engine: "mysql", id: "mysql-engine", icon: "table", description: "Relational database" },
   { engine: "mariadb", id: "mariadb-engine", icon: "table", description: "Relational database" },
+  { engine: "sqlserver", id: "sqlserver-engine", icon: "table", description: "Relational database" },
   { engine: "mongodb", id: "mongo-engine", icon: "collection", description: "Document database" },
   { engine: "redis", id: "redis-engine", icon: "stack", description: "Key-value database" },
   { engine: "valkey", id: "valkey-engine", icon: "stack", description: "Key-value database" },
@@ -197,7 +201,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const latestContext = useRef(context);
   latestContext.current = context;
   const sameProfile = !!draft.profileId && activeTarget?.connectionId === draft.profileId;
-  const anotherRevision = !!((fields.key || fields.mysql) && sameProfile && activeTarget.connectionRevision !== draft.revision);
+  const anotherRevision = !!((fields.key || fields.mysql || fields.sqlserver) && sameProfile && activeTarget.connectionRevision !== draft.revision);
   const active = sameProfile && !anotherRevision;
   const stale = revisionRejected || anotherRevision;
   const unknown = context.state === "loading" || context.state === "unavailable";
@@ -209,7 +213,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const mongo = !!fields.mongo;
   const keyProfile = !!fields.key;
   const mysql = fields.mysql;
-  const freshConnect = keyProfile || !!mysql;
+  const freshConnect = keyProfile || !!mysql || !!fields.sqlserver;
   const direct = mongo || freshConnect;
   const matchesDraft = credentialTarget(draft.fields) === credentialTarget(fields);
   const matchesSaved = !!draft.profileId && credentialTarget(savedFields) === credentialTarget(fields);
@@ -232,7 +236,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const unconfirmed = draft.credentialOutcomeUnconfirmed;
 
   useLayoutEffect(() => {
-    document.getElementById(initial.fields.mongo || initial.fields.key || initial.fields.mysql ? initial.profileId ? "tab-profile" : "profile-name" : "close-profile")?.focus();
+    document.getElementById(initial.fields.mongo || initial.fields.key || initial.fields.mysql || initial.fields.sqlserver ? initial.profileId ? "tab-profile" : "profile-name" : "close-profile")?.focus();
   }, [initial]);
   useLayoutEffect(() => {
     if (confirmation && !confirm.current?.open) confirm.current?.showModal();
@@ -250,7 +254,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
     if (!recoverConnection || busy || context.state === "loading") return;
     setRecoverConnection(false);
     if (context.state === "connected" && confirmsTarget(context.target, draft, fields)) {
-      void close().then(() => document.getElementById(fields.mysql ? "workspace-title" : "key-workbench-title")?.focus({ preventScroll:true }),
+      void close().then(() => document.getElementById(fields.mysql || fields.sqlserver ? "workspace-title" : "key-workbench-title")?.focus({ preventScroll:true }),
         () => setNote({ title:"Session connected", message:"Close the profile to return to its workspace.", tone:"pass" }));
     }
   }, [recoverConnection, busy, context, close, draft, fields]);
@@ -294,6 +298,9 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
         setNote(routeFailure(message));
       } else if (mysql && (label === "Connect" || label === "Test connection") && isMysqlDiagnostic(reason)) {
         setCheck(reason); setNote(mysqlNote(reason, mysql.engine, fields.database));
+      } else if (fields.sqlserver && label === "Connect" && reason && typeof reason === "object" && "status" in reason && "message" in reason) {
+        const check = reason as ProfileCheck;
+        setCheck(check); setNote(checkNote(check, false));
       } else if (keyProfile && (label === "Connect" || label === "Test connection")) {
         const result: ProfileCheck = { status: "error", sqlstate: null, presentedFingerprint: null, pinnedFingerprint: null, message };
         setCheck(result); setNote(keyFailure(message, fields) ?? { title: label + " could not complete", message, tone: "error" });
@@ -438,7 +445,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
         try { next = await profileApi.connect(draft.draftId, fields); }
         catch (reason) {
           // A lost bridge reply can follow a successful native connection.
-          if (keyProfile || mysql && !isMysqlDiagnostic(reason)) { await reload(); setRecoverConnection(true); }
+          if (keyProfile || fields.sqlserver || mysql && !isMysqlDiagnostic(reason)) { await reload(); setRecoverConnection(true); }
           throw reason;
         }
         const current = latestContext.current;
@@ -467,7 +474,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
         <option value="plain">Plain text</option>
       </select>
     </label>
-    {fields.transport === "plain" && <p className="section-copy">{fields.ssh
+    {fields.transport === "plain" && <p className="section-copy">{fields.sqlserver ? "The database connection can use plain text when the server permits it. If SQL Server requires encryption, its certificate and hostname are verified." : fields.ssh
       ? "SSH encrypts traffic to the bastion. The database connection from the bastion is unencrypted."
       : "This connection sends database traffic over unencrypted TCP."}</p>}
   </div>;
@@ -512,10 +519,10 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
           const action = feedback.action;
           if (action === "identity") showMysqlIdentity();
           else if (action === "endpoint" || action === "database") showTab("profile", action === "endpoint" ? "db-host" : "db-name");
-          else if (action === "credential" || mongo && action === "profile" && usesPassword) credential();
+          else if (action === "credential" || (mongo || fields.sqlserver) && action === "profile" && usesPassword) credential();
           else if (action) showTab(action, "tab-" + action);
         }}>{feedback.action === "identity" ? "Identity details" : freshConnect ? feedback.action === "trust" ? "Review trust" : feedback.action === "endpoint" ? "Review endpoint"
-          : feedback.action === "database" ? "Review database" : feedback.action === "profile" ? "Review authentication" : "Open native entry"
+          : feedback.action === "database" ? "Review database" : feedback.action === "profile" && !fields.sqlserver ? "Review authentication" : "Open native entry"
           : feedback.action === "trust" ? "Inspect transport" : mongo && usesPassword ? "Enter credential" : "Review authentication"}</button>}
     </div>}
     <footer className="sheet-foot"><div className="profile-state"><Icon name="laptop" /><div>

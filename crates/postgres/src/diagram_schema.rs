@@ -3,9 +3,9 @@
 use crate::{Error, PageLimits, Session, TransactionStatus, live_diagram, table::quote};
 use datastratum_core::{
     DIAGRAM_MAX_COLUMNS, DIAGRAM_MAX_PAIRS, DiagramCatalog, DiagramCatalogError, DiagramChange,
-    DiagramColumn, DiagramEngine, DiagramObjectRef, DiagramPair, DiagramRelationship,
-    DiagramSchemaOutcome, DiagramSchemaOutcomeKind, DiagramSchemaPlan, DiagramSchemaState,
-    compile_diagram_change,
+    DiagramColumn, DiagramEngine, DiagramForeignKeyEnforcement, DiagramObjectRef, DiagramPair,
+    DiagramRelationship, DiagramSchemaOutcome, DiagramSchemaOutcomeKind, DiagramSchemaPlan,
+    DiagramSchemaState, compile_diagram_change, diagram_foreign_key_effect,
 };
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
@@ -88,15 +88,6 @@ fn valid(table: &DiagramObjectRef) -> bool {
     [table.schema.as_str(), table.name.as_str()]
         .into_iter()
         .all(|name| !name.is_empty() && name.len() <= 63 && !name.contains('\0'))
-}
-
-fn addressed(change: &DiagramChange) -> (&DiagramObjectRef, Option<&DiagramObjectRef>) {
-    match change {
-        DiagramChange::RenameTable { table, .. }
-        | DiagramChange::RenameColumn { table, .. }
-        | DiagramChange::AddColumn { table, .. } => (table, None),
-        DiagramChange::AddForeignKey { table, target, .. } => (table, Some(target)),
-    }
 }
 
 fn append(hash: &mut Sha256, value: &[u8]) {
@@ -219,6 +210,15 @@ async fn observe(
                 pairs: Vec::new(),
                 on_update: live_diagram::action(row.try_get(6).map_err(native)?),
                 on_delete: live_diagram::action(row.try_get(7).map_err(native)?),
+                enforcement: if !row.try_get::<_, bool>(11).map_err(native)? {
+                    DiagramForeignKeyEnforcement::Disabled
+                } else if row.try_get::<_, bool>(8).map_err(native)? {
+                    DiagramForeignKeyEnforcement::Enforced
+                } else {
+                    DiagramForeignKeyEnforcement::Unvalidated
+                },
+                native_id: Some(row.try_get(9).map_err(native)?),
+                advanced: row.try_get(10).map_err(native)?,
             },
             DiagramPair {
                 source: row.try_get(4).map_err(native)?,
@@ -232,6 +232,8 @@ async fn observe(
     let mut shapes = BTreeMap::new();
     append(&mut overall, b"datastratum-postgres-diagram-schema-v1");
     append(&mut overall, instance.as_bytes());
+    let keys = serde_json::to_vec(&graph.relationships).map_err(|_| DiagramCatalogError::Limit)?;
+    append(&mut overall, &keys);
     for (oid, (object, _)) in targets {
         let shape = object_hashes
             .remove(&oid)
@@ -273,7 +275,7 @@ impl Session {
             session: self,
             finished: false,
         };
-        let (source, target) = addressed(change);
+        let (source, target) = (change.table(), change.referenced_table());
         let result = timeout(DEADLINE, async {
             let client = transaction.client()?;
             client
@@ -369,7 +371,7 @@ impl Session {
 
 async fn prepare(transaction: &Transaction<'_>, plan: &DiagramSchemaPlan) -> Result<bool, Error> {
     let client = transaction.client()?;
-    let (source, target) = addressed(&plan.change);
+    let (source, target) = (plan.change.table(), plan.change.referenced_table());
     let rename = inspect_rename(&plan.change);
     client
         .batch_execute(&format!(
@@ -412,10 +414,10 @@ async fn prepare(transaction: &Transaction<'_>, plan: &DiagramSchemaPlan) -> Res
     if !postcondition(&plan.change, &locked, &after) {
         return Err(Error::ResultShapeChanged);
     }
-    if let DiagramChange::AddForeignKey { name, .. } = &plan.change {
+    if let Some(name) = plan.change.added_foreign_key_name() {
         let owner = after.ids.get(source).ok_or(Error::ResultShapeChanged)?;
         let verified = client
-            .query_one("SELECT convalidated FROM pg_constraint WHERE conrelid=$1 AND conname::text=$2 AND contype='f'", &[owner, name])
+            .query_one("SELECT convalidated FROM pg_constraint WHERE conrelid=$1 AND conname::text=$2 AND contype='f'", &[owner, &name])
             .await.map_err(native)?.try_get::<_, bool>(0).map_err(native)?;
         if !verified {
             return Err(Error::ResultShapeChanged);
@@ -425,7 +427,7 @@ async fn prepare(transaction: &Transaction<'_>, plan: &DiagramSchemaPlan) -> Res
 }
 
 fn postcondition(change: &DiagramChange, before: &Observation, after: &Observation) -> bool {
-    use datastratum_core::{DiagramColumnType, DiagramReferentialAction};
+    use datastratum_core::DiagramColumnType;
     let source = change.table();
     let renamed = inspect_rename(change).map(|name| DiagramObjectRef::new(&source.schema, name));
     let after_source = renamed.as_ref().unwrap_or(source);
@@ -488,34 +490,11 @@ fn postcondition(change: &DiagramChange, before: &Observation, after: &Observati
                         }]
                 })
         }
-        DiagramChange::AddForeignKey {
-            table,
-            name,
-            target,
-            pairs,
-            on_update,
-            on_delete,
-        } => {
-            let action = |action| match action {
-                DiagramReferentialAction::NoAction => "NO ACTION",
-                DiagramReferentialAction::Restrict => "RESTRICT",
-                DiagramReferentialAction::Cascade => "CASCADE",
-                DiagramReferentialAction::SetNull => "SET NULL",
-                DiagramReferentialAction::SetDefault => "SET DEFAULT",
-            };
+        DiagramChange::AddForeignKey { .. }
+        | DiagramChange::DropForeignKey { .. }
+        | DiagramChange::ReplaceForeignKey { .. } => {
             current.columns == old.columns
-                && after.state.relationships.iter().any(|key| {
-                    key.source == *table
-                        && key.name == *name
-                        && key.target.as_ref() == Some(target)
-                        && key.on_update.as_deref() == Some(action(*on_update))
-                        && key.on_delete.as_deref() == Some(action(*on_delete))
-                        && key.pairs.len() == pairs.len()
-                        && key.pairs.iter().zip(pairs).all(|(actual, expected)| {
-                            actual.source.as_deref() == Some(expected.source.as_str())
-                                && actual.target.as_deref() == Some(expected.target.as_str())
-                        })
-                })
+                && diagram_foreign_key_effect(DiagramEngine::Postgres, change, &after.state)
         }
     }
 }

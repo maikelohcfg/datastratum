@@ -301,10 +301,31 @@ impl Editor {
         unit: &Unit,
         cancel: &Cancel,
         on_dispatch: impl FnOnce(),
+        stream: impl FnMut(StreamEvent<'_>) -> Result<(), String>,
+    ) -> Result<StreamOutcome, QueryError> {
+        self.stream_with(unit, cancel, on_dispatch, stream, true)
+    }
+
+    pub fn run_captured(
+        &mut self,
+        unit: &Unit,
+        cancel: &Cancel,
+        on_dispatch: impl FnOnce(),
+        stream: impl FnMut(StreamEvent<'_>) -> Result<(), String>,
+    ) -> Result<StreamOutcome, QueryError> {
+        self.stream_with(unit, cancel, on_dispatch, stream, false)
+    }
+
+    fn stream_with(
+        &mut self,
+        unit: &Unit,
+        cancel: &Cancel,
+        on_dispatch: impl FnOnce(),
         mut stream: impl FnMut(StreamEvent<'_>) -> Result<(), String>,
+        retain_preview: bool,
     ) -> Result<StreamOutcome, QueryError> {
         let outcome = self.run_with(unit, cancel, Duration::from_secs(120), |engine, sql| {
-            preview::stream_query(engine, sql, &mut stream, || {
+            preview::stream_query(engine, sql, &mut stream, retain_preview, || {
                 self.status().map_err(QueryError::source)?;
                 if cancel.requested() {
                     return Err(QueryError::interrupted());

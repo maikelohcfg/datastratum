@@ -1,7 +1,8 @@
 use super::{Error, Session, bounded_text, check_schema_size, column, object};
 use datastratum_core::{
     DIAGRAM_MAX_OBJECTS, DiagramCatalog, DiagramCatalogError, DiagramColumn, DiagramEngine,
-    DiagramObjectRef, DiagramPage, DiagramPair, DiagramRelationship, LiveDiagram,
+    DiagramForeignKeyEnforcement, DiagramObjectRef, DiagramPage, DiagramPair, DiagramRelationship,
+    LiveDiagram,
 };
 use rusqlite::Connection;
 
@@ -143,6 +144,9 @@ pub(crate) fn read(
                     pairs: Vec::new(),
                     on_update: Some(bounded_text(row, 5, &mut text)?),
                     on_delete: Some(bounded_text(row, 6, &mut text)?),
+                    enforcement: DiagramForeignKeyEnforcement::ConnectionDependent,
+                    native_id: None,
+                    advanced: false,
                 },
                 DiagramPair {
                     source: Some(source_column),

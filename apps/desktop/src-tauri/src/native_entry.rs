@@ -96,6 +96,7 @@ impl Prompt {
         };
         let route = match (&fields.ssh, fields.uses_tls()) {
             (None, true) => "Direct · verified TLS".into(),
+            (None, false) if fields.sqlserver.is_some() => "Direct · plain text requested".into(),
             (None, false) => "Direct · unencrypted TCP".into(),
             (Some(ssh), tls) => format!(
                 "SSH via {}@{} · {}",
@@ -103,6 +104,8 @@ impl Prompt {
                 endpoint(&ssh.host, ssh.port),
                 if tls {
                     "verified database TLS"
+                } else if fields.sqlserver.is_some() {
+                    "plain text requested after the bastion"
                 } else {
                     "no database TLS after the bastion"
                 }
@@ -116,7 +119,12 @@ impl Prompt {
         };
         let trust = |default: &str| {
             if !fields.uses_tls() {
-                return "Database TLS is disabled".into();
+                return if fields.sqlserver.is_some() {
+                    "Default trusted roots if SQL Server requires TLS"
+                } else {
+                    "Database TLS is disabled"
+                }
+                .into();
             }
             fields.ca().map_or_else(
                 || default.to_owned(),
@@ -132,6 +140,15 @@ impl Prompt {
                 literal(database),
                 endpoint(&fields.host, fields.port),
                 trust("Public certificate authorities"),
+            )
+        } else if fields.sqlserver.is_some() {
+            format!(
+                "SQL Server · {} · {environment}\nSQL login    {}\nTarget database    {}\nHost and port    {}\nRoute    {route}\nCertificate authority    {}",
+                literal(&fields.name),
+                literal(&fields.username),
+                literal(database),
+                endpoint(&fields.host, fields.port),
+                trust("Default trusted roots"),
             )
         } else if let Some(key) = &fields.key {
             let engine = match key.engine {
@@ -284,6 +301,7 @@ mod tests {
             ssh: None,
             mongo: None,
             mysql: None,
+            sqlserver: None,
             key: Some(KeyProfileSettings {
                 engine: KeyProfileEngine::Redis,
                 ca: None,

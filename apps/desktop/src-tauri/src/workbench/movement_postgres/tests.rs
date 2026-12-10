@@ -190,6 +190,36 @@ fn reviewed_cross_engine_copy_and_migration() {
         "2",
         4,
     );
+    let skipped = run_review(
+        &window,
+        json!({
+            "mode":"copy","source":pg,"destination":other,"sourceObjects":[],
+            "destinationObject":null,"destinationNamespace":null,"mappings":null,
+            "tables":[{
+                "source":{"schema":pg_schema,"name":"movement_fixture_source"},
+                "destination":{"schema":mysql_schema,"name":"movement_fixture_target"},
+                "action":"copy","writeMode":"insert_missing","matchColumns":["id"],"mappings":null
+            }]
+        }),
+        "0",
+        0,
+    );
+    assert_eq!(skipped["tables"][0]["rowsSkipped"], "3");
+    let updated = run_review(
+        &window,
+        json!({
+            "mode":"copy","source":other,"destination":pg,"sourceObjects":[],
+            "destinationObject":null,"destinationNamespace":null,"mappings":null,
+            "tables":[{
+                "source":{"schema":mysql_schema,"name":"movement_fixture_target"},
+                "destination":{"schema":pg_schema,"name":"movement_fixture_return"},
+                "action":"copy","writeMode":"update_only","matchColumns":["id"],"mappings":null
+            }]
+        }),
+        "3",
+        0,
+    );
+    assert_eq!(updated["tables"][0]["rowsUpdated"], "3");
     run_review(
         &window,
         json!({
@@ -223,7 +253,7 @@ fn call(window: &WebviewWindow<MockRuntime>, name: &str, arguments: Json) -> Jso
     test_invoke(window, name, arguments).unwrap_or_else(|error| panic!("{name} returned {error}"))
 }
 
-fn run_review(window: &WebviewWindow<MockRuntime>, request: Json, rows: &str, steps: u64) {
+fn run_review(window: &WebviewWindow<MockRuntime>, request: Json, rows: &str, steps: u64) -> Json {
     let review = call(window, "data_movement_review", json!({"request":request}));
     assert_eq!(review["issues"], json!([]), "{}", review["issues"]);
     let args = json!({"reviewId":review["id"]});
@@ -239,7 +269,7 @@ fn run_review(window: &WebviewWindow<MockRuntime>, request: Json, rows: &str, st
             assert_eq!(receipt["stepsCommitted"], steps);
             assert_eq!(receipt["stepsVerified"], steps);
             assert_eq!(call(window, "data_movement_start", args), receipt);
-            break;
+            return receipt;
         }
         assert!(
             Instant::now() < deadline,

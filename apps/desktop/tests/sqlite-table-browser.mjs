@@ -97,7 +97,7 @@ export async function verifySqliteTable(browser,origin,watch){
     await b("Inspect table orders").click();await set({hold:"open"});await b("Browse data").click();await held();
     await b("Inspect view summary").click();await b("Browse data").waitFor();await release();
     await page.waitForFunction(()=>window.tableFixture.calls.some(c=>c.cmd==="sqlite_table_close"));assert.equal(await tab("Table Data").count(),0);
-    await open("view summary");await text("Unordered sample").waitFor();assert(await b("Next row page").isDisabled());assert(await b("Edit integer").isDisabled());
+    await open("view summary");await text("Best-effort paging").waitFor();assert(await b("Next row page").isDisabled());assert(await b("Edit integer").isDisabled());
     await b("Close Table Data").click();await open();
     const data=page.getByRole("tabpanel",{name:"Table Data",exact:true});await cell("warehouse").focus();await page.keyboard.press("ArrowRight");assert(await b("Edit integer").isDisabled());
     await page.keyboard.press("ArrowRight");await page.keyboard.press("Enter");await dialog("Inspect value").getByText("9007199254740993").waitFor();

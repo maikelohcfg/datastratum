@@ -11,11 +11,11 @@ mod types;
 
 pub use catalog::{CatalogColumn, CatalogObject, Objects};
 pub use format::format_sql;
-use net::{Budget, Wire};
+use net::{Budget, TransportProbe, Wire};
 pub use read::{Batch, DEFAULT_PAGE_SIZE, Execution, Limits, ResultSet, RetainedBatch, SetSummary};
 pub use script::{batches, scoped_sql};
 use serde::Serialize;
-use std::{fmt, future::Future, time::Duration};
+use std::{fmt, future::Future, path::Path, time::Duration};
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::{net::TcpStream, sync::watch, time::timeout};
 use zeroize::Zeroize;
@@ -116,6 +116,11 @@ impl From<tiberius::error::Error> for Error {
                 ..Self::new(Kind::Server)
             },
             Native::Tls(_) => Self::new(Kind::Tls),
+            Native::Protocol(message)
+                if message == "Server does not allow the requested encryption level." =>
+            {
+                Self::new(Kind::Tls)
+            }
             Native::Conversion(_) | Native::Encoding(_) | Native::Utf8 | Native::Utf16 => {
                 Self::new(Kind::UnsupportedType)
             }
@@ -163,6 +168,7 @@ pub struct Session {
     budget: Budget,
     identity: Identity,
     transaction: Transaction,
+    encrypted: bool,
 }
 impl Session {
     pub async fn connect(input: Connect) -> Result<Self, Error> {
@@ -172,8 +178,18 @@ impl Session {
     /// route's single endpoint. `input.host` stays the logical server name,
     /// so TLS still verifies the database certificate, never the bastion.
     pub async fn connect_via(
+        input: Connect,
+        route: Option<std::sync::Arc<dyn datastratum_ssh::Route>>,
+    ) -> Result<Self, Error> {
+        Self::connect_saved(input, route, true).await
+    }
+
+    /// The server may require verified encryption even when the caller selects
+    /// plain text. The negotiated transport is observable after login.
+    pub async fn connect_saved(
         mut input: Connect,
         route: Option<std::sync::Arc<dyn datastratum_ssh::Route>>,
+        require_tls: bool,
     ) -> Result<Self, Error> {
         let password = &input.password;
         if input.port == 0
@@ -196,16 +212,22 @@ impl Session {
             config.port(input.port);
             config.database(&input.database);
             config.application_name("DataStratum");
-            config.encryption(EncryptionLevel::Required);
+            config.encryption(if require_tls {
+                EncryptionLevel::Required
+            } else {
+                EncryptionLevel::NotSupported
+            });
             config.authentication(AuthMethod::sql_server(&input.user, password.as_str()));
             if let Some(pem) = input.ca_pem.take() {
                 config.trust_cert_ca_bundle(pem);
             }
             let budget = Budget::new(PROBE_LIMIT);
+            let transport = TransportProbe::default();
             let wire = match &route {
                 Some(route) => Wire::new(
                     route.open().map_err(|_| Error::new(Kind::Connection))?,
                     budget.clone(),
+                    transport.clone(),
                 ),
                 None => {
                     let tcp = TcpStream::connect((input.host.as_str(), input.port))
@@ -213,11 +235,18 @@ impl Session {
                         .map_err(|_| Error::new(Kind::Connection))?;
                     tcp.set_nodelay(true)
                         .map_err(|_| Error::new(Kind::Connection))?;
-                    Wire::new(tcp, budget.clone())
+                    Wire::new(tcp, budget.clone(), transport.clone())
                 }
             };
             let mut client = Client::connect(config, wire).await?;
+            transport.arm();
             let (identity, transaction) = observe(&mut client).await?;
+            let encrypted = transport
+                .encrypted()
+                .ok_or_else(|| Error::new(Kind::Connection))?;
+            if require_tls && !encrypted {
+                return Err(Error::new(Kind::Tls));
+            }
             if identity.database != input.database || transaction.depth != 0 {
                 return Err(Error::new(Kind::TargetChanged));
             }
@@ -226,6 +255,7 @@ impl Session {
                 budget,
                 identity,
                 transaction,
+                encrypted,
             })
         })
         .await
@@ -233,6 +263,42 @@ impl Session {
     }
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+    pub fn encrypted(&self) -> bool {
+        self.encrypted
+    }
+    pub async fn close(mut self) -> Result<(), Error> {
+        self.shutdown().await
+    }
+    pub async fn shutdown(&mut self) -> Result<(), Error> {
+        let Some(client) = self.client.take() else {
+            return Ok(());
+        };
+        timeout(Duration::from_secs(2), client.close())
+            .await
+            .map_err(|_| Error::new(Kind::TimedOut))??;
+        Ok(())
+    }
+    pub async fn ping(&mut self) -> Result<(), Error> {
+        let client = self
+            .client
+            .as_mut()
+            .ok_or_else(|| Error::new(Kind::Closed))?;
+        self.budget.reset(PROBE_LIMIT);
+        let result = match timeout(Duration::from_secs(4), observe(client)).await {
+            Ok(Ok((identity, transaction)))
+                if identity == self.identity && transaction.depth == 0 =>
+            {
+                Ok(())
+            }
+            Ok(Ok(_)) => Err(Error::new(Kind::TargetChanged)),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(Error::new(Kind::TimedOut)),
+        };
+        if result.is_err() {
+            self.client.take();
+        }
+        result
     }
     pub fn transaction(&self) -> Option<Transaction> {
         self.client.as_ref().map(|_| self.transaction)
@@ -258,13 +324,23 @@ impl Session {
         })
     }
 
-    /// Retain a byte- and row-bounded prefix for native editor paging.
+    /// Capture rows for native editor paging using the process temporary directory.
     pub async fn execute_retained(
         &mut self,
         sql: &str,
         cancel: watch::Receiver<bool>,
     ) -> Result<RetainedBatch, Error> {
-        self.execute_editor(sql, cancel, None).await
+        self.execute_retained_in(sql, cancel, &std::env::temp_dir())
+            .await
+    }
+
+    pub async fn execute_retained_in(
+        &mut self,
+        sql: &str,
+        cancel: watch::Receiver<bool>,
+        directory: &Path,
+    ) -> Result<RetainedBatch, Error> {
+        self.execute_editor(sql, cancel, directory, None).await
     }
 
     /// Send one batch on the existing session, streaming its first result set.
@@ -273,6 +349,20 @@ impl Session {
         &mut self,
         sql: &str,
         cancel: watch::Receiver<bool>,
+        receive: impl FnMut(ExportItem) -> F + Send,
+    ) -> Result<RetainedBatch, Error>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.execute_export_in(sql, cancel, &std::env::temp_dir(), receive)
+            .await
+    }
+
+    pub async fn execute_export_in<F>(
+        &mut self,
+        sql: &str,
+        cancel: watch::Receiver<bool>,
+        directory: &Path,
         mut receive: impl FnMut(ExportItem) -> F + Send,
     ) -> Result<RetainedBatch, Error>
     where
@@ -283,16 +373,18 @@ impl Session {
         }
         let mut receive =
             |item| Box::pin(receive(item)) as futures_util::future::BoxFuture<'static, ()>;
-        self.execute_editor(sql, cancel, Some(&mut receive)).await
+        self.execute_editor(sql, cancel, directory, Some(&mut receive))
+            .await
     }
 
     async fn execute_editor(
         &mut self,
         sql: &str,
         cancel: watch::Receiver<bool>,
+        directory: &Path,
         receive: Option<&mut read::ExportReceiver<'_>>,
     ) -> Result<RetainedBatch, Error> {
-        let mut collection = read::Collection::editor();
+        let mut collection = read::Collection::editor(directory.to_path_buf());
         let mode = if receive.is_some() {
             ScanMode::Export
         } else {

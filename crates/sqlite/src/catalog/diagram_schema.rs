@@ -556,6 +556,7 @@ fn verify_effect(db: &Connection, change: &DiagramChange) -> Result<bool, Error>
             }
             Ok(matches && seen == pairs.len())
         }
+        DiagramChange::DropForeignKey { .. } | DiagramChange::ReplaceForeignKey { .. } => Ok(false),
     }
 }
 

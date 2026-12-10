@@ -13,7 +13,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const MAX_STATEMENT_BYTES: usize = 1024 * 1024;
-const MAX_ROWS: usize = 100_000;
+const MAX_ROWS: usize = 2_000_000;
 const MAX_COLUMNS: usize = 256;
 const MAX_SETS: usize = 16;
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);

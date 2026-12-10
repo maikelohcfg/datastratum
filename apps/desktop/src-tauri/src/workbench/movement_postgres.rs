@@ -4,14 +4,14 @@ mod tests;
 use super::{EditorSource, State, Workbench};
 use crate::{
     data_movement::adapter::{
-        BatchWrite, Column, Commit, DataType, ForeignKey, Index, PAGE_BYTES, PAGE_ROWS, Relational,
-        Schema, Table,
+        BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, PAGE_BYTES, PAGE_ROWS,
+        Relational, RowDisposition, Schema, Table,
     },
     workspaces::Workspace,
 };
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementObjects, MovementStep,
-    OperationState, Row, Value,
+    MovementWriteMode, OperationState, Row, Value,
 };
 use datastratum_postgres::{
     EditorParameter, Error, Event, PageLimits, Session, ToSql, TransactionStatus,
@@ -22,6 +22,8 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
 const STALE: &str = "The PostgreSQL movement endpoint changed or closed.";
 const CHANGED: &str = "The PostgreSQL relation changed after review.";
+const INSERT_BLOCKER: &str =
+    "A required PostgreSQL column does not support exact insert and readback.";
 const PAGE_OBJECTS: usize = 128;
 
 struct PostgresMovement {
@@ -89,6 +91,17 @@ impl PostgresMovement {
         expected: &Table,
         read_only: bool,
     ) -> Result<NativeTable, String> {
+        self.admitted_in_mode(session, expected, read_only, MovementWriteMode::Append)
+            .await
+    }
+
+    async fn admitted_in_mode(
+        &self,
+        session: &mut Session,
+        expected: &Table,
+        read_only: bool,
+        mode: MovementWriteMode,
+    ) -> Result<NativeTable, String> {
         let table = NativeTable::describe(session, &expected.object.schema, &expected.object.name)
             .await
             .map_err(|error| error.to_string())?;
@@ -96,7 +109,10 @@ impl PostgresMovement {
         let live = describe(session, &table).await?;
         if live != *expected
             || table.database_name() != self.endpoint.database
-            || !read_only && live.write_blocker.is_some()
+            || !read_only
+                && self
+                    .keyed_write_blocker(&live, &live.primary_key, mode)
+                    .is_some()
         {
             return Err(CHANGED.into());
         }
@@ -175,6 +191,9 @@ async fn describe(session: &mut Session, table: &NativeTable) -> Result<Table, S
                     && !column.generated
                     && !column.identity_always
                     && data_type != DataType::Unsupported,
+                updatable: column.updatable
+                    && !column.generated
+                    && data_type != DataType::Unsupported,
                 defaulted: column.has_default || column.identity || column.generated,
                 data_type,
             }
@@ -203,11 +222,11 @@ async fn describe(session: &mut Session, table: &NativeTable) -> Result<Table, S
         revision: identity.revision,
         columns,
         primary_key,
-        write_blocker: identity.write_blocker.map(str::to_owned).or_else(|| {
-            unavailable.then(|| {
-                "A required PostgreSQL column does not support exact insert and readback.".into()
-            })
-        }),
+        unique_keys: Vec::new(),
+        write_blocker: identity
+            .write_blocker
+            .map(str::to_owned)
+            .or_else(|| unavailable.then(|| INSERT_BLOCKER.into())),
     })
 }
 
@@ -507,7 +526,17 @@ impl Relational for PostgresMovement {
             .map(|column| quote(&column.name))
             .collect::<Vec<_>>()
             .join(", ");
-        let sql = format!("SELECT {names} FROM ONLY {}", admitted.qualified_name());
+        let mut sql = format!("SELECT {names} FROM ONLY {}", admitted.qualified_name());
+        if !table.primary_key.is_empty() {
+            let order = table
+                .primary_key
+                .iter()
+                .map(|name| quote(name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            sql.push_str(" ORDER BY ");
+            sql.push_str(&order);
+        }
         connection
             .session
             .operation()
@@ -585,6 +614,162 @@ impl Relational for PostgresMovement {
         Ok(commit(session, Some(serde_json::Value::String(xid))).await)
     }
 
+    fn keyed_write_blocker(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        mode: MovementWriteMode,
+    ) -> Option<String> {
+        if match_columns != table.primary_key {
+            return Some(
+                "This destination requires its native primary key for the selected write mode."
+                    .into(),
+            );
+        }
+        table
+            .write_blocker
+            .clone()
+            .filter(|reason| mode != MovementWriteMode::UpdateOnly || reason != INSERT_BLOCKER)
+    }
+
+    async fn write_keyed(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<KeyedWrite, String> {
+        if match_columns != table.primary_key {
+            return Err(
+                "The selected match columns differ from this destination's native primary key."
+                    .into(),
+            );
+        }
+        use MovementWriteMode::{Append, InsertMissing, UpdateOnly, Upsert};
+        use RowDisposition::{Inserted, Skipped, Updated};
+        if mode == Append {
+            return self
+                .append(table, columns, rows)
+                .await
+                .map(|write| KeyedWrite {
+                    write,
+                    dispositions: vec![Inserted; rows.len()],
+                });
+        }
+        if columns.is_empty()
+            || !(1..=PAGE_ROWS).contains(&rows.len())
+            || rows.iter().any(|row| row.len() != columns.len())
+        {
+            return Err(CHANGED.into());
+        }
+        let mut connection = self.fresh().await?;
+        let session = &mut connection.session;
+        let native = self.admitted_in_mode(session, table, false, mode).await?;
+        let result = async {
+            let mut names = Vec::with_capacity(columns.len());
+            let mut assignments = Vec::new();
+            for (i, name) in columns.iter().enumerate() {
+                if columns[..i].contains(name) {
+                    return Err(CHANGED.into());
+                }
+                let column = table.columns.iter().find(|column| &column.name == name).ok_or(CHANGED)?;
+                let key = table.primary_key.contains(name);
+                if mode != UpdateOnly && !column.writable
+                    || matches!(mode, UpdateOnly | Upsert) && !key && !column.updatable
+                {
+                    return Err(CHANGED.into());
+                }
+                let name = quote(name);
+                if !key {
+                    assignments.push(format!("{name} = ${}", i + 1));
+                }
+                names.push(name);
+            }
+            let keys = table.primary_key.iter().map(|key| {
+                columns.iter().position(|column| column == key).ok_or(CHANGED)
+            }).collect::<Result<Vec<_>, _>>()?;
+            if keys.is_empty() {
+                return Err(CHANGED.into());
+            }
+            let conflict = keys.iter().map(|&i| names[i].as_str()).collect::<Vec<_>>().join(", ");
+            let key_predicate = keys.iter().enumerate().map(|(i, &key)| {
+                format!("{} = ${}", names[key], i + 1)
+            }).collect::<Vec<_>>().join(" AND ");
+            let update_predicate = keys.iter().map(|&key| {
+                format!("{} = ${}", names[key], key + 1)
+            }).collect::<Vec<_>>().join(" AND ");
+            let path = native.qualified_name();
+            let names = names.join(", ");
+            let lookup = format!("SELECT 1 FROM ONLY {path} WHERE {key_predicate} LIMIT 1");
+            let insert = format!(
+                "INSERT INTO {path} ({names}) VALUES ({}) ON CONFLICT ({conflict}) DO NOTHING RETURNING {names}, xmin::text",
+                placeholders(columns.len())
+            );
+            let update = format!(
+                "UPDATE ONLY {path} SET {} WHERE {update_predicate} RETURNING {names}, xmin::text",
+                assignments.join(", ")
+            );
+            let xid_capture = query(session, "SELECT pg_catalog.pg_current_xact_id()::text", &[], 1).await?;
+            let xid = match xid_capture.first().map(Vec::as_slice) {
+                Some([Value::Text(text)]) => text.parse::<u64>().map_err(|_| CHANGED)? as u32,
+                _ => return Err(CHANGED.into()),
+            }.to_string();
+            let mut dispositions = Vec::with_capacity(rows.len());
+            for row in rows {
+                self.check_current().await?;
+                let key_values = keys.iter().map(|&i| row[i].clone()).collect::<Row>();
+                if key_values.contains(&Value::Null) {
+                    return Err(CHANGED.into());
+                }
+                let mut disposition = Skipped;
+                // Probe insert-missing first so an existing reviewed key bypasses
+                // insert-only constraints. The conflict target handles concurrent inserts.
+                if mode == InsertMissing && !bound_query(session, &lookup, &key_values, 1).await?.is_empty() {
+                    dispositions.push(Skipped);
+                    continue;
+                }
+                if matches!(mode, UpdateOnly | Upsert) && !assignments.is_empty() {
+                    let image = bound_query(session, &update, row, 1).await?;
+                    if let Some(values) = image.first() {
+                        if !observed(values, row, &xid) { return Err(CHANGED.into()); }
+                        disposition = Updated;
+                    }
+                }
+                if mode != UpdateOnly && disposition == Skipped {
+                    let image = bound_query(session, &insert, row, 1).await?;
+                    if let Some(values) = image.first() {
+                        if !observed(values, row, &xid) { return Err(CHANGED.into()); }
+                        disposition = Inserted;
+                    } else if mode == Upsert && !assignments.is_empty() {
+                        // A writer inserted the key after our first UPDATE.
+                        let image = bound_query(session, &update, row, 1).await?;
+                        if !matches!(image.as_slice(), [values] if observed(values, row, &xid)) {
+                            return Err(CHANGED.into());
+                        }
+                        disposition = Updated;
+                    }
+                }
+                dispositions.push(disposition);
+            }
+            if describe(session, &native).await? != *table {
+                return Err(CHANGED.into());
+            }
+            self.check_current().await?;
+            Ok::<_, String>((xid, dispositions))
+        }.await;
+        match result {
+            Ok((xid, dispositions)) => Ok(KeyedWrite {
+                write: commit(session, Some(serde_json::Value::String(xid))).await,
+                dispositions,
+            }),
+            Err(reason) => reject_batch(session, reason).await.map(|write| KeyedWrite {
+                write,
+                dispositions: Vec::new(),
+            }),
+        }
+    }
+
     async fn verify(
         &self,
         table: &Table,
@@ -600,7 +785,18 @@ impl Relational for PostgresMovement {
         let mut connection = self.fresh().await?;
         let session = &mut connection.session;
         let native = self.admitted(session, table, true).await?;
-        let names = selected_columns(table, columns)?.join(", ");
+        if columns.is_empty()
+            || columns
+                .iter()
+                .any(|name| !table.columns.iter().any(|column| &column.name == name))
+        {
+            return Err(CHANGED.into());
+        }
+        let names = columns
+            .iter()
+            .map(|name| quote(name))
+            .collect::<Vec<_>>()
+            .join(", ");
         let key_positions: Vec<_> = table
             .primary_key
             .iter()
@@ -633,6 +829,65 @@ impl Relational for PostgresMovement {
         }
         self.check_current().await?;
         Ok(matched)
+    }
+
+    async fn verify_skipped(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<u64, String> {
+        if match_columns != table.primary_key {
+            return Err(
+                "The selected match columns differ from this destination's native primary key."
+                    .into(),
+            );
+        }
+        let exists = match mode {
+            MovementWriteMode::InsertMissing | MovementWriteMode::Upsert => true,
+            MovementWriteMode::UpdateOnly => false,
+            MovementWriteMode::Append => return Err("Append has no skipped rows.".into()),
+        };
+        let mut connection = self.fresh().await?;
+        let session = &mut connection.session;
+        let native = self.admitted(session, table, true).await?;
+        let keys = table
+            .primary_key
+            .iter()
+            .map(|key| {
+                columns
+                    .iter()
+                    .position(|column| column == key)
+                    .ok_or(CHANGED)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if keys.is_empty() || rows.iter().any(|row| row.len() != columns.len()) {
+            return Err(CHANGED.into());
+        }
+        let predicate = table
+            .primary_key
+            .iter()
+            .enumerate()
+            .map(|(i, key)| format!("{} = ${}", quote(key), i + 1))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let sql = format!(
+            "SELECT 1 FROM ONLY {} WHERE {predicate} LIMIT 1",
+            native.qualified_name()
+        );
+        let mut verified = 0;
+        for row in rows {
+            let keys = keys.iter().map(|&i| row[i].clone()).collect::<Row>();
+            if keys.contains(&Value::Null) {
+                return Err(CHANGED.into());
+            }
+            let found = !bound_query(session, &sql, &keys, 1).await?.is_empty();
+            verified += u64::from(found == exists);
+        }
+        self.check_current().await?;
+        Ok(verified)
     }
 
     async fn schema(&self, table: &Table) -> Result<Schema, String> {

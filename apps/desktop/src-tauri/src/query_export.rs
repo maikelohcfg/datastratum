@@ -53,7 +53,6 @@ pub(crate) struct ResultCapture {
     pub origin: QueryOrigin,
     pub columns: Vec<Column>,
     pub rows: u64,
-    pub default_pages: u32,
     pub entire_unavailable: Option<String>,
     pub read: PageReader,
     pub guard: PublishGuard,
@@ -119,7 +118,12 @@ async fn capture(
                 Mysql => workbench.capture_mysql_result(source).await?,
                 Sqlite => workbench.capture_sqlite_result(source).await?,
                 Duckdb => workbench.capture_duckdb_result(source).await?,
-                Sqlserver => server.capture_result(source, window).await?,
+                Sqlserver => {
+                    server
+                        .check_export_workspace(workbench, window, &source.editor_id)
+                        .await?;
+                    server.capture_result(source, window).await?
+                }
             }))
         }
         QueryExportRequest::Run { source } => {
@@ -134,7 +138,12 @@ async fn capture(
                 Mysql => workbench.capture_mysql_run(source).await?,
                 Sqlite => workbench.capture_sqlite_run(source).await?,
                 Duckdb => workbench.capture_duckdb_run(source).await?,
-                Sqlserver => server.capture_run(source, window).await?,
+                Sqlserver => {
+                    server
+                        .check_export_workspace(workbench, window, &source.editor_id)
+                        .await?;
+                    server.capture_run(source, window).await?
+                }
             }))
         }
     }
@@ -387,4 +396,54 @@ pub(crate) async fn query_export_start(
             Ok(job)
         }
     }
+}
+
+#[cfg(test)]
+fn fixture_destination(
+    store: &datastratum_export_jobs::Store,
+    path: &std::path::Path,
+    id: Uuid,
+    origin: &QueryOrigin,
+) -> Arc<datastratum_export_jobs::Run> {
+    let format = ExportFormat::Csv;
+    let destination = Destination::capture(path, format).unwrap();
+    let job = ExportJob {
+        id: id.to_string(),
+        format,
+        phase: ExportPhase::Queued,
+        connection_id: origin.connection_id.clone(),
+        connection_revision: origin.connection_revision,
+        database: origin.database.clone(),
+        schema: String::new(),
+        table: "Query result".into(),
+        role: origin.role.clone(),
+        source_tab_id: origin.editor_id.clone(),
+        session_id: None,
+        scope: "Fixture".into(),
+        destination: destination.path().display().to_string(),
+        rows: "0".into(),
+        bytes: None,
+        started_at_ms: now_ms(),
+        elapsed_ms: 0,
+        message: None,
+    };
+    let Admission::New(run) = store.admit(id, &[0; 32], job, destination).unwrap() else {
+        panic!("new job expected");
+    };
+    Arc::new(run)
+}
+
+#[cfg(test)]
+pub(crate) async fn export_fixture_result(
+    result: ResultCapture,
+    page: Option<EditorPage>,
+    path: &std::path::Path,
+) -> ExportJob {
+    let store = datastratum_export_jobs::Store::open(path.parent().unwrap()).unwrap();
+    let id = Uuid::new_v4();
+    let run = fixture_destination(&store, path, id, &result.origin);
+    worker::write(&run, Capture::Result(result), page, ExportFormat::Csv, id)
+        .await
+        .unwrap();
+    store.get(id).unwrap().unwrap()
 }

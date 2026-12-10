@@ -6,7 +6,7 @@ import type {
 import { SQL_SERVER_GRID_EDIT_LIMIT } from "../../../packages/contracts/src/sqlserver";
 import { catalogText } from "./catalog-identifier";
 import { GridValueInput, gridEditKey, gridValueKind, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
-import { useGridQuery } from "./grid-query-form";
+import { BestEffortPaging, useGridQuery } from "./grid-query-form";
 import { nextGridCell, useGridColumnOrder } from "./grid-column-order";
 import { Icon } from "./icons";
 import { formatGridValue, gridProblem, normalizeGridValue, parseGridValue, sqlServerGrid } from "./sqlserver-grid-native";
@@ -21,9 +21,10 @@ import "./sqlserver-grid.css";
 type Panel = "insert" | "edit" | "delete" | "inspect" | "review" | "columns";
 const text = (value: string) => catalogText(value).text;
 
-export default function SqlServerGridWorkspace({ opened, visible, side, closeRequested, keep, remove, newQuery, revealInExplorer }: {
+export default function SqlServerGridWorkspace({ opened, visible, side, closeRequested, keep, remove, newQuery, revealInExplorer, transport }: {
   opened: SqlServerGridOpened; visible: boolean; side: boolean; closeRequested: boolean;
   keep: () => void; remove: () => void; newQuery: () => void; revealInExplorer?: () => void;
+  transport: string;
 }) {
   const { identity, columnOptions, columnLimit } = opened, sessionId = opened.table.tabId;
   const [{table, valueTypes}, setProjection] = useState({table:opened.table,valueTypes:opened.valueTypes});
@@ -257,14 +258,14 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
       <div className="tds-nav"><span className="tree-item active"><Icon name={table.kind === "view" ? "view" : "table"}/>{target}</span></div>
     </aside>
     <section ref={root} className="tds-pane mt-workspace tds-grid-workspace" role="tabpanel" aria-labelledby={"tds-tab-" + sessionId}>
-      <header className="mt-heading"><div><small>Table Data</small><h1>{target}</h1></div><span><Icon name="shield"/>{retired ? "Session unavailable" : "Verified TLS"}</span></header>
+      <header className="mt-heading"><div><small>Table Data</small><h1>{target}</h1></div><span><Icon name="shield"/>{retired ? "Session unavailable" : transport}</span></header>
       <div className="mt-tools">
         <button className="sql-button" disabled={locked || !!changes.length || !!inline} onClick={() => void turn("refresh")}><Icon name="refresh"/>Refresh rows</button>
         {!!columnOptions?.length && <button className="sql-button" disabled={locked || !!changes.length || !!inline}
           onClick={() => {setIssue("");setPanel("columns");}}><Icon name="columns"/>
           {columnOptions.length > table.columns.length ? "Columns ("+table.columns.length+" of "+columnOptions.length+")" : "Columns"}</button>}
         <button className="sql-button" disabled={locked || !!changes.length || !!inline} onClick={() => gridQuery.open("filter")}><Icon name="sliders"/>Filter{query.filters.length ? ` (${query.filters.length})` : ""}</button>
-        <button className="sql-button" disabled={locked || !!changes.length || !!inline} onClick={() => gridQuery.open("sort")}><Icon name="fold"/>Sort{query.order.length ? ` (${query.order.length})` : ""}</button>
+        <button className="sql-button" disabled={locked || !!changes.length || !!inline || !table.columns.some(column => column.comparable)} onClick={() => gridQuery.open("sort")}><Icon name="fold"/>Sort{query.order.length ? ` (${query.order.length})` : ""}</button>
         <button className="sql-button" disabled={!current || busy} onClick={() => setPanel("inspect")}><Icon name="search"/>Inspect cell</button>
         {table.canInsert && <button className="sql-button" disabled={!editable || !!inline} onClick={() => rowForm("insert")}><Icon name="plus"/>Insert row</button>}
         {table.canUpdate && <button className="sql-button" disabled={!editable || !row?.hasEditIdentity || staged.get(row?.rowId)?.action === "delete" || !!inline}
@@ -313,7 +314,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
           {table.columns[c].nullable && <label><input type="checkbox" checked={inline.sqlNull} onChange={event => setInline({ ...inline, sqlNull: event.target.checked })}/>SQL NULL</label>}
           <button className="sql-button" type="submit">Stage</button><button className="text-action" type="button" onClick={() => finishInline(inline.point)}>Cancel edit</button>
         </form> : null}/>
-      <footer className="mt-pager"><span>{page.rows.length} rows shown{page.limited ? " · Bounded sample" : ""}</span>
+      <footer className="mt-pager"><span>{page.rows.length} rows shown{page.limited ? " · Browse limit reached" : ""}{!table.keyColumns.length && <> · <BestEffortPaging/></>}</span>
         <button className="sql-button prev" disabled={locked || refreshNeeded || !!changes.length || !!inline || !page.hasPrevious} onClick={() => void turn("previous")}>Previous page</button>
         <button className="sql-button" disabled={locked || refreshNeeded || !!changes.length || !!inline || !page.hasNext} onClick={() => void turn("next")}>Next page</button>
       </footer>

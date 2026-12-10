@@ -26,3 +26,6 @@
  .tds-shell .sql-toolbar {padding:4px;}.tds-shell .sql-actions {gap:3px;}.tds-shell .sql-button{padding:0 4px;}
 }
 .tds-explorer-host { display: contents; }
+.tds-saved.workbench, .connection-shell .tds-saved.workbench { grid-template-columns:minmax(0,1fr); }
+.tds-saved .top-bar, .tds-saved .tds-pane, .tds-saved .status-bar { grid-column:1; }
+.tds-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; }

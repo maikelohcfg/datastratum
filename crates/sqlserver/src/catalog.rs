@@ -35,6 +35,24 @@ pub struct CatalogColumn {
     pub nullable: bool,
 }
 impl Session {
+    /// Live, accessible databases in a deterministic order, with one extra row
+    /// for the caller to identify whether another page exists.
+    pub async fn discover_databases(
+        &mut self,
+        after: Option<&str>,
+        limit: u16,
+    ) -> Result<Vec<String>, Error> {
+        discover_names(self, after, limit, false).await
+    }
+
+    pub async fn discover_schemas(
+        &mut self,
+        after: Option<&str>,
+        limit: u16,
+    ) -> Result<Vec<String>, Error> {
+        discover_names(self, after, limit, true).await
+    }
+
     pub async fn objects(&mut self, after_id: i32, limit: u16) -> Result<Objects, Error> {
         self.objects_matching(after_id, limit, "", None, false)
             .await
@@ -139,6 +157,35 @@ impl Session {
         }
         Ok(set.rows)
     }
+}
+
+async fn discover_names(
+    session: &mut Session,
+    after: Option<&str>,
+    limit: u16,
+    schemas: bool,
+) -> Result<Vec<String>, Error> {
+    if !(1..=100).contains(&limit) {
+        return Err(Error::new(Kind::Invalid));
+    }
+    let name = "name COLLATE Latin1_General_100_BIN2";
+    let catalog = if schemas {
+        "sys.schemas WHERE EXISTS (SELECT 1 FROM sys.objects WHERE sys.objects.schema_id = sys.schemas.schema_id AND type IN ('U','V') AND is_ms_shipped = 0)"
+    } else {
+        "sys.databases WHERE state = 0 AND HAS_DBACCESS(name) = 1"
+    };
+    let cursor = match after {
+        Some(after) => format!(" AND {name} > {}", metadata_literal(after)?),
+        None => String::new(),
+    };
+    let count = limit + 1;
+    let sql = format!("SELECT TOP ({count}) name FROM {catalog}{cursor} ORDER BY {name}");
+    session
+        .catalog_rows(&sql, usize::from(count))
+        .await?
+        .iter()
+        .map(|row| text(row, 0))
+        .collect()
 }
 
 fn metadata_literal(text: &str) -> Result<String, Error> {

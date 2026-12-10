@@ -1010,9 +1010,10 @@ async fn live_diagram_reads_qualified_tables_and_ordered_composite_keys() {
 #[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture with schema creation privileges"]
 async fn diagram_ddl_revalidates_and_applies_exact_changes() {
     use datastratum_core::{
-        DiagramChange, DiagramColumnType, DiagramEngine, DiagramObjectRef,
-        DiagramReferentialAction, DiagramSchemaOutcomeKind, DiagramSchemaPair, DiagramSchemaPlan,
-        compile_diagram_change,
+        DiagramChange, DiagramColumnType, DiagramEngine, DiagramForeignKeyDefinition,
+        DiagramForeignKeyEnforcement, DiagramObjectRef, DiagramReferentialAction,
+        DiagramSchemaOutcomeKind, DiagramSchemaPair, DiagramSchemaPlan, compile_diagram_change,
+        diagram_foreign_key_effect,
     };
     async fn review(session: &mut Session, change: DiagramChange) -> DiagramSchemaPlan {
         let state = session.read_diagram_schema(&change).await.unwrap();
@@ -1178,5 +1179,84 @@ async fn diagram_ddl_revalidates_and_applies_exact_changes() {
         .await,
         vec![vec![Value::Int64("0".into())]]
     );
+    let table = DiagramObjectRef::new(&schema, "Items");
+    let mut probe = relation.change.clone();
+    let DiagramChange::AddForeignKey {
+        table: source,
+        target,
+        pairs,
+        ..
+    } = &mut probe
+    else {
+        unreachable!();
+    };
+    source.clone_from(&table);
+    let definition = DiagramForeignKeyDefinition {
+        name: "order fk".into(),
+        target: target.clone(),
+        pairs: pairs.clone(),
+        on_update: DiagramReferentialAction::NoAction,
+        on_delete: DiagramReferentialAction::SetNull,
+    };
+    let before = independent.read_diagram_schema(&probe).await.unwrap();
+    let old = before.relationships[0].clone();
+    assert_eq!(old.enforcement, DiagramForeignKeyEnforcement::Enforced);
+    let mut replace = DiagramChange::ReplaceForeignKey {
+        table: table.clone(),
+        existing: old.clone(),
+        replacement: definition,
+    };
+    let stale = review(&mut editor, replace.clone()).await;
+    execute(
+        &mut independent,
+        &format!(
+            "ALTER TABLE {schema}.\"Items\" DROP CONSTRAINT \"order fk\",
+            ADD CONSTRAINT \"order fk\" FOREIGN KEY(region,order_id)
+            REFERENCES {schema}.\"Orders\"(region,id) ON DELETE CASCADE"
+        ),
+    )
+    .await;
+    assert_eq!(
+        editor.apply_diagram_schema(&stale).await.state,
+        DiagramSchemaOutcomeKind::Drifted
+    );
+    let state = independent.read_diagram_schema(&probe).await.unwrap();
+    let DiagramChange::ReplaceForeignKey { existing, .. } = &mut replace else {
+        unreachable!()
+    };
+    assert_ne!(existing.native_id, state.relationships[0].native_id);
+    *existing = state.relationships[0].clone();
+    let fresh = review(&mut editor, replace.clone()).await;
+    let outcome = editor.apply_diagram_schema(&fresh).await;
+    assert_eq!(
+        outcome.state,
+        DiagramSchemaOutcomeKind::Applied,
+        "{}",
+        outcome.message
+    );
+    let after = independent.read_diagram_schema(&replace).await.unwrap();
+    assert!(diagram_foreign_key_effect(
+        DiagramEngine::Postgres,
+        &replace,
+        &after
+    ));
+    let drop = DiagramChange::DropForeignKey {
+        table,
+        existing: after.relationships[0].clone(),
+    };
+    let reviewed = review(&mut editor, drop.clone()).await;
+    let outcome = editor.apply_diagram_schema(&reviewed).await;
+    assert_eq!(
+        outcome.state,
+        DiagramSchemaOutcomeKind::Applied,
+        "{}",
+        outcome.message
+    );
+    let after = independent.read_diagram_schema(&drop).await.unwrap();
+    assert!(diagram_foreign_key_effect(
+        DiagramEngine::Postgres,
+        &drop,
+        &after
+    ));
     execute(&mut independent, &format!("DROP SCHEMA {schema} CASCADE")).await;
 }

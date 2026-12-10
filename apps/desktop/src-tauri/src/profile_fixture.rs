@@ -30,6 +30,7 @@ pub(crate) fn fields(ssh: bool) -> ProfileFields {
         authentication: None,
         credential_scope: None,
         mysql: None,
+        sqlserver: None,
         key: None,
         mongo: None,
         ssh: ssh.then(|| SshSettings {

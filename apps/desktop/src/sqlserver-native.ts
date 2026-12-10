@@ -2,9 +2,11 @@ import { invoke } from "./native";
 import type {SqlServerExecution,EditorPage,SqlServerCatalogColumn,SqlServerNativeError,SqlServerObjects,SqlServerOpened,SqlServerTransaction} from "../../../packages/contracts/src/index";
 
 export const server={
-  open:()=>invoke<SqlServerOpened>("sqlserver_open"),
+  open:(workspaceKey?:string,catalogSession?:string)=>invoke<SqlServerOpened>("sqlserver_open",workspaceKey ? {workspaceKey,catalogSession} : undefined),
   close:(sessionId:string,discard:boolean)=>invoke<void>("sqlserver_close",{sessionId,discard}),
   objects:(sessionId:string,afterId:number,search="",schema:string|null=null,exact=false)=>invoke<SqlServerObjects>("sqlserver_objects",{sessionId,afterId,limit:50,...(search && {search}),...(schema && {schema}),...(exact && {exact})}),
+  catalogObjects:(workspaceKey:string,sessionId:string,afterId:number,search="",schema:string|null=null,exact=false)=>
+    invoke<SqlServerObjects>("sqlserver_objects",{workspaceKey,sessionId,afterId,limit:50,search,schema,exact},{workspace:workspaceKey}),
   columns:(sessionId:string,objectId:number)=>invoke<SqlServerCatalogColumn[]>("sqlserver_columns",{sessionId,objectId}),
   execute:(sessionId:string,requestId:string,sequence:number,sql:string,scope:"batch"|"selection"|"all",start:number,end:number)=>
     invoke<SqlServerExecution>("sqlserver_execute",{sessionId,requestId,sequence,sql,scope,start,end}),
@@ -15,6 +17,7 @@ export const server={
   format:(sql:string)=>invoke<string>("sqlserver_format",{sql}),
   cancel:(sessionId:string,requestId:string)=>invoke<void>("sqlserver_cancel",{sessionId,requestId}),
 };
+export const isSqlServer = (engine:string) => /^SQL Server(?: |$)/.test(engine);
 const messages:Record<SqlServerNativeError["kind"],string>={
   invalid:"The native driver rejected this SQL or batch range.",connection:"Connection unavailable.",tls:"Could not verify the encrypted connection.",
   server:"SQL Server reported an error.",target_changed:"The server session or database identity changed.",closed:"The SQL Server session ended.",

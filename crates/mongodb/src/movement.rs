@@ -4,7 +4,9 @@ use crate::{
     edit::{self, EditOutcome, GuardedDatabase},
     valid_collection,
 };
-use datastratum_core::{DiagramObjectRef, DiagramPage, MovementObjects};
+use datastratum_core::{
+    DiagramObjectRef, DiagramPage, MovementObjects, MovementRowDisposition, MovementWriteMode,
+};
 use mongodb::{
     Cursor, Database,
     bson::{
@@ -14,11 +16,17 @@ use mongodb::{
     options::{ReadPreference, SelectionCriteria},
 };
 use serde::{Deserialize, Serialize};
-use std::{future::Future, ops::Deref, time::Duration};
+use std::{collections::HashMap, future::Future, ops::Deref, time::Duration};
 
 const METADATA_BYTES: usize = 64 * 1024;
 const INDEX_LIMIT: usize = 64;
 const WRITE_CONCERN_TIME: i32 = 4000;
+
+enum Readback {
+    Present,
+    Exact,
+    Fields,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collection {
@@ -270,18 +278,128 @@ impl Session {
         Ok(self.write_raw(&self.db, command, true).await)
     }
 
-    pub async fn verify(&self, collection: &Collection, record: &Record) -> Result<bool, Error> {
-        let identity = RawDocument::from_bytes(&record.id).map_err(|_| Error::MovementDocument)?;
-        let mut fields = identity.into_iter();
-        let (field, id) = fields
-            .next()
-            .ok_or(Error::MovementDocument)?
-            .map_err(|_| Error::MovementDocument)?;
-        if field != "_id" || fields.next().is_some() {
+    pub async fn write_keyed(
+        &self,
+        collection: &Collection,
+        record: &Record,
+        mode: MovementWriteMode,
+    ) -> Result<(EditOutcome, Option<MovementRowDisposition>), Error> {
+        use MovementRowDisposition::{Inserted, Skipped, Updated};
+        use MovementWriteMode::{Append, InsertMissing, Upsert};
+        if mode == Append {
+            let result = self.append(collection, record).await?;
+            return Ok((result, (result == EditOutcome::Applied).then_some(Inserted)));
+        }
+        if exact_document(collection.options())?.get_bool("capped") == Ok(true) {
+            return Err(Error::MovementCapped);
+        }
+        if raw_record(&record.body, usize::MAX)?.id != record.id {
             return Err(Error::MovementDocument);
         }
-        let mut eq = RawDocumentBuf::new();
-        eq.append_ref("$eq", id);
+        let replacement =
+            RawDocumentBuf::from_bytes(record.body.clone()).map_err(|_| Error::MovementDocument)?;
+        let filter = rawdoc! {"_id": id_filter(record)?};
+        let (command, insert) = if mode == InsertMissing {
+            // An existing key is a skip even if its source image would violate an
+            // unrelated unique index or validator. A concurrent insert is settled
+            // by its specific native key-pattern evidence below.
+            if self.lookup(collection, record, Readback::Present).await? {
+                return Ok((EditOutcome::Applied, Some(Skipped)));
+            }
+            let mut documents = RawArrayBuf::new();
+            documents.push(replacement);
+            (
+                rawdoc! {
+                    "insert": collection.name.as_str(), "collectionUUID": collection.uuid.clone(),
+                    "ordered": true, "documents": documents,
+                },
+                true,
+            )
+        } else {
+            // Merge a literal raw BSON document with the current native row.
+            // Field names in the source are literal, including '.' and '$'.
+            exact_document(&record.body)?;
+            let mut objects = RawArrayBuf::new();
+            objects.push("$$ROOT");
+            objects.push(rawdoc! {"$literal": replacement});
+            let mut pipeline = RawArrayBuf::new();
+            pipeline.push(rawdoc! {"$replaceWith": {"$mergeObjects": objects}});
+            let mut updates = RawArrayBuf::new();
+            updates.push(rawdoc! {
+                "q": filter, "u": pipeline, "multi": false, "upsert": mode == Upsert,
+                "collation": {"locale": "simple"},
+            });
+            (
+                rawdoc! {
+                    "update": collection.name.as_str(), "collectionUUID": collection.uuid.clone(),
+                    "ordered": true, "updates": updates,
+                },
+                false,
+            )
+        };
+        let reply = match self.write_response(&self.db, command).await {
+            Ok(reply) => reply,
+            Err(outcome) => return Ok((outcome, None)),
+        };
+        if let Some(wc) = reply.get("writeConcernError") {
+            return Ok((
+                EditOutcome::Unknown {
+                    code: wc.as_document().and_then(edit::code),
+                },
+                None,
+            ));
+        }
+        if reply.contains_key("writeErrors") {
+            let result = write_reply(&reply, true);
+            if insert
+                && matches!(result, EditOutcome::Rejected { code: Some(11000) })
+                && let Ok(errors) = reply.get_array("writeErrors")
+                && let [Bson::Document(error)] = errors.as_slice()
+                && let Ok(pattern) = error.get_document("keyPattern")
+                && pattern.len() == 1
+                && pattern.contains_key("_id")
+            {
+                return Ok((EditOutcome::Applied, Some(Skipped)));
+            }
+            return Ok((result, None));
+        }
+        let disposition = match (insert, edit::number(reply.get("n")), reply.get("upserted")) {
+            (true, Some(1), None) => Inserted,
+            (false, Some(1), Some(Bson::Array(upserted))) if mode == Upsert => {
+                let [Bson::Document(row)] = upserted.as_slice() else {
+                    return Ok((EditOutcome::Unknown { code: None }, None));
+                };
+                if edit::number(row.get("index")) != Some(0) || !row.contains_key("_id") {
+                    return Ok((EditOutcome::Unknown { code: None }, None));
+                }
+                Inserted
+            }
+            (false, Some(1), None) => Updated,
+            (false, Some(0), None) if mode != Upsert => Skipped,
+            _ => return Ok((EditOutcome::Unknown { code: None }, None)),
+        };
+        Ok((EditOutcome::Applied, Some(disposition)))
+    }
+
+    pub async fn verify(&self, collection: &Collection, record: &Record) -> Result<bool, Error> {
+        self.lookup(collection, record, Readback::Exact).await
+    }
+
+    pub async fn verify_keyed(
+        &self,
+        collection: &Collection,
+        record: &Record,
+    ) -> Result<bool, Error> {
+        self.lookup(collection, record, Readback::Fields).await
+    }
+
+    async fn lookup(
+        &self,
+        collection: &Collection,
+        record: &Record,
+        readback: Readback,
+    ) -> Result<bool, Error> {
+        let eq = id_filter(record)?;
         bounded(async {
             let hello = self.db.run_command(doc! {"hello":1}).selection_criteria(primary()).await?;
             if hello.get_bool("isWritablePrimary") != Ok(true) {
@@ -297,9 +415,19 @@ impl Session {
             if hello.contains_key("setName") {
                 command.append("readConcern", rawdoc! {"level":"linearizable"});
             }
+            if matches!(readback, Readback::Present) {
+                command.append("projection", rawdoc! {"_id": 1});
+            }
             let mut cursor = self.db.run_raw_cursor_command(command).selection_criteria(primary())
                 .await?.with_type::<RawDocumentBuf>();
-            Ok(cursor.advance().await? && cursor.current().as_bytes() == record.body)
+            if !cursor.advance().await? {
+                return Ok(false);
+            }
+            match readback {
+                Readback::Present => Ok(true),
+                Readback::Exact => Ok(cursor.current().as_bytes() == record.body),
+                Readback::Fields => exact_fields(&record.body, cursor.current()),
+            }
         }).await
     }
 
@@ -310,12 +438,18 @@ impl Session {
         }
     }
 
-    async fn write_raw(
+    async fn write_raw(&self, db: &Database, command: RawDocumentBuf, insert: bool) -> EditOutcome {
+        match self.write_response(db, command).await {
+            Ok(reply) => write_reply(&reply, insert),
+            Err(outcome) => outcome,
+        }
+    }
+
+    async fn write_response(
         &self,
         db: &Database,
         mut command: RawDocumentBuf,
-        insert: bool,
-    ) -> EditOutcome {
+    ) -> Result<Document, EditOutcome> {
         command.append(
             "writeConcern",
             rawdoc! {"w":"majority","wtimeout":WRITE_CONCERN_TIME},
@@ -327,14 +461,54 @@ impl Session {
         )
         .await
         {
-            Ok(Ok(reply)) => write_reply(&reply, insert),
-            Ok(Err(cause)) => match Error::from(cause.clone()) {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(cause)) => Err(match Error::from(cause.clone()) {
                 Error::Server(48 | 361) => EditOutcome::Conflict,
                 _ => edit::failed(cause),
-            },
-            Err(_) => EditOutcome::Unknown { code: None },
+            }),
+            Err(_) => Err(EditOutcome::Unknown { code: None }),
         }
     }
+}
+
+fn exact_fields(expected: &[u8], observed: &RawDocument) -> Result<bool, Error> {
+    let expected = RawDocument::from_bytes(expected).map_err(|_| Error::MovementDocument)?;
+    let mut fields = HashMap::new();
+    for entry in observed {
+        let (key, value) = entry.map_err(|_| Error::MovementDocument)?;
+        if fields.insert(key, value).is_some() {
+            return Err(Error::MovementDocument);
+        }
+    }
+    for entry in expected {
+        let (key, value) = entry.map_err(|_| Error::MovementDocument)?;
+        let Some(&actual) = fields.get(key) else {
+            return Ok(false);
+        };
+        let mut expected = RawDocumentBuf::new();
+        expected.append_ref(key, value);
+        let mut observed = RawDocumentBuf::new();
+        observed.append_ref(key, actual);
+        if expected.as_bytes() != observed.as_bytes() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn id_filter(record: &Record) -> Result<RawDocumentBuf, Error> {
+    let identity = RawDocument::from_bytes(&record.id).map_err(|_| Error::MovementDocument)?;
+    let mut fields = identity.into_iter();
+    let (field, id) = fields
+        .next()
+        .ok_or(Error::MovementDocument)?
+        .map_err(|_| Error::MovementDocument)?;
+    if field != "_id" || fields.next().is_some() {
+        return Err(Error::MovementDocument);
+    }
+    let mut filter = RawDocumentBuf::new();
+    filter.append_ref("$eq", id);
+    Ok(filter)
 }
 
 fn write_reply(reply: &Document, insert: bool) -> EditOutcome {

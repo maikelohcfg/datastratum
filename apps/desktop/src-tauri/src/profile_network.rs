@@ -1,4 +1,5 @@
 pub(crate) mod mysql;
+pub(crate) mod sqlserver;
 #[cfg(test)]
 mod ssh_fixture;
 use crate::tunnel::{self, Tunnel};

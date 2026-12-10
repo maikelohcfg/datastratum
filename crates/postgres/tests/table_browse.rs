@@ -216,7 +216,7 @@ async fn unique_key_eligibility_and_honest_read_only_duplicates() {
     }
     sql(
         &mut s,
-        "INSERT INTO ambiguous VALUES (NULL,'dup'),(NULL,'dup'),(NULL,'dup')",
+        "INSERT INTO ambiguous VALUES (NULL,'dup'),(NULL,'dup'),(NULL,'dup'),('skip','x'),('last','dup-z')",
     )
     .await;
     sql(
@@ -227,11 +227,43 @@ async fn unique_key_eligibility_and_honest_read_only_duplicates() {
     for name in ["ambiguous", "duplicate_view"] {
         let t = Table::describe(&mut s, &ns, name).await.unwrap();
         assert!(!t.mutable_relation() && t.key.is_none());
-        let page = t.page(&mut s, &query(2), None).await.unwrap();
-        assert!(page.has_more && page.next.is_none());
-        assert_eq!(page.rows.len(), 2);
-        assert_eq!(page.rows[0].values, page.rows[1].values);
-        assert!(page.rows.iter().all(|r| r.identity.is_none()));
+        let extra = if name == "ambiguous" { 2 } else { 1 };
+        let q = TableQuery {
+            filters: vec![criterion(
+                extra,
+                FilterOperator::Contains,
+                Some(Value::Text("dup".into())),
+            )],
+            order: vec![TableSort {
+                column: extra,
+                descending: true,
+                nulls_first: false,
+            }],
+            ..query(2)
+        };
+        let first = t.page(&mut s, &q, None).await.unwrap();
+        assert!(first.has_more && first.next.is_some());
+        assert_eq!(first.rows.len(), 2);
+        assert_eq!(
+            first.rows[0].values[extra as usize - 1],
+            Value::Text("dup-z".into())
+        );
+        let second = t.page(&mut s, &q, first.next.as_ref()).await.unwrap();
+        assert!(!second.has_more && second.next.is_none());
+        assert_eq!(second.rows.len(), 2);
+        assert_eq!(first.rows[1].values, second.rows[0].values);
+        assert_eq!(second.rows[0].values, second.rows[1].values);
+        assert!(
+            first
+                .rows
+                .iter()
+                .chain(&second.rows)
+                .all(|r| r.identity.is_none())
+        );
+        assert!(matches!(
+            t.page(&mut s, &query(2), first.next.as_ref()).await,
+            Err(TableError::StaleHandle)
+        ));
     }
     for definition in [
         "CREATE TEMP TABLE deferred(i int UNIQUE DEFERRABLE INITIALLY IMMEDIATE NOT NULL)",

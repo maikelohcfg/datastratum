@@ -37,7 +37,7 @@ export function MysqlTableGrid({ snapshot:s, ...controls }: Props) {
       : <span className={!value || value.kind === "null" || ("value" in value && (value.value === "" || Array.isArray(value.value) && !value.value.length)) ? "mt-null" : undefined}>{dataValue(value,full)}</span>;
   }
   const keys = s.keyColumns ?? (s.keyColumn === null ? [] : [s.keyColumn]);
-  const rowName = (row: number) => !keys.length ? "Sample row " + (row+1) :
+  const rowName = (row: number) => !keys.length ? "Row " + (row+1) :
     keys.map(key => s.columns[key].name + " = " + dataValue(s.rows[row][key])).join(", ");
   const label = (row: number, column: number) => (accessibleIdentifier(s.columns[column].name) ?? s.columns[column].name) +
     ", row " + (row+1) + ", " + dataValue(s.rows[row][column]) + (draftRow(s,row) && s.draft?.column === column ? ", staged " + dataValue(s.draft.proposed) :

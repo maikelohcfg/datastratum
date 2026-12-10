@@ -1,10 +1,12 @@
 # Changelog
 
-> **DataStratum 0.1.x is a technical preview and is not production-ready.** No release has been published; build from source as described in the [README](README.md#build-the-technical-preview-locally). Installers are unsigned and not notarized, the Windows installer has not yet been run on Windows 11, SQL Server awaits live qualification on a supported x64 host, and upgrades are manual. See [known limitations](README.md#known-limitations).
+> **DataStratum 0.1.x is a technical preview and is not production-ready.** No release has been published; build from source as described in the [README](README.md#build-the-technical-preview-locally). Installers are unsigned and not notarized, the Windows installer has not yet been run on Windows 11, SQL Server 2025 qualification remains open, and upgrades are manual. See [known limitations](README.md#known-limitations).
 
 This file records user-visible changes, newest first.
 
 ## Unreleased
+
+Transfer data across multiple tables in one reviewed job, with per-table mappings and write policies. The workbench can resume eligible transfers, export an entire captured query result, open databases under a saved SQL Server connection, browse keyless tables and review relationship changes in the database diagram. [Desktop guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data) · [Verification](docs/verification/workbench-data-workflows.md)
 
 The desktop Explorer groups databases under their saved server. Connect once to open any database your account can access, including with an existing profile. Open a query, table, or collection from the tree to work on it alongside documents from other databases. Saved server profiles have independent encryption and authentication settings, including plain text and engine-supported passwordless access. [Desktop guide](apps/desktop/README.md#work-with-several-connections)
 

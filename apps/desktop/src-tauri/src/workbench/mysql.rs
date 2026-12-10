@@ -44,6 +44,7 @@ impl Workbench {
             *state,
             State::Connected(_)
                 | State::Mysql(_)
+                | State::SqlServer(_)
                 | State::Sqlite(_)
                 | State::Duckdb(_)
                 | State::Analytics(_)

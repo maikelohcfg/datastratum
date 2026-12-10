@@ -2,7 +2,8 @@ use super::KeyBrowser;
 use crate::{
     data_movement::{
         adapter::{
-            self, BatchWrite, Commit, NativeObject, NativeObjects, NativeRecord, NativeSchema,
+            self, BatchWrite, Commit, KeyedWrite, NativeObject, NativeObjects, NativeRecord,
+            NativeSchema,
         },
         endpoints::network_endpoint,
     },
@@ -10,6 +11,7 @@ use crate::{
 };
 use datastratum_core::{
     DiagramObjectRef, KeyScanEnd, MovementEndpoint, MovementEngine, MovementObjects, MovementStep,
+    MovementWriteMode,
 };
 use datastratum_keyvalue::{KeyEngine, KeyImage, KeyMovement, KeyMovementOutcome, KeyPayload};
 use serde_json::json;
@@ -259,6 +261,25 @@ impl NativeObjects for Keyspace {
         object: &NativeObject,
         rows: &[NativeRecord],
     ) -> Result<BatchWrite, String> {
+        self.write_keyed(object, rows, MovementWriteMode::Append)
+            .await
+            .map(|result| result.write)
+    }
+
+    fn keyed_write_blocker(
+        &self,
+        _object: &NativeObject,
+        _mode: MovementWriteMode,
+    ) -> Option<String> {
+        self.endpoint.write_blocker.clone()
+    }
+
+    async fn write_keyed(
+        &self,
+        object: &NativeObject,
+        rows: &[NativeRecord],
+        mode: MovementWriteMode,
+    ) -> Result<KeyedWrite, String> {
         self.exact_object(object)?;
         self.check_current().await?;
         let images = rows
@@ -277,7 +298,12 @@ impl NativeObjects for Keyspace {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let proof = || json!({"runId": self.client.run_id(), "database": self.database});
-        Ok(match self.client.append(&images).await.map_err(explain)? {
+        let (outcome, dispositions) = self
+            .client
+            .write_keyed(&images, mode)
+            .await
+            .map_err(explain)?;
+        let write = match outcome {
             KeyMovementOutcome::Committed => BatchWrite {
                 outcome: Commit::Committed,
                 proof: Some(proof()),
@@ -290,9 +316,13 @@ impl NativeObjects for Keyspace {
             },
             KeyMovementOutcome::Unknown(error) => BatchWrite {
                 outcome: Commit::Unknown,
-                proof: Some(proof()),
+                proof: (mode == MovementWriteMode::Append).then(proof),
                 message: explain(error),
             },
+        };
+        Ok(KeyedWrite {
+            write,
+            dispositions,
         })
     }
 

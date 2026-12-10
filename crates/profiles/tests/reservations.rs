@@ -22,6 +22,7 @@ fn settings() -> ProfileFields {
         mongo: None,
         key: None,
         mysql: None,
+        sqlserver: None,
     }
 }
 

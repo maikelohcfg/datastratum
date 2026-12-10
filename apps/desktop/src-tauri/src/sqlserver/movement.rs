@@ -1,13 +1,16 @@
 use super::{GONE, SqlServer, grid::same_target, tab};
 use crate::data_movement::adapter::{
-    BatchWrite, Column, Commit, DataType, ForeignKey, Index, PAGE_BYTES, Relational, Schema, Table,
+    BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, PAGE_BYTES, Relational,
+    RowDisposition, Schema, Table,
 };
+use crate::workbench::sqlserver::SavedSqlServer;
+use crate::workspaces::Workspace;
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementEndpointId,
-    MovementEngine, MovementObjects, MovementStep, Row, TableApplyState, Value,
+    MovementEngine, MovementObjects, MovementStep, MovementWriteMode, Row, TableApplyState, Value,
 };
 use datastratum_sqlserver::{
-    CatalogColumn, Connect, Identity, Session,
+    CatalogColumn, Identity, Session,
     grid::{GridPlan, GridTable, MovementCommit},
 };
 use serde::Serialize;
@@ -25,6 +28,7 @@ struct Adapter {
     session: Uuid,
     identity: Identity,
     topology: (String, String),
+    catalog: Option<(Arc<Workspace>, SavedSqlServer)>,
 }
 
 impl SqlServer {
@@ -40,6 +44,7 @@ impl SqlServer {
             .iter()
             .filter(|(_, editor)| {
                 editor.owner == owner
+                    && editor.saved.is_none()
                     && editor
                         .connection
                         .try_lock()
@@ -92,6 +97,42 @@ impl SqlServer {
             session,
             identity,
             topology,
+            catalog: None,
+        }))
+    }
+
+    pub(crate) async fn movement_saved_catalog(
+        &self,
+        owner: &str,
+        endpoint: MovementEndpoint,
+        workspace: Arc<Workspace>,
+        catalog: SavedSqlServer,
+    ) -> Result<Arc<dyn Relational>, String> {
+        if workspace.is_closing()
+            || endpoint.id.session_id != catalog.catalog.to_string()
+            || catalog.identity.database != endpoint.database
+        {
+            return Err(STALE.into());
+        }
+        let _permit = self
+            .movement_connections
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "SQL Server movement connections are busy.")?;
+        let mut source = catalog.open().await?;
+        let topology = source.movement_database().await.map_err(message)?;
+        catalog.check()?;
+        if workspace.is_closing() {
+            return Err(STALE.into());
+        }
+        Ok(Arc::new(Adapter {
+            state: self.clone(),
+            owner: owner.into(),
+            session: catalog.catalog,
+            identity: catalog.identity.clone(),
+            endpoint,
+            topology,
+            catalog: Some((workspace, catalog)),
         }))
     }
 }
@@ -109,9 +150,14 @@ impl Adapter {
             .clone()
             .try_acquire_owned()
             .map_err(|_| "SQL Server movement connections are busy.")?;
-        let mut connection = Session::connect(Connect::from_environment().map_err(message)?)
-            .await
-            .map_err(message)?;
+        let mut connection = match &self.catalog {
+            Some((_, catalog)) => catalog.open().await?,
+            None => self
+                .state
+                .open_fresh(self.session, &self.owner)
+                .await
+                .map_err(|error| error.message())?,
+        };
         if !same_target(&self.identity, connection.identity())
             || connection.movement_database().await.map_err(message)? != self.topology
         {
@@ -163,6 +209,7 @@ impl Adapter {
                     data_type: data_type(meta),
                     nullable: column.nullable,
                     writable: !column.generated && !column.identity,
+                    updatable: column.updatable,
                     defaulted: column.has_default || column.identity,
                 })
             })
@@ -193,6 +240,7 @@ impl Adapter {
                 revision,
                 columns,
                 primary_key: key,
+                unique_keys: Vec::new(),
                 write_blocker,
             },
         )))
@@ -303,6 +351,12 @@ impl Relational for Adapter {
     }
 
     async fn check_current(&self) -> Result<(), String> {
+        if let Some((workspace, catalog)) = &self.catalog {
+            if workspace.is_closing() {
+                return Err(GONE.into());
+            }
+            return catalog.check();
+        }
         let editors = self.state.editors().map_err(|error| error.message())?;
         let editor = tab(&editors, self.session, &self.owner).map_err(|error| error.message())?;
         if editor.identity != self.identity
@@ -378,6 +432,97 @@ impl Relational for Adapter {
         })
     }
 
+    fn keyed_write_blocker(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        mode: MovementWriteMode,
+    ) -> Option<String> {
+        if match_columns != table.primary_key {
+            return Some(
+                "This destination requires its native primary key for the selected write mode."
+                    .into(),
+            );
+        }
+        if matches!(
+            mode,
+            MovementWriteMode::Upsert | MovementWriteMode::UpdateOnly
+        ) && !table.columns.iter().any(|column| column.updatable)
+        {
+            return Some(
+                "This SQL Server table has no supported update columns under the current role."
+                    .into(),
+            );
+        }
+        if mode == MovementWriteMode::UpdateOnly {
+            return None;
+        }
+        table.write_blocker.clone()
+    }
+
+    async fn write_keyed(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<KeyedWrite, String> {
+        if match_columns != table.primary_key {
+            return Err(
+                "The selected match columns differ from this destination's native primary key."
+                    .into(),
+            );
+        }
+        if mode == MovementWriteMode::Append {
+            let write = self.append(table, columns, rows).await?;
+            let dispositions = if write.outcome == Commit::Committed {
+                vec![RowDisposition::Inserted; rows.len()]
+            } else {
+                Vec::new()
+            };
+            return Ok(KeyedWrite {
+                write,
+                dispositions,
+            });
+        }
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        let plan = GridPlan::movement_keyed(&grid, columns, rows, mode).map_err(message)?;
+        self.check_current().await?;
+        let (result, dispositions) = connection.grid_apply_keyed(&plan).await;
+        let (outcome, proof) = match result.state {
+            TableApplyState::Committed => {
+                let affected = rows
+                    .iter()
+                    .zip(&dispositions)
+                    .filter_map(|(row, item)| (*item != RowDisposition::Skipped).then_some(row))
+                    .collect::<Vec<_>>();
+                let proof =
+                    digest(&(&table.physical_identity, &table.revision, columns, affected))?;
+                (Commit::Committed, Some(serde_json::Value::String(proof)))
+            }
+            TableApplyState::CommitUnknown => (Commit::Unknown, None),
+            _ => (Commit::Rejected, None),
+        };
+        let message = result.error.map_or_else(
+            || match outcome {
+                Commit::Committed => "SQL Server acknowledged the reviewed batch.".into(),
+                Commit::Rejected => "SQL Server rolled back the reviewed batch.".into(),
+                Commit::Unknown => "SQL Server did not confirm the transaction outcome.".into(),
+            },
+            message,
+        );
+        Ok(KeyedWrite {
+            write: BatchWrite {
+                outcome,
+                proof,
+                message,
+            },
+            dispositions,
+        })
+    }
+
     async fn verify(
         &self,
         table: &Table,
@@ -396,6 +541,28 @@ impl Relational for Adapter {
         let grid = self.checked(&mut connection, table).await?;
         connection
             .movement_verify(&grid, columns, rows)
+            .await
+            .map_err(message)
+    }
+
+    async fn verify_skipped(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<u64, String> {
+        if match_columns != table.primary_key {
+            return Err(
+                "The selected match columns differ from this destination's native primary key."
+                    .into(),
+            );
+        }
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        connection
+            .movement_verify_skipped(&grid, columns, rows, mode)
             .await
             .map_err(message)
     }

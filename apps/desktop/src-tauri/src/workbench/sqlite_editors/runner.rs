@@ -1,7 +1,7 @@
 use super::{Runtime, Tab, range};
 use crate::query_export::UNCONFIRMED_OUTCOME;
 use crate::workbench::local_query_export::BlockingRows;
-use crate::workbench::row_pages::{self, SavedSet};
+use crate::workbench::row_pages::SavedSet;
 use datastratum_core::{
     EditorScope, EditorState, EditorTransaction, OperationState, QueryExportSink,
     SqliteEditorBatch, SqliteEditorResult, SqliteEditorSnapshot, SqliteEditorStatement,
@@ -15,8 +15,7 @@ use uuid::Uuid;
 
 pub(super) struct View {
     pub(super) snapshot: SqliteEditorSnapshot,
-    pub(super) results: Vec<Option<SavedSet>>,
-    remaining: usize,
+    pub(super) results: Vec<Option<Arc<SavedSet>>>,
     digest: Option<[u8; 32]>,
     cancelled: Arc<AtomicBool>,
 }
@@ -25,13 +24,13 @@ impl View {
         Self {
             snapshot,
             results: vec![],
-            remaining: 0,
             digest: None,
             cancelled: Default::default(),
         }
     }
     fn unavailable(&mut self) {
         self.snapshot.available = false;
+        self.results.clear();
         self.snapshot.autocommit = None;
         self.snapshot.transaction = EditorTransaction::Unknown;
     }
@@ -53,7 +52,7 @@ impl View {
             }
         }
     }
-    fn observe(&mut self, index: usize, out: Outcome, state: EditorState) {
+    fn observe(&mut self, index: usize, out: Outcome, saved: Option<SavedSet>, state: EditorState) {
         if matches!(
             out.error.as_ref().map(|e| e.kind),
             Some(Failure::File | Failure::Unknown)
@@ -67,19 +66,16 @@ impl View {
                 EditorTransaction::Active
             };
         }
-        let result = if !out.columns.is_empty() && self.snapshot.available {
-            let (saved, summary) =
-                row_pages::retain(out.columns, out.rows, out.limited, &mut self.remaining);
-            self.results[index] = Some(saved);
-            Some(SqliteEditorResult {
-                rows: summary.rows,
-                pages: summary.pages,
-                limited: summary.limited,
-                retention_warning: out.retention_warning.clone(),
-            })
-        } else {
-            None
-        };
+        let result = saved.filter(|_| self.snapshot.available).map(|saved| {
+            let summary = SqliteEditorResult {
+                rows: saved.rows().to_string(),
+                pages: saved.pages(),
+                limited: saved.warning().is_some(),
+                retention_warning: saved.warning().map(str::to_owned),
+            };
+            self.results[index] = Some(Arc::new(saved));
+            summary
+        });
         let entry = &mut self.entries()[index];
         let unsent = if out.dispatched {
             None
@@ -181,7 +177,6 @@ impl Tab {
                 "This editor has a different or active run. Check its current status.".into(),
             );
         }
-        view.remaining = row_pages::BATCH_BYTES;
         view.cancelled = Arc::default();
         view.results = (0..units.len()).map(|_| None).collect();
         view.digest = Some(digest);
@@ -231,7 +226,9 @@ impl Tab {
     }
     pub(super) fn retire(&self) {
         self.retiring.store(true, Ordering::Release);
-        self.interrupt_current(&mut self.view());
+        let mut view = self.view();
+        self.interrupt_current(&mut view);
+        view.unavailable();
     }
     pub(super) async fn close(&self) -> Result<(), String> {
         self.retire();
@@ -280,33 +277,57 @@ impl Tab {
             let editor = runtime.editor.clone();
             let flag = cancelled.clone();
             let capture = sink.clone();
+            let directory = self.directory.clone();
             #[cfg(test)]
             let lose = self.lose_next_reply.swap(false, Ordering::AcqRel);
             let outcome = tokio::task::spawn_blocking(move || {
                 let mut editor = editor.lock().ok()?;
-                let result = if let Some(sink) = capture {
-                    let mut output = BlockingRows::new(sink);
-                    let mut result = editor.execute_streaming(&unit, flag, |event| match event {
-                        StreamEvent::Columns(columns) => output.columns(columns),
-                        StreamEvent::Row(row) => output.push(row),
-                    });
-                    if result.error.is_none() && result.export_error.is_none() {
-                        result.export_error = output.flush().err();
+                let mut output = capture.map(BlockingRows::new);
+                let exporting = output.is_some();
+                let mut saved = None;
+                let mut file_error = None;
+                let mut result = editor.execute_captured(&unit, flag, exporting, |event| {
+                    match event {
+                        StreamEvent::Columns(columns) => {
+                            if let Some(output) = &mut output {
+                                output.columns(columns)?;
+                            }
+                            saved = Some(SavedSet::new(columns));
+                        }
+                        StreamEvent::Row(row) => {
+                            if let Some(saved) = &mut saved {
+                                saved.push(&directory, &row);
+                            }
+                            if file_error.is_none()
+                                && let Some(output) = &mut output
+                            {
+                                file_error = output.push(row).err();
+                            }
+                        }
                     }
-                    result
-                } else {
-                    editor.execute(&unit, flag)
-                };
+                    Ok(())
+                });
+                if let Some(saved) = &mut saved {
+                    saved.finish(result.export_error.as_deref());
+                }
+                result.export_error = result.export_error.or(file_error);
+                if let Some(output) = &mut output
+                    && result.error.is_none()
+                    && result.export_error.is_none()
+                {
+                    result.export_error = output.flush().err();
+                }
                 #[cfg(test)]
                 if lose {
                     return None;
                 }
-                Some(result)
+                Some((result, saved))
             })
             .await
             .ok()
             .flatten();
-            let (state, operation) = match outcome.as_ref() {
+            let receipt = outcome.as_ref().map(|(out, _)| out);
+            let (state, operation) = match receipt {
                 None => (EditorState::OutcomeUnknown, OperationState::OutcomeUnknown),
                 Some(out) => match out.error.as_ref().map(|e| e.kind) {
                     None if out.export_error.is_some() && !out.dispatched => {
@@ -324,7 +345,7 @@ impl Tab {
             };
             let recorded = runtime
                 .audit
-                .finish_counted(operation, outcome.as_ref().and_then(|o| o.affected_rows))
+                .finish_counted(operation, receipt.and_then(|o| o.affected_rows))
                 .await;
             if sink.is_some() {
                 export_receipt = if operation == OperationState::OutcomeUnknown {
@@ -333,7 +354,7 @@ impl Tab {
                     ))
                 } else if recorded.is_err() {
                     Err("The local activity journal could not confirm SQLite's receipt.".into())
-                } else if let Some(out) = &outcome {
+                } else if let Some(out) = receipt {
                     match (&out.error, &out.export_error) {
                         (Some(error), _) => Err(error.to_string()),
                         (None, Some(error)) => Err(error.clone()),
@@ -344,8 +365,8 @@ impl Tab {
                 };
             }
             let mut view = self.view();
-            if let Some(out) = outcome {
-                view.observe(index, out, state);
+            if let Some((out, saved)) = outcome {
+                view.observe(index, out, saved, state);
             } else {
                 view.unavailable();
                 let entry = &mut view.entries()[index];

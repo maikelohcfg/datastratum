@@ -117,6 +117,20 @@ pub struct DiagramRelationship {
     pub pairs: Vec<DiagramPair>,
     pub on_update: Option<String>,
     pub on_delete: Option<String>,
+    pub enforcement: DiagramForeignKeyEnforcement,
+    /// Opaque key identity where the native catalog exposes one.
+    pub native_id: Option<String>,
+    /// The basic replacement form would discard native properties of this key.
+    pub advanced: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramForeignKeyEnforcement {
+    Enforced,
+    Unvalidated,
+    Disabled,
+    ConnectionDependent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -227,6 +241,9 @@ impl DiagramCatalog {
             if prior.target != key.target
                 || prior.on_update != key.on_update
                 || prior.on_delete != key.on_delete
+                || prior.enforcement != key.enforcement
+                || prior.native_id != key.native_id
+                || prior.advanced != key.advanced
             {
                 return Err(DiagramCatalogError::Changed);
             }

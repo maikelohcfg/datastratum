@@ -93,12 +93,18 @@ pub fn validate_transport(fields: &ProfileFields) -> Result<(), Error> {
         fields.key.is_some(),
         fields.mongo.is_some(),
         fields.mysql.is_some(),
+        fields.sqlserver.is_some(),
     ];
     if engines.into_iter().filter(|enabled| *enabled).count() > 1 {
         return Err(Error::InvalidField("database engine settings"));
     }
     if !fields.uses_tls() && fields.ca().is_some() {
         return Err(Error::InvalidField("certificate authority without TLS"));
+    }
+    if fields.sqlserver.is_some() && !fields.uses_password() {
+        return Err(Error::InvalidField(
+            "SQL Server authentication (use a SQL login password)",
+        ));
     }
     // Every saved network engine may route through a pinned bastion. Local
     // file engines (SQLite, DuckDB) are not saved profiles and have no route.
@@ -135,6 +141,12 @@ pub fn validate(fields: &ProfileFields) -> Result<(), Error> {
             ));
         }
         fields.username.len() > 256
+    } else if fields.sqlserver.is_some() {
+        let database = fields.initial_database();
+        if database.encode_utf16().count() > 128 || !plain(database) {
+            return Err(Error::InvalidField("SQL Server database name"));
+        }
+        fields.username.encode_utf16().count() > 128
     } else if let Some(mysql) = &fields.mysql {
         if !fields.database.is_empty()
             && (fields.database.chars().count() > 64 || !plain(&fields.database))

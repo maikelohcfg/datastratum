@@ -97,13 +97,16 @@ export async function verifyTableData(browser, origin, watch) {
         if (command === "table_open") return args.name === "orders" ? table : disabled;
         if (command === "table_page" && args.tabId === disabled.tabId)
           return {
-            rows: Array.from({ length: 100 }, (_, n) => ({
-              rowId: "sample-" + n,
-              hasEditIdentity: false,
-              values: disabled.columns.map(c => ({ kind: "text", value: c.name + "/" + n })),
-            })),
-            hasMore: true,
-            nextCursor: null,
+            rows: Array.from({ length: 100 }, (_, index) => {
+              const n = index + (args.after ? 100 : 0);
+              return {
+                rowId: "sample-" + n,
+                hasEditIdentity: false,
+                values: disabled.columns.map(c => ({ kind: "text", value: c.name + "/" + n })),
+              };
+            }),
+            hasMore: !args.after,
+            nextCursor: args.after ? null : "view-next",
           };
         if (command === "table_page") return { rows: [row], hasMore: false, nextCursor: null };
         if (command === "table_draft")
@@ -263,7 +266,12 @@ export async function verifyTableData(browser, origin, watch) {
     assert.equal(await column("field_0").getAttribute("aria-colindex"), "2");
     assert.ok((await grid.getByRole("row").count()) < 40);
     assert.ok((await grid.getByRole("columnheader").count()) < 30);
+    await page.getByText("Best-effort paging", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Next page", exact: true }).click();
+    await grid.getByText("field_0/100", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Next page", exact: true }).isEnabled(), false);
+    await page.getByRole("button", { name: "Previous page", exact: true }).click();
+    await grid.getByText("field_0/0", { exact: true }).waitFor();
     for (const width of [760, 390]) {
       await page.setViewportSize({ width, height: 500 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));

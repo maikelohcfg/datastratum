@@ -245,6 +245,7 @@ impl Workbench {
                 | State::Pending
                 | State::Connected(_)
                 | State::Mysql(_)
+                | State::SqlServer(_)
         ) {
             return Err(busy());
         }

@@ -46,6 +46,7 @@ struct Runtime {
     audit: ReadActivity,
 }
 struct Tab {
+    directory: std::path::PathBuf,
     opening: Uuid,
     retiring: AtomicBool,
     interrupt: Arc<editor::InterruptHandle>,
@@ -146,6 +147,7 @@ impl Workbench {
             batch: None,
         };
         let tab = Arc::new(Tab {
+            directory: profiles.directory(),
             opening,
             retiring: Default::default(),
             interrupt: editor.interrupt_handle(),
@@ -325,15 +327,23 @@ pub(crate) async fn sqlite_editor_page(
     page_size: Option<usize>,
 ) -> Result<EditorPage, String> {
     let tab = workbench.sqlite_tab(&session_id, &editor_id).await?;
+    let set = {
+        let view = tab.view();
+        if !view.snapshot.available || view.snapshot.batch.as_ref().is_none_or(|b| b.id != run_id) {
+            return Err("The result no longer belongs to the active run.".into());
+        }
+        view.results
+            .get(statement)
+            .and_then(Option::as_ref)
+            .cloned()
+            .ok_or("This result page is unavailable.")?
+    };
+    let result = set.page(page, page_size).await?;
     let view = tab.view();
-    if view.snapshot.batch.as_ref().is_none_or(|b| b.id != run_id) {
-        return Err("The requested result belongs to a different run.".into());
+    if !view.snapshot.available || view.snapshot.batch.as_ref().is_none_or(|b| b.id != run_id) {
+        return Err("The result no longer belongs to the active run.".into());
     }
-    view.results
-        .get(statement)
-        .and_then(Option::as_ref)
-        .and_then(|s| s.page(page, page_size))
-        .ok_or_else(|| "This result page is unavailable.".into())
+    Ok(result)
 }
 #[tauri::command]
 pub(crate) async fn sqlite_editor_close(

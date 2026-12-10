@@ -3,7 +3,7 @@ import type {DuckdbDataCommand, DuckdbDataPage, DuckdbSourceReceipt, SqliteTable
 import {catalogText} from "./catalog-identifier";
 import {sourceProblem} from "./duckdb-source-native";
 import {useGridSelection,type GridEditDirection} from "./grid-edit-controls";
-import {useGridQuery} from "./grid-query-form";
+import {BestEffortPaging,useGridQuery} from "./grid-query-form";
 import {nextGridCell,useGridColumnOrder} from "./grid-column-order";
 import {Icon} from "./icons";
 import {localFilterValue} from "./local-grid-query";
@@ -135,6 +135,11 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     parseValue:(column,text)=>localFilterValue(column,text),
     submit:next=>{void run({kind:"query",version:page.version,query:next});},
   });
+  const readOnlyReason=receipt.kind==="parquet"?"Parquet files are read-only in Table Data."
+    : !keyColumns.length?"A supported primary key could not be verified. Row changes are disabled."
+    : !receipt.writable?"The DuckDB file was opened read-only."
+    : page.columnOptions?.length>columns.length?"Editing requires all table columns. This column selection is read-only."
+    :"Editing requires supported stored columns.";
   return <section className="mt-workspace st-workspace duck-data-workspace" role="tabpanel" ref={root}
     hidden={!visible} aria-labelledby={"duck-data-tab-"+page.dataId} id={"duck-data-"+page.dataId}>
     <div className="sc-target"><Icon name="database"/><strong>{catalogText(receipt.name).text}</strong>
@@ -149,7 +154,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
         onClick={()=>{setProblem("");setModal("columns");}}><Icon name="columns"/>
         {page.columnOptions.length > columns.length ? "Columns ("+columns.length+" of "+page.columnOptions.length+")" : "Columns"}</button>}
       <button className="sc-button" disabled={!isOpen || pending || !!inline} onClick={()=>gridQuery.open("filter")}>Filter rows{query.filters.length?" ("+query.filters.length+")":""}</button>
-      <button className="sc-button" disabled={!isOpen || pending || !!inline} onClick={()=>gridQuery.open("sort")}>Sort rows{query.order.length?" ("+query.order.length+")":""}</button>
+      <button className="sc-button" disabled={!isOpen || pending || !!inline || !columns.some(column=>column.comparable)} onClick={()=>gridQuery.open("sort")}>Sort rows{query.order.length?" ("+query.order.length+")":""}</button>
       {revealInExplorer && <button className="sc-button" onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}
       {page.canWrite && <>
         <button className="sc-button" disabled={!canEdit(point) || !!inline} onClick={()=>edit(point)}><Icon name="edit"/>Edit cell</button>
@@ -159,11 +164,9 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
           Stage delete{selectedRows.length?" ("+selectedRows.length+")":""}</button>
       </>}
     </div>
-    {(problem || pending || !available || page.limited || batchReceipt?.message || receipt.writable && !page.canWrite) && <div className="mt-notice" role="status">
+    {(problem || pending || !available || page.limited || batchReceipt?.message || !page.canWrite) && <div className="mt-notice" role="status">
       {!available?"The selected source is unavailable.":problem || (pending?"Working on table data…":batchReceipt?.message ||
-        (page.limited?"The page reached a capture limit.":page.columnOptions?.length>columns.length
-          ?"Editing requires all table columns. This column selection is read-only."
-          :"Editing requires a declared primary key and supported stored columns."))}</div>}
+        <>{page.limited && "The page reached a capture limit. "}{!page.canWrite && readOnlyReason}</>)}</div>}
     {gridQuery.chips}
     {isOpen ? <TableRowGrid columns={columns.map(c=>({name:catalogText(c.name).text,declaration:c.nativeType,key:keyColumns.includes(c.number)}))}
       rowKeys={keys} label={(r,c)=>catalogText(columns[c].name).label+", row "+(r+1)+", "+columns[c].nativeType+" · "+display(r,c)}
@@ -181,10 +184,11 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
         rowActions:row=>canWrite && !inline && captured(row)?.action!=="delete" ? [{
           label:"Stage row deletion",run:()=>stage([{kind:"delete",rowId:page.rowIds[row]}],selection.clear),
         }] : []}}
-      selection={{keys:selection.selected,rowKey:r=>keys[r],toggle:(key,range)=>selection.toggle(key,keys,range),togglePage:()=>selection.togglePage(keys)}}/>
+      selection={page.canWrite ? {keys:selection.selected,rowKey:r=>keys[r],toggle:(key,range)=>selection.toggle(key,keys,range),togglePage:()=>selection.togglePage(keys)} : undefined}/>
       : <div className="mt-row-body mt-unavailable">Rows withdrawn.</div>}
     <div className="mt-pager" role="group" aria-label="Row pages">
-      <span>{query.order.length?"Custom sort":keyColumns.length?"Order by "+keyColumns.map(i=>columns[i].name).join(", "):"Source order"}</span>
+      <span>{query.order.length?"Custom sort":keyColumns.length?"Order by "+keyColumns.map(i=>columns[i].name).join(", "):null}
+        {!keyColumns.length && <>{query.order.length ? " · " : ""}<BestEffortPaging/></>}</span>
       {isOpen && <span>Page {page.page} · {rows.length} {rows.length===1?"row":"rows"}</span>}
       <button className="icon-button prev" aria-label="Previous row page" disabled={!isOpen || pending || !!inline || !page.hasPrevious} onClick={()=>turn("previous")}><Icon name="chevron"/></button>
       <button className="icon-button" aria-label="Next row page" disabled={!isOpen || pending || !!inline || !page.hasNext} onClick={()=>turn("next")}><Icon name="chevron"/></button>

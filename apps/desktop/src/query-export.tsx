@@ -159,7 +159,7 @@ export function QueryExportDialog({request,runLabel,close,accepted}: {
       {options?.reviewSql && <pre aria-label="SQL to execute">{options.reviewSql}</pre>}
     </>}
     {!run && <fieldset disabled={!!operation || uncertain || !options}>
-      <legend>Rows to export</legend>
+      <legend>Rows from the original run</legend>
       <label><input type="radio" name="query-export-scope" checked={scope==="entire"} disabled={!!options?.entireUnavailable} onChange={()=>{resetDestination();setScope("entire");}}/>
         Entire result{options?.rows ? ` · ${rowCount(options.rows)}` : ""}</label>
       {options?.entireUnavailable && <p>{options.entireUnavailable}</p>}

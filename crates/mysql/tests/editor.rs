@@ -115,8 +115,11 @@ async fn export_streaming(editor: &mut MysqlEditor, directory: &Path) {
         .await;
     exported.unwrap();
     assert!(outcome.error.is_none() && outcome.state.is_some());
-    assert!(outcome.limited && outcome.sets[0].rows.has_omitted_cells());
-    assert_eq!(outcome.sets[0].rows.len(), 100_000);
+    assert!(!outcome.limited && !outcome.sets[0].rows.has_omitted_cells());
+    assert_eq!(outcome.sets[0].rows.len(), 103_823);
+    let late = outcome.sets[0].rows.page_range(100, 1000).unwrap();
+    assert_eq!(late.rows.start, 100_000);
+    assert_eq!(late.page_count, 104);
     {
         let proof = rows.lock().unwrap();
         assert_eq!(proof.columns, outcome.sets[0].columns);
@@ -266,12 +269,12 @@ async fn independent_verified_editor() {
     let err = stopped.error.unwrap();
     assert_eq!(err.kind, EditorFailure::Interrupted);
     assert_eq!(err.code, None);
-    let limit = success(&mut b, "SELECT REPEAT('x',80000)").await;
+    let limit = success(&mut b, "SELECT REPEAT('x',300000)").await;
     assert!(!limit.limited);
     assert!(limit.sets[0].rows.has_omitted_cells());
     assert_eq!(
         limit.sets[0].rows.read(0..1).unwrap().rows[0][0],
-        MysqlEditorCell::Omitted(MysqlOmittedCell::Omitted { bytes: 80000 })
+        MysqlEditorCell::Omitted(MysqlOmittedCell::Omitted { bytes: 300000 })
     );
     assert!(
         success(&mut a, "START TRANSACTION")

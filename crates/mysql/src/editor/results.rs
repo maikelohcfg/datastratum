@@ -1,4 +1,5 @@
 use datastratum_core::{MysqlEditorRowsPage, MysqlOmittedCell};
+use datastratum_results::{EditorPageRange, EditorPages};
 use mysql_async::{Column, Row, Value};
 use std::{
     fs::File,
@@ -9,9 +10,9 @@ use std::{
 };
 use tokio::sync::{Semaphore, SemaphorePermit};
 
-pub const BATCH_BYTES: usize = 64 * 1024 * 1024;
+pub const BATCH_BYTES: usize = 128 * 1024 * 1024;
 pub const PAGE_BYTES: usize = 512 * 1024;
-const CELL_BYTES: usize = 64 * 1024;
+const CELL_BYTES: usize = 256 * 1024;
 const BUFFER_BYTES: usize = 1024 * 1024;
 const QUOTA_UNIT: usize = 64 * 1024;
 static QUOTA: Semaphore = Semaphore::const_new((512 * 1024 * 1024) / QUOTA_UNIT);
@@ -19,15 +20,31 @@ static SPILL_WRITES: Semaphore = Semaphore::const_new(8);
 
 /// The owning editor retains this immutable row index and an anonymous spill
 /// file. Only indexed bytes count as a published row, even after an I/O error.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RetainedRows {
     ends: Vec<u32>,
+    pages: EditorPages,
     tail: Vec<u8>,
     spill: Option<Mutex<File>>,
     spilled: usize,
     metadata: usize,
     omitted: bool,
     permit: Option<SemaphorePermit<'static>>,
+}
+
+impl Default for RetainedRows {
+    fn default() -> Self {
+        Self {
+            ends: Vec::new(),
+            pages: EditorPages::new(PAGE_BYTES),
+            tail: Vec::new(),
+            spill: None,
+            spilled: 0,
+            metadata: 0,
+            omitted: false,
+            permit: None,
+        }
+    }
 }
 
 impl RetainedRows {
@@ -85,6 +102,7 @@ impl RetainedRows {
         self.keep_permit(extra);
         self.tail.extend_from_slice(&row.bytes);
         self.ends.push(end as u32);
+        self.pages.push(row.bytes.len());
         self.omitted |= row.omitted;
         Ok(true)
     }
@@ -122,21 +140,8 @@ impl RetainedRows {
         outcome
     }
 
-    /// An encoded page has separators in addition to the stored row bodies.
-    /// The indexed size lets the caller count pages without reading the spool.
-    pub fn pages(&self, rows_per_page: usize) -> impl Iterator<Item = Range<usize>> + '_ {
-        let mut start = 0;
-        std::iter::from_fn(move || {
-            if start == self.len() || rows_per_page == 0 {
-                return None;
-            }
-            let base = self.offset(start);
-            let maximum = self.len().min(start + rows_per_page);
-            let count = self.ends[start..maximum]
-                .partition_point(|&end| (end as usize - base) < PAGE_BYTES - (maximum - start));
-            let end = start + count.max(1);
-            Some(std::mem::replace(&mut start, end)..end)
-        })
+    pub fn page_range(&self, index: usize, size: usize) -> Option<EditorPageRange> {
+        self.pages.page(size, index)
     }
 
     pub fn read(&self, rows: Range<usize>) -> io::Result<MysqlEditorRowsPage> {

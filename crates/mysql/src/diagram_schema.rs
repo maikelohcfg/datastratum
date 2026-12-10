@@ -1,8 +1,8 @@
 use crate::{CatalogError, CatalogFailure, Family, IO_TIMEOUT, MysqlConnection};
 use datastratum_core::{
-    DiagramChange, DiagramEngine, DiagramObjectRef, DiagramPage, DiagramReferentialAction,
-    DiagramSchemaOutcome, DiagramSchemaOutcomeKind as State, DiagramSchemaPlan, DiagramSchemaState,
-    compile_diagram_change,
+    DiagramChange, DiagramEngine, DiagramObjectRef, DiagramPage, DiagramSchemaOutcome,
+    DiagramSchemaOutcomeKind as State, DiagramSchemaPlan, DiagramSchemaState,
+    compile_diagram_change, diagram_foreign_key_effect,
 };
 use mysql_async::prelude::Queryable;
 use sha2::{Digest, Sha256};
@@ -194,6 +194,13 @@ impl MysqlConnection {
         {
             return DiagramSchemaOutcome::new(State::Failed, diagnostic(error));
         }
+        if plan.change.added_foreign_key_name().is_some()
+            && let Err(error) = self
+                .schema_command("SET SESSION foreign_key_checks = 1")
+                .await
+        {
+            return DiagramSchemaOutcome::new(State::Failed, diagnostic(error));
+        }
         if let Err(error) = self.schema_command(&lock).await {
             if error.kind == CatalogFailure::Denied {
                 return DiagramSchemaOutcome::new(
@@ -241,7 +248,7 @@ impl MysqlConnection {
         };
         let unlocked = self.schema_command("UNLOCK TABLES").await;
         if outcome.state == State::Applied
-            && (unlocked.is_err() || !self.schema_postcondition(&plan.change).await)
+            && (unlocked.is_err() || !self.schema_postcondition(engine, &plan.change).await)
         {
             outcome = DiagramSchemaOutcome::new(
                 State::OutcomeUnknown,
@@ -291,7 +298,11 @@ impl MysqlConnection {
         }
     }
 
-    async fn schema_postcondition(&mut self, change: &DiagramChange) -> bool {
+    async fn schema_postcondition(
+        &mut self,
+        engine: DiagramEngine,
+        change: &DiagramChange,
+    ) -> bool {
         let mut table = change.table().clone();
         if let DiagramChange::RenameTable { name, .. } = change {
             table.name.clone_from(name);
@@ -313,34 +324,11 @@ impl MysqlConnection {
             } => columns
                 .iter()
                 .any(|field| field.name == *column && field.nullable == Some(*nullable)),
-            DiagramChange::AddForeignKey {
-                name,
-                target,
-                pairs,
-                on_update,
-                on_delete,
-                ..
-            } => after.relationships.iter().any(|key| {
-                key.name == *name
-                    && key.target.as_ref() == Some(target)
-                    && key.pairs.len() == pairs.len()
-                    && key.pairs.iter().zip(pairs).all(|(native, planned)| {
-                        native.source.as_ref() == Some(&planned.source)
-                            && native.target.as_ref() == Some(&planned.target)
-                    })
-                    && same_action(key.on_update.as_deref(), *on_update)
-                    && same_action(key.on_delete.as_deref(), *on_delete)
-            }),
+            DiagramChange::AddForeignKey { .. }
+            | DiagramChange::DropForeignKey { .. }
+            | DiagramChange::ReplaceForeignKey { .. } => {
+                diagram_foreign_key_effect(engine, change, &after)
+            }
         }
-    }
-}
-
-fn same_action(native: Option<&str>, planned: DiagramReferentialAction) -> bool {
-    use DiagramReferentialAction::*;
-    match planned {
-        NoAction | Restrict => matches!(native, Some("NO ACTION" | "RESTRICT")),
-        Cascade => native == Some("CASCADE"),
-        SetNull => native == Some("SET NULL"),
-        SetDefault => native == Some("SET DEFAULT"),
     }
 }

@@ -116,7 +116,7 @@ impl Workbench {
             .await?;
         let run = id(&request.run_id)?;
         let statement = request.statement;
-        let (columns, rows, default_pages, complete) = editor
+        let (columns, rows, _, complete) = editor
             .completed_output(run, statement)
             .map_err(|error| error.to_string())?;
         let guard = guard(&editor, Some((run, statement)));
@@ -135,8 +135,13 @@ impl Workbench {
             })
         });
         Ok(ResultCapture {
-            origin, columns, rows, default_pages, read, guard,
-            entire_unavailable: (!complete).then(|| "The editor did not retain the whole result. Choose Current page or use Run and export.".into()),
+            origin,
+            columns,
+            rows,
+            read,
+            guard,
+            entire_unavailable: (!complete)
+                .then(|| "The original result was only partially captured.".into()),
         })
     }
 

@@ -3,13 +3,14 @@ import {installSqlFixture} from "../scripts/sql-workspace-browser.mjs";
 import {mcpEventFixture} from "./mcp-event-fixture.mjs";
 
 function widePage(){
+  const largeRows=101025;
   const base=window.__TAURI_INTERNALS__.invoke;
   window.__TAURI_INTERNALS__.invoke=async(cmd,args)=>{
     const receipt=await base(cmd,args);
     if(cmd==="editor_page"){
       if(args.runId===window.largePagingRun){
-        const start=args.index*args.pageSize, count=Math.min(args.pageSize,1260-start);
-        return {columns:[{name:"n",nativeType:"int8"}],firstRow:String(start+1),pageCount:Math.ceil(1260/args.pageSize),
+        const start=args.index*args.pageSize, count=Math.min(args.pageSize,largeRows-start);
+        return {columns:[{name:"n",nativeType:"int8"}],firstRow:String(start+1),pageCount:Math.ceil(largeRows/args.pageSize),
           page:{rows:Array.from({length:count},(_,i)=>[{kind:"int64",value:String(start+i+1)}]),encodedBytes:32000}};
       }
       const columns=Array.from({length:72},(_,i)=>({name:"field_"+i,nativeType:"text"}));
@@ -19,7 +20,7 @@ function widePage(){
     if(cmd==="editor_start" && receipt.batch){
       const large=args.source.includes("generate_series");
       if(large)window.largePagingRun=receipt.batch.id;
-      Object.assign(receipt.batch.statements[0],large?{rows:"1260",pages:3}:{rows:"96",pages:1});
+      Object.assign(receipt.batch.statements[0],large?{rows:String(largeRows),pages:Math.ceil(largeRows/500)}:{rows:"96",pages:1});
     }
     return receipt;
   };
@@ -46,7 +47,7 @@ export async function verifyLargeResult(browser,origin,watch){
 
     await p.setViewportSize({width:1240,height:780});
     const draft=panel.locator("textarea.inputarea").first();
-    await draft.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText("SELECT generate_series(1,1260);");
+    await draft.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText("SELECT generate_series(1,101025);");
     const scope=panel.getByText("Current statement · line 1",{exact:true});
     await scope.waitFor();
     await p.evaluate(()=>{window.holdParameterScope="statement";});
@@ -55,14 +56,18 @@ export async function verifyLargeResult(browser,origin,watch){
     assert(await scope.isVisible());assert(await panel.locator(".sql-range-mark").count()>0);
     await p.evaluate(()=>{window.releaseParameterDescription();});
     await panel.getByRole("button",{name:"Run all",exact:true}).click();
-    await panel.getByText("Rows 1–50 of 1260",{exact:true}).waitFor();
+    await panel.getByText("Rows 1–50 of 101025",{exact:true}).waitFor();
     const sizes=panel.getByRole("combobox",{name:"Rows per page"});
     assert.deepEqual(await sizes.evaluate(select=>Array.from(select.options,option=>option.value)),["25","50","100","250","500","1000"]);
     await sizes.selectOption("1000");
-    await panel.getByText("Rows 1–1000 of 1260",{exact:true}).waitFor();
+    await panel.getByText("Rows 1–1000 of 101025",{exact:true}).waitFor();
     await panel.getByRole("button",{name:"Next result page"}).click();
-    await panel.getByText("Rows 1001–1260 of 1260",{exact:true}).waitFor();
+    await panel.getByText("Rows 1001–2000 of 101025",{exact:true}).waitFor();
     await grid.getByRole("gridcell",{name:"1001",exact:true}).waitFor();
+    await panel.getByRole("spinbutton",{name:"Result page number"}).fill("102");
+    await panel.getByRole("button",{name:"Go to result page"}).click();
+    await panel.getByText("Rows 101001–101025 of 101025",{exact:true}).waitFor();
+    await grid.getByRole("gridcell",{name:"101001",exact:true}).waitFor();
     assert.equal(await p.evaluate(()=>window.sqlCalls.filter(call=>call.command==="editor_start").length),2);
     console.log("Large SQL result renderer bounded 6,912 cached cells, reached the final row/column, opened the exact-value inspector and maintained keyboard focus across virtualized columns.");
   }finally{await p.close();}

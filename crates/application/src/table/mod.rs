@@ -225,7 +225,7 @@ impl TableTab {
         } else if matches!(t.kind.as_str(), "view" | "materialized_view") {
             Some("This view is read-only in Table Data.".into())
         } else if t.key.is_none() {
-            Some("This relation has no supported, selectable, unambiguous key.".into())
+            Some("A selectable primary or unique key could not be verified. Row changes are disabled.".into())
         } else if !mutable {
             Some("This relation does not support safe row editing with this role.".into())
         } else {

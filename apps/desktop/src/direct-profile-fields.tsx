@@ -2,7 +2,7 @@ import type { ProfileFields } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 
 export function DirectCredentialCard({ attached, previous, pending, session, locked, open, kind }: {
-  attached: boolean; previous: boolean; pending: boolean; session: boolean; locked: boolean; open: () => void; kind: "key" | "mysql" | "mongo";
+  attached: boolean; previous: boolean; pending: boolean; session: boolean; locked: boolean; open: () => void; kind: "key" | "mysql" | "mongo" | "sqlserver";
 }) {
   const store = /Mac/i.test(navigator.platform) ? "macOS Keychain"
     : /Win/i.test(navigator.platform) ? "Windows Credential Manager" : "Linux Secret Service";
@@ -21,7 +21,7 @@ export function DirectTransportPanel({ fields, locked, pick, reset }: {
   fields: ProfileFields; locked: boolean; pick: () => void; reset: () => void;
 }) {
   if (fields.transport === "plain") return null;
-  const ca = fields.key?.ca ?? fields.mysql?.ca ?? fields.mongo?.ca;
+  const ca = fields.key?.ca ?? fields.mysql?.ca ?? fields.mongo?.ca ?? fields.sqlserver?.ca;
   const publicRoots = !!(fields.key || fields.mysql);
   return <>
     <div className="section-title"><h2>{fields.ssh ? "Database TLS" : "Direct connection"}</h2></div>

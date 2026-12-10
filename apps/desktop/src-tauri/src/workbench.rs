@@ -31,6 +31,7 @@ pub(crate) mod sqlite_catalog;
 pub(crate) mod sqlite_editors;
 pub(crate) mod sqlite_files;
 pub(crate) mod sqlite_tables;
+pub(crate) mod sqlserver;
 mod state_cell;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;
@@ -91,6 +92,7 @@ enum State {
     Pending,
     Connected(Box<Connected>),
     Mysql(Box<mysql::MysqlSession>),
+    SqlServer(Box<sqlserver::SqlServerSession>),
     Analytics(Box<analytics::Local>),
     Duckdb(Box<duckdb_sources::LocalSource>),
     DuckdbClosed(
@@ -122,6 +124,13 @@ fn held(state: &State) -> Held {
         State::Mysql(c) => Held::connection(
             c.owner.0.to_string(),
             c.owner.1,
+            c.target.session_id.clone(),
+            true,
+        )
+        .in_database(&c.target.database),
+        State::SqlServer(c) => Held::connection(
+            c.source.owner.0.to_string(),
+            c.source.owner.1,
             c.target.session_id.clone(),
             true,
         )
@@ -215,6 +224,13 @@ impl Workbench {
                 self.end_closed_session(&mut state, false).await;
             }
         }
+        if let State::SqlServer(connection) = &mut *state {
+            let closed = connection.client.ping().await.is_err();
+            self.check_saved_source(&mut state).await?;
+            if closed && matches!(*state, State::SqlServer(_)) {
+                self.end_closed_session(&mut state, false).await;
+            }
+        }
         if let Some((mode, directory)) = &self.launch
             && (matches!(*state, State::Pending) || retry && matches!(*state, State::Failed(_)))
         {
@@ -229,6 +245,9 @@ impl Workbench {
                 target: Box::new(connection.target.clone()),
             }),
             State::Mysql(c) => Ok(WorkbenchContext::Connected {
+                target: Box::new(c.target.clone()),
+            }),
+            State::SqlServer(c) => Ok(WorkbenchContext::Connected {
                 target: Box::new(c.target.clone()),
             }),
             State::Analytics(local) => Ok(WorkbenchContext::Analytics {
@@ -527,6 +546,9 @@ impl Workbench {
                     && c.smoke_objects.iter().any(|name| name == first)
             }
             State::Mysql(c) => c.target.session_id == session_id && first == "database-connection",
+            State::SqlServer(c) => {
+                c.target.session_id == session_id && first == "database-connection"
+            }
             _ => false,
         }
     }
@@ -607,6 +629,7 @@ impl Workbench {
             State::Sqlite(c) => c.close().await.map_err(|e| e.message),
             State::Connected(c) => c.close(&self.handles, &self.tables).await,
             State::Mysql(c) => c.close().await,
+            State::SqlServer(c) => c.close().await,
             _ => Ok(()),
         };
         self.duck_choices.lock().await.reset();
@@ -649,6 +672,7 @@ impl Workbench {
                 c.target.connection_id == profile.to_string() && c.metadata.session_id() == session
             }
             State::Mysql(c) => c.owner.0 == profile && c.target.session_id == session.to_string(),
+            State::SqlServer(c) => c.source.owner.0 == profile && c.source.catalog == session,
             _ => false,
         };
         if !owns {
@@ -659,6 +683,7 @@ impl Workbench {
         let closed = match previous {
             State::Connected(c) => c.close(&self.handles, &self.tables).await,
             State::Mysql(c) => c.close().await,
+            State::SqlServer(c) => c.close().await,
             _ => unreachable!(),
         };
         let mut errors = self.take_unconfirmed();
@@ -728,6 +753,7 @@ impl Workbench {
             State::Pending
                 | State::Connected(_)
                 | State::Mysql(_)
+                | State::SqlServer(_)
                 | State::Sqlite(_)
                 | State::Duckdb(_)
                 | State::Analytics(_)
@@ -776,6 +802,7 @@ impl Workbench {
     async fn check_saved_source(&self, state: &mut State) -> Result<(), String> {
         let source = match &*state {
             State::Mysql(c) => Some((&c.profiles, c.owner)),
+            State::SqlServer(c) => Some((&c.source.profiles, c.source.owner)),
             State::Connected(c) => match &c.editors.source {
                 EditorSource::Saved(profiles, owner, _) => Some((profiles, *owner)),
                 _ => None,
@@ -794,7 +821,10 @@ impl Workbench {
     /// for a saved profile, by the next Disconnect or Close of this connection.
     async fn end_closed_session(&self, state: &mut State, changed: bool) {
         let previous = std::mem::replace(state, State::Disconnected);
-        let (closed, launcher) = if let State::Mysql(c) = previous {
+        let (closed, launcher) = if let State::SqlServer(c) = previous {
+            *state = State::ProfileClosed { changed };
+            (c.close().await, false)
+        } else if let State::Mysql(c) = previous {
             *state = State::ProfileClosed { changed };
             (c.close().await, false)
         } else if let State::Connected(connection) = previous {

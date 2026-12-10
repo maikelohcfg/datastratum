@@ -1,6 +1,9 @@
 //! Pinned SQLite reads and atomic, independently observable transfer writes.
 use super::{Access, Location, Session, catalog, platform::Id, table::Error as TableError};
-use datastratum_core::{DiagramObjectRef, DiagramReferentialAction, MovementObjects, Row, Value};
+use datastratum_core::{
+    DiagramObjectRef, DiagramReferentialAction, MovementObjects, MovementRowDisposition,
+    MovementWriteMode, Row, Value,
+};
 use rusqlite::{
     Connection,
     config::DbConfig,
@@ -45,8 +48,10 @@ pub struct Relation {
     pub revision: String,
     pub columns: Vec<Column>,
     pub primary_key: Vec<String>,
+    pub unique_keys: Vec<Vec<String>>,
     pub write_blocker: Option<String>,
     pub definition: String,
+    primary_collations: Vec<String>,
 }
 
 pub struct Index {
@@ -313,7 +318,7 @@ impl Movement {
             }
         }
         keys.sort_unstable();
-        let primary_key = if keys.len() <= 16
+        let mut primary_key = if keys.len() <= 16
             && keys
                 .iter()
                 .enumerate()
@@ -325,9 +330,39 @@ impl Movement {
         } else {
             Vec::new()
         };
+        let mut primary_collations = Vec::new();
+        if rowid_alias {
+            primary_collations.push("BINARY".into());
+        } else if !primary_key.is_empty() {
+            let mut index = db
+                .prepare(
+                    "SELECT x.name,x.coll FROM temp.pragma_index_list(?1,'main') AS i
+                 JOIN temp.pragma_index_xinfo(i.name,'main') AS x ON x.key=1
+                 WHERE i.origin='pk' ORDER BY x.seqno LIMIT 17",
+                )
+                .map_err(error)?;
+            let mut entries = index.query([&object.name]).map_err(error)?;
+            while let Some(row) = entries.next().map_err(error)? {
+                let name: String = row.get(0).map_err(error)?;
+                let collation: String = row.get(1).map_err(error)?;
+                let collation = collation.to_ascii_uppercase();
+                if primary_key.get(primary_collations.len()) != Some(&name)
+                    || !matches!(collation.as_str(), "BINARY" | "NOCASE" | "RTRIM")
+                {
+                    primary_key.clear();
+                    break;
+                }
+                primary_collations.push(collation);
+            }
+            if primary_key.len() != primary_collations.len() {
+                primary_key.clear();
+                primary_collations.clear();
+            }
+        }
         let triggers = db.prepare(
             "SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=?1 COLLATE NOCASE LIMIT 1"
         ).map_err(error)?.exists([&object.name]).map_err(error)?;
+        let unique_keys = unique_keys(db, &object.name, &columns)?;
         let blocker = if triggers {
             Some(
                 "The destination SQLite table has triggers that can change the inserted rows or other tables.",
@@ -354,8 +389,10 @@ impl Movement {
             revision,
             columns,
             primary_key,
+            unique_keys,
             write_blocker: blocker.map(str::to_owned),
             definition,
+            primary_collations,
         }))
     }
 
@@ -379,11 +416,20 @@ impl Movement {
                 .iter()
                 .map(|field| field.name.clone())
                 .collect::<Vec<_>>();
-            let sql = format!(
+            let mut sql = format!(
                 "SELECT {} FROM main.{}",
                 names(&columns),
                 quote(&relation.object.name)
             );
+            let keys = if relation.primary_key.is_empty() {
+                relation.unique_keys.first().map_or(&[][..], Vec::as_slice)
+            } else {
+                relation.primary_key.as_slice()
+            };
+            if !keys.is_empty() {
+                sql.push_str(" ORDER BY ");
+                sql.push_str(&names(keys));
+            }
             let mut statement = db.prepare(&sql).map_err(error)?;
             let mut rows = statement.query([]).map_err(error)?;
             while let Some(row) = rows.next().map_err(error)? {
@@ -394,39 +440,163 @@ impl Movement {
     }
 
     pub fn append(&self, relation: &Relation, columns: &[String], rows: &[Row]) -> Result<Outcome> {
-        let keys = mapped_keys(relation, columns, rows)?;
+        self.write_keyed(
+            relation,
+            &relation.primary_key,
+            columns,
+            rows,
+            MovementWriteMode::Append,
+        )
+        .map(|(outcome, _)| outcome)
+    }
+
+    pub fn write_keyed(
+        &self,
+        relation: &Relation,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<(Outcome, Vec<MovementRowDisposition>)> {
+        use MovementRowDisposition::{Inserted, Skipped, Updated};
+        use MovementWriteMode::{Append, InsertMissing, UpdateOnly, Upsert};
+        let keys = mapped_keys(relation, match_columns, columns, rows)?;
         let destination = format!("main.{}", quote(&relation.object.name));
         let sql = format!(
             "INSERT OR ABORT INTO {destination} ({}) VALUES ({})",
             names(columns),
             vec!["?"; columns.len()].join(", ")
         );
-        self.write(|db| {
+        let predicate = predicate(relation, match_columns, columns, &keys);
+        let lookup = format!("SELECT 1 FROM {destination} WHERE {predicate} LIMIT 1");
+        let updates = (0..columns.len())
+            .filter(|index| !keys.contains(index))
+            .collect::<Vec<_>>();
+        let assignments = updates
+            .iter()
+            .map(|&i| format!("{} = ?", quote(&columns[i])))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut dispositions = Vec::with_capacity(rows.len());
+        let outcome = self.write(|db| {
             self.require(db, relation)?;
             if let Some(reason) = &relation.write_blocker {
                 return Err(reason.clone());
             }
             let mut statement = db.prepare(&sql).map_err(error)?;
+            let mut lookup = db.prepare(&lookup).map_err(error)?;
+            let mut update = if matches!(mode, UpdateOnly | Upsert) && !updates.is_empty() {
+                let sql =
+                    format!("UPDATE OR ABORT {destination} SET {assignments} WHERE {predicate}");
+                Some(db.prepare(&sql).map_err(error)?)
+            } else {
+                None
+            };
             for row in rows {
-                let bound = row.iter().map(bind).collect::<Result<Vec<_>>>()?;
-                if statement.execute(params_from_iter(bound)).map_err(error)? != 1 {
-                    return Err("SQLite did not confirm one inserted row.".into());
+                let key = bind_key(row, &keys)?;
+                let exists =
+                    mode != Append && lookup.exists(params_from_iter(&key)).map_err(error)?;
+                let (changed, disposition) = match (mode, exists) {
+                    (InsertMissing, true) | (UpdateOnly, false) => (1, Skipped),
+                    (_, true) => match &mut update {
+                        Some(update) => {
+                            let mut values = updates
+                                .iter()
+                                .map(|&i| bind(&row[i]))
+                                .collect::<Result<Vec<_>>>()?;
+                            values.extend(key);
+                            (
+                                update.execute(params_from_iter(values)).map_err(error)?,
+                                Updated,
+                            )
+                        }
+                        None => (1, Skipped),
+                    },
+                    (_, false) => {
+                        let values = row.iter().map(bind).collect::<Result<Vec<_>>>()?;
+                        (
+                            statement.execute(params_from_iter(values)).map_err(error)?,
+                            Inserted,
+                        )
+                    }
+                };
+                if changed != 1 {
+                    return Err("SQLite did not confirm the expected change to one row.".into());
                 }
+                dispositions.push(disposition);
             }
-            if observed(db, relation, columns, rows, &keys)? != rows.len() as u64 {
+            let affected = rows
+                .iter()
+                .zip(&dispositions)
+                .filter_map(|(row, disposition)| (*disposition != Skipped).then_some(row))
+                .collect::<Vec<_>>();
+            if observed(
+                db,
+                relation,
+                columns,
+                affected.iter().copied(),
+                &keys,
+                &predicate,
+            )? != affected.len() as u64
+            {
                 return Err(
                     "SQLite changed at least one value during binding or insertion.".into(),
                 );
             }
             Ok(())
-        })
+        })?;
+        Ok((outcome, dispositions))
     }
 
     pub fn verify(&self, relation: &Relation, columns: &[String], rows: &[Row]) -> Result<u64> {
-        let keys = mapped_keys(relation, columns, rows)?;
+        self.verify_keyed(relation, &relation.primary_key, columns, rows)
+    }
+
+    pub fn verify_keyed(
+        &self,
+        relation: &Relation,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+    ) -> Result<u64> {
+        let keys = mapped_keys(relation, match_columns, columns, rows)?;
+        let predicate = predicate(relation, match_columns, columns, &keys);
         self.snapshot(|db| {
             self.require(db, relation)?;
-            observed(db, relation, columns, rows, &keys)
+            observed(db, relation, columns, rows.iter(), &keys, &predicate)
+        })
+    }
+
+    pub fn verify_skipped(
+        &self,
+        relation: &Relation,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<u64> {
+        let exists = match mode {
+            MovementWriteMode::InsertMissing | MovementWriteMode::Upsert => true,
+            MovementWriteMode::UpdateOnly => false,
+            MovementWriteMode::Append => return Err("Append has no skipped rows.".into()),
+        };
+        let keys = mapped_keys(relation, match_columns, columns, rows)?;
+        self.snapshot(|db| {
+            self.require(db, relation)?;
+            let sql = format!(
+                "SELECT 1 FROM main.{} WHERE {} LIMIT 1",
+                quote(&relation.object.name),
+                predicate(relation, match_columns, columns, &keys)
+            );
+            let mut lookup = db.prepare(&sql).map_err(error)?;
+            let mut verified = 0;
+            for row in rows {
+                let seen = lookup
+                    .exists(params_from_iter(bind_key(row, &keys)?))
+                    .map_err(error)?;
+                verified += u64::from(seen == exists);
+            }
+            Ok(verified)
         })
     }
 
@@ -611,7 +781,57 @@ fn action(text: &str) -> Result<DiagramReferentialAction> {
     }
 }
 
-fn mapped_keys(relation: &Relation, columns: &[String], rows: &[Row]) -> Result<Vec<usize>> {
+fn unique_keys(db: &Connection, table: &str, columns: &[Column]) -> Result<Vec<Vec<String>>> {
+    let mut statement = db
+        .prepare(
+            "SELECT i.name,x.seqno,x.name,x.coll FROM temp.pragma_index_list(?1,'main') AS i
+         JOIN temp.pragma_index_xinfo(i.name,'main') AS x ON x.key=1
+         WHERE i.origin<>'pk' AND i.[unique]=1 AND i.partial=0 ORDER BY i.name,x.seqno LIMIT 2049",
+        )
+        .map_err(error)?;
+    let mut rows = statement.query([table]).map_err(error)?;
+    let mut indexes = BTreeMap::<String, Option<Vec<String>>>::new();
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(error)? {
+        count += 1;
+        if count > 2048 {
+            return Ok(Vec::new());
+        }
+        let name: String = row.get(0).map_err(error)?;
+        let ordinal = row.get::<_, u32>(1).map_err(error)? as usize;
+        let field: Option<String> = row.get(2).map_err(error)?;
+        let collation: Option<String> = row.get(3).map_err(error)?;
+        let key = indexes.entry(name).or_insert_with(|| Some(Vec::new()));
+        let Some(parts) = key else { continue };
+        if let Some(field) = field
+            && ordinal == parts.len()
+            && parts.len() < 16
+            && !parts.contains(&field)
+            && collation.is_some_and(|value| value.eq_ignore_ascii_case("BINARY"))
+            && columns.iter().any(|column| {
+                column.name == field
+                    && !column.nullable
+                    && !column.generated
+                    && column.native_type.to_ascii_uppercase().contains("INT")
+            })
+        {
+            parts.push(field);
+        } else {
+            *key = None;
+        }
+    }
+    let mut result = indexes.into_values().flatten().collect::<Vec<_>>();
+    result.sort();
+    result.dedup();
+    Ok(result)
+}
+
+fn mapped_keys(
+    relation: &Relation,
+    match_columns: &[String],
+    columns: &[String],
+    rows: &[Row],
+) -> Result<Vec<usize>> {
     let unique = columns.iter().collect::<HashSet<_>>();
     if columns.is_empty()
         || columns.len() != unique.len()
@@ -624,18 +844,19 @@ fn mapped_keys(relation: &Relation, columns: &[String], rows: &[Row]) -> Result<
                 .any(|column| column.name == *name && !column.generated)
         })
         || rows.iter().any(|row| row.len() != columns.len())
-        || relation.primary_key.is_empty()
+        || match_columns.is_empty()
+        || (match_columns != relation.primary_key
+            && !relation.unique_keys.iter().any(|key| key == match_columns))
     {
         return Err("The approved SQLite row or column mapping is incomplete.".into());
     }
-    relation
-        .primary_key
+    match_columns
         .iter()
         .map(|key| {
             columns
                 .iter()
                 .position(|name| name == key)
-                .ok_or_else(|| "Map every SQLite primary key column.".into())
+                .ok_or_else(|| "Map every selected SQLite match column.".into())
         })
         .collect()
 }
@@ -679,35 +900,58 @@ fn bind(value: &Value) -> Result<Binding> {
     })
 }
 
-fn observed(
+fn predicate(
+    relation: &Relation,
+    match_columns: &[String],
+    columns: &[String],
+    keys: &[usize],
+) -> String {
+    keys.iter()
+        .enumerate()
+        .map(|(position, &index)| {
+            let collation = if match_columns == relation.primary_key {
+                relation.primary_collations[position].as_str()
+            } else {
+                "BINARY"
+            };
+            format!(
+                "{} COLLATE {} = ?",
+                quote(&columns[index]),
+                quote(collation)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn bind_key(row: &Row, keys: &[usize]) -> Result<Vec<Binding>> {
+    keys.iter()
+        .map(|&index| {
+            if row[index] == Value::Null {
+                return Err("A stable SQLite primary key cannot contain NULL.".into());
+            }
+            bind(&row[index])
+        })
+        .collect()
+}
+
+fn observed<'a>(
     db: &Connection,
     relation: &Relation,
     columns: &[String],
-    expected: &[Row],
+    expected: impl Iterator<Item = &'a Row>,
     keys: &[usize],
+    predicate: &str,
 ) -> Result<u64> {
-    let terms = keys
-        .iter()
-        .map(|&index| format!("{} = ?", quote(&columns[index])))
-        .collect::<Vec<_>>();
     let sql = format!(
-        "SELECT {} FROM main.{} WHERE {} LIMIT 2",
+        "SELECT {} FROM main.{} WHERE {predicate} LIMIT 2",
         names(columns),
         quote(&relation.object.name),
-        terms.join(" AND ")
     );
     let mut statement = db.prepare(&sql).map_err(error)?;
     let mut matched = 0;
     for expected in expected {
-        let key = keys
-            .iter()
-            .map(|&index| {
-                if expected[index] == Value::Null {
-                    return Err("A stable SQLite primary key cannot contain NULL.".into());
-                }
-                bind(&expected[index])
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let key = bind_key(expected, keys)?;
         let mut rows = statement.query(params_from_iter(key)).map_err(error)?;
         if let Some(row) = rows.next().map_err(error)?
             && decode(row, columns.len())?
@@ -740,6 +984,77 @@ fn same_value(left: &Value, right: &Value) -> bool {
 mod tests {
     use super::*;
     use crate::{Intent, Selection};
+
+    #[test]
+    fn sqlite_movement_uses_a_verified_composite_unique_key_without_a_primary_key() {
+        use MovementRowDisposition::{Inserted, Skipped, Updated};
+        use MovementWriteMode::{InsertMissing, UpdateOnly, Upsert};
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("alternate.db");
+        Connection::open(&file)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE alternate (
+                tenant INT NOT NULL, item INT NOT NULL, label TEXT NOT NULL UNIQUE, nullable INT,
+                UNIQUE (tenant, item), UNIQUE (tenant, nullable)
+            );
+            CREATE UNIQUE INDEX partial_key ON alternate(item) WHERE tenant = 1;
+            CREATE UNIQUE INDEX expression_key ON alternate(tenant, item + 2);
+            INSERT INTO alternate VALUES (1, 1, 'original', NULL);",
+            )
+            .unwrap();
+        let writer = Selection::capture(&file, &root.path().join("private"), Intent::Open)
+            .unwrap()
+            .open(Access::ReadWrite)
+            .unwrap()
+            .movement()
+            .unwrap();
+        let target = writer
+            .inspect(&DiagramObjectRef::new("main", "alternate"))
+            .unwrap()
+            .unwrap();
+        let key = vec!["tenant".to_string(), "item".to_string()];
+        assert!(target.primary_key.is_empty());
+        assert_eq!(target.unique_keys.as_slice(), std::slice::from_ref(&key));
+        let columns = vec![key[0].clone(), key[1].clone(), "label".to_owned()];
+        let row = |item: u8, label: &str| {
+            vec![
+                Value::Int64("1".into()),
+                Value::Int64(item.to_string()),
+                Value::Text(label.into()),
+            ]
+        };
+        let rows = [row(1, "updated"), row(2, "inserted")];
+        let (outcome, effects) = writer
+            .write_keyed(&target, &key, &columns, &rows, UpdateOnly)
+            .unwrap();
+        assert!(matches!(outcome, Outcome::Committed));
+        assert_eq!(effects, [Updated, Skipped]);
+        assert_eq!(
+            writer
+                .verify_skipped(&target, &key, &columns, &rows[1..], UpdateOnly)
+                .unwrap(),
+            1
+        );
+        let (_, effects) = writer
+            .write_keyed(&target, &key, &columns, &rows, InsertMissing)
+            .unwrap();
+        assert_eq!(effects, [Skipped, Inserted]);
+        let (_, effects) = writer
+            .write_keyed(&target, &key, &columns, &rows, InsertMissing)
+            .unwrap();
+        assert_eq!(effects, [Skipped, Skipped]);
+        let conflict = [row(1, "rolled back"), row(3, "inserted")];
+        assert!(
+            writer
+                .write_keyed(&target, &key, &columns, &conflict, Upsert)
+                .is_err()
+        );
+        assert_eq!(
+            writer.verify_keyed(&target, &key, &columns, &rows).unwrap(),
+            2
+        );
+    }
 
     #[test]
     fn sqlite_movement_captures_native_columns_copies_and_reads_back_the_committed_image() {

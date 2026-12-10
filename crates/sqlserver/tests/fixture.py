@@ -142,9 +142,12 @@ def qualify(directory, major, desktop):
         subprocess.run(["cargo", "test", "--locked", "-p", "datastratum-sqlserver", "--test", "conformance",
                         "--", "--ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
         if desktop:
-            subprocess.run(["cargo", "test", "--locked", "-p", "datastratum-desktop", "--bin", "datastratum-desktop",
-                            "sqlserver_exports_retained_files_and_acknowledges_explicit_tds_batch_before_publish",
-                            "--", "--ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
+            for case in (
+                "sqlserver_exports_retained_files_and_acknowledges_explicit_tds_batch_before_publish",
+                "sqlserver_saved_profile_reuses_login_for_databases_and_windows",
+            ):
+                subprocess.run(["cargo", "test", "--locked", "-p", "datastratum-desktop", "--bin", "datastratum-desktop",
+                                case, "--", "--ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
     finally:
         try:
             if created:

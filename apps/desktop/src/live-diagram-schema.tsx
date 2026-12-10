@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { DiagramChange, DiagramColumnType, DiagramObject, DiagramObjectRef, DiagramReferentialAction, DiagramSchemaOutcome, DiagramSchemaPair, DiagramSchemaReview, LiveDiagramTarget } from "../../../packages/contracts/src/index";
+import type { DiagramChange, DiagramColumnType, DiagramEngine, DiagramObject, DiagramObjectRef, DiagramReferentialAction, DiagramRelationship, DiagramSchemaOutcome, DiagramSchemaPair, DiagramSchemaReview, LiveDiagramTarget } from "../../../packages/contracts/src/index";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons";
 import { objectId, qualified, safe } from "./live-diagram-graph";
@@ -7,13 +7,44 @@ import { diagramSchema } from "./live-diagram-native";
 
 type Edit = { kind: "rename_table" | "add_column"; table: DiagramObject }
   | { kind: "rename_column"; table: DiagramObject; column: string }
-  | { kind: "add_foreign_key"; table: DiagramObject; target?: DiagramObject; pair?: DiagramSchemaPair };
+  | { kind: "add_foreign_key"; table: DiagramObject; target?: DiagramObject; pair?: DiagramSchemaPair }
+  | { kind: "replace_foreign_key" | "drop_foreign_key"; table: DiagramObject; existing: DiagramRelationship };
 type Stage = { id: number; change: DiagramChange; expected: DiagramObject[] };
 
 const id = ({ schema, name }: DiagramObjectRef): DiagramObjectRef => ({ schema, name });
-const titles = { rename_table: "Rename table", rename_column: "Rename column", add_column: "Add column", add_foreign_key: "Add foreign key" } as const;
+const titles = { rename_table: "Rename table", rename_column: "Rename column", add_column: "Add column", add_foreign_key: "Add foreign key", replace_foreign_key: "Edit foreign key", drop_foreign_key: "Drop foreign key" } as const;
 const referentialLabels: Record<DiagramReferentialAction, string> = { no_action: "No action", restrict: "Restrict", cascade: "Cascade", set_null: "Set null", set_default: "Set default" };
 const types: Record<DiagramColumnType["kind"], string> = { integer: "Integer", big_integer: "Big integer", text: "Text", boolean: "Boolean", varchar: "Variable-length text", decimal: "Decimal", date: "Date", timestamp: "Timestamp" };
+
+export function relationshipEditing(engine: DiagramEngine | undefined, relationship: DiagramRelationship) {
+  if (engine === "sqlite") return { drop: false, edit: false, reason: "SQLite can add a foreign key here through a table rebuild. Its catalog does not identify the original declaration for editing." };
+  if (engine === "duckdb") return { drop: false, edit: false, reason: "DuckDB defines foreign keys when creating a table." };
+  if (engine !== "postgres" && engine !== "sqlserver" && engine !== "mysql" && engine !== "mariadb") {
+    return { drop: false, edit: false, reason: "Schema editing is unavailable in this session." };
+  }
+  if (engine === "mysql") return { drop: true, edit: false, reason: "MySQL requires separate reviewed changes to drop and add a validated foreign key." };
+  if (relationship.enforcement !== "enforced" || relationship.advanced) {
+    return { drop: true, edit: false, reason: "This key has native properties outside the foreign key editor." };
+  }
+  if (!relationship.target || relationship.pairs.some(pair => pair.source === null || pair.target === null)) {
+    return { drop: true, edit: false, reason: "Editing requires access to the referenced table and all column pairs." };
+  }
+  if (relationship.pairs.length > 16) {
+    return { drop: true, edit: false, reason: "Editing supports up to 16 ordered column pairs." };
+  }
+  return { drop: true, edit: true };
+}
+
+function referentialAction(native: string | null): DiagramReferentialAction {
+  const action = native?.toLowerCase().replaceAll(" ", "_") as DiagramReferentialAction;
+  return Object.hasOwn(referentialLabels, action) ? action : "no_action";
+}
+
+function keyName(change: DiagramChange) {
+  if (change.kind === "replace_foreign_key" || change.kind === "drop_foreign_key") return safe(change.existing.name);
+  if (change.kind === "add_foreign_key") return safe(change.name);
+  return "";
+}
 
 function message(reason: unknown) {
   if (typeof reason === "string") return reason.slice(0, 600);
@@ -43,22 +74,36 @@ function ChangeForm({ edit, source, objects, close, stage }: {
   edit: Edit; source: LiveDiagramTarget; objects: DiagramObject[]; close: () => void;
   stage: (change: DiagramChange, expected: DiagramObject[]) => void;
 }) {
-  const [name, setName] = useState(edit.kind === "rename_table" ? edit.table.name : edit.kind === "rename_column" ? edit.column : "");
+  const existing = edit.kind === "replace_foreign_key" || edit.kind === "drop_foreign_key" ? edit.existing : undefined;
+  const editingKey = edit.kind === "add_foreign_key" || edit.kind === "replace_foreign_key";
+  const dropping = edit.kind === "drop_foreign_key";
+  const needsNewName = edit.kind === "replace_foreign_key" && source.engine === "mariadb";
+  const [name, setName] = useState(edit.kind === "rename_table" ? edit.table.name : edit.kind === "rename_column" ? edit.column : needsNewName ? "" : existing?.name ?? "");
   const [columnType, setColumnType] = useState<DiagramColumnType["kind"]>("integer");
   const [length, setLength] = useState(255);
   const [precision, setPrecision] = useState(18);
   const [scale, setScale] = useState(2);
   const [nullable, setNullable] = useState(true);
   const all = objects.filter(object => object.kind === "table");
-  const [targetId, setTargetId] = useState(edit.kind === "add_foreign_key" && edit.target ? objectId(edit.target) : "");
-  const [pairs, setPairs] = useState<DiagramSchemaPair[]>([edit.kind === "add_foreign_key" && edit.pair ? edit.pair : { source: "", target: "" }]);
-  const [onUpdate, setOnUpdate] = useState<DiagramReferentialAction>("no_action");
-  const [onDelete, setOnDelete] = useState<DiagramReferentialAction>("no_action");
+  const initialTarget = edit.kind === "add_foreign_key" ? edit.target : existing?.target;
+  const [targetId, setTargetId] = useState(initialTarget ? objectId(initialTarget) : "");
+  const [pairs, setPairs] = useState<DiagramSchemaPair[]>(existing?.pairs.map(pair => ({
+    source: pair.source ?? "", target: pair.target ?? "",
+  })) ?? [edit.kind === "add_foreign_key" && edit.pair ? edit.pair : { source: "", target: "" }]);
+  const [onUpdate, setOnUpdate] = useState<DiagramReferentialAction>(referentialAction(existing?.onUpdate ?? null));
+  const [onDelete, setOnDelete] = useState<DiagramReferentialAction>(referentialAction(existing?.onDelete ?? null));
   const target = all.find(object => objectId(object) === targetId);
   const actions = (Object.keys(referentialLabels) as DiagramReferentialAction[]).filter(action =>
     !(action === "restrict" && source.engine === "sqlserver") && !(action === "set_default" && (source.engine === "mysql" || source.engine === "mariadb")));
-  const valid = !!name && (edit.kind === "rename_table" ? name !== edit.table.name : edit.kind === "rename_column" ? name !== edit.column
-    : edit.kind === "add_foreign_key" ? !!target && pairs.every(pair => pair.source && pair.target) : true);
+  const changedKey = !existing || name !== existing.name || targetId !== (existing.target ? objectId(existing.target) : "")
+    || onUpdate !== referentialAction(existing.onUpdate) || onDelete !== referentialAction(existing.onDelete)
+    || pairs.length !== existing.pairs.length
+    || pairs.some((pair, index) => pair.source !== existing.pairs[index].source || pair.target !== existing.pairs[index].target);
+  const valid = dropping || !!name && (edit.kind === "rename_table" ? name !== edit.table.name : edit.kind === "rename_column" ? name !== edit.column
+    : editingKey ? !!target && changedKey && (!needsNewName || name.toLowerCase() !== existing?.name.toLowerCase())
+      && pairs.every(pair => pair.source && pair.target)
+      && new Set(pairs.map(pair => pair.source)).size === pairs.length
+      && new Set(pairs.map(pair => pair.target)).size === pairs.length : true);
   return <Modal title={titles[edit.kind]} close={close}>
     <p className="live-diagram-context">{qualified(edit.table)}</p>
     <form onSubmit={event => {
@@ -72,11 +117,18 @@ function ChangeForm({ edit, source, objects, close, stage }: {
           : columnType === "decimal" ? { kind: columnType, precision, scale } : { kind: columnType };
         stage({ kind: "add_column", table, column: name, nativeType, nullable }, [edit.table]);
       }
-      if (edit.kind === "add_foreign_key" && target) stage({ kind: "add_foreign_key", table, name, target: id(target), pairs, onUpdate, onDelete },
-        objectId(target) === objectId(edit.table) ? [edit.table] : [edit.table, target]);
+      if (edit.kind === "drop_foreign_key") stage({ kind: "drop_foreign_key", table, existing: edit.existing }, [edit.table]);
+      if (editingKey && target) {
+        const definition = { name, target: id(target), pairs, onUpdate, onDelete };
+        const expected = objectId(target) === objectId(edit.table) ? [edit.table] : [edit.table, target];
+        if (edit.kind === "add_foreign_key") stage({ kind: "add_foreign_key", table, ...definition }, expected);
+        else stage({ kind: "replace_foreign_key", table, existing: edit.existing, replacement: definition }, expected);
+      }
     }}>
-      <label>{edit.kind === "add_foreign_key" ? "Constraint name" : edit.kind === "add_column" ? "Column name" : "New name"}
-        <input value={name} maxLength={128} autoFocus required onChange={event => setName(event.target.value)}/></label>
+      {dropping ? <p>Remove the constraint <strong>{safe(edit.existing.name)}</strong>{edit.existing.target && <> referencing <code>{qualified(edit.existing.target)}</code></>}.</p>
+        : <label>{editingKey ? "Constraint name" : edit.kind === "add_column" ? "Column name" : "New name"}
+          <input value={name} maxLength={128} autoFocus required onChange={event => setName(event.target.value)}/></label>}
+      {needsNewName && <p>MariaDB requires a new constraint name when replacing <strong>{safe(edit.existing.name)}</strong>.</p>}
       {edit.kind === "add_column" && <>
         <label>Column type<select value={columnType} onChange={event => setColumnType(event.target.value as DiagramColumnType["kind"])}>
           {Object.entries(types).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -86,7 +138,7 @@ function ChangeForm({ edit, source, objects, close, stage }: {
           <label>Scale<input type="number" min={0} max={precision} required value={scale} onChange={event => setScale(event.target.valueAsNumber)}/></label></div>}
         <label className="live-diagram-toggle"><input type="checkbox" checked={nullable} onChange={event => setNullable(event.target.checked)}/>Allow NULL</label>
       </>}
-      {edit.kind === "add_foreign_key" && <>
+      {editingKey && <>
         <label>Referenced table<select value={targetId} required onChange={event => { setTargetId(event.target.value); setPairs(old => old.map(pair => ({ ...pair, target: "" }))); }}>
           <option value="">Choose a table</option>{all.map(object => <option key={objectId(object)} value={objectId(object)}>{qualified(object)}</option>)}
         </select></label>
@@ -177,14 +229,17 @@ export function useDiagramSchema(source: LiveDiagramTarget | undefined, availabl
       {issue && !reviewOpen && <p role="alert">{issue}</p>}
       {waitingForVerification && <div className="live-diagram-review-pending" role="status"><span>Verify the previous schema change before applying another.</span>
         <button className="live-diagram-button" onClick={() => setReviewOpen(true)}>Open outcome verification</button></div>}
-      <ul>{stages.map(item => <li key={item.id}><span>{titles[item.change.kind]} · <code>{qualified(item.change.table)}</code></span>
+      <ul>{stages.map(item => <li key={item.id}><span>{titles[item.change.kind]} · <code>{qualified(item.change.table)}{keyName(item.change) && <> / {keyName(item.change)}</>}</code></span>
         <button className="live-diagram-button" disabled={!canEdit || waitingForVerification} onClick={() => void prepare(item)}>Review SQL</button>
         <button className="icon-button" aria-label={`Discard ${titles[item.change.kind].toLowerCase()} for ${qualified(item.change.table)}`} disabled={busy || waitingForVerification && review?.stage.id === item.id} onClick={() => setStages(old => old.filter(stage => stage.id !== item.id))}><Icon name="close"/></button></li>)}</ul>
     </section> : null,
     dialogs: <>
       {source && edit && <ChangeForm edit={edit} source={source} objects={objects} close={() => setEdit(null)} stage={stage}/>}
       {source && review && reviewOpen && <Modal title="Review schema SQL" close={closeReview} blocked={busy}>
-        <p>{safe(review.proof.database)} / {qualified(review.stage.change.table)}</p>
+        <p>{safe(review.proof.database)} / {qualified(review.stage.change.table)}{keyName(review.stage.change) && <> / {keyName(review.stage.change)}</>}</p>
+        {review.stage.change.kind === "drop_foreign_key" && <p>After this change, the database will no longer check this reference or run its referential actions.</p>}
+        {review.stage.change.kind === "replace_foreign_key" && <p>The database will replace the constraint and validate the new definition against existing rows.</p>}
+        {source.engine === "sqlite" && review.stage.change.kind === "add_foreign_key" && <p>SQLite rebuilds the table and checks its rows before committing.</p>}
         <pre className="live-diagram-sql">{displaySql(review.proof.sql.join("\n"))}</pre>
         {review.proof.sql.some(statement => statement !== displaySql(statement)) && <p>Invisible characters are shown as Unicode code points.</p>}
         {review.proof.implicitCommit && <p>This engine commits schema changes immediately. The reviewed statement runs once.</p>}

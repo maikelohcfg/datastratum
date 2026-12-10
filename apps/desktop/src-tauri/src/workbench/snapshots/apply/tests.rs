@@ -972,6 +972,7 @@ fn physical_routes_and_mixed_locks_are_explicit() {
         mongo: None,
         key: None,
         mysql: None,
+        sqlserver: None,
     };
     let one = route_identity(&fields, Some("server-key-one"));
     fields.name = "Renamed profile".into();

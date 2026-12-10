@@ -46,6 +46,7 @@ pub enum ProfileEngine {
     Postgresql,
     Mysql,
     Mariadb,
+    Sqlserver,
     Mongodb,
     Redis,
     Valkey,
@@ -71,6 +72,12 @@ impl MysqlProfileEngine {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MysqlProfileSettings {
     pub engine: MysqlProfileEngine,
+    pub ca: Option<ProfileCaIdentity>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SqlServerProfileSettings {
     pub ca: Option<ProfileCaIdentity>,
 }
 
@@ -169,11 +176,16 @@ pub struct ProfileFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub mysql: Option<MysqlProfileSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub sqlserver: Option<SqlServerProfileSettings>,
 }
 
 impl ProfileFields {
     pub fn engine(&self) -> ProfileEngine {
-        if let Some(settings) = &self.mysql {
+        if self.sqlserver.is_some() {
+            ProfileEngine::Sqlserver
+        } else if let Some(settings) = &self.mysql {
             match settings.engine {
                 MysqlProfileEngine::Mysql => ProfileEngine::Mysql,
                 MysqlProfileEngine::Mariadb => ProfileEngine::Mariadb,
@@ -191,7 +203,9 @@ impl ProfileFields {
     }
 
     pub fn ca(&self) -> Option<&ProfileCaIdentity> {
-        if let Some(settings) = &self.mysql {
+        if let Some(settings) = &self.sqlserver {
+            settings.ca.as_ref()
+        } else if let Some(settings) = &self.mysql {
             settings.ca.as_ref()
         } else if let Some(key) = &self.key {
             key.ca.as_ref()
@@ -225,6 +239,7 @@ impl ProfileFields {
         }
         match self.engine() {
             ProfileEngine::Postgresql => "postgres",
+            ProfileEngine::Sqlserver => "master",
             ProfileEngine::Mongodb => "admin",
             ProfileEngine::Redis | ProfileEngine::Valkey => "0",
             ProfileEngine::Mysql | ProfileEngine::Mariadb => "",

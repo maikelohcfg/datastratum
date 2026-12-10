@@ -10,6 +10,7 @@ use crate::{Event, PageLimits, Session, ToSql};
 const MAX_ROWS: u16 = 500;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_FILTER_BYTES: usize = 64 * 1024;
+const MAX_OFFSET: usize = 500_000;
 
 /// Native handles contain actual database values and must never enter IPC or logs.
 #[derive(Clone, PartialEq, Eq)]
@@ -59,15 +60,20 @@ pub struct TableRow {
 pub struct PageCursor {
     source: Arc<Table>,
     query: TableQuery,
+    position: PagePosition,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum PagePosition {
     /// Nullable, server-formatted text, in full effective sort order.
-    after: Vec<Option<String>>,
+    Key(Vec<Option<String>>),
+    Offset(usize),
 }
 
 pub struct TablePage {
     pub rows: Vec<TableRow>,
     pub next: Option<PageCursor>,
-    /// For a relation without a reliable key, a bounded first page can have
-    /// more rows without a continuation. Identical visible rows stay distinct.
+    /// More rows were observed, including when the browsing limit was reached.
     pub has_more: bool,
 }
 
@@ -379,6 +385,7 @@ pub(super) struct ReadPlan {
     pub(super) parameters: Vec<String>,
     order: Vec<TableSort>,
     pub(super) marker: usize,
+    offset: usize,
 }
 
 impl ReadPlan {
@@ -440,6 +447,20 @@ impl ReadPlan {
                     projection.push(format!("ds.{}::pg_catalog.text", c.quoted_name()));
                 }
             }
+        } else if mode == ReadMode::Browse {
+            let columns = table
+                .visible_columns()
+                .filter(|column| {
+                    column.comparable() && !order.iter().any(|sort| sort.column == column.attnum)
+                })
+                .take(8 - order.len())
+                .map(|column| TableSort {
+                    column: column.attnum,
+                    descending: false,
+                    nulls_first: false,
+                })
+                .collect::<Vec<_>>();
+            order.extend(columns);
         }
         if mode != ReadMode::Export && table.mutable_relation() {
             projection.push("ds.tableoid".into());
@@ -523,12 +544,19 @@ impl ReadPlan {
                 )
             });
         }
-        if let Some(cursor) = after {
-            if table.key.is_none() || cursor.after.len() != order.len() {
-                return Err(TableError::StaleHandle);
+        let offset = match after.map(|cursor| &cursor.position) {
+            Some(PagePosition::Key(values))
+                if table.key.is_some() && values.len() == order.len() =>
+            {
+                predicates.push(seek(table, &order, values, &mut parameters)?);
+                0
             }
-            predicates.push(seek(table, &order, &cursor.after, &mut parameters)?);
-        }
+            Some(PagePosition::Offset(offset)) if table.key.is_none() && *offset <= MAX_OFFSET => {
+                *offset
+            }
+            Some(_) => return Err(TableError::StaleHandle),
+            None => 0,
+        };
         let mut sql = format!(
             "SELECT {} FROM {} AS ds",
             projection.join(", "),
@@ -555,12 +583,16 @@ impl ReadPlan {
         // The interpolated count is a validated small integer, never input SQL.
         if mode != ReadMode::Export {
             write!(&mut sql, " LIMIT {}", u32::from(query.limit) + 1).expect("String write");
+            if offset > 0 {
+                write!(&mut sql, " OFFSET {offset}").expect("String write");
+            }
         }
         Ok(Self {
             sql,
             parameters,
             order,
             marker,
+            offset,
         })
     }
 
@@ -678,10 +710,18 @@ impl ReadPlan {
                 source: Arc::clone(&source),
             });
         }
-        let next = (has_more && table.key.is_some()).then(|| PageCursor {
+        let position = if !has_more || rows.is_empty() {
+            None
+        } else if table.key.is_some() {
+            Some(PagePosition::Key(after))
+        } else {
+            let next = self.offset + rows.len();
+            (next <= MAX_OFFSET).then_some(PagePosition::Offset(next))
+        };
+        let next = position.map(|position| PageCursor {
             source,
             query: query.clone(),
-            after,
+            position,
         });
         Ok(TablePage {
             rows,

@@ -94,7 +94,7 @@ pub(super) async fn open(
 ) -> Result<Endpoint, String> {
     const STALE: &str = "This movement endpoint is no longer open in the current workbench window.";
     let key = Uuid::parse_str(&id.workspace_id).map_err(|_| STALE)?;
-    Uuid::parse_str(&id.session_id).map_err(|_| STALE)?;
+    let session_id = Uuid::parse_str(&id.session_id).map_err(|_| STALE)?;
     let workspace = workspaces
         .get_for(owner, key)
         .filter(|workspace| !workspace.is_closing())
@@ -144,7 +144,15 @@ pub(super) async fn open(
                     .await
                     .map(Endpoint::Native);
             }
-            Sqlserver => return Err(STALE.into()),
+            Sqlserver => {
+                let source = workspace
+                    .workbench
+                    .sqlserver_source(session_id, sqlserver)
+                    .await?;
+                sqlserver
+                    .movement_saved_catalog(owner, endpoint, workspace.clone(), source)
+                    .await?
+            }
         };
         return Ok(Endpoint::Relational(relational));
     }

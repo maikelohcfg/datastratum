@@ -15,6 +15,7 @@ export const MAX_AI_EXPLORE_BYTES = 12288 as const;
 export const MONGO_MAX_PAGE_ROWS = 100 as const;
 export const MONGO_MAX_PAGE_BYTES = 1048576 as const;
 export const MONGO_MAX_DOCUMENT_BYTES = 262144 as const;
+export const MOVEMENT_MAX_TABLES = 64 as const;
 export const MONGO_MAX_FILTER_BYTES = 8192 as const;
 
 export type AiIndexQuery = { projection: string, equality: string, ordering: string, value: string, };
@@ -560,11 +561,21 @@ export type DiagramObject = { schema: string, name: string, kind: DiagramObjectK
 
 export type DiagramPair = { source: string | null, target: string | null, };
 
+export type DiagramForeignKeyEnforcement = "enforced" | "unvalidated" | "disabled" | "connection_dependent";
+
 export type DiagramRelationship = { source: DiagramObjectRef,
 /**
  * The native catalog can expose a constraint without showing its target.
  */
-target: DiagramObjectRef | null, name: string, pairs: Array<DiagramPair>, onUpdate: string | null, onDelete: string | null, };
+target: DiagramObjectRef | null, name: string, pairs: Array<DiagramPair>, onUpdate: string | null, onDelete: string | null, enforcement: DiagramForeignKeyEnforcement,
+/**
+ * Opaque key identity where the native catalog exposes one.
+ */
+nativeId: string | null,
+/**
+ * The basic replacement form would discard native properties of this key.
+ */
+advanced: boolean, };
 
 export type LiveDiagram = { engine: DiagramEngine, database: string, objects: Array<DiagramObject>, relationships: Array<DiagramRelationship>, notes: Array<string>, nextAfter: DiagramObjectRef | null, };
 
@@ -574,7 +585,9 @@ export type DiagramReferentialAction = "no_action" | "restrict" | "cascade" | "s
 
 export type DiagramSchemaPair = { source: string, target: string, };
 
-export type DiagramChange = { "kind": "rename_table", table: DiagramObjectRef, name: string, } | { "kind": "rename_column", table: DiagramObjectRef, column: string, name: string, } | { "kind": "add_column", table: DiagramObjectRef, column: string, nativeType: DiagramColumnType, nullable: boolean, } | { "kind": "add_foreign_key", table: DiagramObjectRef, name: string, target: DiagramObjectRef, pairs: Array<DiagramSchemaPair>, onUpdate: DiagramReferentialAction, onDelete: DiagramReferentialAction, };
+export type DiagramForeignKeyDefinition = { name: string, target: DiagramObjectRef, pairs: Array<DiagramSchemaPair>, onUpdate: DiagramReferentialAction, onDelete: DiagramReferentialAction, };
+
+export type DiagramChange = { "kind": "rename_table", table: DiagramObjectRef, name: string, } | { "kind": "rename_column", table: DiagramObjectRef, column: string, name: string, } | { "kind": "add_column", table: DiagramObjectRef, column: string, nativeType: DiagramColumnType, nullable: boolean, } | { "kind": "add_foreign_key", table: DiagramObjectRef, name: string, target: DiagramObjectRef, pairs: Array<DiagramSchemaPair>, onUpdate: DiagramReferentialAction, onDelete: DiagramReferentialAction, } | { "kind": "drop_foreign_key", table: DiagramObjectRef, existing: DiagramRelationship, } | { "kind": "replace_foreign_key", table: DiagramObjectRef, existing: DiagramRelationship, replacement: DiagramForeignKeyDefinition, };
 
 export type DiagramSchemaOutcomeKind = "applied" | "drifted" | "failed" | "outcome_unknown" | "observed_baseline" | "observed_change";
 
@@ -628,25 +641,37 @@ export type MovementObjects = { objects: Array<DiagramObjectRef>, nextAfter: Dia
 
 export type MovementColumnMapping = { source: string, destination: string, };
 
+export type MovementWriteMode = "append" | "insert_missing" | "upsert" | "update_only";
+
+export type MovementTableAction = "copy" | "create" | "skip";
+
+export type MovementTableRequest = { source: DiagramObjectRef, destination: DiagramObjectRef | null, action: MovementTableAction, mappings: Array<MovementColumnMapping> | null, writeMode: MovementWriteMode, matchColumns?: Array<string> | null, };
+
 export type MovementRequest = { mode: MovementMode, source: MovementEndpointId, sourceObjects: Array<DiagramObjectRef>, destination: MovementEndpointId, destinationObject: DiagramObjectRef | null, destinationNamespace: string | null,
 /**
  * None proposes exact-name mappings. Some is the operator's mapping.
  */
-mappings: Array<MovementColumnMapping> | null, };
+mappings: Array<MovementColumnMapping> | null, tables?: Array<MovementTableRequest> | null, resumeFrom?: string | null, };
 
-export type MovementColumnInfo = { name: string, nativeType: string, nullable: boolean, writable: boolean, required: boolean, };
+export type MovementColumnInfo = { name: string, nativeType: string, nullable: boolean, writable: boolean, updatable?: boolean, required: boolean, };
 
 export type MovementMappingReview = { mapping: MovementColumnMapping, sourceType: string, destinationType: string, issue: string | null, };
 
 export type MovementStep = { description: string, statement: string | null, };
 
-export type MovementReview = { id: string, request: MovementRequest, source: MovementEndpoint, destination: MovementEndpoint, sourceColumns: Array<MovementColumnInfo>, destinationColumns: Array<MovementColumnInfo>, mappings: Array<MovementMappingReview>, steps: Array<MovementStep>, issues: Array<string>, };
+export type MovementTableReview = { table: MovementTableRequest, sourceColumns: Array<MovementColumnInfo>, destinationColumns: Array<MovementColumnInfo>, mappings: Array<MovementMappingReview>, matchColumns: Array<string>, matchCandidates?: Array<Array<string>>, steps: Array<MovementStep>, issues: Array<string>, };
+
+export type MovementReview = { id: string, request: MovementRequest, source: MovementEndpoint, destination: MovementEndpoint, sourceColumns: Array<MovementColumnInfo>, destinationColumns: Array<MovementColumnInfo>, mappings: Array<MovementMappingReview>, steps: Array<MovementStep>, issues: Array<string>, tables?: Array<MovementTableReview>, };
 
 export type MovementPhase = "running" | "verified" | "failed" | "partial" | "stopped" | "outcome_unknown";
 
-export type MovementReceipt = { id: string, phase: MovementPhase, rowsCommitted: string, rowsVerified: string, stepsCommitted: number, stepsVerified: number, message: string, };
+export type MovementTablePhase = "pending" | "running" | "verified" | "failed" | "partial" | "stopped" | "outcome_unknown" | "skipped";
 
-export type MovementHistory = { mode: MovementMode, source: string, destination: string, receipt: MovementReceipt, };
+export type MovementTableReceipt = { source: DiagramObjectRef, destination: DiagramObjectRef | null, phase: MovementTablePhase, rowsInserted: string, rowsUpdated: string, rowsSkipped: string, rowsVerified: string, message: string, };
+
+export type MovementReceipt = { id: string, phase: MovementPhase, rowsCommitted: string, rowsVerified: string, stepsCommitted: number, stepsVerified: number, message: string, tables?: Array<MovementTableReceipt>, resumable?: boolean, };
+
+export type MovementHistory = { mode: MovementMode, source: string, destination: string, receipt: MovementReceipt, request?: MovementRequest | null, };
 
 export type SnapshotCoverage = "captured_scope" | "limited";
 
@@ -1175,7 +1200,7 @@ export type ProfileAuthentication = "password" | "none";
 
 export type ProfileCredentialScope = "database" | "server";
 
-export type ProfileEngine = "postgresql" | "mysql" | "mariadb" | "mongodb" | "redis" | "valkey";
+export type ProfileEngine = "postgresql" | "mysql" | "mariadb" | "sqlserver" | "mongodb" | "redis" | "valkey";
 
 export type KeyProfileEngine = "redis" | "valkey";
 
@@ -1199,7 +1224,7 @@ credentialScope?: ProfileCredentialScope | null,
 /**
  * Absent in earlier PostgreSQL profiles and clients.
  */
-mongo?: MongoProfileSettings | null, key?: KeyProfileSettings | null, mysql?: MysqlProfileSettings | null, };
+mongo?: MongoProfileSettings | null, key?: KeyProfileSettings | null, mysql?: MysqlProfileSettings | null, sqlserver?: SqlServerProfileSettings | null, };
 
 export type ProfileSummary = { id: string, revision: number, fields: ProfileFields, credentialAttached: boolean, };
 
@@ -1210,6 +1235,8 @@ export type ProfileCheckStatus = "ok" | "unavailable" | "needs_host_key" | "chan
 export type MysqlProfileEngine = "mysql" | "mariadb";
 
 export type MysqlProfileSettings = { engine: MysqlProfileEngine, ca: ProfileCaIdentity | null, };
+
+export type SqlServerProfileSettings = { ca: ProfileCaIdentity | null, };
 
 export type MysqlIdentityState = "reported" | "mismatch" | "unknown" | "conflicting" | "unavailable" | "database_mismatch";
 

@@ -144,7 +144,9 @@ impl Session {
             } => columns
                 .iter()
                 .any(|field| field.name == *column && field.nullable == Some(*nullable)),
-            DiagramChange::AddForeignKey { .. } => false,
+            DiagramChange::AddForeignKey { .. }
+            | DiagramChange::DropForeignKey { .. }
+            | DiagramChange::ReplaceForeignKey { .. } => false,
         };
         if verified {
             Ok(())

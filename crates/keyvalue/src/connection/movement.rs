@@ -1,9 +1,10 @@
-//! Binary-safe key images and atomic, non-overwriting restore batches.
+//! Binary-safe key images and atomic restore batches.
 use super::{Endpoint, Identity, KeyConnection, Session};
 use crate::{
     Error, IO_DEADLINE, KEY_BYTES, KeyScan,
     resp::{Header, Wire},
 };
+use datastratum_core::{MovementRowDisposition, MovementWriteMode};
 use std::{collections::HashSet, sync::Arc};
 use tokio::time::timeout;
 
@@ -59,45 +60,89 @@ if type(info) ~= 'string' or type(time) ~= 'table' or time.err then return {2} e
 if not (info:find('\nmaxmemory:0\r\n', 1, true) or
         info:find('\nmaxmemory_policy:noeviction\r\n', 1, true)) then return {1} end
 local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
-local function args(i, key)
-  local native, ttl, image = ARGV[3*i-2], ARGV[3*i-1], ARGV[3*i]
+local mode = ARGV[1]
+local function args(native, ttl, image, key, replace)
   if native == 'S' then
-    if ttl == '0' then return 'GET', ttl, image, {'SET', key, image, 'NX'} end
-    return 'GET', ttl, image, {'SET', key, image, 'NX', 'PXAT', ttl}
+    local write = {'SET', key, image, replace and 'XX' or 'NX'}
+    if ttl ~= '0' then write[#write+1] = 'PXAT'; write[#write+1] = ttl end
+    return 'GET', write
   end
-  return 'DUMP', ttl, image, {'RESTORE', key, ttl, image, 'ABSTTL'}
+  local write = {'RESTORE', key, ttl, image, 'ABSTTL'}
+  if replace then write[#write+1] = 'REPLACE' end
+  return 'DUMP', write
+end
+local dispositions, inputs, originals = {}, {}, {}
+local original_bytes = 0
+local function image_matches(key, read, ttl, image)
+  local observed, expiry = redis.pcall(read, key), redis.pcall('PEXPIRETIME', key)
+  return observed == image and expiry == (ttl == '0' and -1 or tonumber(ttl))
 end
 for i, key in ipairs(KEYS) do
-  local read, ttl, _, write = args(i, key)
-  if not (redis.acl_check_cmd('EXISTS', key) and redis.acl_check_cmd('DEL', key) and
-    redis.acl_check_cmd(read, key) and redis.acl_check_cmd('PEXPIRETIME', key) and
-    redis.acl_check_cmd(unpack(write))) then return {2} end
-  if redis.call('EXISTS', key) ~= 0 then return {3} end
-  if ttl ~= '0' and tonumber(ttl) <= now then return {4} end
+  if not redis.acl_check_cmd('EXISTS', key) then return {2} end
+  local exists = redis.call('EXISTS', key) ~= 0
+  if exists and mode == 'append' then return {3} end
+  if (exists and mode == 'insert') or (not exists and mode == 'update') then
+    dispositions[i] = 3
+  else
+    local native, ttl, image = ARGV[3*i-1], ARGV[3*i], ARGV[3*i+1]
+    local read, write = args(native, ttl, image, key, exists)
+    if not (redis.acl_check_cmd('DEL', key) and redis.acl_check_cmd(read, key) and
+      redis.acl_check_cmd('PEXPIRETIME', key) and redis.acl_check_cmd(unpack(write))) then return {2} end
+    if ttl ~= '0' and tonumber(ttl) <= now then return {4} end
+    dispositions[i] = exists and 2 or 1
+    inputs[i] = {read, ttl, image, write}
+    if exists then
+      if not (redis.acl_check_cmd('TYPE', key) and redis.acl_check_cmd('MEMORY', 'USAGE', key)) then return {2} end
+      local memory = redis.pcall('MEMORY', 'USAGE', key)
+      if type(memory) ~= 'number' or memory > 4194304 then return {8} end
+      local kind = redis.call('TYPE', key).ok
+      if kind ~= 'string' and kind ~= 'hash' and kind ~= 'list' and kind ~= 'set' and
+        kind ~= 'zset' and kind ~= 'stream' then return {9} end
+      local old_native = kind == 'string' and 'S' or 'D'
+      local old_read = old_native == 'S' and 'GET' or 'DUMP'
+      if not redis.acl_check_cmd(old_read, key) then return {2} end
+      local old_image, old_ttl = redis.pcall(old_read, key), redis.pcall('PEXPIRETIME', key)
+      if type(old_image) ~= 'string' or type(old_ttl) ~= 'number' or
+        old_ttl < -1 or old_ttl > 9007199254740991 then return {7} end
+      old_ttl = old_ttl == -1 and '0' or string.format('%.0f', old_ttl)
+      original_bytes = original_bytes + #old_image
+      if original_bytes > 1048576 then return {8} end
+      local _, restore = args(old_native, old_ttl, old_image, key, true)
+      if not redis.acl_check_cmd(unpack(restore)) then return {2} end
+      originals[i] = {old_read, old_ttl, old_image, restore}
+    end
+  end
 end
 local restored = {}
 local function failure(result)
-  if #restored > 0 then
-    local removed = redis.pcall('DEL', unpack(restored))
-    if removed ~= #restored then return {5} end
+  local uncertain = false
+  for _, i in ipairs(restored) do
+    local original, key = originals[i], KEYS[i]
+    if original then
+      local read, ttl, image, write = unpack(original)
+      local repaired = redis.pcall(unpack(write))
+      if type(repaired) ~= 'table' or repaired.ok ~= 'OK' or
+        not image_matches(key, read, ttl, image) then uncertain = true end
+    elseif redis.pcall('DEL', key) ~= 1 then
+      uncertain = true
+    end
   end
-  return result
+  return uncertain and {5} or result
 end
 local function error_code(reply)
   return type(reply) == 'table' and type(reply.err) == 'string' and
     reply.err:match('^([A-Z][A-Z0-9_]*)') or 'ERR'
 end
 for i, key in ipairs(KEYS) do
-  local read, ttl, image, write = args(i, key)
-  local result = redis.pcall(unpack(write))
-  if type(result) ~= 'table' or result.ok ~= 'OK' then return failure({6, error_code(result)}) end
-  restored[#restored+1] = key
-  local observed, expires = redis.pcall(read, key), redis.pcall('PEXPIRETIME', key)
-  if observed ~= image or expires ~= (ttl == '0' and -1 or tonumber(ttl)) then
-    return failure({7})
+  if inputs[i] then
+    local read, ttl, image, write = unpack(inputs[i])
+    local result = redis.pcall(unpack(write))
+    if type(result) ~= 'table' or result.ok ~= 'OK' then return failure({6, error_code(result)}) end
+    restored[#restored+1] = i
+    if not image_matches(key, read, ttl, image) then return failure({7}) end
   end
 end
-return {0}
+return {0, dispositions}
 "#;
 
 impl KeyConnection {
@@ -148,6 +193,16 @@ impl KeyMovement {
     }
 
     pub async fn append(&self, rows: &[KeyImage]) -> Result<KeyMovementOutcome, Error> {
+        self.write_keyed(rows, MovementWriteMode::Append)
+            .await
+            .map(|(outcome, _)| outcome)
+    }
+
+    pub async fn write_keyed(
+        &self,
+        rows: &[KeyImage],
+        mode: MovementWriteMode,
+    ) -> Result<(KeyMovementOutcome, Vec<MovementRowDisposition>), Error> {
         if rows.is_empty() || rows.len() > PAGE_KEYS {
             return Err(Error::MovementLimit);
         }
@@ -183,6 +238,12 @@ impl KeyMovement {
             .collect::<Vec<_>>();
         let mut arguments = vec![b"EVAL".as_slice(), RESTORE_BATCH, count.as_bytes()];
         arguments.extend(rows.iter().map(|row| row.key.as_slice()));
+        arguments.push(match mode {
+            MovementWriteMode::Append => b"append",
+            MovementWriteMode::InsertMissing => b"insert",
+            MovementWriteMode::Upsert => b"upsert",
+            MovementWriteMode::UpdateOnly => b"update",
+        });
         for (row, expiry) in rows.iter().zip(&expiry) {
             arguments.extend([row.payload.tag(), expiry.as_bytes(), row.payload.bytes()]);
         }
@@ -195,6 +256,21 @@ impl KeyMovement {
             let Header::Integer(result) = wire.header().await? else {
                 return Err(Error::Protocol);
             };
+            if result == 0 && length == 2 {
+                if !matches!(wire.header().await?, Header::Array(count) if count == rows.len() as u64) {
+                    return Err(Error::Protocol);
+                }
+                let mut dispositions = Vec::with_capacity(rows.len());
+                for _ in rows {
+                    dispositions.push(match wire.header().await? {
+                        Header::Integer(1) => MovementRowDisposition::Inserted,
+                        Header::Integer(2) => MovementRowDisposition::Updated,
+                        Header::Integer(3) => MovementRowDisposition::Skipped,
+                        _ => return Err(Error::Protocol),
+                    });
+                }
+                return Ok((KeyMovementOutcome::Committed, dispositions));
+            }
             let code = if length == 2 {
                 let Header::Bulk(size) = wire.header().await? else {
                     return Err(Error::Protocol);
@@ -211,8 +287,7 @@ impl KeyMovement {
             } else {
                 None
             };
-            Ok(match (result, code) {
-                (0, None) => KeyMovementOutcome::Committed,
+            let outcome = match (result, code) {
                 (1, None) => KeyMovementOutcome::Rejected(Error::MovementEviction),
                 (2, None) => KeyMovementOutcome::Rejected(Error::MovementPermission),
                 (3, None) => KeyMovementOutcome::Rejected(Error::MovementExists),
@@ -220,8 +295,11 @@ impl KeyMovement {
                 (5, None) => KeyMovementOutcome::Unknown(Error::MovementRollback),
                 (6, Some(code)) => KeyMovementOutcome::Rejected(Error::MovementRestore(code)),
                 (7, None) => KeyMovementOutcome::Rejected(Error::MovementRoundTrip),
+                (8, None) => KeyMovementOutcome::Rejected(Error::MovementLimit),
+                (9, None) => KeyMovementOutcome::Rejected(Error::MovementType),
                 _ => return Err(Error::Protocol),
-            })
+            };
+            Ok((outcome, Vec::new()))
         })
         .await;
         Ok(match response {
@@ -230,10 +308,10 @@ impl KeyMovement {
                 if matches!(&error, Error::Server { code, .. }
                 if matches!(code.as_str(), "NOPERM" | "OOM" | "READONLY" | "NOAUTH")) =>
             {
-                KeyMovementOutcome::Rejected(error)
+                (KeyMovementOutcome::Rejected(error), Vec::new())
             }
-            Ok(Err(error)) => KeyMovementOutcome::Unknown(error),
-            Err(_) => KeyMovementOutcome::Unknown(Error::TimedOut),
+            Ok(Err(error)) => (KeyMovementOutcome::Unknown(error), Vec::new()),
+            Err(_) => (KeyMovementOutcome::Unknown(Error::TimedOut), Vec::new()),
         })
     }
 }
@@ -467,6 +545,74 @@ mod tests {
         assert!(observed.image(b"would-be-new").await.unwrap().is_none());
         assert!(observed.image(b"").await.unwrap().as_ref() == Some(&images[0]));
 
+        use MovementRowDisposition::{Inserted, Skipped, Updated};
+        use MovementWriteMode::{InsertMissing, UpdateOnly, Upsert};
+        let update = KeyImage {
+            key: images[1].key.clone(),
+            payload: KeyPayload::String(b"reviewed update".to_vec()),
+            expires_at: images[1].expires_at,
+        };
+        let addition = KeyImage {
+            key: b"reviewed addition".to_vec(),
+            payload: KeyPayload::String(b"new value".to_vec()),
+            expires_at: None,
+        };
+        let keyed = [update, addition];
+        let (outcome, dispositions) = destination.write_keyed(&keyed, UpdateOnly).await.unwrap();
+        assert!(matches!(outcome, KeyMovementOutcome::Committed));
+        assert_eq!(dispositions, [Updated, Skipped]);
+        assert!(observed.image(&keyed[0].key).await.unwrap().as_ref() == Some(&keyed[0]));
+        assert!(observed.image(&keyed[1].key).await.unwrap().is_none());
+        let (outcome, dispositions) = destination
+            .write_keyed(&keyed, InsertMissing)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, KeyMovementOutcome::Committed));
+        assert_eq!(dispositions, [Skipped, Inserted]);
+        assert!(observed.image(&keyed[1].key).await.unwrap().as_ref() == Some(&keyed[1]));
+        let (_, dispositions) = destination
+            .write_keyed(&keyed, InsertMissing)
+            .await
+            .unwrap();
+        assert_eq!(dispositions, [Skipped, Skipped]);
+        let (outcome, dispositions) = destination.write_keyed(&keyed, Upsert).await.unwrap();
+        assert!(matches!(outcome, KeyMovementOutcome::Committed));
+        assert_eq!(dispositions, [Updated, Updated]);
+        let mut cleanup = destination.open().await.unwrap();
+        assert!(matches!(
+            cleanup
+                .reply("DEL", &[b"DEL", &keyed[1].key])
+                .await
+                .unwrap(),
+            Header::Integer(1)
+        ));
+        assert!(matches!(
+            destination
+                .write_keyed(std::slice::from_ref(&images[1]), Upsert)
+                .await
+                .unwrap(),
+            (KeyMovementOutcome::Committed, _)
+        ));
+
+        let overwrite = KeyImage {
+            key: images[0].key.clone(),
+            payload: KeyPayload::String(b"must roll back".to_vec()),
+            expires_at: Some(deadline),
+        };
+        let corrupt = KeyImage {
+            key: b"incompatible".to_vec(),
+            payload: KeyPayload::Dump(vec![b'x'; 13]),
+            expires_at: None,
+        };
+        assert!(matches!(
+            destination
+                .write_keyed(&[overwrite, corrupt], Upsert)
+                .await
+                .unwrap(),
+            (KeyMovementOutcome::Rejected(Error::MovementRestore(_)), _)
+        ));
+        assert!(observed.image(b"").await.unwrap().as_ref() == Some(&images[0]));
+
         new_key = KeyImage {
             key: b"valid".to_vec(),
             payload: KeyPayload::String(images[0].payload.bytes().to_vec()),
@@ -562,6 +708,34 @@ mod tests {
         assert!(matches!(
             local.append(std::slice::from_ref(&hash)).await.unwrap(),
             KeyMovementOutcome::Committed
+        ));
+        assert!(
+            local
+                .reader()
+                .await
+                .unwrap()
+                .image(b"hash")
+                .await
+                .unwrap()
+                .as_ref()
+                == Some(&hash)
+        );
+        let overwrite_hash = KeyImage {
+            key: hash.key.clone(),
+            payload: KeyPayload::String(b"replace the complete native value".to_vec()),
+            expires_at: Some(deadline),
+        };
+        let corrupt = KeyImage {
+            key: b"cannot-restore".to_vec(),
+            payload: KeyPayload::Dump(vec![b'x'; 13]),
+            expires_at: None,
+        };
+        assert!(matches!(
+            local
+                .write_keyed(&[overwrite_hash, corrupt], Upsert)
+                .await
+                .unwrap(),
+            (KeyMovementOutcome::Rejected(Error::MovementRestore(_)), _)
         ));
         assert!(
             local

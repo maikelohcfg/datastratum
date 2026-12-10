@@ -13,9 +13,11 @@ export type ExplorerAction =
   | { kind: "query" }
   | { kind: "object"; schema: string; object: ObjectSummary }
   | { kind: "mysql-object"; after: string | null; name: string; search: string }
+  | { kind: "sqlserver-object"; id: number; schema: string; name: string; objectKind: string }
   | { kind: "diagram-object"; object: DiagramObjectRef }
   | { kind: "sqlite-object"; selection: TableSelection }
   | { kind: "transfer-object"; object: ExplorerObject }
+  | { kind: "transfer-database"; sessionId: string }
   | { kind: "migrate-database"; sessionId: string }
   | { kind: "duck-data"; tableId: string | null }
   | { kind: "schema"; schema: string }

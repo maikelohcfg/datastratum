@@ -18,7 +18,7 @@ use datastratum_core::{
     KeyProfileEngine, KeyProfileSettings, MongoProfileSettings, MysqlProfileEngine,
     MysqlProfileSettings, ProfileAuthentication, ProfileCaIdentity, ProfileCredentialScope,
     ProfileEngine, ProfileEnvironment, ProfileFields, ProfileStorage, ProfileTransport,
-    SshSettings,
+    SqlServerProfileSettings, SshSettings,
 };
 use datastratum_credentials::{CredentialRef, CredentialStorage};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -122,6 +122,7 @@ fn stored_engine(
         ("valkey", true, false) => Ok(ProfileEngine::Valkey),
         ("mysql", true, false) => Ok(ProfileEngine::Mysql),
         ("mariadb", true, false) => Ok(ProfileEngine::Mariadb),
+        ("sqlserver", true, false) => Ok(ProfileEngine::Sqlserver),
         _ => Err(Error::Corrupt),
     }
 }
@@ -216,9 +217,11 @@ fn decode(row: &rusqlite::Row<'_>) -> Result<StoredProfile, Error> {
         mongo: None,
         key: None,
         mysql: None,
+        sqlserver: None,
     };
     match engine {
         ProfileEngine::Postgresql => {}
+        ProfileEngine::Sqlserver => fields.sqlserver = Some(SqlServerProfileSettings { ca }),
         ProfileEngine::Mongodb => fields.mongo = Some(MongoProfileSettings { auth_database, ca }),
         ProfileEngine::Redis | ProfileEngine::Valkey => {
             let family = if engine == ProfileEngine::Redis {
@@ -477,6 +480,7 @@ impl ProfileStore {
                 ProfileEngine::Valkey => "valkey",
                 ProfileEngine::Mysql => "mysql",
                 ProfileEngine::Mariadb => "mariadb",
+                ProfileEngine::Sqlserver => "sqlserver",
             },
             fields.transport.map(|mode| match mode {
                 ProfileTransport::VerifiedTls => "verified_tls",

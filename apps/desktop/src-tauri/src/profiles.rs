@@ -260,6 +260,7 @@ fn initial_fields(engine: ProfileEngine) -> ProfileFields {
     let (port, database, key_engine) = match engine {
         ProfileEngine::Postgresql => (5432, "", None),
         ProfileEngine::Mysql | ProfileEngine::Mariadb => (3306, "", None),
+        ProfileEngine::Sqlserver => (1433, "", None),
         ProfileEngine::Mongodb => (27017, "", None),
         ProfileEngine::Redis => (6379, "0", Some(KeyProfileEngine::Redis)),
         ProfileEngine::Valkey => (6379, "0", Some(KeyProfileEngine::Valkey)),
@@ -283,6 +284,7 @@ fn initial_fields(engine: ProfileEngine) -> ProfileFields {
             _ => None,
         }
         .map(|engine| datastratum_core::MysqlProfileSettings { engine, ca: None }),
+        sqlserver: (engine == ProfileEngine::Sqlserver).then(Default::default),
         key: key_engine.map(|engine| KeyProfileSettings { engine, ca: None }),
     }
 }
@@ -826,10 +828,16 @@ impl Registry {
         cert: SelectedCa,
     ) -> Result<ProfileDraft, String> {
         self.can_select_ca(id, &fields)?;
-        let ca = match (&mut fields.mongo, &mut fields.key, &mut fields.mysql) {
-            (None, None, Some(mysql)) => &mut mysql.ca,
-            (Some(mongo), None, None) => &mut mongo.ca,
-            (None, Some(key), None) => &mut key.ca,
+        let ca = match (
+            &mut fields.mongo,
+            &mut fields.key,
+            &mut fields.mysql,
+            &mut fields.sqlserver,
+        ) {
+            (None, None, Some(mysql), None) => &mut mysql.ca,
+            (Some(mongo), None, None, None) => &mut mongo.ca,
+            (None, Some(key), None, None) => &mut key.ca,
+            (None, None, None, Some(sqlserver)) => &mut sqlserver.ca,
             _ => return Err("This profile cannot use a selected certificate authority.".into()),
         };
         *ca = Some(cert.identity().clone());

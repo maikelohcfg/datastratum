@@ -216,6 +216,7 @@ pub(super) struct Shape {
     pub fields: Vec<Field>,
     pub key: Option<usize>,
     pub keys: Vec<usize>,
+    has_primary: bool,
     pub delete: bool,
     full_select: bool,
     definition: Option<String>,
@@ -281,6 +282,12 @@ impl Shape {
             hash.update(field.len().to_le_bytes());
             hash.update(field);
         }
+        for field in &self.fields {
+            hash.update([u8::from(field.nullable)]);
+        }
+        for &key in &self.keys {
+            hash.update(key.to_le_bytes());
+        }
         hash.finalize().into()
     }
     pub async fn load(
@@ -289,7 +296,16 @@ impl Shape {
         object: &CatalogObject,
         family: Option<Family>,
     ) -> Res<Self> {
-        Self::load_bounded(conn, db, object, family, MAX_COLUMNS).await
+        Self::load_bounded(conn, db, object, family, MAX_COLUMNS, false).await
+    }
+
+    pub async fn load_movement(
+        conn: &mut Conn,
+        db: &str,
+        object: &CatalogObject,
+        family: Option<Family>,
+    ) -> Res<Self> {
+        Self::load_bounded(conn, db, object, family, MAX_CATALOG_COLUMNS, true).await
     }
 
     pub async fn load_grid(
@@ -304,7 +320,8 @@ impl Shape {
         }) {
             return Err(TableFailure::Invalid.into());
         }
-        let shape = Self::load_bounded(conn, db, object, family, MAX_CATALOG_COLUMNS).await?;
+        let shape =
+            Self::load_bounded(conn, db, object, family, MAX_CATALOG_COLUMNS, false).await?;
         let available = shape
             .fields
             .iter()
@@ -379,6 +396,7 @@ impl Shape {
         object: &CatalogObject,
         family: Option<Family>,
         capacity: usize,
+        movement: bool,
     ) -> Res<Self> {
         if !valid(db)
             || !valid(&object.name)
@@ -501,6 +519,7 @@ impl Shape {
             .filter(|(_, field)| field.primary > 0)
             .collect();
         primary.sort_by_key(|(_, field)| field.primary);
+        let has_primary = !primary.is_empty();
         let keys = if full_select
             && object.object_type == "BASE TABLE"
             && primary.iter().enumerate().all(|(ordinal, (_, field))| {
@@ -517,8 +536,8 @@ impl Shape {
             [index] if matches!(fields[*index].kind, Kind::Signed | Kind::Unsigned) => Some(*index),
             _ => None,
         };
-        let definition = if fields.len() <= MAX_COLUMNS
-            && !keys.is_empty()
+        let definition = if ((fields.len() <= MAX_COLUMNS && !keys.is_empty())
+            || (movement && full_select))
             && object.engine.as_deref() == Some("InnoDB")
         {
             let stmt = format!("SHOW CREATE TABLE {path}");
@@ -545,6 +564,7 @@ impl Shape {
             fields,
             key,
             keys,
+            has_primary,
             delete,
             full_select,
             definition,
@@ -614,6 +634,9 @@ impl Shape {
     pub fn grid_writable(&self) -> bool {
         self.definition.is_some() && !self.keys.is_empty()
     }
+    pub fn complete_definition(&self) -> bool {
+        self.definition.is_some()
+    }
     pub fn projected(&self) -> bool {
         self.projected
     }
@@ -630,11 +653,13 @@ impl Shape {
     }
     pub fn grid_read_only(&self) -> Option<String> {
         let reason = if self.object.object_type == "VIEW" {
-            "This view provides a read-only sample."
+            "Views are read-only in Table Data."
         } else if !self.full_select {
             "Full-table SELECT privileges could not be confirmed."
+        } else if self.keys.is_empty() && !self.has_primary {
+            "This table has no declared primary key. Row changes are disabled."
         } else if self.keys.is_empty() {
-            "No supported primary key. Showing one read-only sample."
+            "A supported, non-null primary key could not be verified. Row changes are disabled."
         } else if self.projected {
             "Editing requires all table columns. This column selection is read-only."
         } else if !self.grid_writable() {

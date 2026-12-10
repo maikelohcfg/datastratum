@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 mod editor_pages;
+mod row_capture;
 pub use editor_pages::{DEFAULT_EDITOR_PAGE_ROWS, EDITOR_PAGE_SIZES, EditorPageRange, EditorPages};
+pub use row_capture::{CaptureError, CapturedRows, EncodedCaptureRow};
 
 #[derive(Debug, Copy, Clone)]
 pub struct Limits {
@@ -67,6 +69,7 @@ struct ResultSet {
     file: Option<File>,
     memory: usize,
     disk: usize,
+    spill_failed: bool,
     rows: u64,
     state: OperationState,
     editor_pages: Option<EditorPages>,
@@ -150,6 +153,7 @@ impl ResultStore {
                 file: None,
                 memory: 0,
                 disk: 0,
+                spill_failed: false,
                 rows: 0,
                 state: OperationState::Streaming,
                 editor_pages,
@@ -170,6 +174,9 @@ impl ResultStore {
         let set = self.owned(owner)?;
         if set.state.is_terminal() {
             return Err(Error::Finished);
+        }
+        if set.spill_failed {
+            return Err(io::Error::other("the result spill cannot accept more data").into());
         }
         let editor_max_bytes = set.editor_pages.as_ref().map(|pages| pages.max_bytes);
         if self.pages >= self.limits.max_pages
@@ -227,10 +234,12 @@ impl ResultStore {
             let offset = set.disk as u64;
             file.seek(SeekFrom::Start(offset))?;
             if let Err(error) = file.write_all(&bytes) {
-                // A failed append never publishes a page. Release the whole
-                // result if the OS cannot reclaim a partially written suffix.
+                // A failed append never publishes a page. Keep the indexed
+                // prefix readable and charge any suffix the OS cannot reclaim.
                 if file.set_len(offset).is_err() {
-                    self.release(owner)?;
+                    set.spill_failed = true;
+                    set.disk += size;
+                    self.disk += size;
                 }
                 return Err(Error::Storage(error));
             }

@@ -576,6 +576,80 @@ fn wide_duckdb_and_parquet_table_data_can_read_late_fields() {
     assert!(page.key_columns.is_empty() && !page.can_write);
 }
 
+#[test]
+fn keyless_database_and_parquet_filter_sort_and_page_duplicate_rows() {
+    use datastratum_core::{FilterOperator, TableFilter, TableQuery, TableSort};
+
+    let fixture = Fixture::new();
+    let path = fixture.root.path().join("keyless.parquet");
+    let attachment = literal(fixture.db.to_str().unwrap());
+    let engine = Engine::open(None).unwrap();
+    engine.execute("LOAD parquet").unwrap();
+    engine
+        .execute(&format!(
+            "ATTACH {attachment} AS keyless;
+         CREATE TABLE keyless.main.events (score INTEGER, note VARCHAR);
+         INSERT INTO keyless.main.events VALUES (1,'%_'),(2,'%_'),(2,'%_'),(3,'%_'),(9,'excluded');
+         COPY keyless.main.events TO {} (FORMAT PARQUET)",
+            literal(path.to_str().unwrap())
+        ))
+        .unwrap();
+    drop(engine);
+
+    let db = fixture.select(SourceKind::Database).open().unwrap();
+    let table = db
+        .tables()
+        .iter()
+        .find(|table| table.name == "events")
+        .unwrap();
+    let parquet = Selection::capture(
+        &path,
+        &fixture.root.path().join("state"),
+        SourceKind::Parquet,
+    )
+    .unwrap()
+    .open()
+    .unwrap();
+    let query = TableQuery {
+        filters: vec![TableFilter {
+            column: 1,
+            operator: FilterOperator::Contains,
+            value: Some(Value::Text("%_".into())),
+        }],
+        order: vec![TableSort {
+            column: 0,
+            descending: true,
+            nulls_first: false,
+        }],
+        limit: 2,
+    };
+    for data in [
+        db.open_data_for(Some(table), true).unwrap(),
+        parquet.open_data(None).unwrap(),
+    ] {
+        let first = data.read(&query, 0).unwrap();
+        let second = data.read(&query, first.rows.len()).unwrap();
+        let score = |page: &data::Page| {
+            page.rows
+                .iter()
+                .map(|row| row[0].clone())
+                .collect::<Vec<_>>()
+        };
+        let n = |n: i64| Value::Int64(n.to_string());
+        assert_eq!(score(&first), [n(3), n(2)]);
+        assert_eq!(score(&second), [n(2), n(1)]);
+        assert!(first.has_next && !second.has_next);
+        assert_eq!(data.read(&query, 0).unwrap().rows, first.rows);
+        assert!(first.key_columns.is_empty() && !first.can_write);
+        assert!(
+            first
+                .columns
+                .iter()
+                .all(|column| !column.updatable && !column.insertable)
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn writable_fixture() -> (TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
