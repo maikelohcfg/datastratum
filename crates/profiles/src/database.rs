@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = 0x44535046; // DSPF
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 // A v2 process can keep its SQLite handle open during an upgrade. Retiring
 // its table name prevents it from resolving a MongoDB credential as PostgreSQL.
@@ -55,6 +55,16 @@ ALTER TABLE server_profile ADD COLUMN authentication TEXT
 ALTER TABLE server_profile ADD COLUMN credential_scope TEXT
     CHECK(credential_scope IN ('database','server'));";
 
+// Older processes reject unknown engines before obtaining trust or credentials.
+const SQLSERVER_PROFILES: &str = "DROP TRIGGER immutable_profile_engine;
+ALTER TABLE server_profile RENAME COLUMN engine TO previous_engine;
+ALTER TABLE server_profile ADD COLUMN engine TEXT NOT NULL DEFAULT 'postgresql'
+    CHECK(engine IN ('postgresql','mongodb','redis','valkey','mysql','mariadb','sqlserver'));
+UPDATE server_profile SET engine=previous_engine WHERE previous_engine!='postgresql';
+ALTER TABLE server_profile DROP COLUMN previous_engine;
+CREATE TRIGGER immutable_profile_engine BEFORE UPDATE OF engine ON server_profile
+    WHEN OLD.engine != NEW.engine BEGIN SELECT RAISE(ABORT,'immutable profile engine'); END;";
+
 const RESERVATIONS: &str = "CREATE TABLE reserved_native (
     reference TEXT PRIMARY KEY CHECK(reference GLOB 'native:*')
 ) STRICT;";
@@ -101,6 +111,7 @@ fn initialize(parent: &Path, path: &Path) -> Result<(), Error> {
     tx.execute_batch(KEY_PROFILES)?;
     tx.execute_batch(MYSQL_PROFILES)?;
     tx.execute_batch(SERVER_PROFILES)?;
+    tx.execute_batch(SQLSERVER_PROFILES)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
@@ -213,7 +224,7 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
         return Err(Error::WrongDatabase);
     }
     match tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? {
-        old @ 1..=5 => {
+        old @ 1..=6 => {
             if old == 1 {
                 tx.execute_batch(RESERVATIONS)?;
             }
@@ -226,7 +237,10 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), Error> {
             if old < 5 {
                 tx.execute_batch(MYSQL_PROFILES)?;
             }
-            tx.execute_batch(SERVER_PROFILES)?;
+            if old < 6 {
+                tx.execute_batch(SERVER_PROFILES)?;
+            }
+            tx.execute_batch(SQLSERVER_PROFILES)?;
             tx.pragma_update(None, "user_version", VERSION)?;
         }
         VERSION => {}

@@ -1,22 +1,18 @@
 use super::{BUSY, TAB_GONE, Tab};
 use crate::query_export::UNCONFIRMED_OUTCOME;
 use crate::workbench::local_query_export::BlockingRows;
-use crate::workbench::row_pages::{self, SavedSet};
+use crate::workbench::row_pages::SavedSet;
 use datastratum_core::{
     DuckdbEditorBatch, DuckdbEditorResult, DuckdbEditorSnapshot, DuckdbEditorState as State,
     DuckdbEditorStatement, EditorScope, OperationState, QueryExportSink,
 };
-use datastratum_duckdb::{
-    Preview,
-    editor::{Cancel, Failure, QueryError, StreamEvent, StreamOutcome, Unit},
-};
+use datastratum_duckdb::editor::{Cancel, Failure, QueryError, StreamEvent, StreamOutcome, Unit};
 use std::sync::{Arc, atomic::Ordering};
 use uuid::Uuid;
 
 pub(super) struct View {
     pub(super) snapshot: DuckdbEditorSnapshot,
-    pub(super) results: Vec<Option<SavedSet>>,
-    remaining: usize,
+    pub(super) results: Vec<Option<Arc<SavedSet>>>,
     digest: Option<[u8; 32]>,
     interrupt: Cancel,
 }
@@ -26,7 +22,6 @@ impl View {
         Self {
             snapshot,
             results: vec![],
-            remaining: 0,
             digest: None,
             interrupt: Cancel::default(),
         }
@@ -95,33 +90,29 @@ impl View {
         }
     }
 
-    fn retain(&mut self, index: usize, sample: Preview) {
+    fn retain(&mut self, index: usize, saved: SavedSet) {
         if !self.snapshot.available {
             return;
         }
-        let (saved, summary) = row_pages::retain(
-            sample.columns,
-            sample.rows,
-            sample.limited,
-            &mut self.remaining,
-        );
-        self.results[index] = Some(saved);
         self.entries()[index].result = Some(DuckdbEditorResult {
-            rows: summary.rows,
-            pages: summary.pages,
-            limited: summary.limited,
+            rows: saved.rows().to_string(),
+            pages: saved.pages(),
+            limited: saved.warning().is_some(),
         });
+        self.results[index] = Some(Arc::new(saved));
     }
 
     fn finish(
         &mut self,
         index: usize,
-        outcome: Option<Result<StreamOutcome, QueryError>>,
+        outcome: Option<Result<(StreamOutcome, Option<SavedSet>), QueryError>>,
     ) -> OperationState {
         match outcome {
-            Some(Ok(outcome)) => {
-                if let Some(preview) = outcome.preview {
-                    self.retain(index, preview);
+            Some(Ok((outcome, saved))) => {
+                if outcome.preview.is_some() {
+                    if let Some(saved) = saved {
+                        self.retain(index, saved);
+                    }
                     self.entries()[index].state = State::Completed;
                     OperationState::Completed
                 } else {
@@ -229,7 +220,6 @@ impl Tab {
             return Err(TAB_GONE.into());
         }
         let cancel = Cancel::default();
-        view.remaining = row_pages::BATCH_BYTES;
         view.results = (0..units.len()).map(|_| None).collect();
         view.digest = Some(digest);
         view.interrupt = cancel.clone();
@@ -323,27 +313,42 @@ impl Tab {
                 let dispatched = || {
                     tab.view().entries()[index].state = State::Running;
                 };
-                Some(if let Some(sink) = capture {
-                    let mut output = BlockingRows::new(sink);
-                    editor
-                        .run_streaming(&unit, &signal, dispatched, |event| match event {
-                            StreamEvent::Columns(columns) => output.columns(columns),
-                            StreamEvent::Row(row) => output.push(row),
-                        })
-                        .map(|mut result| {
-                            if result.export_error.is_none() {
-                                result.export_error = output.flush().err();
+                let mut output = capture.map(BlockingRows::new);
+                let mut saved = None;
+                let mut file_error = None;
+                let receipt = editor.run_captured(&unit, &signal, dispatched, |event| {
+                    match event {
+                        StreamEvent::Columns(columns) => {
+                            if let Some(output) = &mut output {
+                                output.columns(columns)?;
                             }
-                            result
-                        })
-                } else {
-                    editor
-                        .run(&unit, &signal, dispatched)
-                        .map(|preview| StreamOutcome {
-                            preview: Some(preview),
-                            export_error: None,
-                        })
-                })
+                            saved = Some(SavedSet::new(columns));
+                        }
+                        StreamEvent::Row(row) => {
+                            if let Some(saved) = &mut saved {
+                                saved.push(&tab.directory, &row);
+                            }
+                            if file_error.is_none()
+                                && let Some(output) = &mut output
+                            {
+                                file_error = output.push(row).err();
+                            }
+                        }
+                    }
+                    Ok(())
+                });
+                Some(receipt.map(|mut result| {
+                    if let Some(saved) = &mut saved {
+                        saved.finish(result.export_error.as_deref());
+                    }
+                    result.export_error = result.export_error.or(file_error);
+                    if let Some(output) = &mut output
+                        && result.export_error.is_none()
+                    {
+                        result.export_error = output.flush().err();
+                    }
+                    (result, saved)
+                }))
             })
             .await
             .ok()
@@ -361,7 +366,7 @@ impl Tab {
             }
             if sink.is_some() {
                 export_receipt = match &outcome {
-                    Some(Ok(result)) => result.export_error.clone().map_or(Ok(()), Err),
+                    Some(Ok((result, _))) => result.export_error.clone().map_or(Ok(()), Err),
                     Some(Err(error)) => Err(error.to_string()),
                     None => Err(format!(
                         "{UNCONFIRMED_OUTCOME}The DuckDB worker did not confirm the statement outcome."

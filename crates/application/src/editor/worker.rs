@@ -582,7 +582,9 @@ async fn receive_event(
             {
                 // A preview quota ends retention. The driver still waits for the
                 // server's terminal result within the existing execution deadline.
-                if export.is_none() && !matches!(error, EditorError::RetentionQuota) {
+                if export.is_none()
+                    && !matches!(error, EditorError::RetentionQuota | EditorError::Storage)
+                {
                     return Err(error);
                 }
                 preview.store(false, Ordering::Relaxed);
@@ -618,7 +620,10 @@ async fn receive(
                 .results
                 .access(move |store| store.append(&context, page))
                 .await;
-            if matches!(result, Err(EditorError::RetentionQuota)) {
+            if matches!(
+                result,
+                Err(EditorError::RetentionQuota | EditorError::Storage)
+            ) {
                 let mut state = shared.lock();
                 let batch = state.batch.as_mut().expect("owned batch");
                 batch.view.statements[index].retained_rows =

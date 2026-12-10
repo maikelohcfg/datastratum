@@ -29,6 +29,7 @@ fn settings() -> ProfileFields {
         mongo: Some(MongoProfileSettings::default()),
         key: None,
         mysql: None,
+        sqlserver: None,
     }
 }
 

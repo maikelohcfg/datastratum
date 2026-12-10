@@ -1,8 +1,10 @@
 use super::{CATALOG_EXPIRED, State, Workbench};
-use crate::database_discovery::{STALE, limited, names_page, validate_cursor};
+use crate::database_discovery::{NAME_PAGE_SIZE, STALE, limited, names_page, validate_cursor};
 use datastratum_activity::Action;
 use datastratum_application::Error as ApplicationError;
-use datastratum_core::{ConnectionDiscoveryPage, MysqlCatalogErrorKind as MysqlErrorKind};
+use datastratum_core::{
+    ConnectionDiscoveryPage, MysqlCatalogErrorKind as MysqlErrorKind, OperationState,
+};
 use datastratum_postgres::Error as PostgresError;
 
 impl Workbench {
@@ -14,6 +16,46 @@ impl Workbench {
     ) -> Result<ConnectionDiscoveryPage, String> {
         let mut state = self.state.lock().await;
         self.check_saved_source(&mut state).await?;
+        if let State::SqlServer(connection) = &mut *state
+            && session_id == connection.target.session_id
+        {
+            validate_cursor(after, 512)?;
+            let current = connection.target.database.clone();
+            connection.audit.begin(Action::Metadata).await.map_err(
+                |_| "The local activity journal is unavailable for SQL Server discovery.",
+            )?;
+            let size = NAME_PAGE_SIZE as u16;
+            let result = if schemas {
+                connection.client.discover_schemas(after, size).await
+            } else {
+                connection.client.discover_databases(after, size).await
+            };
+            let recorded = connection
+                .audit
+                .finish(if result.is_ok() {
+                    OperationState::Completed
+                } else {
+                    OperationState::Failed
+                })
+                .await;
+            let closed = !connection.client.is_open();
+            self.check_saved_source(&mut state).await?;
+            if !matches!(&*state, State::SqlServer(c) if c.target.session_id == session_id) {
+                return Err(STALE.into());
+            }
+            if closed {
+                self.end_closed_session(&mut state, false).await;
+            }
+            recorded
+                .map_err(|_| "The local activity journal could not record SQL Server discovery.")?;
+            return match result {
+                Ok(names) => Ok(names_page(names)),
+                Err(error) if !schemas && matches!(error.number, Some(229 | 297 | 300 | 916)) => {
+                    Ok(limited(&current, after, error.to_string()))
+                }
+                Err(error) => Err(error.to_string()),
+            };
+        }
         if let State::Mysql(connection) = &mut *state
             && !schemas
             && session_id == connection.target.session_id

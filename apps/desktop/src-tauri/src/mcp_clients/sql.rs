@@ -136,7 +136,10 @@ pub(super) fn restricted_engine(engine: ProfileEngine) -> Option<RestrictedEngin
         ProfileEngine::Mysql => Some(RestrictedEngine::Mysql),
         ProfileEngine::Mariadb => Some(RestrictedEngine::Mariadb),
         // Structured reads only: no arbitrary query language is accepted.
-        ProfileEngine::Mongodb | ProfileEngine::Redis | ProfileEngine::Valkey => None,
+        ProfileEngine::Mongodb
+        | ProfileEngine::Redis
+        | ProfileEngine::Valkey
+        | ProfileEngine::Sqlserver => None,
     }
 }
 
@@ -145,6 +148,7 @@ pub(super) fn engine_name(engine: ProfileEngine) -> &'static str {
         ProfileEngine::Postgresql => "postgresql",
         ProfileEngine::Mysql => "mysql",
         ProfileEngine::Mariadb => "mariadb",
+        ProfileEngine::Sqlserver => "sqlserver",
         ProfileEngine::Mongodb => "mongodb",
         ProfileEngine::Redis => "redis",
         ProfileEngine::Valkey => "valkey",

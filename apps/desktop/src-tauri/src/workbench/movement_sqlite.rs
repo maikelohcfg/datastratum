@@ -1,12 +1,14 @@
 use super::{State, Workbench, movement_rows::Rows, state_cell::StateGuard};
 use crate::{
     data_movement::adapter::{
-        BatchWrite, Column, Commit, DataType, ForeignKey, Index, Relational, Schema, Table,
+        BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, Relational, Schema,
+        Table,
     },
     workspaces::Workspace,
 };
 use datastratum_core::{
-    DiagramObjectRef, MovementEndpoint, MovementObjects, MovementStep, Row, Value,
+    DiagramObjectRef, MovementEndpoint, MovementObjects, MovementStep, MovementWriteMode, Row,
+    Value,
 };
 use datastratum_sqlite::movement::{Movement, Outcome, Relation};
 use std::sync::Arc;
@@ -97,10 +99,12 @@ impl Endpoint {
                     data_type: data_type(&column.native_type),
                     nullable: column.nullable,
                     writable: !column.generated,
+                    updatable: !column.generated,
                     defaulted: column.default.is_some(),
                 })
                 .collect(),
             primary_key: relation.primary_key.clone(),
+            unique_keys: relation.unique_keys.clone(),
             write_blocker: self
                 .endpoint
                 .write_blocker
@@ -120,10 +124,10 @@ impl Endpoint {
             .map_err(|_| closed())?
     }
 
-    async fn write(
+    async fn write<T: Send + 'static>(
         &self,
-        operation: impl FnOnce(Movement) -> Result<Outcome, String> + Send + 'static,
-    ) -> Result<Outcome, String> {
+        operation: impl FnOnce(Movement) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
         let _owner = self.owner().await?;
         let workspace = self.workspace.clone();
         let movement = self.movement.clone();
@@ -226,6 +230,43 @@ impl Relational for Endpoint {
         Ok(receipt(outcome, Some(proof)))
     }
 
+    fn keyed_write_blocker(
+        &self,
+        table: &Table,
+        _match_columns: &[String],
+        _mode: MovementWriteMode,
+    ) -> Option<String> {
+        table.write_blocker.clone()
+    }
+
+    async fn write_keyed(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<KeyedWrite, String> {
+        let relation = self.resolve(table).await?;
+        let match_columns = match_columns.to_vec();
+        let columns = columns.to_vec();
+        let rows = rows.to_vec();
+        let proof = serde_json::Value::String(relation.revision.clone());
+        let (outcome, dispositions) = self
+            .write(move |movement| {
+                movement.write_keyed(&relation, &match_columns, &columns, &rows, mode)
+            })
+            .await?;
+        let mut write = receipt(outcome, Some(proof));
+        if write.outcome == Commit::Unknown {
+            write.proof = None;
+        }
+        Ok(KeyedWrite {
+            write,
+            dispositions,
+        })
+    }
+
     async fn verify(
         &self,
         table: &Table,
@@ -242,6 +283,45 @@ impl Relational for Endpoint {
         let columns = columns.to_vec();
         let rows = rows.to_vec();
         self.run(move |movement| movement.verify(&relation, &columns, &rows))
+            .await
+    }
+
+    async fn verify_skipped(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<u64, String> {
+        let relation = self.resolve(table).await?;
+        let match_columns = match_columns.to_vec();
+        let columns = columns.to_vec();
+        let rows = rows.to_vec();
+        self.run(move |movement| {
+            movement.verify_skipped(&relation, &match_columns, &columns, &rows, mode)
+        })
+        .await
+    }
+
+    async fn verify_keyed(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        proof: &serde_json::Value,
+    ) -> Result<u64, String> {
+        let relation = self.resolve(table).await?;
+        if proof.as_str() != Some(relation.revision.as_str()) {
+            return Err(
+                "The SQLite write evidence does not belong to this table definition.".into(),
+            );
+        }
+        let match_columns = match_columns.to_vec();
+        let columns = columns.to_vec();
+        let rows = rows.to_vec();
+        self.run(move |movement| movement.verify_keyed(&relation, &match_columns, &columns, &rows))
             .await
     }
 

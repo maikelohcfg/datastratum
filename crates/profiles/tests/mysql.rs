@@ -25,6 +25,7 @@ fn fields(engine: MysqlProfileEngine) -> ProfileFields {
         mongo: None,
         key: None,
         mysql: Some(MysqlProfileSettings { engine, ca: None }),
+        sqlserver: None,
     }
 }
 

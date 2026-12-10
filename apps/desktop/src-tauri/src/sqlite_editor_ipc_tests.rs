@@ -105,6 +105,97 @@ fn entry(s: &Value, n: usize) -> &Value {
 }
 
 #[test]
+fn exports_large_original_result_after_source_changes() {
+    use datastratum_core::{ExportPhase, QueryExportEngine, QueryResultPage, QueryResultSource};
+    use std::{
+        fs,
+        io::{BufRead, BufReader},
+    };
+
+    let workspace = Workspace::new("read_write");
+    let editor = workspace.open();
+    let receipt = workspace.run(
+        &editor,
+        "WITH RECURSIVE seq(i) AS (
+        VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<101025
+    ) SELECT i,n+9007199254740992 AS value FROM seq CROSS JOIN edits ORDER BY i;",
+    );
+    assert_eq!(
+        entry(&receipt, 0)["result"],
+        json!({"limited":false,"pages":2021,"rows":"101025"})
+    );
+    let run = receipt["batch"]["id"].as_str().unwrap();
+    Connection::open(&workspace.path)
+        .unwrap()
+        .execute("UPDATE edits SET n=2", [])
+        .unwrap();
+    assert_eq!(workspace.fresh_value(), 2);
+    let late = workspace
+        .call(
+            "sqlite_editor_page",
+            &editor,
+            json!({
+                "runId":run,"statement":0,"page":100,"pageSize":1000
+            }),
+        )
+        .unwrap();
+    assert_eq!(late["firstRow"], "100001");
+    assert_eq!(late["pageCount"], 102);
+    assert_eq!(late["page"]["rows"][999][1]["value"], "9007199254740993");
+
+    let workbench = workspace
+        .desktop
+        .app
+        .state::<crate::workspaces::Workspaces>()
+        .sole();
+    let source = QueryResultSource {
+        engine: QueryExportEngine::Sqlite,
+        session_id: workspace.session.as_str().unwrap().to_owned(),
+        editor_id: editor.as_str().unwrap().to_owned(),
+        run_id: run.to_owned(),
+        statement: 0,
+        result: 0,
+        page: QueryResultPage {
+            index: 100,
+            size: Some(1000),
+        },
+    };
+    let destination = tempfile::tempdir().unwrap();
+    tauri::async_runtime::block_on(async {
+        for (page_only, expected_rows, first) in [(false, 101_025, 1), (true, 1000, 100_001)] {
+            let captured = workbench.capture_sqlite_result(&source).await.unwrap();
+            assert!(captured.entire_unavailable.is_none());
+            let page = if page_only {
+                Some((captured.read)(source.page).await.unwrap())
+            } else {
+                None
+            };
+            let path = destination.path().join(format!("{first}.csv"));
+            let job = crate::query_export::export_fixture_result(captured, page, &path).await;
+            assert_eq!(job.phase, ExportPhase::Published);
+            assert_eq!(job.rows, expected_rows.to_string());
+            let mut lines = BufReader::new(fs::File::open(path).unwrap()).lines();
+            assert_eq!(lines.next().unwrap().unwrap(), "i,value");
+            for index in 0..expected_rows {
+                assert_eq!(
+                    lines.next().unwrap().unwrap(),
+                    format!("{},9007199254740993", index + first)
+                );
+            }
+            assert!(lines.next().is_none());
+        }
+        let mut foreign = source.clone();
+        foreign.editor_id = Uuid::new_v4().to_string();
+        assert!(workbench.capture_sqlite_result(&foreign).await.is_err());
+    });
+    assert_eq!(workspace.status(&editor)["batch"]["id"], run);
+    workspace
+        .call("sqlite_editor_close", &editor, json!({}))
+        .unwrap();
+    assert!(tauri::async_runtime::block_on(workbench.capture_sqlite_result(&source)).is_err());
+}
+
+#[test]
 fn query_export_pins_retained_scope_and_streams_on_the_transaction_owner() {
     use datastratum_core::{
         QueryExportChunk, QueryExportEngine, QueryExportSink, QueryResultPage, QueryResultSource,

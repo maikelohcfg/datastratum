@@ -112,9 +112,9 @@ Every read must stop at a row limit and a byte limit, and mark the result as tru
 |---|---|
 | PostgreSQL pages (`PageLimits`) | 500 rows and 1 MiB by default; at most 4,096 rows and 8 MiB |
 | Result store (`crates/results` `Limits`) | 4,096 rows and 8 MiB per page; 128 MiB memory per result, 512 MiB in total; 2 GB of private spill files |
-| SQL Server (`Limits`) | 100 rows and 512 KiB by default, at most 1,000 rows and 2 MiB; 16 MiB response budget; 32 batches, 16 result sets, 256 columns |
-| MySQL editor | 1,000 rows, 1 MiB retained, 64 KiB per cell, 256 columns, 16 result sets, 120-second run timeout |
-| SQLite editor | 10,000 rows, 1 MiB, 64 KiB per cell, 256 columns |
+| SQL Server compact results (`Limits`) | 100 rows and 512 KiB by default, at most 1,000 rows and 2 MiB; 16 MiB response budget; 32 batches, 16 result sets, 256 columns |
+| SQLite, DuckDB and SQL Server editor capture | Up to 2 million rows and 256 MiB of capture storage per result; 1 GiB shared; up to 1,000 rows and 2 MiB per displayed page |
+| MySQL and MariaDB editor capture | Up to 2 million rows and 128 MiB per batch; 512 MiB shared; up to 1,000 rows and 512 KiB per displayed page; up to 256 KiB per cell subject to the page budget |
 | MongoDB | 100 documents and 1 MiB per page, 256 KiB per document, 8 KiB filters |
 | Redis/Valkey | 4 KiB keys and values shown, 256 entries and 128 KiB per scan batch, 8-second I/O deadline |
 

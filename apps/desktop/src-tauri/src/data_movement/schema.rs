@@ -1,13 +1,16 @@
 use super::adapter::{Column, DataType, ForeignKey, Index, Schema};
 use super::mapping::lossless;
-use datastratum_core::{DiagramObjectRef, DiagramReferentialAction, MovementEngine, MovementStep};
+use datastratum_core::{
+    DiagramObjectRef, DiagramReferentialAction, MOVEMENT_MAX_TABLES, MovementEngine, MovementStep,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) const MAX_OBJECTS: usize = 64;
+pub(super) const MAX_OBJECTS: usize = MOVEMENT_MAX_TABLES;
 
 pub(super) struct Definition {
     pub source: Schema,
     pub destination: DiagramObjectRef,
+    pub foreign_targets: BTreeMap<DiagramObjectRef, DiagramObjectRef>,
 }
 
 pub(super) struct Plan {
@@ -40,6 +43,25 @@ pub(super) fn plan(
     schemas: BTreeMap<DiagramObjectRef, Schema>,
     issues: &mut Vec<String>,
 ) -> Plan {
+    let targets = schemas
+        .keys()
+        .map(|object| {
+            (
+                object.clone(),
+                DiagramObjectRef::new(namespace, &object.name),
+            )
+        })
+        .collect();
+    plan_with_targets(source_engine, engine, schemas, &targets, issues)
+}
+
+pub(super) fn plan_with_targets(
+    source_engine: MovementEngine,
+    engine: MovementEngine,
+    schemas: BTreeMap<DiagramObjectRef, Schema>,
+    targets: &BTreeMap<DiagramObjectRef, DiagramObjectRef>,
+    issues: &mut Vec<String>,
+) -> Plan {
     let inline = matches!(engine, MovementEngine::Sqlite | MovementEngine::Duckdb);
     let all: BTreeSet<_> = schemas.keys().cloned().collect();
     let primary_keys: BTreeMap<_, _> = schemas
@@ -65,7 +87,13 @@ pub(super) fn plan(
         let Some(source) = schemas.remove(&object) else {
             continue;
         };
-        let destination = DiagramObjectRef::new(namespace, &object.name);
+        let Some(destination) = targets.get(&object).cloned() else {
+            issues.push(format!(
+                "Choose a destination name for {}.{}.",
+                object.schema, object.name
+            ));
+            continue;
+        };
         if !check_identifier(engine, &destination.schema)
             || !check_identifier(engine, &destination.name)
         {
@@ -79,7 +107,7 @@ pub(super) fn plan(
         } else {
             destination.name.to_lowercase()
         };
-        if !occupied.insert(name) {
+        if !occupied.insert((destination.schema.clone(), name)) {
             issues.push(format!(
                 "More than one source table maps to {}.{}.",
                 destination.schema, destination.name
@@ -178,6 +206,7 @@ pub(super) fn plan(
             let pk = names(engine, &source.table.primary_key);
             columns.push(format!("PRIMARY KEY ({pk})"));
         }
+        let mut foreign_targets = BTreeMap::new();
         for key in &source.foreign_keys {
             if matches!(
                 engine,
@@ -214,11 +243,19 @@ pub(super) fn plan(
                 issues.push(format!("Foreign key {} needs an explicit leading-column index to avoid an extra implicit destination index.", key.name));
                 continue;
             }
-            match foreign_key(engine, namespace, key) {
+            let Some(target) = targets.get(&key.target) else {
+                issues.push(format!(
+                    "Foreign key {} has no approved destination table.",
+                    key.name
+                ));
+                continue;
+            };
+            foreign_targets.insert(key.target.clone(), target.clone());
+            match foreign_key(engine, target, key) {
                 Ok(sql) if inline => columns.push(sql),
                 Ok(sql) => plan.finish.push(Finish {
                     object: destination.clone(),
-                    reference: Some(DiagramObjectRef::new(namespace, &key.target.name)),
+                    reference: Some(target.clone()),
                     step: step(
                         format!("Create foreign key {} on {}", key.name, object.name),
                         format!("ALTER TABLE {table_sql} ADD {sql}"),
@@ -241,7 +278,7 @@ pub(super) fn plan(
                 } else {
                     index.name.to_lowercase()
                 };
-                if !indexes.insert(name) {
+                if !indexes.insert((destination.schema.clone(), name)) {
                     issues.push(format!(
                         "Index {} collides with another name in the destination namespace.",
                         index.name
@@ -263,11 +300,12 @@ pub(super) fn plan(
         plan.tables.push(Definition {
             source,
             destination,
+            foreign_targets,
         });
     }
-    for name in occupied.intersection(&indexes) {
+    for (namespace, name) in occupied.intersection(&indexes) {
         issues.push(format!(
-            "Table and index name {name} collide in the destination namespace."
+            "Table and index name {name} collide in destination namespace {namespace}."
         ));
     }
     // Foreign keys may reference a unique secondary index. Establish every
@@ -386,7 +424,7 @@ fn create_index(
 
 fn foreign_key(
     engine: MovementEngine,
-    namespace: &str,
+    target: &DiagramObjectRef,
     key: &ForeignKey,
 ) -> Result<String, String> {
     use DiagramReferentialAction::*;
@@ -431,9 +469,9 @@ fn foreign_key(
         ""
     };
     let target = if engine == MovementEngine::Sqlite {
-        quote(engine, &key.target.name)
+        quote(engine, &target.name)
     } else {
-        qualified(engine, &DiagramObjectRef::new(namespace, &key.target.name))
+        qualified(engine, target)
     };
     let actions = if engine == MovementEngine::Duckdb
         && key.on_update == NoAction
@@ -643,7 +681,7 @@ pub(super) fn compare(
                 .indexes
                 .iter()
                 .any(|index| !observed.indexes.contains(index))
-            || !foreign_keys_match(engine, source, observed, &expected.destination.schema))
+            || !foreign_keys_match(engine, source, observed, &expected.foreign_targets))
     {
         return Err(errors());
     }
@@ -654,7 +692,7 @@ fn foreign_keys_match(
     engine: MovementEngine,
     source: &Schema,
     observed: &Schema,
-    namespace: &str,
+    targets: &BTreeMap<DiagramObjectRef, DiagramObjectRef>,
 ) -> bool {
     if source.foreign_keys.len() != observed.foreign_keys.len() {
         return false;
@@ -674,7 +712,10 @@ fn foreign_keys_match(
     source.foreign_keys.iter().all(|key| {
         let mut expected = key.clone();
         normalize(&mut expected);
-        expected.target.schema = namespace.into();
+        let Some(target) = targets.get(&key.target) else {
+            return false;
+        };
+        expected.target.clone_from(target);
         let index = unmatched.iter().position(|key| {
             if !names_exposed {
                 expected.name.clone_from(&key.name);

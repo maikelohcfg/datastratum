@@ -103,6 +103,8 @@ pub async fn profile_test(
     let password = material.fields.uses_password();
     let check = if material.fields.mysql.is_some() {
         crate::profile_network::mysql::test(material).await
+    } else if material.fields.sqlserver.is_some() {
+        crate::profile_network::sqlserver::test(material).await
     } else if let Some(key) = &material.fields.key {
         let engine = key.engine;
         match material.connect_key().await {
@@ -444,6 +446,20 @@ async fn connect_material(
             };
             let context = workbench
                 .connect_mysql(client, owner, fields, profiles)
+                .await?;
+            mongo.selected_other().await;
+            workbench.keys.selected_other().await;
+            Ok(context)
+        } else if fields.sqlserver.is_some() {
+            let client = match material.connect_sqlserver().await {
+                Ok(client) => client,
+                Err(check) => {
+                    profiles.run(move |r| r.check_revision(owner)).await?;
+                    return Err(serde_json::json!(check));
+                }
+            };
+            let context = workbench
+                .connect_sqlserver(client, owner, fields, profiles)
                 .await?;
             mongo.selected_other().await;
             workbench.keys.selected_other().await;

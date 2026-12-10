@@ -2,8 +2,8 @@ use super::{CatalogError, CatalogFailure, MysqlConnection, optional_string, ordi
 use crate::Family;
 use datastratum_core::{
     DIAGRAM_MAX_COLUMNS, DIAGRAM_MAX_OBJECTS, DIAGRAM_MAX_PAIRS, DiagramCatalog,
-    DiagramCatalogError, DiagramColumn, DiagramEngine, DiagramObjectRef, DiagramPage, DiagramPair,
-    DiagramRelationship, LiveDiagram,
+    DiagramCatalogError, DiagramColumn, DiagramEngine, DiagramForeignKeyEnforcement,
+    DiagramObjectRef, DiagramPage, DiagramPair, DiagramRelationship, LiveDiagram,
 };
 
 impl From<DiagramCatalogError> for CatalogError {
@@ -66,7 +66,7 @@ const COLUMNS: &str = with_tables!("SELECT CAST(t.TABLE_NAME AS BINARY),
 const KEYS: &str = with_tables!("SELECT CAST(t.TABLE_NAME AS BINARY),CAST(k.CONSTRAINT_NAME AS BINARY),
     CAST(r.TABLE_SCHEMA AS BINARY),CAST(r.TABLE_NAME AS BINARY),CAST(k.COLUMN_NAME AS BINARY),
     CASE WHEN rc.COLUMN_NAME IS NOT NULL THEN CAST(k.REFERENCED_COLUMN_NAME AS BINARY) END,
-    CAST(rules.UPDATE_RULE AS BINARY),CAST(rules.DELETE_RULE AS BINARY)
+    CAST(rules.UPDATE_RULE AS BINARY),CAST(rules.DELETE_RULE AS BINARY), CAST(IF(@@SESSION.foreign_key_checks,'ON','OFF') AS BINARY)
     FROM selected t
     JOIN information_schema.KEY_COLUMN_USAGE k ON k.TABLE_SCHEMA=t.TABLE_SCHEMA AND k.TABLE_NAME=t.TABLE_NAME
       AND BINARY k.TABLE_SCHEMA=BINARY t.TABLE_SCHEMA AND BINARY k.TABLE_NAME=BINARY t.TABLE_NAME
@@ -204,6 +204,13 @@ impl MysqlConnection {
                     pairs: Vec::new(),
                     on_update: optional_string(row, 6)?,
                     on_delete: optional_string(row, 7)?,
+                    enforcement: if string(row, 8, 3)? == "ON" {
+                        DiagramForeignKeyEnforcement::Enforced
+                    } else {
+                        DiagramForeignKeyEnforcement::Disabled
+                    },
+                    native_id: None,
+                    advanced: false,
                 },
                 DiagramPair {
                     source: optional_string(row, 4)?,

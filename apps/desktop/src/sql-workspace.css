@@ -69,6 +69,8 @@
 .sql-grid-footer .icon { width: 12px; height: 12px; }
 .sql-grid-footer .sql-page-size { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .sql-page-actions { margin-left: auto; gap: 8px; }
+.sql-page-jump { display: flex; align-items: center; gap: 4px; }
+.sql-page-jump input { width: 65px; }
 .sql-grid-footer button { padding: 3px; }
 .sql-grid-footer button:enabled { color: var(--emphasis); }
 .sql-messages { overflow: auto; display: grid; grid-template-columns: max-content 1fr; align-content: start; gap: 8px 18px; padding: 16px; font-size: 12px; }

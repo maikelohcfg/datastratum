@@ -49,6 +49,7 @@ fn fields(port: u16) -> ProfileFields {
         credential_scope: None,
         ssh: None,
         mysql: None,
+        sqlserver: None,
         key: None,
         mongo: Some(Default::default()),
     }

@@ -2,8 +2,7 @@ use super::{BUSY, TAB_GONE, Tab, Workbench, id, source};
 use crate::query_export::{PublishGuard, QueryOrigin, ResultCapture, RunCapture};
 use crate::workbench::{row_pages::SavedSet, state_cell::StateCell};
 use datastratum_core::{
-    DuckdbEditorResult, DuckdbEditorState, EditorScope, QueryExportEngine, QueryResultSource,
-    QueryRunSource,
+    DuckdbEditorState, EditorScope, QueryExportEngine, QueryResultSource, QueryRunSource,
 };
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, atomic::Ordering};
@@ -36,13 +35,12 @@ async fn target(
     ))
 }
 
-fn retained<'a>(
-    view: &'a super::runner::View,
+fn retained(
+    view: &super::runner::View,
     request: &QueryResultSource,
-) -> Result<(&'a SavedSet, &'a DuckdbEditorResult), String> {
+) -> Result<Arc<SavedSet>, String> {
     let statement = request.statement as usize;
-    let summary = view
-        .snapshot
+    view.snapshot
         .batch
         .as_ref()
         .filter(|batch| batch.id == request.run_id && view.snapshot.available)
@@ -50,12 +48,11 @@ fn retained<'a>(
         .filter(|entry| entry.state == DuckdbEditorState::Completed)
         .and_then(|entry| entry.result.as_ref())
         .ok_or(NO_RESULT)?;
-    let set = view
-        .results
+    view.results
         .get(statement)
         .and_then(Option::as_ref)
-        .ok_or(NO_RESULT)?;
-    Ok((set, summary))
+        .cloned()
+        .ok_or(NO_RESULT.into())
 }
 
 impl Workbench {
@@ -67,15 +64,10 @@ impl Workbench {
             return Err(NO_RESULT.into());
         }
         let (tab, origin) = target(&self.state, &request.session_id, &request.editor_id).await?;
-        let (columns, rows, default_pages, entire_unavailable) = {
-            let view = tab.view();
-            let (set, summary) = retained(&view, request)?;
-            let rows = summary.rows.parse().map_err(|_| NO_RESULT)?;
-            let reason = summary
-                .limited
-                .then(|| "The original DuckDB result exceeded the preview retention limit.".into());
-            (set.columns().to_vec(), rows, summary.pages, reason)
-        };
+        let set = retained(&tab.view(), request)?;
+        let columns = set.columns().to_vec();
+        let rows = set.rows();
+        let entire_unavailable = set.warning().map(str::to_owned);
         let request = request.clone();
         let checked = request.clone();
         let state = self.state.downgrade();
@@ -102,17 +94,18 @@ impl Workbench {
             origin,
             columns,
             rows,
-            default_pages,
             entire_unavailable,
             guard,
             read: Arc::new(move |page| {
                 let tab = tab.clone();
                 let request = request.clone();
                 Box::pin(async move {
-                    let view = tab.view();
-                    let (set, _) = retained(&view, &request)?;
-                    set.page(page.index as usize, page.size.map(|size| size as usize))
-                        .ok_or_else(|| "This DuckDB result page is unavailable.".into())
+                    let set = retained(&tab.view(), &request)?;
+                    let data = set
+                        .page(page.index as usize, page.size.map(|size| size as usize))
+                        .await?;
+                    retained(&tab.view(), &request)?;
+                    Ok(data)
                 })
             }),
         })

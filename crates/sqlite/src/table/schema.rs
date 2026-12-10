@@ -84,7 +84,7 @@ fn primary_key(
     indices.sort_by_key(|&i| fields[i].pk);
     if indices.is_empty() {
         return Ok(Err(
-            "The table has no declared primary key. Browse a bounded sample.",
+            "This table has no declared primary key. Row changes are disabled.",
         ));
     }
     if indices.len() > MAX_KEY
@@ -123,7 +123,7 @@ fn primary_key(
         .any(|&i| !fields[i].non_null && !object.without_rowid && !object.strict)
     {
         return Ok(Err(
-            "The declared primary key permits NULL values. Browse a bounded sample.",
+            "The declared primary key permits NULL values. Row changes are disabled.",
         ));
     }
     if indices.iter().any(|&i| {
@@ -150,7 +150,7 @@ fn primary_key(
                 .eq_ignore_ascii_case("BINARY")
         {
             return Ok(Err(
-                "This declared key uses unsupported ordering or collation. Browse a bounded sample.",
+                "The declared primary key uses unsupported ordering or collation. Row changes are disabled.",
             ));
         }
     }
@@ -268,7 +268,7 @@ impl Shape {
             return Err(Failure::Changed.into());
         }
         let (mut key, mut read_only) = if kind == catalog::ObjectKind::View {
-            (vec![], Some("Views offer a bounded, read-only sample."))
+            (vec![], Some("Views are read-only in Table Data."))
         } else {
             match primary_key(db, expected, &fields)? {
                 Ok(key) => (key, None),

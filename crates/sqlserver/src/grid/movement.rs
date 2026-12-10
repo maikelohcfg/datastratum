@@ -1,10 +1,12 @@
 use super::{
-    GridTable, READ_TIMEOUT, Statement,
+    GridPosition, GridTable, READ_TIMEOUT, Statement,
     edit::{control, observe_row},
     meta, page_statement, select_rows,
 };
 use crate::{Error, Kind, Session};
-use datastratum_core::{DiagramObjectRef, MovementObjects, Row, TableQuery, Value};
+use datastratum_core::{
+    DiagramObjectRef, MovementObjects, MovementWriteMode, Row, TableQuery, Value,
+};
 use std::collections::HashSet;
 use tokio::{sync::mpsc, time::timeout};
 
@@ -179,7 +181,11 @@ impl Session {
             let query = TableQuery { limit: 100, ..TableQuery::default() };
             let mut cursor = None;
             loop {
-                let (statement, order) = page_statement(table, &query, cursor.as_ref())?;
+                let position = cursor.as_ref().map(|row: &Row| GridPosition::Key(row.clone()));
+                let (statement, order, offset) = page_statement(table, &query, position.as_ref())?;
+                if offset.is_some() {
+                    return Err(Error::new(Kind::TargetChanged));
+                }
                 let result = timeout(READ_TIMEOUT, select_rows(&mut client, &self.budget, &statement, usize::from(query.limit)))
                     .await.map_err(|_| Error::new(Kind::TimedOut))??;
                 let next = if result.limited {
@@ -231,6 +237,32 @@ impl Session {
         columns: &[String],
         rows: &[Row],
     ) -> Result<u64, Error> {
+        self.movement_verify_rows(table, columns, rows, None).await
+    }
+
+    pub async fn movement_verify_skipped(
+        &mut self,
+        table: &GridTable,
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<u64, Error> {
+        let exists = match mode {
+            MovementWriteMode::InsertMissing | MovementWriteMode::Upsert => true,
+            MovementWriteMode::UpdateOnly => false,
+            MovementWriteMode::Append => return Err(Error::new(Kind::Invalid)),
+        };
+        self.movement_verify_rows(table, columns, rows, Some(exists))
+            .await
+    }
+
+    async fn movement_verify_rows(
+        &mut self,
+        table: &GridTable,
+        columns: &[String],
+        rows: &[Row],
+        skipped_exists: Option<bool>,
+    ) -> Result<u64, Error> {
         let indexes = mapped_columns(table, columns)?;
         let key_positions = table
             .key
@@ -259,17 +291,21 @@ impl Session {
                     .iter()
                     .map(|index| row[*index].clone())
                     .collect();
-                if let Some(observed) =
-                    observe_row(&mut client, &self.budget, table, &key, false).await?
-                    && matches_cells(
-                        &observed,
-                        &indexes
-                            .iter()
-                            .copied()
-                            .zip(row.iter().cloned())
-                            .collect::<Vec<_>>(),
-                    )
-                {
+                let observed = observe_row(&mut client, &self.budget, table, &key, false).await?;
+                let matched = match skipped_exists {
+                    Some(expected) => observed.is_some() == expected,
+                    None => observed.as_ref().is_some_and(|observed| {
+                        matches_cells(
+                            observed,
+                            &indexes
+                                .iter()
+                                .copied()
+                                .zip(row.iter().cloned())
+                                .collect::<Vec<_>>(),
+                        )
+                    }),
+                };
+                if matched {
                     matching += 1;
                 }
             }

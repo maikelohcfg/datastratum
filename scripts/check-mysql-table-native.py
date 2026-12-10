@@ -185,6 +185,8 @@ INSERT INTO fixture_grid VALUES
   (2,2,NULL,NULL,1.4,'','draft',0);
 CREATE TABLE fixture_grid_simple (id INT PRIMARY KEY,label VARCHAR(50) NULL) ENGINE=InnoDB;
 INSERT INTO fixture_grid_simple VALUES (1,''),(2,'delete');
+CREATE TABLE fixture_grid_keyless (rank_value INT, label VARCHAR(50) CHARACTER SET utf8mb4) ENGINE=InnoDB;
+INSERT INTO fixture_grid_keyless VALUES (2,'%_'),(2,'%_'),(3,'%_'),(NULL,'%_'),(100,'excluded');
 CREATE USER 'ds_grid_writer'@'%' IDENTIFIED BY '{secret}' REQUIRE SSL;
 GRANT SELECT,UPDATE,INSERT,DELETE ON {DATABASE}.* TO 'ds_grid_writer'@'%'
 """)
@@ -201,6 +203,7 @@ CREATE TABLE fixture_wide_keyless ({fields}) ENGINE=InnoDB;
 INSERT INTO fixture_wide_keyless (c66) VALUES (1),(2);""")
             env = {**os.environ, "DS_TABLE_ROOT": temp, "DS_TABLE_FAMILY": family,
                    "DS_TABLE_PORT": str(proxy.server_address[1])}
+            subprocess.run([binary, "--ignored", "--exact", "keyless_grid_browses_filters_and_sorts_duplicate_rows"], env=env, check=True)
             with subprocess.Popen([binary, "--ignored", "--exact", "grid_batch_data", "--nocapture"], env=env) as child:
                 try:
                     wait_for(child, (root / "grid_conflict").exists, "grid conflict")

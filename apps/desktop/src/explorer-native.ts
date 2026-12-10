@@ -16,7 +16,13 @@ export async function discoverNames(kind: "databases" | "schemas" | "collections
 export async function openDatabase(workspace: string, server: Target, database: string) {
   const result = await invoke<DatabaseWorkspace>(
     "workspace_open_database", { sessionId: server.sessionId, database }, { workspace },
-  );
+  ).catch(reason => {
+    if (reason && typeof reason === "object" && typeof reason.message === "string") {
+      const code = typeof reason.serverCode === "number" ? ` (server code ${reason.serverCode})` : "";
+      throw reason.message + code;
+    }
+    throw reason;
+  });
   const target = result?.context?.state === "connected" ? result.context.target : null;
   if (!result?.workspaceKey || !target || target.database !== database
     || target.connectionId !== server.connectionId || target.connectionRevision !== server.connectionRevision) {

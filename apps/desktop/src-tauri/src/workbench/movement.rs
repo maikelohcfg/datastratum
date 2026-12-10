@@ -41,6 +41,11 @@ impl Workbench {
                 };
                 Some(network_endpoint(workspace, engine, &connection.target))
             }
+            State::SqlServer(connection) => Some(network_endpoint(
+                workspace,
+                MovementEngine::Sqlserver,
+                &connection.target,
+            )),
             State::Sqlite(file) => Some(local(
                 &file.receipt.session_id,
                 &file.receipt.name,

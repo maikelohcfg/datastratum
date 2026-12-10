@@ -18,6 +18,7 @@ pub struct GridTable {
     pub(super) selection: Option<Vec<String>>,
     pub(super) columns: Vec<GridColumn>,
     pub(super) key: Vec<usize>,
+    has_primary: bool,
     pub(super) rowversion: Option<usize>,
     pub(super) can_insert: bool,
     pub(super) can_update: bool,
@@ -94,9 +95,11 @@ impl GridTable {
 
     pub fn info(&self, tab_id: String, connection_id: String, role: String) -> TableDataInfo {
         let read_only_reason = if self.kind == "view" {
-            Some("This view opens as a read-only sample.")
+            Some("Views are read-only in Table Data.")
+        } else if !self.has_primary {
+            Some("This table has no declared primary key. Row changes are disabled.")
         } else if self.key.is_empty() {
-            Some("This table has no supported primary key. Showing one bounded sample.")
+            Some("A supported, non-null primary key could not be verified. Row changes are disabled.")
         } else if self.columns.len() < self.column_options.len() {
             Some("Editing requires all table columns. This column selection is read-only.")
         } else if self.memory_optimized {
@@ -224,15 +227,16 @@ pub(super) async fn inspect_projected(
             CONVERT(int,c.max_length),CONVERT(int,c.precision),CONVERT(int,c.scale),c.collation_name,
             c.is_nullable,CONVERT(bit,CASE WHEN c.default_object_id<>0 OR t.default_object_id<>0 THEN 1 ELSE 0 END),
             CONVERT(bit,CASE WHEN c.is_computed=1 OR c.generated_always_type<>0 OR c.is_hidden=1 OR c.is_column_set=1 THEN 1 ELSE 0 END),
-            c.is_identity,CONVERT(int,pk.key_ordinal),CONVERT(bit,CASE WHEN c.encryption_type IS NULL THEN 0 ELSE 1 END)
+            c.is_identity,CONVERT(int,pk.key_ordinal),CONVERT(bit,CASE WHEN c.encryption_type IS NULL THEN 0 ELSE 1 END),
+            CONVERT(bit,COALESCE(pk.is_disabled,0))
         FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id
         LEFT JOIN sys.tables AS tb ON tb.object_id=o.object_id
         JOIN sys.columns AS c ON c.object_id=o.object_id
         JOIN sys.types AS t ON t.user_type_id=c.user_type_id
         LEFT JOIN sys.types AS base ON base.user_type_id=c.system_type_id AND base.system_type_id=c.system_type_id
-        OUTER APPLY (SELECT ic.key_ordinal FROM sys.indexes AS i JOIN sys.index_columns AS ic
+        OUTER APPLY (SELECT ic.key_ordinal,i.is_disabled FROM sys.indexes AS i JOIN sys.index_columns AS ic
             ON i.object_id=ic.object_id AND i.index_id=ic.index_id
-            WHERE i.object_id=o.object_id AND i.is_primary_key=1 AND i.is_disabled=0
+            WHERE i.object_id=o.object_id AND i.is_primary_key=1
                 AND ic.column_id=c.column_id AND ic.key_ordinal>0) AS pk
         WHERE o.object_id=@P1 AND o.type IN ('U','V') AND o.is_ms_shipped=0 ORDER BY c.column_id";
     let mut statement = Statement::new(sql);
@@ -248,6 +252,7 @@ pub(super) async fn inspect_projected(
         .ok_or_else(|| Error::new(Kind::TargetChanged))?;
     let mut columns = Vec::with_capacity(result.rows.len());
     let mut keys = Vec::new();
+    let mut has_primary = false;
     for row in &result.rows {
         if flag(row, 23)? {
             return Err(Error::new(Kind::UnsupportedType));
@@ -280,15 +285,22 @@ pub(super) async fn inspect_projected(
             identity: flag(row, 21)?,
         };
         if !matches!(row[22], Value::Null) {
-            keys.push((number(row, 22)?, columns.len()));
+            has_primary = true;
+            if !flag(row, 24)? {
+                keys.push((number(row, 22)?, columns.len()));
+            }
         }
         columns.push(column);
     }
     keys.sort_unstable();
     let key = if keys
         .iter()
-        .all(|&(_, index)| columns[index].comparable() && !columns[index].nullable)
-    {
+        .enumerate()
+        .all(|(position, &(ordinal, index))| {
+            ordinal == position as i32 + 1
+                && columns[index].comparable()
+                && !columns[index].nullable
+        }) {
         keys.into_iter().map(|(_, index)| index).collect::<Vec<_>>()
     } else {
         vec![]
@@ -315,6 +327,7 @@ pub(super) async fn inspect_projected(
         selection: selection.filter(|_| projected).map(<[String]>::to_vec),
         columns,
         key,
+        has_primary,
         rowversion,
         can_insert: writable && flag(first, 6)?,
         can_update: writable && flag(first, 7)?,

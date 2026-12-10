@@ -2,6 +2,87 @@ import assert from "node:assert/strict";
 import {installSqlFixture} from "../scripts/sql-workspace-browser.mjs";
 import {mcpEventFixture} from "./mcp-event-fixture.mjs";
 
+function savedProfileHost(){
+  const previous=window.__TAURI_INTERNALS__.invoke;
+  const main="sqlserver-parent",child="sqlserver-child";
+  const calls=window.savedSqlServerCalls=[];
+  const fields={name:"",environment:"development",host:"",port:1433,database:"",username:"",storage:"session",ssh:null,sqlserver:{ca:null}};
+  let draft={draftId:"sqlserver-draft",profileId:null,revision:0,fields,credentialAttached:false,vaultAvailable:true,
+    credentialSessionOverride:false,credentialPending:false,credentialOutcomeUnconfirmed:false,pinnedFingerprint:null};
+  let parent=null,secondary=null;
+  const target=(database,sessionId)=>({connectionId:"sqlserver-profile",connectionRevision:1,environmentLaunched:false,sessionId,connectionName:"Reporting",
+    environment:"Development",database,schema:"",host:"localhost",port:1433,engine:"SQL Server 16 · verified TLS",transaction:"Idle",keyUsername:null,mysqlUsername:null,mysqlIdentity:null});
+  const context=target=>target ? {state:"connected",target} : {state:"disconnected"};
+  window.__TAURI_INTERNALS__.invoke=async(command,args={},options={})=>{
+    const scoped=options.headers instanceof Headers ? options.headers.get("datastratum-workspace") : options.headers?.["datastratum-workspace"];
+    calls.push({command,args,workspace:scoped});
+    if(command==="sqlserver_launcher") return false;
+    if(command==="workspaces_list") return {keys:secondary?[main,child]:[main],databaseParents:secondary?{[child]:main}:{},limit:32};
+    if(command==="workbench_window_start") return null;
+    if(command==="workbench_context") return context(scoped===child?secondary:parent);
+    if(command==="profiles_list") return draft.profileId?[{id:draft.profileId,revision:draft.revision,fields:draft.fields,credentialAttached:true}]:[];
+    if(command==="profile_open") {
+      if(!args.profileId && args.engine!=="sqlserver") throw "Wrong profile engine";
+      return structuredClone(draft);
+    }
+    if(command==="profile_credential") {
+      draft={...draft,fields:args.fields,credentialPending:true,credentialAttached:true};
+      return structuredClone(draft);
+    }
+    if(command==="profile_test") return {status:"ok",message:"SQL Server 16 connected over verified TLS. The test session closed.",sqlstate:null,presentedFingerprint:null,pinnedFingerprint:null};
+    if(command==="profile_save") {
+      draft={...draft,profileId:"sqlserver-profile",revision:1,fields:args.fields,credentialPending:false};
+      return structuredClone(draft);
+    }
+    if(command==="profile_connect") { parent=target(args.fields.database||"master","base-catalog"); return context(parent); }
+    if(command==="profile_discard") return;
+    if(command==="connection_databases") return {names:["master","finance"],next:null,limited:false,message:null};
+    if(command==="workspace_open_database") {
+      if(scoped!==main || args.sessionId!==parent.sessionId || args.database!=="finance")throw "Unexpected database target";
+      secondary=target(args.database,"finance-catalog");
+      return {workspaceKey:child,context:context(secondary)};
+    }
+    if(command==="sqlserver_objects") {
+      if(args.sessionId!==secondary?.sessionId || args.workspaceKey!==child || scoped!==child)throw "Unexpected catalog target";
+      return {items:[{id:31,schema:"sales",name:"orders",kind:"table"}],after:null};
+    }
+    if(command==="sqlserver_open") {
+      const selected=args.workspaceKey===child?secondary:parent;
+      if(!selected || args.catalogSession!==selected.sessionId)throw "Unexpected editor target";
+      return {sessionId:`editor-${selected.database}`,identity:{spid:62,database:selected.database,login:"reader",databaseUser:"reader",version:"16",edition:"Developer Edition"}};
+    }
+    return previous(command,args,options);
+  };
+}
+
+export async function verifySavedSqlserver(browser,origin,watch){
+  const page=await browser.newPage({viewport:{width:1280,height:780}});watch(page);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  try{
+    await page.addInitScript({content:[installSqlFixture,mcpEventFixture,savedProfileHost].map(fn=>`(${fn.toString()})();`).join("")});
+    await page.goto(origin);
+    await button("New connection").click();
+    await button("SQL Server").click();
+    await page.getByLabel("Profile name").fill("Reporting");
+    await page.getByLabel("Database host").fill("localhost");
+    await page.getByLabel("SQL login",{exact:true}).fill("reader");
+    await button("Open native entry").click();
+    await button("Test connection").click();
+    await page.getByText("SQL Server 16 connected over verified TLS. The test session closed.",{exact:true}).waitFor();
+    await button("Save profile").click();
+    await button("Connect").click();
+    await page.getByRole("heading",{name:"master",exact:true}).waitFor();
+    await page.getByRole("button",{name:/^Reporting SQL Server/}).click();
+    await button("finance").click();
+    await button("sales.orders").waitFor();
+    await button("New SQL for selected database").click();
+    await page.getByRole("tab",{name:/Query 1/}).waitFor();
+    const opens=await page.evaluate(()=>window.savedSqlServerCalls.filter(call=>call.command==="sqlserver_open"));
+    assert(opens.some(call=>call.args.workspaceKey==="sqlserver-child" && call.args.catalogSession==="finance-catalog"));
+    assert.equal(await page.evaluate(()=>window.savedSqlServerCalls.filter(call=>call.command==="profile_credential").length),1);
+  }finally{await page.close();}
+}
+
 function host(){
   const previous=window.__TAURI_INTERNALS__.invoke,sessions=new Map(),results=new Map(),jobs=new Map();
   let gridVersion=0, gridReview=null;

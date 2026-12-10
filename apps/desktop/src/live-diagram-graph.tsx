@@ -8,6 +8,10 @@ export const objectId = ({ schema, name }: DiagramObjectRef) => JSON.stringify([
 export const edgeId = (key: DiagramRelationship) => JSON.stringify([key.source.schema, key.source.name, key.name]);
 export const safe = (text: string) => catalogText(text).text;
 export const qualified = ({ schema, name }: DiagramObjectRef) => [schema, name].filter(Boolean).map(safe).join(".");
+export const enforcementLabels = {
+  enforced: "Enforced", unvalidated: "Existing rows unvalidated", disabled: "Enforcement disabled",
+  connection_dependent: "Enforcement depends on connection",
+} as const;
 export const kindLabels = { table: "Table", collection: "Collection", key_group: "Key group", file: "Parquet file" } as const;
 
 const CARD_WIDTH = 246;
@@ -219,8 +223,8 @@ export function LiveDiagramGraph({ objects, relationships, selected, selectedEdg
                 onClick={() => inspectEdge(edge)} onKeyDown={event => {
                   if (event.key === "Enter" || event.key === " ") { event.preventDefault(); inspectEdge(edge); }
                 }}>
-                <title>{qualified(edge.source)} → {edge.target ? qualified(edge.target) : "Target unavailable"}</title>
-                <path className="live-diagram-edge" data-external={!to} d={d} markerEnd={`url(#${marker})`}/>
+                <title>{qualified(edge.source)} → {edge.target ? qualified(edge.target) : "Target unavailable"} · {enforcementLabels[edge.enforcement]}</title>
+                <path className="live-diagram-edge" data-external={!to} data-enforcement={edge.enforcement} d={d} markerEnd={`url(#${marker})`}/>
                 <path className="live-diagram-edge-hit" d={d}/>
               </g>;
             })}

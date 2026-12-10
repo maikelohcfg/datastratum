@@ -81,7 +81,7 @@ pub async fn live_diagram(database: &Database, page: &DiagramPage) -> Result<Liv
         objects: Vec::with_capacity(names.len()),
         relationships: Vec::new(),
         notes: vec![
-            "MongoDB collections have no declared foreign-key relationships.".into(),
+            "MongoDB document references are managed by the application. The diagram shows collection metadata and sampled fields.".into(),
             "Field types come from up to four visible documents per collection. Validation rules and indexes are shown when the connected account can read their metadata.".into(),
         ],
         next_after: names.last().filter(|_| more).map(|name| DiagramObjectRef::new("", name)),

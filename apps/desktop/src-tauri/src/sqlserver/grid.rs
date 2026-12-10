@@ -1,4 +1,4 @@
-use super::{BUSY, Failure, GONE, Result, SqlServer, tab};
+use super::{BUSY, Failure, GONE, Result, SavedSqlServer, SqlServer, saved_workspace, tab};
 use datastratum_activity::Action;
 use datastratum_application::read_activity::ReadActivity;
 use datastratum_core::{
@@ -8,8 +8,8 @@ use datastratum_core::{
 use datastratum_sqlserver::{
     Connect, Identity, Session,
     grid::{
-        GRID_COLUMN_LIMIT, GridDirection, GridOpened, GridPage, GridPlan, GridReceipt, GridTable,
-        GridVerification, VerificationPlan,
+        GRID_COLUMN_LIMIT, GridCursor, GridDirection, GridOpened, GridPage, GridPlan, GridReceipt,
+        GridTable, GridVerification, VerificationPlan,
     },
 };
 use std::{
@@ -28,21 +28,23 @@ pub(super) type Grids = Arc<Mutex<HashMap<Uuid, Entry>>>;
 
 pub(super) struct Entry {
     pub owner: String,
+    saved: Option<SavedSqlServer>,
     data: Arc<AsyncMutex<GridTab>>,
 }
 
 struct GridTab {
     id: Uuid,
     source: Uuid,
+    saved: Option<SavedSqlServer>,
     session: Session,
     table: GridTable,
     audit: ReadActivity,
     query: TableQuery,
     version: u32,
     rows: HashMap<String, Row>,
-    starts: Vec<(Option<Row>, usize)>,
+    starts: Vec<(Option<GridCursor>, usize)>,
     cursor_bytes: usize,
-    next: Option<Row>,
+    next: Option<GridCursor>,
     review: Option<(Uuid, GridPlan)>,
     receipt: Option<GridReceipt>,
     verification: Option<VerificationPlan>,
@@ -56,14 +58,45 @@ impl SqlServer {
     }
 
     fn grid_tab(&self, id: Uuid, window: &str) -> Result<OwnedMutexGuard<GridTab>> {
-        self.grids()?
+        let grids = self.grids()?;
+        let entry = grids
             .get(&id)
             .filter(|grid| grid.owner == window)
-            .ok_or(Failure::Local(GONE))?
+            .ok_or(Failure::Local(GONE))?;
+        if let Some(source) = &entry.saved {
+            source.check().map_err(Failure::Source)?;
+        }
+        entry
             .data
             .clone()
             .try_lock_owned()
             .map_err(|_| Failure::Local(BUSY))
+    }
+
+    pub(super) async fn release_saved_grids(&self, catalog: Uuid) -> Result<()> {
+        let grids = self
+            .grids()?
+            .extract_if(|_, entry| {
+                entry
+                    .saved
+                    .as_ref()
+                    .is_some_and(|source| source.catalog == catalog)
+            })
+            .map(|(_, entry)| entry)
+            .collect::<Vec<_>>();
+        let mut unconfirmed = false;
+        for entry in grids {
+            let mut grid = entry.data.lock().await;
+            unconfirmed |= grid.session.shutdown().await.is_err();
+            unconfirmed |= grid.audit.close().await.is_err();
+        }
+        if unconfirmed {
+            Err(Failure::Local(
+                "A SQL Server Table Data session did not confirm closure.",
+            ))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -88,8 +121,8 @@ impl GridTab {
             }
             GridDirection::Next if !self.needs_refresh => {
                 let cursor = self.next.as_ref().ok_or(STALE)?;
-                let bytes = serde_json::to_vec(cursor).map_err(|_| STALE)?.len();
-                if self.starts.len() >= 4096 || self.cursor_bytes + bytes > CURSOR_LIMIT {
+                let bytes = cursor.byte_len();
+                if self.starts.len() >= 4096 || bytes > CURSOR_LIMIT - self.cursor_bytes {
                     return Err(Failure::Local(
                         "This tab reached its page navigation limit. Return to the first page to continue.",
                     ));
@@ -269,8 +302,23 @@ pub(crate) async fn sqlserver_grid_open(
     state: State<'_, SqlServer>,
     session_id: Uuid,
     object_id: i32,
+    workspace_key: Option<Uuid>,
 ) -> Result<GridOpened> {
-    let source_identity = {
+    let saved = if let Some(key) = workspace_key {
+        let workspace = saved_workspace(&window, key)?;
+        Some(
+            workspace
+                .workbench
+                .sqlserver_source(session_id, &state)
+                .await
+                .map_err(Failure::Source)?,
+        )
+    } else {
+        state.saved_source(session_id, window.label())?
+    };
+    let source_identity = if let Some(source) = &saved {
+        source.identity.clone()
+    } else {
         let source = state.session(session_id, window.label())?;
         if !source.is_open() {
             return Err(Failure::Local(GONE));
@@ -282,7 +330,10 @@ pub(crate) async fn sqlserver_grid_open(
         .clone()
         .try_acquire_owned()
         .map_err(|_| Failure::Local("Close a SQL Server tab before opening another."))?;
-    let mut session = Session::connect(Connect::from_environment()?).await?;
+    let mut session = match &saved {
+        Some(source) => source.open().await.map_err(Failure::Source)?,
+        None => state.open_fresh(session_id, window.label()).await?,
+    };
     let identity = session.identity().clone();
     if !same_target(&source_identity, &identity) || source_identity.spid == identity.spid {
         return Err(Failure::Local(
@@ -296,7 +347,10 @@ pub(crate) async fn sqlserver_grid_open(
     let activity = crate::activity::journal(directory)
         .await
         .map_err(|_| JOURNAL)?;
-    let mut audit = ReadActivity::open(activity, session_id, 0)
+    let (profile_id, revision) = saved
+        .as_ref()
+        .map_or((session_id, 0), |source| source.owner);
+    let mut audit = ReadActivity::open(activity, profile_id, revision)
         .await
         .map_err(|_| JOURNAL)?;
     audit
@@ -314,16 +368,18 @@ pub(crate) async fn sqlserver_grid_open(
         .map_err(|_| JOURNAL)?;
     let table = table?;
     let id = audit.session_id();
-    let info = table.info(
+    let mut info = table.info(
         id.to_string(),
         session_id.to_string(),
         identity.database_user.clone(),
     );
+    info.connection_revision = revision;
     let value_types = table.value_types();
     let column_options = table.column_options().to_vec();
     let mut data = GridTab {
         id,
         source: session_id,
+        saved: saved.clone(),
         session,
         table,
         audit,
@@ -340,9 +396,13 @@ pub(crate) async fn sqlserver_grid_open(
         _permit: permit,
     };
     let page = data.page(GridDirection::First, None, None).await?;
-    let editors = state.editors()?;
-    tab(&editors, session_id, window.label())?;
+    let editors = saved.is_none().then(|| state.editors()).transpose()?;
     let mut grids = state.grids()?;
+    if let Some(source) = &saved {
+        source.check().map_err(Failure::Source)?;
+    } else if let Some(editors) = &editors {
+        tab(editors, session_id, window.label())?;
+    }
     if window
         .app_handle()
         .get_webview_window(window.label())
@@ -354,6 +414,7 @@ pub(crate) async fn sqlserver_grid_open(
         id,
         Entry {
             owner: window.label().into(),
+            saved,
             data: Arc::new(AsyncMutex::new(data)),
         },
     );
@@ -446,7 +507,10 @@ pub(crate) async fn sqlserver_grid_verify(
     let _permit = state.opens.clone().try_acquire_owned().map_err(|_| {
         Failure::Local("Close another SQL Server tab to open a fresh verification connection.")
     })?;
-    let mut fresh = Session::connect(Connect::from_environment()?).await?;
+    let mut fresh = match &grid.saved {
+        Some(source) => source.open().await.map_err(Failure::Source)?,
+        None => Session::connect(Connect::from_environment()?).await?,
+    };
     if !same_target(grid.session.identity(), fresh.identity()) {
         return Err(Failure::Local(
             "The verification session did not match the reviewed target.",
@@ -459,7 +523,11 @@ pub(crate) async fn sqlserver_grid_verify(
     let activity = crate::activity::journal(directory)
         .await
         .map_err(|_| JOURNAL)?;
-    let mut audit = ReadActivity::open(activity, grid.source, 0)
+    let (profile_id, revision) = grid
+        .saved
+        .as_ref()
+        .map_or((grid.source, 0), |source| source.owner);
+    let mut audit = ReadActivity::open(activity, profile_id, revision)
         .await
         .map_err(|_| JOURNAL)?;
     audit

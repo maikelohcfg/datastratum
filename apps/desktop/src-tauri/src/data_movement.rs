@@ -1,4 +1,5 @@
 pub(crate) mod adapter;
+mod batch;
 pub(crate) mod endpoints;
 mod journal;
 mod mapping;
@@ -14,6 +15,7 @@ use crate::{sqlserver::SqlServer, workbench_windows::WindowOwner, workspaces::Wo
 use datastratum_core::{
     DiagramObjectRef, MovementEndpoint, MovementEndpointId, MovementHistory, MovementMode,
     MovementObjects, MovementPhase, MovementReceipt, MovementRequest, MovementReview, MovementStep,
+    MovementTableAction, MovementWriteMode,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -48,6 +50,8 @@ enum Plan {
         destination: Arc<dyn NativeObjects>,
         objects: Vec<NativePair>,
     },
+    Batch(Box<batch::Plan>),
+    NativeBatch(Box<batch::NativePlan>),
 }
 
 struct NativePair {
@@ -65,6 +69,9 @@ struct Draft {
     mode: MovementMode,
     source: String,
     destination: String,
+    request: Option<MovementRequest>,
+    batch: Option<batch::State>,
+    resume: Option<MovementReceipt>,
 }
 
 struct Job {
@@ -104,7 +111,15 @@ impl DataMovement {
             .map_err(|_| "The data movement worker is unavailable.".into())
     }
 
-    fn review(&self, id: Uuid, owner: &str, plan: Plan, review: &MovementReview) -> Result<()> {
+    fn review(
+        &self,
+        id: Uuid,
+        owner: &str,
+        plan: Plan,
+        review: &MovementReview,
+        batch: Option<batch::State>,
+        resume: Option<MovementReceipt>,
+    ) -> Result<()> {
         let mut pool = self.pool()?;
         let now = Instant::now();
         pool.drafts.retain(|_, draft| draft.expires > now);
@@ -126,9 +141,17 @@ impl DataMovement {
                 format!("{}.{}", name.schema, name.name)
             }
         };
-        let source = match review.request.source_objects.as_slice() {
-            [one] => format!("{} · {}", label(&review.source), object(one)),
-            list => format!("{} · {} objects", label(&review.source), list.len()),
+        let source = if let Some(tables) = &review.request.tables {
+            let count = tables
+                .iter()
+                .filter(|table| table.action != MovementTableAction::Skip)
+                .count();
+            format!("{} · {count} tables", label(&review.source))
+        } else {
+            match review.request.source_objects.as_slice() {
+                [one] => format!("{} · {}", label(&review.source), object(one)),
+                list => format!("{} · {} objects", label(&review.source), list.len()),
+            }
         };
         let destination = if let Some(one) = &review.request.destination_object {
             format!("{} · {}", label(&review.destination), object(one))
@@ -146,16 +169,46 @@ impl DataMovement {
                 mode: review.request.mode,
                 source,
                 destination,
+                request: review
+                    .request
+                    .tables
+                    .as_ref()
+                    .map(|_| review.request.clone()),
+                batch,
+                resume,
             },
         );
         Ok(())
     }
 
-    fn publish(&self, id: Uuid, receipt: &MovementReceipt, boundary: Boundary) -> Result<()> {
+    fn publish(
+        &self,
+        id: Uuid,
+        receipt: &MovementReceipt,
+        boundary: Boundary,
+        batch: Option<&batch::State>,
+        evidence: Option<&batch::VerifiedPage>,
+    ) -> Result<()> {
         let mut pool = self.pool()?;
         let job = pool.jobs.get_mut(&id).ok_or(STALE)?;
-        job.history.receipt = receipt.clone();
-        self.journal()?.save(&job.history, boundary)
+        let mut history = job.history.clone();
+        history.receipt = receipt.clone();
+        let saved = self
+            .journal()?
+            .save_with_batch(&history, boundary, batch, evidence);
+        if saved.is_ok() {
+            job.history.receipt = history.receipt;
+        } else if boundary == Boundary::Terminal {
+            job.history.receipt = history.receipt;
+            if let Some(resumable) = job.history.receipt.resumable.as_mut() {
+                *resumable = false;
+            }
+            job.history
+                .receipt
+                .message
+                .push_str(" The final receipt could not be saved locally.");
+        }
+        saved
     }
 }
 
@@ -168,6 +221,12 @@ fn object(name: &DiagramObjectRef) -> bool {
 }
 
 fn validate(request: &MovementRequest) -> Result<()> {
+    if let Some(tables) = &request.tables {
+        return validate_batch(request, tables);
+    }
+    if request.resume_from.is_some() {
+        return Err("Only an explicitly reviewed table batch can be resumed.".into());
+    }
     let sources = &request.source_objects;
     if sources.is_empty()
         || sources.len() > schema::MAX_OBJECTS
@@ -210,6 +269,67 @@ fn validate(request: &MovementRequest) -> Result<()> {
         }
         _ => Ok(()),
     }
+}
+
+fn validate_batch(
+    request: &MovementRequest,
+    tables: &[datastratum_core::MovementTableRequest],
+) -> Result<()> {
+    if request.mode != MovementMode::Copy
+        || request.destination_object.is_some()
+        || request.destination_namespace.is_some()
+        || request.mappings.is_some()
+        || tables.is_empty()
+        || tables.len() > schema::MAX_OBJECTS
+        || tables
+            .iter()
+            .all(|table| table.action == MovementTableAction::Skip)
+        || tables
+            .iter()
+            .map(|table| &table.source)
+            .collect::<BTreeSet<_>>()
+            .len()
+            != tables.len()
+        || (!request.source_objects.is_empty()
+            && !tables
+                .iter()
+                .map(|table| &table.source)
+                .eq(&request.source_objects))
+    {
+        return Err("Choose a bounded batch of distinct source tables, including at least one table to transfer.".into());
+    }
+    for table in tables {
+        if !object(&table.source)
+            || (table.action != MovementTableAction::Skip
+                && table.destination.as_ref().is_none_or(|name| !object(name)))
+            || table.mappings.as_ref().is_some_and(|mappings| {
+                mappings.len() > 4096
+                    || mappings.iter().any(|mapping| {
+                        !identifier(&mapping.source) || !identifier(&mapping.destination)
+                    })
+            })
+            || table.match_columns.as_ref().is_some_and(|columns| {
+                columns.is_empty()
+                    || columns.len() > 64
+                    || columns.iter().any(|column| !identifier(column))
+            })
+        {
+            return Err(
+                "Each selected table needs valid source, destination and mapping identifiers."
+                    .into(),
+            );
+        }
+        if table.action == MovementTableAction::Create
+            && (table.mappings.is_some()
+                || table.match_columns.is_some()
+                || table.write_mode != MovementWriteMode::Append)
+        {
+            return Err(
+                "Creating a table uses its reviewed source definition and strict append.".into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn table(endpoint: &dyn Relational, name: &DiagramObjectRef) -> Result<Table> {
@@ -571,9 +691,12 @@ pub(crate) async fn data_movement_review(
     workspaces: State<'_, Workspaces>,
     sqlserver: State<'_, SqlServer>,
     movement: State<'_, DataMovement>,
-    request: MovementRequest,
+    mut request: MovementRequest,
 ) -> Result<MovementReview> {
     validate(&request)?;
+    if let Some(prior) = request.resume_from.as_mut() {
+        *prior = id(prior)?.to_string();
+    }
     let source = endpoints::open(&workspaces, &sqlserver, owner.label(), &request.source).await?;
     let destination =
         endpoints::open(&workspaces, &sqlserver, owner.label(), &request.destination).await?;
@@ -590,6 +713,7 @@ pub(crate) async fn data_movement_review(
         mappings: vec![],
         steps: vec![],
         issues: vec![],
+        tables: None,
     };
     if let Some(reason) = &review.destination.write_blocker {
         review.issues.push(reason.clone());
@@ -606,9 +730,33 @@ pub(crate) async fn data_movement_review(
             statement: None,
         });
     }
+    let mut batch_state = None;
+    let mut resume_receipt = None;
     let plan = match (source, destination) {
+        (Endpoint::Relational(source), Endpoint::Relational(destination))
+            if review.request.tables.is_some() =>
+        {
+            match batch::review(source, destination, &mut review).await? {
+                Some((plan, current)) => {
+                    batch_state = Some(current);
+                    Some(Plan::Batch(Box::new(plan)))
+                }
+                None => None,
+            }
+        }
         (Endpoint::Relational(source), Endpoint::Relational(destination)) => {
             review_relational(source, destination, &mut review).await?
+        }
+        (Endpoint::Native(source), Endpoint::Native(destination))
+            if review.request.tables.is_some() =>
+        {
+            match batch::review_native(source, destination, &mut review).await? {
+                Some((plan, current)) => {
+                    batch_state = Some(current);
+                    Some(Plan::NativeBatch(Box::new(plan)))
+                }
+                None => None,
+            }
         }
         (Endpoint::Native(source), Endpoint::Native(destination)) => {
             review_native(source, destination, &mut review).await?
@@ -622,9 +770,49 @@ pub(crate) async fn data_movement_review(
         }
     };
     if review.issues.is_empty()
+        && let Some(current) = batch_state.as_mut()
+        && let Some(prior) = &review.request.resume_from
+    {
+        let prior = self::id(prior)?;
+        let (history, previous) = movement
+            .journal()?
+            .read_batch(owner.label(), &prior.to_string())?
+            .ok_or_else(|| {
+                "The previous batch receipt is unavailable or cannot be resumed.".to_owned()
+            })?;
+        if history.receipt.resumable != Some(true)
+            || history
+                .request
+                .as_ref()
+                .and_then(|request| request.tables.as_ref())
+                != review.request.tables.as_ref()
+        {
+            review.issues.push(
+                "Resume requires the same table mappings and write modes from a resumable receipt."
+                    .into(),
+            );
+        } else if let Err(error) = current.check_resume(&previous) {
+            review.issues.push(error);
+        } else {
+            *current = previous;
+            resume_receipt = Some(history.receipt);
+            review.steps.insert(0, MovementStep {
+                description: "Recheck the source contents and continue after each saved verified row boundary.".into(),
+                statement: None,
+            });
+        }
+    }
+    if review.issues.is_empty()
         && let Some(plan) = plan
     {
-        movement.review(id, owner.label(), plan, &review)?;
+        movement.review(
+            id,
+            owner.label(),
+            plan,
+            &review,
+            batch_state,
+            resume_receipt,
+        )?;
     }
     Ok(review)
 }
@@ -655,23 +843,56 @@ pub(crate) fn data_movement_start(
         .filter(|draft| draft.owner == owner.label() && draft.expires > Instant::now())
         .ok_or(STALE)?;
     let slot = workspaces.jobs().admit()?;
-    let receipt = MovementReceipt {
-        id: review_id,
+    let mut receipt = draft.resume.clone().unwrap_or_else(|| MovementReceipt {
+        id: review_id.clone(),
         phase: MovementPhase::Running,
         rows_committed: "0".into(),
         rows_verified: "0".into(),
         steps_committed: 0,
         steps_verified: 0,
         message: "Checking the reviewed source and destination.".into(),
-    };
+        tables: draft
+            .request
+            .as_ref()
+            .and_then(|request| request.tables.as_ref())
+            .map(|tables| batch::receipts(tables)),
+        resumable: draft.batch.as_ref().map(|_| false),
+    });
+    receipt.id = review_id;
+    receipt.phase = MovementPhase::Running;
+    receipt.message = "Checking the reviewed source and destination.".into();
+    if let Some(resumable) = receipt.resumable.as_mut() {
+        *resumable = false;
+    }
+    if let Some(tables) = receipt.tables.as_mut() {
+        for table in tables {
+            if !matches!(
+                table.phase,
+                datastratum_core::MovementTablePhase::Verified
+                    | datastratum_core::MovementTablePhase::Skipped
+            ) {
+                table.phase = datastratum_core::MovementTablePhase::Pending;
+                table.message = "Waiting to continue.".into();
+            }
+        }
+    }
     let history = MovementHistory {
         mode: draft.mode,
         source: draft.source.clone(),
         destination: draft.destination.clone(),
         receipt: receipt.clone(),
+        request: draft.request.clone(),
     };
-    movement.journal()?.begin(owner.label(), &history)?;
+    movement
+        .journal()?
+        .begin_run(owner.label(), &history, draft.batch.as_ref())?;
     let draft = pool.drafts.remove(&id).expect("validated review");
+    if let Some(prior) = draft.resume.as_ref()
+        && let Ok(prior) = self::id(&prior.id)
+        && let Some(job) = pool.jobs.get_mut(&prior)
+    {
+        job.history.receipt.resumable = Some(false);
+    }
     if pool.jobs.len() >= ALLOWED_RECEIPTS
         && let Some(oldest) = pool
             .jobs
@@ -696,7 +917,7 @@ pub(crate) fn data_movement_start(
     let app = movement.inner().clone();
     tauri::async_runtime::spawn(async move {
         let _slot = slot;
-        worker::run(app, id, draft.plan, receipt, stop).await;
+        worker::run(app, id, draft.plan, receipt, stop, draft.batch).await;
     });
     Ok(result)
 }

@@ -5,7 +5,7 @@ import { Icon } from "./icons";
 import { navigateTabs, Splitter } from "./layout";
 import { editorApi, nativeMessage, rangeLabel, scopeNames, stateNames, transactionNames, type EditorKey } from "./sql-native";
 import { CellInspector, ResultGrid } from "./sql-result-grid";
-import { ResultPageSize, RetainedLimitNotice, defaultResultPageSize, submittedExportRequest, type ReviewResultExport } from "./editor-result-pages";
+import { ResultPageJump, ResultPageSize, RetainedLimitNotice, defaultResultPageSize, submittedExportRequest, type ReviewResultExport } from "./editor-result-pages";
 import { SqlPlan, planStatus, type SqlPlanProps } from "./sql-plan";
 import { QueryExportButton } from "./query-export";
 
@@ -82,13 +82,16 @@ function StoredResult({ openPlugins,connectionId,revision,owner, batchId, index,
       {!!loaded?.page.columns.length && <ResultPageSize size={pageSize} choose={size=>{
         setRequested(0); setInspecting(false); setExporting(false); choosePageSize(size);
       }}/>}
-      <span className="sql-page-actions">
+      <div className="sql-page-actions">
         {visible && loaded && loaded.page.columns.length>0 && statement.state==="completed" &&
           <QueryExportButton disabled={!currentPage} request={{kind:"retained",source:{engine:"postgres",sessionId,editorId,runId:batchId,
             statement:index,result:0,page:{index:pos,size:loaded.size}}}}/>}
         <button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search" />Inspect value</button>
         <button aria-label="Previous result page" disabled={!loadedHere || pos === 0} onClick={() => turn(-1)}>‹</button><span>Page {pos + 1} of {pages}</span>
-        <button aria-label="Next result page" disabled={!loadedHere || pos + 1 >= pages} onClick={() => turn(1)}>›</button></span>
+        <button aria-label="Next result page" disabled={!loadedHere || pos + 1 >= pages} onClick={() => turn(1)}>›</button>
+        <ResultPageJump page={pos} pages={pages} disabled={!currentPage} go={next=>{
+          setRequested(next);setInspecting(false);
+        }}/></div>
       {capped!==undefined && <RetainedLimitNotice rows={capped} disabled={!canRunExport} runAll={visible && rerun && bindings
         ? ()=>reviewExport({...rerun,source:{...rerun.source,bindings}}) : undefined}/>}
     </footer>

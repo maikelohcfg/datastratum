@@ -5,10 +5,10 @@ use super::{
     rows::{CELL_BYTES, decode, expression, parameter},
     schema::{Field, Kind, Shape},
 };
-use datastratum_core::{Row, Value};
+use datastratum_core::{MovementRowDisposition, MovementWriteMode, Row, Value};
 use mysql_async::{Conn, Value as Wire, prelude::Queryable};
 use sha2::{Digest, Sha256};
-use std::{future::Future, time::Duration};
+use std::{collections::BTreeMap, future::Future, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 
 const PAGE_ROWS: usize = 256;
@@ -19,6 +19,7 @@ pub struct MovementColumn {
     pub native_type: String,
     pub nullable: bool,
     pub writable: bool,
+    pub updatable: bool,
     pub defaulted: bool,
     pub text_chars: Option<u64>,
     pub text_bytes: Option<u64>,
@@ -30,6 +31,7 @@ pub struct MovementTable {
     pub revision: String,
     pub columns: Vec<MovementColumn>,
     pub primary_key: Vec<String>,
+    pub unique_keys: Vec<Vec<String>>,
     pub write_blocker: Option<&'static str>,
     shape: Shape,
 }
@@ -105,7 +107,7 @@ async fn observed_table(
     {
         return Err(TableFailure::Invalid.into());
     }
-    let shape = Shape::load(conn, database, &object, family).await?;
+    let shape = Shape::load_movement(conn, database, &object, family).await?;
     let server = match family {
         Some(Family::Mysql) => conn
             .query_first::<String, _>("SELECT @@GLOBAL.server_uuid")
@@ -128,8 +130,20 @@ async fn observed_table(
     // MariaDB renders implicit NULL defaults as the unquoted string NULL.
     // A literal text default of 'NULL' includes quotes in the same metadata.
     let implicit_nulls: Vec<String> = if family == Some(Family::Mariadb) {
-        conn.exec("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? \
-            AND IS_NULLABLE='YES' AND BINARY COLUMN_DEFAULT='NULL' LIMIT 65", (database, name)).await?
+        let names: Vec<String> = conn.exec(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? \
+            AND IS_NULLABLE='YES' AND BINARY COLUMN_DEFAULT='NULL' LIMIT ?",
+            (database, name, shape.fields.len() + 1),
+        ).await?;
+        if names.len() > shape.fields.len() {
+            return Err(TableFailure::Changed.into());
+        }
+        names
+    } else {
+        Vec::new()
+    };
+    let unique_keys = if shape.complete_definition() {
+        movement_unique_keys(conn, &shape, family).await?
     } else {
         Vec::new()
     };
@@ -140,7 +154,7 @@ async fn observed_table(
     let revision = format!(
         "{:x}",
         Sha256::digest(format!(
-            "{physical}:{created:?}:{:?}:{:?}:{trigger:?}",
+            "{physical}:{created:?}:{:?}:{:?}:{trigger:?}:{unique_keys:?}",
             shape.cursor_identity(),
             shape.fields
         ))
@@ -153,6 +167,7 @@ async fn observed_table(
             native_type: field.native_type.clone(),
             nullable: field.nullable,
             writable: field.insert && !field.generated && field.kind != Kind::Unsupported,
+            updatable: field.update && !field.generated && field.kind != Kind::Unsupported,
             defaulted: field.has_default && !implicit_nulls.contains(&field.name)
                 || field.generated
                 || field.automatic(),
@@ -165,19 +180,18 @@ async fn observed_table(
         .keys
         .iter()
         .map(|&i| shape.fields[i].name.clone())
-        .collect();
-    let without_key = !shape.grid_writable()
-        || shape.keys.is_empty()
-        || shape.keys.iter().any(|&i| !shape.fields[i].comparable());
+        .collect::<Vec<_>>();
+    let without_key =
+        !shape.complete_definition() || (primary_key.is_empty() && unique_keys.is_empty());
     let blocked_required = columns
         .iter()
         .any(|field| !field.nullable && !field.defaulted && !field.writable);
-    let write_blocker = if without_key || blocked_required {
-        Some(
-            "The table lacks a stable primary key or a required field cannot be inserted and verified exactly.",
-        )
+    let write_blocker = if without_key {
+        Some("The table lacks a stable nonnull key or a complete native definition.")
     } else if trigger != Some(0) {
         Some("The table has triggers or trigger metadata could not be checked.")
+    } else if blocked_required {
+        Some(INSERT_BLOCKER)
     } else {
         None
     };
@@ -186,10 +200,69 @@ async fn observed_table(
         revision,
         columns,
         primary_key,
+        unique_keys,
         write_blocker,
         shape,
     }))
 }
+
+async fn movement_unique_keys(
+    conn: &mut Conn,
+    shape: &Shape,
+    family: Option<Family>,
+) -> Res<Vec<Vec<String>>> {
+    let visible = match family {
+        Some(Family::Mysql) => "IS_VISIBLE='YES'",
+        Some(Family::Mariadb) => "IGNORED='NO'",
+        None => return Err(TableFailure::Changed.into()),
+    };
+    // Read every index part before accepting the key. Prefix and expression
+    // parts change native uniqueness and cannot be omitted from a lookup.
+    let rows: Vec<mysql_async::Row> = conn
+        .exec(
+            format!(
+        "SELECT INDEX_NAME,SEQ_IN_INDEX,COLUMN_NAME,SUB_PART FROM information_schema.STATISTICS
+         WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? AND NON_UNIQUE=0
+           AND INDEX_NAME<>'PRIMARY' AND INDEX_TYPE='BTREE' AND {visible}
+         ORDER BY BINARY INDEX_NAME, SEQ_IN_INDEX LIMIT 2049"
+    ),
+            (&shape.db, &shape.object.name),
+        )
+        .await?;
+    if rows.len() > 2048 {
+        return Ok(Vec::new());
+    }
+    let mut keys = BTreeMap::<String, Option<Vec<String>>>::new();
+    for row in rows {
+        let name = column::<String>(&row, 0)?;
+        let ordinal = column::<usize>(&row, 1)?;
+        let field = column::<Option<String>>(&row, 2)?;
+        let prefix = column::<Option<u64>>(&row, 3)?;
+        let key = keys.entry(name).or_insert_with(|| Some(Vec::new()));
+        let Some(parts) = key else { continue };
+        if let Some(field) = field
+            && ordinal == parts.len() + 1
+            && prefix.is_none()
+            && !parts.contains(&field)
+            && shape.fields.iter().any(|column| {
+                column.name == field
+                    && !column.nullable
+                    && !column.generated
+                    && matches!(column.kind, Kind::Signed | Kind::Unsigned | Kind::Boolean)
+            })
+        {
+            parts.push(field);
+        } else {
+            *key = None;
+        }
+    }
+    let mut result = keys.into_values().flatten().collect::<Vec<_>>();
+    result.sort();
+    result.dedup();
+    Ok(result)
+}
+
+pub const INSERT_BLOCKER: &str = "A required field cannot be inserted and verified exactly.";
 
 fn selections<'a>(shape: &'a Shape, columns: &[String]) -> Res<Vec<&'a Field>> {
     columns
@@ -199,10 +272,7 @@ fn selections<'a>(shape: &'a Shape, columns: &[String]) -> Res<Vec<&'a Field>> {
                 .fields
                 .iter()
                 .find(|field| {
-                    &field.name == name
-                        && field.kind != Kind::Unsupported
-                        && field.insert
-                        && !field.generated
+                    &field.name == name && field.kind != Kind::Unsupported && !field.generated
                 })
                 .ok_or_else(|| TableFailure::Invalid.into())
         })
@@ -272,16 +342,29 @@ struct Bindings<'a> {
     keys: Vec<usize>,
     lookup: String,
     statement: String,
+    predicate: String,
 }
 
 impl<'a> Bindings<'a> {
-    fn new(table: &'a MovementTable, columns: &[String]) -> Res<Self> {
-        if columns.is_empty() || table.shape.keys.is_empty() || columns.len() > PAGE_ROWS {
+    fn new(table: &'a MovementTable, match_columns: &[String], columns: &[String]) -> Res<Self> {
+        if columns.is_empty()
+            || match_columns.is_empty()
+            || columns.len() > table.columns.len()
+            || (match_columns != table.primary_key
+                && !table.unique_keys.iter().any(|key| key == match_columns))
+        {
             return Err(TableFailure::Invalid.into());
         }
         let fields = selections(&table.shape, columns)?;
-        let keys = table
-            .primary_key
+        if columns
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != columns.len()
+        {
+            return Err(TableFailure::Invalid.into());
+        }
+        let keys: Vec<usize> = match_columns
             .iter()
             .map(|key| {
                 columns
@@ -305,12 +388,10 @@ impl<'a> Bindings<'a> {
             .map(|field| expression(field))
             .collect::<Vec<_>>()
             .join(", ");
-        let predicate = table
-            .shape
-            .keys
+        let predicate = keys
             .iter()
             .map(|&index| {
-                let field = &table.shape.fields[index];
+                let field = fields[index];
                 format!("{} <=> {}", quoted(&field.name), comparison(field))
             })
             .collect::<Vec<_>>()
@@ -321,6 +402,7 @@ impl<'a> Bindings<'a> {
             keys,
             lookup: format!("SELECT {projection} FROM {path} WHERE {predicate} LIMIT 2"),
             statement: format!("INSERT INTO {path} ({names}) VALUES ({marks})"),
+            predicate,
         })
     }
 
@@ -347,17 +429,19 @@ impl<'a> Bindings<'a> {
 
 impl MysqlConnection {
     pub async fn movement_table(&mut self, name: &str) -> Res<Option<MovementTable>> {
-        if !self.usable {
-            return Err(TableFailure::Connection.into());
-        }
         let db = self.table_database()?.to_owned();
-        bounded(observed_table(
+        // Review and execution must observe metadata with the same session
+        // timezone and transaction-duration table lock.
+        self.movement_snapshot().await?;
+        let observed = bounded(observed_table(
             &mut self.conn,
             &db,
             name,
             self.report.family,
         ))
-        .await
+        .await;
+        self.table_rollback().await?;
+        observed
     }
 
     async fn movement_admit(&mut self, expected: &MovementTable) -> Res<MovementTable> {
@@ -403,7 +487,21 @@ impl MysqlConnection {
         let current = self.movement_admit(expected).await?;
         let fields = &current.shape.fields;
         let projections = fields.iter().map(projection).collect::<Vec<_>>().join(", ");
-        let sql = format!("SELECT {projections} FROM {}", current.shape.qualified());
+        let keys = if current.primary_key.is_empty() {
+            current.unique_keys.first().map_or(&[][..], Vec::as_slice)
+        } else {
+            current.primary_key.as_slice()
+        };
+        let mut sql = format!("SELECT {projections} FROM {}", current.shape.qualified());
+        if !keys.is_empty() {
+            let order = keys
+                .iter()
+                .map(|name| quoted(name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            sql.push_str(" ORDER BY ");
+            sql.push_str(&order);
+        }
         let mut query = timeout(Duration::from_secs(30), self.conn.exec_iter(sql, ()))
             .await
             .map_err(|_| TableFailure::Connection)??;
@@ -457,47 +555,129 @@ impl MysqlConnection {
         expected: &MovementTable,
         columns: &[String],
         rows: &[Row],
-        mut current: F,
+        current: F,
     ) -> Res<MovementWrite>
     where
         F: FnMut() -> V,
         V: Future<Output = bool>,
     {
-        if rows.is_empty() || rows.len() > PAGE_ROWS || expected.write_blocker.is_some() {
+        self.movement_write(
+            expected,
+            &expected.primary_key,
+            columns,
+            rows,
+            MovementWriteMode::Append,
+            current,
+        )
+        .await
+        .map(|(write, _)| write)
+    }
+
+    pub async fn movement_write<F, V>(
+        &mut self,
+        expected: &MovementTable,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+        mut current: F,
+    ) -> Res<(MovementWrite, Vec<MovementRowDisposition>)>
+    where
+        F: FnMut() -> V,
+        V: Future<Output = bool>,
+    {
+        use MovementRowDisposition::{Inserted, Skipped, Updated};
+        use MovementWriteMode::{Append, InsertMissing, UpdateOnly, Upsert};
+        if rows.is_empty()
+            || rows.len() > PAGE_ROWS
+            || expected
+                .write_blocker
+                .is_some_and(|reason| mode != UpdateOnly || reason != INSERT_BLOCKER)
+        {
             return Err(TableFailure::Invalid.into());
+        }
+        if mode != Append {
+            command(
+                &mut self.conn,
+                "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+            )
+            .await?;
         }
         self.table_begin(true).await?;
         let result = async {
             let admitted = self.movement_admit(expected).await?;
-            let binding = Bindings::new(&admitted, columns)?;
+            let binding = Bindings::new(&admitted, match_columns, columns)?;
+            if mode != UpdateOnly && binding.fields.iter().any(|field| !field.insert) {
+                return Err(TableFailure::Invalid.into());
+            }
+            let updates = binding.fields.iter().enumerate()
+                .filter(|(index, _)| !binding.keys.contains(index))
+                .collect::<Vec<_>>();
+            if matches!(mode, UpdateOnly | Upsert) && updates.iter().any(|(_, field)| !field.update) {
+                return Err(TableFailure::Invalid.into());
+            }
+            let assignments = updates.iter().map(|(_, field)| {
+                format!("{} = {}", quoted(&field.name), field.kind.bound())
+            }).collect::<Vec<_>>().join(", ");
+            let update = format!("UPDATE {} SET {assignments} WHERE {}", admitted.shape.qualified(), binding.predicate);
+            let key_lock = match (mode, self.report.family) {
+                (InsertMissing, Some(Family::Mysql)) => "FOR SHARE",
+                (InsertMissing, Some(Family::Mariadb)) => "LOCK IN SHARE MODE",
+                _ => "FOR UPDATE",
+            };
+            let locking_lookup = format!(
+                "SELECT 1 FROM {} WHERE {} LIMIT 1 {key_lock}",
+                admitted.shape.qualified(), binding.predicate
+            );
             command(&mut self.conn, "SET SESSION sql_mode=IF(FIND_IN_SET('STRICT_ALL_TABLES',@@sql_mode),@@sql_mode,CONCAT_WS(',',NULLIF(@@sql_mode,''),'STRICT_ALL_TABLES'))").await?;
             command(&mut self.conn, "SET SESSION sql_mode=IF(FIND_IN_SET('NO_AUTO_VALUE_ON_ZERO',@@sql_mode),@@sql_mode,CONCAT_WS(',',NULLIF(@@sql_mode,''),'NO_AUTO_VALUE_ON_ZERO'))").await?;
+            let mut dispositions = Vec::with_capacity(rows.len());
             for row in rows {
                 if !current().await { return Err(TableFailure::Changed.into()); }
                 let values = binding.values(row)?;
-                let params = values.iter().map(parameter).collect::<Res<Vec<_>>>()?;
-                bounded(async {
-                    self.conn.exec_drop(&binding.statement, params).await?;
-                    if self.conn.affected_rows() != 1 { return Err(TableFailure::Changed.into()); }
-                    let observed = read_row(&mut self.conn, &binding.fields, &binding.lookup, &binding.key(&values)?).await?;
+                let keys = binding.key(&values)?;
+                dispositions.push(bounded(async {
+                    // Lock the reviewed primary key or its InnoDB gap. DML against
+                    // any other unique constraint still raises the native error.
+                    let exists = mode != Append && self.conn.exec_first::<u8, _, _>(
+                        &locking_lookup, keys.clone()
+                    ).await?.is_some();
+                    let disposition = match (mode, exists) {
+                        (InsertMissing, true) | (UpdateOnly, false) => return Ok(Skipped),
+                        (_, true) if updates.is_empty() => return Ok(Skipped),
+                        (_, true) => {
+                            let mut params = updates.iter().map(|(i, _)| parameter(&values[*i])).collect::<Res<Vec<_>>>()?;
+                            params.extend_from_slice(&keys);
+                            self.conn.exec_drop(&update, params).await?;
+                            if self.conn.affected_rows() > 1 { return Err(TableFailure::Changed.into()); }
+                            Updated
+                        }
+                        (_, false) => {
+                            let params = values.iter().map(parameter).collect::<Res<Vec<_>>>()?;
+                            self.conn.exec_drop(&binding.statement, params).await?;
+                            if self.conn.affected_rows() != 1 { return Err(TableFailure::Changed.into()); }
+                            Inserted
+                        }
+                    };
+                    let observed = read_row(&mut self.conn, &binding.fields, &binding.lookup, &keys).await?;
                     if observed.as_ref() != Some(&values) { return Err(TableFailure::Changed.into()); }
-                    Ok(())
-                }).await?;
+                    Ok(disposition)
+                }).await?);
             }
             if !current().await { return Err(TableFailure::Changed.into()); }
-            Ok(())
+            Ok(dispositions)
         }.await;
         match result {
-            Ok(()) => match command(&mut self.conn, "COMMIT").await {
+            Ok(dispositions) => match command(&mut self.conn, "COMMIT").await {
                 Ok(()) => {
                     self.usable = true;
-                    Ok(MovementWrite::Committed)
+                    Ok((MovementWrite::Committed, dispositions))
                 }
-                Err(error) => Ok(MovementWrite::Unknown(error)),
+                Err(error) => Ok((MovementWrite::Unknown(error), Vec::new())),
             },
             Err(error) => match self.table_rollback().await {
-                Ok(()) => Ok(MovementWrite::Rejected(error)),
-                Err(_) => Ok(MovementWrite::Unknown(error)),
+                Ok(()) => Ok((MovementWrite::Rejected(error), Vec::new())),
+                Err(_) => Ok((MovementWrite::Unknown(error), Vec::new())),
             },
         }
     }
@@ -508,9 +688,20 @@ impl MysqlConnection {
         columns: &[String],
         rows: &[Row],
     ) -> Res<u64> {
+        self.movement_verify_keyed(expected, &expected.primary_key, columns, rows)
+            .await
+    }
+
+    pub async fn movement_verify_keyed(
+        &mut self,
+        expected: &MovementTable,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+    ) -> Res<u64> {
         self.movement_snapshot().await?;
         let admitted = self.movement_admit(expected).await?;
-        let binding = Bindings::new(&admitted, columns)?;
+        let binding = Bindings::new(&admitted, match_columns, columns)?;
         let mut verified = 0;
         for row in rows {
             let expected = binding.values(row)?;
@@ -524,6 +715,43 @@ impl MysqlConnection {
             if observed.as_ref() == Some(&expected) {
                 verified += 1;
             }
+        }
+        self.table_rollback().await?;
+        Ok(verified)
+    }
+
+    pub async fn movement_verify_skipped(
+        &mut self,
+        expected: &MovementTable,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Res<u64> {
+        let exists = match mode {
+            MovementWriteMode::InsertMissing | MovementWriteMode::Upsert => true,
+            MovementWriteMode::UpdateOnly => false,
+            MovementWriteMode::Append => return Err(TableFailure::Invalid.into()),
+        };
+        self.movement_snapshot().await?;
+        let admitted = self.movement_admit(expected).await?;
+        let binding = Bindings::new(&admitted, match_columns, columns)?;
+        let lookup = format!(
+            "SELECT 1 FROM {} WHERE {} LIMIT 1",
+            admitted.shape.qualified(),
+            binding.predicate
+        );
+        let mut verified = 0;
+        for row in rows {
+            let expected = binding.values(row)?;
+            let observed: Option<u8> = bounded(async {
+                Ok(self
+                    .conn
+                    .exec_first(&lookup, binding.key(&expected)?)
+                    .await?)
+            })
+            .await?;
+            verified += u64::from(observed.is_some() == exists);
         }
         self.table_rollback().await?;
         Ok(verified)
@@ -619,8 +847,8 @@ async fn migration_definition(conn: &mut Conn, table: &MovementTable) -> Res<Mov
         None => return Err(TableFailure::Changed.into()),
     }
     let defaults: Vec<(String, Option<String>, String)> = conn.exec(format!(
-        "SELECT COLUMN_NAME, IF(OCTET_LENGTH(COLUMN_DEFAULT)<=4096,COLUMN_DEFAULT,NULL), EXTRA FROM information_schema.COLUMNS {INFO} ORDER BY ORDINAL_POSITION LIMIT 257"
-    ), (db, name)).await?;
+        "SELECT COLUMN_NAME, IF(OCTET_LENGTH(COLUMN_DEFAULT)<=4096,COLUMN_DEFAULT,NULL), EXTRA FROM information_schema.COLUMNS {INFO} ORDER BY ORDINAL_POSITION LIMIT ?"
+    ), (db, name, table.columns.len() + 1)).await?;
     if defaults.len() != table.columns.len() {
         return Err(TableFailure::Changed.into());
     }

@@ -8,6 +8,7 @@ import { forgetWorkspace, invoke, keyFamily, setForegroundWorkspace, WorkspaceKe
 import { useProfileList, type ExplorerProfiles } from "./profiles";
 import { nativeMessage } from "./sql-native";
 import { mysqlFamily } from "./mysql-profile";
+import { isSqlServer } from "./sqlserver-native";
 import { CloseReview } from "./workbench";
 import { WorkspacePresentation, type ExplorerAction } from "./workspace-documents";
 import { explorerObjectKey, ownsExplorerObject, type ExplorerObject, type ExplorerReveal, type ScopedExplorerObject } from "./explorer-identity";
@@ -193,9 +194,9 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
 
   function dispatch(key: string, action: ExplorerAction) {
     if (ending.current.has(key)) return;
-    if (action.kind === "transfer-object" || action.kind === "migrate-database") {
+    if (action.kind === "transfer-object" || action.kind === "transfer-database" || action.kind === "migrate-database") {
       const sessionId = action.kind === "transfer-object" ? action.object.sessionId : action.sessionId;
-      setMovement({ mode: action.kind === "transfer-object" ? "copy" : "migrate", serial: ++serial.current,
+      setMovement({ mode: action.kind === "migrate-database" ? "migrate" : "copy", serial: ++serial.current,
         initialSource: { workspaceId: key, sessionId, ...(action.kind === "transfer-object" ? { schema: action.object.schema, object: action.object.name } : {}) } });
       setMovementActive(true);
       setNotice("");
@@ -212,7 +213,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     const previous = now.keys?.find(key => now.contexts[key]?.state === "analytics" || key === analyticsScope.current);
     const current = now.active ? now.contexts[now.active] : null;
     const pg = current?.state === "connected" && current.target.engine !== "MongoDB"
-      && !mysqlFamily(current.target.engine) && !keyFamily(current.target.engine);
+      && !mysqlFamily(current.target.engine) && !keyFamily(current.target.engine) && !isSqlServer(current.target.engine);
     const available = now.active && now.active !== analyticsScope.current && ![...children.current.values()].includes(now.active) &&
       (current?.state === "disconnected" || current?.state === "profile_closed");
     const usable = available || pg ? now.active ?? undefined : undefined;

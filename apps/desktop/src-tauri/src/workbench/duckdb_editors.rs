@@ -39,6 +39,7 @@ pub(super) struct Editors {
 }
 
 struct Tab {
+    directory: std::path::PathBuf,
     opening: Uuid,
     retiring: AtomicBool,
     revoked: Arc<AtomicBool>,
@@ -256,7 +257,7 @@ async fn open_tab(
         .await
         .map_err(|e| e.message)?;
     let audit = ReadActivity::open(
-        journal(directory).await?,
+        journal(directory.clone()).await?,
         id(&session.receipt.selection_id)?,
         1,
     )
@@ -277,6 +278,7 @@ async fn open_tab(
         batch: None,
     };
     let tab = Arc::new(Tab {
+        directory,
         opening,
         retiring: Default::default(),
         revoked: session.revoked.clone(),
@@ -445,15 +447,23 @@ pub(crate) async fn duckdb_editor_page(
     page_size: Option<usize>,
 ) -> Result<EditorPage, String> {
     let tab = workbench.duck_tab(&session_id, &editor_id).await?;
+    let set = {
+        let view = tab.view();
+        if !view.snapshot.available || view.snapshot.batch.as_ref().is_none_or(|b| b.id != run_id) {
+            return Err("The result no longer belongs to the active run.".into());
+        }
+        view.results
+            .get(statement)
+            .and_then(Option::as_ref)
+            .cloned()
+            .ok_or("This result page is unavailable.")?
+    };
+    let result = set.page(page, page_size).await?;
     let view = tab.view();
     if !view.snapshot.available || view.snapshot.batch.as_ref().is_none_or(|b| b.id != run_id) {
         return Err("The result no longer belongs to the active run.".into());
     }
-    view.results
-        .get(statement)
-        .and_then(Option::as_ref)
-        .and_then(|set| set.page(page, page_size))
-        .ok_or_else(|| "This result page is unavailable.".into())
+    Ok(result)
 }
 
 #[tauri::command]

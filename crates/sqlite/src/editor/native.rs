@@ -187,7 +187,8 @@ pub(super) fn execute(
     cancel: &AtomicBool,
     start: Instant,
     output: &mut Outcome,
-    stream: Option<&mut Stream<'_>>,
+    stream: Option<(&mut Stream<'_>, bool)>,
+    capture_only: bool,
 ) -> Result<(), Error> {
     run(
         file,
@@ -196,17 +197,23 @@ pub(super) fn execute(
         start,
         output,
         stream,
+        capture_only,
         |statement, cols, bytes| statement.row(cols, bytes, MAX_CELL_BYTES),
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Pass the verified execution, capture mode and decoder together."
+)]
 fn run(
     file: &crate::Session,
     unit: &Unit,
     cancel: &AtomicBool,
     start: Instant,
     output: &mut Outcome,
-    mut stream: Option<&mut Stream<'_>>,
+    stream: Option<(&mut Stream<'_>, bool)>,
+    capture_only: bool,
     decode: impl Fn(&Stmt<'_>, usize, &mut usize) -> Result<Option<Row>, Error>,
 ) -> Result<(), Error> {
     if unit.command == syntax::Command::Vacuum {
@@ -221,7 +228,9 @@ fn run(
     if cancel.load(Ordering::Acquire) {
         return Err(Error::new(Failure::Interrupted, None));
     }
-    if let Some(send) = stream.as_mut() {
+    let (mut stream, exporting) =
+        stream.map_or((None, false), |(send, export)| (Some(send), export));
+    if let Some(send) = stream.as_mut().filter(|_| exporting) {
         if output.columns.is_empty() {
             output.export_error = Some("This SQLite statement does not return rows.".into());
             return Ok(());
@@ -251,6 +260,15 @@ fn run(
         if check_schema && matches!(rc, ffi::SQLITE_ROW | ffi::SQLITE_DONE) {
             check_schema = false;
             match stmt.columns() {
+                Ok(columns) if !exporting => {
+                    output.columns = columns;
+                    if let Some(send) = stream.as_mut().filter(|_| !output.columns.is_empty())
+                        && let Err(error) = send(StreamEvent::Columns(&output.columns))
+                    {
+                        output.export_error = Some(error);
+                        stream = None;
+                    }
+                }
                 Ok(columns) if columns == output.columns => (),
                 Ok(columns) => {
                     output.columns = columns;
@@ -290,7 +308,7 @@ fn run(
                         stream = None;
                     }
                 }
-                if !output.limited {
+                if !capture_only && !output.limited {
                     if output.rows.len() >= MAX_ROWS {
                         output.limited = true;
                     } else {
@@ -379,6 +397,7 @@ mod tests {
             Instant::now(),
             &mut outcome,
             None,
+            false,
             |_, _, _| Err(Error::new(Failure::Database, Some(ffi::SQLITE_NOMEM))),
         )
         .unwrap();

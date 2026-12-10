@@ -128,7 +128,7 @@ def run(text):
     assert lib.duckdb_query(conn,text.encode(),None)==0,text
 run("CREATE TABLE samples (id BIGINT, amount DECIMAL(30,8), note VARCHAR)")
 run("INSERT INTO samples VALUES (9007199254740993,123456789012345.12345678,NULL),(-9007199254740993,-0.00000001,'')")
-run("CREATE TABLE other_table AS SELECT n AS id FROM range(1260) t(n)")
+run("CREATE TABLE other_table AS SELECT n AS id FROM range(101025) t(n)")
 run("COPY samples TO '" + sys.argv[3].replace("'","''") + "' (FORMAT PARQUET)")
 if sys.argv[4]=="large":
     run("CREATE TABLE many AS SELECT n AS id, (n * 48271) % 2147483647 AS sort_key FROM range(4000000) t(n)")
@@ -398,19 +398,19 @@ fn table_ownership_bounded_pages_and_fresh_selection_after_replacement() {
     let large = w.run(tab, "SELECT id FROM main.other_table ORDER BY id");
     let result = &large["batch"]["statements"][0]["result"];
     assert_eq!(result["limited"], false);
-    assert_eq!(result["rows"], "1260");
-    assert_eq!(result["pages"], 26);
-    assert_eq!(w.page(tab, &large, 0, 25).unwrap()["firstRow"], "1251");
+    assert_eq!(result["rows"], "101025");
+    assert_eq!(result["pages"], 2021);
+    assert_eq!(w.page(tab, &large, 0, 2020).unwrap()["firstRow"], "101001");
     let late = w
         .call(
             "page",
             tab,
-            json!({"runId":large["batch"]["id"],"statement":0,"page":1,"pageSize":1000}),
+            json!({"runId":large["batch"]["id"],"statement":0,"page":100,"pageSize":1000}),
         )
         .unwrap();
-    assert_eq!(late["firstRow"], "1001");
-    assert_eq!(late["pageCount"], 2);
-    assert_eq!(late["page"]["rows"][259][0]["value"], "1259");
+    assert_eq!(late["firstRow"], "100001");
+    assert_eq!(late["pageCount"], 102);
+    assert_eq!(late["page"]["rows"][999][0]["value"], "100999");
     let sibling = w.tab(&w.table("samples"));
     w.call("close", &sibling, json!({})).unwrap();
     let (writer, allowed) = native_writer(&db);

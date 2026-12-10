@@ -1,10 +1,96 @@
 use super::{fixture, run};
 use datastratum_core::{
-    FilterOperator, TableApplyState, TableEditRequest, TableFieldEdit, TableFilter, TableQuery,
-    TableSort, Value,
+    FilterOperator, MovementRowDisposition as Disposition, MovementWriteMode as Mode,
+    TableApplyState, TableEditRequest, TableFieldEdit, TableFilter, TableQuery, TableSort, Value,
 };
 use datastratum_sqlserver::{Session, grid::GridPlan};
 use std::collections::HashMap;
+
+#[tokio::test]
+#[ignore = "requires the project-owned TLS SQL Server fixture"]
+async fn sqlserver_transfer_applies_only_the_reviewed_primary_key_mode() {
+    let mut setup = Session::connect(fixture()).await.unwrap();
+    let mut writer = Session::connect(fixture()).await.unwrap();
+    let name = format!("movement_modes_{}", setup.identity().spid);
+    run(
+        &mut setup,
+        &format!(
+        "CREATE TABLE dbo.{name} (id INT NOT NULL, category INT NOT NULL, code INT NOT NULL UNIQUE,
+         PRIMARY KEY (id, category)); INSERT INTO dbo.{name} VALUES (1, 1, 100);"
+    ),
+    )
+    .await;
+    let object = writer
+        .objects_matching(0, 10, &name, Some("dbo"), true)
+        .await
+        .unwrap()
+        .items
+        .remove(0);
+    let table = writer.grid_table(object.id).await.unwrap();
+    let columns = ["id".into(), "category".into(), "code".into()];
+    let values = |id: i32, code: i32| {
+        [id, 1, code]
+            .into_iter()
+            .map(|value| Value::Int64(value.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let rows = [values(1, 200), values(2, 300)];
+
+    let plan = GridPlan::movement_keyed(&table, &columns, &rows, Mode::UpdateOnly).unwrap();
+    let (result, dispositions) = writer.grid_apply_keyed(&plan).await;
+    assert_eq!(
+        result.state,
+        TableApplyState::Committed,
+        "{:?}",
+        result.error
+    );
+    assert_eq!(dispositions, [Disposition::Updated, Disposition::Skipped]);
+    let mut reader = Session::connect(fixture()).await.unwrap();
+    assert_eq!(
+        reader
+            .movement_verify(&table, &columns, &rows[..1])
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        reader
+            .movement_verify_skipped(&table, &columns, &rows[1..], Mode::UpdateOnly)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let plan = GridPlan::movement_keyed(&table, &columns, &rows, Mode::InsertMissing).unwrap();
+    let (result, dispositions) = writer.grid_apply_keyed(&plan).await;
+    assert_eq!(
+        result.state,
+        TableApplyState::Committed,
+        "{:?}",
+        result.error
+    );
+    assert_eq!(dispositions, [Disposition::Skipped, Disposition::Inserted]);
+    let (_, dispositions) = writer.grid_apply_keyed(&plan).await;
+    assert_eq!(dispositions, [Disposition::Skipped, Disposition::Skipped]);
+
+    let conflicting = [values(1, 400), values(3, 300)];
+    let plan = GridPlan::movement_keyed(&table, &columns, &conflicting, Mode::Upsert).unwrap();
+    let (result, _) = writer.grid_apply_keyed(&plan).await;
+    assert_eq!(
+        result.state,
+        TableApplyState::RolledBack,
+        "{:?}",
+        result.error
+    );
+    assert_eq!(
+        reader
+            .movement_verify(&table, &columns, &rows)
+            .await
+            .unwrap(),
+        2
+    );
+    run(&mut setup, &format!("DROP TABLE dbo.{name};")).await;
+}
 
 #[tokio::test]
 #[ignore = "requires the project-owned TLS SQL Server fixture"]
@@ -266,7 +352,7 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
     run(
         &mut editor,
         &format!(
-            "CREATE TABLE dbo.[{keyless}] (data int); INSERT INTO dbo.[{keyless}] VALUES (1),(2); "
+            "CREATE TABLE dbo.[{keyless}] (data int); INSERT INTO dbo.[{keyless}] VALUES (1),(2),(2),(3),(NULL); "
         ),
     )
     .await;
@@ -277,24 +363,64 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
         .items
         .remove(0);
     let keyless_table = grid.grid_table(object.id).await.unwrap();
-    let sample = grid
-        .grid_page(
-            &keyless_table,
-            &TableQuery {
-                limit: 1,
-                ..TableQuery::default()
-            },
-            None,
-        )
+    let info = keyless_table.info("grid".into(), "editor".into(), "role".into());
+    let query = TableQuery {
+        filters: vec![TableFilter {
+            column: info.columns[0].number,
+            operator: FilterOperator::Ge,
+            value: Some(Value::Int64("2".into())),
+        }],
+        order: vec![TableSort {
+            column: info.columns[0].number,
+            descending: true,
+            nulls_first: false,
+        }],
+        limit: 2,
+    };
+    let first = grid.grid_page(&keyless_table, &query, None).await.unwrap();
+    assert_eq!(
+        first.rows,
+        [
+            vec![Value::Int64("3".into())],
+            vec![Value::Int64("2".into())]
+        ]
+    );
+    assert!(!first.limited && first.next.is_some());
+    let second = grid
+        .grid_page(&keyless_table, &query, first.next.as_ref())
         .await
         .unwrap();
-    assert_eq!(sample.rows.len(), 1);
-    assert!(sample.limited && sample.next.is_none());
+    assert_eq!(second.rows, [first.rows[1].clone()]);
+    assert!(second.next.is_none());
     assert!(
-        !keyless_table
-            .info("grid".into(), "editor".into(), "role".into())
-            .can_delete
+        grid.grid_page(&keyless_table, &TableQuery::default(), first.next.as_ref())
+            .await
+            .is_err()
     );
+    assert!(!info.can_insert && !info.can_update && !info.can_delete);
+    assert!(
+        info.read_only_reason
+            .as_deref()
+            .unwrap()
+            .contains("no declared primary key")
+    );
+    let captured = HashMap::from([("keyless".into(), first.rows[0].clone())]);
+    for change in [
+        TableEditRequest::Delete {
+            row_id: "keyless".into(),
+        },
+        TableEditRequest::Update {
+            row_id: "keyless".into(),
+            fields: vec![],
+        },
+        TableEditRequest::Insert {
+            change_id: "keyless-insert".into(),
+            default_values: true,
+            fields: vec![],
+        },
+    ] {
+        assert!(GridPlan::new(&keyless_table, &captured, &[change]).is_err());
+    }
     run(
         &mut editor,
         &format!("DROP TABLE dbo.[{keyless}],{address};"),

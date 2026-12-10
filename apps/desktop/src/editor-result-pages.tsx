@@ -31,6 +31,21 @@ export function ResultPageSize({size,choose,disabled}: {size:number;choose:(size
   </select></label>;
 }
 
+export function ResultPageJump({page,pages,go,disabled}:{
+  page:number;pages:number;go:(page:number)=>void;disabled?:boolean;
+}) {
+  if(pages < 2) return null;
+  return <form className="sql-page-jump" onSubmit={event=>{
+    event.preventDefault();
+    const requested=Number(new FormData(event.currentTarget).get("page"));
+    if(Number.isSafeInteger(requested) && requested>=1 && requested<=pages) go(requested-1);
+  }}>
+    <input key={page} name="page" type="number" min={1} max={pages} step={1} required
+      aria-label="Result page number" defaultValue={page+1} disabled={disabled}/>
+    <button type="submit" aria-label="Go to result page" disabled={disabled}>Go</button>
+  </form>;
+}
+
 export function EditorResultPages({readPage,statement,summary,visible,canRead,query,sqlite=false,duckdb=false,sqlserver=false,pageSize,choosePageSize,exportSource,footerNotice}:{
   readPage:(page:number,size?:number)=>Promise<EditorPage|MysqlEditorPage>; statement:number;
   summary:{rows:string;pages:number;limited:boolean;incomplete?:boolean}; sqlite?:boolean; duckdb?:boolean; visible:boolean; canRead:boolean; query:string;
@@ -76,12 +91,15 @@ export function EditorResultPages({readPage,statement,summary,visible,canRead,qu
       {choosePageSize && <ResultPageSize size={pageSize ?? defaultResultPageSize} disabled={!canRead} choose={size=>{
         setWanted(0);setInspecting(false);choosePageSize(size);
       }}/>}
-      <span className="sql-page-actions">
+      <div className="sql-page-actions">
         {visible && canRead && loaded && !!loaded.data.columns.length && exportSource &&
           <QueryExportButton disabled={!currentPage} request={{kind:"retained",source:{...exportSource,page:{index:loaded.index,size:loaded.size??null}}}}/>}
         <button disabled={!value} onClick={() => setInspecting(true)}><Icon name="search"/>Inspect value</button>
         <button aria-label="Previous result page" disabled={!canRead || pos===0 || !!choosePageSize && !currentPage} onClick={()=>turn(-1)}>‹</button><span>{pageLabel}</span>
-        <button aria-label="Next result page" disabled={!canRead || pos+1>=pages || !!choosePageSize && !currentPage} onClick={()=>turn(1)}>›</button></span>
+        <button aria-label="Next result page" disabled={!canRead || pos+1>=pages || !!choosePageSize && !currentPage} onClick={()=>turn(1)}>›</button>
+        <ResultPageJump page={pos} pages={pages} disabled={!canRead || !currentPage} go={next=>{
+          setWanted(next);setInspecting(false);
+        }}/></div>
       {footerNotice}</div>
     {visible && inspecting && loaded && value && <CellInspector sqlite={sqlite} duckdb={duckdb} query={sqlserver?undefined:query + " · Statement " + (statement+1)}
       value={value} column={loaded.data.columns[selected[1]]} row={String(first+BigInt(selected[0]))} close={()=>setInspecting(false)}/>}

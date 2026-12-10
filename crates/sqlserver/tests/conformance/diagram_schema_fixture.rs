@@ -1,7 +1,9 @@
 use super::{fixture, read_fixture, run};
 use datastratum_core::{
-    DiagramChange, DiagramColumnType, DiagramEngine, DiagramObjectRef, DiagramReferentialAction,
+    DiagramChange, DiagramColumnType, DiagramEngine, DiagramForeignKeyDefinition,
+    DiagramForeignKeyEnforcement, DiagramObjectRef, DiagramReferentialAction,
     DiagramSchemaOutcomeKind, DiagramSchemaPair, DiagramSchemaPlan, compile_diagram_change,
+    diagram_foreign_key_effect,
 };
 use datastratum_sqlserver::Session;
 
@@ -172,6 +174,91 @@ async fn diagram_schema_reviews_exact_ddl_and_observes_composite_foreign_keys() 
         .unwrap();
     assert_eq!(state.objects[0].name, renamed);
     assert_eq!(state.relationships[0].target, Some(parent.clone()));
+    let table = DiagramObjectRef::new("dbo", &renamed);
+    let original = state.relationships[0].clone();
+    assert_eq!(original.enforcement, DiagramForeignKeyEnforcement::Enforced);
+    let mut replace = DiagramChange::ReplaceForeignKey {
+        table: table.clone(),
+        existing: original.clone(),
+        replacement: DiagramForeignKeyDefinition {
+            name: foreign_key,
+            target: parent.clone(),
+            pairs: original
+                .pairs
+                .iter()
+                .map(|pair| DiagramSchemaPair {
+                    source: pair.source.clone().unwrap(),
+                    target: pair.target.clone().unwrap(),
+                })
+                .collect(),
+            on_update: DiagramReferentialAction::NoAction,
+            on_delete: DiagramReferentialAction::NoAction,
+        },
+    };
+    let stale = review(&mut designer, replace.clone()).await;
+    run(
+        &mut editor,
+        &format!(
+            "ALTER TABLE dbo.[{renamed}] NOCHECK CONSTRAINT [{}];",
+            original.name
+        ),
+    )
+    .await;
+    assert_eq!(
+        designer.apply_diagram_schema(&stale).await.state,
+        DiagramSchemaOutcomeKind::Drifted
+    );
+    let disabled = editor.read_diagram_schema(&replace).await.unwrap();
+    assert_eq!(
+        disabled.relationships[0].enforcement,
+        DiagramForeignKeyEnforcement::Disabled
+    );
+    run(
+        &mut editor,
+        &format!(
+            "ALTER TABLE dbo.[{renamed}] WITH CHECK CHECK CONSTRAINT [{}];",
+            original.name
+        ),
+    )
+    .await;
+    let state = editor.read_diagram_schema(&replace).await.unwrap();
+    let DiagramChange::ReplaceForeignKey { existing, .. } = &mut replace else {
+        unreachable!()
+    };
+    *existing = state.relationships[0].clone();
+    let reviewed = review(&mut designer, replace.clone()).await;
+    assert_eq!(reviewed.sql.len(), 2);
+    let applied = designer.apply_diagram_schema(&reviewed).await;
+    assert_eq!(
+        applied.state,
+        DiagramSchemaOutcomeKind::Applied,
+        "{}",
+        applied.message
+    );
+    let state = editor.read_diagram_schema(&replace).await.unwrap();
+    assert!(diagram_foreign_key_effect(
+        DiagramEngine::Sqlserver,
+        &replace,
+        &state
+    ));
+    let drop = DiagramChange::DropForeignKey {
+        table,
+        existing: state.relationships[0].clone(),
+    };
+    let reviewed = review(&mut designer, drop.clone()).await;
+    let applied = designer.apply_diagram_schema(&reviewed).await;
+    assert_eq!(
+        applied.state,
+        DiagramSchemaOutcomeKind::Applied,
+        "{}",
+        applied.message
+    );
+    let state = editor.read_diagram_schema(&drop).await.unwrap();
+    assert!(diagram_foreign_key_effect(
+        DiagramEngine::Sqlserver,
+        &drop,
+        &state
+    ));
     run(
         &mut editor,
         &format!("DROP TABLE dbo.[{renamed}],dbo.[{}];", parent.name),

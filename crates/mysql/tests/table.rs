@@ -556,12 +556,117 @@ async fn check_wide_tables(client: &mut MysqlConnection) {
         .await
         .unwrap();
     assert_eq!(page.rows.len(), 1);
-    assert!(page.read_only.is_some() && page.grid_next.is_none());
+    assert!(page.read_only.is_some() && page.grid_next.is_some());
     assert_eq!(page.column_options.len(), 66);
     assert!(page.grid_keys().is_empty());
+    let next = client
+        .table_grid_page_with_columns(
+            &target,
+            &query,
+            page.grid_next.as_ref(),
+            Some(&["c66".into()]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.rows, [vec![Some(Value::Int64("2".into()))]]);
+    assert!(next.grid_next.is_none());
     let rejected = client
         .table_grid_page_with_columns(&target, &query, None, Some(&["missing".into()]))
         .await
         .unwrap_err();
     assert_eq!(rejected.kind, TableFailure::Invalid);
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/check-mysql-table-native.py and its verified-TLS database fixture"]
+async fn keyless_grid_browses_filters_and_sorts_duplicate_rows() {
+    use datastratum_core::{FilterOperator, TableFilter, TableQuery, TableSort};
+
+    let directory = env::var("DS_TABLE_ROOT").unwrap();
+    let root = Path::new(&directory);
+    let family = if env::var("DS_TABLE_FAMILY").unwrap() == "mysql" {
+        Family::Mysql
+    } else {
+        Family::Mariadb
+    };
+    let ca = fs::read(root.join("ca.crt")).unwrap();
+    let password = fs::read_to_string(root.join("reader")).unwrap();
+    let port = env::var("DS_TABLE_PORT").unwrap().parse().unwrap();
+    let mut client = MysqlConnection::connect_for_editor(
+        family,
+        "127.0.0.1",
+        port,
+        "datastratum_fixture",
+        "ds_grid_writer",
+        password.trim_end().as_bytes(),
+        Some(&ca),
+    )
+    .await
+    .unwrap();
+    let target = table("fixture_grid_keyless");
+    let query = TableQuery {
+        filters: vec![TableFilter {
+            column: 1,
+            operator: FilterOperator::Contains,
+            value: Some(Value::Text("%_".into())),
+        }],
+        order: vec![TableSort {
+            column: 0,
+            descending: true,
+            nulls_first: false,
+        }],
+        limit: 2,
+    };
+    let first = client.table_grid_page(&target, &query, None).await.unwrap();
+    let number = |n: i64| Some(Value::Int64(n.to_string()));
+    assert_eq!(
+        first.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>(),
+        [number(3), number(2)]
+    );
+    let cursor = first.grid_next.as_ref().unwrap();
+    assert!(first.grid_keys().is_empty() && !first.grid_insertable() && !first.grid_deletable());
+    assert!(
+        first
+            .read_only
+            .as_deref()
+            .unwrap()
+            .contains("no declared primary key")
+    );
+    assert!(
+        first
+            .columns
+            .iter()
+            .all(|column| !column.editable && !column.insertable)
+    );
+    assert!(first.grid_batch().is_err());
+    assert!(first.review_value(0, 0, &Value::Int64("1".into())).is_err());
+    let second = client
+        .table_grid_page(&target, &query, Some(cursor))
+        .await
+        .unwrap();
+    assert_eq!(
+        second.rows,
+        [
+            first.rows[1].clone(),
+            vec![Some(Value::Null), Some(Value::Text("%_".into()))]
+        ]
+    );
+    assert!(second.grid_next.is_none());
+    assert_eq!(
+        client
+            .table_grid_page(&target, &query, None)
+            .await
+            .unwrap()
+            .rows,
+        first.rows
+    );
+    assert_eq!(
+        client
+            .table_grid_page(&target, &TableQuery::default(), Some(cursor))
+            .await
+            .unwrap_err()
+            .kind,
+        TableFailure::Changed
+    );
+    client.close().await.unwrap();
 }

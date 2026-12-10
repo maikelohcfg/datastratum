@@ -43,12 +43,16 @@ function diagramHost({engine, schema, sessionId, parquet}) {
   const source = table("line_items", [field("region_id","integer"),field("order_id","bigint")]);
   const objects = [table("orders", [field("region","integer",1),field("id","bigint",2)]), source, inventory];
   const later = ["later_notes", "later_warehouse", "later_audit"].map(name=>table(name,[field("id","integer",1)]));
-  const keys = [{source:ref(source.name), target:ref("orders"), name:"fk_order",
+  const foreignKey = {enforcement:engine==="sqlite" ? "connection_dependent" : "enforced", nativeId:"41", advanced:false};
+  const keys = [{...foreignKey,source:ref(source.name), target:ref("orders"), name:"fk_order",
     pairs:[{source:"region_id",target:"region"},{source:"order_id",target:"id"}], onUpdate:"NO ACTION", onDelete:"CASCADE"}];
   const relatedKeys = [...keys,
-    {source:ref("orders"),target:ref("later_warehouse"),name:"fk_warehouse",pairs:[{source:"id",target:"id"}],onUpdate:null,onDelete:null},
-    {source:ref("later_audit"),target:ref("orders"),name:"fk_audit",pairs:[{source:"id",target:"id"}],onUpdate:null,onDelete:null}];
+    {...foreignKey,source:ref("orders"),target:ref("later_warehouse"),name:"fk_warehouse",pairs:[{source:"id",target:"id"}],onUpdate:null,onDelete:null},
+    {...foreignKey,source:ref("later_audit"),target:ref("orders"),name:"fk_audit",pairs:[{source:"id",target:"id"}],onUpdate:null,onDelete:null}];
   const fixture = window.diagramFixture = { calls:[], reviews:0, applies:0, stale:false, uncertain:false, currentReview:null, pending:null };
+  const assertPairs = pairs => {
+    if (pairs.length!==2 || pairs[0].source!=="region_id" || pairs[1].target!=="id") throw "The form did not preserve the order of the composite relationship.";
+  };
   const database = engine === "sqlserver" ? "Diagram SQL Server" : "Diagram fixture";
   const data = (objects,relationships=[],nextAfter=null,notes=[]) => ({engine,database,objects,relationships,nextAfter,notes});
   let openedSqlServer=0;
@@ -64,17 +68,38 @@ function diagramHost({engine, schema, sessionId, parquet}) {
     if ((args.source?.sessionId ?? args.sessionId)!==sessionId || args.source && args.source.engine!==engine) throw "This diagram request belongs to a different session.";
     if (command.endsWith("_schema_pending")) return fixture.pending;
     if (command.endsWith("_schema_review")) {
-      if (args.expected.length!==1 || args.expected[0].name!==inventory.name) throw "The reviewed table does not match this diagram.";
-      const sql = args.change.kind==="add_column"
-        ? `ALTER TABLE "${schema}"."${inventory.name}" ADD COLUMN "${args.change.column}" INTEGER NULL;`
-        : ({postgres:`ALTER TABLE "${schema}"."${inventory.name}" RENAME TO "${args.change.name}";`,
-        sqlite:`ALTER TABLE "${schema}"."${inventory.name}" RENAME TO "${args.change.name}";`,
-        duckdb:`ALTER TABLE "${schema}"."${inventory.name}" RENAME TO "${args.change.name}";`,
-        mysql:`RENAME TABLE \`${schema}\`.\`${inventory.name}\` TO \`${schema}\`.\`${args.change.name}\`;`,
-        mariadb:`RENAME TABLE \`${schema}\`.\`${inventory.name}\` TO \`${schema}\`.\`${args.change.name}\`;`,
-        sqlserver:`EXEC sys.sp_rename @objname=N'[${schema}].[${inventory.name}]', @newname=N'${args.change.name}', @objtype=N'OBJECT';`})[engine];
+      let sql;
+      if (args.change.kind==="replace_foreign_key" || args.change.kind==="drop_foreign_key") {
+        const change = args.change;
+        const observed = keys.find(key=>key.name===change.existing.name);
+        if (!observed || observed.nativeId!==change.existing.nativeId || args.expected[0]?.name!==source.name) throw "The relationship changed.";
+        const mysqlFamily = engine==="mysql" || engine==="mariadb";
+        const q = name => mysqlFamily ? "`"+name+"`" : engine==="sqlserver" ? "["+name+"]" : '"'+name+'"';
+        const base = `ALTER TABLE ${q(schema)}.${q(source.name)}`;
+        const drop = `DROP ${mysqlFamily?"FOREIGN KEY":"CONSTRAINT"} ${q(observed.name)}`;
+        if (change.kind==="drop_foreign_key") sql = [`${base} ${drop};`];
+        else {
+          const replacement = change.replacement;
+          assertPairs(replacement.pairs);
+          const sourceColumns = replacement.pairs.map(pair=>q(pair.source)).join(", ");
+          const targetColumns = replacement.pairs.map(pair=>q(pair.target)).join(", ");
+          const add = `ADD CONSTRAINT ${q(replacement.name)} FOREIGN KEY (${sourceColumns}) REFERENCES ${q(schema)}.${q(replacement.target.name)} (${targetColumns}) ON UPDATE NO ACTION ON DELETE SET NULL`;
+          sql = engine==="sqlserver" ? [`${base} ${drop};`, `${base} WITH CHECK ${add};`] : [`${base} ${drop}, ${add};`];
+        }
+      } else {
+        if (args.expected.length!==1 || args.expected[0].name!==inventory.name) throw "The reviewed table does not match this diagram.";
+        sql = args.change.kind==="add_column"
+          ? `ALTER TABLE "${schema}"."${inventory.name}" ADD COLUMN "${args.change.column}" INTEGER NULL;`
+          : ({postgres:`ALTER TABLE "${schema}"."${inventory.name}" RENAME TO "${args.change.name}";`,
+          sqlite:`ALTER TABLE "${schema}"."${inventory.name}" RENAME TO "${args.change.name}";`,
+          duckdb:`ALTER TABLE "${schema}"."${inventory.name}" RENAME TO "${args.change.name}";`,
+          mysql:`RENAME TABLE \`${schema}\`.\`${inventory.name}\` TO \`${schema}\`.\`${args.change.name}\`;`,
+          mariadb:`RENAME TABLE \`${schema}\`.\`${inventory.name}\` TO \`${schema}\`.\`${args.change.name}\`;`,
+          sqlserver:`EXEC sys.sp_rename @objname=N'[${schema}].[${inventory.name}]', @newname=N'${args.change.name}', @objtype=N'OBJECT';`})[engine];
+        sql = [sql];
+      }
       const id = `diagram-review-${++fixture.reviews}`;
-      const review = {id, sql:[sql], database, implicitCommit:engine==="mysql"||engine==="mariadb"};
+      const review = {id, sql, database, implicitCommit:engine==="mysql"||engine==="mariadb"};
       fixture.currentReview = {review,change:structuredClone(args.change)};
       return review;
     }
@@ -85,6 +110,12 @@ function diagramHost({engine, schema, sessionId, parquet}) {
       fixture.applies++;
       if (fixture.stale) return {state:"drifted",message:"Schema changed since review. Refresh the diagram."};
       if(current.change.kind==="rename_table")inventory.name=current.change.name;
+      else if(current.change.kind==="drop_foreign_key") keys.splice(keys.findIndex(key=>key.name===current.change.existing.name),1);
+      else if(current.change.kind==="replace_foreign_key") {
+        const edit = current.change.replacement;
+        const index = keys.findIndex(key=>key.name===current.change.existing.name);
+        keys[index] = {...keys[index],name:edit.name,target:edit.target,pairs:edit.pairs,onDelete:"SET NULL",nativeId:"42"};
+      }
       else inventory.columns.push({...field(current.change.column,"integer"),nullable:current.change.nullable});
       if (fixture.uncertain) {
         const outcome = {state:"outcome_unknown",message:"PostgreSQL did not acknowledge the commit."};
@@ -349,6 +380,61 @@ async function resumeUnknownOutcome(page,root) {
   assert.deepEqual(calls.filter(call=>call.command.endsWith("_schema_verify")).map(call=>call.args.reviewId),["diagram-review-3"]);
 }
 
+async function reviewRelationship(page, root, schema, engine) {
+  const inspector = root.getByRole("complementary",{name:"Diagram inspector"});
+  const rows = root.getByRole("region",{name:"Relationships in the diagram"});
+  const staged = root.getByRole("region",{name:"Staged schema changes"});
+  const sql = page.getByRole("dialog",{name:"Review schema SQL"});
+  await button(root,"Relationships").click();
+  await button(rows,"fk_order").click();
+  await inspector.getByRole("heading",{name:"fk_order"}).waitFor();
+  if (engine==="sqlite" || engine==="duckdb") {
+    assert.equal(await button(inspector,"Drop foreign key").count(),0);
+    assert.equal(await button(inspector,"Edit foreign key").count(),0);
+    if (engine==="sqlite") await inspector.getByText("Enforcement depends on connection",{exact:true}).waitFor();
+    return;
+  }
+  const name = engine==="mariadb" ? "fk_order_updated" : "fk_order";
+  if (engine==="mysql") {
+    assert.equal(await button(inspector,"Edit foreign key").count(),0);
+    await inspector.getByText(/MySQL requires separate reviewed changes/).waitFor();
+  } else {
+    await button(inspector,"Edit foreign key").click();
+    const form = page.getByRole("dialog",{name:"Edit foreign key"});
+    assert.equal(await form.getByLabel("Source column 1").inputValue(),"region_id");
+    assert.equal(await form.getByLabel("Target column 2").inputValue(),"id");
+    assert.equal(await form.getByLabel("On delete").inputValue(),"cascade");
+    await form.getByLabel("On delete").selectOption("set_null");
+    if (engine==="mariadb") await form.getByLabel("Constraint name").fill(name);
+    await button(form,"Stage change").click();
+    assert.equal((await commands(page)).filter(call=>call.command.endsWith("_schema_apply")).length,0);
+    await button(staged,"Review SQL").click();
+    await sql.getByText(/FOREIGN KEY .* ON DELETE SET NULL/).waitFor();
+    await button(sql,"Cancel").click();
+    assert.equal((await commands(page)).filter(call=>call.command.endsWith("_schema_apply")).length,0);
+    await button(staged,"Review SQL").click();
+    await button(sql,"Apply change").click();
+    await sql.getByRole("status").waitFor();
+    await button(sql,"Done").click();
+    await button(rows,name).click();
+    await inspector.getByText("SET NULL",{exact:true}).waitFor();
+  }
+  await button(inspector,"Drop foreign key").click();
+  const drop = page.getByRole("dialog",{name:"Drop foreign key"});
+  await drop.getByText(name,{exact:true}).waitFor();
+  await button(drop,"Stage change").click();
+  await button(staged,"Review SQL").click();
+  await sql.getByText(/DROP (?:CONSTRAINT|FOREIGN KEY)/).waitFor();
+  const lastReview = (await commands(page)).filter(call=>call.command.endsWith("_schema_review")).at(-1);
+  assert.equal(lastReview.args.change.existing.name,name);
+  assert.equal(lastReview.args.change.existing.nativeId,engine==="mysql" ? "41" : "42");
+  assert.deepEqual(lastReview.args.change.table,{schema,name:"line_items"});
+  await button(sql,"Apply change").click();
+  await sql.getByRole("status").waitFor();
+  await button(sql,"Done").click();
+  await rows.getByText("No foreign keys in the current view.",{exact:true}).waitFor();
+}
+
 async function exercise(browser,origin,watch,engines,check) {
   for (const engine of engines) {
     const page=await browser.newPage({viewport:{width:1440,height:900}});
@@ -406,4 +492,5 @@ export async function verifyLiveDiagram(browser,origin,watch) {
 
 export async function verifyLiveDiagramSchema(browser,origin,watch) {
   await exercise(browser,origin,watch,relational,reviewChange);
+  await exercise(browser,origin,watch,relational,reviewRelationship);
 }

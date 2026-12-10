@@ -1,8 +1,8 @@
 use crate::{Error, Session, TransactionStatus};
 use datastratum_core::{
     DIAGRAM_MAX_COLUMNS, DIAGRAM_MAX_OBJECTS, DIAGRAM_MAX_PAIRS, DiagramCatalog,
-    DiagramCatalogError, DiagramColumn, DiagramEngine, DiagramObjectRef, DiagramPage, DiagramPair,
-    DiagramRelationship, LiveDiagram,
+    DiagramCatalogError, DiagramColumn, DiagramEngine, DiagramForeignKeyEnforcement,
+    DiagramObjectRef, DiagramPage, DiagramPair, DiagramRelationship, LiveDiagram,
 };
 use std::collections::BTreeMap;
 use tokio_postgres::Client;
@@ -53,7 +53,21 @@ SELECT k.conrelid,k.conname::text,n.nspname::text,t.relname::text,
                  (has_table_privilege(t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                   OR has_column_privilege(t.oid,m.target,'SELECT,INSERT,UPDATE,REFERENCES'))
             THEN r.attname::text END,
-       k.confupdtype::text,k.confdeltype::text
+       k.confupdtype::text,k.confdeltype::text,k.convalidated,k.oid::text,
+       (k.condeferrable OR k.confmatchtype<>'s' OR k.conparentid<>0
+        OR coalesce(jsonb_typeof(to_jsonb(k)->'confdelsetcols')='array',false)
+        OR coalesce((to_jsonb(k)->>'conenforced')::bool=false,false)
+        OR coalesce((to_jsonb(k)->>'conperiod')::bool,false)
+        OR obj_description(k.oid,'pg_constraint') IS NOT NULL
+        OR EXISTS (SELECT FROM pg_trigger tr WHERE tr.tgconstraint=k.oid AND tr.tgenabled<>'O')),
+       coalesce((to_jsonb(k)->>'conenforced')::bool,true)
+       AND NOT EXISTS (
+           SELECT FROM pg_trigger tr
+           WHERE tr.tgconstraint=k.oid AND
+               tr.tgenabled NOT IN ('A', CASE
+                   WHEN current_setting('session_replication_role')='replica' THEN 'R'::"char"
+                   ELSE 'O'::"char" END)
+       )
 FROM pg_constraint k
 CROSS JOIN LATERAL unnest(k.conkey,k.confkey) WITH ORDINALITY AS m(source,target,position)
 JOIN pg_attribute s ON s.attrelid=k.conrelid AND s.attnum=m.source
@@ -196,6 +210,15 @@ async fn observe(client: &Client, page: &DiagramPage) -> Result<LiveDiagram, Err
                 pairs: Vec::new(),
                 on_update: action(row.try_get(6).map_err(native)?),
                 on_delete: action(row.try_get(7).map_err(native)?),
+                enforcement: if !row.try_get::<_, bool>(11).map_err(native)? {
+                    DiagramForeignKeyEnforcement::Disabled
+                } else if row.try_get::<_, bool>(8).map_err(native)? {
+                    DiagramForeignKeyEnforcement::Enforced
+                } else {
+                    DiagramForeignKeyEnforcement::Unvalidated
+                },
+                native_id: Some(row.try_get(9).map_err(native)?),
+                advanced: row.try_get(10).map_err(native)?,
             },
             DiagramPair {
                 source: row.try_get(4).map_err(native)?,

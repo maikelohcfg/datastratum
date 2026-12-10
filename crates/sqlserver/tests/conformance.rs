@@ -44,6 +44,40 @@ async fn run(session: &mut Session, sql: &str) -> Batch {
 
 #[path = "conformance/diagram_fixture.rs"]
 mod diagram_fixture;
+
+#[tokio::test]
+#[ignore = "requires the project-owned SQL Server fixture"]
+async fn sqlserver_saved_transport_reports_native_negotiation() {
+    let mut tls = Session::connect_saved(fixture(), None, true).await.unwrap();
+    assert!(tls.encrypted());
+    let page = tls.discover_databases(None, 40).await.unwrap();
+    assert!(page.iter().any(|name| name == "datastratum_driver_fixture"));
+    tls.ping().await.unwrap();
+    let version = tls.identity().version.clone();
+    tls.close().await.unwrap();
+    if env::var("DS_SQLSERVER_FIXTURE_EXPECT_PLAIN").as_deref() == Ok("1") {
+        let mut input = fixture();
+        input.ca_pem = None;
+        let mut plain = Session::connect_saved(input, None, false).await.unwrap();
+        assert!(!plain.encrypted());
+        assert_eq!(plain.identity().version, version);
+        assert!(
+            plain
+                .discover_databases(None, 40)
+                .await
+                .unwrap()
+                .iter()
+                .any(|name| name == "datastratum_driver_fixture")
+        );
+        plain.close().await.unwrap();
+    }
+    println!(
+        "SQL Server {version}, {} {}",
+        env::consts::OS,
+        env::consts::ARCH
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires a project-owned TLS SQL Server on a supported x64 host"]
 async fn verified_tls_native_tsql_catalog_transactions_errors_and_attention() {
@@ -233,8 +267,8 @@ async fn editor_retention_and_explicit_export_preserve_batch_and_transaction() {
         .await
         .unwrap();
     let set = &retained.sets[0];
-    assert!(set.limited());
-    assert!(set.len() < COUNT && set.len() > 2_000);
+    assert!(!set.limited());
+    assert_eq!(set.len(), COUNT);
     let page = set.page(2, 1_000).unwrap();
     assert_eq!(page.first_row, "2001");
     assert_eq!(page.page.rows.len(), 1_000);
@@ -288,7 +322,7 @@ async fn editor_retention_and_explicit_export_preserve_batch_and_transaction() {
     );
     assert_eq!(exported.completed_batches, 1);
     assert_eq!(exported.transaction, Transaction { depth: 1, state: 1 });
-    assert!(exported.sets[0].limited());
+    assert!(!exported.sets[0].limited());
     assert_eq!(
         exported.sets[1].page(0, 50).unwrap().page.rows,
         [vec![Value::Int64(COUNT.to_string())]]

@@ -1,9 +1,11 @@
 //! Native endpoints supply typed rows and independently observable write evidence.
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementColumnInfo, MovementEndpoint,
-    MovementObjects, MovementStep, Row, Value,
+    MovementObjects, MovementStep, MovementWriteMode, Row, Value,
 };
 use tokio::sync::mpsc;
+
+pub(crate) use datastratum_core::MovementRowDisposition as RowDisposition;
 
 pub(crate) const PAGE_ROWS: usize = 256;
 pub(crate) const PAGE_BYTES: usize = 1024 * 1024;
@@ -56,6 +58,7 @@ pub(crate) struct Column {
     pub data_type: DataType,
     pub nullable: bool,
     pub writable: bool,
+    pub updatable: bool,
     pub defaulted: bool,
 }
 
@@ -66,6 +69,7 @@ impl Column {
             native_type: self.native_type.clone(),
             nullable: self.nullable,
             writable: self.writable,
+            updatable: Some(self.updatable),
             required: self.writable && !self.nullable && !self.defaulted,
         }
     }
@@ -81,6 +85,8 @@ pub(crate) struct Table {
     pub columns: Vec<Column>,
     /// Metadata-ordered, non-null primary-key columns.
     pub primary_key: Vec<String>,
+    /// Additional ordered unique keys whose columns are all non-null.
+    pub unique_keys: Vec<Vec<String>>,
     pub write_blocker: Option<String>,
 }
 
@@ -136,6 +142,11 @@ pub(crate) struct BatchWrite {
     pub message: String,
 }
 
+pub(crate) struct KeyedWrite {
+    pub write: BatchWrite,
+    pub dispositions: Vec<RowDisposition>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NativeObject {
     pub object: DiagramObjectRef,
@@ -144,6 +155,7 @@ pub(crate) struct NativeObject {
 }
 
 /// Canonical BSON or a native key image. These bytes stay in the host.
+#[derive(Clone)]
 pub(crate) struct NativeRecord {
     pub key: Vec<u8>,
     pub body: Vec<u8>,
@@ -173,12 +185,38 @@ pub(crate) trait NativeObjects: Send + Sync {
         object: &NativeObject,
         rows: &[NativeRecord],
     ) -> Result<BatchWrite, String>;
+
+    fn keyed_write_blocker(
+        &self,
+        _object: &NativeObject,
+        _mode: MovementWriteMode,
+    ) -> Option<String> {
+        Some("This destination cannot apply the selected write mode to native objects.".into())
+    }
+
+    async fn write_keyed(
+        &self,
+        _object: &NativeObject,
+        _rows: &[NativeRecord],
+        _mode: MovementWriteMode,
+    ) -> Result<KeyedWrite, String> {
+        Err("This destination cannot apply the selected write mode to native objects.".into())
+    }
     async fn verify(
         &self,
         object: &NativeObject,
         rows: &[NativeRecord],
         proof: &serde_json::Value,
     ) -> Result<u64, String>;
+
+    async fn verify_keyed(
+        &self,
+        object: &NativeObject,
+        rows: &[NativeRecord],
+        proof: &serde_json::Value,
+    ) -> Result<u64, String> {
+        self.verify(object, rows, proof).await
+    }
 
     async fn schema(&self, _object: &NativeObject) -> Result<NativeSchema, String> {
         Err("This engine has no portable schema to migrate for the selected object.".into())
@@ -239,6 +277,26 @@ pub(crate) trait Relational: Send + Sync {
         rows: &[Row],
     ) -> Result<BatchWrite, String>;
 
+    fn keyed_write_blocker(
+        &self,
+        _table: &Table,
+        _match_columns: &[String],
+        _mode: MovementWriteMode,
+    ) -> Option<String> {
+        Some("This destination cannot apply the selected keyed write mode.".into())
+    }
+
+    async fn write_keyed(
+        &self,
+        _table: &Table,
+        _match_columns: &[String],
+        _columns: &[String],
+        _rows: &[Row],
+        _mode: MovementWriteMode,
+    ) -> Result<KeyedWrite, String> {
+        Err("This destination cannot apply the selected keyed write mode.".into())
+    }
+
     /// Independently read committed rows by the approved key and compare every mapped value.
     async fn verify(
         &self,
@@ -247,6 +305,35 @@ pub(crate) trait Relational: Send + Sync {
         rows: &[Row],
         proof: &serde_json::Value,
     ) -> Result<u64, String>;
+
+    async fn verify_keyed(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        proof: &serde_json::Value,
+    ) -> Result<u64, String> {
+        if table.primary_key.as_slice() != match_columns {
+            return Err(
+                "This destination cannot independently verify the selected alternate key.".into(),
+            );
+        }
+        self.verify(table, columns, rows, proof).await
+    }
+
+    /// Confirm that previously skipped keys are still present or absent as
+    /// required by the reviewed mode before a resumed batch can dispatch.
+    async fn verify_skipped(
+        &self,
+        _table: &Table,
+        _match_columns: &[String],
+        _columns: &[String],
+        _rows: &[Row],
+        _mode: MovementWriteMode,
+    ) -> Result<u64, String> {
+        Err("This destination cannot recheck previously skipped rows for resume.".into())
+    }
 
     async fn schema(&self, _table: &Table) -> Result<Schema, String> {
         Err("This engine cannot capture the complete schema for migration.".into())

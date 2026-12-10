@@ -1,13 +1,13 @@
 use crate::{
     Error, ExportItem, Identity, Kind, RESPONSE_LIMIT, Tds, Transaction, net::Budget, types,
 };
-use datastratum_core::{Column, EditorPage, ResultPage, Row};
+use datastratum_core::{Column, EditorPage, Row};
+use datastratum_results::{CapturedRows, DEFAULT_EDITOR_PAGE_ROWS};
 use futures_util::{TryStreamExt, future::BoxFuture};
 use serde::Serialize;
 use std::{
     io::{self, Write},
-    ops::Range,
-    sync::OnceLock,
+    path::PathBuf,
 };
 use tiberius::QueryItem;
 
@@ -49,12 +49,8 @@ pub struct ResultSet {
     pub rows: Vec<Row>,
     pub truncated: bool,
 }
-const EDITOR_ROWS: usize = 50_000;
-const EDITOR_BYTES: usize = 8 * 1024 * 1024;
-const SET_RESERVED_ROWS: usize = 1_000;
-const SET_RESERVED_BYTES: usize = 256 * 1024;
 const PAGE_BYTES: usize = 2 * 1024 * 1024;
-pub const DEFAULT_PAGE_SIZE: u32 = 50;
+pub const DEFAULT_PAGE_SIZE: u32 = DEFAULT_EDITOR_PAGE_ROWS as u32;
 
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -95,8 +91,7 @@ impl RetainedBatch {
 
 pub struct RetainedSet {
     set: ResultSet,
-    row_bytes: Vec<usize>,
-    default_pages: OnceLock<Vec<(Range<usize>, usize)>>,
+    capture: Option<CapturedRows>,
 }
 impl RetainedSet {
     pub fn columns(&self) -> &[Column] {
@@ -109,33 +104,12 @@ impl RetainedSet {
         self.set.truncated
     }
     pub fn len(&self) -> usize {
-        self.set.rows.len()
+        self.capture
+            .as_ref()
+            .map_or(self.set.rows.len(), |capture| capture.len() as usize)
     }
     pub fn is_empty(&self) -> bool {
-        self.set.rows.is_empty()
-    }
-    fn pages(&self, size: usize) -> impl Iterator<Item = (Range<usize>, usize)> + '_ {
-        let mut first = 0;
-        let mut empty = self.is_empty();
-        std::iter::from_fn(move || {
-            if first == self.len() {
-                return std::mem::take(&mut empty).then_some((0..0, 2));
-            }
-            let mut end = first;
-            let mut bytes = 2;
-            while end < self.len() && end - first < size {
-                let next = bytes + self.row_bytes[end] + usize::from(end > first);
-                if next > PAGE_BYTES {
-                    break;
-                }
-                bytes = next;
-                end += 1;
-            }
-            debug_assert!(end > first, "individual retained rows fit in a page");
-            let range = first..end;
-            first = end;
-            Some((range, bytes))
-        })
+        self.len() == 0
     }
     fn summary(&self) -> SetSummary {
         SetSummary {
@@ -145,34 +119,14 @@ impl RetainedSet {
             limited: self.limited(),
         }
     }
-    fn default_layout(&self) -> &[(Range<usize>, usize)] {
-        self.default_pages
-            .get_or_init(|| self.pages(DEFAULT_PAGE_SIZE as usize).collect())
-    }
     pub fn default_pages(&self) -> u32 {
-        self.default_layout().len() as u32
+        self.capture.as_ref().map_or(0, CapturedRows::default_pages)
     }
     pub fn page(&self, index: u32, size: u32) -> Option<EditorPage> {
-        if !(1..=1000).contains(&size) || index as usize > self.len() {
-            return None;
-        }
-        let ((range, encoded_bytes), page_count) = if size == DEFAULT_PAGE_SIZE {
-            let layout = self.default_layout();
-            (layout.get(index as usize)?.clone(), layout.len() as u32)
-        } else {
-            let mut pages = self.pages(size as usize);
-            (pages.nth(index as usize)?, index + 1 + pages.count() as u32)
-        };
-        let first_row = (range.start + 1).to_string();
-        Some(EditorPage {
-            columns: self.set.columns.clone(),
-            page: ResultPage {
-                rows: self.set.rows[range].to_vec(),
-                encoded_bytes,
-            },
-            page_count: Some(page_count),
-            first_row,
-        })
+        self.capture
+            .as_ref()?
+            .page(&self.set.columns, index as usize, Some(size as usize))
+            .ok()
     }
 }
 
@@ -202,9 +156,7 @@ pub(super) struct Collection {
     pub sets: Vec<RetainedSet>,
     rows: usize,
     bytes: usize,
-    metadata_bytes: Option<usize>,
-    reserved_rows: usize,
-    reserved_bytes: usize,
+    directory: Option<PathBuf>,
 }
 impl Collection {
     pub fn compact(limits: Limits) -> Self {
@@ -212,31 +164,21 @@ impl Collection {
             sets: Vec::new(),
             rows: limits.rows,
             bytes: limits.bytes,
-            metadata_bytes: None,
-            reserved_rows: 0,
-            reserved_bytes: 0,
+            directory: None,
         }
     }
-    pub fn editor() -> Self {
+    pub fn editor(directory: PathBuf) -> Self {
         Self {
-            metadata_bytes: Some(PAGE_BYTES),
-            ..Self::compact(Limits {
-                rows: EDITOR_ROWS,
-                bytes: EDITOR_BYTES,
-            })
+            sets: Vec::new(),
+            rows: 0,
+            bytes: PAGE_BYTES,
+            directory: Some(directory),
         }
     }
     pub fn set(&mut self, batch_index: u16, columns: Vec<Column>) -> Result<(), Error> {
-        let budget = self.metadata_bytes.as_mut().unwrap_or(&mut self.bytes);
-        let limit = budget.saturating_sub(2);
+        let limit = self.bytes.saturating_sub(2);
         let bytes = encoded_len(&columns, limit).ok_or_else(|| Error::new(Kind::Limit))?;
-        *budget = limit - bytes;
-        if self.metadata_bytes.is_some() {
-            // Leave every later result set a budget of its own, even when a
-            // wide or long first set exhausted the shared retention pool.
-            self.reserved_rows = SET_RESERVED_ROWS;
-            self.reserved_bytes = SET_RESERVED_BYTES;
-        }
+        self.bytes = limit - bytes;
         self.sets.push(RetainedSet {
             set: ResultSet {
                 batch_index,
@@ -244,8 +186,10 @@ impl Collection {
                 rows: Vec::new(),
                 truncated: false,
             },
-            row_bytes: Vec::new(),
-            default_pages: OnceLock::new(),
+            capture: self
+                .directory
+                .as_ref()
+                .map(|_| CapturedRows::new(PAGE_BYTES)),
         });
         Ok(())
     }
@@ -254,29 +198,44 @@ impl Collection {
             .sets
             .last_mut()
             .ok_or_else(|| Error::new(Kind::Connection))?;
-        set.set.truncated |= self.rows == 0 && self.reserved_rows == 0;
+        set.set.truncated |= self.directory.is_none() && self.rows == 0;
         Ok(!set.set.truncated)
     }
-    pub fn row(&mut self, row: Row) -> Result<(), Error> {
+    pub async fn row(&mut self, row: Row) -> Result<(), Error> {
         let set = self
             .sets
             .last_mut()
             .ok_or_else(|| Error::new(Kind::Connection))?;
-        let separator = usize::from(!set.set.rows.is_empty());
-        let limit = (self.bytes + self.reserved_bytes)
-            .saturating_sub(separator)
-            .min(PAGE_BYTES - 2);
-        if let Some(bytes) = encoded_len(&row, limit) {
-            if self.reserved_rows > 0 {
-                self.reserved_rows -= 1;
+        if let (Some(capture), Some(directory)) = (&mut set.capture, &self.directory) {
+            if let Ok(encoded) = capture.encode(&row) {
+                if capture.will_spill(&encoded) {
+                    let mut capture = set.capture.take().expect("capture is present");
+                    let directory = directory.clone();
+                    if let Ok((capture, partial)) = tokio::task::spawn_blocking(move || {
+                        let partial = capture.push_encoded(&directory, encoded).is_err();
+                        (capture, partial)
+                    })
+                    .await
+                    {
+                        set.capture = Some(capture);
+                        set.set.truncated = partial;
+                    } else {
+                        set.set.truncated = true;
+                    }
+                } else {
+                    set.set.truncated = capture.push_encoded(directory, encoded).is_err();
+                }
             } else {
-                self.rows -= 1;
+                set.set.truncated = true;
             }
-            let reserved = (bytes + separator).min(self.reserved_bytes);
-            self.reserved_bytes -= reserved;
-            self.bytes -= bytes + separator - reserved;
+            return Ok(());
+        }
+        let separator = usize::from(!set.set.rows.is_empty());
+        let limit = self.bytes.saturating_sub(separator).min(PAGE_BYTES - 2);
+        if let Some(bytes) = encoded_len(&row, limit) {
+            self.rows -= 1;
+            self.bytes -= bytes + separator;
             set.set.rows.push(row);
-            set.row_bytes.push(bytes);
         } else {
             set.set.truncated = true;
         }
@@ -343,11 +302,11 @@ pub(super) async fn scan(
                     if let Some(receive) = receive.as_mut().filter(|_| sets == 1) {
                         let row = decode(row)?;
                         if keep {
-                            collection.row(row.clone())?;
+                            collection.row(row.clone()).await?;
                         }
                         receive(ExportItem::Row(row)).await;
                     } else if keep {
-                        collection.row(decode(row)?)?;
+                        collection.row(decode(row)?).await?;
                     }
                 }
             }
@@ -366,8 +325,8 @@ mod tests {
     use super::*;
     use datastratum_core::Value;
 
-    #[test]
-    fn limits_count_binary_json_and_column_bytes_without_output_allocations() {
+    #[tokio::test]
+    async fn limits_count_binary_json_and_column_bytes_without_output_allocations() {
         let mut result = Collection::compact(Limits {
             rows: 2,
             bytes: 200,
@@ -379,21 +338,24 @@ mod tests {
         result.set(0, columns).unwrap();
         let after_columns = result.bytes;
         let row = vec![Value::Decimal("1.0000".into())];
-        result.row(row.clone()).unwrap();
+        result.row(row.clone()).await.unwrap();
         assert_eq!(
             result.bytes,
             after_columns - serde_json::to_vec(&row).unwrap().len()
         );
         let remaining = result.bytes;
-        result.row(vec![Value::Bytes(vec![255; 200])]).unwrap();
+        result
+            .row(vec![Value::Bytes(vec![255; 200])])
+            .await
+            .unwrap();
         assert!(result.sets[0].limited());
         assert_eq!(result.sets[0].set.rows, vec![row]);
         assert_eq!(result.bytes, remaining);
     }
 
-    #[test]
-    fn pages_beyond_the_former_preview_keep_exact_ranges_and_byte_bounds() {
-        let mut result = Collection::editor();
+    #[tokio::test]
+    async fn pages_beyond_the_former_preview_keep_exact_ranges_and_byte_bounds() {
+        let mut result = Collection::editor(std::env::temp_dir());
         result
             .set(
                 1,
@@ -404,7 +366,7 @@ mod tests {
             )
             .unwrap();
         for n in 1..=1_025 {
-            result.row(vec![Value::Int64(n.to_string())]).unwrap();
+            result.row(vec![Value::Int64(n.to_string())]).await.unwrap();
         }
         let set = &result.sets[0];
         let page = set.page(1, 1_000).unwrap();
@@ -429,6 +391,7 @@ mod tests {
         for _ in 0..3 {
             result
                 .row(vec![Value::Text("x".repeat(1024 * 1024))])
+                .await
                 .unwrap();
         }
         let set = &result.sets[1];

@@ -13,7 +13,10 @@ pub(super) fn summary(set: &NativeSet) -> MysqlResultSummary {
         pages: if set.columns.is_empty() {
             0
         } else {
-            set.rows.pages(DEFAULT_ROWS).count().max(1) as u32
+            set.rows
+                .page_range(0, DEFAULT_ROWS)
+                .expect("valid default page size")
+                .page_count
         },
         limited: set.limited,
         incomplete: set.incomplete,
@@ -35,29 +38,21 @@ pub(super) async fn page(
         .map_err(|_| "Result pages are busy. Try again.")?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let mut range = None;
-        let mut count = 0;
-        for (item, rows) in set.rows.pages(size).enumerate() {
-            if item == index {
-                range = Some(rows);
-            }
-            count = item + 1;
-        }
-        if count == 0 && index == 0 && !set.columns.is_empty() {
-            range = Some(0..0);
-            count = 1;
-        }
-        let range = range.ok_or("This result page is unavailable.")?;
-        let first_row = (range.start + 1).to_string();
+        let range = set
+            .rows
+            .page_range(index, size)
+            .filter(|_| !set.columns.is_empty())
+            .ok_or("This result page is unavailable.")?;
+        let first_row = (range.rows.start + 1).to_string();
         let page = set
             .rows
-            .read(range)
+            .read(range.rows.start as usize..range.rows.end as usize)
             .map_err(|_| "The stored result page could not be read.")?;
         Ok(MysqlEditorPage {
             columns: set.columns.clone(),
             page,
             first_row,
-            page_count: count as u32,
+            page_count: range.page_count,
         })
     })
     .await

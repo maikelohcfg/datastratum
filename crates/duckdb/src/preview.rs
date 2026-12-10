@@ -457,6 +457,7 @@ pub(super) fn stream_query(
     engine: &Engine,
     query: &str,
     callback: &mut super::editor::Stream<'_>,
+    retain_preview: bool,
     dispatch: impl FnOnce() -> std::result::Result<(), super::editor::QueryError>,
 ) -> std::result::Result<super::editor::StreamOutcome, super::editor::QueryError> {
     use super::editor::{QueryError, StreamEvent, StreamOutcome};
@@ -494,10 +495,11 @@ pub(super) fn stream_query(
                     .get_or_insert_with(|| "A DuckDB row exceeds the export size limit.".into());
                 return Ok(());
             }
-            if preview.limited && export_error.is_some() {
+            if (!retain_preview || preview.limited) && export_error.is_some() {
                 return Ok(());
             }
-            let retain_row = !preview.limited
+            let retain_row = retain_preview
+                && !preview.limited
                 && preview.rows.len() < QUERY_ROWS
                 && cells
                     .clone()
@@ -516,7 +518,7 @@ pub(super) fn stream_query(
                     QUERY_ROW_BYTES,
                     QUERY_BYTES,
                 )?;
-            } else {
+            } else if retain_preview {
                 preview.limited = true;
             }
             if export_error.is_none()

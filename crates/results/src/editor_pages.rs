@@ -3,7 +3,7 @@ use std::ops::Range;
 pub const DEFAULT_EDITOR_PAGE_ROWS: usize = 50;
 pub const EDITOR_PAGE_SIZES: [usize; 6] = [25, 50, 100, 250, 500, 1000];
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Position {
     row: u64,
     bytes: u64,
@@ -11,6 +11,7 @@ struct Position {
 
 /// Alternate views of the same retained rows. Indexing only the page starts
 /// lets reads resolve an arbitrary page without deserializing earlier rows.
+#[derive(Debug)]
 pub struct EditorPages {
     pub(super) max_bytes: usize,
     end: Position,
@@ -19,6 +20,7 @@ pub struct EditorPages {
 
 pub struct EditorPageRange {
     pub rows: Range<u64>,
+    pub stored_bytes: Range<u64>,
     pub page_count: u32,
     pub encoded_bytes: usize,
 }
@@ -56,6 +58,7 @@ impl EditorPages {
         if starts.is_empty() && index == 0 {
             return Some(EditorPageRange {
                 rows: 0..0,
+                stored_bytes: 0..0,
                 page_count: 1,
                 encoded_bytes: 2,
             });
@@ -64,6 +67,7 @@ impl EditorPages {
         let end = starts.get(index + 1).copied().unwrap_or(self.end);
         Some(EditorPageRange {
             rows: start.row..end.row,
+            stored_bytes: start.bytes..end.bytes,
             page_count: u32::try_from(starts.len()).ok()?,
             encoded_bytes: (end.bytes - start.bytes) as usize + 1,
         })

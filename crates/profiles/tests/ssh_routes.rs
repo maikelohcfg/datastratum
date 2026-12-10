@@ -25,6 +25,7 @@ fn base(host: &str, port: u16, database: &str) -> ProfileFields {
         mongo: None,
         key: None,
         mysql: None,
+        sqlserver: None,
     }
 }
 

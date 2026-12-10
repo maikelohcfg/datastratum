@@ -24,11 +24,11 @@ function tableHost() {
       const columns=[["id",maria?"int(11)":"int"],["unsigned_value","bigint unsigned"],["exact_value","decimal(38,18)"],
         ["binary_value","varbinary(8)"],["local_time","datetime(6)"],["notes","varchar(40)"]];
       f.docs[id]={source:args.source,objectName:name,dataId:id,version:1,columns:columns.map(([name,nativeType],c)=>({name,nativeType,editable:[2,4,5].includes(c)&&!f.reader,nullable:c===5,editKind:["int64","uint64","decimal",null,"datetime","text"][c]})),
-        rows:[row(1),row(2)],page:1,hasNext:!f.sample,hasPrevious:false,keyColumn:f.sample?null:0,readOnlyReason:f.reader?"This account has SELECT access.":f.sample?"No supported key.":null,
+        rows:[row(1),row(2)],page:1,hasNext:!f.sample || f.rich,hasPrevious:false,keyColumn:f.sample?null:0,readOnlyReason:f.reader?"This account has SELECT access.":f.sample?"This table has no declared primary key. Row changes are disabled.":null,
         draft:null,receipt:null,readError:null};
-      if(f.rich) Object.assign(f.docs[id], {keyColumns:[0],canInsert:true,canDelete:true,batch:null,
+      if(f.rich) Object.assign(f.docs[id], {keyColumns:f.sample?[]:[0],canInsert:!f.sample,canDelete:!f.sample,batch:null,
         query:{filters:[],order:[],limit:25},
-        columns:f.docs[id].columns.map((field,i)=>({...field, comparable:i!==3, insertable:i!==3, hasDefault:i!==0, options:[]}))});
+        columns:f.docs[id].columns.map((field,i)=>({...field, editable:!f.sample && field.editable, comparable:i!==3, insertable:!f.sample && i!==3, hasDefault:i!==0, options:[]}))});
       if(f.wide) {
         const s=f.docs[id];
         s.columnOptions=["id",...Array.from({length:65},(_,index)=>"c"+(index+1))];
@@ -290,7 +290,7 @@ async function readScopes(browser,origin,watch) {
   const button=name=>page.getByRole("button",{name,exact:true}),tab=name=>page.getByRole("tab",{name,exact:true});
   const set=flags=>page.evaluate(flags=>Object.assign(window.mysqlData,flags),flags);
   try {
-    await openMysqlCatalogSession(page,origin,"MySQL");await page.evaluate(tableHost);
+    await openMysqlCatalogSession(page,origin,"MariaDB");await page.evaluate(tableHost);
     await button("Browse objects").click();await button("Inspect table fixture_type_samples").click();
     async function open(flags) {
       await set(flags);await button("Open Table Data").click();await tab("Table Data").waitFor();
@@ -304,8 +304,29 @@ async function readScopes(browser,origin,watch) {
     await page.getByRole("gridcell",{name:/^exact_value, row 2,/}).click();assert.ok(await button("Edit value").isEnabled());
     await set({closeError:{kind:"released",message:"Local session released."}});await button("Close Table Data").click();
     await page.getByText("Local session released.",{exact:true}).waitFor();assert.equal(await tab("Table Data").count(),0);
-    await open({incomplete:false,sample:true});await page.getByRole("group",{name:"2 rows · Bounded sample",exact:true}).waitFor();assert.ok(await button("Next row page").isDisabled());
-    await button("Close Table Data").click();await open({sample:false,noRead:true});await page.getByText("Read denied · 1142 · SQLSTATE 42000",{exact:true}).waitFor();
+    await open({incomplete:false,sample:true,rich:true});
+    await page.getByText("Best-effort paging",{exact:true}).waitFor();
+    await page.getByText("This table has no declared primary key. Row changes are disabled.",{exact:true}).waitFor();
+    await page.getByRole("group",{name:"2 rows · Page 1",exact:true}).waitFor();
+    for(const label of ["Edit value","Insert row","Delete row"]) assert.ok(await button(label).isDisabled());
+    assert.equal(await page.getByRole("checkbox",{name:"Select current page",exact:true}).count(),0);
+    await button("Next row page").click();
+    await page.getByRole("group",{name:"1 row · Page 2",exact:true}).waitFor();
+    await button("Previous row page").click();
+    await page.getByRole("group",{name:"2 rows · Page 1",exact:true}).waitFor();
+    await button("Filter").click();await button("Add filter").click();
+    await page.getByRole("combobox",{name:"Filter column 1"}).selectOption("5");
+    await page.getByRole("combobox",{name:"Filter operator 1"}).selectOption("contains");
+    await page.getByRole("textbox",{name:"Filter value 1"}).fill("%_");
+    await button("Apply filter").click();
+    await button("Sort").click();await button("Add sort column").click();
+    await page.getByRole("combobox",{name:"Sort column 1"}).selectOption("2");
+    await page.getByRole("combobox",{name:"Sort direction 1"}).selectOption("desc");
+    await button("Apply sort").click();
+    const query=await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="page").at(-1).args.query);
+    assert.equal(query.filters[0].value.value,"%_");
+    assert.equal(query.order[0].descending,true);
+    await button("Close Table Data").click();await open({sample:false,rich:false,noRead:true});await page.getByText("Read denied · 1142 · SQLSTATE 42000",{exact:true}).waitFor();
     assert.equal(await page.getByRole("gridcell").count(),0);assert.ok(await button("Edit value").isDisabled());
   } finally {await page.close();}
 }

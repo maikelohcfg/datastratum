@@ -1,7 +1,12 @@
+use super::batch;
 use crate::private_state::{Ownership, open_authority_store};
-use datastratum_core::{MovementHistory, MovementPhase};
+use datastratum_core::{MovementHistory, MovementPhase, MovementTablePhase};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::{path::Path, sync::Mutex};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 pub(super) const ERROR: &str = "The private data movement receipt could not be opened or saved.";
 const APP_ID: u32 = 0x44534d56;
@@ -9,6 +14,7 @@ const APP_ID: u32 = 0x44534d56;
 pub(super) struct Journal {
     db: Mutex<Connection>,
     _owner: Ownership,
+    directory: PathBuf,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,7 +28,8 @@ pub(super) enum Boundary {
 
 impl Journal {
     pub(super) fn open(path: &Path) -> Result<Self, String> {
-        let (mut db, owner) = open_authority_store(&path.join("data-movement"), "receipts.sqlite")?;
+        let directory = path.join("data-movement");
+        let (mut db, owner) = open_authority_store(&directory, "receipts.sqlite")?;
         db.pragma_update(None, "trusted_schema", false)
             .map_err(|_| ERROR)?;
         db.pragma_update(None, "synchronous", "FULL")
@@ -48,8 +55,29 @@ impl Journal {
                 .map_err(|_| ERROR)?;
             tx.pragma_update(None, "user_version", 1)
                 .map_err(|_| ERROR)?;
-        } else if (application, version) != (APP_ID, 1) {
+        } else if application != APP_ID || !matches!(version, 1..=3) {
             return Err(ERROR.into());
+        }
+        if version < 2 {
+            tx.execute_batch(
+                "CREATE TABLE movement_batch (
+                job TEXT PRIMARY KEY, state TEXT NOT NULL, resumed_by TEXT
+            ) STRICT;",
+            )
+            .map_err(|_| ERROR)?;
+            tx.pragma_update(None, "user_version", 2)
+                .map_err(|_| ERROR)?;
+        }
+        if version < 3 {
+            tx.execute_batch(
+                "CREATE TABLE movement_page (
+                job TEXT NOT NULL, table_index INTEGER NOT NULL, before_rows INTEGER NOT NULL,
+                evidence TEXT NOT NULL, PRIMARY KEY(job,table_index,before_rows)
+            ) STRICT, WITHOUT ROWID;",
+            )
+            .map_err(|_| ERROR)?;
+            tx.pragma_update(None, "user_version", 3)
+                .map_err(|_| ERROR)?;
         }
         let unsettled = {
             let mut statement = tx
@@ -86,20 +114,85 @@ impl Journal {
             };
             history.receipt.phase = phase;
             history.receipt.message = message.into();
+            if let Some(tables) = history.receipt.tables.as_mut() {
+                let state = read_state(&tx, &history.receipt.id)?.ok_or(ERROR)?;
+                for table in tables
+                    .iter_mut()
+                    .filter(|table| table.phase == MovementTablePhase::Running)
+                {
+                    table.phase = match phase {
+                        MovementPhase::OutcomeUnknown => MovementTablePhase::OutcomeUnknown,
+                        MovementPhase::Partial => MovementTablePhase::Partial,
+                        _ => MovementTablePhase::Stopped,
+                    };
+                    table.message = message.into();
+                }
+                history.receipt.resumable = Some(batch::resumable(tables, &state));
+                if history.receipt.resumable == Some(false) {
+                    tx.execute(
+                        "DELETE FROM movement_page WHERE job=?1",
+                        [&history.receipt.id],
+                    )
+                    .map_err(|_| ERROR)?;
+                }
+            }
             save(&tx, &history, Boundary::Terminal)?;
         }
         tx.commit().map_err(|_| ERROR)?;
         Ok(Self {
             db: Mutex::new(db),
             _owner: owner,
+            directory,
         })
     }
 
+    #[cfg(test)]
     pub(super) fn begin(&self, owner: &str, history: &MovementHistory) -> Result<(), String> {
+        self.begin_run(owner, history, None)
+    }
+
+    pub(super) fn begin_run(
+        &self,
+        owner: &str,
+        history: &MovementHistory,
+        state: Option<&batch::State>,
+    ) -> Result<(), String> {
         let mut db = self.db.lock().map_err(|_| ERROR)?;
         let tx = db.transaction().map_err(|_| ERROR)?;
         let mut history = history.clone();
         history.receipt.message = "The desktop is checking the reviewed objects.".into();
+        if let Some(state) = state {
+            if let Some(prior) = history
+                .request
+                .as_ref()
+                .and_then(|request| request.resume_from.as_deref())
+            {
+                let (mut saved, previous) = read_batch(&tx, owner, prior)?.ok_or_else(|| {
+                    "The verified checkpoint expired or is already in use.".to_owned()
+                })?;
+                if &previous != state || saved.receipt.resumable != Some(true) {
+                    return Err("The verified checkpoint expired or is already in use.".into());
+                }
+                tx.execute(
+                    "UPDATE movement_batch SET resumed_by=?2 WHERE job=?1 AND resumed_by IS NULL",
+                    params![prior, history.receipt.id],
+                )
+                .map_err(|_| ERROR)?;
+                saved.receipt.resumable = Some(false);
+                save(&tx, &saved, Boundary::Terminal)?;
+                tx.execute(
+                    "UPDATE movement_page SET job=?2 WHERE job=?1",
+                    params![prior, history.receipt.id],
+                )
+                .map_err(|_| ERROR)?;
+            }
+            let state = serde_json::to_string(state).map_err(|_| ERROR)?;
+            tx.execute(
+                "INSERT INTO movement_batch VALUES (?1,?2,NULL)",
+                params![history.receipt.id, state],
+            )
+            .map_err(|_| ERROR)?;
+        }
         let receipt = serde_json::to_string(&history).map_err(|_| ERROR)?;
         tx.execute(
             "INSERT INTO movement VALUES (?1,?2,?3,?4,1)",
@@ -112,10 +205,31 @@ impl Journal {
             [],
         )
         .map_err(|_| ERROR)?;
+        tx.execute(
+            "DELETE FROM movement_batch WHERE job NOT IN (SELECT id FROM movement)",
+            [],
+        )
+        .map_err(|_| ERROR)?;
+        tx.execute(
+            "DELETE FROM movement_page WHERE job NOT IN (SELECT id FROM movement)",
+            [],
+        )
+        .map_err(|_| ERROR)?;
         tx.commit().map_err(|_| ERROR.into())
     }
 
+    #[cfg(test)]
     pub(super) fn save(&self, history: &MovementHistory, boundary: Boundary) -> Result<(), String> {
+        self.save_with_batch(history, boundary, None, None)
+    }
+
+    pub(super) fn save_with_batch(
+        &self,
+        history: &MovementHistory,
+        boundary: Boundary,
+        state: Option<&batch::State>,
+        evidence: Option<&batch::VerifiedPage>,
+    ) -> Result<(), String> {
         let mut db = self.db.lock().map_err(|_| ERROR)?;
         let tx = db.transaction().map_err(|_| ERROR)?;
         // Native diagnostics can include submitted values. Keep detailed messages only
@@ -134,6 +248,51 @@ impl Journal {
             MovementPhase::Stopped => "Stopped at a write boundary. The receipt includes any committed and verified work.",
             MovementPhase::OutcomeUnknown => "The last acknowledgement was unconfirmed. Check the destination before making a new write decision.",
         }.into();
+        if let Some(tables) = history.receipt.tables.as_mut() {
+            for table in tables {
+                table.message = match table.phase {
+                    MovementTablePhase::Pending => "Waiting to transfer.",
+                    MovementTablePhase::Running => "Checking or transferring this table.",
+                    MovementTablePhase::Verified => "Destination readback matched.",
+                    MovementTablePhase::Failed => "The transfer could not finish this table.",
+                    MovementTablePhase::Partial => "Only part of the table was verified.",
+                    MovementTablePhase::Stopped => "Stopped at a write boundary.",
+                    MovementTablePhase::OutcomeUnknown => {
+                        "The last write acknowledgement was unconfirmed."
+                    }
+                    MovementTablePhase::Skipped => "Excluded from this transfer.",
+                }
+                .into();
+            }
+        }
+        if let Some(state) = state {
+            let state = serde_json::to_string(state).map_err(|_| ERROR)?;
+            tx.execute(
+                "UPDATE movement_batch SET state=?2 WHERE job=?1",
+                params![history.receipt.id, state],
+            )
+            .map_err(|_| ERROR)?;
+        }
+        if let Some(page) = evidence {
+            let evidence = serde_json::to_string(page).map_err(|_| ERROR)?;
+            if evidence.len() > 16 * 1024 {
+                return Err("The destination returned more checkpoint evidence than the transfer can retain.".into());
+            }
+            let index = i64::try_from(page.table).map_err(|_| ERROR)?;
+            let start = i64::try_from(page.start).map_err(|_| ERROR)?;
+            tx.execute(
+                "INSERT INTO movement_page VALUES (?1,?2,?3,?4)",
+                params![history.receipt.id, index, start, evidence],
+            )
+            .map_err(|_| ERROR)?;
+        }
+        if boundary == Boundary::Terminal && history.receipt.resumable == Some(false) {
+            tx.execute(
+                "DELETE FROM movement_page WHERE job=?1",
+                [&history.receipt.id],
+            )
+            .map_err(|_| ERROR)?;
+        }
         save(&tx, &history, boundary)?;
         tx.commit().map_err(|_| ERROR.into())
     }
@@ -172,6 +331,69 @@ impl Journal {
             .map(|receipt| serde_json::from_str(&receipt).map_err(|_| ERROR.into()))
             .transpose()
     }
+
+    pub(super) fn read_batch(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<Option<(MovementHistory, batch::State)>, String> {
+        let db = self.db.lock().map_err(|_| ERROR)?;
+        read_batch(&db, owner, id)
+    }
+
+    pub(super) fn spool(&self) -> Result<File, String> {
+        tempfile::tempfile_in(&self.directory)
+            .map_err(|_| "The private transfer snapshot could not be created.".into())
+    }
+
+    pub(super) fn page(
+        &self,
+        id: &str,
+        table: usize,
+        start: u64,
+    ) -> Result<batch::VerifiedPage, String> {
+        let db = self.db.lock().map_err(|_| ERROR)?;
+        let table = i64::try_from(table).map_err(|_| ERROR)?;
+        let start = i64::try_from(start).map_err(|_| ERROR)?;
+        let evidence: String = db.query_row(
+            "SELECT evidence FROM movement_page WHERE job=?1 AND table_index=?2 AND before_rows=?3",
+            params![id, table, start], |row| row.get(0),
+        ).optional().map_err(|_| ERROR)?.ok_or_else(|| "The previous write has no retained verification evidence.".to_owned())?;
+        serde_json::from_str(&evidence).map_err(|_| ERROR.into())
+    }
+}
+
+fn read_state(db: &Connection, id: &str) -> Result<Option<batch::State>, String> {
+    let state = db
+        .query_row(
+            "SELECT state FROM movement_batch WHERE job=?1",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|_| ERROR)?;
+    state
+        .map(|state| serde_json::from_str(&state).map_err(|_| ERROR.into()))
+        .transpose()
+}
+
+fn read_batch(
+    db: &Connection,
+    owner: &str,
+    id: &str,
+) -> Result<Option<(MovementHistory, batch::State)>, String> {
+    let record = db.query_row(
+        "SELECT receipt,state FROM movement JOIN movement_batch ON job=id WHERE id=?1 AND running=0 AND resumed_by IS NULL AND (owner=?2 OR ?2='main')",
+        [id, owner], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    ).optional().map_err(|_| ERROR)?;
+    record
+        .map(|(receipt, state)| {
+            Ok((
+                serde_json::from_str(&receipt).map_err(|_| ERROR)?,
+                serde_json::from_str(&state).map_err(|_| ERROR)?,
+            ))
+        })
+        .transpose()
 }
 
 fn save(db: &Connection, history: &MovementHistory, boundary: Boundary) -> Result<(), String> {

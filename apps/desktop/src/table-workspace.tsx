@@ -12,7 +12,7 @@ import { proposalCell, type ProposalCell } from "./mcp-change-native";
 import { Icon } from "./icons";
 import type { ExportSource } from "./export-formats";
 import { useTableController } from "./table-controller";
-import { useGridQuery } from "./grid-query-form";
+import { BestEffortPaging, useGridQuery } from "./grid-query-form";
 import { connectedGridSource, nextGridCell, useGridColumnOrder } from "./grid-column-order";
 import { GridValueInput, gridEditKey, gridValueKind, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
 import { RowForm, TableDialog, type EditFormState } from "./table-forms";
@@ -672,14 +672,13 @@ function TableDocument({
               {table.keyColumns.length
                 ? "Reliable key · " +
                   table.keyColumns.map(n => table.columns.find(c => c.number === n)?.name).join(", ")
-                : "Unordered sample"}
+                : "No reliable row key"}
             </span>
             <span className="td-cursor">
               {table.keyColumns.length
                 ? "Keyset pagination"
-                : page?.hasMore
-                  ? "Additional rows have no stable cursor"
-                  : "No stable cursor"}
+                : <BestEffortPaging/>}
+              {!table.keyColumns.length && page?.hasMore && !page.nextCursor && " · Browse limit reached"}
             </span>
             <div>
               <button disabled={!value} onClick={() => setPanel("inspect")}>

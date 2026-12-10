@@ -1,16 +1,18 @@
 use super::{Profiles, State, Workbench};
 use crate::{
     data_movement::adapter::{
-        BatchWrite, Column, Commit, DataType, ForeignKey, Index, Relational, Schema, Table,
+        BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, Relational, Schema,
+        Table,
     },
     workspaces::Workspace,
 };
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementEngine, MovementObjects,
-    MovementStep, Row, Value,
+    MovementStep, MovementWriteMode, Row, Value,
 };
 use datastratum_mysql::{
-    Family, MovementColumn, MovementTable, MovementWrite, MysqlConnection, TableError,
+    Family, INSERT_BLOCKER, MovementColumn, MovementTable, MovementWrite, MysqlConnection,
+    TableError,
 };
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -18,6 +20,8 @@ use uuid::Uuid;
 
 const STALE: &str = "The MySQL or MariaDB movement endpoint changed or closed.";
 const CHANGED: &str = "The table definition or destination privileges changed after review.";
+const PORTABLE_INSERT_BLOCKER: &str =
+    "A required MySQL or MariaDB field lacks a portable input and readback type.";
 
 struct MysqlMovement {
     workspace: Arc<Workspace>,
@@ -210,6 +214,7 @@ fn describe(object: DiagramObjectRef, native: &MovementTable) -> Table {
                 native_type: column.native_type.clone(),
                 nullable: column.nullable,
                 writable: column.writable && data_type != DataType::Unsupported,
+                updatable: column.updatable && data_type != DataType::Unsupported,
                 defaulted: column.defaulted,
                 data_type,
             }
@@ -225,11 +230,11 @@ fn describe(object: DiagramObjectRef, native: &MovementTable) -> Table {
         revision: native.revision.clone(),
         columns,
         primary_key: native.primary_key.clone(),
-        write_blocker: native.write_blocker.map(str::to_owned).or_else(|| {
-            lacks_required.then(|| {
-                "A required MySQL or MariaDB field lacks a portable input and readback type.".into()
-            })
-        }),
+        unique_keys: native.unique_keys.clone(),
+        write_blocker: native
+            .write_blocker
+            .map(str::to_owned)
+            .or_else(|| lacks_required.then(|| PORTABLE_INSERT_BLOCKER.into())),
     }
 }
 
@@ -330,6 +335,43 @@ impl Relational for MysqlMovement {
         ))
     }
 
+    fn keyed_write_blocker(
+        &self,
+        table: &Table,
+        _match_columns: &[String],
+        mode: MovementWriteMode,
+    ) -> Option<String> {
+        table.write_blocker.clone().filter(|reason| {
+            mode != MovementWriteMode::UpdateOnly
+                || !matches!(reason.as_str(), INSERT_BLOCKER | PORTABLE_INSERT_BLOCKER)
+        })
+    }
+
+    async fn write_keyed(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<KeyedWrite, String> {
+        let mut connection = self.fresh().await?;
+        let native = self.admitted(&mut connection, table).await?;
+        let (outcome, dispositions) = connection
+            .movement_write(&native, match_columns, columns, rows, mode, || async {
+                self.check_current().await.is_ok()
+            })
+            .await
+            .map_err(native_error)?;
+        Ok(KeyedWrite {
+            write: write(
+                outcome,
+                Some(serde_json::Value::String(table.revision.clone())),
+            ),
+            dispositions,
+        })
+    }
+
     async fn verify(
         &self,
         table: &Table,
@@ -348,6 +390,45 @@ impl Relational for MysqlMovement {
             .map_err(native_error)?;
         self.check_current().await?;
         Ok(rows)
+    }
+
+    async fn verify_skipped(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<u64, String> {
+        let mut connection = self.fresh().await?;
+        let native = self.admitted(&mut connection, table).await?;
+        let checked = connection
+            .movement_verify_skipped(&native, match_columns, columns, rows, mode)
+            .await
+            .map_err(native_error)?;
+        self.check_current().await?;
+        Ok(checked)
+    }
+
+    async fn verify_keyed(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        proof: &serde_json::Value,
+    ) -> Result<u64, String> {
+        if proof.as_str() != Some(&table.revision) {
+            return Err(CHANGED.into());
+        }
+        let mut connection = self.fresh().await?;
+        let native = self.admitted(&mut connection, table).await?;
+        let checked = connection
+            .movement_verify_keyed(&native, match_columns, columns, rows)
+            .await
+            .map_err(native_error)?;
+        self.check_current().await?;
+        Ok(checked)
     }
 
     async fn schema(&self, table: &Table) -> Result<Schema, String> {

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DiagramObject, DiagramObjectKind, DiagramObjectRef, DiagramPage, DiagramRelationship, LiveDiagram, LiveDiagramTarget } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
-import { edgeId, kindLabels, LiveDiagramGraph, objectId, qualified, safe } from "./live-diagram-graph";
-import { useDiagramSchema } from "./live-diagram-schema";
+import { edgeId, enforcementLabels, kindLabels, LiveDiagramGraph, objectId, qualified, safe } from "./live-diagram-graph";
+import { relationshipEditing, useDiagramSchema } from "./live-diagram-schema";
 import { DiagramFind, diagramFailure, firstPage, nextCursor } from "./live-diagram-find";
 import { useDiagramLayout, type DiagramLayoutSource } from "./live-diagram-layout";
 import "./live-diagram.css";
@@ -25,13 +25,21 @@ function incident(edge: DiagramRelationship, id: string) {
   return objectId(edge.source) === id || (edge.target && objectId(edge.target) === id);
 }
 
-function RelationshipDetails({ edge, openTable }: { edge: DiagramRelationship; openTable: (table: DiagramObjectRef) => void }) {
+function RelationshipDetails({ edge, openTable, edit, drop, reason }: {
+  edge: DiagramRelationship; openTable: (table: DiagramObjectRef) => void; edit?: () => void; drop?: () => void; reason?: string;
+}) {
   return <>
     <p className="live-diagram-label">{edge.pairs.length > 1 ? "Composite foreign key" : "Foreign key"}</p>
     <h2>{safe(edge.name)}</h2>
+    {(edit || drop) && <div className="live-diagram-edit-actions">
+      {edit && <button className="live-diagram-button" onClick={edit}>Edit foreign key</button>}
+      {drop && <button className="live-diagram-button" onClick={drop}>Drop foreign key</button>}
+    </div>}
+    {reason && <p>{reason}</p>}
     <dl className="live-diagram-facts">
       <dt>Referencing table</dt><dd><button className="text-action" onClick={() => openTable(edge.source)}>{qualified(edge.source)}</button></dd>
       <dt>Referenced table</dt><dd>{edge.target ? <button className="text-action" onClick={() => openTable(edge.target!)}>{qualified(edge.target)}</button> : "Unavailable to this session"}</dd>
+      <dt>Enforcement</dt><dd>{enforcementLabels[edge.enforcement]}</dd>
       {edge.onUpdate && <><dt>On update</dt><dd>{edge.onUpdate}</dd></>}
       {edge.onDelete && <><dt>On delete</dt><dd>{edge.onDelete}</dd></>}
     </dl>
@@ -98,7 +106,7 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
   const [edge, setEdge] = useState<DiagramRelationship | null>(null);
   const [fit, setFit] = useState(0);
   const [center, setCenter] = useState<Center | null>(null);
-  const [list, setList] = useState(false);
+  const [view, setView] = useState<"diagram" | "catalog" | "relationships">("diagram");
   const [priorBatch, setPriorBatch] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   const sequence = useRef(0);
@@ -150,7 +158,7 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
   function selectEdge(key: DiagramRelationship) { setInspecting(null); setEdge(key); }
   function centerObject(object: DiagramObjectRef) {
     selectObject(object);
-    setList(false);
+    setView("diagram");
     setCenter({ id: objectId(object), request: ++centers.current });
   }
   function cancelRead() {
@@ -210,7 +218,7 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
     }, result => {
       setRelated(result);
       selectObject(anchor);
-      setList(false);
+      setView("diagram");
       setCenter(null);
       setFit(value => value + 1);
     });
@@ -236,6 +244,9 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
   const objects = live?.objects ?? [];
   const edges = live?.relationships ?? [];
   const selected = objects.find(object => objectId(object) === inspecting);
+  const edgeSource = edge && objects.find(object => objectId(object) === objectId(edge.source));
+  const edgeTarget = edge?.target && objects.find(object => objectId(object) === objectId(edge.target!));
+  const controls = edge && relationshipEditing(schemaSource?.engine, edge);
   const schema = useDiagramSchema(schemaSource, available, objects,
     () => void readBrowse({ ...firstPage, includeSystemTables: systemTables }));
   const kind = catalogKind ?? (live?.engine === "mongodb" ? "collection" : live?.engine === "redis" || live?.engine === "valkey" ? "key_group" : live?.objects[0]?.kind ?? "table");
@@ -253,7 +264,7 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
 
   function fitDatabase() {
     cancelRead();
-    setList(false);
+    setView("diagram");
     setCenter(null);
     setRelated(null);
     setEdge(null);
@@ -276,8 +287,9 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
       <DiagramFind noun={noun} query={query} setQuery={setQuery} available={available && visible}
         search={serverSearch ? load : undefined} local={catalog?.objects ?? []} includeSystemTables={systemTables} choose={openObject}/>
       <div className="live-diagram-views" role="group" aria-label="Diagram view">
-        <button className="live-diagram-button" aria-pressed={!list} onClick={() => setList(false)}>Diagram</button>
-        <button className="live-diagram-button" aria-pressed={list} onClick={() => setList(true)}>Catalog list</button>
+        <button className="live-diagram-button" aria-pressed={view === "diagram"} onClick={() => setView("diagram")}>Diagram</button>
+        <button className="live-diagram-button" aria-pressed={view === "catalog"} onClick={() => setView("catalog")}>Catalog list</button>
+        {kind === "table" && <button className="live-diagram-button" aria-pressed={view === "relationships"} onClick={() => setView("relationships")}>Relationships</button>}
       </div>
       <button className="live-diagram-button" disabled={!live} onClick={fitDatabase}>{kind === "table" ? "Fit database" : "Fit diagram view"}</button>
       {engine === "postgres" && <label className="live-diagram-system"><input type="checkbox" checked={systemTables} disabled={loading || !available}
@@ -291,8 +303,16 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
       {related?.limited && <p className="live-diagram-notice" role="status">Additional related tables exceed the diagram display limit.</p>}
       {!!offCanvasEdges && <p className="live-diagram-count">{offCanvasEdges} references point to tables outside the current diagram.</p>}
       <div className="live-diagram-body">
-        {objects.length === 0 ? <p className="live-diagram-empty">{kind === "key_group" ? "No key groups observed in this SCAN capture." : `No visible ${noun}.`}</p> : list ?
-          <section className="live-diagram-list" aria-label="Objects in the diagram"><table className="live-diagram-details">
+        {objects.length === 0 ? <p className="live-diagram-empty">{kind === "key_group" ? "No key groups observed in this SCAN capture." : `No visible ${noun}.`}</p> : view === "relationships" ?
+          <section className="live-diagram-list" aria-label="Relationships in the diagram">{edges.length ? <table className="live-diagram-details">
+            <thead><tr><th scope="col">Foreign key</th><th scope="col">Source</th><th scope="col">Target</th><th scope="col">Enforcement</th></tr></thead>
+            <tbody>{edges.map(relationship => <tr key={edgeId(relationship)} aria-current={!!edge && edgeId(edge) === edgeId(relationship)}>
+              <td><button className="text-action" onClick={() => selectEdge(relationship)}>{safe(relationship.name)}</button></td>
+              <td>{qualified(relationship.source)}</td><td>{relationship.target ? qualified(relationship.target) : "Unavailable"}</td>
+              <td>{enforcementLabels[relationship.enforcement]}</td>
+            </tr>)}</tbody>
+          </table> : <p>No foreign keys in the current view.</p>}</section>
+          : view === "catalog" ? <section className="live-diagram-list" aria-label="Objects in the diagram"><table className="live-diagram-details">
             <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Metadata fields</th></tr></thead>
             <tbody>{objects.map(object => <tr key={objectId(object)} aria-current={inspecting === objectId(object)}>
               <td><button className="text-action" onClick={() => selectObject(object)}>{qualified(object)}</button></td><td>{kindLabels[object.kind]}</td><td>{object.columns.length || object.details.length}</td>
@@ -303,7 +323,10 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
             editColumn={schema.open && ((table, column) => schema.open?.({ kind: "rename_column", table, column }))}
             connect={schema.foreignKeys ? (table, source, target, column) => schema.open?.({ kind: "add_foreign_key", table, target, pair: { source, target: column } }) : undefined}/>}
         <aside className="live-diagram-inspector" aria-label="Diagram inspector">
-          {edge ? <RelationshipDetails edge={edge} openTable={table => openObject(table, true)}/> : selected ?
+          {edge && controls ? <RelationshipDetails edge={edge} openTable={table => openObject(table, true)}
+            edit={schema.open && edgeSource && edgeTarget && controls.edit ? () => schema.open?.({ kind: "replace_foreign_key", table: edgeSource, existing: edge }) : undefined}
+            drop={schema.open && edgeSource && controls.drop ? () => schema.open?.({ kind: "drop_foreign_key", table: edgeSource, existing: edge }) : undefined}
+            reason={controls.reason ?? (controls.edit && !edgeTarget ? "Show related tables from the referencing table to load the target before editing." : undefined)}/> : selected ?
             <>{selected.kind === "table" && schema.open && <div className="live-diagram-edit-actions">
                 <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "rename_table", table: selected })}>Rename table</button>
                 <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "add_column", table: selected })}>Add column</button>

@@ -44,10 +44,11 @@ use datastratum_core::{
     DesignerVerification, DesignerView,
 };
 use datastratum_core::{
-    DiagramChange, DiagramColumn, DiagramColumnType, DiagramEngine, DiagramFact, DiagramObject,
-    DiagramObjectKind, DiagramObjectRef, DiagramPage, DiagramPair, DiagramReferentialAction,
-    DiagramRelationship, DiagramSchemaOutcome, DiagramSchemaOutcomeKind, DiagramSchemaPair,
-    DiagramSchemaPending, DiagramSchemaReview, LiveDiagram, LiveDiagramTarget,
+    DiagramChange, DiagramColumn, DiagramColumnType, DiagramEngine, DiagramFact,
+    DiagramForeignKeyDefinition, DiagramForeignKeyEnforcement, DiagramObject, DiagramObjectKind,
+    DiagramObjectRef, DiagramPage, DiagramPair, DiagramReferentialAction, DiagramRelationship,
+    DiagramSchemaOutcome, DiagramSchemaOutcomeKind, DiagramSchemaPair, DiagramSchemaPending,
+    DiagramSchemaReview, LiveDiagram, LiveDiagramTarget,
 };
 use datastratum_core::{
     DraftTicketKind, MAX_PRIVATE_DRAFT_BYTES, PrivateDraftDocument, PrivateDraftError,
@@ -95,7 +96,7 @@ use datastratum_core::{
     MysqlIdentityState, MysqlProfileEngine, MysqlProfileIdentity, MysqlProfileSettings,
     ProfileAuthentication, ProfileCaIdentity, ProfileCheck, ProfileCheckStatus,
     ProfileCredentialScope, ProfileDraft, ProfileEngine, ProfileEnvironment, ProfileFields,
-    ProfileStorage, ProfileSummary, ProfileTransport, SshSettings,
+    ProfileStorage, ProfileSummary, ProfileTransport, SqlServerProfileSettings, SshSettings,
 };
 use datastratum_core::{
     MONGO_MAX_DOCUMENT_BYTES, MONGO_MAX_FILTER_BYTES, MONGO_MAX_PAGE_BYTES, MONGO_MAX_PAGE_ROWS,
@@ -107,6 +108,13 @@ use datastratum_core::{
     MongoGridResult, MongoGridReview, MongoGridSort, MongoGridValue, MongoInspection,
     MongoObservedKind, MongoPageEnd, MongoReadPage, MongoSlot, MongoValidatorCapture,
     MongoValidatorReceipt, MongoValidatorReview,
+};
+use datastratum_core::{
+    MOVEMENT_MAX_TABLES, MovementColumnInfo, MovementColumnMapping, MovementEndpoint,
+    MovementEndpointId, MovementEngine, MovementHistory, MovementMappingReview, MovementMode,
+    MovementObjects, MovementPhase, MovementReceipt, MovementRequest, MovementReview, MovementStep,
+    MovementTableAction, MovementTablePhase, MovementTableReceipt, MovementTableRequest,
+    MovementTableReview, MovementWriteMode,
 };
 use datastratum_core::{
     McpCatalogEdge, McpCatalogGrant, McpCatalogObject, McpCatalogPair, McpCatalogReview,
@@ -133,11 +141,6 @@ use datastratum_core::{
 use datastratum_core::{
     MongoAggregateEnd, MongoAggregateResult, MongoAggregateRow, MongoAggregateRun,
     MongoAggregateSpec, MongoAggregateStatus,
-};
-use datastratum_core::{
-    MovementColumnInfo, MovementColumnMapping, MovementEndpoint, MovementEndpointId,
-    MovementEngine, MovementHistory, MovementMappingReview, MovementMode, MovementObjects,
-    MovementPhase, MovementReceipt, MovementRequest, MovementReview, MovementStep,
 };
 use datastratum_core::{
     MysqlCatalogColumn, MysqlCatalogColumns, MysqlCatalogError, MysqlCatalogErrorKind,
@@ -348,11 +351,13 @@ fn main() -> io::Result<()> {
         DiagramFact::decl(&config),
         DiagramObject::decl(&config),
         DiagramPair::decl(&config),
+        DiagramForeignKeyEnforcement::decl(&config),
         DiagramRelationship::decl(&config),
         LiveDiagram::decl(&config),
         DiagramColumnType::decl(&config),
         DiagramReferentialAction::decl(&config),
         DiagramSchemaPair::decl(&config),
+        DiagramForeignKeyDefinition::decl(&config),
         DiagramChange::decl(&config),
         DiagramSchemaOutcomeKind::decl(&config),
         DiagramSchemaOutcome::decl(&config),
@@ -378,12 +383,18 @@ fn main() -> io::Result<()> {
         MovementEndpoint::decl(&config),
         MovementObjects::decl(&config),
         MovementColumnMapping::decl(&config),
+        MovementWriteMode::decl(&config),
+        MovementTableAction::decl(&config),
+        MovementTableRequest::decl(&config),
         MovementRequest::decl(&config),
         MovementColumnInfo::decl(&config),
         MovementMappingReview::decl(&config),
         MovementStep::decl(&config),
+        MovementTableReview::decl(&config),
         MovementReview::decl(&config),
         MovementPhase::decl(&config),
+        MovementTablePhase::decl(&config),
+        MovementTableReceipt::decl(&config),
         MovementReceipt::decl(&config),
         MovementHistory::decl(&config),
         SnapshotCoverage::decl(&config),
@@ -611,6 +622,7 @@ fn main() -> io::Result<()> {
         ProfileCheckStatus::decl(&config),
         MysqlProfileEngine::decl(&config),
         MysqlProfileSettings::decl(&config),
+        SqlServerProfileSettings::decl(&config),
         MysqlIdentityState::decl(&config),
         MysqlProfileIdentity::decl(&config),
         ProfileCheck::decl(&config),
@@ -718,6 +730,7 @@ fn main() -> io::Result<()> {
          export const MONGO_MAX_PAGE_ROWS = {MONGO_MAX_PAGE_ROWS} as const;\n\
          export const MONGO_MAX_PAGE_BYTES = {MONGO_MAX_PAGE_BYTES} as const;\n\
          export const MONGO_MAX_DOCUMENT_BYTES = {MONGO_MAX_DOCUMENT_BYTES} as const;\n\
+         export const MOVEMENT_MAX_TABLES = {MOVEMENT_MAX_TABLES} as const;\n\
          export const MONGO_MAX_FILTER_BYTES = {MONGO_MAX_FILTER_BYTES} as const;\n"
     );
     for declaration in types {

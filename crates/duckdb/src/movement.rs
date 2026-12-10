@@ -3,7 +3,9 @@ use super::{
     Engine, Kind, Result, Selection, Session, SourceKind, data::cast_type, identifier, literal,
     preview,
 };
-use datastratum_core::{DiagramObjectRef, MovementObjects, Row, Value};
+use datastratum_core::{
+    DiagramObjectRef, MovementObjects, MovementRowDisposition, MovementWriteMode, Row, Value,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, time::Duration};
@@ -292,7 +294,16 @@ impl Session {
         let mut output_error = None;
         let result = self.engine.read_for(Duration::from_secs(600), || {
             self.check_relation(relation)?;
-            let from = self.movement_from(&relation.object)?;
+            let mut from = self.movement_from(&relation.object)?;
+            if !relation.primary_key.is_empty() {
+                let order = relation
+                    .primary_key
+                    .iter()
+                    .map(|name| identifier(name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                from = format!("(SELECT * FROM {from} ORDER BY {order})");
+            }
             preview::stream_movement(&self.engine, &from, &columns, |row| {
                 send(row).map_err(|reason| {
                     output_error = Some(reason);
@@ -305,24 +316,78 @@ impl Session {
     }
 
     pub fn movement_append(&self, batch: &Batch) -> Result<Outcome> {
+        self.movement_write_keyed(batch, MovementWriteMode::Append)
+            .map(|(outcome, _)| outcome)
+    }
+
+    pub fn movement_write_keyed(
+        &self,
+        batch: &Batch,
+        mode: MovementWriteMode,
+    ) -> Result<(Outcome, Vec<MovementRowDisposition>)> {
+        use MovementRowDisposition::{Inserted, Skipped, Updated};
+        use MovementWriteMode::{Append, InsertMissing, UpdateOnly};
         let statement = Write::new(batch)?;
-        self.movement_write(|| {
+        let mut dispositions = Vec::with_capacity(batch.rows.len());
+        let outcome = self.movement_write(|| {
             self.check_relation(&batch.relation)?;
             let from = self.movement_from(&batch.relation.object)?;
-            let sql = format!(
+            let insert = format!(
                 "INSERT INTO {from} ({}) VALUES ({})",
                 statement.names, statement.casts
             );
+            let lookup = statement.exists_lookup(&from);
+            let updates = (0..statement.columns.len())
+                .filter(|i| !statement.keys.contains(i))
+                .collect::<Vec<_>>();
+            let assignments = updates
+                .iter()
+                .map(|&i| {
+                    let column = &statement.columns[i];
+                    format!(
+                        "{} = CAST(? AS {})",
+                        identifier(&column.name),
+                        column.native_type
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let update = format!(
+                "UPDATE {from} SET {assignments} WHERE {}",
+                statement.predicate
+            );
             for row in &batch.rows {
-                if self.engine.changed(&sql, row)? != 1 {
+                let keys = statement.key(row);
+                let exists = mode != Append && Write::exists(&self.engine, &lookup, &keys)?;
+                let (changed, disposition) = match (mode, exists) {
+                    (InsertMissing, true) | (UpdateOnly, false) => (1, Skipped),
+                    (_, true) if updates.is_empty() => (1, Skipped),
+                    (_, true) => {
+                        let mut values = updates.iter().map(|&i| row[i].clone()).collect::<Row>();
+                        values.extend(keys);
+                        (self.engine.changed(&update, &values)?, Updated)
+                    }
+                    (_, false) => (self.engine.changed(&insert, row)?, Inserted),
+                };
+                if changed != 1 {
                     return Err(Kind::Unavailable.into());
                 }
+                dispositions.push(disposition);
             }
-            if statement.verify(&self.engine, &from, &batch.rows)? != batch.rows.len() as u64 {
+            let affected = batch
+                .rows
+                .iter()
+                .zip(&dispositions)
+                .filter_map(|(row, disposition)| (*disposition != Skipped).then_some(row))
+                .collect::<Vec<_>>();
+            if statement.verify(&self.engine, &from, affected.iter().copied())?
+                != affected.len() as u64
+            {
                 return Err(Kind::Invalid.into());
             }
             Ok(())
-        })
+        })?;
+        Ok((outcome, dispositions))
     }
 
     pub fn movement_verify(&self, batch: &Batch) -> Result<u64> {
@@ -331,7 +396,29 @@ impl Session {
         let verified = self.engine.read_for(Duration::from_secs(8), || {
             self.check_relation(&batch.relation)?;
             let from = self.movement_from(&batch.relation.object)?;
-            statement.verify(&self.engine, &from, &batch.rows)
+            statement.verify(&self.engine, &from, batch.rows.iter())
+        });
+        self.status()?;
+        verified
+    }
+
+    pub fn movement_verify_skipped(&self, batch: &Batch, mode: MovementWriteMode) -> Result<u64> {
+        let exists = match mode {
+            MovementWriteMode::InsertMissing | MovementWriteMode::Upsert => true,
+            MovementWriteMode::UpdateOnly => false,
+            MovementWriteMode::Append => return Err(Kind::Invalid.into()),
+        };
+        self.status()?;
+        let statement = Write::new(batch)?;
+        let verified = self.engine.read_for(Duration::from_secs(8), || {
+            self.check_relation(&batch.relation)?;
+            let lookup = statement.exists_lookup(&self.movement_from(&batch.relation.object)?);
+            let mut verified = 0;
+            for row in &batch.rows {
+                let found = Write::exists(&self.engine, &lookup, &statement.key(row))?;
+                verified += u64::from(found == exists);
+            }
+            Ok(verified)
         });
         self.status()?;
         verified
@@ -573,18 +660,39 @@ impl Write {
         })
     }
 
-    fn verify(&self, engine: &Engine, from: &str, rows: &[Row]) -> Result<u64> {
-        let query = format!(
+    fn lookup(&self, from: &str) -> String {
+        format!(
             "SELECT {} FROM {from} WHERE {} LIMIT 2",
             self.names, self.predicate
-        );
+        )
+    }
+
+    fn exists_lookup(&self, from: &str) -> String {
+        format!("SELECT '1' FROM {from} WHERE {} LIMIT 2", self.predicate)
+    }
+
+    fn exists(engine: &Engine, sql: &str, keys: &[Value]) -> Result<bool> {
+        let (rows, limited) = engine.bound_strings(sql, keys, 1, 2, 1024)?;
+        if limited || rows.len() > 1 {
+            return Err(Kind::Stale.into());
+        }
+        Ok(rows.len() == 1)
+    }
+
+    fn key(&self, row: &Row) -> Row {
+        self.keys.iter().map(|&index| row[index].clone()).collect()
+    }
+
+    fn verify<'a>(
+        &self,
+        engine: &Engine,
+        from: &str,
+        rows: impl Iterator<Item = &'a Row>,
+    ) -> Result<u64> {
+        let query = self.lookup(from);
         let mut matched = 0;
         for row in rows {
-            let keys = self
-                .keys
-                .iter()
-                .map(|&index| row[index].clone())
-                .collect::<Vec<_>>();
+            let keys = self.key(row);
             let current = preview::movement_lookup(engine, &query, self.columns.clone(), &keys)?;
             if current.as_ref().is_some_and(|current| {
                 current

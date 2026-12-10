@@ -333,10 +333,10 @@ fn main() {
             app.manage(portable_workspace::PortableWorkspace::new(
                 directory.clone(),
             ));
-            app.manage(sqlserver::SqlServer::new(matches!(
-                engine,
-                LauncherEngine::SqlServer
-            )));
+            app.manage(sqlserver::SqlServer::with_result_directory(
+                matches!(engine, LauncherEngine::SqlServer),
+                directory.clone(),
+            ));
             app.manage(schedules::Schedules::new(directory.clone()));
             app.manage(plugins::Plugins::new(directory.clone()));
             app.manage(profiles::Profiles::new(directory.clone()));

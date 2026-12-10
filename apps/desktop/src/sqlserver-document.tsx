@@ -15,12 +15,13 @@ import {ObjectRows} from "./explorer";
 const text=(value:string)=>catalogText(value).text;
 type Action="format"|"catalog"|"columns"|"execute"|"export"|"close";
 type SubmittedSql=Pick<QueryRunSource,"sql"|"start"|"end">;
-export function ServerDocument({opened,name,visible,side,closeRequested,keep,remove,newQuery,openGrid,openingGrid,explorerHost,explorerVisible,currentObject,reveal,showInDiagram,transfer,migrate,notice}:{
+export function ServerDocument({opened,name,visible,side,closeRequested,keep,remove,newQuery,openGrid,openingGrid,explorerHost,explorerVisible,currentObject,reveal,showInDiagram,transfer,migrate,notice,transport}:{
   opened:SqlServerOpened;name:string;visible:boolean;side:boolean;closeRequested:boolean;keep:()=>void;remove:()=>void;newQuery:()=>void;
   openGrid:(item:SqlServerCatalogObject)=>void;openingGrid:boolean;
   explorerHost:HTMLDivElement|null;explorerVisible:boolean;currentObject:ExplorerObject|null;
   reveal:{object:ExplorerObject;serial:number}|null;showInDiagram:(item:SqlServerCatalogObject)=>void;
   transfer:(item:SqlServerCatalogObject)=>void;migrate:()=>void;notice:(text:string)=>void;
+  transport:string;
 }){
   const {sessionId,identity}=opened,host=useRef<HTMLDivElement>(null),editor=useRef<ReturnType<typeof createEditor>|null>(null);
   const [draft,setDraft]=useState(blankDraft),[tx,setTx]=useState<SqlServerTransaction|null>({depth:0,state:0}),[retired,setRetired]=useState(false);
@@ -205,7 +206,7 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
         <dd>Length {c.maxLength===-1?"max":c.maxLength} · Precision {c.precision} · Scale {c.scale}</dd></div>)}</dl> : <p>No visible columns.</p> : <p>{action==="columns"?"Reading columns…":"Column receipt unavailable."}</p>}</section>}</div></aside>;
   return <>{explorerHost && explorerVisible && createPortal(explorer,explorerHost)}<div className="tds-document" hidden={!visible}>
     <section role="tabpanel" aria-labelledby={"tds-tab-"+sessionId} className="sql-document tds-pane">
-      <header className="target-bar sql-toolbar"><div className="sql-target-line"><span className="target-tag">{retired?"Session unavailable":"Verified TLS"}</span>
+      <header className="target-bar sql-toolbar"><div className="sql-target-line"><span className="target-tag">{retired?"Session unavailable":transport}</span>
       <strong className="target-connection">{text(identity.database)}</strong><span>{text(identity.databaseUser)} · SPID {identity.spid}</span></div>
       <div className="sql-actions"><button className="sql-button sql-format" disabled={!!action || !draft.source.trim()} onClick={()=>void format()}><Icon name="format"/>{action==="format"?"Formatting…":selected?"Format selection":"Format document"}</button>
       <button className="sql-button" onClick={()=>setShowTx(true)} aria-haspopup="dialog" disabled={!!action || retired}><Icon name="transaction"/>Transaction · {transactionName(tx)}</button>

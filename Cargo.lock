@@ -1419,6 +1419,7 @@ version = "0.1.0"
 dependencies = [
  "datastratum-core",
  "datastratum-postgres",
+ "datastratum-results",
  "datastratum-ssh",
  "mysql_async",
  "mysql_common",
@@ -1546,6 +1547,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "datastratum-core",
+ "datastratum-results",
  "datastratum-ssh",
  "futures-util",
  "libc",

@@ -8,13 +8,20 @@ use mysql_async::{Conn, Value as Wire, prelude::Queryable};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
+const MAX_OFFSET: usize = 500_000;
+
 #[derive(Clone, Debug)]
 pub struct TableGridCursor {
     pub(super) source: Source,
     pub(super) query: [u8; 32],
     pub(super) table: [u8; 32],
-    pub(super) order: Vec<TableSort>,
-    pub(super) values: Vec<Value>,
+    position: Position,
+}
+
+#[derive(Clone, Debug)]
+enum Position {
+    Key(Vec<Value>),
+    Offset(usize),
 }
 
 fn field(shape: &Shape, column: i16) -> Res<&Field> {
@@ -152,6 +159,24 @@ fn order_for(shape: &Shape, query: &TableQuery) -> Res<Vec<TableSort>> {
             });
         }
     }
+    if shape.keys.is_empty() {
+        order.extend(
+            shape
+                .fields
+                .iter()
+                .enumerate()
+                .filter(|(_, field)| field.comparable())
+                .filter_map(|(index, _)| {
+                    let column = index as i16;
+                    seen.insert(column).then_some(TableSort {
+                        column,
+                        descending: false,
+                        nulls_first: false,
+                    })
+                })
+                .take(8 - order.len()),
+        );
+    }
     Ok(order)
 }
 
@@ -169,10 +194,15 @@ pub(super) async fn page(
     }
     let query_digest: [u8; 32] = Sha256::digest(encoded_query).into();
     let table = shape.cursor_identity();
+    let keyed = !shape.keys.is_empty();
     // Reserve up to half the page for the cursor's order values. A byte can
     // take six bytes in JSON, so a broad projection uses smaller cell bounds.
     let cell_budget = if shape.projected() {
-        let order_budget = (order.len() * (CELL_BYTES * 6 + 64)).min(PAGE_BYTES / 2);
+        let order_budget = if keyed {
+            (order.len() * (CELL_BYTES * 6 + 64)).min(PAGE_BYTES / 2)
+        } else {
+            0
+        };
         ((PAGE_BYTES - order_budget) / shape.fields.len() / 6 - 16).min(CELL_BYTES)
     } else {
         CELL_BYTES
@@ -182,9 +212,10 @@ pub(super) async fn page(
         .iter()
         .enumerate()
         .map(|(index, field)| {
-            let max_bytes = if order
-                .iter()
-                .any(|sort| usize::try_from(sort.column) == Ok(index))
+            let max_bytes = if keyed
+                && order
+                    .iter()
+                    .any(|sort| usize::try_from(sort.column) == Ok(index))
             {
                 CELL_BYTES
             } else {
@@ -200,21 +231,18 @@ pub(super) async fn page(
     );
     let mut parameters = Vec::new();
     let mut conditions = filter_clauses(shape, query, &mut parameters)?;
+    let mut offset = 0;
     if let Some(after) = after {
-        if shape.keys.is_empty()
-            || after.source != *source
-            || after.query != query_digest
-            || after.table != table
-            || after.order != order
-        {
+        if after.source != *source || after.query != query_digest || after.table != table {
             return Err(TableFailure::Changed.into());
         }
-        conditions.push(cursor_clause(
-            shape,
-            &order,
-            &after.values,
-            &mut parameters,
-        )?);
+        match &after.position {
+            Position::Key(values) if keyed => {
+                conditions.push(cursor_clause(shape, &order, values, &mut parameters)?);
+            }
+            Position::Offset(value) if !keyed && *value <= MAX_OFFSET => offset = *value,
+            _ => return Err(TableFailure::Changed.into()),
+        }
     }
     if !conditions.is_empty() {
         sql.push_str(&format!(" WHERE {}", conditions.join(" AND ")));
@@ -240,8 +268,13 @@ pub(super) async fn page(
     }
     let limit = usize::from(query.limit).min(ROWS);
     sql.push_str(&format!(" LIMIT {}", limit + 1));
+    if offset > 0 {
+        sql.push_str(&format!(" OFFSET {offset}"));
+    }
     let (rows, limited) = bounded_rows(conn, shape, sql, parameters, limit).await?;
-    let cursor = if limited && !shape.keys.is_empty() {
+    let position = if !limited {
+        None
+    } else if keyed {
         let last = rows.last().ok_or(TableFailure::Limit)?;
         let values = order
             .iter()
@@ -251,16 +284,18 @@ pub(super) async fn page(
                     .ok_or(TableFailure::Limit.into())
             })
             .collect::<Res<Vec<_>>>()?;
-        Some(TableGridCursor {
-            source: source.clone(),
-            query: query_digest,
-            table,
-            order,
-            values,
-        })
+        Some(Position::Key(values))
     } else {
-        None
+        // Advance by retained rows so a short byte-limited page skips no rows.
+        let next = offset + rows.len();
+        (next <= MAX_OFFSET).then_some(Position::Offset(next))
     };
+    let cursor = position.map(|position| TableGridCursor {
+        source: source.clone(),
+        query: query_digest,
+        table,
+        position,
+    });
     Ok((rows, cursor))
 }
 

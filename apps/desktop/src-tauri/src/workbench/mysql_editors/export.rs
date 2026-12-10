@@ -68,14 +68,10 @@ impl Workbench {
                 .cloned()
                 .ok_or("This result is unavailable or incomplete.")?
         };
-        let summary = results::summary(&set);
         let entire_unavailable = if set.limited {
-            Some(
-                "The result reached the editor retention limit. Run and export to write every row."
-                    .into(),
-            )
+            Some("The original result was only partially captured.".into())
         } else if set.rows.has_omitted_cells() {
-            Some("The result contains values omitted by the editor. Run and export to write exact values.".into())
+            Some("The original result contains omitted values that cannot be exported.".into())
         } else {
             None
         };
@@ -96,7 +92,7 @@ impl Workbench {
                     let rows = page.page.rows.into_iter().map(|row| {
                     row.into_iter().map(|cell| match cell {
                         MysqlEditorCell::Value(value) => Ok(value),
-                        MysqlEditorCell::Omitted(_) => Err("This result page contains values omitted by the editor. Run and export to write exact values."),
+                        MysqlEditorCell::Omitted(_) => Err("This result page contains omitted values that cannot be exported."),
                     }).collect::<Result<Vec<_>, _>>()
                 }).collect::<Result<Vec<_>, _>>()?;
                     Ok(EditorPage {
@@ -115,7 +111,6 @@ impl Workbench {
             origin,
             columns,
             rows,
-            default_pages: summary.pages,
             entire_unavailable,
             read,
             guard,

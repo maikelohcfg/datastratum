@@ -6,7 +6,8 @@ import { invoke } from "./native";
 import { nativeError, problem } from "./sqlserver-native";
 
 export const sqlServerGrid = {
-  open: (sessionId: string, objectId: number) => invoke<SqlServerGridOpened>("sqlserver_grid_open", { sessionId, objectId }),
+  open: (sessionId: string, objectId: number, workspaceKey?: string) =>
+    invoke<SqlServerGridOpened>("sqlserver_grid_open", { sessionId, objectId, ...(workspaceKey && { workspaceKey }) }, { workspace: workspaceKey }),
   page: (sessionId: string, version: number, direction: SqlServerGridDirection, query: TableQuery | null, columns?: string[]) =>
     invoke<SqlServerGridPage>("sqlserver_grid_page", { sessionId, version, direction, query, columns }),
   review: (sessionId: string, version: number, changes: TableEditRequest[]) =>

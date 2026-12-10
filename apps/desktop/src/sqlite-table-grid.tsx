@@ -8,7 +8,7 @@ import {textLabel} from "./table-values";
 
 export function rowIdentity(s:SqliteTableSnapshot,row:(Value|null)[],index?:number) {
   return s.keyColumns.length ? s.keyColumns.map(c=>catalogText(s.columns[c].name).text+" = "+(row[c]?.kind==="native_binary"?"TEXT bytes ":"")+cellText(row[c],true)).join(" · ")
-    : index==null ? "Captured row" : "Sample row "+(index+1);
+    : index==null ? "Captured row" : "Row "+(index+1);
 }
 export function SqliteTableGrid({snapshot:s,...controls}:RowGridControls & {snapshot:SqliteTableSnapshot} &
   Pick<ComponentProps<typeof TableRowGrid>, "canEdit" | "inlineEditor" | "selection" | "interactions">) {

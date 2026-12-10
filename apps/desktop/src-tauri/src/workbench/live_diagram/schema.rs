@@ -7,9 +7,9 @@ use crate::{
 use datastratum_application::read_activity::ReadActivity;
 use datastratum_core::{
     DiagramChange, DiagramColumn, DiagramColumnType, DiagramEngine, DiagramObject,
-    DiagramObjectRef, DiagramPage, DiagramReferentialAction, DiagramSchemaOutcome,
-    DiagramSchemaOutcomeKind, DiagramSchemaPending, DiagramSchemaPlan, DiagramSchemaReview,
-    DiagramSchemaState, LiveDiagramTarget, OperationState, compile_diagram_change,
+    DiagramObjectRef, DiagramPage, DiagramSchemaOutcome, DiagramSchemaOutcomeKind,
+    DiagramSchemaPending, DiagramSchemaPlan, DiagramSchemaReview, DiagramSchemaState,
+    LiveDiagramTarget, OperationState, compile_diagram_change, diagram_foreign_key_effect,
     validate_diagram_change,
 };
 use datastratum_mysql::{Family, MysqlConnection};
@@ -49,7 +49,7 @@ struct Entry {
     target: LiveDiagramTarget,
     database: String,
     plan: DiagramSchemaPlan,
-    rename_columns: Option<Vec<DiagramColumn>>,
+    source_columns: Option<Vec<DiagramColumn>>,
     expires: Instant,
     phase: Phase,
 }
@@ -129,14 +129,11 @@ impl Reviews {
             database: database.clone(),
             implicit_commit: matches!(target.engine, DiagramEngine::Mysql | DiagramEngine::Mariadb),
         };
-        let rename_columns = if let DiagramChange::RenameTable { table, .. } = &plan.change {
-            expected
-                .iter()
-                .find(|object| object.schema == table.schema && object.name == table.name)
-                .map(|object| object.columns.clone())
-        } else {
-            None
-        };
+        let table = plan.change.table();
+        let source_columns = expected
+            .iter()
+            .find(|object| object.schema == table.schema && object.name == table.name)
+            .map(|object| object.columns.clone());
         entries.insert(
             scope,
             Entry {
@@ -144,7 +141,7 @@ impl Reviews {
                 target,
                 database,
                 plan,
-                rename_columns,
+                source_columns,
                 expires: now + Duration::from_secs(300),
                 phase: Phase::Review,
             },
@@ -225,7 +222,7 @@ impl Reviews {
         id: Uuid,
         observe: impl AsyncFnOnce(DiagramChange) -> Result<DiagramSchemaState, String>,
     ) -> Result<DiagramSchemaOutcome, String> {
-        let (plan, rename_columns, original) = {
+        let (plan, source_columns, original) = {
             let entries = self.0.lock().map_err(|_| EXPIRED)?;
             let entry = entries
                 .get(&scope)
@@ -241,7 +238,7 @@ impl Reviews {
                 Phase::Reconciled { observation, .. } => return Ok(observation.clone()),
                 _ => return Err("The change has not returned a completed outcome.".into()),
             };
-            (entry.plan.clone(), entry.rename_columns.clone(), original)
+            (entry.plan.clone(), entry.source_columns.clone(), original)
         };
         let verified = observe(plan.change.clone()).await?;
         let state = if verified.fingerprint == plan.baseline {
@@ -253,7 +250,7 @@ impl Reviews {
             source.engine,
             &plan.change,
             &verified,
-            rename_columns.as_deref(),
+            source_columns.as_deref(),
         ) {
             DiagramSchemaOutcome::new(
                 DiagramSchemaOutcomeKind::ObservedChange,
@@ -283,13 +280,13 @@ fn observed(
     engine: DiagramEngine,
     change: &DiagramChange,
     state: &DiagramSchemaState,
-    rename_columns: Option<&[DiagramColumn]>,
+    source_columns: Option<&[DiagramColumn]>,
 ) -> bool {
     let table = change.table();
     // The verifier reads the replacement only after the bound catalog has
     // confirmed that the original name is no longer visible.
     if let DiagramChange::RenameTable { name, .. } = change {
-        return rename_columns.is_some_and(|columns| {
+        return source_columns.is_some_and(|columns| {
             state.objects.iter().any(|object| {
                 object.schema == table.schema
                     && object.name == *name
@@ -318,24 +315,12 @@ fn observed(
                 && field.nullable == Some(*nullable)
                 && matching_type(engine, native_type, &field.native_type)
         }),
-        DiagramChange::AddForeignKey {
-            name,
-            target,
-            pairs,
-            on_update,
-            on_delete,
-            ..
-        } => state.relationships.iter().any(|edge| {
-            edge.source == *table
-                && edge.name == *name
-                && edge.target.as_ref() == Some(target)
-                && edge.pairs.len() == pairs.len()
-                && edge.pairs.iter().zip(pairs).all(|(a, b)| {
-                    a.source.as_ref() == Some(&b.source) && a.target.as_ref() == Some(&b.target)
-                })
-                && matching_action(engine, *on_update, edge.on_update.as_deref())
-                && matching_action(engine, *on_delete, edge.on_delete.as_deref())
-        }),
+        DiagramChange::AddForeignKey { .. }
+        | DiagramChange::DropForeignKey { .. }
+        | DiagramChange::ReplaceForeignKey { .. } => {
+            source_columns.is_some_and(|columns| object.columns == columns)
+                && diagram_foreign_key_effect(engine, change, state)
+        }
     }
 }
 
@@ -346,24 +331,6 @@ pub(crate) fn renamed_evidence(change: DiagramChange) -> DiagramChange {
             name: table.name,
         },
         other => other,
-    }
-}
-
-fn matching_action(
-    engine: DiagramEngine,
-    expected: DiagramReferentialAction,
-    native: Option<&str>,
-) -> bool {
-    use DiagramReferentialAction::*;
-    match expected {
-        NoAction | Restrict if matches!(engine, DiagramEngine::Mysql | DiagramEngine::Mariadb) => {
-            matches!(native, Some("NO ACTION" | "RESTRICT"))
-        }
-        NoAction => native == Some("NO ACTION"),
-        Restrict => native == Some("RESTRICT"),
-        Cascade => native == Some("CASCADE"),
-        SetNull => native == Some("SET NULL"),
-        SetDefault => native == Some("SET DEFAULT"),
     }
 }
 

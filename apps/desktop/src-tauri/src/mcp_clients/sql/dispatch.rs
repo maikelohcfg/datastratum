@@ -194,13 +194,14 @@ pub(super) async fn connect<R: Runtime>(
                 .map_err(|c| unavailable(c.message, c.sqlstate, c.server_code))?;
             Ok(RestrictedTarget::Mysql(conn))
         }
-        ProfileEngine::Mongodb | ProfileEngine::Redis | ProfileEngine::Valkey => {
-            Err(RestrictedReadError::new(
-                RestrictedReadErrorKind::Unsupported,
-                "This engine accepts structured reads only.",
-            )
-            .infrastructure())
-        }
+        ProfileEngine::Mongodb
+        | ProfileEngine::Redis
+        | ProfileEngine::Valkey
+        | ProfileEngine::Sqlserver => Err(RestrictedReadError::new(
+            RestrictedReadErrorKind::Unsupported,
+            "This engine accepts structured reads only.",
+        )
+        .infrastructure()),
     }?;
     let current = registry.holding_profile(owner, revision).await;
     if !current.is_some_and(|current| {

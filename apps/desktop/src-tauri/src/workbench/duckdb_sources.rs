@@ -402,6 +402,7 @@ impl Workbench {
             State::Pending
                 | State::Connected(_)
                 | State::Mysql(_)
+                | State::SqlServer(_)
                 | State::Sqlite(_)
                 | State::Duckdb(_)
                 | State::Analytics(_)

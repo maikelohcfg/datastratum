@@ -1,8 +1,8 @@
 //! Run against an explicitly provisioned project-owned MySQL or MariaDB fixture.
 use datastratum_core::{
-    DiagramChange, DiagramColumnType, DiagramEngine, DiagramObjectRef, DiagramPage,
-    DiagramReferentialAction, DiagramSchemaOutcomeKind, DiagramSchemaPair, DiagramSchemaPlan,
-    compile_diagram_change,
+    DiagramChange, DiagramColumnType, DiagramEngine, DiagramForeignKeyDefinition, DiagramObjectRef,
+    DiagramPage, DiagramReferentialAction, DiagramSchemaOutcomeKind, DiagramSchemaPair,
+    DiagramSchemaPlan, compile_diagram_change, diagram_foreign_key_effect,
 };
 use datastratum_mysql::{Family, MysqlConnection, Packets};
 use std::{env, fs, path::PathBuf};
@@ -207,6 +207,73 @@ async fn live_diagram_pages_order_native_keys_and_reviewed_ddl_is_applied_once()
         "{}",
         outcome.message
     );
+    let child = add_key.change.table().clone();
+    let next = connection
+        .read_diagram_schema(&add_key.change)
+        .await
+        .unwrap();
+    let original = next.relationships[0].clone();
+    let mut drop = DiagramChange::DropForeignKey {
+        table: child.clone(),
+        existing: original.clone(),
+    };
+    let previous = plan(&mut connection, drop.clone()).await;
+    let replacement = DiagramChange::ReplaceForeignKey {
+        table: child,
+        existing: original.clone(),
+        replacement: DiagramForeignKeyDefinition {
+            name: "fixture_diagram_replaced".into(),
+            target: original.target.clone().unwrap(),
+            pairs: original
+                .pairs
+                .iter()
+                .map(|pair| DiagramSchemaPair {
+                    source: pair.source.clone().unwrap(),
+                    target: pair.target.clone().unwrap(),
+                })
+                .collect(),
+            on_update: DiagramReferentialAction::Cascade,
+            on_delete: DiagramReferentialAction::NoAction,
+        },
+    };
+    if first.engine == DiagramEngine::Mariadb {
+        let reviewed = plan(&mut connection, replacement.clone()).await;
+        assert_eq!(reviewed.sql.len(), 1);
+        let outcome = writer.apply_diagram_schema(&reviewed).await;
+        assert_eq!(
+            outcome.state,
+            DiagramSchemaOutcomeKind::Applied,
+            "{}",
+            outcome.message
+        );
+        assert_eq!(
+            writer.apply_diagram_schema(&previous).await.state,
+            DiagramSchemaOutcomeKind::Drifted
+        );
+        let after = connection.read_diagram_schema(&replacement).await.unwrap();
+        assert!(diagram_foreign_key_effect(
+            first.engine,
+            &replacement,
+            &after
+        ));
+        let DiagramChange::DropForeignKey { existing, .. } = &mut drop else {
+            unreachable!()
+        };
+        *existing = after.relationships[0].clone();
+    } else {
+        assert!(compile_diagram_change(first.engine, &replacement, &next).is_err());
+    }
+    let reviewed = plan(&mut connection, drop.clone()).await;
+    let outcome = writer.apply_diagram_schema(&reviewed).await;
+    assert_eq!(
+        outcome.state,
+        DiagramSchemaOutcomeKind::Applied,
+        "{}",
+        outcome.message
+    );
+    let after = connection.read_diagram_schema(&drop).await.unwrap();
+    assert!(diagram_foreign_key_effect(first.engine, &drop, &after));
+
     let rename = plan(
         &mut connection,
         DiagramChange::RenameTable {

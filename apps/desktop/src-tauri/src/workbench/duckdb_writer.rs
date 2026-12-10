@@ -2,7 +2,8 @@
 use super::duckdb_sources::native;
 use datastratum_core::{
     DiagramChange, DiagramSchemaOutcome, DiagramSchemaOutcomeKind, DiagramSchemaPlan,
-    DiagramSchemaState, DuckdbSourceError, DuckdbSourceErrorKind, DuckdbSourceKind, Row,
+    DiagramSchemaState, DuckdbSourceError, DuckdbSourceErrorKind, DuckdbSourceKind,
+    MovementRowDisposition, MovementWriteMode, Row,
 };
 use datastratum_duckdb::{
     self as driver,
@@ -35,19 +36,35 @@ struct Request {
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Task {
     Probe,
-    Apply { plan: Plan },
-    Verify { plan: Plan },
-    ApplySchema { plan: DiagramSchemaPlan },
-    ReadSchema { change: DiagramChange },
-    MovementAppend { batch: MovementBatch },
-    MovementVerify { batch: MovementBatch },
-    MovementSchema { statements: Vec<String> },
+    Apply {
+        plan: Plan,
+    },
+    Verify {
+        plan: Plan,
+    },
+    ApplySchema {
+        plan: DiagramSchemaPlan,
+    },
+    ReadSchema {
+        change: DiagramChange,
+    },
+    MovementKeyedWrite {
+        batch: MovementBatch,
+        mode: MovementWriteMode,
+    },
+    MovementVerify {
+        batch: MovementBatch,
+        skipped: Option<MovementWriteMode>,
+    },
+    MovementSchema {
+        statements: Vec<String>,
+    },
 }
 
 impl Task {
     fn frame_limit(&self) -> u64 {
         match self {
-            Self::MovementAppend { .. }
+            Self::MovementKeyedWrite { .. }
             | Self::MovementVerify { .. }
             | Self::MovementSchema { .. } => MOVEMENT_BYTES,
             _ => BYTES,
@@ -63,6 +80,7 @@ enum Reply {
     SchemaRead(DiagramSchemaState),
     Schema(DiagramSchemaOutcome),
     MovementWrite(MovementOutcome),
+    MovementKeyedWrite(MovementOutcome, Vec<MovementRowDisposition>),
     MovementCount(u64),
     Rejected(DuckdbSourceError),
 }
@@ -155,7 +173,20 @@ impl Writer {
         &self,
         batch: MovementBatch,
     ) -> Result<MovementOutcome, DuckdbSourceError> {
-        self.movement_write(Task::MovementAppend { batch })
+        self.write_movement(batch, MovementWriteMode::Append)
+            .map(|(outcome, _)| outcome)
+    }
+
+    pub fn write_movement(
+        &self,
+        batch: MovementBatch,
+        mode: MovementWriteMode,
+    ) -> Result<(MovementOutcome, Vec<MovementRowDisposition>), DuckdbSourceError> {
+        match self.run(Task::MovementKeyedWrite { batch, mode }) {
+            Ok(Reply::MovementKeyedWrite(outcome, dispositions)) => Ok((outcome, dispositions)),
+            Ok(Reply::Rejected(error)) | Err(DeliveryError::BeforeDispatch(error)) => Err(error),
+            _ => Ok((MovementOutcome::Unknown, Vec::new())),
+        }
     }
 
     pub fn apply_movement_schema(
@@ -174,7 +205,15 @@ impl Writer {
     }
 
     pub fn verify_movement(&self, batch: MovementBatch) -> Result<u64, DuckdbSourceError> {
-        match self.run(Task::MovementVerify { batch }) {
+        self.read_movement(batch, None)
+    }
+
+    pub fn read_movement(
+        &self,
+        batch: MovementBatch,
+        skipped: Option<MovementWriteMode>,
+    ) -> Result<u64, DuckdbSourceError> {
+        match self.run(Task::MovementVerify { batch, skipped }) {
             Ok(Reply::MovementCount(count)) => Ok(count),
             Ok(Reply::Rejected(error)) => Err(error),
             Err(error) => Err(error.error()),
@@ -191,7 +230,7 @@ impl Writer {
             Task::Probe
                 | Task::Apply { .. }
                 | Task::ApplySchema { .. }
-                | Task::MovementAppend { .. }
+                | Task::MovementKeyedWrite { .. }
                 | Task::MovementSchema { .. }
         ) {
             Some(
@@ -325,11 +364,18 @@ fn execute(request: Request) -> Result<Reply, DuckdbSourceError> {
         Task::ReadSchema { change } => {
             Reply::SchemaRead(session.read_diagram_schema(&change).map_err(native)?)
         }
-        Task::MovementAppend { batch } => {
-            Reply::MovementWrite(session.movement_append(&batch).map_err(native)?)
+        Task::MovementKeyedWrite { batch, mode } => {
+            let (outcome, dispositions) =
+                session.movement_write_keyed(&batch, mode).map_err(native)?;
+            Reply::MovementKeyedWrite(outcome, dispositions)
         }
-        Task::MovementVerify { batch } => {
-            Reply::MovementCount(session.movement_verify(&batch).map_err(native)?)
+        Task::MovementVerify { batch, skipped } => {
+            let count = match skipped {
+                Some(mode) => session.movement_verify_skipped(&batch, mode),
+                None => session.movement_verify(&batch),
+            }
+            .map_err(native)?;
+            Reply::MovementCount(count)
         }
         Task::MovementSchema { statements } => {
             Reply::MovementWrite(session.movement_apply_schema(&statements).map_err(native)?)

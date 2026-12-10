@@ -119,19 +119,32 @@ async fn retained(
         return Ok(rows);
     }
     let mut rows = 0u64;
-    for index in 0..set.default_pages {
+    let mut index = 0;
+    while rows < set.rows {
         if sink.is_cancelled() {
             return Err("Cancellation requested.".into());
         }
-        let page = (set.read)(QueryResultPage { index, size: None }).await?;
-        if page.columns != set.columns || page.first_row.parse::<u64>().ok() != Some(rows + 1) {
+        let page = (set.read)(QueryResultPage {
+            index,
+            size: Some(1000),
+        })
+        .await?;
+        if page.columns != set.columns
+            || page.first_row.parse::<u64>().ok() != Some(rows + 1)
+            || page.page.rows.is_empty()
+        {
             return Err("The stored result pages changed during export.".into());
         }
         rows += page.page.rows.len() as u64;
+        index += 1;
+        if rows > set.rows
+            || page
+                .page_count
+                .is_some_and(|count| (index == count) != (rows == set.rows))
+        {
+            return Err("The stored pages did not contain the whole result.".into());
+        }
         sink.send(QueryExportChunk::Rows(page.page.rows)).await?;
-    }
-    if rows != set.rows {
-        return Err("The stored pages did not contain the whole result.".into());
     }
     Ok(rows)
 }

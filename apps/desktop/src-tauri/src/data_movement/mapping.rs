@@ -1,5 +1,7 @@
 use super::adapter::{Column, DataType, Table};
-use datastratum_core::{MovementColumnMapping, MovementMappingReview, Row, Value};
+use datastratum_core::{
+    MovementColumnMapping, MovementMappingReview, MovementWriteMode, Row, Value,
+};
 use std::collections::HashSet;
 
 pub(super) struct Binding {
@@ -78,9 +80,6 @@ pub(super) fn lossless(source: &DataType, destination: &DataType) -> bool {
 }
 
 fn mapping_issue(source: &Column, destination: &Column) -> Option<String> {
-    if !destination.writable {
-        return Some("This destination column does not accept explicit values.".into());
-    }
     if !lossless(&source.data_type, &destination.data_type) {
         return Some("There is no verified lossless conversion between these native types.".into());
     }
@@ -101,10 +100,40 @@ pub(super) fn review(
     reviews: &mut Vec<MovementMappingReview>,
     issues: &mut Vec<String>,
 ) -> Mapping {
+    review_for_mode(
+        source,
+        destination,
+        selected,
+        MovementWriteMode::Append,
+        &destination.primary_key,
+        reviews,
+        issues,
+    )
+}
+
+pub(super) fn review_for_mode(
+    source: &Table,
+    destination: &Table,
+    selected: Option<&[MovementColumnMapping]>,
+    mode: MovementWriteMode,
+    match_columns: &[String],
+    reviews: &mut Vec<MovementMappingReview>,
+    issues: &mut Vec<String>,
+) -> Mapping {
+    use MovementWriteMode::{Append, InsertMissing, UpdateOnly, Upsert};
+    let accepts = |column: &Column| {
+        let key = match_columns.contains(&column.name);
+        let primary = destination.primary_key.contains(&column.name);
+        match mode {
+            Append | InsertMissing => column.writable,
+            Upsert => column.writable && (key || (!primary && column.updatable)),
+            UpdateOnly => key || (!primary && column.updatable),
+        }
+    };
     let proposed: Vec<_> = destination
         .columns
         .iter()
-        .filter(|column| column.writable && source.columns.iter().any(|c| c.name == column.name))
+        .filter(|column| accepts(column) && source.columns.iter().any(|c| c.name == column.name))
         .map(|column| MovementColumnMapping {
             source: column.name.clone(),
             destination: column.name.clone(),
@@ -126,8 +155,13 @@ pub(super) fn review(
             .iter()
             .find(|c| c.name == mapping.destination);
         let issue = match (input, output) {
-            (Some((_, input)), Some(output)) if mapped.insert(mapping.destination.as_str()) => {
+            (Some((_, input)), Some(output))
+                if mapped.insert(mapping.destination.as_str()) && accepts(output) =>
+            {
                 mapping_issue(input, output)
+            }
+            (Some(_), Some(output)) if !accepts(output) => {
+                Some("This destination column does not accept explicit values for the selected write mode.".into())
             }
             (Some(_), Some(_)) => Some("Assign only one source to each destination column.".into()),
             _ => Some("The mapped source or destination column is missing.".into()),
@@ -143,7 +177,7 @@ pub(super) fn review(
                 source_index,
                 source: input.data_type.clone(),
                 destination: output.data_type.clone(),
-                nullable: output.nullable,
+                nullable: output.nullable && !match_columns.contains(&output.name),
             });
         }
         reviews.push(MovementMappingReview {
@@ -156,21 +190,35 @@ pub(super) fn review(
     if plan.columns.is_empty() {
         issues.push("Map at least one source column.".into());
     }
-    if let Some(reason) = &destination.write_blocker {
+    if mode == Append
+        && let Some(reason) = &destination.write_blocker
+    {
         issues.push(reason.clone());
     }
-    if destination.primary_key.is_empty() {
+    if match_columns.is_empty() {
         issues.push(
-            "The destination needs a stable primary key to attribute and verify inserted rows."
-                .into(),
+            if mode == Append {
+                "The destination needs a stable primary key to match and verify rows."
+            } else {
+                "The destination needs a stable, non-null key to match and verify rows."
+            }
+            .into(),
         );
     }
     for column in &destination.columns {
-        if (column.info().required || destination.primary_key.contains(&column.name))
+        if ((mode != UpdateOnly && column.info().required) || match_columns.contains(&column.name))
             && !mapped.contains(column.name.as_str())
         {
             issues.push(format!("Map required destination column {}.", column.name));
         }
+    }
+    if mode == UpdateOnly
+        && !plan
+            .columns
+            .iter()
+            .any(|name| !match_columns.contains(name))
+    {
+        issues.push("Map at least one non-key destination column to update.".into());
     }
     plan
 }

@@ -131,7 +131,7 @@ impl Editor {
         self.file.close()
     }
     pub fn execute(&mut self, unit: &Unit, cancelled: Arc<AtomicBool>) -> Outcome {
-        self.execute_with(unit, cancelled, None)
+        self.execute_with(unit, cancelled, None, false)
     }
     pub fn execute_streaming(
         &mut self,
@@ -139,13 +139,24 @@ impl Editor {
         cancelled: Arc<AtomicBool>,
         mut stream: impl FnMut(StreamEvent<'_>) -> Result<(), String>,
     ) -> Outcome {
-        self.execute_with(unit, cancelled, Some(&mut stream))
+        self.execute_with(unit, cancelled, Some((&mut stream, true)), false)
+    }
+    /// Capture the original execution without collecting an in-memory preview.
+    pub fn execute_captured(
+        &mut self,
+        unit: &Unit,
+        cancelled: Arc<AtomicBool>,
+        exporting: bool,
+        mut stream: impl FnMut(StreamEvent<'_>) -> Result<(), String>,
+    ) -> Outcome {
+        self.execute_with(unit, cancelled, Some((&mut stream, exporting)), true)
     }
     fn execute_with(
         &mut self,
         unit: &Unit,
         cancelled: Arc<AtomicBool>,
-        stream: Option<&mut Stream<'_>>,
+        stream: Option<(&mut Stream<'_>, bool)>,
+        capture_only: bool,
     ) -> Outcome {
         let mut output = Outcome::default();
         let start = Instant::now();
@@ -168,7 +179,15 @@ impl Editor {
                     Error::new(Failure::Rejected, e.sqlite_error().map(|e| e.extended_code))
                 })?;
             self.denied.store(false, Ordering::Relaxed);
-            let result = native::execute(&self.file, unit, &cancelled, start, &mut output, stream);
+            let result = native::execute(
+                &self.file,
+                unit,
+                &cancelled,
+                start,
+                &mut output,
+                stream,
+                capture_only,
+            );
             let cleanup = self.file.db.progress_handler(0, None::<fn() -> bool>);
             if cleanup.is_err() || self.status().is_err() {
                 return Err(Error::new(
